@@ -609,7 +609,39 @@ describe("replacement pull evidence (#6114)", () => {
 		["ordinary empty", false, "empty", 2_000, false, "deadline-expired"],
 		["pull-only empty", true, "empty", 2_000, false, "deadline-expired"],
 		["stored finding", false, "stored", 2_000, true, "answered"],
+		[
+			"stored finding behind a stale receipt at failure",
+			false,
+			"stored-before-stale",
+			2_000,
+			true,
+			"answered",
+		],
 		["queued finding", false, "queued", 2_000, true, "answered"],
+		[
+			"queued finding superseded after failure",
+			false,
+			"dropped",
+			2_000,
+			true,
+			"deadline-expired",
+		],
+		[
+			"queued finding superseded after recovery",
+			false,
+			"recovered",
+			2_000,
+			true,
+			"answered",
+		],
+		[
+			"stored finding loses its stamp during the quiet window",
+			false,
+			"refreshed",
+			2_000,
+			true,
+			"deadline-expired",
+		],
 		[
 			"queued finding at deadline",
 			false,
@@ -651,7 +683,12 @@ describe("replacement pull evidence (#6114)", () => {
 				publish({ uri: URI, version: 3, diagnostics: [] });
 			await vi.advanceTimersByTimeAsync(2);
 			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
-			if (receipt === "stored") await vi.advanceTimersByTimeAsync(150);
+			if (receipt === "stored" || receipt === "stored-before-stale")
+				await vi.advanceTimersByTimeAsync(150);
+			if (receipt === "stored-before-stale") {
+				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+				publish({ uri: URI, version: 2, diagnostics: [finding("stale")] });
+			}
 			announce({ quiescent: true, health: "warning" });
 			expect(state.pendingPushWaits.size).toBe(1);
 			announce({ quiescent: false, health: "error" });
@@ -659,7 +696,26 @@ describe("replacement pull evidence (#6114)", () => {
 			announce({ quiescent: true, health: "error" });
 			await vi.advanceTimersByTimeAsync(0);
 			expect(settled).toHaveBeenCalledTimes(staysOpen ? 0 : 1);
-			if (budget === 300) {
+			if (receipt === "dropped" || receipt === "recovered") {
+				if (receipt === "recovered") announce({ quiescent: true });
+				// The stale replacement cancels the only viable receipt. Once it
+				// drops, the failed load must end the wait before its deadline.
+				publish({ uri: URI, version: 2, diagnostics: [finding("stale")] });
+				await vi.advanceTimersByTimeAsync(149);
+				expect(settled).not.toHaveBeenCalled();
+				await vi.advanceTimersByTimeAsync(1);
+				expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+				if (receipt === "recovered") {
+					expect(settled).not.toHaveBeenCalled();
+					publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
+					await vi.advanceTimersByTimeAsync(300);
+				}
+			} else if (receipt === "refreshed") {
+				await vi.advanceTimersByTimeAsync(150);
+				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+				await refresh();
+				await vi.advanceTimersByTimeAsync(150);
+			} else if (budget === 300) {
 				await vi.advanceTimersByTimeAsync(budget - 252);
 				expect(settled).not.toHaveBeenCalled();
 				await vi.advanceTimersByTimeAsync(1);
@@ -668,14 +724,34 @@ describe("replacement pull evidence (#6114)", () => {
 			}
 			expect(settled).toHaveBeenCalledWith(outcome);
 			expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(
-				outcome === "answered" ? [finding("late")] : undefined,
+				outcome === "answered" || receipt === "refreshed"
+					? [finding("late")]
+					: undefined,
 			);
 			expect(
 				state.diagnosticEmitter.listenerCount("server-status-changed"),
 			).toBe(0);
-			expect(send).toHaveBeenCalledTimes(2);
+			expect(send).toHaveBeenCalledTimes(receipt === "refreshed" ? 3 : 2);
 		},
 	);
+
+	it("keeps a push-only wait open after a failed load drops a stale receipt (#6114)", async () => {
+		const { state, publish, announce } = wire("push-only");
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 2_000, {
+			minVersion: 0,
+		});
+		const settled = vi.fn();
+		void wait.then(settled);
+		announce({ quiescent: true, health: "error" });
+		publish({ uri: URI, version: 2, diagnostics: [finding("stale")] });
+		await vi.advanceTimersByTimeAsync(150);
+		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(settled).not.toHaveBeenCalled();
+
+		publish({ uri: URI, version: 3, diagnostics: [finding("current")] });
+		await vi.advanceTimersByTimeAsync(300);
+		expect(settled).toHaveBeenCalledWith("answered");
+	});
 
 	// An unanswered source has no slice to remove, but its registration alone
 	// hid a complete answer. Retirement must wake the wait without dating it.

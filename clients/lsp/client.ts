@@ -6093,12 +6093,6 @@ export async function clientWaitForDiagnostics(
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
 	const answerStored = (): boolean => {
-		// A replacement can arrive after arm, even in the last quiet window.
-		if (
-			laterReceiptPending() &&
-			(deferredPull || freshPullAnswer()?.length === 0)
-		)
-			return false;
 		// A stored push can answer an ordinary wait, never a pull-only one.
 		if (deferredPull && options.pullOnly)
 			return freshPullAnswer() !== undefined;
@@ -6109,6 +6103,15 @@ export async function clientWaitForDiagnostics(
 				!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
 				freshPullAnswer() !== undefined)
 		);
+	};
+	const answerCanSettle = (): boolean => {
+		// A replacement can arrive after arm, even in the last quiet window.
+		if (
+			laterReceiptPending() &&
+			(deferredPull || freshPullAnswer()?.length === 0)
+		)
+			return false;
+		return answerStored();
 	};
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
@@ -6147,7 +6150,7 @@ export async function clientWaitForDiagnostics(
 			state.diagnosticEmitter.off("diagnostics", onDiagnostics);
 			state.diagnosticEmitter.off(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 			state.diagnosticEmitter.off(PULL_REGISTERED, onPullRegistered);
-			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, onServerStatusChanged);
+			state.diagnosticEmitter.off(SERVER_STATUS_CHANGED, finishAfterFailedLoad);
 			clearTimeout(timeout);
 			cancelSignal?.removeEventListener("abort", onAborted);
 			state.pendingPushWaits.delete(shutdownCancel);
@@ -6178,6 +6181,19 @@ export async function clientWaitForDiagnostics(
 		};
 		state.pendingPushWaits.add(shutdownCancel);
 
+		// A failed load withdraws the deferred clean answer. A viable finding,
+		// even one that cannot settle until a later receipt drops, keeps the wait open.
+		const finishAfterFailedLoad = (): void => {
+			if (
+				deferredPull &&
+				readinessBlockOf(state)?.reason === "server-load-failed" &&
+				!answerStored() &&
+				(options.pullOnly ||
+					!state.pendingDiagnostics.get(normalizedPath)?.hasEligibleFinding())
+			)
+				finish("deadline-expired");
+		};
+
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
 			if (!versionsMatch()) return;
@@ -6197,44 +6213,33 @@ export async function clientWaitForDiagnostics(
 					settleDeferred = true;
 					return;
 				}
-				// A clear inside the window removed the store this window was
-				// armed for: keep waiting for the next one, or the deadline.
-				if (!answerStored()) return;
-				finish();
+				// If the stored answer no longer counts, wait for another unless
+				// a failed load has left nothing eligible to answer the deferral.
+				if (answerCanSettle()) finish();
+				else finishAfterFailedLoad();
 			}, remaining);
 		};
 
 		// #4782: the pending receipt this wait deferred to was dropped unstored
 		// (superseded, or refused from a rule-less scanner), so the wait decides
 		// as it would have without that receipt: on the stored answer, if a clear
-		// has not removed it since (#4785 F4). A wait still inside its quiet
-		// window keeps it.
+		// has not removed it since (#4785 F4). A failed load may now have no
+		// eligible finding left to wait for.
 		const onReceiptDropped = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (settleDeferred && answerStored()) finish();
+			if (settleDeferred && answerCanSettle()) finish();
+			else finishAfterFailedLoad();
 		};
 
 		const onPullRegistered = (): void => finish(PULL_REGISTERED);
-		// A failed load withdraws the deferred clean answer. A finding can
-		// still answer an ordinary wait after its quiet window.
-		const onServerStatusChanged = (): void => {
-			if (
-				readinessBlockOf(state)?.reason === "server-load-failed" &&
-				!answerStored() &&
-				(options.pullOnly ||
-					!state.pendingDiagnostics.get(normalizedPath)?.hasEligibleFinding())
-			)
-				finish("deadline-expired");
-		};
-
 		if (deferredPull)
-			state.diagnosticEmitter.on(SERVER_STATUS_CHANGED, onServerStatusChanged);
+			state.diagnosticEmitter.on(SERVER_STATUS_CHANGED, finishAfterFailedLoad);
 		state.diagnosticEmitter.on("diagnostics", onDiagnostics);
 		state.diagnosticEmitter.on(PENDING_RECEIPT_DROPPED, onReceiptDropped);
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
 		const timeout = setTimeout(() => {
-			const answered = answerStored();
+			const answered = answerCanSettle();
 			if (
 				!answered &&
 				state.pushDiagnostics.has(normalizedPath) &&
