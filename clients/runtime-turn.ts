@@ -2172,16 +2172,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
-	// CR J3: reconcile late primary answers into the blocker map AFTER the
-	// freshness sweep but BEFORE the replay snapshot below — a blocker
-	// recorded only by the drain after the snapshot reached the message as
-	// advisory text while the persisted record claimed no blocker, and one
-	// recorded before the sweep was demoted stale by it (its baseline is the
-	// pair's mark, which predates the edit the answer judges). The absorb
-	// freshness-gates its own answers against the pair baseline instead.
+	// CR J3: reconcile late primaries AFTER the sweep, BEFORE the snapshot
+	// (before the sweep the sweep demotes them stale; after the snapshot
+	// they miss the replay and the persisted record). AbsorbSignal aliased
+	// so this bounded() keys apart from the scanner read's registered site.
 	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
-	// Aliased so this bounded() keys apart from the scanner-cache read's
-	// registered site in handleTurnEnd (hook-await-bounds registry).
 	const absorbSignal = deps.signal;
 	await bounded(latePrimaryAbsorb, {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
