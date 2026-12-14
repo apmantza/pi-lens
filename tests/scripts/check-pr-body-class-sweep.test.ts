@@ -174,6 +174,82 @@ describe("alignment diff truth (#5076)", () => {
 		},
 	);
 
+	it.each([
+		[
+			"simple",
+			"const label = `Mode: ${process.env.PI_LENS_DEMO}`;",
+			true,
+		],
+		[
+			"nested",
+			"const label = `Mode: ${`Inner: ${process.env.PI_LENS_DEMO}`}`;",
+			true,
+		],
+		[
+			"object and quoted brace",
+			"const label = `Mode: ${({ brace: \"}\", value: process.env.PI_LENS_DEMO }).value}`;",
+			true,
+		],
+		[
+			"comment with brace",
+			"const label = `Mode: ${ /* } */ process.env.PI_LENS_DEMO }`;",
+			true,
+		],
+		[
+			"nested text",
+			"const label = `Mode: ${`PI_LENS_DEMO`}`;",
+			false,
+		],
+		[
+			"plain text",
+			"const label = `PI_LENS_DEMO`;",
+			false,
+		],
+		[
+			"quoted text",
+			"const label = `Mode: ${\"PI_LENS_DEMO\"}`;",
+			false,
+		],
+		[
+			"comment text",
+			"const label = `Mode: ${ /* PI_LENS_DEMO */ mode }`;",
+			false,
+		],
+		[
+			"escaped interpolation",
+			"const label = `Mode: \\${process.env.PI_LENS_DEMO}`;",
+			false,
+		],
+		[
+			"regexp text",
+			"const label = `Mode: ${/PI_LENS_DEMO/.test(mode)}`;",
+			false,
+		],
+		[
+			"multiple substitutions",
+			"const label = `Mode: ${mode} ${process.env.PI_LENS_DEMO}`;",
+			true,
+		],
+		[
+			"escaped newline and line comment",
+			"const label = `Mode: \\\n${mode // comment }\n|| process.env.PI_LENS_DEMO}`;",
+			true,
+		],
+	] as const)("classifies template %s for alignment", (_name, source, matches) => {
+		const file = "tools/example.ts";
+		const rows = source.split("\n");
+		const diff = [
+			`diff --git a/${file} b/${file}`,
+			`@@ -0,0 +1,${rows.length} @@`,
+			...rows.map((row) => `+${row}`),
+		].join("\n");
+		const errors = lintPrBody(
+			"## Class sweep\nAlignment: none: no alignment changes",
+			{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
+		).errors.join("\n");
+		expect(errors.includes("Env tunables required by")).toBe(matches);
+	});
+
 	it("requires every matching family and accepts the complete list", () => {
 		const file = "tools/example.ts";
 		const source = "const params = { path: process.env.PI_LENS_TEST };";

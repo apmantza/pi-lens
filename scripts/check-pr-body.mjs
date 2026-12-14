@@ -352,6 +352,13 @@ function sectionContent(body, section) {
 }
 
 function blankCommentsAndStrings(source) {
+	return blankJavaScript(source);
+}
+
+function blankJavaScript(source, includeTemplateExpressions = false) {
+	// Alignment examines expressions inside templates, but other consumers
+	// rely on the legacy whole-template masking and string locations.
+	const expressionBraces = includeTemplateExpressions ? [] : null;
 	let state = "code";
 	let result = "";
 	const strings = [];
@@ -406,8 +413,10 @@ function blankCommentsAndStrings(source) {
 		if (state === "regex" || state === "regex-class") {
 			result += char === "\n" ? "\n" : " ";
 			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
+				if (next === "\n") {
+					result += "\n";
+					if (expressionBraces) index++;
+				} else {
 					result += " ";
 					index += 1;
 				}
@@ -419,15 +428,30 @@ function blankCommentsAndStrings(source) {
 			}
 			continue;
 		}
+		if (expressionBraces && state === "`" && char === "$" && next === "{") {
+			expressionBraces.push(0);
+			result += " {";
+			index++;
+			state = "code";
+			previousToken = "{";
+			continue;
+		}
 		if (state !== "code") {
 			result += char === "\n" ? "\n" : " ";
 			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
+				if (next === "\n") {
+					result += "\n";
+					if (expressionBraces) index++;
+				} else {
 					result += " ";
 					index += 1;
 				}
 			} else if (char === state) {
+				if (expressionBraces && state === "`") {
+					state = "code";
+					previousToken = "value";
+					continue;
+				}
 				strings.push({
 					start: stringStart,
 					end: index + 1,
@@ -440,6 +464,19 @@ function blankCommentsAndStrings(source) {
 				previousToken = "value";
 			}
 			continue;
+		}
+		if (expressionBraces?.length) {
+			const frame = expressionBraces.length - 1;
+			if (char === "{") expressionBraces[frame]++;
+			if (char === "}") {
+				if (expressionBraces[frame] === 0) {
+					expressionBraces.pop();
+					result += "}";
+					state = "`";
+					continue;
+				}
+				expressionBraces[frame]--;
+			}
 		}
 		if (char === "/" && next === "/") {
 			result += "  ";
@@ -4968,7 +5005,7 @@ function lintAlignmentLine(sweepLines, options = {}) {
 			errors.push(`Alignment: cannot read or verify ${file.post}`);
 			continue;
 		}
-		const blanked = blankCommentsAndStrings(source).text;
+		const blanked = blankJavaScript(source, true).text;
 		for (const rule of applicable) {
 			if (listed.includes(rule.name)) continue;
 			let line = 1;
