@@ -190,12 +190,16 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 	it("names missing gate producers even when sibling jobs have samples (#5505)", () => {
 		const missing = report(fixture.runs, ["CI gate"]);
 		expect(missing.measuredContexts).toEqual(["CI gate"]);
-		expect(missing.unmeasuredProducers).toContain("Install test (macos-latest)");
+		expect(missing.unmeasuredProducers).toContain(
+			"Install test (macos-latest)",
+		);
 		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 5/5)");
 		expect(missing.unmeasuredProducers).not.toContain(
 			"Install test (ubuntu-latest)",
 		);
-		expect(missing.unmeasuredProducers).not.toContain("Diff coverage (advisory)");
+		expect(missing.unmeasuredProducers).not.toContain(
+			"Diff coverage (advisory)",
+		);
 		expect(report().unmeasuredProducers).toEqual([]);
 
 		const [run] = fixture.runs;
