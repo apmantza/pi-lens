@@ -425,7 +425,7 @@ export async function sweepAtomicWriteStages(
  * live in the ONE process-table seam (#2443): `scripts/lib/process-scan.mjs`,
  * reached from clients/ through `clients/process-snapshot.ts`. This file used
  * to carry its own copy of each, which is how the three queries below drifted
- * apart from the two in `clients/resource-sampler.ts` and the two in
+ * apart from the ones in `clients/resource-sampler.ts` and the two in
  * `scripts/`. `windowsExe` is re-exported by the seam and imported above.
  */
 
@@ -1006,7 +1006,7 @@ export interface TerminateScannerChildOptions {
 	 * (`enumerateManagedProcesses`, `findPidsByMarkerWindows`,
 	 * `queryCommandLines`; one scan per cooldown window,
 	 * `BACKSTOP_SCAN_TIMEOUT_MS`) and the resource sampler's process-table
-	 * queries (`sampleProcessesWindows`, `findDescendantPidsWindows`; every
+	 * query (`sampleProcessesWindows`; every
 	 * heartbeat/spawn-bracket tick, `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS`).
 	 * A hardcoded kind here mis-attributed every sampler escalation to the
 	 * backstop (defect shape: a record's subject must be its producer) — the
