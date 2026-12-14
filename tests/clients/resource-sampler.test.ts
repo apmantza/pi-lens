@@ -566,6 +566,9 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			const startedAt = "2026-08-30T00:00:00Z";
 			const spawn = vi.fn((_command: unknown, args: string[]) => {
 				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
 				const rows = query.includes("ParentProcessId")
 					? query.includes("WorkingSetSize")
 						? [
@@ -723,6 +726,9 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 			vi.setSystemTime(1_000);
 			const spawn = vi.fn((_command: unknown, args: string[]) => {
 				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
 				const stdout = query.includes("ParentProcessId")
 					? query.includes("WorkingSetSize")
 						? "111\t1\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n"
