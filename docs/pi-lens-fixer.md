@@ -52,6 +52,14 @@ brief misnamed; #5254 read "turn" as a prompt).
 
 ## Before code
 
+- Before adding a decision (a filter, a freshness or verdict check, a
+  retire/keep rule, a resolver, an install, a budget), find the concern
+  in the `AGENTS.md` "Seam owners" table and call the owner. If the owner
+  lacks what you need, extend the owner. A new owner needs a stated
+  reason in the PR body. Writing "mirrors \<owner\>" in a PR body is a
+  shape-83 instance, not a design (#6149 r3, maintainer decision
+  2026-12-14).
+
 Before mocking a `clients/` module, look for its test seam (`set*`, `adopt*`, or
 `reset*`). The pre-flight must list the mock dependents of any module whose
 exports change.
