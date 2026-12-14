@@ -187,11 +187,6 @@
 			"reason": "helper drain for a mocked spawn (#5885 pure-flush): enough setImmediate turns for a warm drain to finish if nothing holds it; spawn is mocked, no real I/O."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/test-utils.ts::650f8579e552#0",
-			"head": "for (let tick = 0; tick < 3; tick++) {",
-			"reason": "cleanup settle after the awaited background-write drain (#5885 pure-flush): three setImmediate turns let a final queued producer run before cleanup; no I/O awaited on the count."
-		},
-		{
 			"signature": "turn-count-wait::tests/clients/tree-sitter-cache.test.ts::69563e0ef817#0",
 			"head": "for (let i = 0; i < 6; i++) await Promise.resolve();",
 			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
@@ -232,26 +227,6 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
-			"signature": "turn-count-wait::tests/clients/word-index.test.ts::2de8273376a5#0",
-			"head": "for (let revision = 1; revision <= REVISIONS; revision += 1) {",
-			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/word-index.test.ts::2de8273376a5#1",
-			"head": "for (let revision = 1; revision <= REVISIONS; revision += 1) {",
-			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/word-index.test.ts::a74466d10e7e#0",
-			"head": "for (let id = 0; id < DOCS; id += 1) {",
-			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
-		},
-		{
-			"signature": "turn-count-wait::tests/clients/word-index.test.ts::a74466d10e7e#1",
-			"head": "for (let id = 0; id < DOCS; id += 1) {",
-			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
-		},
-		{
 			"signature": "turn-count-wait::tests/fixtures/snapshot-persist/generate-released-writer.mjs::f485b48fda87#0",
 			"head": "for (let i = 0; i < 500; i++) { const st = snap.getProjectSnapshotPersistStateForTests(cwd); if (!st.active && !st.queued) break; await new Promise(r => setTimeout(r, 20)); }",
 			"reason": "fixture generator, run by hand once against a frozen released build to mint the fixture; not a test and not run in CI."
@@ -290,11 +265,6 @@
 			"signature": "turn-count-wait::tests/scripts/mutation-test-selection.test.ts::a9d8a49513c6#0",
 			"head": "for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();",
 			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
-		},
-		{
-			"signature": "turn-count-wait::tests/support/perf-harness.test.ts::c6097092530c#0",
-			"head": "for (let i = 0; i < 2000; i++) {",
-			"reason": "subject under measurement (#5885 pure-flush): the loop is the frequently-yielding work whose sync block is measured, not a wait for an event."
 		},
 		{
 			"signature": "turn-count-wait::tests/support/reset-explorer.ts::ea11a0d718f1#0",

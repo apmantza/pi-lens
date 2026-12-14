@@ -25,9 +25,17 @@ utils:
   # A syntactic yield await: `await null`, `await Promise.resolve(...)`, or
   # `await new Promise(executor)` whose executor text invokes a macrotask or
   # microtask scheduler. Opaque helpers and aliases do not match.
+  # Leading parentheses are unwrapped before classifying (#6150 r2):
+  # `await (new Promise(...))` and `await ((Promise.resolve()))` are the
+  # same yields. An await the regex cannot resolve to a form above is not
+  # a yield here, so a loop awaiting only it still passes as presumed real
+  # work: the classification fails open (admitted), because a syntactic
+  # scan cannot tell an opaque real-work helper (`logger.flush()`,
+  # documented residual) from an opaque yield helper -- failing closed on
+  # every unrecognised await would flag every real-work round loop.
   yield-await:
     kind: await_expression
-    regex: '^await\s+(?:null|undefined)\s*$|^await\s+\(?\s*(?:globalThis\.)?Promise\.resolve\s*\(|^await\s+new\s+Promise(?:<[^>]*>)?\s*\([\s\S]*\b(?:setTimeout|setImmediate|queueMicrotask|process\.nextTick)\s*\(|^await\s+new\s+Promise(?:<[^>]*>)?\s*\(\s*\(?\w+\)?\s*=>\s*\w+(?:\.\w+)*\s*\(|^await\s+(?:tick|flush|pump|flushMicrotasks|drainMicrotasks|flushAsyncWork)\s*\('
+    regex: '^await\s+(?:\(\s*)*(?:null|undefined)\s*\)*\s*$|^await\s+(?:\(\s*)*(?:globalThis\.)?Promise\.resolve\s*\(|^await\s+(?:\(\s*)*new\s+Promise(?:<[^>]*>)?\s*\([\s\S]*\b(?:setTimeout|setImmediate|queueMicrotask|process\.nextTick)\s*\(|^await\s+(?:\(\s*)*new\s+Promise(?:<[^>]*>)?\s*\(\s*\(?\w+\)?\s*=>\s*\w+(?:\.\w+)*\s*\(|^await\s+(?:\(\s*)*(?:tick|flush|pump|flushMicrotasks|drainMicrotasks|flushAsyncWork)\s*\('
   fake-advance-await:
     kind: await_expression
     has:
@@ -102,6 +110,24 @@ rule:
                     any:
                       - matches: yield-await
                       - matches: fake-advance-await
+            # Not a pure flush when the loop also does synchronous work per
+            # round (#6150 r2 audit): the count then inventories work
+            # (edits between yields, cleanup steps, the subject under
+            # measurement), it is not a wait budget. A call under an await
+            # is not this work; executor calls sit inside a nested
+            # function boundary, which stopBy already excludes.
+            - not:
+                has:
+                  stopBy: { matches: fn-boundary }
+                  kind: call_expression
+                  not:
+                    any:
+                      - inside: { kind: await_expression }
+                      # A parenthesised yield call is not seen as inside
+                      # its await; name the yield shapes explicitly.
+                      - has:
+                          field: function
+                          regex: '^(?:globalThis\.)?Promise\.resolve$|^vi\.(advanceTimersByTimeAsync|advanceTimersToNextTimerAsync|runAllTimersAsync|runOnlyPendingTimersAsync)$|^(tick|flush|pump|flushMicrotasks|drainMicrotasks|flushAsyncWork)$'
     # Admitted: a real-clock DEADLINE. The clock must be compared (`<`, `<=`,
     # `>`, `>=`) inside the loop; a clock merely read (a timestamp in a
     # payload or a log line) does not bound the wait and admits nothing.

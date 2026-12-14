@@ -68,6 +68,23 @@ valid:
       await appendRecentTouches({ cwd, paths: [`f${i}.ts`] });
       await new Promise((resolve) => setTimeout(resolve, 0));
     }
+  # Synchronous work per round beside a yield: the count inventories the
+  # work (document edits), it is not a wait budget (#6150 r2 audit).
+  - |
+    for (let revision = 1; revision <= REVISIONS; revision += 1) {
+      for (let id = 0; id < DOCS; id += 1) {
+        updateWordIndexDocument(index, doc(revision, id));
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+    }
+  # The subject under measurement: work per round, yielded occasionally.
+  - |
+    for (let i = 0; i < 2000; i++) {
+      Math.sqrt(i);
+      if (i % 25 === 0) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
 invalid:
   # The #4830 cell (pre-#4852): a for loop of setImmediate turns.
   - |
@@ -195,3 +212,12 @@ invalid:
   # A plain helper-named yield in a pure flush.
   - |
     for (let i = 0; i < 20; i++) await flushMicrotasks();
+  # Parentheses around the awaited yield do not hide it (#6150 r2).
+  - |
+    for (let i = 0; i < 20; i++) await (new Promise((r) => setTimeout(r, 0)));
+  - |
+    for (let i = 0; i < 20; i++) await (Promise.resolve());
+  - |
+    for (let i = 0; i < 20; i++) await ((Promise.resolve()));
+  - |
+    for (let i = 0; i < 20; i++) await (null);
