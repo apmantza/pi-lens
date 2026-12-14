@@ -5513,14 +5513,23 @@ export async function runLspBudgets({
 			}
 			if (!warmDiags) {
 				const toolList = fx.tools ?? [];
-				const unavailable =
-					toolList.length > 0 && toolList.every((t) => unavailableTools.has(t));
+				// ENV (#6164 triage): a fixture with no managed install (shuck,
+				// lean — `tools: []`) only ever runs when the host binary exists;
+				// its absence is the existing unavailable skip, not a failure.
+				// The same holds when every managed tool stayed unavailable.
+				// (`every` on an empty tool list is true, so the no-managed-tool
+				// fixtures take this skip without a second condition.)
+				const unavailable = toolList.every((t) => unavailableTools.has(t));
+				const unavailableWhy =
+					toolList.length === 0
+						? "no managed install; host binary absent"
+						: "no client ready; pass --install";
 				rows.push({
 					lang: fx.lang,
 					runner: fx.serverHint,
 					state: unavailable ? "skip" : "fail",
 					detail: unavailable
-						? `${fx.serverHint} unavailable (no client ready; pass --install)`
+						? `${fx.serverHint} unavailable (${unavailableWhy})`
 						: `no client ready under generous warm-up budgets`,
 					diags: 0,
 				});
@@ -5566,12 +5575,55 @@ export async function runLspBudgets({
 			// clean text (warm-up, unjudged), then judge a byte-changing
 			// clean→clean touch.
 			if (fx.kit?.cleanText) {
+				// HARNESS (#6164 triage): land the clean text under the generous
+				// warm-up budgets until it reads confirmed clean. One production
+				// touch left the seeded dirty answer attached on pyright (explicit
+				// command), fsautocomplete and jedi, and the judged touch then
+				// reported that stale finding as `unexpected-findings` — the
+				// clean text itself is clean (the clean-gate's confirmedClean /
+				// fixToClean phases pass it on the same servers).
 				await doSleep(AUX_RETRY_SETTLE_MS);
-				await lsp.touchFile(absFile, fx.kit.cleanText, prodOptions);
+				for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
+					const landed = await lsp.touchFile(
+						absFile,
+						fx.kit.cleanText,
+						warmOptions,
+					);
+					const landedDiags = touchAnsweredDiagnostics(
+						landed,
+						warmOptions,
+						lsp,
+					);
+					if (
+						landed?.confirmation === "confirmed" &&
+						landedDiags !== undefined &&
+						landedDiags.length === 0
+					)
+						break;
+					if (attempt < AUX_TOUCH_ATTEMPTS) await doSleep(AUX_RETRY_SETTLE_MS);
+				}
 				await doSleep(AUX_RETRY_SETTLE_MS);
-				const { value: touched, elapsedMs } = await measure(() =>
+				// HARNESS (#6164 triage): a pull server can answer a judged touch
+				// instantly and unconfirmed (rust: 23-33 ms) because the answer
+				// is not computed yet. Re-touch inside the same production
+				// budget until the answer is conclusive; a touch that already
+				// waited out its budget is classified as-is, and a confidently
+				// confirmed answer is never re-touched.
+				let judged = await measure(() =>
 					lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 				);
+				let elapsedMs = judged.elapsedMs;
+				while (
+					judged.value?.confirmation !== "confirmed" &&
+					elapsedMs < spec.primaryMs
+				) {
+					await doSleep(AUX_RETRY_SETTLE_MS);
+					judged = await measure(() =>
+						lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+					);
+					elapsedMs += judged.elapsedMs;
+				}
+				const touched = judged.value;
 				const diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 				pushCell(
 					fx,
@@ -5585,13 +5637,32 @@ export async function runLspBudgets({
 					diags?.length ?? 0,
 				);
 			}
-			// (b) Seeded finding: edit path at production budget.
+			// (b) Seeded finding: edit path at production budget. Same
+			// instant-unconfirmed rule as warm-clean (#6164 triage): re-touch
+			// only while the answer is inconclusive and budget remains; a
+			// confirmed empty answer for dirty text is a real lost-path.
 			await doSleep(AUX_RETRY_SETTLE_MS);
-			const edit = await measure(() =>
+			let edit = await measure(() =>
 				lsp.touchFile(absFile, dirtyText, prodOptions),
 			);
-			const editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
-			const editFound = seededDiagnosticFound(editDiags, fx);
+			let editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+			let editFound = seededDiagnosticFound(editDiags, fx);
+			while (
+				!editFound &&
+				edit.value?.confirmation !== "confirmed" &&
+				edit.elapsedMs < spec.primaryMs
+			) {
+				await doSleep(AUX_RETRY_SETTLE_MS);
+				const next = await measure(() =>
+					lsp.touchFile(absFile, dirtyText, prodOptions),
+				);
+				edit = {
+					value: next.value,
+					elapsedMs: edit.elapsedMs + next.elapsedMs,
+				};
+				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+				editFound = seededDiagnosticFound(editDiags, fx);
+			}
 			pushCell(
 				fx,
 				"edit",

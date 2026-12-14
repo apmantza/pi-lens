@@ -157,6 +157,19 @@ export const LSP_BUDGET_KNOWN_RED = {
 		verdict: "lost-path",
 		issue: "#6162 marksman sweep lost-path",
 	},
+	// #6164 triage (run 49384701349): the two rows whose measured shape matches
+	// a precise open issue exactly. Every other red from that run is either a
+	// harness fix in the same PR, an ENV skip, or a TBD shape named in
+	// TRIAGE.md until the orchestrator files its issue — no row enters this
+	// baseline without its number.
+	"typos (auxiliary)|auxiliary:typos": {
+		verdict: "over-budget",
+		issue: "#6013 typos auxiliary holds warm edits to its 1500 ms deadline",
+	},
+	"lua-language-server|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6125 lua silentOnClean drift (silent server, full-budget wait)",
+	},
 };
 
 export function applyBudgetBaseline(verdict, entry) {

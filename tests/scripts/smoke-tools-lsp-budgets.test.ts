@@ -273,6 +273,21 @@ describe("seededDiagnosticFound", () => {
 });
 
 describe("applyBudgetBaseline", () => {
+	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
+		).toContain("#6013");
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.verdict,
+		).toBe("over-budget");
+		expect(
+			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
+		).toContain("#6125");
+		expect(
+			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.verdict,
+		).toBe("budget-burn");
+	});
+
 	it("turns a matching red into known-defect, a pass into stale fail, a new verdict into fail", () => {
 		const entry = LSP_BUDGET_KNOWN_RED["marksman|warm-clean"];
 		expect(entry.issue).toContain("#6161");
@@ -468,6 +483,87 @@ describe("budget baseline gating through runLspBudgets", () => {
 		});
 		expect(failures).toBeGreaterThanOrEqual(1);
 		expect(text).toContain("stale-known-red");
+	});
+});
+
+describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
+	it("lands the clean text until it reads clean, so a stale seeded finding cannot pose as unexpected", async () => {
+		// Pre-fix the landing was one production touch: it consumed the stale
+		// seeded answer, and the judged touch then read the next stale answer.
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed(DIRTY), // landing attempt 1: stale seeded answer
+				confirmed([]), // landing attempt 2: clean
+				confirmed([]), // judged warm-clean
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("unexpected-findings");
+	});
+
+	it("re-touches inside the budget when a judged touch answers unconfirmed instantly", async () => {
+		// rust on CI: 23-33 ms unconfirmed/lost-path — the cell judged an
+		// answer the server had not computed yet, not a lost finding.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				unconfirmed, // judged warm-clean: instant, unanswered
+				confirmed([]), // judged re-touch: confirmed clean
+				unconfirmed, // edit: instant, unanswered
+				confirmed(DIRTY), // edit re-touch: seeded found
+			],
+			elapsed: [25, 200, 30, 150, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("clean-in-budget");
+		expect(text).toContain("edit: found");
+	});
+
+	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed([]), // edit: confirmed clean for dirty text — lost
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("edit: lost-path");
+		expect(touchTexts).toHaveLength(4);
+	});
+
+	it("skips a no-managed-tool fixture whose host binary is absent (ENV, not a failure)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		const { failures, text } = await runStubbedBudgets({
+			fx: {
+				lang: "shuck",
+				serverHint: "shuck",
+				dir: "tests/fixtures/tool-smoke/shuck",
+				file: "bad.zsh",
+				tools: [],
+				kit: { cleanText: 'echo "hello"\n' },
+			},
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("unavailable");
+		expect(text).not.toContain("no client ready under generous");
 	});
 });
 
