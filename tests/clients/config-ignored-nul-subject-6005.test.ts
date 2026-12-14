@@ -9,36 +9,34 @@
  * `normalizeLoggedPath` walks every fully-qualified path through `realpath`: the
  * kernel refuses the NUL byte, `clients/path-utils.ts` tallies a
  * `path-identity-fallback`, and `pilens_health` reports a filesystem fault (an
- * unreadable ancestor or a cyclic link) that never happened.
+ * unreadable ancestor or a cyclic link) that never happened. The row keeps the
+ * whole subject in `metadata.subject`, so only its `filePath` narrows.
  *
- * `logLatency` returns before it normalizes anything in test mode, so this file
- * asserts the seam the row carries — the `filePath` the ledger passes — and then
- * runs the production `normalizeLoggedPath` over exactly that value, which is
- * the step whose tally went wrong. The row keeps the whole subject in
- * `metadata.subject`, so only its `filePath` narrows.
+ * The rows are read back from the real sink (`logLatency` writes nothing in
+ * test mode), which is why this file turns that mode off for its own cells
+ * rather than mocking `clients/latency-logger` (#2547 keeps in-process doubles
+ * off this seam).
  */
 import * as path from "node:path";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-
-const logLatency = vi.hoisted(() => vi.fn());
-vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
-	...(await importOriginal()),
-	logLatency,
-}));
-
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	recordDegradationOnce,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import {
+	clearLatencyLog,
+	flushLatencyLog,
+	getLatencyLogPath,
+} from "../../clients/latency-logger.js";
+import {
 	getPathIdentityFallbacks,
 	normalizeLoggedPath,
 	resetPathIdentityFallbacks,
 } from "../../clients/path-utils.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 interface DurableRow {
-	type?: string;
 	phase?: string;
 	filePath?: string;
 	metadata?: Record<string, unknown>;
@@ -53,41 +51,58 @@ const FILE = path.join(
 	".pi-lens.json",
 );
 
-function durableRow(): DurableRow {
-	expect(logLatency).toHaveBeenCalledOnce();
-	return logLatency.mock.calls[0]?.[0] as DurableRow;
+/** The one `config-ignored` row this test recorded, read from the real sink. */
+async function durableRow(): Promise<DurableRow> {
+	await flushLatencyLog();
+	const { rows, skipped } = readNdjsonRows<DurableRow>(getLatencyLogPath());
+	expect(skipped).toBe(0);
+	const recorded = rows.filter(
+		(row) =>
+			row.phase === "degradation_ledger" &&
+			row.metadata?.kind === "config-ignored",
+	);
+	expect(recorded).toHaveLength(1);
+	return recorded[0] as DurableRow;
 }
 
-beforeEach(() => {
+beforeEach(async () => {
+	// `logLatency` returns before it normalizes anything in test mode, so the
+	// row this seam writes only exists with the mode off (the same switch
+	// `tests/clients/test-runner-python-environment.test.ts` flips).
+	vi.stubEnv("PI_LENS_TEST_MODE", "0");
 	resetDegradationLedger();
 	resetPathIdentityFallbacks();
-	logLatency.mockClear();
+	clearLatencyLog();
+	await flushLatencyLog();
+});
+
+afterEach(() => {
+	vi.unstubAllEnvs();
+	resetDegradationLedger();
 });
 
 describe("a keyed config subject is not logged as a path (#6005)", () => {
-	it("names only the file in the row's path and keeps the whole subject in metadata", () => {
+	it("names only the file in the row's path and keeps the whole subject in metadata", async () => {
 		recordDegradationOnce({
 			kind: "config-ignored",
 			subject: `${FILE}\0startup.mode`,
 			reason: "unknown key",
 		});
 
-		const row = durableRow();
-		expect(row.type).toBe("phase");
-		expect(row.phase).toBe("degradation_ledger");
+		const row = await durableRow();
 		expect(row.filePath).toBe(FILE);
 		expect(row.metadata?.kind).toBe("config-ignored");
 		expect(row.metadata?.subject).toBe(`${FILE}\0startup.mode`);
 	});
 
-	it("leaves the identity walk nothing to fall back from for that row", () => {
+	it("leaves the identity walk nothing to fall back from for that row", async () => {
 		recordDegradationOnce({
 			kind: "config-ignored",
 			subject: `${FILE}\0startup.mode`,
 			reason: "unknown key",
 		});
 
-		normalizeLoggedPath(durableRow().filePath ?? "");
+		normalizeLoggedPath((await durableRow()).filePath ?? "");
 
 		expect(getPathIdentityFallbacks()).toEqual([]);
 		expect(
@@ -97,14 +112,14 @@ describe("a keyed config subject is not logged as a path (#6005)", () => {
 		).toBeUndefined();
 	});
 
-	it("still names the file for a whole-file rejection", () => {
+	it("still names the file for a whole-file rejection", async () => {
 		recordDegradationOnce({
 			kind: "config-ignored",
 			subject: FILE,
 			reason: "file is not valid JSON",
 		});
 
-		const row = durableRow();
+		const row = await durableRow();
 		expect(row.filePath).toBe(FILE);
 		expect(row.metadata?.subject).toBe(FILE);
 	});
