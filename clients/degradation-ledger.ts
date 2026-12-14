@@ -34,7 +34,10 @@ import {
 // `getGlobalPiLensLogDir()`'s probe-home-redirect event is therefore written
 // into `probe-home-state.ts` and read back here instead. See that module's doc
 // comment for the full account.
-import { getProbeHomeRedirectEvent } from "./probe-home-state.js";
+import {
+	getProbeHomeIgnoreFileFailure,
+	getProbeHomeRedirectEvent,
+} from "./probe-home-state.js";
 // #4689: path-utils is a dependency leaf below this module, so its identity
 // fallback tally is pulled here at read time, like the sinks above.
 import {
@@ -865,6 +868,9 @@ export type DegradationKind =
 	| "installer-verification-inconclusive"
 	/** `installer-verification-output-truncated`: A managed-tool verification probe exceeded its retained output bound. */
 	| "installer-verification-output-truncated"
+	/** `instance-registry-child-removal-deferred`: #6081: quit retains child evidence for whole-host exit removal. Counted
+	 * per host; informational because the exit listener owns that cleanup. */
+	| "instance-registry-child-removal-deferred"
 	| "instance-registry-corrupt"
 	/**
 	 * `instance-registry-deregister-landed`: #3498: a removal queued by `deregisterInstance` (whole entry, at
@@ -893,10 +899,11 @@ export type DegradationKind =
 	| "instance-registry-deregister-root-failed"
 	/**
 	 * `instance-registry-exit-settle-timeout`: #5745: a process about to exit
-	 * explicitly (the MCP `fresh` worker) waited `settleRegistryWritesBeforeExit`'s
-	 * 2 s bound for its queued registry writes and gave up; its entry may outlive it.
+	 * explicitly waited for queued registry writes and gave up: the MCP worker
+	 * has a 2 s bound; pi quit shares its hook deadline (#6081). The entry may outlive it.
 	 */
 	| "instance-registry-exit-settle-timeout"
+
 	/**
 	 * `instance-registry-identity-fallback`: #3071: a registration-record write fell back to the process cwd because
 	 * the session's identity carried no `projectRoot` — `instance-registry.ts`
@@ -934,6 +941,9 @@ export type DegradationKind =
 	 * resolved lock target path.
 	 */
 	| "instance-registry-lock-timeout"
+	/** `instance-registry-quit-removal-deferred`: #6081: the exit listener exhausted the shared quit deadline or could
+	 * not prove row ownership; it kept the row for the next session. Once per host; a degraded cleanup. */
+	| "instance-registry-quit-removal-deferred"
 	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for
 	 * this process (or its entry was reaped) — `instance-registry.ts`
@@ -1888,6 +1898,14 @@ export type DegradationKind =
 	| "powershell-run-failed"
 	/** `pre-edit-capture-incomplete`: #4543: first-write capture exceeded its deadline or capacity (once/session). */
 	| "pre-edit-capture-incomplete"
+	/**
+	 * `probe-home-ignore-file-failed`: #6128: the probe home or its `.gitignore`
+	 * could not be created, other than an existing regular ignore file, so
+	 * redirected logs may appear in Git status. Same read-time fold as
+	 * `global-dir-probe-redirect`; subject is the probe home and the reason
+	 * names the error code.
+	 */
+	| "probe-home-ignore-file-failed"
 	/** `process-bridge-unavailable`: A mounted process bridge refused calls during a primary-session gap. */
 	| "process-bridge-unavailable"
 	/**
@@ -2938,6 +2956,19 @@ export function incrementDegradationCount(record: DegradationRecord): boolean {
 }
 
 /**
+ * The row's `filePath` names a file only when the subject carries one. A
+ * composite `<file>\0<key>` subject is an IDENTITY, not a path: `realpath`
+ * refuses the NUL byte, the identity walk tallies a `path-identity-fallback`
+ * the filesystem never produced, and `pilens_health` then reports a fault (an
+ * unreadable ancestor or a cyclic link) that did not happen (#6005). The whole
+ * subject still rides in `metadata.subject`, so nothing is lost.
+ */
+function subjectFilePath(subject: string): string {
+	const separator = subject.indexOf("\0");
+	return separator === -1 ? subject : subject.slice(0, separator);
+}
+
+/**
  * Persist the accepted ledger mutation through the existing rotated NDJSON
  * latency stream. `logLatency` owns the timestamp, PID, serialization, secret
  * redaction, and write queue. The subject and kind were already bounded by the
@@ -2954,7 +2985,7 @@ function logDurableDegradation(
 	logLatency({
 		type: "phase",
 		phase: "degradation_ledger",
-		filePath: subject,
+		filePath: subjectFilePath(subject),
 		durationMs: 0,
 		metadata: {
 			...boundedMetadata,
@@ -3168,6 +3199,22 @@ export function getDegradationSummary(): DegradationGroup[] {
 			],
 		});
 	}
+	const ignoreFileFailure = getProbeHomeIgnoreFileFailure();
+	if (ignoreFileFailure) {
+		summary.push({
+			kind: "probe-home-ignore-file-failed",
+			count: 1,
+			droppedCount: 0,
+			latestReasons: [
+				{
+					subject: truncateForLedger(ignoreFileFailure.probeHome),
+					reason: truncateForLedger(
+						`could not create the probe home or its .gitignore (${ignoreFileFailure.code})`,
+					),
+				},
+			],
+		});
+	}
 	return summary;
 }
 
@@ -3227,6 +3274,7 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	"data_dir_migrated",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
+	"instance-registry-child-removal-deferred",
 	"instance-registry-deregister-landed",
 	// #3813: a part the cap cut was kept pending for the next turn, which is
 	// the cap and its re-offer working together; the agent's message carries

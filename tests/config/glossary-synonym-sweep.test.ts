@@ -350,7 +350,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 17 -> 23 (#5891 r7): the same entry records the PATH binary its flight
 		// probed (`probedPath`) and resets itself when PATH names another; the
 		// cwd-keyed memo that held this outside the checker is gone.
-		"clients/dispatch/runners/utils/runner-helpers.ts": 23,
+		// 23 -> 24 (#6118): the flight's first-use budget reads the entry's latch
+		// outcome (`cache.latch.getOutcome()`) at flight start — the same
+		// per-cwd availability state the entry already owns.
+		"clients/dispatch/runners/utils/runner-helpers.ts": 24,
 		"clients/dispatch/runners/yaml-rule-parser.ts": 6,
 		"clients/installer/index.ts": 8,
 		"clients/lsp/inferred-project.ts": 4,
@@ -1628,7 +1631,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `markdownlintConfigBase`, so the `path.dirname` of the config is gone.
 		"clients/pipeline.ts": 25,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
-		"clients/probe-home-state.ts": 12,
+		// 12 -> 14 (#6128): create and check the probe home's ignore file.
+		"clients/probe-home-state.ts": 14,
 		"clients/project-changes.ts": 5,
 		"clients/project-conventions.ts": 5,
 		"clients/project-diagnostics/cache.ts": 4,
@@ -2180,7 +2184,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 34 -> 37 (#5097): the already-aborted guard and the abort branch of
 		// `pullDiagnosticSource` return the same `{ status: "unavailable" }`, and
 		// the aborted wait reads the pull outcome's `status` once more.
-		"clients/lsp/client.ts": 37,
+		// 37 -> 35 (#6114): one guard handles a direct reply before abort and pull-only checks.
+		"clients/lsp/client.ts": 35,
 		"clients/lsp/edits.ts": 1,
 		"clients/lsp/index.ts": 4,
 		"clients/lsp/launch.ts": 1,
@@ -2225,7 +2230,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 4 -> 3 (#4907): shouldWarmLspOnRead no longer tests the warm entry's
 		// `warming` status, so a stale warming entry expires like a ready one.
 		"clients/runtime-coordinator.ts": 3,
-		"clients/runtime-turn.ts": 6,
+		// 6 -> 7 (#6105 F3): the turn-end drain reads a settled deferred
+		// result's `status` once to render the skip-cause note.
+		"clients/runtime-turn.ts": 7,
 		// 25 -> 24 (#5289): the deleted sync `isCommandAvailable` read the spawn
 		// result's exit `status` once.
 		// 24 -> 23 (#5410 S5): the deleted sync `findCommand` read it once.

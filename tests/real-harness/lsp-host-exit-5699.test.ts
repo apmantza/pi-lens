@@ -1,5 +1,5 @@
 // flake-shape: real-process-spawn — the subject is which processes outlive a real pi process when it quits or crashes: pi's own quit path (session_shutdown, then process.exit), the extension's exit listeners, a language server in its own process group, and the next session's start-time reaper, none of which an in-process tier runs.
-// flake-shape: ungoverned-wait-for — the server is pi's child and, once pi is gone, nobody's; its start shows only as the pid file it writes, its death only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker only as a sessionstart.log line, none of which exposes an awaitable, and each poll is bounded by its own timeout.
+// flake-shape: ungoverned-wait-for — the server is pi's child and, once pi is gone, nobody's; its start shows only as the pid file it writes, its death only as its pid going away, the settle's heartbeat only as the row it rewrites, the next session's vanished marker only as a sessionstart.log line, and the stall hold only as the events file the fixture writes, none of which exposes an awaitable, and each poll is bounded by its own timeout.
 /**
  * #5699: a language server that ignores stdin EOF and SIGTERM must be gone
  * after a pi quit, and a quit that cannot confirm the death must leave the
@@ -201,8 +201,31 @@ function registryRows(home: string): RegistryRow[] {
 	}
 }
 
+/** #6132 F3: the stall fixture's recorded hold/quit/release events. The
+ *  `*Ns` fields are monotonic process-clock tokens (ns) from the pi process;
+ *  the `*At` fields are wall-clock, for reading a red run. */
+interface StallEvents {
+	holdEnteredAt: number;
+	holdEnteredNs: string;
+	quitStartedAt: number;
+	quitStartedNs: string;
+	releasedAt: number;
+	releasedNs: string;
+	releaseCause: string;
+}
+
+function stallEventsFile(home: string): string {
+	return path.join(home, "stall-registry-events.json");
+}
+
+function readStallEvents(home: string): StallEvents {
+	return JSON.parse(
+		fs.readFileSync(stallEventsFile(home), "utf-8"),
+	) as StallEvents;
+}
+
 /** pi quits: the server is gone and pi's row is gone with it. */
-async function quitOutcome() {
+async function quitOutcome(stallRegistry = false) {
 	const ws = stubbornHome();
 	const pids = await withRealPi(
 		{
@@ -212,9 +235,37 @@ async function quitOutcome() {
 			project: ws.project,
 			env: ENV,
 			args: ARGS,
+			extensions: stallRegistry
+				? [
+						path.join(
+							realHarnessFixtureRoot,
+							FIXTURE,
+							"stall-registry-extension.mjs",
+						),
+					]
+				: [],
 		},
 		async (pi) => {
 			const launched = await launchServer(pi, ws.pidFile);
+			if (stallRegistry) {
+				await pi.prompt("/real-harness-stall-registry");
+				// #6132 F3: the prompt response is prompt preflight, not the
+				// command handler's completion. Wait for the fixture's recorded
+				// hold before quitting, so the quit trigger lands inside the
+				// hold instead of racing it.
+				await vi.waitFor(
+					() => {
+						if (!fs.existsSync(stallEventsFile(ws.home)))
+							throw new Error("the stall hold has not been recorded yet");
+						const recorded = JSON.parse(
+							fs.readFileSync(stallEventsFile(ws.home), "utf-8"),
+						) as Partial<StallEvents>;
+						if (recorded.holdEnteredNs === undefined)
+							throw new Error("the stall hold has not been recorded yet");
+					},
+					{ timeout: 30_000, interval: 25 },
+				);
+			}
 			await pi.quit();
 			return launched;
 		},
@@ -222,6 +273,7 @@ async function quitOutcome() {
 	return {
 		serverSurvives: await survives(pids.server, DEATH_WAIT_MS),
 		hostRowLeft: registryRows(ws.home).some((row) => row.pid === pids.host),
+		stallEvents: stallRegistry ? readStallEvents(ws.home) : undefined,
 	};
 }
 
@@ -271,6 +323,24 @@ describe.runIf(process.platform !== "win32")(
 				serverSurvives: false,
 				hostRowLeft: false,
 			});
+		}, 180_000);
+
+		it("drops pi's row when a heartbeat holds the lock at quit (#6081)", async () => {
+			const outcome = await quitOutcome(true);
+			expect(outcome.serverSurvives).toBe(false);
+			expect(outcome.hostRowLeft).toBe(false);
+			// #6132 F3: the hold covers the quit trigger every run — it began
+			// before the quit start and the release followed it. The orderings
+			// are strict on the fixture's monotonic process clock.
+			expect(outcome.stallEvents).toBeDefined();
+			const events = outcome.stallEvents as StallEvents;
+			expect(events.releaseCause).toBe("quit-start");
+			expect(BigInt(events.holdEnteredNs)).toBeLessThan(
+				BigInt(events.quitStartedNs),
+			);
+			expect(BigInt(events.quitStartedNs)).toBeLessThan(
+				BigInt(events.releasedNs),
+			);
 		}, 180_000);
 
 		it("keeps an unconfirmed quit's row for the next session to reap", async () => {
@@ -403,6 +473,27 @@ describe.runIf(process.platform === "win32")(
 					serverSurvives: false,
 					hostRowLeft: false,
 				});
+			},
+			scaledTestTimeout(180_000),
+		);
+
+		it(
+			"drops pi's row when a heartbeat holds the lock at quit (#6081)",
+			async () => {
+				const outcome = await quitOutcome(true);
+				expect(outcome.serverSurvives).toBe(false);
+				expect(outcome.hostRowLeft).toBe(false);
+				// #6132 F3: the hold covers the quit trigger every run; the
+				// orderings are strict on the fixture's monotonic process clock.
+				expect(outcome.stallEvents).toBeDefined();
+				const events = outcome.stallEvents as StallEvents;
+				expect(events.releaseCause).toBe("quit-start");
+				expect(BigInt(events.holdEnteredNs)).toBeLessThan(
+					BigInt(events.quitStartedNs),
+				);
+				expect(BigInt(events.quitStartedNs)).toBeLessThan(
+					BigInt(events.releasedNs),
+				);
 			},
 			scaledTestTimeout(180_000),
 		);

@@ -85,16 +85,19 @@ const OPS = [
 ];
 
 for (const fx of fixtures) {
-	const { absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
-		initLSPConfig,
-		repoRoot,
-		tmpPrefix: "caps-lsp-",
-	});
+	let cleanup;
 	try {
 		if (install && ensureTool) {
 			for (const t of fx.tools ?? [])
 				await ensureTool(t).catch(() => undefined);
 		}
+		// #6129 DfYeO: command resolution belongs to this row's error handler.
+		let absFile;
+		({ absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+			initLSPConfig,
+			repoRoot,
+			tmpPrefix: "caps-lsp-",
+		}));
 		if (!lsp.supportsLSP(absFile)) {
 			continue;
 		}
@@ -128,7 +131,7 @@ for (const fx of fixtures) {
 		unavailable.add(fx.serverHint ?? fx.lang);
 		console.error(`[${fx.lang}] error: ${e?.message ?? e}`);
 	} finally {
-		cleanup();
+		cleanup?.();
 	}
 }
 

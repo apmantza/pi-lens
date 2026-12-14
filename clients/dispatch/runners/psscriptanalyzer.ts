@@ -5,6 +5,7 @@ import {
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { incrementDegradationCount } from "../../degradation-ledger.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { safeSpawnAsync, type SpawnResult } from "../../safe-spawn.js";
 import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { probeToolAsync } from "../../tool-probe.js";
@@ -48,6 +49,25 @@ $results | ConvertTo-Json -Depth 3 -Compress
 `.trim();
 
 const PS_TIMEOUT_MS = 30000;
+
+/** The interpreter candidates the serial search walks, in order (#1490). */
+const PS_CMD_CANDIDATES = ["pwsh", "powershell"] as const;
+
+/**
+ * The budget a probe spawned NOW actually runs under: safe-spawn enforces
+ * the earlier of `timeout` (PS_TIMEOUT_MS) and the absolute `deadlineAt`,
+ * floored at 0 — the contract the serial-search test double honours. Once
+ * the serial search has spent part of the wall, the enforced ceiling is the
+ * remaining wall, and the decision record must name what was enforced
+ * (#6130 CRvP: every probe row used to name the configured 30 s the wall
+ * had capped).
+ */
+function enforcedProbeBudgetMs(availabilityDeadlineAt: number): number {
+	return Math.max(
+		0,
+		Math.min(PS_TIMEOUT_MS, availabilityDeadlineAt - Date.now()),
+	);
+}
 
 /**
  * PowerShell spawns go through `safeSpawnAsync` (#1490).
@@ -115,6 +135,13 @@ let psCmd: string | null = null;
 function notePsDecision(
 	latch: ReturnType<typeof createAvailabilityLatch>,
 	tool: string,
+	/**
+	 * The budget THIS verdict's work ran under — the enforced ceiling, not
+	 * the configured constant (#6130 CRvP). The probe sites draw it at their
+	 * probe; the analysis pass passes PS_TIMEOUT_MS, because its spawn
+	 * carries no deadline and 30 s is what it enforces.
+	 */
+	budgetMs: number,
 	verdict:
 		| { available: true; elapsedMs: number; hostStallMs: number }
 		| {
@@ -142,7 +169,7 @@ function notePsDecision(
 		classifiedBy: "probe",
 		hostStallMs: verdict.hostStallMs,
 		...(retryAfterMs !== undefined && { retryAfterMs }),
-		budgetMs: PS_TIMEOUT_MS,
+		budgetMs,
 	});
 }
 
@@ -170,10 +197,28 @@ export function resetPsScriptAnalyzerAvailability(): void {
  * loop only concludes "missing" when every candidate answered with a durable
  * failure. One transient candidate makes the whole verdict transient, and the
  * next turn after the cooldown probes again.
+ *
+ * #6130 R3b: the serial pwsh/powershell search shares ONE wall deadline with
+ * the module probe (the dart-analyze seam, drawn in `run`), passed down as
+ * safe-spawn's `deadlineAt`: the earlier of `timeout` and `deadlineAt` wins,
+ * so a candidate spends at most the remaining wall instead of a fresh
+ * PS_TIMEOUT_MS.
  */
-async function resolvePowerShellCmd(): Promise<string | null> {
+async function resolvePowerShellCmd(
+	availabilityDeadlineAt: number,
+): Promise<string | null> {
 	const memo = psCmdLatch.read();
 	if (memo !== null) return memo ? psCmd : null;
+
+	// #6130 CRvP: the budget the WHOLE search was measured against — the
+	// wall remaining at the search's start, capped by the candidates'
+	// configured timeouts adding up. The aggregate row names it the way the
+	// toolchain sweep names its sweep budget (one search-level number beside
+	// the summed elapsed), never the per-probe constant the wall capped.
+	const searchBudgetMs = Math.min(
+		PS_CMD_CANDIDATES.length * PS_TIMEOUT_MS,
+		Math.max(0, availabilityDeadlineAt - Date.now()),
+	);
 
 	// Rank what the candidates said, rather than collapsing every failure to
 	// "not-found" (#1490 review). A stall outranks everything: it means we never
@@ -191,13 +236,19 @@ async function resolvePowerShellCmd(): Promise<string | null> {
 	} | null = null;
 	let elapsedTotalMs = 0;
 	let stallTotalMs = 0;
-	for (const candidate of ["pwsh", "powershell"]) {
+	for (const candidate of PS_CMD_CANDIDATES) {
 		const sampler = startHostStallSampler();
 		const startedAt = Date.now();
+		// Drawn at the probe: the ceiling safe-spawn will enforce for it.
+		const probeBudgetMs = enforcedProbeBudgetMs(availabilityDeadlineAt);
 		const result = await probeToolAsync(
 			candidate,
 			["-NoProfile", "-NonInteractive", "-Command", "exit 0"],
-			{ timeout: PS_TIMEOUT_MS, resourceLabel: "psscriptanalyzer" },
+			{
+				timeout: PS_TIMEOUT_MS,
+				deadlineAt: availabilityDeadlineAt,
+				resourceLabel: "psscriptanalyzer",
+			},
 		);
 		const hostStallMs = sampler.stop();
 		const elapsedMs = Date.now() - startedAt;
@@ -205,7 +256,7 @@ async function resolvePowerShellCmd(): Promise<string | null> {
 		stallTotalMs += hostStallMs;
 		if (!result.error && result.status === 0) {
 			psCmd = candidate;
-			notePsDecision(psCmdLatch, "powershell", {
+			notePsDecision(psCmdLatch, "powershell", probeBudgetMs, {
 				available: true,
 				elapsedMs,
 				hostStallMs,
@@ -223,7 +274,7 @@ async function resolvePowerShellCmd(): Promise<string | null> {
 			outcome: "missing" as AvailabilityOutcome,
 			cause: "not-found" as AvailabilityCause,
 		};
-	notePsDecision(psCmdLatch, "powershell", {
+	notePsDecision(psCmdLatch, "powershell", searchBudgetMs, {
 		available: false,
 		outcome: verdict.outcome,
 		cause: verdict.cause,
@@ -246,7 +297,10 @@ function moduleVerdict(cmd: string): AvailabilityVerdict {
 	};
 }
 
-async function checkModuleAvailable(cmd: string): Promise<boolean> {
+async function checkModuleAvailable(
+	cmd: string,
+	availabilityDeadlineAt: number,
+): Promise<boolean> {
 	let latch = psAnalyzerLatchByCmd.get(cmd);
 	if (!latch) {
 		latch = createAvailabilityLatch();
@@ -257,6 +311,8 @@ async function checkModuleAvailable(cmd: string): Promise<boolean> {
 
 	const sampler = startHostStallSampler();
 	const startedAt = Date.now();
+	// Drawn at the probe: the ceiling safe-spawn will enforce for it.
+	const probeBudgetMs = enforcedProbeBudgetMs(availabilityDeadlineAt);
 	const result = await probeToolAsync(
 		cmd,
 		[
@@ -265,12 +321,16 @@ async function checkModuleAvailable(cmd: string): Promise<boolean> {
 			"-Command",
 			"if (Get-Module -ListAvailable PSScriptAnalyzer) { exit 0 } else { exit 1 }",
 		],
-		{ timeout: PS_TIMEOUT_MS, resourceLabel: "psscriptanalyzer" },
+		{
+			timeout: PS_TIMEOUT_MS,
+			deadlineAt: availabilityDeadlineAt,
+			resourceLabel: "psscriptanalyzer",
+		},
 	);
 	const hostStallMs = sampler.stop();
 	const elapsedMs = Date.now() - startedAt;
 	if (!result.error && result.status === 0) {
-		notePsDecision(latch, "psscriptanalyzer", {
+		notePsDecision(latch, "psscriptanalyzer", probeBudgetMs, {
 			available: true,
 			elapsedMs,
 			hostStallMs,
@@ -296,7 +356,7 @@ async function checkModuleAvailable(cmd: string): Promise<boolean> {
 		outcome = "transient";
 		cause = "probe-rejected";
 	}
-	notePsDecision(latch, "psscriptanalyzer", {
+	notePsDecision(latch, "psscriptanalyzer", probeBudgetMs, {
 		available: false,
 		outcome,
 		cause,
@@ -361,10 +421,19 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 	skipTestFiles: false,
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
-		const cmd = await resolvePowerShellCmd();
+		// #6130 R3b: ONE wall deadline for the whole serial availability
+		// search (pwsh, then powershell, then the module probe), drawn once
+		// and passed down through safe-spawn's `deadlineAt` — the dart-analyze
+		// seam the R3 serial searches use. Each raw probe otherwise restarts a
+		// fresh PS_TIMEOUT_MS (30 s): a slow-rejecting pwsh plus a hanging
+		// powershell ran 60 s against the 10 s tool_result_edit wall, so the
+		// first edit's skip verdict rendered only after the wall abandoned it.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
+		const cmd = await resolvePowerShellCmd(availabilityDeadlineAt);
 		if (!cmd) return toolAbsentSkip(ctx.cwd);
 
-		if (!(await checkModuleAvailable(cmd))) {
+		if (!(await checkModuleAvailable(cmd, availabilityDeadlineAt))) {
 			return toolAbsentSkip(ctx.cwd, { verdict: moduleVerdict(cmd) });
 		}
 
@@ -427,7 +496,7 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 					outcome = "transient";
 					cause = "probe-rejected";
 				}
-				notePsDecision(execLatch, "psscriptanalyzer-exec", {
+				notePsDecision(execLatch, "psscriptanalyzer-exec", PS_TIMEOUT_MS, {
 					available: false,
 					outcome,
 					cause,
@@ -471,7 +540,7 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 					outcome = "transient";
 					cause = "probe-rejected";
 				}
-				notePsDecision(execLatch, "psscriptanalyzer-exec", {
+				notePsDecision(execLatch, "psscriptanalyzer-exec", PS_TIMEOUT_MS, {
 					available: false,
 					outcome,
 					cause,
@@ -491,7 +560,7 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 			// `-File` ran and exited 0: direct proof it works. Log the decision
 			// once (memoized by the latch) rather than on every save.
 			if (execLatch.read() === null) {
-				notePsDecision(execLatch, "psscriptanalyzer-exec", {
+				notePsDecision(execLatch, "psscriptanalyzer-exec", PS_TIMEOUT_MS, {
 					available: true,
 					elapsedMs,
 					hostStallMs,

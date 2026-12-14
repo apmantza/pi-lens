@@ -278,3 +278,17 @@ Not modelled:
   so the harm needs the process to live on, which is what a replacement
   does;
 - `writeRegistryWithRetry`'s re-read loop.
+
+## Quit deadline (#6081)
+
+`QuitExitBudget` extends the #6099 budget probe with a child-exit callback
+that arrives after the drain. `Quit6081Shared` passes `QuitBound`, `CleanQuit`,
+and `ExpiryRecorded`. `Quit6081TwoDeadlines` violates `QuitBound` when the
+exit listener starts a fresh wait. `Quit6081LateRemoval` violates `CleanQuit`
+when a child-exit callback starts another registry write after the join.
+Two ticks abstract the 500 ms quit budget. Child death confirmation and crash
+retention remain the instance-reaper model's concerns; mixed builds retain
+their existing callbacks and are outside this model.
+
+The quit model's `entry` means a row proven to belong to the host. Conservative
+identity refusal remains outside that model and has a physical-exit test.

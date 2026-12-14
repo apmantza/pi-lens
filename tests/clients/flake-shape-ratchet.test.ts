@@ -225,6 +225,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is wall-clock only (super-linear ast-grep rule YAML language extraction); a fake clock measures nothing",
 	},
+	"elapsed-time-assertion:clients/instance-registry-quit.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
+	},
+
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -1052,6 +1058,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// persist registrations through the production cross-process lock; an
 	// in-process double cannot reproduce the race, and serialization prevents
 	// it from overlapping the timing-sensitive occupancy sampler.
+	"real-process-spawn:clients/instance-registry-quit.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6081 proves physical exit-listener cleanup with a pinned real Node child; a mock cannot execute process exit",
+	},
 	"real-process-spawn:clients/instance-registry-race.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -1455,6 +1466,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"real gitignore rules and index entries decide shadow files outside the test process",
+	},
+	"real-process-spawn:config/global-dir-probe-redirect.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the regression uses Git itself to initialize a temporary checkout and report its untracked files after the real probe logger flushes; a filesystem assertion cannot tell whether Git ignores those files",
 	},
 	"real-process-spawn:config/heavy-advisory-gate-workflow.test.ts": {
 		detector: "real-process-spawn",
@@ -2052,6 +2068,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"git resolves core.hooksPath per worktree at its own process boundary; the real script and husky binary are the subject",
 	},
+	// #6129 F7: the defect is the CLI handshake phase's own process abort —
+	// one row's FixtureCommandResolutionError exiting 2 before shutdown,
+	// census and report — and only the real entry point shows that exit code
+	// and the missing report.
+	"real-process-spawn:scripts/smoke-tools-handshake-per-row.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the handshake phase's process abort (exit 2, skipped census and report) is the subject; no in-process call is the script under test",
+	},
 	// 2026-09-06 (#2369): the fixture-ordering defect (an earlier LSP_FIXTURES
 	// entry registering a foreign session root, declining a later one) lives
 	// in the CLI's own module-load order; only a real child process is the
@@ -2426,7 +2451,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"ungoverned-wait-for:real-harness/lsp-host-exit-5699.test.ts": {
 		detector: "ungoverned-wait-for",
 		reason:
-			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout",
+			"#5699: the server's start shows only as the pid file it writes, its death after pi quits only as its pid going away, the settle's heartbeat only as the row it rewrites, and the next session's vanished marker (#5733 r4) only as a sessionstart.log line; none exposes an awaitable, and each poll is bounded by its own timeout. #6132 F3: the stall hold likewise exposes no awaitable — the quit trigger must wait for the fixture's recorded hold file before pi.quit(), bounded by its own 30 s timeout",
 	},
 	"ungoverned-wait-for:support/mock-session-teardown.ts": {
 		detector: "ungoverned-wait-for",

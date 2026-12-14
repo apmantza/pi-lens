@@ -652,6 +652,8 @@ export const wallClockBudgetInclude = [
 	// real-spawn race in the fully serialized phase so it cannot overlap the
 	// timing-sensitive occupancy sampler; the investigation estimates ~4 s
 	// of serial cost.
+	// #6081: physical exit and referenced timer liveness need real child processes.
+	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
@@ -901,6 +903,8 @@ export const wallClockBudgetInclude = [
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
+	// #6128: real Git status decides whether the redirected logs are untracked.
+	"tests/config/global-dir-probe-redirect.test.ts",
 	// #3926: the real `Record Windows Vitest outcome` bash block is executed at
 	// its true process boundary under GitHub's bash flags (a fixture Node
 	// program runs under the real `node`; no PATH/delimiter/executable mock),
@@ -1169,6 +1173,10 @@ export const wallClockBudgetInclude = [
 	"tests/scripts/seed-matrix-from-bot-branch-real-git.test.ts",
 	// #3674: real git worktrees and the real hook script (flake-shape admission).
 	"tests/scripts/setup-git-hooks.test.ts",
+	// #6129 F7: the handshake phase's one-named-failed-row contract lives in
+	// the CLI's own exit code, report and census write; only a real child
+	// process is the script under test (flake-shape admission).
+	"tests/scripts/smoke-tools-handshake-per-row.test.ts",
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",

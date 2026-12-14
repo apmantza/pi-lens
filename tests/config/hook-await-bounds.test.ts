@@ -2530,7 +2530,13 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// A `bounded()` here would be a wall-clock-only bound with no signal, which
 	// `BoundedOptions.signal` exists to refuse.
 	// #5851: +1 for resolveBoundPathToolCommand's bound-path probe (bounded by probeTimeout; no hook signal on runAutofix per #2523 AC4).
-	"clients/dispatch/runners/utils/runner-helpers.ts": 31,
+	// #6130 fold: 31 -> 33. The availability flight closure awaits its probe
+	// spawn in place of returning the bare promise, so the flight can hand the
+	// shared entry the budget and deadline it enforced. The spawn was already
+	// awaited through single-flight before this fold; no new unbounded work
+	// joins the hook path — the count rises because the await is now explicit in
+	// this module, and the spawn carries its own host-side timeout (#2523 AC4).
+	"clients/dispatch/runners/utils/runner-helpers.ts": 33,
 	// #5087: the edit's re-measure plus its one default-branch read (9 in
 	// all; 10 -> 9 when the first touch took its table from the analyzer's
 	// own measure, #5443 review F6). Its awaits are the shared parser (init,
@@ -3249,6 +3255,12 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 				"session_start wall budget still bounds the best-effort alias stamp, and " +
 				"the required signal field makes this absence an explicit decision.",
 		},
+	"call:clients/instance-registry.ts#settleRegistryWritesBeforeExit:8d9498e9~d9d299b0":
+		{
+			work: "outlives:registry mutation tail owns pending writes after the quit wait ends",
+			signal:
+				"`undefined` is intentional: pi quit has no caller abort signal. This join spends only the shared shutdown deadline; expiry retains recovery evidence and records the abandoned wait.",
+		},
 	"call:clients/lsp/index.ts#LSPService:4da1e4ca~3228bbca": {
 		work: "pure-read",
 		signal:
@@ -3641,8 +3653,8 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 				"always live, and timeout falls back to raw findings so security findings " +
 				"remain blockers.",
 		},
-	"call:index.ts#activateExtension:8d9498e9~d5ee5018": {
-		work: "outlives:flushAllNdjsonWriters (the flush completes on its own at shutdown)",
+	"call:index.ts#activateExtension:8d9498e9~f95394bd": {
+		work: "outlives:registry mutation tail and NDJSON writers own their pending writes after the shared quit deadline",
 		signal:
 			"`undefined` is intentional: pi provides no caller abort signal for " +
 			"session_shutdown. The handler returns this promise to pi, which awaits " +

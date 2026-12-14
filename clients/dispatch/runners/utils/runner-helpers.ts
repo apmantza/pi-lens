@@ -817,6 +817,36 @@ type AvailabilityCache = {
 /** Longest probe output kept for a rejected binary, chars from the end. */
 const REJECTED_OUTPUT_CHARS = 2000;
 
+/**
+ * The warm probe budget for a version probe with no explicit caller override,
+ * ms. A warm binary answers in a fraction of it; the budget is a ceiling, not
+ * a wait.
+ */
+const DEFAULT_PROBE_BUDGET_MS = 5_000;
+
+/**
+ * #6118: the FIRST-USE probe budget, ms. A cold first spawn of a present
+ * binary pays the host's first-launch cost (on the cold Windows image the
+ * first `helm version --short` took 5268 ms against the 5 s warm budget, run
+ * 48778726118, and read `transient cause=probe-timeout`), so the flight whose
+ * latch has never recorded gets 8 s — ~1.5x the observed cold floor, paid
+ * once per (cwd, tool). An explicit caller `probeTimeout` is never clobbered;
+ * a transient verdict's cooldown retries keep the warm budget; a typed ENOENT
+ * spends none of it (the spawn fails at once whatever the ceiling).
+ *
+ * The ceiling stays BELOW the blocking edit wall
+ * (`HOOK_WALL_BUDGET_MS.tool_result_edit`, 10 s): the availability probe
+ * runs inside that wall, and a budget that outlives it can never answer the
+ * turn — the wall abandons the wait first and the host receives the bare
+ * write result with no skip reason, while an honest `probe did not finish`
+ * needs the verdict rendered before the wall expires (round-2 red:
+ * `tests/real-harness/clean-verdict.test.ts`, the 40 s hanging probe). The
+ * ~2 s the budget leaves inside the wall cover the verdict render and the
+ * hook's remaining awaits; raising the constant above the wall re-arms that
+ * test.
+ */
+const FIRST_USE_PROBE_BUDGET_MS = 8_000;
+
 export interface AvailabilityCheckerOptions {
 	probeTimeout?: number;
 	fastPath?: (cwd: string) => string | null | Promise<string | null>;
@@ -953,9 +983,11 @@ const availabilityGeneration = createGenerationSource("dispatch-availability");
 export const getDispatchAvailabilityGeneration = (): number =>
 	availabilityGeneration.current();
 
-const checkerProbeFlights = createAvailabilityProbeFlight<
-	Awaited<ReturnType<typeof safeSpawnAsync>>
->({ generation: getDispatchAvailabilityGeneration });
+const checkerProbeFlights = createAvailabilityProbeFlight<{
+	result: Awaited<ReturnType<typeof safeSpawnAsync>>;
+	budgetMs: number;
+	deadlineAt: number;
+}>({ generation: getDispatchAvailabilityGeneration });
 
 export function recordAvailabilityProbeOverrun(
 	tool: string,
@@ -1307,7 +1339,7 @@ export function createAvailabilityChecker(
 	versionArgs: string[] = ["--version"],
 	options: AvailabilityCheckerOptions = {},
 ): {
-	isAvailableAsync: (cwd?: string) => Promise<boolean>;
+	isAvailableAsync: (cwd?: string, deadlineAt?: number) => Promise<boolean>;
 	getCommand: (cwd?: string) => string | null;
 	getOutcome: (cwd?: string) => AvailabilityOutcome | null;
 	getVerdict: (cwd?: string) => AvailabilityVerdict;
@@ -1429,6 +1461,7 @@ export function createAvailabilityChecker(
 		resolvedCwd: string,
 		verdict: AvailabilityVerdictNote,
 		publishes: boolean,
+		budgetMs: number,
 	): void {
 		let retryAfterMs: number | undefined;
 		if (publishes) {
@@ -1480,13 +1513,16 @@ export function createAvailabilityChecker(
 					hostStallMs: verdict.hostStallMs,
 				}),
 				...(retryAfterMs !== undefined && { retryAfterMs }),
-				budgetMs: options.probeTimeout ?? 5000,
+				budgetMs,
 			},
 			resolvedCwd,
 		);
 	}
 
-	async function isAvailableAsync(cwd?: string): Promise<boolean> {
+	async function isAvailableAsync(
+		cwd?: string,
+		outerDeadlineAt?: number,
+	): Promise<boolean> {
 		ensureCurrentGeneration();
 		const resolvedCwd = cwd || process.cwd();
 		const cache = getCache(resolvedCwd);
@@ -1537,6 +1573,27 @@ export function createAvailabilityChecker(
 
 		const promiseGeneration = checkerGeneration;
 		let promise: Promise<boolean>;
+		// #6118: the budget THIS flight probes under, decided once at its start.
+		// `getOutcome() === null` is the latch's "never recorded" state — the
+		// first use — and only that: a transient verdict's cooldown retry reads
+		// `transient` here and keeps the warm budget, and an explicit caller
+		// `probeTimeout` outranks both. The resets above (a replaced trust, a
+		// re-bound PATH, removed-binary feedback) have already cleared the latch,
+		// so a re-probe of a changed entry reads as a first use, which it is.
+		const selectedProbeBudgetMs =
+			options.probeTimeout ??
+			(cache.latch.getOutcome() === null
+				? FIRST_USE_PROBE_BUDGET_MS
+				: DEFAULT_PROBE_BUDGET_MS);
+		const probeBudgetMs =
+			outerDeadlineAt === undefined
+				? selectedProbeBudgetMs
+				: Math.min(
+						selectedProbeBudgetMs,
+						Math.max(0, outerDeadlineAt - Date.now()),
+					);
+		let enforcedProbeBudgetMs = probeBudgetMs;
+		let probeDeadlineAt = outerDeadlineAt;
 		// Whether this flight is still the current one for its key. A trust
 		// change replaces it in the table with a newer flight (#4776); once
 		// replaced, nothing it settles may reach the shared entry (#5595 B1).
@@ -1546,6 +1603,7 @@ export function createAvailabilityChecker(
 				resolvedCwd,
 				verdict,
 				inFlightByCwd.get(key)?.promise === promise,
+				enforcedProbeBudgetMs,
 			);
 		promise = (async () => {
 			const fastPath = await options.fastPath?.(resolvedCwd);
@@ -1664,24 +1722,41 @@ export function createAvailabilityChecker(
 				try {
 					const shared = checkerProbeFlights.run(
 						`checker:${command}|${versionArgs.join("|")}|${key}|${trustGeneration}|${checkerFlightGeneration}|${windowsExt}|${cmd}|${JSON.stringify(Object.entries(env ?? {}).sort(([a], [b]) => compareOrdinal(a, b)))}`,
-						() =>
-							// A bare PATH-only probe goes through the cwd-less probe seam
-							// (#2894): nothing it answers is read out of a project.
-							options.pathOnly
-								? probeToolAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+						async () => {
+							const deadlineAt = probeDeadlineAt ?? Date.now() + probeBudgetMs;
+							// The spawn draws the SMALLER of the selected budget and
+							// the remaining outer deadline: an outer wall deadline is
+							// the ceiling the whole check fits under, not a larger
+							// budget of its own — without the min, a wall-bound caller
+							// (dart-analyze's 10 s edit wall) hands the probe the full
+							// wall and spends the margin the first-use budget exists to
+							// keep (#6130 F3). The flight returns the timeout it
+							// enforced, so every joiner's record names the budget the
+							// flight actually enforced.
+							const remainingMs = Math.max(
+								0,
+								Math.min(probeBudgetMs, deadlineAt - Date.now()),
+							);
+							const result = options.pathOnly
+								? await probeToolAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										...(env !== undefined && { env }),
 										input: "",
 									})
-								: safeSpawnAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+								: await safeSpawnAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										cwd: resolvedCwd,
 										env,
 										input: "",
-									}),
+									});
+							return { result, budgetMs: remainingMs, deadlineAt };
+						},
 					);
 					probeJoined = shared.joined;
-					result = await shared.promise;
+					const flight = await shared.promise;
+					enforcedProbeBudgetMs = flight.budgetMs;
+					probeDeadlineAt ??= flight.deadlineAt;
+					result = flight.result;
 				} finally {
 					hostStallMs = stallSampler.stop();
 				}
@@ -1690,7 +1765,7 @@ export function createAvailabilityChecker(
 					command,
 					resolvedCwd,
 					elapsedMs,
-					options.probeTimeout ?? 5000,
+					enforcedProbeBudgetMs,
 					result.failure,
 				);
 

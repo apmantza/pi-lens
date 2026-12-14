@@ -13,10 +13,12 @@
  */
 import {
 	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
+	CI_JOB_NAMES,
 	isGatingCheckName,
 	resolveLatestByName,
 	resolveTriggerAdvisoryNames,
 	shardAggregateName,
+	TLA_SHARD_PATTERN,
 } from "./ci-checks.mjs";
 
 // #3920 item 3: a required job's recent runtime against its `timeout-minutes`.
@@ -138,7 +140,10 @@ export function jobCapEntries(doc, file, escapeRegExp) {
 			jobId,
 			name,
 			capMinutes: cap,
-			pattern: checkNamePattern(name, escapeRegExp),
+			pattern:
+				name === CI_JOB_NAMES.TLA_CHECKS
+					? TLA_SHARD_PATTERN
+					: checkNamePattern(name, escapeRegExp),
 			gate,
 			producerNames:
 				gate && jobId !== "ci-gate"

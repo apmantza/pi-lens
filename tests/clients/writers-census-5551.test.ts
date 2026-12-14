@@ -585,6 +585,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "no-write",
 		why: 'import("node:fs") type annotations',
 	},
+	"clients/probe-home-state.ts": {
+		sites: 2,
+		cls: "state",
+		why: "creates the redirected log directory and exclusively creates its own .gitignore, not project source (#6128)",
+	},
 	"clients/project-changes.ts": {
 		sites: 4,
 		cls: "state",
