@@ -656,14 +656,23 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 
 	it("parses RSS (WorkingSetSize) from the CIM output; first tick reports cpu 0", async () => {
 		// One row per pid: pid, workingSet, kernel100ns, user100ns, creationDate.
-		fakeSpawn = () =>
+		const spawn = vi.fn(() =>
 			makeFakeChild({
 				stdout:
 					"111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n222\t8192\t0\t0\t2026-08-30T00:00:01Z\r\n",
 				code: 0,
-			});
+			}),
+		);
+		fakeSpawn = spawn;
 
 		const result = requireMap(await sampleProcesses([111, 222]));
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(
+			expect.any(String),
+			expect.arrayContaining([
+				expect.stringContaining("WHERE ProcessId=111 OR ProcessId=222"),
+			]),
+			expect.any(Object),
+		);
 		expect(result.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
 		expect(result.get(222)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
 	});
@@ -775,18 +784,38 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		try {
 			vi.setSystemTime(0);
 			const outputs = [
-				"200\t0\r\n", // descendant query: one child
-				"111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n", // target only
-				"200\t0\r\n",
-				"200\t4096\t0\t50000000\t2026-08-30T00:00:00Z\r\n", // target gone
+				"111\t1\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n200\t111\t\t\t\t\r\n",
+				"200\t111\t4096\t0\t50000000\t2026-08-30T00:00:00Z\r\n",
 			];
-			fakeSpawn = () => makeFakeChild({ stdout: outputs.shift() ?? "" });
+			const spawn = vi.fn(() =>
+				makeFakeChild({ stdout: outputs.shift() ?? "" }),
+			);
+			fakeSpawn = spawn;
 			const resultPromise = sampleProcessTreeCpuPercent(111, 1, 10);
 			await vi.runAllTimersAsync();
 			await expect(resultPromise).resolves.toMatchObject({
 				busy: false,
 				measured: false,
 				cpuPercent: null,
+			});
+			expect(spawn).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("measures a present target when a descendant has no usage row", async () => {
+		vi.useFakeTimers();
+		try {
+			const row =
+				"111\t1\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n200\t111\t\t\t\t\r\n";
+			fakeSpawn = () => makeFakeChild({ stdout: row });
+			const resultPromise = sampleProcessTreeCpuPercent(111, 1, 10);
+			await vi.runAllTimersAsync();
+			await expect(resultPromise).resolves.toEqual({
+				busy: false,
+				measured: true,
+				cpuPercent: 0,
 			});
 		} finally {
 			vi.useRealTimers();
@@ -865,6 +894,42 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		release("gone");
 		await query;
 		expect(settled).toBe(true);
+	});
+
+	it("uses one CIM query per tick and samples only the target and its descendants", async () => {
+		vi.useFakeTimers();
+		try {
+			const startedAt = "2026-08-30T00:00:00Z";
+			const spawn = vi.fn((_command: unknown, args: string[]) => {
+				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
+				const rows = query.includes("ParentProcessId")
+					? query.includes("WorkingSetSize")
+						? [
+								`111\t1\t100\t0\t0\t${startedAt}`,
+								`222\t111\t\t\t\t`,
+								`333\t222\t300\t0\t0\t${startedAt}`,
+								`444\t1\t900\t0\t0\t${startedAt}`,
+							]
+						: ["111\t1", "222\t111", "333\t222", "444\t1"]
+					: [`111\t100\t0\t0\t${startedAt}`, `333\t300\t0\t0\t${startedAt}`];
+				return makeFakeChild({ stdout: rows.join("\r\n") });
+			});
+			fakeSpawn = (...args) => spawn(args[0], args[1] as string[]);
+			const sampler = startSpawnUsageSampler(111, 750, 60_000);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(spawn).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(750);
+			expect(spawn).toHaveBeenCalledTimes(2);
+			expect(sampler.stop()).toMatchObject({
+				sampleCount: 2,
+				peakRssBytes: 400,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("does not turn a failed descendant process-table query into an empty tree", async () => {
@@ -988,19 +1053,26 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 		try {
 			vi.setSystemTime(0);
 			// The heartbeat's own read seeds this pid's baseline at 0 ms of CPU.
-			let outputs = ["111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n"];
-			fakeSpawn = () => makeFakeChild({ stdout: outputs.shift() ?? "" });
+			fakeSpawn = () =>
+				makeFakeChild({ stdout: "111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n" });
 			await sampleProcesses([111]);
 			// A second later the server has burned 800 ms of CPU and stopped: the
 			// discriminator's baseline read differences 800 ms over 1000 ms of wall
 			// clock (80%), and its window read sees the counter stand still.
 			vi.setSystemTime(1_000);
-			outputs = [
-				"", // descendant query: no children
-				"111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n",
-				"",
-				"111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n",
-			];
+			const spawn = vi.fn((_command: unknown, args: string[]) => {
+				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
+				const stdout = query.includes("ParentProcessId")
+					? query.includes("WorkingSetSize")
+						? "111\t1\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n"
+						: "111\t1\r\n"
+					: "111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n";
+				return makeFakeChild({ stdout });
+			});
+			fakeSpawn = (...args) => spawn(args[0], args[1] as string[]);
 			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
 			await vi.runAllTimersAsync();
 			await expect(verdict).resolves.toEqual({
@@ -1008,6 +1080,7 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 				measured: true,
 				cpuPercent: 0,
 			});
+			expect(spawn).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -1018,9 +1091,7 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 	// Mirrors tests/clients/instance-reaper-unref.test.ts's shape (#1153/#1160):
 	// a piped, `data`-listener-attached child re-references the libuv loop even
 	// after `child.unref()` unless its stdout pipe is unref'd too — this module
-	// has TWO such spawns (sampleProcessesWindows's CIM query, and
-	// findDescendantPidsWindows's descendant-tree CIM query used by
-	// startSpawnUsageSampler on Windows), and both must be unref'd.
+	// uses the same query seam for explicit PID and tree reads.
 	beforeEach(() => {
 		pidusageMock.mockReset();
 		__resetCpuHistoryForTests();
@@ -1051,13 +1122,10 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 		}
 	});
 
-	it("startSpawnUsageSampler (findDescendantPidsWindows) unrefs its CIM child + stdout", async () => {
+	it("startSpawnUsageSampler unrefs its CIM child + stdout", async () => {
 		vi.useFakeTimers();
 		const spawned: ReturnType<typeof makeFakeChild>[] = [];
 		fakeSpawn = () => {
-			// Every call here is the descendant-lookup query (pid/parentPid rows) —
-			// empty output resolves to no descendants, which is fine; the point is
-			// only to observe the spawned child's unref calls.
 			const child = makeFakeChild({ stdout: "", code: 0 });
 			spawned.push(child);
 			return child;
@@ -1142,7 +1210,7 @@ describe("startSpawnUsageSampler", () => {
  * the previous one had settled, and nothing ever expired the timer — only the
  * bracketed child's own settle (`exit`/`close`/`error` in safe-spawn) stopped
  * it. Three `opengrep.exe` and one `typos-lsp.exe` that hung for 5-6.4 hours
- * therefore kept polling, and because ONE Windows tick is two `powershell.exe`
+ * therefore kept polling, and because ONE Windows tick was two `powershell.exe`
  * CIM queries (descendant walk + usage read) plus a `taskkill.exe` whenever a
  * query blows `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS`, the host ended up parenting
  * 234 live processes (~10GB). The reporter's own rate check: one child, 3.3s,
@@ -1186,8 +1254,7 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 	it("starts no second process-table query while the first is unsettled (Windows path)", async () => {
 		// Recurrence: the same guard counted where the report counted it — in
 		// spawned children. Every unguarded tick was one more `powershell.exe`
-		// (two, once the first query returns) against a box already too slow to
-		// answer the previous one.
+		// against a box already too slow to answer the previous one.
 		setPlatform("win32");
 		const spawned: ReturnType<typeof makeFakeChild>[] = [];
 		fakeSpawn = () => {
@@ -1230,7 +1297,7 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 	it("backs the interval off to the ceiling once the child outlives the short-lived window", async () => {
 		// Recurrence: the rate axis. The 750ms interval exists to catch
 		// short-lived children (the module's own comment says so); a child still
-		// running minutes later was paying the same two queries every 750ms.
+		// running minutes later was paying the same query cost every 750ms.
 		const sampledAt: number[] = [];
 		pidusageMock.mockImplementation(async () => {
 			sampledAt.push(Date.now());

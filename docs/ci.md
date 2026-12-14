@@ -12,8 +12,9 @@ The seven advisory lint tools are steps of one `Lint (advisory)` job, and the PR
 title and close-keyword checks are steps of one gating `PR metadata` job.
 `actionlint` and `markdownlint` share one gating `actionlint & markdownlint` job,
 and the required `Lint & type-check` also runs `depcruise:check`.
-`ci-infra-kill-rerun.yml` has no `pull_request` trigger, so its jobs post no
-skipped rows on a PR; the label cleanup lives in `ci-verdict-labels.yml`.
+`ci-verdict-labels.yml` clears stale labels when GitHub requests a CI run for a
+same-repository PR. Like `ci-infra-kill-rerun.yml`, it runs on `workflow_run`,
+so it posts no skipped check on a fork PR.
 
 CI cost gates (#3801). ci.yml has no heavy-advisory gate: its `heavy-gate` job
 and ci-verdict's deferred-row list are retired (an older head's
@@ -29,10 +30,9 @@ other test job always run, because a docs edit can red tests outside tests/confi
 is the three `Install test` legs: outside `INSTALL_PATHS` in that script
 they report success without installing, and the macOS APFS step runs on
 non-pull_request events only. `Strict install (cold npm cache) (fast-fail)` is
-its own workflow, `strict-install.yml` (#5002), triggered by a push to `master`
-and `workflow_dispatch` and by nothing else: no `pull_request`, so a pull
-request shows no skipped row for it, and no `merge_group`, so the merge queue and
-the bot-PR dispatch of `ci.yml` (docs/ci-bot-pr-checks.md) do not run it. A
+a job in `strict-install.yml` (#5002). It runs on a push to `master` and on
+manual dispatch, not on the nightly schedule. The workflow has no pull request
+trigger, so it posts no skipped row on a pull request. A
 pull request that changes the manifests still gets a strict install through
 `install-smoke.yml`'s `npm-strict`. ci-verdict reads the row as a non-required,
 non-advisory row: absent on a pull request, and a manual dispatch on a branch
@@ -40,8 +40,8 @@ reads as advisory unless the PR author is a bot (#4090, #5062).
 
 On a pull request, `TLA+ models`
 model-checks only when `formal/` (or its checker or ci.yml) changed: its shards
-skip at job level and the aggregate still reports. A master push model-checks
-only when its own range changes `formal/` or what runs it (`changes` passes
+skip at job level as `TLA+ checks` and the aggregate still reports. A master
+push model-checks only when its own range changes `formal/` or what runs it (`changes` passes
 `--before` and `--after`, #3878); `tla-nightly.yml` runs every model nightly
 and reports note-only drift. Every other event, and a push whose range cannot be
 read, model-checks (`changes` sets `formal=true`). A REQUIRED job never skips at
@@ -104,6 +104,8 @@ The same script's `smoke` output (`PR_SMOKE_PATHS`: RPC, install, LSP launch,
 trust) makes `install-smoke.yml` run all four pi-load cells and an advisory LSP
 handshake job on a pull request; any other PR that reaches that workflow keeps
 the one pnpm-global cell (`tests/config/pr-smoke-paths.test.ts`).
+`strict-install.yml` runs the install drift check nightly and on dispatch.
+Only a scheduled run or a dispatch on `master` updates the tracking issue.
 The Unit shards are packed by the per-file seconds in
 `scripts/test-shard-weights.json`; regenerate it when
 `tests/config/test-shard-assignment.test.ts` reds, or when new tests leave
@@ -132,7 +134,8 @@ its last install step ran, red or green, because the key is first-wins per week.
 `CodeQL` workflow completes on master (its overlay base database is ~785 MB per
 run, and the nightly run starts hours late), so a closed pull request's
 caches and superseded copies never fill the cap; only its `prune` job holds
-`actions: write` and passes `--apply`
+`actions: write` and passes `--apply`. `cache-prune-plan.yml` runs the read-only
+preview on pull requests that change either workflow or the script
 (`tests/config/cache-prune-workflow.test.ts`).
 A workflow that `pull_request_target` or `workflow_run` starts never restores
 or saves a cache, so a pull request cannot poison what a privileged run

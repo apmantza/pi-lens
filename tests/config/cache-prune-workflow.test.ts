@@ -22,6 +22,7 @@ import { evaluateGroup } from "../support/workflow-expression.js";
 const ROOT = resolve(import.meta.dirname, "../..");
 const WORKFLOWS = ".github/workflows";
 const PRUNE = `${WORKFLOWS}/cache-prune.yml`;
+const PLAN = `${WORKFLOWS}/cache-prune-plan.yml`;
 const SCRIPT = "prune-actions-cache.mjs";
 
 type Step = { run?: unknown; env?: unknown };
@@ -56,8 +57,10 @@ describe("cache-prune.yml: only `prune` writes (#4358 r1 F1)", () => {
 	const doc = load(PRUNE);
 	const jobs = doc.jobs ?? {};
 
-	it("has exactly the plan and prune jobs", () => {
-		expect(Object.keys(jobs).sort()).toEqual(["plan", "prune"]);
+	// #5505: even a skipped writer posts a check on the pull request.
+	it("keeps the deleting job off the pull request workflow", () => {
+		expect(Object.keys(jobs)).toEqual(["prune"]);
+		expect(Object.keys(load(PLAN).jobs ?? {})).toEqual(["plan"]);
 	});
 
 	// Recurrence: a workflow-level `actions: write` would hand the PR dry-run
@@ -79,8 +82,16 @@ describe("cache-prune.yml: only `prune` writes (#4358 r1 F1)", () => {
 	});
 
 	it("keeps `plan` a pull_request-only dry run with no write scope", () => {
-		expect(jobs.plan.if).toBe("github.event_name == 'pull_request'");
-		expect(writerScopesOf(doc, jobs.plan)).toEqual([]);
+		const plan = load(PLAN);
+		expect(plan.permissions).toEqual({});
+		expect(plan.jobs?.plan.permissions).toEqual({
+			contents: "read",
+			actions: "read",
+			"pull-requests": "read",
+		});
+		expect(plan.jobs?.plan.steps).toContainEqual(
+			expect.objectContaining({ run: "node scripts/prune-actions-cache.mjs" }),
+		);
 	});
 
 	// Recurrence: dropping the guard lets a branch push or a pull request run the
@@ -111,8 +122,10 @@ describe("cache-prune.yml: only `prune` writes (#4358 r1 F1)", () => {
 				concurrency?: { group?: string; "cancel-in-progress"?: boolean };
 			};
 		const raw = read(PRUNE);
-		expect(raw.on.push).toBeUndefined();
-		expect(raw.on.schedule).toBeDefined();
+		const plan = read(PLAN);
+		expect(Object.keys(raw.on).sort()).toEqual(["schedule", "workflow_run"]);
+		expect(Object.keys(plan.on)).toEqual(["pull_request"]);
+		expect(raw.on.schedule).toEqual([{ cron: "30 4 * * *" }]);
 		// the name is what `workflows:` matches, so a rename of codeql.yml must
 		// move this trigger with it
 		const codeql = read(`${WORKFLOWS}/codeql.yml`);
@@ -126,7 +139,12 @@ describe("cache-prune.yml: only `prune` writes (#4358 r1 F1)", () => {
 		// deleting triggers (schedule, workflow_run) share one, so queued prunes
 		// wait for the running one and never cancel a delete mid-way.
 		const groupFor = (event: string) =>
-			evaluateGroup(raw.concurrency?.group ?? "", "opened", "run", event);
+			evaluateGroup(
+				(event === "pull_request" ? plan : raw).concurrency?.group ?? "",
+				"opened",
+				"run",
+				event,
+			);
 		const deletingGroup = groupFor("schedule");
 		expect(groupFor("workflow_run"), "deleting runs share one group").toBe(
 			deletingGroup,
@@ -138,8 +156,9 @@ describe("cache-prune.yml: only `prune` writes (#4358 r1 F1)", () => {
 		expect(raw.concurrency?.["cancel-in-progress"]).toBe(false);
 		// the dry-run `plan` stays path-filtered: it only needs to run when the
 		// rules change
-		expect((raw.on.pull_request as { paths?: string[] }).paths).toEqual([
-			".github/workflows/cache-prune.yml",
+		expect((plan.on.pull_request as { paths?: string[] }).paths).toEqual([
+			PLAN,
+			PRUNE,
 			"scripts/prune-actions-cache.mjs",
 		]);
 	});

@@ -169,7 +169,15 @@ import {
 import type { LSPDiagnostic } from "./lsp/client.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
-import { findingsResult, hasUsableResult } from "./dispatch/types.js";
+import {
+	findingsResult,
+	hasUsableResult,
+	SKIP_REASON_PHRASE,
+} from "./dispatch/types.js";
+import {
+	PRIMARY_UNAVAILABLE_CAUSE,
+	TOUCH_INCONCLUSIVE_REASON_PHRASE,
+} from "./lsp/diagnostic-binding.js";
 import {
 	type PersistentReverifyResult,
 	runPersistentReverify,
@@ -1829,6 +1837,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	/** #3248: bounded per-turn on this lane's own row, never per finding. */
 	let runnerFindingsDispositionSuppressed = 0;
 	const runnerFindingsDeliveredIds: string[] = [];
+	/** #6105 F3: one skip line per runner per turn, never per file. */
+	const skipNoticedRunners = new Set<string>();
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
@@ -1894,6 +1904,55 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			pending,
 			verdict,
 		);
+		// #6105 F3: a deferred runner that settled skipped used to say nothing
+		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
+		// <id>" and then silence. No false clean and no blocker lifted, but the
+		// agent never learned the run reached no verdict, let alone why. Name the
+		// runner and the cause its result already states, once per runner per
+		// turn. The cause vocabulary is the one the coverage notice already reads:
+		// the runner's stated skip reason, else the primary's unavailability
+		// cause (the server-never-started skip states none of the former), else
+		// the inconclusive touch reason (a wait-budget timeout states none of the
+		// two). A skip that states none still renders, naming the runner. The
+		// branch sits after the retire above because a skipped result reaches no
+		// verdict: its findings half is empty and the live check below continues.
+		if (
+			result.status === "skipped" &&
+			!skipNoticedRunners.has(pending.runnerId)
+		) {
+			skipNoticedRunners.add(pending.runnerId);
+			const skipCause =
+				result.skipReason !== undefined
+					? SKIP_REASON_PHRASE[result.skipReason]
+					: result.primaryUnavailableCause !== undefined
+						? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
+						: result.inconclusiveReason !== undefined
+							? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+							: undefined;
+			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
+			// #3813: the drain above removed this settled entry for good. If the
+			// cap cuts the note, hand it back for the next turn end. #4617: the
+			// requeue names the turn that held it, so a later turn stamps the
+			// re-rendered note carried rather than current.
+			deliveryHolds.push({
+				part: skipNote,
+				onHeld: () =>
+					requeueRunnerFindings({
+						...pending,
+						result,
+						carriedFromTurnKey: deliveryTurnKey,
+					}),
+			});
+			// The note names no file, so no file stamp can vouch for it (#4617
+			// population B), same as the failure note above.
+			const carriedSkip =
+				pending.carriedFromTurnKey !== undefined &&
+				pending.carriedFromTurnKey < deliveryTurnKey;
+			if (carriedSkip) markCarriedPart(skipNote);
+			else markFilelessPart(skipNote);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(skipNote);
+		}
 		if (verdict.live === 0) continue;
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;
