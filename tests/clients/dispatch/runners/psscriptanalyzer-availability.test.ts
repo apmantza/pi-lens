@@ -697,6 +697,16 @@ describe("psscriptanalyzer decision rows name the enforced budget (#6130 CRvP)",
 		expect(searchRow?.metadata?.budgetMs).toBe(
 			Math.min(2 * 30_000, HOOK_WALL_BUDGET_MS.tool_result_edit),
 		);
+		// The hoisted candidate walk still probes both interpreters, in order:
+		// the aggregate row is the search's verdict, and the search is these
+		// two named candidates (a prove-diff survivor showed the name literals
+		// had no pin after the hoist).
+		const probeCommands = (
+			safeSpawnAsync.mock.calls as Array<[string, string[]]>
+		)
+			.filter((call) => call[1].some((arg) => arg.includes("exit 0")))
+			.map((call) => call[0]);
+		expect(probeCommands).toEqual(["pwsh", "powershell"]);
 	});
 
 	it("the module row names the budget drawn at its probe, after the search spent part of the wall", async () => {
@@ -748,5 +758,16 @@ describe("psscriptanalyzer decision rows name the enforced budget (#6130 CRvP)",
 		expect(execRow?.metadata?.budgetMs).toBe(30_000);
 		const fileCall = callsMatching("-File")[0];
 		expect(fileCall?.[2]?.deadlineAt).toBeUndefined();
+		// The module probe's own available row, drawn at the wall's start
+		// (healthyHost spends no fake time). With the rows above, this is the
+		// full row population: search-available, search-aggregate,
+		// module-available, module-unavailable, exec.
+		const moduleRow = decisions().find(
+			(entry) => entry.metadata?.tool === "psscriptanalyzer",
+		);
+		expect(moduleRow?.metadata).toMatchObject({ verdict: "available" });
+		expect(moduleRow?.metadata?.budgetMs).toBe(
+			HOOK_WALL_BUDGET_MS.tool_result_edit,
+		);
 	});
 });
