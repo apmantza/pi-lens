@@ -1537,6 +1537,7 @@
 			"\"observeLateAuxiliaryAnswer\"": 1,
 			"` ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`": 1,
 			"`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`": 1,
+			"`🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`": 1,
 			"\"late-auxiliary-held-dropped\"": 1,
 			"`late-auxiliary:${pair.serverId}`": 1,
 			"\"cut by the turn-end cap and past its re-arm bound, so not re-armed\"": 1,

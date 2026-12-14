@@ -78,6 +78,7 @@ import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
 	captureAuxPublicationBacklog,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
@@ -7478,7 +7479,44 @@ export class LSPService {
 			// confirmation as proof of coverage still fails closed. What it no longer does
 			// is throw away the primary's answer, which is the #533 honesty doctrine
 			// cutting both ways.
+			// #6094: a primary whose strategy declares `workDoneProgress` and
+			// whose client still holds an active progress token has answered
+			// only its native half (rust-analyzer's pull is empty while
+			// flycheck runs): the empty answer is not settled, so the touch
+			// is inconclusive (`server-progress`), never clean — and it
+			// returns now, at the pull answer, not at progress end (no extra
+			// wait on a clean edit). Every empty answer from such a trait
+			// primary also marks its pending pair, because progress can begin
+			// after this verdict (the measured #6094 order); the one drain
+			// and the commit-gate absorb retire it when the check's publish
+			// lands. A finding present means the answer speaks; no mark.
+			const progressPrimaryServerIds = spawned
+				.filter(
+					(entry) =>
+						!isAuxiliary(entry.info) &&
+						entry.client.hasActiveProgress?.() === true &&
+						entry.client.getDiagnostics(filePath).length === 0,
+				)
+				.map((entry) => entry.info.id);
+			if (options.collectDiagnostics === true) {
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					if (
+						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
+							.workDoneProgress
+					)
+						continue;
+					if (entry.client.getDiagnostics(filePath).length > 0) continue;
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[entry.info.id],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+					);
+				}
+			}
 			const verdict = resolveTouchVerdict({
+				progressServerIds: progressPrimaryServerIds,
 				unavailablePrimaryServerIds,
 				disabledPrimaryServerIds: unanswered.disabledServerIds,
 				primaryUnavailableCause: unanswered.cause,

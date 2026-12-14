@@ -83,10 +83,24 @@ export function readLateAuxRearmTtlMs(): number {
 	return parsed;
 }
 
+/**
+ * #6094: which population a pending pair belongs to. `"auxiliary"` is the
+ * #2001 population (the default, so every existing mark keeps its meaning);
+ * `"primary"` is a language server whose empty answer was provisional
+ * (progress active, or a `workDoneProgress` trait server's clean answer
+ * that a later flycheck publish may supersede). Both populations drain
+ * through the ONE turn-end loop and are absorbed by the ONE commit-gate
+ * absorb for primary pairs; the role only routes delivery wording and
+ * whether the findings record a blocker.
+ */
+export type PendingLateRole = "auxiliary" | "primary";
+
 export interface PendingAuxCoverageEntry {
 	/** Original-spelling file path (display form; keys are normalized internally). */
 	filePath: string;
 	serverId: string;
+	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
+	role?: PendingLateRole;
 	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
@@ -249,6 +263,7 @@ export function markPendingAuxiliaryCoverage(
 	rearmedAtMs?: number,
 	rearmCount?: number,
 	backlog?: AuxPublicationBacklog,
+	role?: PendingLateRole,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId);
@@ -264,10 +279,19 @@ export function markPendingAuxiliaryCoverage(
 			pending.set(
 				key,
 				rearmedAtMs === undefined
-					? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+					? {
+							filePath,
+							serverId,
+							markedAtMs,
+							...((role ?? existing.role)
+								? { role: role ?? existing.role }
+								: {}),
+							...(backlog && { backlog }),
+						}
 					: {
 							filePath,
 							serverId,
+							...(existing.role ? { role: existing.role } : {}),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -279,7 +303,13 @@ export function markPendingAuxiliaryCoverage(
 		const evicted = pending.set(
 			key,
 			rearmedAtMs === undefined
-				? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+				? {
+						filePath,
+						serverId,
+						markedAtMs,
+						...(role ? { role } : {}),
+						...(backlog && { backlog }),
+					}
 				: {
 						filePath,
 						serverId,
@@ -312,6 +342,36 @@ export function rearmPendingAuxiliaryCoverage(
 		nextCount,
 		pair.backlog,
 	);
+}
+
+/**
+ * #6094 producer form for a primary pair: a language server whose clean
+ * answer was provisional (progress active under its `workDoneProgress`
+ * trait, or that trait server's clean answer a later check publish may
+ * supersede). Same store, same baseline rules as the auxiliary form —
+ * only the role differs, so the turn-end drain and the commit-gate absorb
+ * read one population.
+ */
+export function markPendingLatePrimaryCoverage(
+	filePath: string,
+	serverIds: readonly string[],
+	markedAtMs: number = Date.now(),
+	backlog?: AuxPublicationBacklog,
+): void {
+	markPendingAuxiliaryCoverage(
+		filePath,
+		serverIds,
+		markedAtMs,
+		undefined,
+		undefined,
+		backlog,
+		"primary",
+	);
+}
+
+/** #6094: the pending primary pairs, without draining (the commit-gate absorb peeks; turn end still owns delivery). */
+export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
+	return [...pending.values()].filter((pair) => pair.role === "primary");
 }
 
 /**

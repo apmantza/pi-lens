@@ -808,7 +808,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `dropExcludedServers` (`clients/dispatch/auxiliary-lsp.ts`).
 		// 50 -> 51 (#5775): the with-auxiliary clean-confirm gate selects the
 		// primaries the touch has no answer from.
-		"clients/lsp/index.ts": 51,
+		// 51 -> 52 (#6094): the progress-primary selection over spawned
+		// clients, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/index.ts": 52,
 		"clients/lsp/inferred-project.ts": 2,
 		"clients/lsp/jvm-runtime.ts": 3,
 		"clients/lsp/language.ts": 1,
@@ -817,6 +819,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 1 -> 2 (#5694): `parseNpmCmdShim` drops a shim's blank lines, an
 		// `Array.prototype.filter` call, not a delivery filter.
 		"clients/lsp/launch.ts": 2,
+		// 0 -> 1 (#6094): peekPendingLatePrimaryCoverage selects the primary
+		// pairs, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/pending-aux-coverage.ts": 1,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
 		"clients/lsp/server-launch.ts": 1,
 		"clients/lsp/server-roots.ts": 2,

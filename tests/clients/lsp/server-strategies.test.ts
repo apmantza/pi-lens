@@ -333,13 +333,23 @@ describe("rust diagnostic strategy (#5485) — measured against the real rust-an
 	// reading clean, so a row now only buys speed, at a per-touch cost), so the guard refuses the row,
 	// not one field of it: a 6000 / 1500 row clears a pull-retry-only check and
 	// still ends the touch at 1500 ms.
-	it("has no rust row until the cold-touch trade is decided", () => {
+	// #6094 supersedes the no-row guard for ONE field only: the row exists
+	// to declare `workDoneProgress`, and every timing field stays at the
+	// measured default #5485 pinned — the cold-touch budget trade above is
+	// still refused (a row that ends the touch earlier keeps reading a
+	// loading rust-analyzer as clean; the slowest catch took
+	// ${slowestCatchMs} ms). Mutating any timing field reds this test.
+	it("rust row declares only the progress trait, at default timings (#6094)", () => {
 		expect(
 			SERVER_DIAGNOSTIC_STRATEGIES.rust,
-			`A rust row needs a measured cold-touch trade (#5485, #5487). The slowest ` +
-				`cold touch that caught the finding took ${slowestCatchMs} ms ` +
-				`(tests/fixtures/lsp-wait-measurements/rust-5485.json); a row that ends ` +
-				`the touch earlier keeps reading a loading rust-analyzer as clean.`,
-		).toBeUndefined();
+			`Any timing move here reopens the #5485 cold-touch trade (slowest catch ${slowestCatchMs} ms).`,
+		).toEqual({
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			workDoneProgress: true,
+		});
 	});
 });

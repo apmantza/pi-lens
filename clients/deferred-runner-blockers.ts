@@ -42,6 +42,12 @@ import {
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
 import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
+import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
+import {
+	clearPendingAuxiliaryCoverage,
+	peekPendingLatePrimaryCoverage,
+} from "./lsp/pending-aux-coverage.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "./dispatch/utils/format-utils.js";
 import {
 	ANY_POSITION,
@@ -276,6 +282,152 @@ function withoutLaneCopies(
 		),
 	);
 	return findings.flatMap((d) => (standsFor(d) ? [] : [d]));
+}
+
+/**
+ * #6094: record the blocking survivors of one late PRIMARY answer (a
+ * language server's publish that landed after its clean verdict). The ONE
+ * recording seam for that population: the turn-end drain and the
+ * commit-gate absorb both ask it, so the blocker map holds one record per
+ * finding either way. Stamped with the server as `runnerId`, as
+ * {@link recordDeferredRunnerBlockers} stamps a runner, so a later fixed
+ * publication retires exactly these rows.
+ */
+export function recordLatePrimaryBlockers(
+	runtime: RuntimeCoordinator,
+	filePath: string,
+	serverId: string,
+	survivors: readonly Diagnostic[],
+	markedAtMs: number,
+	bytes: Buffer | undefined,
+	sessionId?: string,
+): number {
+	const blocking = stampLineHashes(
+		survivors.flatMap((d) =>
+			d.semantic === "blocking"
+				? [{ ...d, runnerId: d.runnerId ?? serverId }]
+				: [],
+		),
+		bytes?.toString("utf-8"),
+		(d) => !d.filePath || pathsEqual(d.filePath, filePath),
+	);
+	if (blocking.length === 0) return 0;
+	const recorded = runtime.recordDeferredInlineBlockers(
+		filePath,
+		blocking,
+		{
+			recordedAtMs: markedAtMs,
+			...(bytes
+				? {
+						contentBaseline: {
+							size: bytes.byteLength,
+							sha256: hashContentBytes(bytes),
+						},
+					}
+				: {}),
+		},
+		sessionId,
+	);
+	if (recorded > 0) runtime.updateGitGuardStatus(false, "");
+	return recorded;
+}
+
+interface LatePrimaryProbeResult {
+	diags: { range?: { start?: { line?: number } } }[];
+	publishedAt?: number;
+}
+interface LatePrimaryProbeService {
+	readCachedDiagnosticsForServers(
+		filePath: string,
+		serverIds: ReadonlySet<string>,
+	): Promise<Map<string, LatePrimaryProbeResult>>;
+}
+
+/**
+ * #6094: the commit gate's absorb for late primary answers. Peeks (never
+ * drains — turn end still owns delivery) every pending primary pair,
+ * probes its client cache, and records the blocking survivors of a
+ * publication newer than the pair's mark, under the same freshness-then-
+ * policy verdict the turn-end drain applies (`quiet`: this peek writes no
+ * delivery record). A newer EMPTY publication means the error was fixed:
+ * the pair retires and its recorded blockers retire with it. A pair with
+ * no newer publication has answered nothing yet and gates nothing — the
+ * same rule as a still-running deferred runner.
+ */
+export async function absorbLatePrimaryBlockers(
+	runtime: RuntimeCoordinator,
+	cwd: string,
+): Promise<Pick<DeferredBlockerRecording, "recorded" | "retired">> {
+	const pairs = peekPendingLatePrimaryCoverage();
+	if (pairs.length === 0) return { recorded: 0, retired: 0 };
+	const service = peekOwnedLspService<LatePrimaryProbeService>();
+	if (!service) return { recorded: 0, retired: 0 };
+	let recorded = 0;
+	let retired = 0;
+	const byFile = new Map<string, typeof pairs>();
+	for (const pair of pairs) {
+		const list = byFile.get(pair.filePath);
+		if (list) list.push(pair);
+		else byFile.set(pair.filePath, [pair]);
+	}
+	for (const [filePath, filePairs] of byFile) {
+		let cached: Map<string, LatePrimaryProbeResult>;
+		try {
+			cached = await service.readCachedDiagnosticsForServers(
+				filePath,
+				new Set(filePairs.map((p) => p.serverId)),
+			);
+		} catch {
+			continue;
+		}
+		for (const pair of filePairs) {
+			const entry = cached.get(pair.serverId);
+			if (!entry || entry.publishedAt === undefined) continue;
+			if (entry.publishedAt <= pair.markedAtMs) continue;
+			const bytes = readBytes(filePath);
+			if (entry.diags.length === 0) {
+				retired += runtime.retireUnobservedRunnerBlockers(filePath, {
+					runnerId: pair.serverId,
+					observed: [],
+					markedAtMs: pair.markedAtMs,
+					sha256: bytes ? hashContentBytes(bytes) : undefined,
+				});
+				clearPendingAuxiliaryCoverage(filePath, pair.serverId);
+				continue;
+			}
+			const converted = convertLspDiagnostics(
+				entry.diags as Parameters<typeof convertLspDiagnostics>[0],
+				filePath,
+				{ tool: pair.serverId },
+			);
+			const { "late-primary-findings": gate } = gateFindingsByPathFreshness({
+				cwd,
+				quiet: true,
+				sources: {
+					"late-primary-findings": {
+						findings: converted,
+						scannedAt: pair.markedAtMs,
+						citedPath: (finding: Diagnostic) => finding.filePath,
+					},
+				},
+			});
+			if (gate.live.length === 0) continue;
+			const { kept } = applyPushedFindingPolicy(gate.live, {
+				cwd,
+				filePath,
+				content: bytes?.toString("utf-8"),
+			});
+			recorded += recordLatePrimaryBlockers(
+				runtime,
+				filePath,
+				pair.serverId,
+				kept,
+				pair.markedAtMs,
+				bytes,
+			);
+		}
+	}
+	return { recorded, retired };
 }
 
 function readBytes(filePath: string): Buffer | undefined {

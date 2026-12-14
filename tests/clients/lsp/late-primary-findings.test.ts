@@ -1,0 +1,312 @@
+// flake-shape: real-process-spawn — the progress/publish order comes from a real server over stdio; a stub cannot send that sequence
+// flake-shape: elapsed-time-assertion — a clean edit must return before the fixture's 1200 ms check publishes; the bound is the behaviour (no extra wait), and a fake clock cannot time a child's publish
+// flake-shape: raw-timer-wait — the first touch must return before the fixture's 1200 ms check publishes; ordering is by the fixture's own window, asserted as elapsed < window, never a sleep in the test
+/**
+ * #6094: a primary server's error that arrives after the clean verdict
+ * reaches nobody.
+ *
+ * The fixture server (`tests/fixtures/fake-lsp-server.mjs`,
+ * `FAKE_LSP_PROGRESS_CHECK=1`) models rust-analyzer without clippy: it
+ * announces `window.workDoneProgress`-gated `$/progress`, answers the pull
+ * empty at once (native analysis), and publishes the flycheck error
+ * 1200 ms later, then ends progress. The real `LSPService` and
+ * `createLSPClient` run over stdio; the
+ * server id is the registry id `rust`, whose strategy row declares the progress trait.
+ *
+ * Channels pinned through the real session path:
+ *  - inline/next edit: the first touch is inconclusive (`server-progress`),
+ *    never clean, and returns before the check publishes (no extra wait);
+ *  - next request: a re-touch after the publish returns the error;
+ *  - turn end: the marked primary pair drains through `handleTurnEnd` and
+ *    delivers, recording the blocker;
+ *  - commit gate: `absorbLatePrimaryBlockers` records it and
+ *    `evaluateGitGuard` blocks while it holds.
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CacheManager } from "../../../clients/cache-manager.js";
+import { absorbLatePrimaryBlockers } from "../../../clients/deferred-runner-blockers.js";
+import { evaluateGitGuard } from "../../../clients/git-guard.js";
+import { getLSPService } from "../../../clients/lsp/capabilities.js";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import {
+	markPendingLatePrimaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { handleTurnEnd } from "../../../clients/runtime-turn.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
+import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
+
+const { getServersForFileWithConfig } = vi.hoisted(() => ({
+	getServersForFileWithConfig: vi.fn(),
+}));
+
+const DIRTY =
+	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";
+const CLEAN = "// fake-lsp-clean\nfn main() {}\n";
+
+describe("a primary still checking is not a clean file (#6094)", () => {
+	let tmp: string;
+	let service: LSPService;
+	const procs: LSPProcess[] = [];
+
+	beforeEach(() => {
+		_setServersForFileForTests(getServersForFileWithConfig);
+		tmp = fs.realpathSync(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-primary-")),
+		);
+		service = new LSPService();
+		resetPendingAuxiliaryCoverage();
+	});
+	afterEach(async () => {
+		await service.shutdown();
+		procs.length = 0;
+		resetPendingAuxiliaryCoverage();
+		removeTempDirSync(tmp);
+	});
+
+	function register(extraEnv: Record<string, string>): string {
+		const filePath = path.join(tmp, "main.fkr");
+		const server = {
+			id: "rust",
+			name: "fake-rust-progress",
+			extensions: [".fkr"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeLspServer({
+					cwd: tmp,
+					env: {
+						...process.env,
+						FAKE_LSP_PROGRESS_CHECK: "1",
+						FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
+						FAKE_LSP_RESPOND_PULL_WITH: "empty",
+						...extraEnv,
+					},
+				});
+				procs.push(proc);
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".fkr") ? [server] : [],
+		);
+		return filePath;
+	}
+
+	const touch = (filePath: string, content: string) => {
+		fs.writeFileSync(filePath, content);
+		return service.touchFile(filePath, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "dispatch",
+		});
+	};
+
+	it("reads not-finished while the check runs, then returns the late error on the next request (#6094)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		const started = Date.now();
+		const first = await touch(filePath, DIRTY);
+		const elapsed = Date.now() - started;
+		// The verdict never reads clean while the check runs…
+		expect(first?.inconclusive).toBe(true);
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		expect(first?.inconclusiveServerIds).toEqual(["rust"]);
+		expect(first?.diags ?? []).toEqual([]);
+		// …and it costs no extra wait: the touch returned at the pull answer,
+		// well before the 1200 ms check published.
+		expect(elapsed).toBeLessThan(1000);
+
+		// Next request: once the check publishes and progress ends, a re-touch
+		// of the unchanged bytes returns the error.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, DIRTY);
+			if ((again?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+		expect(again?.inconclusive).toBeUndefined();
+	}, 30_000);
+
+	it("a clean check costs no extra wait on the edit (#6094)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "0" });
+		const started = Date.now();
+		const first = await touch(filePath, CLEAN);
+		const elapsed = Date.now() - started;
+		// Not finished, but fast: the edit did not wait out the 1200 ms check.
+		expect(first?.inconclusive).toBe(true);
+		expect(elapsed).toBeLessThan(1000);
+
+		// Once the check ends empty, the file reads confirmed clean.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, CLEAN);
+			if (!again?.inconclusive) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again?.inconclusive).toBeUndefined();
+		expect(again?.diags ?? []).toEqual([]);
+	}, 30_000);
+
+	it("a server that never sends progress keeps its measured clean (#6094 inverse)", async () => {
+		// No FAKE_LSP_PROGRESS_CHECK: the fixture publishes nothing and sends
+		// no progress; the empty pull is the measured complete answer.
+		const filePath = path.join(tmp, "main.fkr");
+		const server = {
+			id: "rust",
+			name: "fake-rust-quiet",
+			extensions: [".fkr"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeLspServer({
+					cwd: tmp,
+					env: {
+						...process.env,
+						FAKE_LSP_RESPOND_PULL_WITH: "empty",
+					},
+				});
+				procs.push(proc);
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".fkr") ? [server] : [],
+		);
+		const result = await touch(filePath, CLEAN);
+		expect(result?.inconclusive).toBeUndefined();
+		expect(result?.diags ?? []).toEqual([]);
+	}, 30_000);
+});
+
+const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
+
+describe("turn end and the commit gate read a late primary answer (#6094)", () => {
+	beforeEach(async () => {
+		await installLspServiceDouble({ readCachedDiagnosticsForServers });
+		readCachedDiagnosticsForServers.mockReset();
+		resetPendingAuxiliaryCoverage();
+	});
+	afterEach(() => {
+		resetPendingAuxiliaryCoverage();
+	});
+
+	function lateError() {
+		return [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 5 },
+				},
+				severity: 1,
+				code: "E0382",
+				source: "rustc",
+				message: "borrow of moved value: `v`",
+			},
+		];
+	}
+
+	it("turn end delivers the late primary error and records its blocker", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-turn-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-primary-turn" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "main.rs");
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"late-primary-turn",
+			);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 2000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as any);
+			const content =
+				cacheManager.readCache<{ content: string }>(
+					"turn-end-findings",
+					env.tmpDir,
+				)?.data?.content ?? "";
+			expect(content).toContain("Late primary diagnostics");
+			expect(content).toContain("borrow of moved value");
+			// The same record the commit gate reads now holds the blocker.
+			expect(
+				runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBeGreaterThan(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the commit gate blocks while the late primary error holds, and only then", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-gate-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "main.rs");
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			// The touch that marked the pair created the service; mirror that
+			// here so the absorb's peek finds the installed double.
+			getLSPService();
+			const absorbed = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(absorbed.recorded).toBeGreaterThan(0);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+});

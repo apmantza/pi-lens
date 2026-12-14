@@ -231,6 +231,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
 	},
 
+	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6094: a still-checking or clean Rust edit must return before the fixture's 1200 ms check publishes (no extra wait on an edit); the bound is the behaviour and a fake clock cannot time a child process's publish.",
+	},
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -724,6 +729,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-09-07 (#2703 review r1): an unhandled derived-promise rejection is
 	// only observable through Node's `unhandledRejection` event, which fires
 	// on a real macrotask; the file drains one real `setImmediate` tick.
+	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends; a fake clock cannot advance the child's checking window, and the assertion is on the verdict the publish produces, never on elapsed time.",
+	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1146,6 +1156,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"a real, live direct child is the only pid whose /proc PPid is this process, so the Linux ownership arm of the kill-by-pid predicate cannot be observed through any double",
+	},
+	"real-process-spawn:clients/lsp/late-primary-findings.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6094: the $/progress begin, the empty pull and the late flycheck publish arrive over a real fixture-server stdio stream in that order; a stub cannot send that sequence, and the verdict under test is decided by it.",
 	},
 	"real-process-spawn:clients/lsp/lean-real-smoke.test.ts": {
 		detector: "real-process-spawn",

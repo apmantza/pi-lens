@@ -204,6 +204,7 @@ import { detectFileRole } from "./file-role.js";
 import {
 	judgeDeferredRunnerFindings,
 	recordDeferredRunnerBlockers,
+	recordLatePrimaryBlockers,
 	retireSettledRunnerBlockers,
 } from "./deferred-runner-blockers.js";
 import {
@@ -6277,10 +6278,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					return lateAuxContentValue;
 				};
 				for (const pair of pairs) {
+					// #6094: a primary pair rides this same drain; the role routes
+					// wording, the blocker recording, and the aux-only branches.
+					const isPrimaryPair = pair.role === "primary";
 					const cachedEntry = cached.get(pair.serverId);
 					if (cachedEntry === undefined) {
 						// No live client for this server any more — best-effort probe,
 						// drop the pair silently.
+						lateAuxClientGone += 1;
+						continue;
+					}
+					if (cachedEntry.notifyStallDemoted && isPrimaryPair) {
+						// Notify-stall teardown/re-promotion is auxiliary lifecycle;
+						// a primary whose client was demoted has no live answer to
+						// probe, so the pair drops as clientGone (counted below).
 						lateAuxClientGone += 1;
 						continue;
 					}
@@ -6357,7 +6368,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// delivery latency observed by the drain, not the scanner's total scan
 					// latency. Cache priming is
 					// below the freshness gate so a changed file cannot resurrect stale data.
-					if (typeof service.observeLateAuxiliaryAnswer === "function") {
+					if (
+						!isPrimaryPair &&
+						typeof service.observeLateAuxiliaryAnswer === "function"
+					) {
 						await bounded(
 							service.observeLateAuxiliaryAnswer(
 								lateAuxPath,
@@ -6389,18 +6403,28 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const lateAuxContent = readLateAuxContent();
-					const converted = convertLspDiagnostics(anchored, lateAuxPath);
+					const converted = convertLspDiagnostics(anchored, lateAuxPath, {
+						tool: pair.serverId,
+					});
 					// #3046/#3047: the auxiliary's REAL tool id (and its own native
 					// inline suppression — opengrep's `# nosemgrep`, ast-grep's
 					// test-file gate), from the ONE shared derivation every other
 					// surface anchors a mark against. These diagnostics come straight
 					// off the aux client's cache, so nothing upstream applied it.
-					const retained = retagAuxiliaryDiagnostics(
-						converted,
-						anchored,
-						lateAuxContent ?? "",
-						{ cwd, fileRole: detectFileRole(lateAuxPath, lateAuxContent) },
-					);
+					// #6094: a primary's findings carry no auxiliary profile to
+					// retag or natively suppress; they take only the shared
+					// freshness + policy stack below, like any inline answer.
+					const retained = isPrimaryPair
+						? converted
+						: retagAuxiliaryDiagnostics(
+								converted,
+								anchored,
+								lateAuxContent ?? "",
+								{
+									cwd,
+									fileRole: detectFileRole(lateAuxPath, lateAuxContent),
+								},
+							);
 					lateAuxAuxSuppressed += converted.length - retained.length;
 					if (retained.length === 0) {
 						lateAuxAnswered += 1;
@@ -6415,17 +6439,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// one), so a stale-arm replay would double-report old content.
 					// Both drops are COUNTED here and in the latency record below —
 					// never silent (shape 10).
-					const { "late-auxiliary-findings": gate } =
-						gateFindingsByPathFreshness({
-							cwd,
-							sources: {
-								"late-auxiliary-findings": {
-									findings: retained,
-									scannedAt: pair.markedAtMs,
-									citedPath: () => lateAuxPath,
+					const gate = isPrimaryPair
+						? gateFindingsByPathFreshness({
+								cwd,
+								sources: {
+									"late-primary-findings": {
+										findings: retained,
+										scannedAt: pair.markedAtMs,
+										citedPath: () => lateAuxPath,
+									},
 								},
-							},
-						});
+							})["late-primary-findings"]
+						: gateFindingsByPathFreshness({
+								cwd,
+								sources: {
+									"late-auxiliary-findings": {
+										findings: retained,
+										scannedAt: pair.markedAtMs,
+										citedPath: () => lateAuxPath,
+									},
+								},
+							})["late-auxiliary-findings"];
 					lateAuxStale += gate.stale.length;
 					lateAuxMissing +=
 						retained.length - gate.live.length - gate.stale.length;
@@ -6485,6 +6519,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxAnswered += 1;
 						continue;
 					}
+					if (isPrimaryPair) {
+						// #6094: the same record the commit gate absorbs, so the
+						// blocker replay and the gate cannot disagree about this
+						// answer. Recorded before delivery, like the late-runner
+						// lane records before its replay.
+						recordLatePrimaryBlockers(
+							runtime,
+							lateAuxPath,
+							pair.serverId,
+							lateAuxKept,
+							pair.markedAtMs,
+							lateAuxContent !== undefined
+								? Buffer.from(lateAuxContent)
+								: undefined,
+							turnStateSessionId,
+						);
+					}
 					const lines = lateAuxKept.map(
 						(f) =>
 							`  ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
@@ -6497,11 +6548,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxSuppressedHere > 0
 							? `; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`
 							: "";
-					const lateAuxPart = `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
-					// @delivery-surface: runtime-turn:late-auxiliary-findings
-					advisoryParts.push(lateAuxPart);
-					// #4617: the part is about this file, which a no-write turn did not edit.
-					citePart(lateAuxPart, [lateAuxPath]);
+					const lateAuxPart = isPrimaryPair
+						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
+						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
+					if (isPrimaryPair) {
+						// @delivery-surface: runtime-turn:late-primary-findings
+						advisoryParts.push(lateAuxPart);
+						// #4617: the part is about this file, which a no-write turn did not edit.
+						citePart(lateAuxPart, [lateAuxPath]);
+					} else {
+						// @delivery-surface: runtime-turn:late-auxiliary-findings
+						advisoryParts.push(lateAuxPart);
+						// #4617: the part is about this file, which a no-write turn did not edit.
+						citePart(lateAuxPart, [lateAuxPath]);
+					}
 					// #3813: the drain cleared the pair. A cut part re-arms it under
 					// the pair's own TTL and ceiling, with its baseline unmoved, so
 					// the scanner's findings are probed and re-gated next turn.

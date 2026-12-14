@@ -111,7 +111,7 @@ import {
 	watchedTypeForOpen,
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
-import { BoundedFifoMap } from "../bounded-cache.js";
+import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import { readLateAuxRearmTtlMs } from "./pending-aux-coverage.js";
 import {
 	clearAllWorkspaceDiagnosticsCaches,
@@ -551,6 +551,13 @@ export interface LSPClientInfo {
 	 *  {@link LSPClientState.unwithdrawnPushFindings}). Optional; a caller that
 	 *  certifies silence as clean reads a missing method as "unknown" and refuses. */
 	hasUnwithdrawnPushFindings?(filePath: string): boolean;
+	/**
+	 * #6094: does this client currently hold an active `$/progress` token
+	 * for a server whose strategy declares `workDoneProgress`? Optional so
+	 * a client double that predates it reads as no progress (its measured
+	 * behaviour), never as checking.
+	 */
+	hasActiveProgress?(): boolean;
 	waitForDiagnostics(
 		filePath: string,
 		timeoutMs?: number,
@@ -940,15 +947,17 @@ export const INITIALIZE_TIMEOUT_MS = positiveIntEnv(
  */
 export const CLIENT_CAPABILITIES = {
 	general: { positionEncodings: ADVERTISED_POSITION_ENCODINGS },
-	// #974: workDoneProgress is intentionally NOT advertised. pi-lens never
-	// consumes `$/progress` notifications (grepped: zero listeners anywhere in
-	// clients/), so declaring the capability only invites servers to open
-	// progress tokens pi-lens will silently ignore — and opengrep's
-	// `--experimental` LSP mode crash-loops when it can't parse our
-	// spec-correct `{"result": null}` reply to its
-	// `window/workDoneProgress/create` request. "Only advertise what you
-	// implement" — the `window/workDoneProgress/create` handler below stays as
-	// a defensive no-op in case a server ignores capabilities and asks anyway.
+	// #974: workDoneProgress is NOT advertised in this shared shape.
+	// Declaring it to every server only invites tokens pi-lens would
+	// silently ignore — and opengrep's `--experimental` LSP mode
+	// crash-loops when it can't parse our spec-correct `{"result": null}`
+	// reply to its `window/workDoneProgress/create` request. #6094 narrows
+	// the exception: at `initialize` the capability is added for a server
+	// whose strategy declares `workDoneProgress` (measured to bracket its
+	// real answer in `$/progress`, which the client now tracks), and for
+	// no other server. "Only advertise what you implement" — the
+	// `window/workDoneProgress/create` handler below stays as a defensive
+	// no-op in case a server ignores capabilities and asks anyway.
 	window: {},
 	// #5487: rust-analyzer announces `experimental/serverStatus` (health plus
 	// `quiescent`) only to a client that asks for it here, and answers a pull
@@ -1549,6 +1558,14 @@ export interface LSPClientState {
 	 * a change is told apart from one that was not. Per client session: a
 	 * respawned server announces its own.
 	 */
+	/**
+	 * #6094: `$/progress` tokens this client has seen `begin` and not yet
+	 * `end` for, keyed by their wire token string. Bounded by
+	 * {@link MAX_ACTIVE_PROGRESS_TOKENS}; a token is work the server says
+	 * is still running, so an empty answer read under one is not settled
+	 * for a server whose strategy declares `workDoneProgress`.
+	 */
+	activeProgressTokens?: BoundedSet<string>;
 	serverStatus?: {
 		quiescent: boolean;
 		/** `health: "error"`: the workspace failed to load (`warning` is ready). */
@@ -4239,6 +4256,16 @@ export function setupIncomingHandlers(
 		},
 	);
 	state.connection.onRequest("window/workDoneProgress/create", async () => {});
+	// #6094: rust-analyzer brackets its flycheck in `$/progress` when the
+	// client advertised `window.workDoneProgress` (per-server, from the
+	// strategy trait, at initialize below). Tracked generically here; the
+	// trait decides whose tokens hold an empty answer.
+	state.connection.onNotification(
+		"$/progress",
+		(params: { token?: unknown; value?: { kind?: unknown } } | undefined) => {
+			noteProgress(state, params);
+		},
+	);
 	// #4764: every `window/showMessage` is observed, bounded, and one error-level
 	// "my config failed to load" marks an auxiliary scanner as unable to evaluate
 	// the bytes it reports on. Registered before the publish handler so the state
@@ -5624,6 +5651,11 @@ function emptyAnswerStands(
 	state: LSPClientState,
 	given: number | undefined,
 ): boolean {
+	// #6094 deliberately NOT gated on active progress here: this predicate
+	// also settles waits, and gating it would make a touch wait out the
+	// server's whole check inline (the #5485 trade #6094 refuses). The
+	// progress downgrade lives at the touch verdict instead
+	// (`progressServerIds` in clients/lsp/index.ts), where it costs no wait.
 	return (
 		!serverNotReady(state) &&
 		(given ?? 1) === (state.serverStatus?.revision ?? 1)
@@ -5694,6 +5726,41 @@ function noteAnsweredUnder(
 	given: number | undefined,
 ): void {
 	if (answer) (state.answeredUnder ??= new WeakMap()).set(answer, given);
+}
+
+/** #6094: bounded active-token set (shape 9: tokens are the growing axis). */
+const MAX_ACTIVE_PROGRESS_TOKENS = 32;
+
+/**
+ * #6094: is this client inside server-announced checking work? Only a
+ * server whose strategy declares `workDoneProgress` is read this way:
+ * the trait is the measured fact that its progress brackets its real
+ * answer, so an empty answer under an active token is provisional.
+ */
+function hasActiveProgress(state: LSPClientState): boolean {
+	if (!getStrategy(state.serverId, state.launchVariant).workDoneProgress)
+		return false;
+	return (state.activeProgressTokens?.size ?? 0) > 0;
+}
+
+/** #6094: record one `$/progress` notice. Malformed notices are ignored. */
+function noteProgress(
+	state: LSPClientState,
+	params: { token?: unknown; value?: { kind?: unknown } } | undefined,
+): void {
+	const token = params?.token;
+	if (typeof token !== "string" && typeof token !== "number") return;
+	const key = String(token);
+	const kind = params?.value?.kind;
+	if (kind === "begin") {
+		const tokens = (state.activeProgressTokens ??= new BoundedSet(
+			MAX_ACTIVE_PROGRESS_TOKENS,
+		));
+		tokens.delete(key);
+		tokens.add(key);
+	} else if (kind === "end") {
+		state.activeProgressTokens?.delete(key);
+	}
 }
 
 /** #5487: the {@link LSPClientInfo.readinessBlock} answer for one client. */
@@ -8964,7 +9031,13 @@ export async function createLSPClient(options: {
 				processId: process.pid,
 				rootUri: pathToUri(root),
 				workspaceFolders: [{ name: "workspace", uri: pathToUri(root) }],
-				capabilities: CLIENT_CAPABILITIES,
+				capabilities: getStrategy(state.serverId, state.launchVariant)
+					.workDoneProgress
+					? {
+							...CLIENT_CAPABILITIES,
+							window: { workDoneProgress: true },
+						}
+					: CLIENT_CAPABILITIES,
 				initializationOptions: initialization,
 			}),
 			{ ms: initializeTimeoutMs },
@@ -9213,6 +9286,10 @@ export async function createLSPClient(options: {
 
 		getAnswerBacklogForPath(filePath) {
 			return answerBacklogForPath(state, normalizeMapKey(filePath));
+		},
+
+		hasActiveProgress() {
+			return hasActiveProgress(state);
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {

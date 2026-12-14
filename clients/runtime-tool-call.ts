@@ -8,6 +8,7 @@ import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
 import { evaluateGitGuard, isGitCommitOrPushAttempt } from "./git-guard.js";
+import { absorbLatePrimaryBlockers } from "./deferred-runner-blockers.js";
 import { gateStagedDelta } from "./staged-delta.js";
 import { dropHashlineAnchorMemo } from "./hashline-anchor.js";
 import { evaluateSharedCheckoutGuard } from "./shared-checkout-guard.js";
@@ -924,6 +925,21 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		getFlag("lens-guard") &&
 		isGitCommitOrPushAttempt(toolName, event.input)
 	) {
+		// #6094: a primary error published after its clean verdict sits in
+		// the LSP client cache, not in any store the (synchronous) guard
+		// reads. Absorb it here — the async caller, before the guard —
+		// through the same collect-later owner the deferred-runner absorb
+		// uses, so the gate blocks while the late error holds. Peeks only:
+		// turn end still owns delivery.
+		await bounded(
+			absorbLatePrimaryBlockers(runtime, ctx.cwd ?? runtime.projectRoot),
+			{
+				ms: HOOK_WALL_BUDGET_MS.agent_end,
+				signal: ctx.signal,
+				hook: "tool_call",
+				label: "late-primary-absorb",
+			},
+		);
 		const guard = evaluateGitGuard(
 			runtime,
 			cacheManager,
