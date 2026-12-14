@@ -39,6 +39,7 @@ import {
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
@@ -305,6 +306,47 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				true,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the tool_call commit path absorbs the late primary error before the guard (#6094)", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-toolcall-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "main.rs");
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			getLSPService();
+			// The production commit path: handleToolCall awaits the absorb
+			// before evaluateGitGuard, so a neutered call site reds here.
+			const result = await handleToolCall({
+				event: {
+					toolName: "bash",
+					input: { command: "git commit -m probe" },
+				},
+				ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+				lensEnabled: true,
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				ensureLSPConfigInitialized: async () => {},
+				updateLspStatus: () => {},
+			} as any);
+			expect((result as any).block).toBe(true);
+			expect(
+				runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBeGreaterThan(0);
 		} finally {
 			env.cleanup();
 		}
