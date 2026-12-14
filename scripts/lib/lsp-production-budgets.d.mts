@@ -40,6 +40,18 @@ export function applyBudgetBaseline(
 	entry: BudgetKnownRedEntry | undefined,
 ): BudgetRowVerdict;
 
+export function classifyLandingUnconfirmed(obs: {
+	elapsedMs: number;
+	ceilingMs: number;
+	attempts: number;
+}): BudgetRowVerdict;
+
+export function classifyServerCeiling(obs: {
+	cell: string;
+	elapsedMs: number;
+	ceilingMs: number;
+}): BudgetRowVerdict;
+
 export function classifyWarmClean(obs: {
 	elapsedMs: number;
 	budgetMs: number;
