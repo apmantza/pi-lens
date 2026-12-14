@@ -33,9 +33,13 @@
  */
 
 import * as fs from "node:fs";
-import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
+import {
+	gateFindingsByPathFreshness,
+	type FindingPathFreshness,
+} from "./advisory-provenance.js";
 import { hashContentBytes } from "./content-stamp.js";
 import {
+	isRunnerRecheckQueued,
 	peekSettledRunnerFindings,
 	type PendingRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
@@ -68,6 +72,15 @@ export interface DeferredBlockerRecording {
 }
 
 export interface DeferredRunnerVerdict {
+	/**
+	 * #6146 r6 (F9): the freshness gate's verdict on the pending (edited)
+	 * file itself, probed through `gateFindingsByPathFreshness` with a
+	 * synthetic citation, so "missing" (deleted) and "stale" both read as
+	 * not-live even when the answer carries no finding on that file for the
+	 * gate to stat. `unknown` fails open to `"live"`, as the gate's own
+	 * partition does.
+	 */
+	editedFileFreshness: FindingPathFreshness;
 	/** Findings the freshness gate called stale: the answer is about older bytes. */
 	stale: readonly Diagnostic[];
 	/** Findings the freshness gate called current. */
@@ -94,8 +107,16 @@ export function judgeDeferredRunnerFindings(
 	const findings = (pending.result?.diagnostics ?? []).flatMap((d) =>
 		d.runnerFault === true ? [] : [d],
 	);
+	const editedFileFreshness = probeEditedFileFreshness(pending, cwd);
 	if (findings.length === 0) {
-		return { stale: [], live: 0, kept: [], suppressed: 0, bytes: undefined };
+		return {
+			editedFileFreshness,
+			stale: [],
+			live: 0,
+			kept: [],
+			suppressed: 0,
+			bytes: undefined,
+		};
 	}
 	const { "late-runner-findings": gate } = gateFindingsByPathFreshness({
 		cwd,
@@ -110,6 +131,7 @@ export function judgeDeferredRunnerFindings(
 	});
 	if (gate.live.length === 0) {
 		return {
+			editedFileFreshness,
 			stale: gate.stale,
 			live: 0,
 			kept: [],
@@ -124,12 +146,39 @@ export function judgeDeferredRunnerFindings(
 		content: bytes?.toString("utf-8"),
 	});
 	return {
+		editedFileFreshness,
 		stale: gate.stale,
 		live: gate.live.length,
 		kept,
 		suppressed,
 		bytes,
 	};
+}
+
+/**
+ * The gate's verdict on the pending file alone: a synthetic finding citing
+ * it, judged quietly (the real findings' gate above owns the records; this
+ * probe only reads the partition). A dropped probe is a deleted file.
+ */
+function probeEditedFileFreshness(
+	pending: PendingRunnerFindings,
+	cwd: string,
+): FindingPathFreshness {
+	const probe = { filePath: pending.filePath } as Diagnostic;
+	const { probe: gate } = gateFindingsByPathFreshness({
+		cwd,
+		quiet: true,
+		sources: {
+			probe: {
+				findings: [probe],
+				scannedAt: pending.markedAtMs,
+				citedPath: (finding: Diagnostic) => finding.filePath,
+			},
+		},
+	});
+	if (gate.live.length > 0) return "live";
+	if (gate.stale.length > 0) return "stale";
+	return "missing";
 }
 
 /**
@@ -192,6 +241,12 @@ export function recordDeferredRunnerBlockers(
  * only their own writes. `unconfirmedServerIds` is the gate's verbatim
  * scope; `incompleteServerIds` the widget's (unconfirmed + deferred).
  */
+/** One recorded/observed promoted-warning match (r6/F5). */
+export interface StillPromotedMatch {
+	recordedKey: string;
+	observedKey: string;
+}
+
 export interface SettledRunnerObservation {
 	mayRetire: boolean;
 	reachedNoVerdict: boolean;
@@ -205,11 +260,20 @@ export interface SettledRunnerObservation {
 	/** Unconfirmed servers with no late delivery queued: silent, not deferred. */
 	silentServerIds: readonly string[];
 	/**
-	 * Folded identities (`foldedFindingIdentity@line`) of recorded promoted
-	 * warnings this run still reports at the advisory tier, so the widget
-	 * fold keeps their blocking row instead of storing the raw warning.
+	 * Full matches (`{recordedKey, observedKey}`, each a folded identity
+	 * `foldedFindingIdentity@line`) of recorded promoted warnings this run
+	 * still reports at the advisory tier: the recorded row's key and the
+	 * observed copy's key, which differ when the recorded coordinate was
+	 * stale and the warning moved. The widget fold keeps one blocking row at
+	 * the observed line instead of storing the raw warning.
 	 */
-	stillPromotedKeys: readonly string[];
+	stillPromotedMatches: readonly StillPromotedMatch[];
+	/**
+	 * #6146 r6 (F6): whether a re-check for this file and runner is still
+	 * queued after this settle drained — read from the pending queue that
+	 * owns it, so the widget never trusts its stored `recheckRunning` copy.
+	 */
+	recheckStillQueued: boolean;
 	outOfEditScope: readonly Diagnostic[];
 }
 
@@ -246,9 +310,10 @@ export function settledRunnerObservation(
 	const promoted = recordedRows.flatMap((d) =>
 		d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
 	);
-	const stillPromoted = recordedFindingsStillReported(promoted, reported, {
+	const stillPromotedPairs = recordedFindingsStillReported(promoted, reported, {
 		positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
-	}).map(({ recorded }) => recorded);
+	});
+	const stillPromoted = stillPromotedPairs.map(({ recorded }) => recorded);
 	return {
 		mayRetire,
 		reachedNoVerdict: reachedNoVerdictFlag,
@@ -276,9 +341,19 @@ export function settledRunnerObservation(
 				),
 			),
 		],
-		stillPromotedKeys: stillPromoted.map(
-			(d) =>
-				`${foldedFindingIdentity({ ...d, message: d.message ?? "" })}@${d.line ?? "?"}`,
+		stillPromotedMatches: stillPromotedPairs.map(({ recorded, observed }) => ({
+			recordedKey: `${foldedFindingIdentity({
+				...recorded,
+				message: recorded.message ?? "",
+			})}@${recorded.line ?? "?"}`,
+			observedKey: `${foldedFindingIdentity({
+				...observed,
+				message: observed.message ?? "",
+			})}@${observed.line ?? "?"}`,
+		})),
+		recheckStillQueued: isRunnerRecheckQueued(
+			pending.filePath,
+			pending.runnerId,
 		),
 		outOfEditScope,
 	};

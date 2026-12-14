@@ -56,6 +56,7 @@ import {
 import {
 	clearWidgetState,
 	getFileDiagnosticSummaries,
+	exportWidgetState,
 	getWidgetSummary,
 	recordDiagnostics,
 	renderWidget,
@@ -1264,10 +1265,14 @@ describe("round 3 state table (F1/F2 and the D4r* threads)", () => {
 
 describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 	it("D-r6s: a live finding on another file does not clear the edited file's reason when the edited file went stale", async () => {
-		const filePath = path.join(cwd, "fixture.ts");
-		const otherPath = path.join(cwd, "other.ts");
-		fs.writeFileSync(filePath, "const x = 1;\n");
-		fs.writeFileSync(otherPath, "const y = 1;\n");
+		// F7: the producer shape a real multi-file settle has — helm-lint
+		// cites the template its lint location names, not the edited file
+		// (the lsp runner always assigns the edited file's path).
+		const filePath = path.join(cwd, "templates", "deployment.yaml");
+		const otherPath = path.join(cwd, "templates", "service.yaml");
+		fs.mkdirSync(path.dirname(filePath), { recursive: true });
+		fs.writeFileSync(filePath, "apiVersion: apps/v1\n");
+		fs.writeFileSync(otherPath, "apiVersion: v1\n");
 		cacheManager.addModifiedRange(
 			filePath,
 			{ start: 1, end: 1 },
@@ -1278,20 +1283,20 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 		recordDiagnostics(filePath, [], undefined, undefined, {
 			reason: IN_FLIGHT_REASON,
 		});
-		deferSettled(filePath, "lsp", {
+		deferSettled(filePath, "helm-lint", {
 			status: "succeeded",
 			semantic: "warning",
 			diagnostics: [
 				{
-					id: "lsp:b",
+					id: "helm-lint-warning",
 					message: "finding on other file",
 					filePath: otherPath,
 					line: 1,
 					column: 1,
 					severity: "warning",
 					semantic: "warning",
-					tool: "lsp",
-					rule: "rB",
+					tool: "helm-lint",
+					rule: "warning",
 				},
 			],
 		});
@@ -1409,6 +1414,10 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 	});
 
 	it("D-r7L: an identical finding from an answered server does not consume an unconfirmed server's row", async () => {
+		// F8: the shape the lsp runner emits — blocking findings as `failed`
+		// + `blocking_diagnostics`, a confirmed primary (typescript), one
+		// silent auxiliary (opengrep) holding the preserved row, and one
+		// reporting auxiliary (eslint) with the matching blocker.
 		const filePath = path.join(cwd, "fixture.ts");
 		fs.writeFileSync(filePath, "const x = 1;\n");
 		cacheManager.addModifiedRange(
@@ -1430,7 +1439,7 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 					rule: "r1",
 					tool: "lsp",
 					runnerId: "lsp",
-					serverId: "typescript",
+					serverId: "opengrep",
 				} as never,
 			],
 			undefined,
@@ -1438,7 +1447,8 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 			{ reason: IN_FLIGHT_REASON },
 		);
 		deferSettled(filePath, "lsp", {
-			status: "succeeded",
+			status: "failed",
+			failureKind: "blocking_diagnostics",
 			semantic: "blocking",
 			diagnostics: [
 				{
@@ -1454,12 +1464,14 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 					serverId: "eslint",
 				},
 			],
-			unconfirmedServerIds: ["typescript"],
+			answeredServerIds: ["typescript", "eslint"],
+			unconfirmedServerIds: ["opengrep"],
 		});
 		await settle();
 		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 		const servers = summaryOf(filePath)?.diagnostics.map((d) => d.serverId);
-		expect(servers).toContain("typescript");
+		expect(servers).toContain("opengrep");
+		expect(servers).toContain("eslint");
 	});
 
 	it("D-r7T: a re-reported promoted warning stays one blocking row in the widget", async () => {
@@ -1581,5 +1593,188 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 		expect(row?.message).toBe("type error stands");
 		expect(row?.recheckRunning).toBeUndefined();
 		expect(row?.unconfirmedBy).toBe("typescript");
+	});
+});
+
+describe("round 6 (Qwen verify F5-F10 on df842b1ef5)", () => {
+	it("F9: a deleted file's clean settle publishes no clean record and stamps no runner", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(filePath, [], undefined, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		fs.unlinkSync(filePath);
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+		const persisted = exportWidgetState().files.find(
+			(f) => f.filePath === filePath,
+		);
+		expect(persisted?.runners.map(([id]) => id)).not.toContain("lsp");
+	});
+
+	it("F6: a verdict settle preserving a silent server's row clears recheckRunning from the queue", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "type error stands",
+					line: 1,
+					column: 1,
+					rule: "ts2304",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+					unconfirmedBy: "typescript",
+					recheckRunning: true,
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			answeredServerIds: ["eslint"],
+			unconfirmedServerIds: ["typescript"],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const row = summaryOf(filePath)?.diagnostics[0];
+		expect(row?.message).toBe("type error stands");
+		expect(row?.recheckRunning).toBeUndefined();
+		expect(row?.unconfirmedBy).toBe("typescript");
+	});
+
+	it("F5: a promoted warning that moved lines stays one blocking row at the observed line", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "let alpha = 1;\nlet beta = 2;\n");
+		const bytes = fs.readFileSync(filePath);
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "promoted warning",
+					line: 1,
+					column: 1,
+					rule: "prefer-const",
+					tool: "eslint",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		const promoted = {
+			id: "eslint:prefer-const:1",
+			message: "promoted warning",
+			filePath,
+			line: 1,
+			column: 1,
+			positionStale: true as const,
+			severity: "error" as const,
+			semantic: "blocking" as const,
+			tool: "eslint",
+			rule: "prefer-const",
+			promotionNote: WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+		};
+		recordDeferredRunnerBlockers(
+			runtime,
+			{
+				filePath,
+				cwd,
+				projectRoot: cwd,
+				runnerId: "eslint",
+				markedAtMs: Date.now() - 1000,
+				result: { status: "succeeded", diagnostics: [], semantic: "none" },
+			} as never,
+			[promoted],
+			bytes,
+		);
+		deferSettled(filePath, "eslint", {
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				{
+					id: "eslint:prefer-const:2",
+					message: "promoted warning",
+					filePath,
+					line: 2,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool: "eslint",
+					rule: "prefer-const",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.blocking).toBe(1);
+		expect(s?.diagnostics).toHaveLength(1);
+		expect(s?.diagnostics[0]?.line).toBe(2);
+	});
+
+	it("F10: a no-verdict deferred settle names the deferred server without finalising the snapshot", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(filePath, [], undefined, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		deferSettled(filePath, "lsp", {
+			status: "deferred",
+			diagnostics: [],
+			semantic: "none",
+			unconfirmedServerIds: ["opengrep"],
+			deferredServerIds: ["opengrep"],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toContain("opengrep");
+		expect(s?.uncheckedReason).toContain("deferred");
+		expect(s?.hasFinalSnapshot).toBe(false);
 	});
 });

@@ -3,6 +3,7 @@
 import type { RunnerResult } from "./types.js";
 import { incrementDegradationCount } from "../degradation-ledger.js";
 import type { GenerationHandle } from "../generation-guard.js";
+import { pathsEqual } from "../path-utils.js";
 
 export interface PendingRunnerFindings {
 	filePath: string;
@@ -267,6 +268,24 @@ export function peekSettledRunnerFindings(): PendingRunnerFindings[] {
 		if (!ownedByLiveSession(entry, "commit-gate")) return [];
 		return [settledSnapshot(entry)];
 	});
+}
+
+/**
+ * #6146 r6 (F6): whether a collect-later re-check for this file and runner is
+ * still queued (deferred, not yet settled). This store owns the queue, so it
+ * owns the answer; a widget row stamped `recheckRunning` at carry time is a
+ * copy that goes stale the moment the queue drains.
+ */
+export function isRunnerRecheckQueued(
+	filePath: string,
+	runnerId: string,
+): boolean {
+	return pending.some(
+		(entry) =>
+			!entry.settled &&
+			entry.runnerId === runnerId &&
+			pathsEqual(entry.filePath, filePath),
+	);
 }
 
 /** Drop a stale answer and record the lost re-run coverage. */

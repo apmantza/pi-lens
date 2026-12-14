@@ -148,7 +148,6 @@ import {
 import { createTurnEndTestRoots } from "./test-target-roots.js";
 import {
 	MAX_ADVISORY_AFFECTED_FILES,
-	findingPathFreshness,
 	gateFindingsByPathFreshness,
 	advisoryPathKey,
 	snapshotAdvisoryProvenance,
@@ -1836,17 +1835,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// Thread 3: a cap-held delivery replay folds nothing — its complete
 		// answer already folded at the drain that requeued the subset.
 		if (pending.deliveryReplay === true) return;
-		// Thread 1: an empty answer bypassed the freshness gate in
-		// `judgeDeferredRunnerFindings`, so validate the pending file against
-		// the run's observation boundary here; a file edited after the run
-		// was marked owns its record, and the stale clean settle must not
-		// clear its reason or re-stamp `touchedAt`.
-		// D-r6s: keyed on the pending (edited) file alone, whatever other
-		// files the run cites live — a live finding on file B must not let a
-		// stale answer for file A clear A's coverage. The live B finding
-		// still delivers on its own path below (`verdict.kept`).
-		if (findingPathFreshness(pending.filePath, pending.markedAtMs) === "stale")
-			return;
+		// Thread 1/D-r6s/r6-F9: the verdict owner's freshness answer for the
+		// pending file alone; stale/missing folds nothing (B still delivers).
+		if (verdict.editedFileFreshness !== "live") return;
 		const settledUsable =
 			hasUsableResult(result) && result.inconclusive !== true;
 		// Round 3 (F2/state table): owed coverage is data on the record
@@ -1902,6 +1893,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (observation.silentServerIds.length > 0)
 			incompleteParts.push(`${observation.silentServerIds.join(", ")} silent`);
 		const incompleteReason = `${incompleteParts.join(", ")} (diagnostics are incomplete)`;
+		// F10: a no-verdict settle names the deferred/silent partition too.
+		const noVerdictReason =
+			observation.reachedNoVerdict && incompleteParts.length > 0
+				? `${settledReason}: ${incompleteReason}`
+				: settledReason;
 		recordDeferredRunnerOutcome(
 			pending.filePath,
 			pending.runnerId,
@@ -1917,7 +1913,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							  settledUsable
 							? "keep"
 							: owed !== undefined
-								? { reason: settledReason }
+								? { reason: noVerdictReason }
 								: "keep",
 			{
 				// Thread 4: row replacement follows the shared observation.
@@ -1925,7 +1921,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				answeredServerIds: observation.answeredServerIds,
 				unconfirmedServerIds: incompleteIds,
 				outOfEditScope: observation.outOfEditScope,
-				promotedKeys: observation.stillPromotedKeys,
+				promotedMatches: observation.stillPromotedMatches,
+				recheckStillQueued: observation.recheckStillQueued,
 				...(incomplete && { owedCoverage: "deferred-servers" as const }),
 				finishSnapshot: observation.replaceRunnerRows && !incomplete,
 			},
@@ -1976,18 +1973,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
-		// D4r7x: a delivery replay already folded at its first drain; recording
-		// the runner again would reopen a completed record
-		// (`hasFinalDiagnosticsSnapshot=false`) with nothing to refold.
-		if (pending.deliveryReplay !== true)
-			recordRunner(
-				pending.filePath,
-				pending.runnerId,
-				result.status,
-				result.diagnostics.length,
-				Date.now() - pending.markedAtMs,
-				pending.writeIndex,
-			);
 		// #3796: a runner whose findings fail its check reports `failed` with
 		// `blocking_diagnostics`; that goes through the freshness gate and
 		// delivery like a success. Any other failed result (a fault kind, or
@@ -2056,6 +2041,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// unavailability cause, else the inconclusive touch reason.
 		const skipCause =
 			result.status === "skipped" ? skippedCause(result) : undefined;
+		// D4r7x/r6-F9: stamp the runner only for a live edited file, and
+		// never for a replay (it already folded at its first drain).
+		if (
+			pending.deliveryReplay !== true &&
+			verdict.editedFileFreshness === "live"
+		)
+			recordRunner(
+				pending.filePath,
+				pending.runnerId,
+				result.status,
+				result.diagnostics.length,
+				Date.now() - pending.markedAtMs,
+				pending.writeIndex,
+			);
 		// #6146: the settled outcome also folds into the file's widget
 		// record, whose deferred unchecked reason only a later write
 		// retired before this.

@@ -36,6 +36,8 @@ import {
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
+import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
+import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
 import { defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
@@ -1314,7 +1316,9 @@ function normalizeDiagnostics(
 			// #5788 review F1: only a carried row has the marker.
 			...(d.unconfirmedBy !== undefined && {
 				unconfirmedBy: d.unconfirmedBy,
-				...(d.recheckRunning === true && { recheckRunning: true as const }),
+				...(isRunnerRecheckQueued(filePath, d.runnerId ?? d.unconfirmedBy) && {
+					recheckRunning: true as const,
+				}),
 			}),
 			...(d.serverId !== undefined && { serverId: d.serverId }),
 			// #6146 thread 5: the producing runner's identity, so a later
@@ -1790,12 +1794,8 @@ export function recordDeferredRunnerOutcome(
 		unconfirmedServerIds?: readonly string[] | undefined;
 		/** Findings the shared observation withheld from delivery. */
 		outOfEditScope?: readonly RawWidgetDiagnostic[] | undefined;
-		/**
-		 * Folded identities of recorded promoted warnings the settled run still
-		 * reports at the advisory tier ({@link SettledRunnerObservation}): a
-		 * matched incoming warning keeps the recorded row's blocking status.
-		 */
-		promotedKeys?: readonly string[] | undefined;
+		promotedMatches?: readonly StillPromotedMatch[] | undefined;
+		recheckStillQueued?: boolean | undefined;
 		/** Set the owed-coverage data when renaming the reason (incomplete coverage). */
 		owedCoverage?: DeferredCoverageOwed | undefined;
 		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
@@ -1842,9 +1842,11 @@ export function recordDeferredRunnerOutcome(
 	// at the same place (count-aware), so a re-report never duplicates —
 	// unless the preserved row belongs to a server this run left unconfirmed
 	// (D-r7L: another server's identical row must not consume it) or the
-	// shared observation still reports it as a promoted warning (D-r7T: the
-	// matched incoming warning keeps the recorded blocking status).
-	const promotedKeys = new Set(options.promotedKeys ?? []);
+	// shared observation still reports it as a promoted warning (D-r7T/r6-F5:
+	// at the observed line when the recorded coordinate was stale).
+	const promotedByRecorded = new Map(
+		(options.promotedMatches ?? []).map((m) => [m.recordedKey, m.observedKey]),
+	);
 	const incomingQueue = new Map<string, number[]>();
 	incoming.forEach((d, i) => {
 		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
@@ -1854,6 +1856,27 @@ export function recordDeferredRunnerOutcome(
 	});
 	const preserved = rec.allDiagnostics.filter((d) => {
 		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
+		const promotedObservedKey = promotedByRecorded.get(k);
+		if (promotedObservedKey !== undefined && isBlocking(d)) {
+			const observedQueue = incomingQueue.get(promotedObservedKey);
+			const candidate =
+				observedQueue?.[0] !== undefined
+					? incoming[observedQueue[0]]
+					: undefined;
+			if (
+				candidate &&
+				d.serverId &&
+				unconfirmed.has(d.serverId) &&
+				candidate.serverId !== d.serverId
+			)
+				return true;
+			if (candidate && !isBlocking(candidate)) {
+				candidate.severity = "error";
+				candidate.semantic = "blocking";
+			}
+			observedQueue?.shift();
+			return false;
+		}
 		const queue = incomingQueue.get(k);
 		if (queue !== undefined && queue.length > 0) {
 			const candidate = incoming[queue[0] as number];
@@ -1863,15 +1886,6 @@ export function recordDeferredRunnerOutcome(
 				candidate?.serverId !== d.serverId
 			) {
 				return true;
-			}
-			if (
-				promotedKeys.has(k) &&
-				candidate !== undefined &&
-				isBlocking(d) &&
-				!isBlocking(candidate)
-			) {
-				candidate.severity = "error";
-				candidate.semantic = "blocking";
 			}
 			queue.shift();
 			return false;
@@ -1891,21 +1905,21 @@ export function recordDeferredRunnerOutcome(
 		if (d.serverId !== undefined && unconfirmed.has(d.serverId)) return true;
 		return stillObserved.has(k);
 	});
-	// D-r7b: a no-verdict settle ends the re-check it preserved rows for, so a
-	// preserved row this runner owns no longer runs — its `unconfirmedBy`
-	// stays, naming the source that must still confirm it.
-	const settledPreserved =
-		options.replaceRunnerRows === false
-			? preserved.map((d) => {
-					if (!ownsRow(d) || d.recheckRunning !== true) return d;
-					const { recheckRunning: _running, ...row } = d;
-					return row;
-				})
-			: preserved;
 	commitDiagnostics(
 		rec,
 		filePath,
-		[...incoming, ...settledPreserved],
+		[
+			...incoming,
+			// D-r7b/r6-F6: preserved rows carry the flag only while the
+			// queue still holds their re-check (every settle path).
+			...preserved.map((d) => {
+				if (!ownsRow(d)) return d;
+				if (options.recheckStillQueued === true)
+					return { ...d, recheckRunning: true as const };
+				const { recheckRunning: _running, ...row } = d;
+				return row;
+			}),
+		],
 		observedTs,
 		key,
 		{ keepUnfinished: options.finishSnapshot === false },
