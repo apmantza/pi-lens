@@ -3057,6 +3057,15 @@ export class LSPService {
 		 * registry's own outcome for the attempt this call just made.
 		 */
 		trustRefusedServerIds?: Set<string>,
+		/**
+		 * #6161: receives the served client's acquisition outcome, so a touch
+		 * that JOINED a spawn an earlier touch started can tell that apart from
+		 * a spawn it started itself (`cold-spawn-joined` vs `cold-spawn`).
+		 */
+		onAcquisitionOutcome?: (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		) => void,
 	): Promise<SpawnedServer | undefined> {
 		if (this.checkDestroyed()) return undefined;
 		// Primary selection considers language servers only — auxiliary servers
@@ -3212,6 +3221,7 @@ export class LSPService {
 					rootMemo,
 				);
 				if (spawned) {
+					onAcquisitionOutcome?.(server.id, acquisition.outcome);
 					logLatency({
 						type: "phase",
 						phase: "lsp_client_selected",
@@ -4679,6 +4689,19 @@ export class LSPService {
 				coldAuxiliaryServerIds.add(serverId);
 			}
 		};
+		// #6161 bullet 2: primaries whose spawn an earlier touch (the tool_call
+		// auto-touch) started and this touch merely joined. Their initialize
+		// predates this touch, so the wait clock — which starts after the
+		// notify, post-initialize — sees warm publish latency, and the cold
+		// start is not charged to this touch's silence verdict. A spawn this
+		// touch started itself (`cold-spawn`) is not in this set.
+		const joinedSpawnServerIds = new Set<string>();
+		const noteJoinedSpawn = (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		): void => {
+			if (outcome === "cold-spawn-joined") joinedSpawnServerIds.add(serverId);
+		};
 		let spawned: SpawnedServer[];
 		let serverCountAttempted: number;
 		if (useAllClients) {
@@ -4704,6 +4727,7 @@ export class LSPService {
 					resolvedPrimaryRoots,
 					waitSkipReasons,
 					trustRefusedServerIds,
+					noteJoinedSpawn,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4740,6 +4764,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				waitSkipReasons,
 				trustRefusedServerIds,
+				noteJoinedSpawn,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -5409,9 +5434,18 @@ export class LSPService {
 				capabilities: LSPCapabilitySnapshot | undefined,
 			): SilentServer => ({
 				tier3Silent,
+				// #6161: a joined spawn (started by an earlier touch, joined by
+				// this one) also counts as held — but only on a strategy row with
+				// a MEASURED quiet window, whose post-initialize publish latency
+				// is the warm one. A spawn this touch started itself does not.
 				heldBeforeTouch:
 					clientsInheritedByTouch.has(entry.client) ||
-					options.collectDiagnostics !== true,
+					options.collectDiagnostics !== true ||
+					(joinedSpawnServerIds.has(entry.info.id) &&
+						getStrategy(
+							entry.client.serverId,
+							entry.client.getLaunchVariant?.(),
+						).silentQuietWindowMs !== undefined),
 				// #5775 review F8: with no probeable method the probe answers from
 				// process state alone (#1969), which is not proof.
 				probeable:
@@ -5619,6 +5653,32 @@ export class LSPService {
 						strategyWait =
 							strategy.workspaceIndexingWarmWaitMs ??
 							Math.min(300, strategyWait);
+					}
+					// #6161 bullet 1: a silent-on-clean server with a MEASURED
+					// quiet window (`silentQuietWindowMs` in its strategy row)
+					// ends a warm touch's wait at that window instead of the
+					// full aggregate: on an inherited client (or one whose
+					// spawn this touch joined, bullet 2) a publish that exists
+					// lands inside the window — measured marksman max 423 ms
+					// against a 750 ms window — and silence past it is read by
+					// `judgeSilence` rather than paid for at full budget. A
+					// client this touch started itself keeps the full
+					// aggregate: its silence is not yet evidence.
+					if (
+						strategy.silentOnClean === true &&
+						strategy.silentQuietWindowMs !== undefined
+					) {
+						const entry = spawned.find((e) => e.client.serverId === serverId);
+						if (
+							entry !== undefined &&
+							(clientsInheritedByTouch.has(entry.client) ||
+								joinedSpawnServerIds.has(serverId))
+						) {
+							strategyWait = Math.min(
+								strategyWait,
+								strategy.silentQuietWindowMs,
+							);
+						}
 					}
 					if (callerCap !== undefined) {
 						if (options.explicitQuery) {

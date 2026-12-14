@@ -173,6 +173,22 @@ export interface DiagnosticStrategy {
 	 */
 	silentOnClean?: boolean;
 	/**
+	 * #6161: the MEASURED warm publish latency bound (ms) for a `silentOnClean`
+	 * server whose client was running before the touch (or whose spawn a
+	 * previous touch started and this touch joined). A warm server that has
+	 * not published within this window has published everything it will:
+	 * marksman on a 210-file project published 24/24 warm changes in
+	 * 337..423 ms (p50 348, p95 395; raw stdio probe, 2026-12-14), so 750 ms
+	 * clears the observed max with margin while halving the 1500 ms aggregate
+	 * every clean Markdown edit used to burn. `touchFile` caps that server's
+	 * wait at this window and lets `judgeSilence` confirm the silence; a
+	 * publish inside the window still answers inline. Absent is the fail-safe
+	 * default: the full `aggregateWaitMs` runs, however the server is marked.
+	 * Measured per server, never inferred from `silentOnClean` alone: lua is
+	 * silent-on-clean with no measured warm latency and keeps its full wait.
+	 */
+	silentQuietWindowMs?: number;
+	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
 	 *
@@ -515,6 +531,13 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// (evidence: agents.md timed out at 20009ms/20014ms on both the
 			// warm-up attempt and its retry, with zero diagnostics either time).
 			silentOnClean: true,
+			// #6161: warm publish after didChange on a 210-file copy of this
+			// repo's Markdown (24 samples, alternating clean<->broken on one
+			// open document): p50 348 ms, p95 395 ms, max 423 ms; initialize
+			// (folder load inside it) 1585 ms. 750 ms bounds that max with
+			// margin and halves every warm clean edit's wait. Raw numbers:
+			// tests/fixtures/lsp-wait-measurements/marksman-6161.json.
+			silentQuietWindowMs: 750,
 		},
 		// cue lsp serve (#1522, #1519, #1520). Measured directly against the real
 		// v0.17.1 binary (`getWorkspaceDiagnosticsSupport` reports
@@ -876,6 +899,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	silentOnClean: {
 		keep: "reset",
 		why: "True skips the in-lane wait on a clean transition (optimistic); the default waits in full.",
+	},
+	silentQuietWindowMs: {
+		keep: "reset",
+		why: "Shortens a silent server's wait on a warm latency measured on the catalog binary; an override binary pays the full aggregate.",
 	},
 	workspaceIndexing: {
 		keep: "reset",

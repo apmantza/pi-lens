@@ -258,6 +258,35 @@ describe("deno diagnostic strategy (#5464) — measured against the real deno 2.
 	});
 });
 
+describe("marksman silent quiet window (#6161) — measured warm publish latency", () => {
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/marksman-6161.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		samplesMs: number[];
+		derived: { n: number; p50: number; p95: number; max: number };
+		chosenWindowMs: number;
+	};
+
+	it("the window clears the slowest warm publish the artifact records, with the stated margin", () => {
+		const sorted = [...measured.samplesMs].sort((a, b) => a - b);
+		expect(sorted).toHaveLength(measured.derived.n);
+		expect(sorted[Math.floor(sorted.length / 2)]).toBe(measured.derived.p50);
+		expect(Math.max(...sorted)).toBe(measured.derived.max);
+		const window = getStrategy("marksman").silentQuietWindowMs;
+		expect(window).toBe(measured.chosenWindowMs);
+		expect(window!).toBeGreaterThanOrEqual(
+			Math.ceil(measured.derived.max * 1.5),
+		);
+		expect(window!).toBeLessThan(getStrategy("marksman").aggregateWaitMs);
+	});
+});
+
 describe("resolveAstGrepNativeExe", () => {
 	it("resolves the real native exe for the CURRENT platform/arch (installed in this repo's node_modules)", () => {
 		// This repo has @ast-grep/cli-win32-x64-msvc (or the platform-appropriate

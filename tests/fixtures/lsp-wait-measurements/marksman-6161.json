@@ -1,0 +1,11 @@
+{
+	"issue": 6161,
+	"server": "marksman",
+	"what": "Warm publish latency after textDocument/didChange on one already-open document, over raw stdio against marksman 2026-02-08. Alternating clean->broken (missing-document link) and broken->clean edits; the publish for that document was timed from the didChange send. A clean->clean change published nothing within 1200 ms.",
+	"project": "A copy of this repository's 210 Markdown files (git ls-files '*.md') preserving paths, with a .git marker directory, under the lane tmp dir. initialize (folder load inside it) took 1585 ms in this run (563-782 ms in two earlier runs against the worktree, whose folder marksman rejected as bogus).",
+	"command": "node marksman-latency.mjs (lane tmp): spawn marksman server, initialize with the worktree-copy rootUri, didOpen the probe document clean, then 24 alternating didChange samples (text written to disk before each send), each publish timed to the matching publishDiagnostics for that URI.",
+	"samplesMs": [389, 423, 355, 349, 342, 355, 340, 348, 345, 354, 375, 347, 348, 344, 343, 343, 395, 346, 339, 348, 338, 350, 337, 349],
+	"derived": { "n": 24, "p50": 348, "p95": 395, "max": 423, "min": 337 },
+	"chosenWindowMs": 750,
+	"rationale": "750 ms clears the observed max (423 ms) by 1.77x and the p95 by 1.9x, and halves the 1500 ms aggregate every warm clean edit burned. The window caps only inherited or joined-spawn clients on this strategy row; a publish inside it still answers inline."
+}

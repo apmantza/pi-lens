@@ -637,9 +637,12 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 				(result as { inconclusive?: boolean }).inconclusive,
 			).toBeUndefined();
 			expect(result?.confirmation).toBe("confirmed");
-			// marksman (1500ms) and typescript (1000ms) — the touch waits for the
-			// SLOWER of the two (marksman), not a shortened window.
-			expect(elapsedMs).toBeGreaterThanOrEqual(1490);
+			// #6161: marksman's warm wait now ends at its measured 750 ms quiet
+			// window, so the SLOWER remaining budget is typescript's 1000 ms —
+			// the touch still waits the max of the (new) per-server budgets,
+			// and no longer burns marksman's old full 1500 ms.
+			expect(elapsedMs).toBeGreaterThanOrEqual(990);
+			expect(elapsedMs).toBeLessThan(1490);
 		},
 		// Above the pump ceiling: an expired pump reds with its own message
 		// (#4865 r1 F1) instead of Vitest's anonymous timeout.
@@ -794,5 +797,177 @@ describe("touch debounce after a failed notify write (#1253)", () => {
 		expect(open).toHaveBeenCalledTimes(1);
 		expect(first?.confirmation).toBe("confirmed");
 		expect(second?.confirmation).toBe("confirmed");
+	});
+});
+
+describe("touchFile silent quiet window (#6161)", () => {
+	let tmp: string;
+	beforeEach(async () => {
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+		tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-quiet-6161-"));
+	});
+	afterEach(() => {
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+		removeTempDirSync(tmp);
+	});
+
+	it("a warm inherited marksman that stays silent ends its wait at the measured quiet window, confirmed clean (#6161 bullet 1)", async () => {
+		const filePath = path.join(tmp, "a.md");
+		fs.writeFileSync(filePath, "# hi\n");
+		const marksman = makeServer("marksman", ".md", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".md") ? [marksman] : [],
+		);
+		const { client, waitCalls } = makeSilentPushOnlyClient("marksman", tmp);
+		// Resolve at once: the requested budget is the seam under test, not a
+		// real 750 ms sleep.
+		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
+			waitCalls.push({ filePath: fp, ms });
+			return undefined;
+		});
+		createLSPClient.mockResolvedValue(client);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "primary");
+		const result = await service.touchFile(filePath, "# hi\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6161-warm",
+		});
+		expect(result?.confirmation).toBe("confirmed");
+		expect(result?.diags).toEqual([]);
+		expect(waitCalls).toHaveLength(1);
+		// 750 ms: measured warm publish p95 395 ms / max 423 ms on a 210-file
+		// project (24 samples), plus margin; the full aggregate is 1500 ms.
+		expect(waitCalls[0]!.ms).toBe(750);
+	});
+
+	it("a warm marksman finding published inside the quiet window still delivers inline (#6161 bullet 1)", async () => {
+		const filePath = path.join(tmp, "a.md");
+		fs.writeFileSync(filePath, "# hi\n");
+		const marksman = makeServer("marksman", ".md", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".md") ? [marksman] : [],
+		);
+		const { client, waitCalls } = makeSilentPushOnlyClient("marksman", tmp);
+		const diag = {
+			code: "2",
+			message: "Link to non-existent document 'missing.md'",
+			severity: 2 as const,
+			range: {
+				start: { line: 1, character: 0 },
+				end: { line: 1, character: 10 },
+			},
+		};
+		let published = false;
+		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
+			waitCalls.push({ filePath: fp, ms });
+			await new Promise((resolve) => setTimeout(resolve, 30));
+			published = true;
+			return undefined;
+		});
+		client.getDiagnostics = vi.fn(() =>
+			published ? [diag] : [],
+		) as unknown as typeof client.getDiagnostics;
+		client.getAllDiagnostics = vi.fn(() =>
+			published
+				? new Map([
+						[normalizeMapKey(filePath), { diags: [diag], ts: Date.now() }],
+					])
+				: new Map(),
+		);
+		createLSPClient.mockResolvedValue(client);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await startClients(service, filePath, "# hi\n", "primary");
+		const result = await service.touchFile(filePath, "# hi\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6161-broken",
+		});
+		expect(waitCalls[0]!.ms).toBe(750);
+		expect(result?.diags).toHaveLength(1);
+		expect(JSON.stringify(result?.diags)).toContain("missing.md");
+	});
+
+	it("a first edit touch that JOINS an earlier touch's marksman spawn confirms clean on silence, at the quiet window (#6161 bullet 2)", async () => {
+		const filePath = path.join(tmp, "a.md");
+		fs.writeFileSync(filePath, "# hi\n");
+		const marksman = makeServer("marksman", ".md", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".md") ? [marksman] : [],
+		);
+		const { client, waitCalls } = makeSilentPushOnlyClient("marksman", tmp);
+		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
+			waitCalls.push({ filePath: fp, ms });
+			return undefined;
+		});
+		let releaseSpawn!: () => void;
+		const spawnGate = new Promise<void>((resolve) => {
+			releaseSpawn = resolve;
+		});
+		createLSPClient.mockImplementation(async () => {
+			await spawnGate;
+			return client;
+		});
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		// The tool_call-style touch starts the spawn and stops waiting for it.
+		const starter = service.touchFile(filePath, "# hi\n", {
+			diagnostics: "none",
+			clientScope: "primary",
+			maxClientWaitMs: 50,
+			source: "test-6161-starter",
+		});
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		const edit = service.touchFile(filePath, "# hi edited\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			maxClientWaitMs: 5000,
+			source: "test-6161-edit",
+		});
+		await new Promise((resolve) => setTimeout(resolve, 30));
+		releaseSpawn();
+		const result = await edit;
+		await starter;
+		expect(result?.confirmation).toBe("confirmed");
+		expect(result?.diags).toEqual([]);
+		expect(waitCalls.length).toBeGreaterThan(0);
+		expect(waitCalls[waitCalls.length - 1]!.ms).toBe(750);
+	});
+
+	it("lua keeps its full aggregate wait: the quiet window is measured per server, not inherited from silentOnClean (#6161 bullet 3)", async () => {
+		const filePath = path.join(tmp, "main.lua");
+		fs.writeFileSync(filePath, "local value = 1\n");
+		const lua = makeServer("lua", ".lua", tmp);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".lua") ? [lua] : [],
+		);
+		const { client, waitCalls } = makeSilentPushOnlyClient("lua", tmp);
+		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
+			waitCalls.push({ filePath: fp, ms });
+			return undefined;
+		});
+		createLSPClient.mockResolvedValue(client);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await startClients(service, filePath, "local value = 1\n", "primary");
+		const result = await service.touchFile(filePath, "local value = 1\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test-6161-lua",
+		});
+		expect(result?.confirmation).toBe("confirmed");
+		expect(waitCalls[0]!.ms).toBe(2000);
 	});
 });
