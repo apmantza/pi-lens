@@ -658,6 +658,13 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				"session-a",
 				"session-b",
 			]);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
 			// Still waiting: nothing published yet for either session.
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () => new Map([["rust", { diags: [], publishedAt: undefined }]]),
