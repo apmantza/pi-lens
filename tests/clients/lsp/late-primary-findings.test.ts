@@ -42,6 +42,7 @@ import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
 import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
 import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 
@@ -329,20 +330,22 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			getLSPService();
 			// The production commit path: handleToolCall awaits the absorb
 			// before evaluateGitGuard, so a neutered call site reds here.
-			const result = await handleToolCall({
-				event: {
-					toolName: "bash",
-					input: { command: "git commit -m probe" },
-				},
-				ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
-				lensEnabled: true,
-				getFlag: (name: string) => name === "lens-guard",
-				dbg: () => {},
-				runtime,
-				cacheManager,
-				ensureLSPConfigInitialized: async () => {},
-				updateLspStatus: () => {},
-			} as any);
+			const result = await runHandlerExpectingNoThrow(() =>
+				handleToolCall({
+					event: {
+						toolName: "bash",
+						input: { command: "git commit -m probe" },
+					},
+					ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+					lensEnabled: true,
+					getFlag: (name: string) => name === "lens-guard",
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					ensureLSPConfigInitialized: async () => {},
+					updateLspStatus: () => {},
+				} as any),
+			);
 			expect((result as any).block).toBe(true);
 			expect(
 				runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
