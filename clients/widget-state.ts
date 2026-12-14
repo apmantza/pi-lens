@@ -1790,6 +1790,12 @@ export function recordDeferredRunnerOutcome(
 		unconfirmedServerIds?: readonly string[] | undefined;
 		/** Findings the shared observation withheld from delivery. */
 		outOfEditScope?: readonly RawWidgetDiagnostic[] | undefined;
+		/**
+		 * Folded identities of recorded promoted warnings the settled run still
+		 * reports at the advisory tier ({@link SettledRunnerObservation}): a
+		 * matched incoming warning keeps the recorded row's blocking status.
+		 */
+		promotedKeys?: readonly string[] | undefined;
 		/** Set the owed-coverage data when renaming the reason (incomplete coverage). */
 		owedCoverage?: DeferredCoverageOwed | undefined;
 		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
@@ -1833,17 +1839,41 @@ export function recordDeferredRunnerOutcome(
 			? d.runnerId === runnerId
 			: d.tool === runnerId || d.serverId === runnerId;
 	// D4r8z: an incoming row supersedes a preserved copy of the same finding
-	// at the same place (count-aware), so a re-report never duplicates.
-	const incomingLeft = new Map<string, number>();
-	for (const d of incoming) {
+	// at the same place (count-aware), so a re-report never duplicates —
+	// unless the preserved row belongs to a server this run left unconfirmed
+	// (D-r7L: another server's identical row must not consume it) or the
+	// shared observation still reports it as a promoted warning (D-r7T: the
+	// matched incoming warning keeps the recorded blocking status).
+	const promotedKeys = new Set(options.promotedKeys ?? []);
+	const incomingQueue = new Map<string, number[]>();
+	incoming.forEach((d, i) => {
 		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
-		incomingLeft.set(k, (incomingLeft.get(k) ?? 0) + 1);
-	}
+		const queue = incomingQueue.get(k);
+		if (queue) queue.push(i);
+		else incomingQueue.set(k, [i]);
+	});
 	const preserved = rec.allDiagnostics.filter((d) => {
 		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
-		const left = incomingLeft.get(k) ?? 0;
-		if (left > 0) {
-			incomingLeft.set(k, left - 1);
+		const queue = incomingQueue.get(k);
+		if (queue !== undefined && queue.length > 0) {
+			const candidate = incoming[queue[0] as number];
+			if (
+				d.serverId !== undefined &&
+				unconfirmed.has(d.serverId) &&
+				candidate?.serverId !== d.serverId
+			) {
+				return true;
+			}
+			if (
+				promotedKeys.has(k) &&
+				candidate !== undefined &&
+				isBlocking(d) &&
+				!isBlocking(candidate)
+			) {
+				candidate.severity = "error";
+				candidate.semantic = "blocking";
+			}
+			queue.shift();
 			return false;
 		}
 		if (options.replaceRunnerRows === false) {
@@ -1861,10 +1891,21 @@ export function recordDeferredRunnerOutcome(
 		if (d.serverId !== undefined && unconfirmed.has(d.serverId)) return true;
 		return stillObserved.has(k);
 	});
+	// D-r7b: a no-verdict settle ends the re-check it preserved rows for, so a
+	// preserved row this runner owns no longer runs — its `unconfirmedBy`
+	// stays, naming the source that must still confirm it.
+	const settledPreserved =
+		options.replaceRunnerRows === false
+			? preserved.map((d) => {
+					if (!ownsRow(d) || d.recheckRunning !== true) return d;
+					const { recheckRunning: _running, ...row } = d;
+					return row;
+				})
+			: preserved;
 	commitDiagnostics(
 		rec,
 		filePath,
-		[...incoming, ...preserved],
+		[...incoming, ...settledPreserved],
 		observedTs,
 		key,
 		{ keepUnfinished: options.finishSnapshot === false },
@@ -3182,11 +3223,16 @@ function formatFileRowVertical(
 				? red("x")
 				: warnings > 0 || errors > 0
 					? yellow("!")
-					: isUncheckedClean(rec)
-						? yellow("⚠")
-						: unproven !== undefined
-							? dim("·")
-							: green("✓");
+					: // D-r7I: pending outranks unchecked here — the row reads
+						// pending while the header count and reason line (fed by
+						// `isUncheckedClean`, finality-blind) still name the reason.
+						isPendingAnalysis(rec)
+						? dim("·")
+						: isUncheckedClean(rec)
+							? yellow("⚠")
+							: unproven !== undefined
+								? dim("·")
+								: green("✓");
 	const runnerNames = [...rec.runners.entries()]
 		.filter(([, r]) => r.status !== "skipped")
 		.map(([id]) => id)
@@ -3198,7 +3244,7 @@ function formatFileRowVertical(
 				(warnings > 0 ? " " + yellow(`${warnings}W`) : "")
 			: warnings > 0
 				? " " + yellow(`${warnings}W`)
-				: isUncheckedClean(rec)
+				: isUncheckedClean(rec) && !isPendingAnalysis(rec)
 					? " " + yellow("unchecked")
 					: " " + dim(unproven ?? "clean");
 	const changedFormatters = [...rec.formatters.entries()]
@@ -3404,13 +3450,15 @@ function hasLiveDiagnostic(rec: FileRecord): boolean {
 	);
 }
 
-// #5258: a final snapshot with no finding that no check of the file's kind
+// #5258: a snapshot with no finding that no check of the file's kind
 // completed for. Findings outrank it: a file with any shows them instead.
+// D-r7I: snapshot finality is not part of the test — an incomplete settle
+// stores the reason on an unfinished record, and the notice must stay
+// visible there; `isPendingAnalysis` still keeps it out of the clean tier.
 function isUncheckedClean(rec: FileRecord): boolean {
 	return (
 		rec.uncheckedReason !== undefined &&
 		rec.uncheckedInapplicable !== true &&
-		rec.hasFinalDiagnosticsSnapshot &&
 		classifyFileTier(rec) === "clean"
 	);
 }

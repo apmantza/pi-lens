@@ -2237,7 +2237,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// result's `status` once to render the skip-cause note.
 		// 7 -> 12 (#6146): the drain's widget fold reads the settled
 		// result's `status` to decide clear, keep, or the cause it names.
-		"clients/runtime-turn.ts": 12,
+		// 12 -> 13 (round 5): the fold reads it once more for the owed
+		// primary's verdict-skip rename.
+		"clients/runtime-turn.ts": 13,
 		// 25 -> 24 (#5289): the deleted sync `isCommandAvailable` read the spawn
 		// result's exit `status` once.
 		// 24 -> 23 (#5410 S5): the deleted sync `findCommand` read it once.

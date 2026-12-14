@@ -45,6 +45,7 @@ import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "./dispatch/utils/format-utils.js";
 import {
 	ANY_POSITION,
+	foldedFindingIdentity,
 	recordedFindingsStillReported,
 } from "./finding-identity.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -199,6 +200,16 @@ export interface SettledRunnerObservation {
 	answeredServerIds: readonly string[] | undefined;
 	unconfirmedServerIds: readonly string[] | undefined;
 	incompleteServerIds: readonly string[];
+	/** Servers the run marked for late delivery (a subset of unconfirmed). */
+	deferredServerIds: readonly string[];
+	/** Unconfirmed servers with no late delivery queued: silent, not deferred. */
+	silentServerIds: readonly string[];
+	/**
+	 * Folded identities (`foldedFindingIdentity@line`) of recorded promoted
+	 * warnings this run still reports at the advisory tier, so the widget
+	 * fold keeps their blocking row instead of storing the raw warning.
+	 */
+	stillPromotedKeys: readonly string[];
 	outOfEditScope: readonly Diagnostic[];
 }
 
@@ -257,6 +268,18 @@ export function settledRunnerObservation(
 				...(result?.deferredServerIds ?? []),
 			]),
 		],
+		deferredServerIds: [...new Set(result?.deferredServerIds ?? [])],
+		silentServerIds: [
+			...new Set(
+				(result?.unconfirmedServerIds ?? []).flatMap((id) =>
+					(result?.deferredServerIds ?? []).includes(id) ? [] : [id],
+				),
+			),
+		],
+		stillPromotedKeys: stillPromoted.map(
+			(d) =>
+				`${foldedFindingIdentity({ ...d, message: d.message ?? "" })}@${d.line ?? "?"}`,
+		),
 		outOfEditScope,
 	};
 }
