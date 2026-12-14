@@ -908,9 +908,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// verdict. That the verdict itself runs both seams is pinned by behaviour
 		// (`tests/index-3814-deferred-blocker-gate.test.ts`: a stale answer and a
 		// marked finding each stop blocking, one mutation each).
+		// #6105 F3: three tagged seams share the one verdict call — the failure
+		// note, the skip-cause note, and the findings part — so the claim
+		// capacity is 3.
 		["judgeDeferredRunnerFindings"],
 		["judgeDeferredRunnerFindings("],
-		{ evidenceMin: 2 },
+		{ evidenceMin: 3 },
 	),
 	"runtime-turn:cascade-blocker": labeled(
 		RUNTIME_TURN_FILE,
