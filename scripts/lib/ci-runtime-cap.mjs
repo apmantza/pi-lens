@@ -12,9 +12,9 @@
  * never ran `npm run build` (#4680 r4 F1).
  */
 import {
+	BRANCH_PROTECTION_CONTEXTS as REQUIRED_CHECKS,
 	CI_JOB_NAMES,
 	isGatingCheckName,
-	REQUIRED_CHECKS,
 	resolveLatestByName,
 	resolveTriggerAdvisoryNames,
 	shardAggregateName,
@@ -89,23 +89,52 @@ export function checkNamePattern(jobName, escapeRegExp) {
 	return new RegExp(`^${parts.join("")}$`);
 }
 
+// Resolve the static one-axis matrices used by the gate. For other
+// matrices, the report uses the concrete check names it actually sees.
+function expectedProducerNames(name, matrix) {
+	if (!name.includes("${{")) return [name];
+	if (!matrix || typeof matrix !== "object") return [];
+	const axes = Object.entries(matrix);
+	if (axes.length !== 1) return [];
+	const [[axis, values]] = axes;
+	if (axis === "include" || axis === "exclude" || !Array.isArray(values))
+		return [];
+	return values
+		.filter((value) => typeof value === "string" || typeof value === "number")
+		.map((value) =>
+			name.replace(/\$\{\{\s*([^}]*?)\s*\}\}/g, (match, expression) => {
+				if (expression === `matrix.${axis}`) return String(value);
+				if (expression === "strategy.job-total") return String(values.length);
+				return match;
+			}),
+		)
+		.filter((expanded) => !expanded.includes("${{"));
+}
+
 /**
  * The cap entries of one parsed workflow document.
  *
  * @param {object} doc a `yaml.load` of a workflow file
  * @param {string} file the workflow's path, for the printed line
  * @param {(text: string) => string} escapeRegExp see `checkNamePattern`
- * @returns {Array<{ file: string, jobId: string, name: string, capMinutes: number, pattern: RegExp }>}
+ * @returns {Array<{ file: string, jobId: string, name: string, capMinutes: number, pattern: RegExp, gate?: string, producerNames?: string[] }>}
  */
 export function jobCapEntries(doc, file, escapeRegExp) {
 	const jobs = doc?.jobs;
 	if (!jobs || typeof jobs !== "object") return [];
+	// Follow both aggregate jobs to their shards, not just the gate's direct inputs.
+	const inputs = new Set(["ci-gate"]);
+	for (const id of inputs) {
+		for (const dependency of [jobs[id]?.needs ?? []].flat())
+			inputs.add(dependency);
+	}
 	const entries = [];
 	for (const [jobId, job] of Object.entries(jobs)) {
 		if (!job || typeof job !== "object") continue;
 		const cap = Number(job["timeout-minutes"]);
 		if (!Number.isFinite(cap) || cap <= 0) continue;
 		const name = typeof job.name === "string" && job.name ? job.name : jobId;
+		const gate = inputs.has(jobId) ? jobs["ci-gate"].name : undefined;
 		entries.push({
 			file,
 			jobId,
@@ -115,6 +144,11 @@ export function jobCapEntries(doc, file, escapeRegExp) {
 				name === CI_JOB_NAMES.TLA_CHECKS
 					? TLA_SHARD_PATTERN
 					: checkNamePattern(name, escapeRegExp),
+			gate,
+			producerNames:
+				gate && jobId !== "ci-gate"
+					? expectedProducerNames(name, job.strategy?.matrix)
+					: undefined,
 		});
 	}
 	return entries;
@@ -236,11 +270,13 @@ export function p90(values) {
  *
  * @param {string} name
  * @param {Set<string>} required
+ * @param {string} [gate] the workflow gate that depends on this job
  */
-function requiredContextOf(name, required) {
+function requiredContextOf(name, required, gate) {
 	if (required.has(name)) return name;
 	const aggregate = shardAggregateName(name);
-	return aggregate !== null && required.has(aggregate) ? aggregate : null;
+	if (aggregate !== null && required.has(aggregate)) return aggregate;
+	return required.has(gate) ? gate : null;
 }
 
 /**
@@ -255,9 +291,9 @@ function requiredContextOf(name, required) {
  * has no positive duration and is not a sample.
  *
  * @param {object} input
- * @param {Array<{ name: string, capMinutes: number, pattern: RegExp, file: string, jobId: string }>} input.caps
+ * @param {Array<{ name: string, capMinutes: number, pattern: RegExp, file: string, jobId: string, gate?: string, producerNames?: string[] }>} input.caps
  *   cap entries of the workflow the runs belong to
- * @param {Array<{ id: number, created_at: string, jobs: Array<{ name?: string, started_at?: string | null, completed_at?: string | null }> }>} input.runs
+ * @param {Array<{ id: number, created_at: string, jobs: Array<{ name?: string, conclusion?: string | null, started_at?: string | null, completed_at?: string | null }> }>} input.runs
  *   the selected runs with their job rows (gh api shape)
  * @param {Iterable<string>} [input.requiredChecks]
  * @param {number} [input.ratio]
@@ -266,6 +302,7 @@ function requiredContextOf(name, required) {
  *     p90Seconds: number, capSeconds: number, ratio: number, samples: number,
  *     window: { runs: number, from: string, to: string } }>,
  *   measuredContexts: string[],
+ *   unmeasuredProducers: string[],
  * }}
  */
 export function p90CapReport({
@@ -276,13 +313,21 @@ export function p90CapReport({
 }) {
 	const required = new Set(requiredChecks);
 	const byName = new Map();
+	const producerNames = new Set(
+		caps.flatMap((entry) =>
+			required.has(entry.gate) ? (entry.producerNames ?? []) : [],
+		),
+	);
 	for (const run of runs) {
 		for (const job of run.jobs ?? []) {
 			const name = String(job?.name ?? "");
-			const context = requiredContextOf(name, required);
-			if (context === null) continue;
 			const entry = caps.find((candidate) => candidate.pattern.test(name));
 			if (!entry) continue;
+			const context = requiredContextOf(name, required, entry.gate);
+			if (context === null) continue;
+			if (required.has(entry.gate) && name !== entry.gate)
+				producerNames.add(name);
+			if (job?.conclusion === "skipped") continue;
 			const seconds = checkRunSeconds(job);
 			if (seconds === null || seconds <= 0) continue;
 			const group = byName.get(name) ?? { entry, context, samples: [] };
@@ -323,6 +368,9 @@ export function p90CapReport({
 	);
 	return {
 		warnings,
+		unmeasuredProducers: [...producerNames]
+			.filter((name) => !byName.has(name))
+			.sort(),
 		measuredContexts: [
 			...new Set([...byName.values()].map((group) => group.context)),
 		],

@@ -1,0 +1,12 @@
+[... 27 runner set-up lines elided ...]
+2026-12-12T19:12:11.6673265Z Complete job name: CI gate
+2026-12-12T19:12:11.7583636Z ##[group]Run test "$PASSED" = true
+[... 1 line elided ...]
+2026-12-12T19:12:11.7949126Z shell: /usr/bin/bash -e {0}
+2026-12-12T19:12:11.7950389Z env:
+2026-12-12T19:12:11.7951168Z   npm_config_fetch_retries: 5
+2026-12-12T19:12:11.7952100Z   npm_config_fetch_retry_maxtimeout: 120000
+2026-12-12T19:12:11.7952997Z   PASSED: false
+2026-12-12T19:12:11.7953807Z ##[endgroup]
+2026-12-12T19:12:11.8166922Z ##[error]Process completed with exit code 1.
+2026-12-12T19:12:11.8397640Z Cleaning up orphan processes
