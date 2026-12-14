@@ -48,7 +48,6 @@ console.log(`Loaded ${tsQueries.length} TS/JS rules (excluding disabled)`);
 const findings = {};
 for (const q of tsQueries) findings[q.id] = [];
 
-let processed = 0;
 const startTime = Date.now();
 for (let i = 0; i < tsFiles.length; i++) {
 	const file = tsFiles[i];
@@ -68,7 +67,6 @@ for (let i = 0; i < tsFiles.length; i++) {
 			}
 		} catch {}
 	}
-	processed++;
 }
 
 console.log(
