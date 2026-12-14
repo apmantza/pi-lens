@@ -3619,6 +3619,16 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
 	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:cce1d054~67c7ff0d": {
+		work: "pure-read",
+		signal:
+			"`absorbSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart from the " +
+			"scanner-cache read's registered site; optional only in direct " +
+			"unit harnesses, where the turn_end wall budget still bounds the " +
+			"#6094 late-primary absorb. The lane re-probes at drain if the " +
+			"absorb is abandoned, so an expiry here loses no answer.",
+	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:e5344cbe~67c7ff0d": {
 		work: "outlives:DependencyChecker.ensureInFlight (a shared single flight whose install must run to completion; off by default, #766)",
 		signal:

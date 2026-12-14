@@ -954,7 +954,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 33 -> 34 (#5055): the unresolved-reference advisory bucket selects its
 		// runs with one `Array.prototype.filter`, like the binding and budget buckets.
 		// 34 -> 35 (#5257): the empty-batch clear list filters on `isCompletedPassResult`.
-		"clients/runtime-turn.ts": 35,
+		// 35 -> 36 (#6094 r3): the late-primary advisory bucket filters
+		// its blocking survivors with one `Array.prototype.filter`.
+		"clients/runtime-turn.ts": 36,
 		"clients/safe-spawn.ts": 5,
 		"clients/scratch-tree-policy.ts": 2,
 		"clients/session-repository.ts": 1,
@@ -1728,7 +1730,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the tool declares, in its condition and its return.
 		// 22 -> 23 (#5553): `namedWriterPaths` resolves the `path` field of an
 		// unclassified foreign tool the net arms for.
-		"clients/runtime-tool-call.ts": 21,
+		// 21 -> 22 (#6094 r3): the commit-gate absorb scope resolves
+		// targets with `path.resolve` beside the committing checkout.
+		"clients/runtime-tool-call.ts": 22,
 		// 22 -> 20 (#3650): the tool_result path read is routed through
 		// readToolResultPathField; the open-coded input.path cast is gone.
 		// 19 -> 18 (#4576): the tool_result path resolves through

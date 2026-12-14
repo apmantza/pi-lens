@@ -2179,9 +2179,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// recorded before the sweep was demoted stale by it (its baseline is the
 	// pair's mark, which predates the edit the answer judges). The absorb
 	// freshness-gates its own answers against the pair baseline instead.
-	await bounded(absorbLatePrimaryBlockers(runtime, cwd, sessionId), {
+	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
+	// Aliased so this bounded() keys apart from the scanner-cache read's
+	// registered site in handleTurnEnd (hook-await-bounds registry).
+	const absorbSignal = deps.signal;
+	await bounded(latePrimaryAbsorb, {
 		ms: HOOK_WALL_BUDGET_MS.turn_end,
-		signal: deps.signal,
+		signal: absorbSignal,
 		hook: "turn_end",
 		label: "late-primary-absorb",
 	});
