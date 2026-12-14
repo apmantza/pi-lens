@@ -181,7 +181,7 @@ describe("classifyChangedFiles: the deep install smoke (#4291)", () => {
 	});
 });
 
-// #4363: `hotpath` decides whether hot-path-latency.yml times anything on a
+// #4363: `hotpath` decides whether ci.yml times anything on a
 // pull request. The lane becomes a required check, and a required check that
 // a path filter skips stays "Expected" forever, so the workflow always starts
 // and reads this verdict instead. Recurrence it keeps out: a docs-only PR
@@ -221,7 +221,6 @@ describe("classifyChangedFiles: the hot-path latency lane (#4363)", () => {
 		["clients"],
 		["clients-extra/a.ts"],
 		["clients/../docs/a.md"],
-		[".github/workflows/ci.yml"],
 	])("stays off for %s", (file) => {
 		expect(hotpath([file])).toBe(false);
 	});
@@ -382,7 +381,7 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 		["binx/a.mjs"],
 		["clients/../docs/a.md"],
 		[".github/workflows/lint.yml"],
-		[".github/workflows/hot-path-latency.yml"],
+		[".github/workflows/tool-smoke.yml"],
 	])("stays off for %s", (file) => {
 		expect(install([file])).toBe(false);
 	});
@@ -864,7 +863,7 @@ describe("run (the CLI the changes job calls)", () => {
 	// Recurrence: master losing the full suite when a non-PR event was read as
 	// docs-only. Only a pull_request is ever classified; every other event runs
 	// everything and never reads the API.
-	it.each(["push", "merge_group", "workflow_dispatch", "schedule"])(
+	it.each(["push", "workflow_dispatch", "schedule"])(
 		"runs everything for a %s event without reading the API",
 		(event) => {
 			withOutput((files) => {
@@ -1045,17 +1044,17 @@ describe("run on a push (#3878)", () => {
 	// Recurrence: master model-checked on every push (63% of 13,800 TLC runner
 	// minutes in the 2026-12-10 audit). A push that moves no model must not.
 	it.each([
-		["a source file", ["clients/index.ts"]],
-		["a docs file", ["docs/ci.md"]],
-		["a test file", ["tests/a.test.ts", ".changelog/1-x.md"]],
-	])("leaves TLC to the nightly for a push of %s", (_label, files) => {
+		["a source file", ["clients/index.ts"], "true"],
+		["a docs file", ["docs/ci.md"], "false"],
+		["a test file", ["tests/a.test.ts", ".changelog/1-x.md"], "false"],
+	])("leaves TLC to the nightly for a push of %s", (_label, files, hotpath) => {
 		const seen: string[][] = [];
 		const { out, line } = push(pushArgs, (before, after) => {
 			seen.push([before, after]);
 			return files;
 		});
 		expect(seen).toEqual([[BEFORE, AFTER]]);
-		expect(out).toEqual({ ...FULL, formal: "false" });
+		expect(out).toEqual({ ...FULL, formal: "false", hotpath });
 		expect(line).toContain("waits for the nightly");
 	});
 
@@ -1066,10 +1065,13 @@ describe("run on a push (#3878)", () => {
 		["the cost table", ["scripts/tla-model-costs.json"]],
 		["ci.yml", [".github/workflows/ci.yml"]],
 	])("model-checks a push that moves %s", (_label, files) => {
-		expect(push(pushArgs, () => files).out).toEqual({
+		const { out, line } = push(pushArgs, () => files);
+		expect(out).toEqual({
 			...FULL,
 			formal: "true",
+			hotpath: ["a model", "ci.yml"].includes(_label) ? "true" : "false",
 		});
+		expect(line).toContain("push: TLA+ runs");
 	});
 
 	// Recurrence: the failure direction of every classifier is the full suite
@@ -1113,9 +1115,8 @@ describe("run on a push (#3878)", () => {
 		expect(out).toEqual({ ...FULL, formal: "true" });
 	});
 
-	// Recurrence: only a push narrows. A merge-queue run and a dispatch keep
-	// formal=true, and a docs-only list never turns them off.
-	it.each(["merge_group", "workflow_dispatch"])(
+	// Only a push narrows. Dispatch and schedule still run the full suite.
+	it.each(["schedule", "workflow_dispatch"])(
 		"keeps formal=true for a %s event that carries a range",
 		(event) => {
 			const args = ["--event", event, ...pushArgs.slice(2)];
