@@ -3725,6 +3725,10 @@ export class LSPService {
 				publishedAt?: number;
 				/** CR Jh: the entry was answered while deferred-check progress was active. */
 				progressActive?: boolean;
+				/** #6094 r3: a completed progress cycle brackets this entry's stamp. */
+				progressSettled?: boolean;
+				/** #6094 r3: that cycle's begin stamp, for the consumer's baseline. */
+				progressBeginAt?: number;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3738,6 +3742,8 @@ export class LSPService {
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
 				progressActive?: boolean;
+				progressSettled?: boolean;
+				progressBeginAt?: number;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3778,6 +3784,20 @@ export class LSPService {
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
+				// #6094 r3: settled when a completed progress cycle began at or
+				// before this entry's stamp (the answer postdates the work).
+				progressBeginAt: client.getLastProgressCycle?.().beginAt,
+				progressSettled: (() => {
+					const cycle = client.getLastProgressCycle?.();
+					const ts = entry?.ts;
+					return (
+						cycle?.beginAt !== undefined &&
+						cycle.endAt !== undefined &&
+						cycle.endAt >= cycle.beginAt &&
+						ts !== undefined &&
+						ts >= cycle.beginAt
+					);
+				})(),
 			});
 		}
 		return out;
@@ -7502,12 +7522,44 @@ export class LSPService {
 			// and the commit-gate absorb retire it when the check's publish
 			// lands. A finding present means the answer speaks; no mark.
 			const progressPrimaryServerIds = spawned
-				.filter(
-					(entry) =>
-						!isAuxiliary(entry.info) &&
-						entry.client.hasActiveProgress?.() === true &&
-						entry.client.getDiagnostics(filePath).length === 0,
-				)
+				.filter((entry) => {
+					if (isAuxiliary(entry.info)) return false;
+					if (entry.client.getDiagnostics(filePath).length > 0) return false;
+					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6094 r3: the warm order — the pull answered before the
+					// server's checking work even began. Inside the trait's
+					// measured begin window since this document's bytes last
+					// changed on the server, an empty answer is unsettled
+					// (the work may still begin); a completed progress cycle
+					// whose answer is stamped at/after its begin settles it.
+					const grace = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					).progressBeginGraceMs;
+					if (grace === undefined) return false;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					const cycle = entry.client.getLastProgressCycle?.();
+					const entryTs = entry.client
+						.getAllDiagnostics?.()
+						.get(normalizeMapKey(filePath))?.ts;
+					// Settled only by a cycle for THIS change (began at/after
+					// the bytes changed) with the held answer stamped
+					// at/after its begin — a prior save's cycle settles
+					// nothing about this one.
+					if (
+						changedAtMs !== undefined &&
+						cycle?.beginAt !== undefined &&
+						cycle.beginAt >= changedAtMs &&
+						cycle.endAt !== undefined &&
+						cycle.endAt >= cycle.beginAt &&
+						entryTs !== undefined &&
+						entryTs >= cycle.beginAt
+					)
+						return false;
+					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
+				})
 				.map((entry) => entry.info.id);
 			if (options.collectDiagnostics === true) {
 				for (const entry of spawned) {

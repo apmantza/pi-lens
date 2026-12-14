@@ -321,17 +321,26 @@ const PROGRESS_PUBLISH_MS = Number(
 	process.env.FAKE_LSP_PROGRESS_PUBLISH_MS ?? "1200",
 );
 const PROGRESS_DIRTY = process.env.FAKE_LSP_PROGRESS_DIRTY === "1";
+// #6094 round 3: the warm rust-analyzer order — the pull answers empty
+// before flycheck even begins (~0.3 s after the save). Begin delay after
+// the change; the publish follows the begin by FAKE_LSP_PROGRESS_PUBLISH_MS.
+const PROGRESS_BEGIN_MS = Number(
+	process.env.FAKE_LSP_PROGRESS_BEGIN_MS ?? "0",
+);
 let clientWorkDoneProgress = false;
 function progressCheck(uri, version) {
 	if (!PROGRESS_CHECK || !clientWorkDoneProgress) return;
-	send({
-		jsonrpc: "2.0",
-		method: "$/progress",
-		params: {
-			token: "fake-check/0",
-			value: { kind: "begin", title: "fake check" },
-		},
-	});
+	const begin = () =>
+		send({
+			jsonrpc: "2.0",
+			method: "$/progress",
+			params: {
+				token: "fake-check/0",
+				value: { kind: "begin", title: "fake check" },
+			},
+		});
+	if (PROGRESS_BEGIN_MS > 0) setTimeout(begin, PROGRESS_BEGIN_MS).unref?.();
+	else begin();
 	setTimeout(() => {
 		send({
 			jsonrpc: "2.0",
@@ -364,7 +373,7 @@ function progressCheck(uri, version) {
 				}),
 			5,
 		).unref?.();
-	}, PROGRESS_PUBLISH_MS).unref?.();
+	}, PROGRESS_BEGIN_MS + PROGRESS_PUBLISH_MS).unref?.();
 }
 
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured

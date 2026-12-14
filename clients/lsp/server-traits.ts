@@ -276,6 +276,8 @@ export const STRATEGY_TABLE_TRAITS = [
 	// `$/progress`); declared on the strategy row, read through
 	// `getStrategy`, never as a name test in client code.
 	"workDoneProgress",
+	// #6094 r3: measured begin delay after a save for the same server.
+	"progressBeginGraceMs",
 ] as const;
 
 /**

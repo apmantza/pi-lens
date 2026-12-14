@@ -48,6 +48,7 @@ import {
 	peekPendingLatePrimaryCoverage,
 } from "./lsp/pending-aux-coverage.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
+import { getStrategy } from "./lsp/wait-policy/index.js";
 import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "./dispatch/utils/format-utils.js";
 import {
 	ANY_POSITION,
@@ -351,6 +352,9 @@ interface LatePrimaryProbeResult {
 	 * provisional and retires nothing.
 	 */
 	progressActive?: boolean;
+	/** #6094 r3: a completed progress cycle brackets this entry's stamp. */
+	progressSettled?: boolean;
+	progressBeginAt?: number;
 }
 interface LatePrimaryProbeService {
 	readCachedDiagnosticsForServers(
@@ -419,7 +423,22 @@ export async function absorbLatePrimaryBlockers(
 			// CR: an empty answer given under active progress is the
 			// provisional native pull, not the deferred check's completion.
 			// It retires nothing and keeps the pair for the real publish.
+			// #6094 r3: the same for an empty answer inside the trait's
+			// begin window since the pair's mark — the work may not have
+			// begun yet, so no completed cycle settles it either.
 			if (entry.diags.length === 0 && entry.progressActive === true) continue;
+			if (
+				entry.diags.length === 0 &&
+				!(
+					entry.progressSettled === true &&
+					entry.progressBeginAt !== undefined &&
+					entry.progressBeginAt >= pair.markedAtMs
+				)
+			) {
+				const grace = getStrategy(pair.serverId).progressBeginGraceMs;
+				if (grace !== undefined && Date.now() - pair.markedAtMs < grace)
+					continue;
+			}
 			if (entry.diags.length === 0) {
 				noteRetired(
 					filePath,

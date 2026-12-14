@@ -350,6 +350,7 @@ describe("rust diagnostic strategy (#5485) — measured against the real rust-an
 			aggregateWaitMs: 1500,
 			expectSemanticSecondPush: false,
 			workDoneProgress: true,
+			progressBeginGraceMs: 1500,
 		});
 	});
 });

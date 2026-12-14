@@ -186,6 +186,18 @@ export interface DiagnosticStrategy {
 	 */
 	workDoneProgress?: boolean;
 	/**
+	 * #6094 r3: with `workDoneProgress`, the measured delay after a save
+	 * before the server's checking work even begins (warm rust-analyzer:
+	 * `$/progress` begin ~0.3 s after the save, while its pull already
+	 * answered empty). An empty answer inside this window since the
+	 * document bytes last changed on the server is unsettled — the work
+	 * may still begin — so the touch reads not-finished and marks its
+	 * pair, with no inline wait. The window expires harmlessly: a clean
+	 * file with no cycle settles clean once it passes. Absent = no such
+	 * measured delay; the empty answer is settled at once.
+	 */
+	progressBeginGraceMs?: number;
+	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
 	 *
@@ -393,6 +405,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			aggregateWaitMs: 1500,
 			expectSemanticSecondPush: false,
 			workDoneProgress: true,
+			progressBeginGraceMs: 1500,
 		},
 		// PythonServer (pyright / basedpyright) — openFilesOnly mode: lazy per-file
 		// analysis, startup similar to jedi. seedFirstPush: true because pyright's
@@ -910,6 +923,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	workDoneProgress: {
 		keep: "reset",
 		why: "True advertises window.workDoneProgress and holds an empty answer under an active token; an override binary was never measured to send that signal, so it gets the default (no advertisement).",
+	},
+	progressBeginGraceMs: {
+		keep: "reset",
+		why: "Read only with workDoneProgress, so it resets with it; an override binary was never measured for its begin delay, so its empty answer keeps the default settled reading.",
 	},
 	workspaceIndexing: {
 		keep: "reset",

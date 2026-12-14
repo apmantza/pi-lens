@@ -558,6 +558,21 @@ export interface LSPClientInfo {
 	 * behaviour), never as checking.
 	 */
 	hasActiveProgress?(): boolean;
+	/**
+	 * #6094 r3: the last completed `$/progress` cycle's begin/end stamps
+	 * (`begin` null when no cycle completed). Optional so a predating
+	 * double reads as no completed cycle, never as settled.
+	 */
+	getLastProgressCycle?(): {
+		beginAt?: number | undefined;
+		endAt?: number | undefined;
+	};
+	/**
+	 * #6094 r3: when a send last CHANGED this document's bytes on this
+	 * client (a re-send of the same bytes keeps the stamp), through the
+	 * sent-content record. Optional beside `getSentContent`.
+	 */
+	getDocumentChangedAtMs?(filePath: string): number | undefined;
 	waitForDiagnostics(
 		filePath: string,
 		timeoutMs?: number,
@@ -1566,6 +1581,9 @@ export interface LSPClientState {
 	 * for a server whose strategy declares `workDoneProgress`.
 	 */
 	activeProgressTokens?: BoundedSet<string>;
+	/** #6094 r3: last `$/progress` begin/end stamps (any token). */
+	lastProgressBeginAt?: number;
+	lastProgressEndAt?: number;
 	serverStatus?: {
 		quiescent: boolean;
 		/** `health: "error"`: the workspace failed to load (`warning` is ready). */
@@ -5753,12 +5771,14 @@ function noteProgress(
 	const key = String(token);
 	const kind = params?.value?.kind;
 	if (kind === "begin") {
+		state.lastProgressBeginAt = Date.now();
 		const tokens = (state.activeProgressTokens ??= new BoundedSet(
 			MAX_ACTIVE_PROGRESS_TOKENS,
 		));
 		tokens.delete(key);
 		tokens.add(key);
 	} else if (kind === "end") {
+		state.lastProgressEndAt = Date.now();
 		state.activeProgressTokens?.delete(key);
 	}
 }
@@ -9290,6 +9310,17 @@ export async function createLSPClient(options: {
 
 		hasActiveProgress() {
 			return hasActiveProgress(state);
+		},
+
+		getLastProgressCycle() {
+			return {
+				beginAt: state.lastProgressBeginAt,
+				endAt: state.lastProgressEndAt,
+			};
+		},
+
+		getDocumentChangedAtMs(filePath) {
+			return sentContentFor(state, filePath)?.changedAtMs;
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {

@@ -165,6 +165,47 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(again?.diags ?? []).toEqual([]);
 	}, 30_000);
 
+	it("a warm save whose progress begins after the pull never reads clean (#6094 r3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_BEGIN_MS: "700",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
+		});
+		// Warm the spawn: poll until the first check's publish lands.
+		const warmDeadline = Date.now() + 15_000;
+		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < warmDeadline) {
+			warmed = await touch(filePath, CLEAN);
+			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(warmed?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+		// The warm dirty save: the pull answers empty before progress begins
+		// (700 ms later), so the verdict must not read clean — and must not
+		// wait for the begin either.
+		const started = Date.now();
+		const first = await touch(filePath, DIRTY);
+		const elapsed = Date.now() - started;
+		expect(first).toBeDefined();
+		expect(first?.inconclusive).toBe(true);
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		expect(first?.diags ?? []).toEqual([]);
+		expect(elapsed).toBeLessThan(700);
+		// Once the delayed check publishes, a re-touch returns the error.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, DIRTY);
+			if ((again?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+	}, 30_000);
+
 	it("a server that never sends progress keeps its measured clean (#6094 inverse)", async () => {
 		// No FAKE_LSP_PROGRESS_CHECK: the fixture publishes nothing and sends
 		// no progress; the empty pull is the measured complete answer.
@@ -190,7 +231,16 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		getServersForFileWithConfig.mockImplementation((fp: string) =>
 			fp.endsWith(".fkr") ? [server] : [],
 		);
-		const result = await touch(filePath, CLEAN);
+		// Inside the trait's begin window the first touch is unsettled
+		// (#6094 r3); with no progress ever arriving it settles clean once
+		// the window passes — never permanently inconclusive.
+		const deadline = Date.now() + 10_000;
+		let result: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			result = await touch(filePath, CLEAN);
+			if (result && !result.inconclusive) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
 		expect(result).toBeDefined();
 		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.diags ?? []).toEqual([]);

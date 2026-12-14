@@ -156,6 +156,7 @@ import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
+import { getStrategy } from "./lsp/wait-policy/index.js";
 import {
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -6237,6 +6238,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
 						progressActive?: boolean;
+						progressSettled?: boolean;
+						progressBeginAt?: number;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6374,7 +6377,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// provisional native pull — still waiting, never clean.
 						(isPrimaryPair &&
 							cachedEntry.progressActive === true &&
-							rawDiags.length === 0)
+							rawDiags.length === 0) ||
+						// #6094 r3: inside the trait's begin window since the
+						// pair's mark with no completed cycle settling the
+						// empty answer, the work may not have begun — still
+						// waiting, never clean.
+						(isPrimaryPair &&
+							rawDiags.length === 0 &&
+							!(
+								cachedEntry.progressSettled === true &&
+								cachedEntry.progressBeginAt !== undefined &&
+								cachedEntry.progressBeginAt >= pair.markedAtMs
+							) &&
+							(() => {
+								const grace = getStrategy(pair.serverId).progressBeginGraceMs;
+								return (
+									grace !== undefined && Date.now() - pair.markedAtMs < grace
+								);
+							})())
 					) {
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
