@@ -352,9 +352,6 @@ interface LatePrimaryProbeResult {
 	 * provisional and retires nothing.
 	 */
 	progressActive?: boolean;
-	/** #6094 r3: a completed progress cycle brackets this entry's stamp. */
-	progressSettled?: boolean;
-	progressBeginAt?: number;
 }
 interface LatePrimaryProbeService {
 	readCachedDiagnosticsForServers(
@@ -427,14 +424,7 @@ export async function absorbLatePrimaryBlockers(
 			// begin window since the pair's mark — the work may not have
 			// begun yet, so no completed cycle settles it either.
 			if (entry.diags.length === 0 && entry.progressActive === true) continue;
-			if (
-				entry.diags.length === 0 &&
-				!(
-					entry.progressSettled === true &&
-					entry.progressBeginAt !== undefined &&
-					entry.progressBeginAt >= pair.markedAtMs
-				)
-			) {
+			if (entry.diags.length === 0) {
 				const grace = getStrategy(pair.serverId).progressBeginGraceMs;
 				if (grace !== undefined && Date.now() - pair.markedAtMs < grace)
 					continue;

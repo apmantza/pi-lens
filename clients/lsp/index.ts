@@ -3725,10 +3725,6 @@ export class LSPService {
 				publishedAt?: number;
 				/** CR Jh: the entry was answered while deferred-check progress was active. */
 				progressActive?: boolean;
-				/** #6094 r3: a completed progress cycle brackets this entry's stamp. */
-				progressSettled?: boolean;
-				/** #6094 r3: that cycle's begin stamp, for the consumer's baseline. */
-				progressBeginAt?: number;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3742,8 +3738,6 @@ export class LSPService {
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
 				progressActive?: boolean;
-				progressSettled?: boolean;
-				progressBeginAt?: number;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3784,20 +3778,6 @@ export class LSPService {
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
-				// #6094 r3: settled when a completed progress cycle began at or
-				// before this entry's stamp (the answer postdates the work).
-				progressBeginAt: client.getLastProgressCycle?.().beginAt,
-				progressSettled: (() => {
-					const cycle = client.getLastProgressCycle?.();
-					const ts = entry?.ts;
-					return (
-						cycle?.beginAt !== undefined &&
-						cycle.endAt !== undefined &&
-						cycle.endAt >= cycle.beginAt &&
-						ts !== undefined &&
-						ts >= cycle.beginAt
-					);
-				})(),
 			});
 		}
 		return out;
@@ -7540,24 +7520,6 @@ export class LSPService {
 					const changedAtMs =
 						entry.client.getDocumentChangedAtMs?.(filePath) ??
 						entry.client.getSentContent?.(filePath)?.changedAtMs;
-					const cycle = entry.client.getLastProgressCycle?.();
-					const entryTs = entry.client
-						.getAllDiagnostics?.()
-						.get(normalizeMapKey(filePath))?.ts;
-					// Settled only by a cycle for THIS change (began at/after
-					// the bytes changed) with the held answer stamped
-					// at/after its begin — a prior save's cycle settles
-					// nothing about this one.
-					if (
-						changedAtMs !== undefined &&
-						cycle?.beginAt !== undefined &&
-						cycle.beginAt >= changedAtMs &&
-						cycle.endAt !== undefined &&
-						cycle.endAt >= cycle.beginAt &&
-						entryTs !== undefined &&
-						entryTs >= cycle.beginAt
-					)
-						return false;
 					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
 				})
 				.map((entry) => entry.info.id);

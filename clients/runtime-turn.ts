@@ -6238,8 +6238,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
 						progressActive?: boolean;
-						progressSettled?: boolean;
-						progressBeginAt?: number;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6384,11 +6382,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// waiting, never clean.
 						(isPrimaryPair &&
 							rawDiags.length === 0 &&
-							!(
-								cachedEntry.progressSettled === true &&
-								cachedEntry.progressBeginAt !== undefined &&
-								cachedEntry.progressBeginAt >= pair.markedAtMs
-							) &&
 							(() => {
 								const grace = getStrategy(pair.serverId).progressBeginGraceMs;
 								return (
