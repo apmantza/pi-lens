@@ -1671,6 +1671,67 @@ describe("round 6 (Qwen verify F5-F10 on df842b1ef5)", () => {
 		expect(row?.unconfirmedBy).toBe("typescript");
 	});
 
+	it("F6-queue: a verdict settle keeps recheckRunning while the queue still holds the re-check", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "type error stands",
+					line: 1,
+					column: 1,
+					rule: "ts2304",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+					unconfirmedBy: "typescript",
+					recheckRunning: true,
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			answeredServerIds: ["eslint"],
+			unconfirmedServerIds: ["typescript"],
+		});
+		// A second, still-running re-check for the same file and runner: the
+		// queue owns the answer, so the preserved row keeps its flag.
+		let settleRecheck!: (result: RunnerResult) => void;
+		deferRunnerFindings({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: "lsp",
+			markedAtMs: Date.now(),
+			promise: new Promise<RunnerResult>((resolve) => {
+				settleRecheck = resolve;
+			}),
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const row = summaryOf(filePath)?.diagnostics[0];
+		expect(row?.message).toBe("type error stands");
+		expect(row?.recheckRunning).toBe(true);
+		expect(row?.unconfirmedBy).toBe("typescript");
+		settleRecheck({ status: "succeeded", diagnostics: [], semantic: "none" });
+		await settle();
+	});
+
 	it("F5: a promoted warning that moved lines stays one blocking row at the observed line", async () => {
 		const filePath = path.join(cwd, "fixture.ts");
 		fs.writeFileSync(filePath, "let alpha = 1;\nlet beta = 2;\n");
