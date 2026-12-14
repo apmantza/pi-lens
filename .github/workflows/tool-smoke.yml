@@ -943,13 +943,13 @@ jobs:
       # job-level shared tool tree above, never moved by this step.
       - name: LSP production budgets (warm clean, path parity, auxiliary)
         id: lsp_budgets
+        if: ${{ !cancelled() }}
         timeout-minutes: 20
         env:
           HOME: ${{ runner.temp }}/pi-lens-budgets-home
           XDG_DATA_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.local/share
           XDG_CONFIG_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.config
           XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
-          npm_config_cache: ${{ runner.temp }}/pi-lens-budgets-home/.npm
           PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
         run: |
           set -o pipefail
@@ -965,7 +965,7 @@ jobs:
       # a cancel, which can leave a half-written tree. A save problem never
       # reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.lsp_cascade.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.lsp_budgets.outcome != 'skipped' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
