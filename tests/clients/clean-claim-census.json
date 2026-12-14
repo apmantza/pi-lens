@@ -1341,7 +1341,8 @@
 			"\"turn-end-findings\"": 1,
 			"`${observation.deferredServerIds.join(\", \")} deferred`": 1,
 			"`${observation.silentServerIds.join(\", \")} silent`": 1,
-			"`${incompleteParts.join(\", \")} (diagnostics are incomplete)`": 1
+			"`${incompleteParts.join(\", \")} (diagnostics are incomplete)`": 1,
+			"`${settledReason}: ${incompleteReason}`": 1
 		},
 		"neutral": {
 			"\"abort\"": 5,
