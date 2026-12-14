@@ -828,7 +828,7 @@ export interface LSPTouchFileOptions {
 	 * #6094 CR: the producing pi session for a late-primary pair this touch
 	 * marks, so turn end delivers and records it for that session.
 	 */
-	sessionId?: string;
+	sessionId?: string | undefined;
 	/**
 	 * #645: per-sweep gate (see `createSweepIndexGate`/`SweepIndexGate`) that
 	 * lets a `workspaceIndexing`-strategy server (e.g. marksman) pay its full
