@@ -9,10 +9,7 @@
 // through by spelling its PR creation in a form this file does not know,
 // because the signals include the permission an opener needs.
 //
-// The workflows to dispatch are the ones with a `merge_group` trigger: #3754
-// already requires exactly the workflows that produce a required check to run
-// there (tests/config/merge-queue-workflows.test.ts), so the target set is
-// derived from the tree and not mirrored by hand.
+// Start the gate's workflow and keep the advisory lint coverage on bot PRs.
 import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -21,6 +18,7 @@ import {
 	workflowDocument,
 	workflowTriggers,
 } from "../../scripts/dispatch-safety.mjs";
+import { BRANCH_PROTECTION_CONTEXTS } from "../../scripts/lib/ci-checks.mjs";
 import { assertNonEmptyScan, auditRegistry } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
@@ -38,6 +36,7 @@ type Step = {
 	"continue-on-error"?: unknown;
 };
 type Job = {
+	name?: string;
 	permissions?: unknown;
 	uses?: unknown;
 	"continue-on-error"?: unknown;
@@ -67,11 +66,14 @@ function workflowFiles(): { file: string; source: string }[] {
 	return files;
 }
 
-// Workflows a dispatch must reach: those that run on `merge_group` (#3754).
 function dispatchTargets(files: { file: string; source: string }[]): string[] {
 	return files
-		.filter(({ source }) =>
-			workflowTriggers(load(source).on).includes("merge_group"),
+		.filter(
+			({ file, source }) =>
+				file === "lint.yml" ||
+				Object.entries(load(source).jobs ?? {}).some(([id, job]) =>
+					BRANCH_PROTECTION_CONTEXTS.includes(job.name ?? id),
+				),
 		)
 		.map(({ file }) => file);
 }
@@ -351,14 +353,10 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it("derives the dispatch targets from the merge_group workflows", () => {
-		// Recurrence: a required-check workflow added without a dispatch target
-		// would leave bot PRs with that check absent again. #5080 made
-		// hot-path-latency.yml a merge_group workflow, so the pin moved with it.
-		expect(dispatchTargets(workflowFiles())).toEqual([
-			"ci.yml",
-			"hot-path-latency.yml",
-			"lint.yml",
+	it("finds the gate by check name and keeps the advisory lint dispatch", () => {
+		expect(dispatchTargets(workflowFiles())).toEqual(["ci.yml", "lint.yml"]);
+		expect(dispatchTargets([{ file: "other.yml", source: CI }])).toEqual([
+			"other.yml",
 		]);
 	});
 
@@ -385,8 +383,8 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 
 	// ── the detector, on planted workflows ────────────────────────────────────
 
-	const CI = "on:\n  merge_group:\n  workflow_dispatch:\njobs: {}\n";
-	const LINT = CI;
+	const CI = "on:\n  workflow_dispatch:\njobs:\n  gate:\n    name: CI gate\n";
+	const LINT = "on:\n  workflow_dispatch:\njobs: {}\n";
 	const FIRED =
 		"steps.pr.outputs.pull-request-operation == 'created' || steps.pr.outputs.pull-request-operation == 'updated'";
 	const CANCEL_IF = `\${{ !cancelled() && (${FIRED}) }}`;
@@ -741,7 +739,7 @@ describe("bot-opened PRs start the required CI (#5062)", () => {
 		// Recurrence: a target without the trigger makes `gh workflow run` fail
 		// at 06:00 UTC with the PR already open and no checks.
 		const findings = botPrFindings([
-			{ file: "ci.yml", source: "on:\n  merge_group:\njobs: {}\n" },
+			{ file: "ci.yml", source: CI.replace("workflow_dispatch", "push") },
 			{ file: "lint.yml", source: LINT },
 			{ file: "open.yml", source: opener(both) },
 		]).map(({ detail }) => detail);
