@@ -55,7 +55,8 @@ It checks the classifier, changelog, linters, format, knip, latency, production
 build, install matrix, Windows tests, and Unit and TLA+ aggregates. The only
 skip it accepts is `TLA+ models` when classification succeeds with `formal=false`.
 The aggregates judge their own shards. The nightly p90 report follows the same
-`needs` graph to measure each job against its own timeout.
+`needs` graph to measure each job against its own timeout. It names each job,
+matrix leg, or shard that had no timing sample.
 
 `Hot-path latency` replaces `Hot-path latency (advisory)`. It reports success
 without timing only when `changes` reports `hotpath=false` for a PR or push.

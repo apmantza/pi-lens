@@ -450,7 +450,8 @@ operator's private notes, so a different orchestrator can run the same train.
     approval, `gh pr update-branch <pr>` when the failed merge's base is no
     longer master's head (a rerun replays the old merge commit, #3660). A job
     that failed with `couldn't find remote ref refs/pull/N/merge` on a MERGED
-    PR is reported as post-merge noise, exit 0, not a red lane.
+    PR is reported as post-merge noise, exit 0, not a red lane. So is a
+    `CI gate` that only such jobs turned red.
   - `--all` — one line per open PR (`#N <author> auto-merge=on|off head=<sha>
     gating=<state> [first-failure=<check>]`) for status reports; it always
     exits 0.

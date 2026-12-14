@@ -345,6 +345,46 @@ describe("ci-verdict gate view (#5629)", () => {
 		expect(reads).toBe(0);
 	});
 
+	// #5505: a post-merge noise row is red in the rollup too. The excuse covers
+	// that red only; a rerun still in progress there is not a result.
+	it.each([
+		["excuses a red", "COMPLETED", "FAILURE", EXIT_SUCCESS],
+		["waits on an unfinished", "IN_PROGRESS", "", EXIT_PENDING],
+	])(
+		"%s rollup entry of a post-merge noise row",
+		(_what, status, conclusion, exitCode) => {
+			const payload = {
+				check_runs: CHECK_RUNS.check_runs.map(
+					(row: { name: string; conclusion: string }) =>
+						row.name === "knip"
+							? { ...row, id: 77, conclusion: "failure" }
+							: row,
+				),
+			};
+			const view = new Map(
+				REQUIRED.map((name) => [
+					name,
+					[
+						name === "knip"
+							? { status, conclusion }
+							: { status: "COMPLETED", conclusion: "SUCCESS" },
+					],
+				]),
+			);
+			const verdict = computeVerdict(
+				payload,
+				REQUIRED,
+				null,
+				null,
+				null,
+				null,
+				new Set([77]),
+				view,
+			);
+			expect(verdict.exitCode).toBe(exitCode);
+		},
+	);
+
 	it("parses the recorded rollup into per-name entries", () => {
 		const view = readGateView("5623", () =>
 			JSON.stringify({ statusCheckRollup: ROLLUP }),

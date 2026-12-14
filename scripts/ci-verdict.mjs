@@ -580,9 +580,10 @@ function formatTriggerAdvisoryLines(rows) {
  * returning it), `null` when the view is not wired (bare SHA, REST transport),
  * and a function returning `null` when the rollup could not be read:
  * unavailable is not clean, so it is pending, never green. Returns `null`
- * when every required name is a concluded success.
+ * when every required name is a concluded success, or is red and in
+ * `noiseNames` (the rollup repeats a post-merge noise row's red).
  */
-function readGateViewFault(requiredChecks, gateViewContext) {
+function readGateViewFault(requiredChecks, gateViewContext, noiseNames) {
 	if (gateViewContext == null) return null;
 	const view =
 		typeof gateViewContext === "function" ? gateViewContext() : gateViewContext;
@@ -604,7 +605,8 @@ function readGateViewFault(requiredChecks, gateViewContext) {
 			unfinished.push(name);
 		else {
 			const bad = entries.find((entry) => entry.conclusion !== "SUCCESS");
-			if (bad) red.push(`${name} (${String(bad.conclusion).toLowerCase()})`);
+			if (bad && !noiseNames.has(name))
+				red.push(`${name} (${String(bad.conclusion).toLowerCase()})`);
 		}
 	}
 	if (red.length > 0) {
@@ -983,7 +985,11 @@ export function computeVerdict(
 	} else {
 		// #5629: green over the head's check-runs is not green over the PR's own
 		// merge-gate view. Read it only after the head passes.
-		const gateFault = readGateViewFault(requiredChecks, gateViewContext);
+		const gateFault = readGateViewFault(
+			requiredChecks,
+			gateViewContext,
+			new Set(noiseRows.map((row) => row.name)),
+		);
 		if (gateFault) {
 			exitCode = gateFault.exitCode;
 			kind = gateFault.kind;
@@ -993,7 +999,7 @@ export function computeVerdict(
 			kind = "success";
 			reason =
 				noiseRows.length > 0
-					? `post-merge noise, not a failure: ${noiseRows.map((row) => row.name).join(", ")} could not fetch refs/pull/N/merge after the PR merged; every other gating check concluded success`
+					? `post-merge noise, not a failure: ${noiseRows.map((row) => row.name).join(", ")} failed because a checkout could not fetch refs/pull/N/merge after the PR merged; every other gating check concluded success`
 					: "every gating check concluded success";
 		}
 	}
@@ -1810,6 +1816,9 @@ export const MAX_FAILURE_LINES = 20;
  * on a good day: without this a big red log ENOBUFS and prints no failure. */
 export const JOB_LOG_MAX_BUFFER = 64 * 1024 * 1024;
 
+/** The one step of ci.yml's `ci-gate` job; it fails when an input did. */
+const GATE_STEP = "Require passing checks";
+
 /**
  * What one job log says (the lines the orchestrator pulled out by hand from
  * `gh api --allow-escape-sequences .../jobs/<id>/logs`): the vitest `FAIL`
@@ -1941,7 +1950,8 @@ function readMasterSha(repository, ghExec, timeoutMs) {
  *    `refs/pull/N/merge`, with no failing test line, on a PR that is MERGED
  *    (the ref is gone; the job never ran). Only MERGED excuses it: on an open PR the same line means the PR is
  *    conflicted, which is real. The ids come back so the caller recomputes the
- *    verdict without them.
+ *    verdict without them. A `CI gate` that only such rows turned red is in the
+ *    set too.
  *  - update-branch: the failed run's merge commit was built on a base that is
  *    no longer master's head. `gh run rerun` replays that old merge commit
  *    (#3660), so a rerun cannot pick up anything master gained since.
@@ -1975,6 +1985,19 @@ export function readFailureDetails({
 			readPrState(target, ghExec, timeoutMs) === "MERGED"
 		) {
 			noiseRowIds = new Set(noisy.map((detail) => detail.rowId));
+			// #5505: noise in an input reds `CI gate` too. Each input posts its own
+			// row, so the gate is excused only when no other gating red is left.
+			const gatingDetails = details.filter((_, index) => rows[index].gating);
+			const unexplained = gatingDetails.filter(
+				(detail) => !noisy.includes(detail),
+			);
+			if (
+				unexplained.length === 1 &&
+				gatingDetails.length > 1 &&
+				unexplained[0].steps.join() === GATE_STEP
+			) {
+				noiseRowIds.add(unexplained[0].rowId);
+			}
 		}
 		const mergeBase = details.find((detail) => detail.mergeBase)?.mergeBase;
 		const masterSha = mergeBase

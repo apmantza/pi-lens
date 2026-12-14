@@ -63,6 +63,8 @@ function job(stem: string, logOverride?: string): Job {
 const UNIT_FAIL = () => job("unit-tests-fail-101554674114");
 const LINT_INSTALL_FAIL = () => job("lint-install-fail-101496353689");
 const POST_MERGE = () => job("checkout-fail-post-merge-101528749222");
+// A `CI gate` that failed because two of its inputs did (PR #6123).
+const GATE_FAIL = () => job("ci-gate-fail-150761742521");
 const UNIT_FAIL_MERGE_BASE = "01442e987f8c2f88b68d08878027d7148b1b7038";
 
 function row(
@@ -108,6 +110,8 @@ interface World {
 	owner: string;
 	viewer: string | null;
 	master: string | null;
+	/** branch protection's contexts; the pre-cutover pair when absent. */
+	required?: string[];
 	prs: PrFixture[];
 	jobs: Job[];
 	logThrows?: boolean;
@@ -241,7 +245,7 @@ function ghFor(w: World) {
 		if (endpoint.endsWith("/branches/master/protection"))
 			return JSON.stringify({
 				required_status_checks: {
-					contexts: ["Unit tests", "Lint & type-check"],
+					contexts: w.required ?? ["Unit tests", "Lint & type-check"],
 				},
 			});
 		if (endpoint.endsWith("/branches/master")) {
@@ -951,6 +955,75 @@ describe("run — post-merge noise is not a failure (#3700)", () => {
 		});
 		const { exitCode } = await cli(["2623"], w);
 		expect(exitCode).toBe(EXIT_PENDING);
+	});
+
+	// Recurrence (#5505, CodeRabbit on #6123): the gate fails whenever an input
+	// does, so one post-merge checkout failure left a second red row behind, and
+	// the PR rollup repeats that red once the gate is the required check.
+	it.each([
+		["before the cutover", ["Unit tests", "Lint & type-check"]],
+		["after the cutover", ["CI gate"]],
+	])(
+		"excuses the CI gate that only noise turned red, %s",
+		async (_when, required) => {
+			const { j, rows } = noisy();
+			const gate = GATE_FAIL();
+			const w = world({
+				required,
+				prs: [
+					{ number: 2623, state: "MERGED", checkRuns: [...rows, jobRow(gate)] },
+				],
+				jobs: [j, gate],
+			});
+			const { exitCode, out, reason } = await cli(["2623"], w);
+			expect(reason).toContain("post-merge noise, not a failure");
+			expect(reason).toContain("CI gate");
+			expect(reason).toContain("Install test (macos-latest)");
+			expect(exitCode).toBe(EXIT_SUCCESS);
+			expect(out).toContain("Gating: 4 checks, 0 failing");
+		},
+	);
+
+	it("keeps the CI gate red when a real failure sits beside the noise", async () => {
+		const { j } = noisy();
+		const unit = UNIT_FAIL();
+		const gate = GATE_FAIL();
+		const w = world({
+			required: ["CI gate"],
+			prs: [
+				{
+					number: 2623,
+					state: "MERGED",
+					checkRuns: [jobRow(unit), GREEN[1], jobRow(j), jobRow(gate)],
+				},
+			],
+			jobs: [j, unit, gate],
+		});
+		const { exitCode, lines } = await cli(["2623"], w);
+		expect(exitCode).toBe(EXIT_FAILURE);
+		expect(lines).toContain(
+			"Gating: 4 checks, 2 failing: CI gate (failure), Unit tests (failure)",
+		);
+	});
+
+	it("keeps the CI gate red when the only noise is an advisory row, which never feeds it", async () => {
+		const { j } = noisy();
+		j.json.name = "Diff coverage (advisory)";
+		const gate = GATE_FAIL();
+		const w = world({
+			required: ["CI gate"],
+			prs: [
+				{
+					number: 2623,
+					state: "MERGED",
+					checkRuns: [...GREEN, jobRow(j), jobRow(gate)],
+				},
+			],
+			jobs: [j, gate],
+		});
+		const { exitCode, reason } = await cli(["2623"], w);
+		expect(exitCode).toBe(EXIT_FAILURE);
+		expect(reason).toContain("CI gate (failure)");
 	});
 });
 
