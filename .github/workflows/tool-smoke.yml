@@ -740,6 +740,21 @@ jobs:
           set -o pipefail
           node scripts/smoke-tools.mjs --lens-full --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lens-full.log"
 
+      # Production-budget layer (#6163): the handshake proves a server
+      # answered under a generous budget; this judges it at the budgets
+      # users run with — a warm clean edit that waits out its budget, a
+      # seeded finding on the edit path, the mode=full sweep and turn end,
+      # and an auxiliary seeded finding in one touch. Telemetry, not a gate:
+      # continue-on-error, so a red row names the server and cell in the
+      # summary without failing the night (the fixes live in #6161/#6162).
+      - name: LSP production budgets (warm clean, path parity, auxiliary)
+        id: lsp_budgets
+        continue-on-error: true
+        timeout-minutes: 25
+        run: |
+          set -o pipefail
+          node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log"
+
       # Resolution layer (#1513): every layer above proves a tool RAN, none
       # proves WHICH binary the resolvers picked, so a dropped venv /
       # vendor/bin / node_modules/.bin rung fell through to PATH or an install

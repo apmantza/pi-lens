@@ -364,6 +364,17 @@ export function classifyLensFullResult(
 	result: unknown,
 	fixture: Pick<LspFixture, "serverHint">,
 ): { state: "pass" | "fail"; detail: string; diags: number };
+/** #6163: fixtures the production-budget layer drives (kit or auxiliary). */
+export function productionBudgetPopulation(
+	fixtures?: LspFixture[],
+): LspFixture[];
+/** Run the production-budget layer (#6163), optionally with test seams. */
+export function runLspBudgets(options?: {
+	langs?: string[];
+	install?: boolean;
+	verbose?: boolean;
+	deps?: unknown;
+}): Promise<number>;
 /** Run the nightly `lens_diagnostics mode=full` row, optionally with test seams. */
 export function runLensFull(options?: {
 	langs?: string[];
