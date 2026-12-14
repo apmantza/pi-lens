@@ -147,6 +147,33 @@ describe("alignment diff truth (#5076)", () => {
 		);
 	});
 
+	it.each([
+		["  : string;", true],
+		["  other: number;", false],
+	] as const)(
+		"checks whether an added line completes a selector: %s",
+		(added, completesSelector) => {
+			const file = "tools/example.ts";
+			const context = completesSelector
+				? ["interface Options {", "  path", "}"]
+				: ["interface Options {", "  path: string;", "}"];
+			const source = [...context.slice(0, 2), added, context[2]].join("\n");
+			const diff = [
+				`diff --git a/${file} b/${file}`,
+				"@@ -1,3 +1,4 @@",
+				...context.slice(0, 2).map((row) => ` ${row}`),
+				`+${added}`,
+				` ${context[2]}`,
+			].join("\n");
+			const result = lintPrBody(
+				"## Class sweep\nAlignment: none: no alignment changes",
+				{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
+			).errors.join("\n");
+			const required = `Tool parameter shapes across pi tools and MCP tools required by ${file}:3`;
+			expect(result.includes(required)).toBe(completesSelector);
+		},
+	);
+
 	it("requires every matching family and accepts the complete list", () => {
 		const file = "tools/example.ts";
 		const source = "const params = { path: process.env.PI_LENS_TEST };";

@@ -4968,16 +4968,30 @@ function lintAlignmentLine(sweepLines, options = {}) {
 			errors.push(`Alignment: cannot read or verify ${file.post}`);
 			continue;
 		}
-		const lines = sourceLines(blankCommentsAndStrings(source).text);
+		const blanked = blankCommentsAndStrings(source).text;
 		for (const rule of applicable) {
 			if (listed.includes(rule.name)) continue;
-			for (const line of file.added.keys()) {
-				if (rule.needle.test(lines[line - 1])) {
-					errors.push(
-						`Alignment: ${rule.name} required by ${file.post}:${line}: ${file.added.get(line)}`,
-					);
-					break;
+			let line = 1;
+			// Consume newlines in source order; a selector may span added and
+			// unchanged lines. Only report the first added line it touches.
+			let newline = blanked.indexOf("\n");
+			for (const match of blanked.matchAll(new RegExp(rule.needle, "g"))) {
+				while (newline !== -1 && newline < match.index) {
+					line++;
+					newline = blanked.indexOf("\n", newline + 1);
 				}
+				const end = match.index + match[0].length - 1;
+				let added = file.added.has(line) ? line : undefined;
+				while (newline !== -1 && newline < end) {
+					line++;
+					newline = blanked.indexOf("\n", newline + 1);
+					if (added === undefined && file.added.has(line)) added = line;
+				}
+				if (added === undefined) continue;
+				errors.push(
+					`Alignment: ${rule.name} required by ${file.post}:${added}: ${file.added.get(added)}`,
+				);
+				break;
 			}
 		}
 	}

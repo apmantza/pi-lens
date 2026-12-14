@@ -21,7 +21,7 @@ The family name is the text before the first colon in the Family column. Names c
 ## Machine-readable start-from rules
 
 Each rule gives path globs and a positive JavaScript regular expression over
-comment-and-string-blanked added code. References used as aliases or arguments
+comment-and-string-blanked source. A match must touch an added line. References used as aliases or arguments
 match; differently named concepts outside these selectors do not. These are
 start-from rules, not a complete semantic census of each family.
 
