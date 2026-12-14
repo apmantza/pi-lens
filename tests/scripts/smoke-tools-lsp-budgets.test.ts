@@ -313,6 +313,10 @@ describe("budget identity (loadProductionBudgets)", () => {
 			// a fixture-label lookup fell through to.
 			expect(budgets.budgetForIdentity("typescript", "native-ts7")).toBe(1000);
 			expect(budgets.budgetForIdentity("typescript", "effect-tsgo")).toBe(1000);
+			// The variant reaches getStrategy: an override launch resets the
+			// strategy budget to the 1500 ms default, so dropping the variant
+			// (the pre-fix label lookup) misjudges this row at 1000 ms.
+			expect(budgets.budgetForIdentity("typescript", "override")).toBe(1500);
 			// fsharp strategy is 5000 ms; the dispatch ceiling caps it at 2500.
 			expect(budgets.budgetForIdentity("fsharp", undefined)).toBe(
 				budgets.ceilingMs,
