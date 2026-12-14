@@ -175,11 +175,7 @@ describe("alignment diff truth (#5076)", () => {
 	);
 
 	it.each([
-		[
-			"simple",
-			"const label = `Mode: ${process.env.PI_LENS_DEMO}`;",
-			true,
-		],
+		["simple", "const label = `Mode: ${process.env.PI_LENS_DEMO}`;", true],
 		[
 			"nested",
 			"const label = `Mode: ${`Inner: ${process.env.PI_LENS_DEMO}`}`;",
@@ -195,21 +191,9 @@ describe("alignment diff truth (#5076)", () => {
 			"const label = `Mode: ${ /* } */ process.env.PI_LENS_DEMO }`;",
 			true,
 		],
-		[
-			"nested text",
-			"const label = `Mode: ${`PI_LENS_DEMO`}`;",
-			false,
-		],
-		[
-			"plain text",
-			"const label = `PI_LENS_DEMO`;",
-			false,
-		],
-		[
-			"quoted text",
-			"const label = `Mode: ${\"PI_LENS_DEMO\"}`;",
-			false,
-		],
+		["nested text", "const label = `Mode: ${`PI_LENS_DEMO`}`;", false],
+		["plain text", "const label = `PI_LENS_DEMO`;", false],
+		["quoted text", "const label = `Mode: ${\"PI_LENS_DEMO\"}`;", false],
 		[
 			"comment text",
 			"const label = `Mode: ${ /* PI_LENS_DEMO */ mode }`;",
@@ -235,20 +219,23 @@ describe("alignment diff truth (#5076)", () => {
 			"const label = `Mode: \\\n${mode // comment }\n|| process.env.PI_LENS_DEMO}`;",
 			true,
 		],
-	] as const)("classifies template %s for alignment", (_name, source, matches) => {
-		const file = "tools/example.ts";
-		const rows = source.split("\n");
-		const diff = [
-			`diff --git a/${file} b/${file}`,
-			`@@ -0,0 +1,${rows.length} @@`,
-			...rows.map((row) => `+${row}`),
-		].join("\n");
-		const errors = lintPrBody(
-			"## Class sweep\nAlignment: none: no alignment changes",
-			{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
-		).errors.join("\n");
-		expect(errors.includes("Env tunables required by")).toBe(matches);
-	});
+	] as const)(
+		"classifies template %s for alignment",
+		(_name, source, matches) => {
+			const file = "tools/example.ts";
+			const rows = source.split("\n");
+			const diff = [
+				`diff --git a/${file} b/${file}`,
+				`@@ -0,0 +1,${rows.length} @@`,
+				...rows.map((row) => `+${row}`),
+			].join("\n");
+			const errors = lintPrBody(
+				"## Class sweep\nAlignment: none: no alignment changes",
+				{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
+			).errors.join("\n");
+			expect(errors.includes("Env tunables required by")).toBe(matches);
+		},
+	);
 
 	it("requires every matching family and accepts the complete list", () => {
 		const file = "tools/example.ts";
