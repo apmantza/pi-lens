@@ -3620,7 +3620,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:cce1d054~67c7ff0d": {
-		work: "pure-read",
+		work: "outlives:late-primary absorb recording (a cut absorb may still record blockers, retire rows and clear pairs after the bound releases; the drain re-probe does not make it read-only)",
 		signal:
 			"`absorbSignal` is the live `turn_end` ctx.signal from " +
 			"`TurnEndDeps.signal`, aliased so this site keys apart from the " +

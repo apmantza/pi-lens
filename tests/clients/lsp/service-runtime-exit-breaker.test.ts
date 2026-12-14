@@ -59,6 +59,7 @@ function makeFakeClient(serverId: string) {
 		diagnosticsVersion: 0,
 		serverId,
 		isAlive: () => fake.alive,
+		getDiagnostics: () => [],
 		wasShutdownIntentional: () => fake.intentional,
 		getExitedAt: () => fake.exitedAt,
 		shutdown: vi.fn().mockImplementation(async () => {

@@ -783,7 +783,11 @@ describe("#1459 — sweep fan-out must not black out a scanner silently", () => 
 			file,
 			new Set(["opengrep"]),
 		);
-		expect(afterReplacement.get("opengrep")).toEqual({ diags: [] });
+		expect(afterReplacement.get("opengrep")).toEqual({
+			diags: [],
+			publishedAt: undefined,
+			progressActive: false,
+		});
 		resetPendingAuxiliaryCoverage();
 	});
 

@@ -45,6 +45,7 @@ import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import {
 	clearPendingAuxiliaryPairIfMarkedAt,
+	isAuxBacklogPublished,
 	peekPendingLatePrimaryCoverage,
 } from "./lsp/pending-aux-coverage.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -428,6 +429,12 @@ export async function absorbLatePrimaryBlockers(
 				const grace = getStrategy(pair.serverId).progressBeginGraceMs;
 				if (grace !== undefined && Date.now() - pair.markedAtMs < grace)
 					continue;
+				// EHS3F: an empty answer newer than the mark is still the
+				// provisional pull while the publication this pair was marked
+				// with is outstanding — the turn-end drain already keeps the
+				// pair on that evidence; the absorb must not retire or clear
+				// it ahead of the deferred publish.
+				if (!isAuxBacklogPublished(pair)) continue;
 			}
 			if (entry.diags.length === 0) {
 				noteRetired(
@@ -445,6 +452,7 @@ export async function absorbLatePrimaryBlockers(
 					filePath,
 					pair.serverId,
 					pair.markedAtMs,
+					pair.sessionId,
 				);
 				continue;
 			}

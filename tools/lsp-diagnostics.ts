@@ -1119,7 +1119,11 @@ async function collectDiagnosticsForFile(
 			diagnostics: "document",
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
-			...(explicitQuery && { explicitQuery }),
+			// #6094 r4: every route of this tool is an explicit query that
+			// asked for an answer inside its wait budget; the flag also lets
+			// touchFile wait out a trait server's progress-begin window
+			// inside that budget instead of timing the query out.
+			explicitQuery: true,
 			source: "lsp_diagnostics",
 			clientScope: serverScope,
 			excludeServerIds,

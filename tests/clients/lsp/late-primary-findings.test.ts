@@ -35,6 +35,8 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
+	clearPendingAuxiliaryPairIfMarkedAt,
+	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	peekPendingLatePrimaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -611,6 +613,126 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				sessionId: "session-a",
 			});
 			expect(owned.length).toBeGreaterThan(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("two sessions keep separate pending primary pairs, and a foreign turn end spends none of the owner's retry budget (#6094 CR)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-partition-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const markedAt = Date.now() - 500;
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				markedAt,
+				undefined,
+				"session-a",
+			);
+			// Session A has already spent 7 of its 8 re-arms on its own probes.
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				markedAt,
+				Date.now(),
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				markedAt,
+				undefined,
+				"session-b",
+			);
+			// EHS3J: B's mark must not overwrite A's ownership.
+			const both = peekPendingLatePrimaryCoverage();
+			expect(both).toHaveLength(2);
+			expect(both.map((p) => p.sessionId).sort()).toEqual([
+				"session-a",
+				"session-b",
+			]);
+			// Still waiting: nothing published yet for either session.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: undefined }]]),
+			);
+			// EHS3S: B's turn end drains B (re-arming its own pair) and must
+			// leave A's pair verbatim — no rearmCount spent, no TTL moved.
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			const afterForeign = peekPendingLatePrimaryCoverage();
+			const aPair = afterForeign.find((p) => p.sessionId === "session-a");
+			expect(aPair).toBeDefined();
+			expect(aPair?.rearmCount).toBe(7);
+			// Clearing is partitioned too: judging A's snapshot under B's
+			// identity must not remove A's entry (and vice versa).
+			expect(
+				clearPendingAuxiliaryPairIfMarkedAt(
+					file,
+					"rust",
+					markedAt,
+					"session-b",
+				) === false ||
+					peekPendingLatePrimaryCoverage().some(
+						(p) => p.sessionId === "session-a",
+					),
+			).toBe(true);
+			// A's own turn end can still spend its last re-arm and keep waiting.
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(
+				peekPendingLatePrimaryCoverage().some(
+					(p) => p.sessionId === "session-a",
+				),
+			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the absorb does not retire on an empty answer while the pair's publication backlog is outstanding (#6094 CR)", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-backlog-",
+		);
+		try {
+			let published = 0;
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				{
+					unpublished: 1,
+					publishedAtMark: 0,
+					readPublished: () => published,
+				},
+				undefined,
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			// A newer EMPTY answer, outside the begin window — but the send
+			// this pair was marked with has not published yet (EHS3F), so it
+			// cannot be the deferred check's completion.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			// Once the backlog publishes, the same empty answer retires.
+			published = 1;
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(0);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}

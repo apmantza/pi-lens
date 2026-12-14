@@ -868,9 +868,11 @@ export interface LSPTouchFileOptions {
 	 * strategyWait)`, capped at `RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs`.
 	 * A cap below the aggregate does not shorten it: a push-only `silentOnClean`
 	 * server (lua) that publishes after a short cap would otherwise read as
-	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s
-	 * single-file route sets it: per-edit, dispatch, batch and sweep touches keep
-	 * their budgets.
+	 * confirmed clean. `tools/lsp-diagnostics.ts` sets it on every route
+	 * (#6094 r4: the query asked for an answer inside its wait budget, so
+	 * the warm-window verdict waits the window out inside that budget
+	 * instead of timing the query out); per-edit and dispatch touches keep
+	 * their budgets and the no-inline-wait warm rule.
 	 */
 	explicitQuery?: boolean;
 	/**
@@ -7501,10 +7503,47 @@ export class LSPService {
 			// after this verdict (the measured #6094 order); the one drain
 			// and the commit-gate absorb retire it when the check's publish
 			// lands. A finding present means the answer speaks; no mark.
+			// #6094 r4: an explicit diagnostic query (`explicitQuery`) asked
+			// for an answer inside the caller's own wait budget, so it waits
+			// out the remainder of the begin window (bounded by that budget)
+			// before the verdict inputs are read: a publish that lands in
+			// the window is then the answer, progress begun in the window
+			// reads inconclusive through the active-token arm below, and an
+			// expired window settles clean instead of timing the query out.
+			// The pipeline touch keeps the no-inline-wait rule above.
+			if (options.explicitQuery === true) {
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					const grace = strategy.progressBeginGraceMs;
+					if (grace === undefined || strategy.workDoneProgress !== true)
+						continue;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						continue;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					if (changedAtMs === undefined) continue;
+					const remaining = grace - (Date.now() - changedAtMs);
+					if (remaining <= 0) continue;
+					const waitMs =
+						options.maxClientWaitMs !== undefined
+							? Math.min(remaining, options.maxClientWaitMs)
+							: remaining;
+					if (waitMs > 0)
+						await new Promise<void>((resolve) => {
+							setTimeout(resolve, waitMs);
+						});
+				}
+			}
 			const progressPrimaryServerIds = spawned
 				.filter((entry) => {
 					if (isAuxiliary(entry.info)) return false;
-					if (entry.client.getDiagnostics(filePath).length > 0) return false;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
 					// #6094 r3: the warm order — the pull answered before the
 					// server's checking work even began. Inside the trait's
@@ -7531,7 +7570,8 @@ export class LSPService {
 							.workDoneProgress
 					)
 						continue;
-					if (entry.client.getDiagnostics(filePath).length > 0) continue;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						continue;
 					markPendingLatePrimaryCoverage(
 						filePath,
 						[entry.info.id],

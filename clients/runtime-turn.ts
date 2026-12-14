@@ -163,6 +163,7 @@ import {
 	isAuxBacklogPublished,
 	isPendingAuxiliaryPastRearmTtl,
 	rearmPendingAuxiliaryCoverage,
+	restorePendingAuxiliaryPair,
 	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
 	canRearmPendingAuxiliary,
@@ -6187,6 +6188,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						return true;
 					},
 				) === true;
+	/**
+	 * #6094 r4 (EHS3S): a foreign pair is restored verbatim — the producing
+	 * session's re-arm budget and TTL anchor are not this turn's to spend.
+	 * Same guarded-write subject as the re-arm above (one store, one row).
+	 */
+	const restoreLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
+		isSecondarySession
+			? (restorePendingAuxiliaryPair(pair), true)
+			: holdScope.guardedWrite("turn-end:late-aux-rearm", () => {
+					restorePendingAuxiliaryPair(pair);
+					return true;
+				}) === true;
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
@@ -6308,7 +6321,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						drainSessionId !== undefined &&
 						pair.sessionId !== drainSessionId
 					) {
-						if (canRearmPendingAuxiliary(pair)) rearmLateAux(pair);
+						// EHS3S: restore verbatim, at any count/TTL — retirement is
+						// the producing session's turn end (or the session reset),
+						// never a bystander's drain.
+						restoreLateAux(pair);
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);

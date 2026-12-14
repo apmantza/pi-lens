@@ -247,8 +247,21 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
  */
 let capEvictedCount = 0;
 
-function pairKey(filePath: string, serverId: string): string {
-	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}`;
+/**
+ * #6094 r4 (EHS3J): the identity axis. A primary pair is owned by its
+ * producing session, so the key partitions by that session whenever the
+ * producer supplies one; two sessions collecting the same file/server
+ * before the late answer keep separate entries (own baseline, backlog,
+ * and re-arm budget) instead of the later mark overwriting the earlier
+ * session's ownership. Auxiliary marks carry no session and keep the
+ * legacy empty partition, so their behaviour is unchanged.
+ */
+function pairKey(
+	filePath: string,
+	serverId: string,
+	sessionId?: string,
+): string {
+	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}\u0000${sessionId ?? ""}`;
 }
 
 /**
@@ -275,7 +288,7 @@ export function markPendingAuxiliaryCoverage(
 	sessionId?: string,
 ): void {
 	for (const serverId of serverIds) {
-		const key = pairKey(filePath, serverId);
+		const key = pairKey(filePath, serverId, sessionId);
 		const existing = pending.get(key);
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
@@ -436,10 +449,29 @@ export function clearPendingAuxiliaryPairIfMarkedAt(
 	filePath: string,
 	serverId: string,
 	markedAtMs: number,
+	/** The producing session whose partition to clear (EHS3J); absent = legacy partition. */
+	sessionId?: string,
 ): boolean {
-	const key = pairKey(filePath, serverId);
+	const key = pairKey(filePath, serverId, sessionId);
 	if (pending.get(key)?.markedAtMs !== markedAtMs) return false;
 	return pending.delete(key);
+}
+
+/**
+ * #6094 r4 (EHS3S): put a drained pair back verbatim — same entry, same
+ * `rearmCount`, same TTL anchor. This is the foreign turn end's form: it
+ * drained the pair only because the drain takes the whole store, and it
+ * must neither spend the producing session's re-arm budget nor move its
+ * TTL; only the owner's own probes consume those. Retirement stays with
+ * the owner's turn end (or the session reset).
+ */
+export function restorePendingAuxiliaryPair(
+	pair: PendingAuxCoverageEntry,
+): void {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	pending.delete(key);
+	const evicted = pending.set(key, pair);
+	capEvictedCount += evicted.length;
 }
 
 /**
