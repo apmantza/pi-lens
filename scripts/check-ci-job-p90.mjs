@@ -12,8 +12,8 @@
  * each workflow that holds a required job, and each run's job rows.
  *
  * It warns and never gates: exit 0 whenever the data was read, one `::warning`
- * annotation per job over the ratio, and one per required context it could not
- * measure (never silent). Exit 1 only when the data could not be read, so a
+ * annotation per job over the ratio, and one per required context or gate
+ * producer it could not measure. Exit 1 only when the data could not be read, so a
  * broken nightly is visible.
  *
  * Usage: node scripts/check-ci-job-p90.mjs [--runs N]
@@ -150,6 +150,14 @@ async function main() {
 			requiredChecks,
 		});
 		for (const context of report.measuredContexts) measured.add(context);
+		for (const name of report.unmeasuredProducers) {
+			console.log(
+				annotation(
+					"CI job p90 unmeasured",
+					`ci-job-p90: unmeasured gate producer "${name}": no usable timing samples in the last ${runCount} master runs of ${workflow}`,
+				),
+			);
+		}
 		for (const w of report.warnings) {
 			warningCount += 1;
 			console.log(annotation("CI job p90 near timeout", formatP90Warning(w)));

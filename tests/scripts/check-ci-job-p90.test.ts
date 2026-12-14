@@ -112,6 +112,12 @@ describe.skipIf(process.platform === "win32")(
 			);
 			expect(result.stdout).toContain('job `latency` "Hot-path latency"');
 			expect(result.stdout).toContain(
+				'unmeasured gate producer "Install test (macos-latest)"',
+			);
+			expect(result.stdout).not.toContain(
+				'unmeasured gate producer "Install test (ubuntu-latest)"',
+			);
+			expect(result.stdout).toContain(
 				"ci-job-p90: 1 of 1 required contexts measured over the last 20 master runs of ci.yml at ratio",
 			);
 		});
