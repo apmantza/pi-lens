@@ -871,7 +871,8 @@
 			"\"widget-hide-timer\"": 1,
 			"`hide-timer repaint threw: ${err instanceof Error ? err.message : String(err)}`": 1,
 			"`└─ ${hidden} more line${hidden === 1 ? \"\" : \"s\"} (click to expand)`": 1,
-			"` ${dim(hint)}`": 1
+			"` ${dim(hint)}`": 1,
+			"\"clear\"": 1
 		}
 	},
 	"mcp/analyze-cli.ts": {
@@ -1564,7 +1565,12 @@
 			"\"its latest write\"": 1,
 			"`Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\\n${policy.body}${note === undefined ? \"\" : `\\n ${note}`}`": 1,
 			"\"turn-end-demoted\"": 2,
-			"\"turn-end-replay\"": 1
+			"\"turn-end-replay\"": 1,
+			"\"clear\"": 1,
+			"\"keep\"": 1,
+			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`": 1,
+			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`": 1,
+			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`": 1
 		}
 	},
 	"clients/runtime-tool-result.ts": {

@@ -172,6 +172,7 @@ import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import {
 	findingsResult,
 	hasUsableResult,
+	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
 } from "./dispatch/types.js";
 import {
@@ -244,6 +245,7 @@ import {
 	getWidgetBlockingFilesForSweep,
 	incrementWidgetDependencyDriftDelivery,
 	markWidgetFileBlockersStale,
+	recordDeferredRunnerOutcome,
 	recordRunner,
 	retireWidgetDependencyDriftBlockers,
 } from "./widget-state.js";
@@ -1797,6 +1799,50 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// survivors only. Delivered after the replay, a finding the commit gate had
 	// recorded first reached the agent twice in one message, and the persisted
 	// record said no blockers.
+	// #6146: fold one settled deferred outcome into the file's widget
+	// record. A verdict clears the write's deferred unchecked reason and
+	// publishes the kept findings; a no-verdict settle keeps a reason
+	// naming the settled cause; a policy skip whose covering lane answers
+	// for itself leaves the reason alone; a wholly stale answer touches
+	// nothing, because a newer write owns that record.
+	const recordSettledWidgetOutcome = (
+		pending: (typeof pendingRunnerFindings)[number],
+		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
+	): void => {
+		const result = pending.result;
+		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
+		const settledUsable =
+			hasUsableResult(result) && result.inconclusive !== true;
+		const cause =
+			result.status === "skipped"
+				? result.skipReason !== undefined
+					? SKIP_REASON_PHRASE[result.skipReason]
+					: result.primaryUnavailableCause !== undefined
+						? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
+						: result.inconclusiveReason !== undefined
+							? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+							: undefined
+				: result.inconclusiveReason !== undefined
+					? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+					: undefined;
+		const settledReason =
+			result.status === "failed"
+				? `${pending.runnerId} failed (${result.failureKind ?? "unknown"})${result.failureMessage ? `: ${result.failureMessage}` : ""}`
+				: result.status === "skipped"
+					? `${pending.runnerId} skipped${cause ? `: ${cause}` : ""}`
+					: `${pending.runnerId} reached no verdict${cause ? `: ${cause}` : ""}`;
+		recordDeferredRunnerOutcome(
+			pending.filePath,
+			pending.runnerId,
+			verdict.kept,
+			pending.writeIndex,
+			settledUsable
+				? "clear"
+				: result.status === "skipped" && !reachedNoVerdict(result)
+					? "keep"
+					: { reason: settledReason },
+		);
+	};
 	const runnerFindingsStart = Date.now();
 	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
@@ -1904,6 +1950,23 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			pending,
 			verdict,
 		);
+		// The cause a settled skip states, in the coverage notice's vocabulary
+		// (#6105 F3 below): a stated skip reason, else the primary's
+		// unavailability cause, else the inconclusive touch reason.
+		const skipCause =
+			result.status === "skipped"
+				? result.skipReason !== undefined
+					? SKIP_REASON_PHRASE[result.skipReason]
+					: result.primaryUnavailableCause !== undefined
+						? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
+						: result.inconclusiveReason !== undefined
+							? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+							: undefined
+				: undefined;
+		// #6146: the settled outcome also folds into the file's widget
+		// record, whose deferred unchecked reason only a later write
+		// retired before this.
+		recordSettledWidgetOutcome(pending, verdict);
 		// #6105 F3: a deferred runner that settled skipped used to say nothing
 		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
 		// <id>" and then silence. No false clean and no blocker lifted, but the
@@ -1921,14 +1984,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			!skipNoticedRunners.has(pending.runnerId)
 		) {
 			skipNoticedRunners.add(pending.runnerId);
-			const skipCause =
-				result.skipReason !== undefined
-					? SKIP_REASON_PHRASE[result.skipReason]
-					: result.primaryUnavailableCause !== undefined
-						? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
-						: result.inconclusiveReason !== undefined
-							? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
-							: undefined;
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
 			// #3813: the drain above removed this settled entry for good. If the
 			// cap cuts the note, hand it back for the next turn end. #4617: the

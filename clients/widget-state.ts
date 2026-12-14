@@ -1692,6 +1692,70 @@ export function reconcileCascadeNeighborLspErrors(
 }
 
 /**
+ * #6146: fold ONE settled deferred runner's answer into the file's record
+ * at turn end. The write path stored the deferred verdict's
+ * `uncheckedReason` through {@link recordDiagnostics}; nothing retired it
+ * when the deferred run settled, so the footer kept showing "deferred"
+ * for the rest of the session.
+ *
+ * Like the cascade merge above, this replaces only the settled runner's
+ * own rows and preserves every other source's findings verbatim — a
+ * whole-record replace here would erase the rows the write path recorded
+ * for the runners that did answer. The runner's rows are the ones whose
+ * `tool` (or `serverId`) is the runner id, or whose tool the incoming
+ * batch carries, so a clean settle (an empty batch) still retires the
+ * runner's earlier rows.
+ *
+ * `unchecked` is the settled outcome's verdict on the reason, decided by
+ * the caller from the result: `"clear"` when the run reached a verdict
+ * (the deferred reason the write stored is spent), `{ reason }` when it
+ * reached none (the reason stays, now naming the settled cause), and
+ * `"keep"` when the run neither confirmed nor denied a check of this
+ * file (a policy skip whose covering lane answers for itself), which
+ * leaves the record's reason exactly as it was. The fields are updated
+ * before {@link commitDiagnostics} notifies, as in `recordDiagnostics`.
+ * A settled answer about older bytes is the caller's to refuse (the
+ * freshness gate already judged it); this seam only folds what it is
+ * handed, under the same write ordering as every other commit.
+ */
+export function recordDeferredRunnerOutcome(
+	filePath: string,
+	runnerId: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	writeIndex?: number,
+	unchecked: { reason: string } | "clear" | "keep" = "clear",
+): boolean {
+	const key = fileMapKey(filePath);
+	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return false;
+	runnerWriteGuard.shouldWrite(key, writeIndex);
+	const observedTs = Date.now();
+	const rec = getOrCreate(filePath, key);
+	if (unchecked === "clear") {
+		delete rec.uncheckedReason;
+		delete rec.uncheckedInapplicable;
+	} else if (unchecked !== "keep") {
+		rec.uncheckedReason = unchecked.reason;
+		delete rec.uncheckedInapplicable;
+	}
+	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
+	const incomingTools = new Set(incoming.map((d) => d.tool));
+	const preserved = rec.allDiagnostics.filter(
+		(d) =>
+			d.tool !== runnerId &&
+			d.serverId !== runnerId &&
+			(d.tool === undefined || !incomingTools.has(d.tool)),
+	);
+	commitDiagnostics(
+		rec,
+		filePath,
+		[...incoming, ...preserved],
+		observedTs,
+		key,
+	);
+	return true;
+}
+
+/**
  * Reconcile a diagnostics result obtained OUTSIDE the per-edit dispatch
  * pipeline — a `lens_diagnostics` mode=full workspace scan, or a standalone
  * `lsp_diagnostics` on-demand check — into the footer cache (#571).

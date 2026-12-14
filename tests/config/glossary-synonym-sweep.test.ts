@@ -988,7 +988,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// restored files eligible for the existing bus publisher's clean gate.
 		// 19 -> 20 (#5460): `rowLabel` selects the records that share a drawn row's
 		// basename, an intrinsic Array.prototype.filter.
-		"clients/widget-state.ts": 20,
+		// 20 -> 21 (#6146): `recordDeferredRunnerOutcome` keeps the rows another
+		// runner produced, an intrinsic Array.prototype.filter.
+		"clients/widget-state.ts": 21,
 		"clients/word-index.ts": 14,
 		"clients/workspace-topology.ts": 1,
 		// #5417: `refuseOutOfRootWrites` keeps the paths whose class refuses a write.
@@ -2232,7 +2234,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/runtime-coordinator.ts": 3,
 		// 6 -> 7 (#6105 F3): the turn-end drain reads a settled deferred
 		// result's `status` once to render the skip-cause note.
-		"clients/runtime-turn.ts": 7,
+		// 7 -> 12 (#6146): the drain's widget fold reads the settled
+		// result's `status` to decide clear, keep, or the cause it names.
+		"clients/runtime-turn.ts": 12,
 		// 25 -> 24 (#5289): the deleted sync `isCommandAvailable` read the spawn
 		// result's exit `status` once.
 		// 24 -> 23 (#5410 S5): the deleted sync `findCommand` read it once.
