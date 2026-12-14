@@ -5631,8 +5631,13 @@ export async function runLspBudgets({
 				let landedClean = false;
 				let landingWallMs = 0;
 				let landingAttempts = 0;
-				for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
-					landingAttempts = attempt;
+				// The ceiling is the landing poll's only bound (run 49412838944:
+				// rust stopped after 3 touches over 3595 ms against a printed
+				// 20000 ms ceiling — the warm-up attempt cap was binding, so the
+				// printed ceiling was not the bound that stopped the poll). Each
+				// iteration counts its touch and its settle toward the ceiling.
+				for (;;) {
+					landingAttempts += 1;
 					const touchStartedAt = Date.now();
 					const landed = await lsp.touchFile(
 						absFile,
@@ -5654,10 +5659,9 @@ export async function runLspBudgets({
 						break;
 					}
 					if (landingWallMs >= landingCeilingMs) break;
-					if (attempt < AUX_TOUCH_ATTEMPTS) {
-						await countedSleep(AUX_RETRY_SETTLE_MS);
-						landingWallMs += AUX_RETRY_SETTLE_MS;
-					}
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					landingWallMs += AUX_RETRY_SETTLE_MS;
+					if (landingWallMs >= landingCeilingMs) break;
 				}
 				if (!landedClean) {
 					pushCell(
@@ -5687,8 +5691,22 @@ export async function runLspBudgets({
 					let elapsedMs = judged.elapsedMs;
 					let wallMs = judged.elapsedMs;
 					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+					let touched = judged.value;
+					let diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					// A confirmed answer carrying diagnostics is not settled
+					// either (run 49412838944): pyright-explicit,
+					// docker-langserver, fsharp-script, dart and clojure-lsp
+					// each returned exactly their seeded dirty count on the
+					// judged touch while the clean gate confirms the same
+					// clean text clean — a stale dirty publish survived the
+					// landing. Re-touch inside the same wall bound; a clean
+					// text that is genuinely dirty still exhausts the bound
+					// and reports unexpected-findings from its last answer.
 					while (
-						judged.value?.confirmation !== "confirmed" &&
+						!(
+							touched?.confirmation === "confirmed" &&
+							(diags?.length ?? 0) === 0
+						) &&
 						wallMs < cellCeilingMs
 					) {
 						await countedSleep(AUX_RETRY_SETTLE_MS);
@@ -5699,9 +5717,9 @@ export async function runLspBudgets({
 						);
 						elapsedMs += judged.elapsedMs;
 						wallMs += judged.elapsedMs;
+						touched = judged.value;
+						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 					}
-					const touched = judged.value;
-					const diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
 					pushCell(
 						fx,
 						"warm-clean",

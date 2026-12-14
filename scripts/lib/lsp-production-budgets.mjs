@@ -73,12 +73,15 @@ export function classifyWarmClean({
 /**
  * Harness ceiling rows (run 49394921505): the clean landing never read
  * confirmed clean within its ceiling, or the per-server total ceiling was
- * already spent before this cell ran. Both are explicit failures with the
- * reason, never a silent pass judged on a stale answer.
+ * already spent before this cell ran. A landing that never lands is a
+ * harness/setup outcome (run 49412838944 triage): the judged clean edit
+ * would judge input the harness never established, so it records
+ * `setup-failed`, not a product failure counted against the server. A
+ * #6175 baseline entry still admits it as known-defect.
  */
 export function classifyLandingUnconfirmed({ elapsedMs, ceilingMs, attempts }) {
 	return row(
-		"fail",
+		"setup-failed",
 		"landing-unconfirmed",
 		`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
 	);
@@ -248,6 +251,103 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"fallow-lsp (auxiliary)|auxiliary:fallow": {
 		verdict: "lost-path",
 		issue: "#6173 fallow auxiliary finding misses its budget on a judged touch",
+	},
+	// Run 49412838944 triage (round 5): the same servers waited out their
+	// budget in both completed runs (49384701349, 49412838944), so the
+	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
+	// that reads unconfirmed, plus docker-official / Expert / cmake, whose
+	// clean text never lands within the landing ceiling and whose edit,
+	// sweep and turn-end cells lose the seeded finding at the same deadline.
+	"vscode-css-language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 css warm clean edit waits out its budget",
+	},
+	"terraform-ls|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 terraform-ls warm clean edit waits out its budget",
+	},
+	"CUE Language Server (cue lsp serve)|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 cue warm clean edit waits out its budget",
+	},
+	"csharp-ls|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 csharp warm clean edit waits out its budget",
+	},
+	"gleam lsp|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 gleam warm clean edit waits out its budget",
+	},
+	"tinymist|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 tinymist warm clean edit waits out its budget",
+	},
+	"deno (alternate of typescript)|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 deno warm clean edit waits out its budget",
+	},
+	"docker-language-server (official)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6175 docker-official clean text never lands in its landing ceiling",
+	},
+	"docker-language-server (official)|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official edit loses the seeded finding at the same deadline",
+	},
+	"docker-language-server (official)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official sweep loses the seeded finding at the same deadline",
+	},
+	"docker-language-server (official)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
+	},
+	"Expert (alternate of ElixirLS)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue: "#6175 Expert clean text never lands in its landing ceiling",
+	},
+	"Expert (alternate of ElixirLS)|edit": {
+		verdict: "lost-path",
+		issue: "#6175 Expert edit loses the seeded finding at the same deadline",
+	},
+	"Expert (alternate of ElixirLS)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6175 Expert turn-end loses the seeded finding at the same deadline",
+	},
+	"cmake-language-server|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue: "#6175 cmake clean text never lands in its landing ceiling",
+	},
+	"cmake-language-server|edit": {
+		verdict: "lost-path",
+		issue: "#6175 cmake edit loses the seeded finding at the same deadline",
+	},
+	"cmake-language-server|turn-end": {
+		verdict: "lost-path",
+		issue: "#6175 cmake turn-end loses the seeded finding at the same deadline",
+	},
+	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
+	// finding exactly as the cargo-check row does — its edit answer is
+	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
+	"rust-analyzer|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
+	},
+	"rust-analyzer|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
+	},
+	"rust-analyzer|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
 	},
 };
 

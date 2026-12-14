@@ -13,6 +13,7 @@ import yaml from "../../clients/deps/js-yaml.js";
 import {
 	applyBudgetBaseline,
 	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
 	classifySeededPath,
 	classifyTurnEndCell,
 	classifyWarmClean,
@@ -299,6 +300,61 @@ describe("applyBudgetBaseline", () => {
 		const aux = LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"];
 		expect(aux?.verdict).toBe("lost-path");
 		expect(aux?.issue).toContain("#6173");
+	});
+
+	it("admits the #6175 warm-clean budget burns and their lost-path cells", () => {
+		// Run 49412838944: the same servers waited out their budget in both
+		// completed runs (49384701349 and 49412838944), so #6175 owns them.
+		for (const hint of [
+			"vscode-css-language-server",
+			"terraform-ls",
+			"CUE Language Server (cue lsp serve)",
+			"csharp-ls",
+			"gleam lsp",
+			"tinymist",
+			"deno (alternate of typescript)",
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe("unconfirmed");
+			expect(entry?.issue, hint).toContain("#6175");
+		}
+		for (const hint of [
+			"docker-language-server (official)",
+			"Expert (alternate of ElixirLS)",
+			"cmake-language-server",
+		]) {
+			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
+			expect(landing?.issue, hint).toContain("#6175");
+			for (const cell of ["edit", "turn-end"]) {
+				const entry = LSP_BUDGET_KNOWN_RED[`${hint}|${cell}`];
+				expect(entry?.verdict, `${hint}|${cell}`).toBe("lost-path");
+				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
+			}
+		}
+		const dockerSweep =
+			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
+		expect(dockerSweep?.verdict).toBe("lost-path");
+		expect(dockerSweep?.issue).toContain("#6175");
+	});
+
+	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {
+		for (const cell of ["edit", "sweep", "turn-end"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer|${cell}`];
+			expect(entry?.verdict, cell).toBe("lost-path");
+			expect(entry?.issue, cell).toContain("#6094");
+		}
+	});
+
+	it("records a landing that never confirmed as a setup outcome, not a server failure", () => {
+		const row = classifyLandingUnconfirmed({
+			elapsedMs: 20_100,
+			ceilingMs: 20_000,
+			attempts: 11,
+		});
+		expect(row.state).toBe("setup-failed");
+		expect(row.verdict).toBe("landing-unconfirmed");
+		expect(row.detail).toContain("landing ceiling 20000ms");
 	});
 
 	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
@@ -610,6 +666,56 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		// warm-up + one landing touch; the judged touch is not spent on a
 		// clean text that never landed.
 		expect(touchTexts).toHaveLength(3);
+	});
+
+	it("re-touches a judged warm-clean touch that answers confirmed with the stale seeded finding", async () => {
+		// Run 49412838944: pyright-explicit, docker-langserver, fsharp-script,
+		// dart and clojure-lsp each returned exactly their seeded dirty count
+		// on the judged clean touch, while the clean gate confirms the same
+		// clean text clean — a stale dirty answer survived landing, and the
+		// judged loop only re-touched unconfirmed answers, never this one.
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				confirmed(DIRTY), // judged warm-clean: stale seeded answer
+				confirmed([]), // judged re-touch: the clean answer
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("unexpected-findings");
+		expect(text).toContain("clean-in-budget");
+	});
+
+	it("keeps polling the landing past the warm-up attempt cap until the ceiling", async () => {
+		// Run 49412838944: rust stopped landing after 3 touches over 3595 ms
+		// against a printed 20000 ms ceiling — the attempt cap, not the
+		// ceiling, was the binding bound.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				unconfirmed, // landing 1
+				unconfirmed, // landing 2
+				unconfirmed, // landing 3 (the old attempt cap)
+				unconfirmed, // landing 4
+				confirmed([]), // landing 5: clean
+				confirmed([]), // judged warm-clean
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			landingCeilingMs: 60_000,
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("landing-unconfirmed");
+		expect(text).toContain("clean-in-budget");
+		expect(touchTexts).toHaveLength(8);
 	});
 
 	it("bounds a judged re-touch loop by wall time, settle sleeps included", async () => {
