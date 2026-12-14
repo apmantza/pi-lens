@@ -2275,7 +2275,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"resource-sampler.ts": {
 		ownerKey: "process-wide: CPU history of this machine's processors",
-		reason: "Windows CPU sample history keyed by processor",
+		reason:
+			"Windows and Linux CPU sample history keyed by PID and start identity",
 	},
 	"review-graph/git-identity.ts": {
 		ownerKey: "repository",

@@ -237,8 +237,8 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"that is not live, with `Math.min(...keys())` as the all-live fallback, so " +
 		"eviction is oldest-dead-first rather than insertion-ordered. BoundedFifoMap " +
 		"drops its head and cannot express a live-predicate skip.",
-	"clients/resource-sampler.ts#sampleProcessesWindows:42adf4b2":
-		"Windows CPU-history trim: insertion order is irrelevant because the " +
+	"clients/resource-sampler.ts#pruneCpuHistory:876ef74d":
+		"Shared Windows/Linux CPU-history trim: insertion order is irrelevant because the " +
 		"victim is the entry with the smallest timestamp, scanned explicitly. A " +
 		"bounded map cannot carry a per-entry timestamp scan, and the map also " +
 		"drops entries on a 60 s age bound evaluated before this trim.",

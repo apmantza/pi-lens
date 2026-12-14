@@ -51,7 +51,12 @@ import {
  * shadow, and these spawns decide what gets killed) — one definition of that
  * rule is the whole point of the seam.
  */
-export { windowsExe } from "../scripts/lib/process-scan.mjs";
+export {
+	type LinuxAuxvConstants,
+	parseLinuxAuxv,
+	parseLinuxStatUsage,
+	windowsExe,
+} from "../scripts/lib/process-scan.mjs";
 
 export interface ProcessTableRequest {
 	/** Columns to project. `pid` is always included. */
