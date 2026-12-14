@@ -1765,29 +1765,17 @@ export function reconcileCascadeNeighborLspErrors(
  * for the rest of the session.
  *
  * Like the cascade merge above, this replaces only the settled runner's
- * own rows and preserves every other source's findings verbatim — a
- * whole-record replace here would erase the rows the write path recorded
- * for the runners that did answer. Round 2 (threads 4–5): the runner's
- * rows are matched by runner identity (the stored `runnerId`; a row with
- * none falls back to the legacy `tool`/`serverId` match), never by the
- * diagnostic's tool name. Replacement happens only when the caller says
- * the settle reached a verdict (`replaceRunnerRows`): a no-verdict settle
- * (a failed or skipped re-check) preserves every recorded row, carried
- * `unconfirmedBy` rows included, except rows of servers the result names
- * in `answeredServerIds`. A clean verdict-reaching settle (an empty
- * batch) therefore still retires the runner's earlier rows.
+ * own rows (matched by stored `runnerId`, threads 4–5) and preserves
+ * every other source verbatim. Whether rows retire, and which servers'
+ * rows stand, is the shared settled-run observation the caller passes
+ * in (`replaceRunnerRows`, answered/unconfirmed servers, out-of-edit-
+ * scope findings); a clean verdict settle retires the runner's rows.
  *
- * `unchecked` is the settled outcome's verdict on the reason, decided by
- * the caller from the result: `"clear"` when the run reached a verdict
- * (the deferred reason the write stored is spent), `{ reason }` when it
- * reached none (the reason stays, now naming the settled cause), and
- * `"keep"` when the run neither confirmed nor denied a check of this
- * file (a policy skip whose covering lane answers for itself), which
- * leaves the record's reason exactly as it was. The fields are updated
- * before {@link commitDiagnostics} notifies, as in `recordDiagnostics`.
- * A settled answer about older bytes is the caller's to refuse (the
- * freshness gate already judged it); this seam only folds what it is
- * handed, under the same write ordering as every other commit.
+ * `unchecked` is the caller's verdict on the reason: `"clear"` for a
+ * verdict, `{ reason }` naming the settled cause, `"keep"` when the run
+ * neither confirmed nor denied this file. Fields update before
+ * {@link commitDiagnostics} notifies; stale answers are the caller's
+ * to refuse. This seam only applies the observation to widget rows.
  */
 export function recordDeferredRunnerOutcome(
 	filePath: string,
@@ -1798,9 +1786,9 @@ export function recordDeferredRunnerOutcome(
 	options: {
 		replaceRunnerRows?: boolean;
 		answeredServerIds?: readonly string[] | undefined;
-		/** Servers the run left unconfirmed/deferred: their rows stand (gate mirror). */
+		/** Servers the shared observation left unconfirmed: their rows stand. */
 		unconfirmedServerIds?: readonly string[] | undefined;
-		/** Findings the run observed but withheld from delivery (gate mirror). */
+		/** Findings the shared observation withheld from delivery. */
 		outOfEditScope?: readonly RawWidgetDiagnostic[] | undefined;
 		/** Set the owed-coverage data when renaming the reason (incomplete coverage). */
 		owedCoverage?: DeferredCoverageOwed | undefined;
@@ -1859,7 +1847,7 @@ export function recordDeferredRunnerOutcome(
 			return false;
 		}
 		if (options.replaceRunnerRows === false) {
-			// Thread 4 + gate mirror: no verdict covers these rows; only this
+			// Thread 4: no verdict covers these rows; only this
 			// runner's row of a server the result names as answered retires.
 			return !(
 				ownsRow(d) &&
@@ -1868,7 +1856,7 @@ export function recordDeferredRunnerOutcome(
 			);
 		}
 		if (!ownsRow(d)) return true;
-		// D4r8i/D4r8K + gate mirror: rows of unconfirmed servers and rows the
+		// D4r8i/D4r8K: rows of unconfirmed servers and rows the
 		// run still observes outside the edit scope stand.
 		if (d.serverId !== undefined && unconfirmed.has(d.serverId)) return true;
 		return stillObserved.has(k);

@@ -150,7 +150,11 @@ export function recordDeferredRunnerBlockers(
 	// Round 5: and with its line's text in the settled bytes, as the pipeline
 	// stamps its record (`stampLineHashes`).
 	const blocking = stampLineHashes(
-		withoutLaneCopies(runtime, pending, survivors).flatMap((d) =>
+		withoutLaneCopies(
+			pending,
+			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			survivors,
+		).flatMap((d) =>
 			d.semantic === "blocking"
 				? [{ ...d, runnerId: d.runnerId ?? pending.runnerId }]
 				: [],
@@ -182,72 +186,109 @@ export function recordDeferredRunnerBlockers(
 }
 
 /**
- * #4484 round 2: retire the blockers a settled run of their own runner no
- * longer observes. `kept` is the run's policy survivors from
- * {@link judgeDeferredRunnerFindings}. A run that reached no verdict retires
- * only rows of independently answered servers. The coordinator requires the
- * run to be about the recorded bytes (read time and content hash), which also
- * refuses an answer about older bytes.
- *
- * @returns how many recorded blockers the run retired.
+ * What one settled run observes, derived once for the gate retire and the
+ * widget fold. Pure over (pending, verdict, recorded rows); callers keep
+ * only their own writes. `unconfirmedServerIds` is the gate's verbatim
+ * scope; `incompleteServerIds` the widget's (unconfirmed + deferred).
+ */
+export interface SettledRunnerObservation {
+	mayRetire: boolean;
+	reachedNoVerdict: boolean;
+	replaceRunnerRows: boolean;
+	observed: readonly Diagnostic[];
+	answeredServerIds: readonly string[] | undefined;
+	unconfirmedServerIds: readonly string[] | undefined;
+	incompleteServerIds: readonly string[];
+	outOfEditScope: readonly Diagnostic[];
+}
+
+export function settledRunnerObservation(
+	pending: PendingRunnerFindings,
+	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
+	recordedRows: readonly Diagnostic[],
+): SettledRunnerObservation {
+	const result = pending.result;
+	const reachedNoVerdictFlag = result ? reachedNoVerdict(result) : false;
+	// #4484 round 7: a covered-by-primary skip retires nothing (#4509: a
+	// covered run read the bytes itself, so it retires as any run).
+	const coveredByPrimary =
+		result?.coveredBy !== undefined &&
+		result.skipReason === "covered-by-primary";
+	const mayRetire =
+		result !== undefined &&
+		!(reachedNoVerdictFlag && !result.answeredServerIds?.length) &&
+		!coveredByPrimary;
+	const outOfEditScope = result?.outOfEditScope ?? [];
+	// #4484 r3 + #5998: out-of-edit-scope findings and same-file stale
+	// findings are still observed; another file's stale finding is not.
+	const reported = [
+		...withoutLaneCopies(pending, recordedRows, [
+			...verdict.kept,
+			...verdict.stale.filter((d) => pathsEqual(d.filePath, pending.filePath)),
+		]),
+		...outOfEditScope,
+	];
+	// #5910/G1: a promoted warning's runner copy still observes its row,
+	// counted only at the row's own line.
+	const promoted = recordedRows.filter(
+		(d) => d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+	);
+	const stillPromoted = recordedFindingsStillReported(promoted, reported, {
+		positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
+	}).map(({ recorded }) => recorded);
+	return {
+		mayRetire,
+		reachedNoVerdict: reachedNoVerdictFlag,
+		replaceRunnerRows: mayRetire && !reachedNoVerdictFlag,
+		observed: [
+			...reported.filter((d) => d.semantic === "blocking"),
+			...stillPromoted,
+		],
+		answeredServerIds:
+			reachedNoVerdictFlag || coveredByPrimary
+				? result?.answeredServerIds
+				: undefined,
+		unconfirmedServerIds: result?.unconfirmedServerIds,
+		incompleteServerIds: [
+			...new Set([
+				...(result?.unconfirmedServerIds ?? []),
+				...(result?.deferredServerIds ?? []),
+			]),
+		],
+		outOfEditScope,
+	};
+}
+
+/**
+ * #4484 r2: retire blockers a settled run of their runner no longer
+ * observes, per {@link settledRunnerObservation}. The coordinator also
+ * requires the run to be about the recorded bytes.
  */
 export function retireSettledRunnerBlockers(
 	runtime: RuntimeCoordinator,
 	pending: PendingRunnerFindings,
 	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
+	observation?: SettledRunnerObservation,
 ): number {
-	const result = pending.result;
-	// #4484 round 7: a settled skip that defers to a covering lane retires
-	// nothing. That lane's answer for these bytes is not known here, and its
-	// evidence may cover only the edit; the next inline write judges.
-	// #4509: a covered run read the bytes itself, so it retires as any run.
-	if (
-		!result ||
-		(reachedNoVerdict(result) && !result.answeredServerIds?.length) ||
-		(result.coveredBy !== undefined &&
-			result.skipReason === "covered-by-primary")
-	)
-		return 0;
+	const obs =
+		observation ??
+		settledRunnerObservation(
+			pending,
+			verdict,
+			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+		);
+	if (!obs.mayRetire) return 0;
 	const bytes = readBytes(pending.filePath);
-	// #4484 round 3: what the run's edit-range gate withheld is still
-	// observed, at its own line.
-	// #5998: so is a "stale" finding of this file. The freshness gate reads the
-	// mtime, the coordinator the bytes: the recorded bytes were only written
-	// again. One that cites another file says nothing about this file's blockers.
-	const reported = [
-		...withoutLaneCopies(runtime, pending, [
-			...verdict.kept,
-			...verdict.stale.flatMap((d) =>
-				pathsEqual(d.filePath, pending.filePath) ? [d] : [],
-			),
-		]),
-		...(result.outOfEditScope ?? []),
-	];
-	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
-	// recorded as a blocker, but its runner re-checks it at its own advisory
-	// tier. That copy still observes the recorded row, which stays as it was.
-	// G1 (PR #5909 verify): the run is about the recorded bytes, so the copy
-	// counts only at the row's own line, as the retire below places it.
-	const stillPromoted = recordedFindingsStillReported(
-		(runtime.getInlineBlockerDiagnostics(pending.filePath) ?? []).flatMap((d) =>
-			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
-		),
-		reported,
-		{ positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line) },
-	).map(({ recorded }) => recorded);
 	const retired = runtime.retireUnobservedRunnerBlockers(pending.filePath, {
 		runnerId: pending.runnerId,
-		observed: [
-			...reported.flatMap((d) => (d.semantic === "blocking" ? [d] : [])),
-			...stillPromoted,
-		],
+		observed: obs.observed,
 		markedAtMs: pending.markedAtMs,
 		sha256: bytes ? hashContentBytes(bytes) : undefined,
-		...(reachedNoVerdict(result) && {
-			answeredServerIds: result.answeredServerIds,
+		...(obs.reachedNoVerdict && {
+			answeredServerIds: obs.answeredServerIds,
 		}),
-		...(result.unconfirmedServerIds !== undefined && {
-			unconfirmedServerIds: result.unconfirmedServerIds,
+		...(obs.unconfirmedServerIds !== undefined && {
+			unconfirmedServerIds: obs.unconfirmedServerIds,
 		}),
 	});
 	if (retired > 0) runtime.updateGitGuardStatus(false, "");
@@ -261,18 +302,17 @@ export function retireSettledRunnerBlockers(
  * observed, so the run's own entry for it retires and the lane's copy stands.
  */
 function withoutLaneCopies(
-	runtime: RuntimeCoordinator,
 	pending: PendingRunnerFindings,
+	recordedRows: readonly Diagnostic[],
 	findings: readonly Diagnostic[],
 ): readonly Diagnostic[] {
 	const lane = pending.result?.coveredBy;
 	if (lane === undefined) return findings;
 	const standsFor = laneCopyStandsFor(
-		(runtime.getInlineBlockerDiagnostics(pending.filePath) ?? []).flatMap((d) =>
-			d.runnerId === lane.runnerId &&
-			(lane.serverId === undefined || d.serverId === lane.serverId)
-				? [d]
-				: [],
+		recordedRows.filter(
+			(d) =>
+				d.runnerId === lane.runnerId &&
+				(lane.serverId === undefined || d.serverId === lane.serverId),
 		),
 	);
 	return findings.flatMap((d) => (standsFor(d) ? [] : [d]));

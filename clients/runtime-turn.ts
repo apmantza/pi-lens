@@ -175,7 +175,6 @@ import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import {
 	findingsResult,
 	hasUsableResult,
-	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
 } from "./dispatch/types.js";
 import {
@@ -209,6 +208,8 @@ import {
 	judgeDeferredRunnerFindings,
 	recordDeferredRunnerBlockers,
 	retireSettledRunnerBlockers,
+	settledRunnerObservation,
+	type SettledRunnerObservation,
 } from "./deferred-runner-blockers.js";
 import {
 	applyInlineBlockerPolicy,
@@ -1812,6 +1813,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const recordSettledWidgetOutcome = (
 		pending: (typeof pendingRunnerFindings)[number],
 		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
+		observation: SettledRunnerObservation,
 	): void => {
 		const result = pending.result;
 		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
@@ -1830,7 +1832,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			return;
 		const settledUsable =
 			hasUsableResult(result) && result.inconclusive !== true;
-		const noVerdict = reachedNoVerdict(result);
 		// Round 3 (F2/state table): owed coverage is data on the record
 		// (`deferredCoverageOwed`), never the displayed text — a no-verdict
 		// rename must not lose it. A usable settle clears only when this
@@ -1839,12 +1840,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// servers (D4r7-, the dispatcher's own unchecked shape). A verdict
 		// skip keeps the reason; a no-verdict settle renames it iff owed.
 		const owed = getWidgetDeferredCoverageOwed(pending.filePath);
-		const incompleteIds = [
-			...new Set([
-				...(result.unconfirmedServerIds ?? []),
-				...(result.deferredServerIds ?? []),
-			]),
-		];
+		const incompleteIds = observation.incompleteServerIds;
 		const incomplete = settledUsable && incompleteIds.length > 0;
 		const establishesCoverage = ((): boolean => {
 			if (!settledUsable || incomplete || owed === undefined) return false;
@@ -1856,10 +1852,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			}
 			return pending.runnerId === "lsp";
 		})();
-		const verdictSkip = result.status === "skipped" && !noVerdict;
-		const coveredByPrimary =
-			result.coveredBy !== undefined &&
-			result.skipReason === "covered-by-primary";
 		const cause =
 			result.status === "skipped"
 				? result.skipReason !== undefined
@@ -1878,11 +1870,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				: result.status === "skipped"
 					? `${pending.runnerId} skipped${cause ? `: ${cause}` : ""}`
 					: `${pending.runnerId} reached no verdict${cause ? `: ${cause}` : ""}`;
-		// Thread 4: row replacement follows the verdict, mirroring
-		// `retireSettledRunnerBlockers` — a no-verdict settle preserves
-		// recorded rows (except answered servers'), and a covered-by-primary
-		// skip retires nothing.
-		const replaceRunnerRows = !noVerdict && !coveredByPrimary;
 		const incompleteReason = `${incompleteIds.join(", ")} deferred (diagnostics are incomplete)`;
 		recordDeferredRunnerOutcome(
 			pending.filePath,
@@ -1893,18 +1880,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				? "clear"
 				: incomplete
 					? { reason: incompleteReason }
-					: verdictSkip || settledUsable
+					: (result.status === "skipped" && !observation.reachedNoVerdict) ||
+						  settledUsable
 						? "keep"
 						: owed !== undefined
 							? { reason: settledReason }
 							: "keep",
 			{
-				replaceRunnerRows,
-				answeredServerIds: result.answeredServerIds,
+				// Thread 4: row replacement follows the shared observation.
+				replaceRunnerRows: observation.replaceRunnerRows,
+				answeredServerIds: observation.answeredServerIds,
 				unconfirmedServerIds: incompleteIds,
-				outOfEditScope: result.outOfEditScope,
+				outOfEditScope: observation.outOfEditScope,
 				...(incomplete && { owedCoverage: "deferred-servers" as const }),
-				finishSnapshot: !noVerdict && !incomplete && !coveredByPrimary,
+				finishSnapshot: observation.replaceRunnerRows && !incomplete,
 			},
 		);
 	};
@@ -2013,12 +2002,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}
+		// One shared derivation of what this settle observes; the gate
+		// retire below and the widget fold both consume it.
+		const observation = settledRunnerObservation(
+			pending,
+			verdict,
+			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+		);
 		// #4484 r2: a settled run of a recorded blocker's own runner that no
 		// longer observes it retires it, before the replay below reads the map.
 		runnerBlockersRetired += retireSettledRunnerBlockers(
 			runtime,
 			pending,
 			verdict,
+			observation,
 		);
 		// The cause a settled skip states, in the coverage notice's vocabulary
 		// (#6105 F3 below): a stated skip reason, else the primary's
@@ -2036,7 +2033,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// #6146: the settled outcome also folds into the file's widget
 		// record, whose deferred unchecked reason only a later write
 		// retired before this.
-		recordSettledWidgetOutcome(pending, verdict);
+		recordSettledWidgetOutcome(pending, verdict, observation);
 		// #6105 F3: a deferred runner that settled skipped used to say nothing
 		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
 		// <id>" and then silence. No false clean and no blocker lifted, but the
