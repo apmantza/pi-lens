@@ -277,9 +277,13 @@ interface FileScan {
  * Spawn-option keys a clean call may pass. None carries a command: `env`
  * (`GIT_EXTERNAL_DIFF`, `GOFLAGS`, `NODE_OPTIONS`) and `shell` are not here,
  * and neither is any key no live clean call spells (review r3, M6).
+ * `deadlineAt` is safe-spawn's documented absolute wall deadline (the
+ * earlier of it and `timeout` wins, clients/safe-spawn.ts) — a pure time
+ * bound beside `timeout`, carried by the #6130 serial-probe draw-down.
  */
 const OPTION_KEYS: readonly string[] = [
 	"cwd",
+	"deadlineAt",
 	"ignoreAmbientSignal",
 	"maxOutputBytes",
 	"resourceLabel",

@@ -4,6 +4,7 @@ import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { recordDegradationOnce } from "../../degradation-ledger.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -92,10 +93,17 @@ const fishIndentRunner: RunnerDefinition = {
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
 		const cwd = resolveRunnerCwd(ctx, "fish-indent");
+		// #6130 R3: ONE wall deadline for the serial fish_indent-then-fish
+		// search, drawn once and passed down (the dart-analyze seam): each
+		// checker's first-use budget otherwise restarts per candidate, and a
+		// late-succeeding fish_indent plus a hanging fish ran past the 10 s
+		// tool_result_edit wall before either verdict could render.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
 		const cmd =
 			ctx.analysisRootMode === "adopted"
 				? resolveAdoptedRootCommand("fish_indent", ctx, cwd)
-				: (await fishIndent.isAvailableAsync(cwd))
+				: (await fishIndent.isAvailableAsync(cwd, availabilityDeadlineAt))
 					? fishIndent.getCommand(cwd)
 					: null;
 		if (!cmd) return toolAbsentSkip(cwd, { checker: fishIndent });
@@ -108,7 +116,7 @@ const fishIndentRunner: RunnerDefinition = {
 		const fishCmd =
 			ctx.analysisRootMode === "adopted"
 				? resolveAdoptedRootCommand("fish", ctx, cwd)
-				: (await fish.isAvailableAsync(cwd))
+				: (await fish.isAvailableAsync(cwd, availabilityDeadlineAt))
 					? fish.getCommand(cwd)
 					: null;
 		if (fishCmd) {

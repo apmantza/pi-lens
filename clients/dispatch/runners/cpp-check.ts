@@ -13,6 +13,7 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
 
 type CompilerSpec =
@@ -108,9 +109,20 @@ async function resolveCompiler(
 	absPath: string,
 	cwd: string,
 ): Promise<CompilerSpec> {
+	// #6130 R3: ONE wall deadline for the whole serial search, drawn once and
+	// passed down (the dart-analyze seam). Each checker's first-use budget
+	// otherwise restarts per candidate: clang failing after 3 s plus a hanging
+	// gcc ran 11 s, past the 10 s tool_result_edit wall, so the first edit's
+	// skip verdict rendered only after the wall abandoned it. Every probe now
+	// draws the smaller of its selected budget and the remaining wall; the
+	// spent deadline gives the later candidates nothing left to spend, and the
+	// ad-hoc cl probe inherits the same ceiling through safe-spawn's
+	// deadlineAt (the earlier of timeout and deadlineAt wins).
+	const availabilityDeadlineAt =
+		Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
 	for (const candidate of getGccLikeCandidates(absPath)) {
 		const checker = compilerCheckers[candidate.key];
-		if (await checker.isAvailableAsync(cwd)) {
+		if (await checker.isAvailableAsync(cwd, availabilityDeadlineAt)) {
 			const command = checker.getCommand(cwd) ?? candidate.key;
 			return { command, args: candidate.args, flavor: "gcc" };
 		}
@@ -133,7 +145,10 @@ async function resolveCompiler(
 	// Mirrors the deliberate global-PATH probes in utils/runner-helpers.ts:
 	// this never resolves a config file or a target path, so there is no cwd
 	// for it to get wrong.
-	const clProbe = await probeToolAsync("cl", [], { timeout: 5000 });
+	const clProbe = await probeToolAsync("cl", [], {
+		timeout: 5000,
+		deadlineAt: availabilityDeadlineAt,
+	});
 	if (!clProbe.error && clProbe.status !== null) {
 		return {
 			command: "cl",
