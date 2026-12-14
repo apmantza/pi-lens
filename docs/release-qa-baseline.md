@@ -179,9 +179,10 @@ the old hosts; a real 0.80.10 session delivered the staged guidance at
 The certified policy is `>=0.86.1`, with no upper end (the newest stable pi is
 inside the window the day it ships, #5749), and this table is the whole verified set:
 `tests/packaging.test.ts` fails when it and the workflow's floor disagree. Each
-listed minor line through 1.4, and 1.6 to 1.8, has a release-QA witness; 1.5
+listed minor line through 1.4, 1.6 to 1.8, and 1.10 has a release-QA witness; 1.5
 was certified by maintainer decision on 2026-11-02, with its witness blocked by
-the lane npm guard. Add a host here, together with that test's list, after release-QA has
+the lane npm guard, and 1.9 has no release-QA witness and is intentionally
+absent. Add a host here, together with that test's list, after release-QA has
 run on it.
 
 | host | date | pi-lens commit | result |
@@ -198,6 +199,7 @@ run on it.
 | 1.6.1 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.7.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
 | 1.8.0 | 2026-12-07 | ffd13405e8fea936ddcbe2163d051bb41504a6a3 | 19 pass |
+| 1.10.0 | 2026-12-14 | 659d352b6ebad6d11f053a2aad0d9cb91b4beca3 | 17 pass / 1 skipped (git-install-loads) |
 
 Re-run any row with `node scripts/release-qa.mjs --pi <host>` at the listed commit.
 
