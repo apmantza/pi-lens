@@ -605,7 +605,8 @@ describe("strict-install.yml writer split (#4077)", () => {
 		outputs?: Record<string, string>;
 		steps?: Array<{ id?: string; name?: string; env?: Record<string, string> }>;
 	};
-	const { jobs } = yaml.load(nightlySource) as {
+	const { concurrency, jobs } = yaml.load(nightlySource) as {
+		concurrency: unknown;
 		jobs: Record<string, SplitJob>;
 	};
 	const smoke = jobs["host-latest-smoke"];
@@ -624,6 +625,16 @@ describe("strict-install.yml writer split (#4077)", () => {
 		expect(notify.if).toBe(
 			"always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && needs.host-latest-smoke.result != 'skipped'",
 		);
+	});
+
+	// Recurrence (#6116 review): the event name in the group let a scheduled run
+	// and a master dispatch overlap, so an older clean run could close the
+	// tracker a newer failing run had opened. The close matches by title only.
+	it("serializes every tracker writer on a ref, whatever event started it", () => {
+		expect(concurrency).toEqual({
+			group: "strict-install-${{ github.ref }}",
+			"cancel-in-progress": false,
+		});
 	});
 
 	// Recurrence: an output wired to the wrong step id, or a notifier env var
