@@ -777,6 +777,27 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		]);
 	});
 
+	// #5885: the pre-#5889 flushAsyncWork loop planted back gave 0 findings
+	// while a control polled loop reds; the pure count flush now reports.
+	it("flags a pure count flush (the pre-#5889 flushAsyncWork shape) through the real scan", () => {
+		const { lines, scanned } = scanScratch(
+			"pure-flush.test.ts",
+			[
+				"async function flushAsyncWork(ticks = 25): Promise<void> {",
+				"\tfor (let index = 0; index < ticks; index += 1) {",
+				"\t\tawait new Promise((resolve) => setTimeout(resolve, 0));",
+				"\t}",
+				"}",
+				"async function rounds() {",
+				"\tfor (let i = 0; i < 10; i++) await appendRecentTouches({ paths: [`f${i}.ts`] });",
+				"}",
+				"",
+			].join("\n"),
+		);
+		expect(scanned).toBe(1);
+		expect(lines).toEqual(["turn-count-wait:2"]);
+	});
+
 	it("a reasoned ignore exempts its loop; a bare one is refused on its own line and trailing", () => {
 		const { lines, offenders } = scanScratch(
 			"ignores.test.ts",

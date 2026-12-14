@@ -2225,7 +2225,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// #5411: the lifecycle's own `status` reads, which jscpd (3 -> 0), opengrep
 		// (7 -> 6) and the report-scan delegate (5 -> 2) used to spell themselves.
 		"clients/report-scan.ts": 14,
-		"clients/resource-sampler.ts": 7,
+		// The consolidated Windows query has one fewer status check and read.
+		"clients/resource-sampler.ts": 5,
 		"clients/review-graph-logger.ts": 1,
 		"clients/review-graph/builder.ts": 12,
 		"clients/runtime-context.ts": 4,

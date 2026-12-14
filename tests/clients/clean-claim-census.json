@@ -872,6 +872,7 @@
 			"`hide-timer repaint threw: ${err instanceof Error ? err.message : String(err)}`": 1,
 			"`└─ ${hidden} more line${hidden === 1 ? \"\" : \"s\"} (click to expand)`": 1,
 			"` ${dim(hint)}`": 1,
+			"` ${dim(\"└─ click to collapse\")}`": 1,
 			"\"clear\"": 1
 		}
 	},

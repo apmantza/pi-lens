@@ -1506,8 +1506,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
 
 	/** True when a mouse event is the widget's collapse toggle: an unmodified
-	 * left `click` on row 0, or on row 1 while collapsed. A one-line frame has no
-	 * body to hide, so it takes no toggle at all (#6049 review). */
+	 * left `click` on row 0, on row 1 while collapsed, or on the last row while
+	 * expanded (the `click to collapse` hint, always the expanded frame's last
+	 * row when it has more than one line). A one-line frame has no body to hide,
+	 * so it takes no toggle at all (#6049 review). */
 	function isWidgetCollapseClick(
 		event: LensWidgetMouseEvent,
 		collapsed: boolean,
@@ -1516,7 +1518,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 		if (contentLines <= 1) return false;
 		if (event.type !== "click" || event.button !== "left") return false;
 		if (event.shift || event.alt || event.ctrl) return false;
-		return event.y === 0 || (collapsed && event.y === 1);
+		return (
+			event.y === 0 ||
+			(collapsed && event.y === 1) ||
+			(!collapsed && event.y === contentLines - 1)
+		);
 	}
 
 	/** Flip the widget's collapsed state for one event. Kept beside the mount

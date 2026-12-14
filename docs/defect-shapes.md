@@ -808,11 +808,13 @@ file-scoped worklist and receives no project-wide scanner output.
     real-clock deadline, never on a count? Enforcer: the governance ast-grep
     rules `turn-count-wait` and `turn-count-wait-test-hook`
     (`scripts/governance-rules/`, run by `npm run astgrep:self-scan`), with a
-    reasoned baseline. It does not see a count loop with no exit besides the
-    count (a pure `for (N) await yield` flush), a wait spelled as recursion, a
-    count written as iteration over a generated range
-    (`for (const _ of Array.from({ length: N }))`), or a loop that compares a
-    clock value for some other purpose. The broader `awaited-loop-wait` rule,
+    reasoned baseline. It also sees a pure count flush (a loop
+    with no exit besides the count whose every await is a syntactic yield).
+    It does not see a wait spelled as recursion, a count written as iteration
+    over a generated range (`for (const _ of Array.from({ length: N }))`), a
+    pure flush spelled through a member helper (`helpers.flush()`,
+    indistinguishable from a real-work member such as `logger.flush()`), or a
+    loop that compares a clock value for some other purpose. The broader `awaited-loop-wait` rule,
     which admits an awaited loop only on a real-clock deadline or a lone
     `waitFor`, sees all of these but ships disabled
     (`scripts/governance-rules/rules-disabled/`, #4865): at least 17 of its 669
