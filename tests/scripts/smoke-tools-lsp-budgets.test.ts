@@ -6,7 +6,8 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { describe, expect, it, vi } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import {
@@ -273,6 +274,33 @@ describe("seededDiagnosticFound", () => {
 });
 
 describe("applyBudgetBaseline", () => {
+	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
+		for (const hint of [
+			"typescript-language-server (nested rootMarkers)",
+			"clangd",
+			"docker-langserver",
+			"fallow-lsp (auxiliary)",
+			"lua-language-server",
+			"tinymist",
+			"cmake-language-server",
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
+			expect(entry?.verdict, hint).toBe("lost-path");
+			expect(entry?.issue, hint).toContain("#6162");
+		}
+	});
+
+	it("admits the rust-borrow cargo-push rows (#6094) and the fallow auxiliary row (#6173)", () => {
+		for (const cell of ["edit", "sweep", "turn-end"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer (cargo check)|${cell}`];
+			expect(entry?.verdict, cell).toBe("lost-path");
+			expect(entry?.issue, cell).toContain("#6094");
+		}
+		const aux = LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"];
+		expect(aux?.verdict).toBe("lost-path");
+		expect(aux?.issue).toContain("#6173");
+	});
+
 	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
 		expect(
 			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
@@ -315,6 +343,19 @@ describe("applyBudgetBaseline", () => {
 });
 
 describe("budget identity (loadProductionBudgets)", () => {
+	// The dist import is paid once here (CI run 49394920486: the dynamic
+	// import inside the case alone hit the 5000 ms default on a slow
+	// runner), under a scaled hook budget, not per case.
+	let budgets: Awaited<ReturnType<typeof loadProductionBudgets>>;
+	beforeAll(async () => {
+		if (
+			!fs.existsSync(
+				path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"),
+			)
+		)
+			return;
+		budgets = await loadProductionBudgets();
+	}, scaledTestTimeout(30_000));
 	it.skipIf(
 		!fs.existsSync(
 			path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"),
@@ -322,7 +363,6 @@ describe("budget identity (loadProductionBudgets)", () => {
 	)(
 		"derives typescript7/effect-tsgo from the answering variant, fsharp-script capped at the ceiling",
 		async () => {
-			const budgets = await loadProductionBudgets();
 			// Native TS7 and effect-tsgo share the "typescript" id; the live
 			// variant selects the 1000 ms native strategy, not the 1500 ms default
 			// a fixture-label lookup fell through to.
@@ -351,6 +391,8 @@ interface StubOpts {
 	classifyDeps?: unknown;
 	drained?: Array<Record<string, unknown>>;
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
+	landingCeilingMs?: number;
+	serverCeilingMs?: number;
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
@@ -371,6 +413,8 @@ async function runStubbedBudgets(opts: StubOpts) {
 				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
 				classifyDeps: opts.classifyDeps,
 				budgetKnownRed: opts.budgetKnownRed,
+				landingCeilingMs: opts.landingCeilingMs,
+				serverCeilingMs: opts.serverCeilingMs,
 				initLSPConfig: vi.fn(async () => undefined),
 				CacheManager: class {},
 				bootstrapFixtureWorkspace: vi.fn(async () => {
@@ -543,6 +587,62 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		expect(failures).toBeGreaterThanOrEqual(1);
 		expect(text).toContain("edit: lost-path");
 		expect(touchTexts).toHaveLength(4);
+	});
+
+	it("stops landing at its ceiling and records landing-unconfirmed instead of judging a stale clean", async () => {
+		// Run 49394921505: the landing poll had no time ceiling, so a server
+		// that never reads confirmed-clean burned the step's whole budget.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				unconfirmed, // landing attempt 1: ceiling already spent
+				confirmed([]), // judged warm-clean (must not be consumed)
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			landingCeilingMs: 0,
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("landing-unconfirmed");
+		// warm-up + one landing touch; the judged touch is not spent on a
+		// clean text that never landed.
+		expect(touchTexts).toHaveLength(3);
+	});
+
+	it("bounds a judged re-touch loop by wall time, settle sleeps included", async () => {
+		// Run 49394921505: instant unconfirmed answers (23-33 ms) counted
+		// only touch time toward the budget, so the 1750 ms settle between
+		// touches was free and a 1500 ms budget spun ~60 iterations (~2 min
+		// per cell). The loop must stop within budget + one settle.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				...Array.from({ length: 400 }, () => unconfirmed),
+			],
+			elapsed: Array.from({ length: 400 }, () => 25),
+			landingCeilingMs: 60_000,
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("warm-clean: unconfirmed");
+		expect(touchTexts.length).toBeLessThanOrEqual(8);
+	});
+
+	it("stops spending on a server past its total ceiling and names every skipped cell", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [confirmed(DIRTY)],
+			elapsed: [100, 100, 100],
+			serverCeilingMs: 0,
+		});
+		expect(failures).toBeGreaterThanOrEqual(3);
+		expect(text).toContain("server-ceiling");
+		expect(touchTexts).toHaveLength(1);
 	});
 
 	it("skips a no-managed-tool fixture whose host binary is absent (ENV, not a failure)", async () => {

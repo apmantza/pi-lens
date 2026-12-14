@@ -97,7 +97,9 @@ import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	applyBudgetBaseline,
 	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
 	classifySeededPath,
+	classifyServerCeiling,
 	classifyTurnEndCell,
 	classifyWarmClean,
 	LSP_BUDGET_KNOWN_RED,
@@ -2674,6 +2676,18 @@ const AUX_TOUCH_ATTEMPTS = 3;
 const AUX_RETRY_SETTLE_MS =
 	(Number.parseInt(process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS ?? "1500", 10) ||
 		1500) + 250;
+// Total bounds for the budget layer's own polls (run 49394921505: the
+// r3 landing poll and the instant-unconfirmed re-touch loops had no
+// wall-clock ceiling — the re-touch loop counted only touch time toward
+// the budget, so the 1750 ms settle between instant answers was free
+// and a 1500 ms budget spun ~60 iterations, ~2 min per cell). Every
+// poll here now has a ceiling: the landing gives up at
+// LANDING_CEILING_MS, a judged re-touch loop stops when its wall time
+// (touches + counted settles) reaches the cell budget plus one settle,
+// and no cell starts once the per-server total is spent. A cell that
+// exhausts a ceiling records landing-unconfirmed / server-ceiling.
+export const LANDING_CEILING_MS = 20_000;
+export const SERVER_TOTAL_CEILING_MS = 90_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function parseArgs(argv) {
@@ -5502,6 +5516,31 @@ export async function runLspBudgets({
 					return diags.some((d) => auxRe.test(d.source || ""));
 				return true;
 			};
+			// Per-server total ceiling (run 49394921505): wall time since this
+			// fixture started, plus the settle sleeps counted nominally (a
+			// conservative overstatement when the real sleep already elapsed).
+			// No judged cell starts once it is spent; each records
+			// server-ceiling instead of spending more of the step.
+			const landingCeilingMs = deps?.landingCeilingMs ?? LANDING_CEILING_MS;
+			const serverCeilingMs = deps?.serverCeilingMs ?? SERVER_TOTAL_CEILING_MS;
+			const serverStartedAt = Date.now();
+			let countedSettleMs = 0;
+			const countedSleep = async (ms) => {
+				countedSettleMs += ms;
+				await doSleep(ms);
+			};
+			const serverWallMs = () => Date.now() - serverStartedAt + countedSettleMs;
+			const serverExhausted = () => serverWallMs() >= serverCeilingMs;
+			const pushCeiling = (cell) =>
+				pushCell(
+					fx,
+					cell,
+					classifyServerCeiling({
+						cell,
+						elapsedMs: serverWallMs(),
+						ceilingMs: serverCeilingMs,
+					}),
+				);
 			// Warm-up (not judged): generous budgets until the seeded finding
 			// appears, so a cold spawn/rule-load cannot pose as a production red.
 			let warmDiags;
@@ -5509,7 +5548,8 @@ export async function runLspBudgets({
 				const touched = await lsp.touchFile(absFile, dirtyText, warmOptions);
 				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
 				if (warmDiags && foundIn(warmDiags, useAux)) break;
-				if (attempt < AUX_TOUCH_ATTEMPTS) await doSleep(AUX_RETRY_SETTLE_MS);
+				if (attempt < AUX_TOUCH_ATTEMPTS)
+					await countedSleep(AUX_RETRY_SETTLE_MS);
 			}
 			if (!warmDiags) {
 				const toolList = fx.tools ?? [];
@@ -5574,21 +5614,32 @@ export async function runLspBudgets({
 			// silent server charges on every clean edit. So first land the
 			// clean text (warm-up, unjudged), then judge a byte-changing
 			// clean→clean touch.
-			if (fx.kit?.cleanText) {
+			if (fx.kit?.cleanText && serverExhausted()) {
+				pushCeiling("warm-clean");
+			} else if (fx.kit?.cleanText) {
 				// HARNESS (#6164 triage): land the clean text under the generous
 				// warm-up budgets until it reads confirmed clean. One production
 				// touch left the seeded dirty answer attached on pyright (explicit
 				// command), fsautocomplete and jedi, and the judged touch then
 				// reported that stale finding as `unexpected-findings` — the
 				// clean text itself is clean (the clean-gate's confirmedClean /
-				// fixToClean phases pass it on the same servers).
-				await doSleep(AUX_RETRY_SETTLE_MS);
+				// fixToClean phases pass it on the same servers). The poll has
+				// a wall-clock ceiling (run 49394921505): a landing that never
+				// reads confirmed clean records landing-unconfirmed and the
+				// judged touch is not spent on a text that never landed.
+				await countedSleep(AUX_RETRY_SETTLE_MS);
+				let landedClean = false;
+				let landingWallMs = 0;
+				let landingAttempts = 0;
 				for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
+					landingAttempts = attempt;
+					const touchStartedAt = Date.now();
 					const landed = await lsp.touchFile(
 						absFile,
 						fx.kit.cleanText,
 						warmOptions,
 					);
+					landingWallMs += Date.now() - touchStartedAt;
 					const landedDiags = touchAnsweredDiagnostics(
 						landed,
 						warmOptions,
@@ -5598,119 +5649,187 @@ export async function runLspBudgets({
 						landed?.confirmation === "confirmed" &&
 						landedDiags !== undefined &&
 						landedDiags.length === 0
-					)
+					) {
+						landedClean = true;
 						break;
-					if (attempt < AUX_TOUCH_ATTEMPTS) await doSleep(AUX_RETRY_SETTLE_MS);
+					}
+					if (landingWallMs >= landingCeilingMs) break;
+					if (attempt < AUX_TOUCH_ATTEMPTS) {
+						await countedSleep(AUX_RETRY_SETTLE_MS);
+						landingWallMs += AUX_RETRY_SETTLE_MS;
+					}
 				}
-				await doSleep(AUX_RETRY_SETTLE_MS);
-				// HARNESS (#6164 triage): a pull server can answer a judged touch
-				// instantly and unconfirmed (rust: 23-33 ms) because the answer
-				// is not computed yet. Re-touch inside the same production
-				// budget until the answer is conclusive; a touch that already
-				// waited out its budget is classified as-is, and a confidently
-				// confirmed answer is never re-touched.
-				let judged = await measure(() =>
-					lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
-				);
-				let elapsedMs = judged.elapsedMs;
-				while (
-					judged.value?.confirmation !== "confirmed" &&
-					elapsedMs < spec.primaryMs
-				) {
-					await doSleep(AUX_RETRY_SETTLE_MS);
-					judged = await measure(() =>
+				if (!landedClean) {
+					pushCell(
+						fx,
+						"warm-clean",
+						classifyLandingUnconfirmed({
+							elapsedMs: landingWallMs,
+							ceilingMs: landingCeilingMs,
+							attempts: landingAttempts,
+						}),
+					);
+				} else {
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					// HARNESS (#6164 triage): a pull server can answer a judged touch
+					// instantly and unconfirmed (rust: 23-33 ms) because the answer
+					// is not computed yet. Re-touch inside the same production
+					// budget until the answer is conclusive; a touch that already
+					// waited out its budget is classified as-is, and a confidently
+					// confirmed answer is never re-touched. The loop's wall time
+					// (touches + counted settles, run 49394921505) stops at the
+					// budget plus one settle: an instant answer no longer buys
+					// a free settle per iteration. The verdict elapsed stays
+					// cumulative touch time.
+					let judged = await measure(() =>
 						lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
 					);
-					elapsedMs += judged.elapsedMs;
+					let elapsedMs = judged.elapsedMs;
+					let wallMs = judged.elapsedMs;
+					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+					while (
+						judged.value?.confirmation !== "confirmed" &&
+						wallMs < cellCeilingMs
+					) {
+						await countedSleep(AUX_RETRY_SETTLE_MS);
+						wallMs += AUX_RETRY_SETTLE_MS;
+						if (wallMs >= cellCeilingMs) break;
+						judged = await measure(() =>
+							lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+						);
+						elapsedMs += judged.elapsedMs;
+						wallMs += judged.elapsedMs;
+					}
+					const touched = judged.value;
+					const diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					pushCell(
+						fx,
+						"warm-clean",
+						classifyWarmClean({
+							elapsedMs,
+							budgetMs: spec.primaryMs,
+							confirmed: touched?.confirmation === "confirmed",
+							diagCount: diags?.length ?? 0,
+						}),
+						diags?.length ?? 0,
+					);
 				}
-				const touched = judged.value;
-				const diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
-				pushCell(
-					fx,
-					"warm-clean",
-					classifyWarmClean({
-						elapsedMs,
-						budgetMs: spec.primaryMs,
-						confirmed: touched?.confirmation === "confirmed",
-						diagCount: diags?.length ?? 0,
-					}),
-					diags?.length ?? 0,
-				);
 			}
 			// (b) Seeded finding: edit path at production budget. Same
 			// instant-unconfirmed rule as warm-clean (#6164 triage): re-touch
 			// only while the answer is inconclusive and budget remains; a
-			// confirmed empty answer for dirty text is a real lost-path.
-			await doSleep(AUX_RETRY_SETTLE_MS);
-			let edit = await measure(() =>
-				lsp.touchFile(absFile, dirtyText, prodOptions),
-			);
-			let editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
-			let editFound = seededDiagnosticFound(editDiags, fx);
-			while (
-				!editFound &&
-				edit.value?.confirmation !== "confirmed" &&
-				edit.elapsedMs < spec.primaryMs
-			) {
-				await doSleep(AUX_RETRY_SETTLE_MS);
-				const next = await measure(() =>
+			// confirmed empty answer for dirty text is a real lost-path. The
+			// re-touch loop is wall-bounded the same way (run 49394921505).
+			let editDiags;
+			let editFound = false;
+			if (serverExhausted()) {
+				pushCeiling("edit");
+			} else {
+				await countedSleep(AUX_RETRY_SETTLE_MS);
+				let edit = await measure(() =>
 					lsp.touchFile(absFile, dirtyText, prodOptions),
 				);
-				edit = {
-					value: next.value,
-					elapsedMs: edit.elapsedMs + next.elapsedMs,
-				};
 				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
 				editFound = seededDiagnosticFound(editDiags, fx);
+				let editWallMs = edit.elapsedMs;
+				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+				while (
+					!editFound &&
+					edit.value?.confirmation !== "confirmed" &&
+					editWallMs < editCellCeilingMs
+				) {
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					editWallMs += AUX_RETRY_SETTLE_MS;
+					if (editWallMs >= editCellCeilingMs) break;
+					const next = await measure(() =>
+						lsp.touchFile(absFile, dirtyText, prodOptions),
+					);
+					edit = {
+						value: next.value,
+						elapsedMs: edit.elapsedMs + next.elapsedMs,
+					};
+					editWallMs += next.elapsedMs;
+					editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+					editFound = seededDiagnosticFound(editDiags, fx);
+				}
+				pushCell(
+					fx,
+					"edit",
+					classifySeededPath({
+						pathCell: "edit",
+						found: editFound,
+						elapsedMs: edit.elapsedMs,
+						budgetMs: spec.primaryMs,
+					}),
+					editDiags?.length ?? 0,
+				);
 			}
-			pushCell(
-				fx,
-				"edit",
-				classifySeededPath({
-					pathCell: "edit",
-					found: editFound,
-					elapsedMs: edit.elapsedMs,
-					budgetMs: spec.primaryMs,
-				}),
-				editDiags?.length ?? 0,
-			);
-			// (b) Seeded finding: mode=full sweep.
+			// (b) Seeded finding: mode=full sweep. The sweep has no internal
+			// timeout, so it races the remaining per-server ceiling, applied
+			// with a real timer (never the injected test sleep); losing the
+			// race records server-ceiling for this cell.
 			const sweepTool = createLensDiagnosticsTool(
 				new CacheManager(false),
 				() => workspace,
 			);
-			const sweep = await measure(() =>
-				sweepTool.execute(
-					`smoke-lsp-budgets-${fx.lang}`,
-					{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
-					undefined,
-					null,
-					{ cwd: workspace },
-				),
-			);
-			const sDetails = sweep.value?.details ?? {};
-			const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
-			const sweepSeeded =
-				typeof fx.expectedMessage === "string" && fx.expectedMessage
-					? sweepText.includes(fx.expectedMessage)
-					: typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch
-						? new RegExp(fx.expectMessageMatch, "i").test(sweepText)
-						: true;
-			const sweepFound =
-				sweepSeeded &&
-				(Number(sDetails.lspPrimaryDiagnosticsCount ?? 0) > 0 ||
-					(useAux && Number(sDetails.lspAuxiliaryDiagnosticsCount ?? 0) > 0));
-			pushCell(
-				fx,
-				"sweep",
-				classifySeededPath({
-					pathCell: "sweep",
-					found: sweepFound,
-					elapsedMs: sweep.elapsedMs,
-					budgetMs: spec.primaryMs,
-				}),
-				Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
-			);
+			let sweep = null;
+			let sweepTimedOut = false;
+			if (serverExhausted()) {
+				pushCeiling("sweep");
+				sweepTimedOut = true;
+			} else {
+				const remainingMs = Math.max(1, serverCeilingMs - serverWallMs());
+				let sweepTimer;
+				try {
+					sweep = await measure(() =>
+						Promise.race([
+							sweepTool.execute(
+								`smoke-lsp-budgets-${fx.lang}`,
+								{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
+								undefined,
+								null,
+								{ cwd: workspace },
+							),
+							new Promise((_, reject) => {
+								sweepTimer = setTimeout(
+									() => reject(new Error("server-ceiling")),
+									remainingMs,
+								);
+							}),
+						]),
+					);
+				} catch {
+					sweepTimedOut = true;
+				} finally {
+					clearTimeout(sweepTimer);
+				}
+				if (sweepTimedOut) pushCeiling("sweep");
+			}
+			if (!sweepTimedOut) {
+				const sDetails = sweep.value?.details ?? {};
+				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
+				const sweepSeeded =
+					typeof fx.expectedMessage === "string" && fx.expectedMessage
+						? sweepText.includes(fx.expectedMessage)
+						: typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch
+							? new RegExp(fx.expectMessageMatch, "i").test(sweepText)
+							: true;
+				const sweepFound =
+					sweepSeeded &&
+					(Number(sDetails.lspPrimaryDiagnosticsCount ?? 0) > 0 ||
+						(useAux && Number(sDetails.lspAuxiliaryDiagnosticsCount ?? 0) > 0));
+				pushCell(
+					fx,
+					"sweep",
+					classifySeededPath({
+						pathCell: "sweep",
+						found: sweepFound,
+						elapsedMs: sweep.elapsedMs,
+						budgetMs: spec.primaryMs,
+					}),
+					Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
+				);
+			}
 			// (b) Turn end: inline, or pending coverage drained and read back
 			// through the read-only cache seam production turn-end uses — a
 			// fresh publish for the drained (server, file) pair past its mark
@@ -5719,7 +5838,7 @@ export async function runLspBudgets({
 			let pendingCollected = false;
 			const drained = drainPending?.() ?? [];
 			const drainedPairs = drained.filter((e) => e.filePath === absFile);
-			if (!editFound && drainedPairs.length) {
+			if (!editFound && drainedPairs.length && !serverExhausted()) {
 				try {
 					const cached = await lsp.readCachedDiagnosticsForServers?.(
 						absFile,
@@ -5740,15 +5859,19 @@ export async function runLspBudgets({
 					pendingCollected = false;
 				}
 			}
-			pushCell(
-				fx,
-				"turn-end",
-				classifyTurnEndCell({
-					inlineFound: editFound,
-					pendingCollected,
-				}),
-				editDiags?.length ?? 0,
-			);
+			if (!editFound && serverExhausted()) {
+				pushCeiling("turn-end");
+			} else {
+				pushCell(
+					fx,
+					"turn-end",
+					classifyTurnEndCell({
+						inlineFound: editFound,
+						pendingCollected,
+					}),
+					editDiags?.length ?? 0,
+				);
+			}
 			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
 			// whose tool never installed is a skip/fail by its own install
 			// outcome, never a lost-path the primary's answer manufactured;
@@ -5773,7 +5896,11 @@ export async function runLspBudgets({
 					});
 					continue;
 				}
-				await doSleep(AUX_RETRY_SETTLE_MS);
+				if (serverExhausted()) {
+					pushCeiling(`auxiliary:${aux.id}`);
+					continue;
+				}
+				await countedSleep(AUX_RETRY_SETTLE_MS);
 				const auxTouch = await measure(() =>
 					lsp.touchFile(absFile, `${dirtyText}\n`, prodOptions),
 				);

@@ -70,6 +70,28 @@ export function classifyWarmClean({
 	);
 }
 
+/**
+ * Harness ceiling rows (run 49394921505): the clean landing never read
+ * confirmed clean within its ceiling, or the per-server total ceiling was
+ * already spent before this cell ran. Both are explicit failures with the
+ * reason, never a silent pass judged on a stale answer.
+ */
+export function classifyLandingUnconfirmed({ elapsedMs, ceilingMs, attempts }) {
+	return row(
+		"fail",
+		"landing-unconfirmed",
+		`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
+	);
+}
+
+export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
+	return row(
+		"fail",
+		"server-ceiling",
+		`${cell}: per-server ceiling already spent (${elapsedMs}ms of ${ceilingMs}ms) before this cell ran (server-ceiling)`,
+	);
+}
+
 /** (b) One finding path (edit / sweep) carrying a seeded known finding. */
 export function classifySeededPath({ pathCell, found, elapsedMs, budgetMs }) {
 	if (found) {
@@ -169,6 +191,63 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",
 		issue: "#6125 lua silentOnClean drift (silent server, full-budget wait)",
+	},
+	// Run 49394921505 triage (round 4): issues now exist for the shapes the
+	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
+	// until a completed run shows whether they repeat (TRIAGE.md).
+	"typescript-language-server (nested rootMarkers)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"clangd|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"docker-langserver|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"fallow-lsp (auxiliary)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"lua-language-server|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"tinymist|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"cmake-language-server|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"rust-analyzer (cargo check)|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"rust-analyzer (cargo check)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"rust-analyzer (cargo check)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"fallow-lsp (auxiliary)|auxiliary:fallow": {
+		verdict: "lost-path",
+		issue: "#6173 fallow auxiliary finding misses its budget on a judged touch",
 	},
 };
 
