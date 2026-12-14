@@ -8,9 +8,12 @@
 // symbol is no longer exported there, reds here instead of rotting.
 //
 // Table format (parsed, not grepped for substrings): under the
-// "## Seam owners" heading, a Markdown table whose Owner cell holds
-// semicolon-separated entries, each "`path.ts` (`symbol`, `symbol`)".
-// Every symbol in an entry must be exported by that entry's file.
+// "## Seam owners" heading, one Markdown table per `###` domain
+// heading, each with an Owner cell holding semicolon-separated
+// entries, each "`path.ts` (`symbol`, `symbol`)". The parser scans
+// every table row under every domain heading until the next `##`
+// heading. Every symbol in an entry must be exported by that
+// entry's file.
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -23,14 +26,9 @@ function seamOwnersTable(): string[] {
 	const start = lines.findIndex((l) => /^##\s+Seam owners\b/.test(l));
 	if (start < 0) return [];
 	const rows: string[] = [];
-	let inTable = false;
 	for (const line of lines.slice(start + 1)) {
-		if (line.startsWith("|")) {
-			inTable = true;
-			rows.push(line);
-		} else if (inTable) {
-			break;
-		}
+		if (/^##\s+/.test(line)) break;
+		if (line.startsWith("|")) rows.push(line);
 	}
 	return rows.filter(
 		(r) => !/^\|\s*-/.test(r) && !/^\|\s*Concern\s*\|/.test(r),
@@ -73,7 +71,10 @@ function parseOwnerCell(cell: string): OwnerEntry[] {
 
 describe("AGENTS.md Seam owners table (#6149)", () => {
 	it("exists with a floor of owner rows", () => {
-		expect(seamOwnersTable().length).toBeGreaterThanOrEqual(20);
+		// Floor is the grouped table's row count: 40 rows across the
+		// seven domain headings (6+5+7+8+5+5+4). A dropped heading or
+		// table falls below it.
+		expect(seamOwnersTable().length).toBeGreaterThanOrEqual(40);
 	});
 
 	it("names only modules that exist and symbols they export", () => {
