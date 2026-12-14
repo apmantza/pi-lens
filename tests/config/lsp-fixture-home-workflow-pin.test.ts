@@ -43,7 +43,7 @@ function loadWorkflow(workflowPath: string, source?: string): Workflow {
 // too, so a step added/removed under one of these jobs without updating this
 // table's own understanding of "how many steps share the cache" is visible.
 const WORKFLOWS: Array<[string, string, number]> = [
-	[".github/workflows/tool-smoke.yml", "tool-smoke", 10], // #2780 lens_diagnostics mode=full row added a ninth cache-sharing install (the clean gate was the seventh; #3645 idle-eviction the eighth); #3405's save-verdict probe is the tenth; idle-eviction no longer carries the dead --install flag.
+	[".github/workflows/tool-smoke.yml", "tool-smoke", 11], // #2780 lens_diagnostics mode=full row added a ninth cache-sharing install (the clean gate was the seventh; #3645 idle-eviction the eighth); #3405's save-verdict probe is the tenth; idle-eviction no longer carries the dead --install flag; #6163's production-budgets layer is the eleventh.
 	[".github/workflows/parser-smoke.yml", "parser-smoke", 1],
 ];
 

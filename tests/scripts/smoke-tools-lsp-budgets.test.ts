@@ -7,6 +7,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
+import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import {
 	classifyAuxiliaryPublish,
 	classifySeededPath,
@@ -187,7 +188,7 @@ describe("runLspBudgets with stubbed touches", () => {
 					CacheManager: class {},
 					bootstrapFixtureWorkspace: vi.fn(async () => {
 						const workspace = fs.mkdtempSync(
-							path.join(os.tmpdir(), "pilens-budgets-test-"),
+							path.join(os.tmpdir(), "pi-lens-budgets-test-"),
 						);
 						const absFile = path.join(workspace, "bad.md");
 						fs.writeFileSync(absFile, "[x](missing.md)\n");
@@ -198,11 +199,11 @@ describe("runLspBudgets with stubbed touches", () => {
 								fs.rmSync(workspace, { recursive: true, force: true }),
 						};
 					}),
-					lsp: {
+					lsp: makeLspServiceDouble({
 						supportsLSP: () => true,
 						touchFile: vi.fn(async () => touches[touchIndex++]),
 						getAliveServerIds: () => ["marksman"],
-					},
+					}),
 					budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: null }),
 					elapsedSequence: elapsed,
 					createLensDiagnosticsTool: () => classifySweepStub(),
