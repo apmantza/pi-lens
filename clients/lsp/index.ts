@@ -105,6 +105,7 @@ import {
 	primaryUnavailableCause,
 	resolveTouchVerdict,
 	touchCoverageGap,
+	touchPrimaryAnswered,
 	type BoundToCurrentDisk,
 	type PrimaryUnavailableCause,
 	type DiagnosticBinding,
@@ -947,7 +948,12 @@ export type LSPWorkspaceUnconfirmedReason =
 	| "primary_disabled"
 	// #4403 round 4: the operator disabled the primary and its `fallbackFor`
 	// alternate could not start, or was still starting. A retry may help.
-	| "primary_disabled_fallback";
+	| "primary_disabled_fallback"
+	// #6083: the touch completed without a deadline lapse, but the primary
+	// did not answer — a custom primary with no pull provider has published
+	// nothing for this file. Retrying after it publishes may help; until
+	// then the file is unconfirmed, never a confirmed clean.
+	| "primary_no_diagnostics";
 
 /** #4403: the sweep reason for a touch whose primaries did not answer. */
 const SWEEP_REASON_FOR_CAUSE: Record<
@@ -7785,6 +7791,15 @@ export class LSPService {
 				// that empty array later would discard the evidence that made it clean.
 				result.confirmation = "confirmed";
 			}
+			// #6083: the shared primary-answer verdict, set here where the
+			// producer knows all three disqualifiers (inconclusive verdict,
+			// unsupported primary, coverage narrowing). True exactly in the
+			// partial/confirmed branches above. Absent on a non-collecting
+			// touch, which claims no answer.
+			if (collected !== undefined) {
+				result.primaryAnswered =
+					!inconclusive && !primaryDiagnosticsUnsupported;
+			}
 
 			// #1095: attach the merged content binding so a consumer can ask whether
 			// these diagnostics were computed against current disk. Composed across every
@@ -7955,6 +7970,12 @@ export class LSPService {
 					// Absent for a non-collecting touch, which claims nothing either way.
 					...(result.confirmation !== undefined && {
 						confirmation: result.confirmation,
+					}),
+					// #6083: the shared primary-answer verdict, beside `confirmation`
+					// so a forensic sweep can tell an unpublished-primary touch
+					// (no confirmation, primaryAnswered:false) from a partial one.
+					...(result.primaryAnswered !== undefined && {
+						primaryAnswered: result.primaryAnswered,
 					}),
 					// R8 (#714): server ids of auxiliaries whose push wait was cut off by
 					// the aux grace window (primary settled clean + aux timed out in grace).
@@ -10443,6 +10464,10 @@ export class LSPService {
 							...(answer.skipReason !== undefined && {
 								skipReason: answer.skipReason,
 							}),
+							// #6083: the incumbent's shared primary-answer verdict
+							// crosses the socket as an explicit DTO field; an older
+							// incumbent's confirmation stands in for it.
+							primaryAnswered: touchPrimaryAnswered(answer),
 							// #5030: the incumbent's content binding, read below as a local
 							// touch's is. An incumbent that sends none reads as not current.
 							binding: warmAnswerBinding(answer),
@@ -10500,8 +10525,16 @@ export class LSPService {
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
+				// #6083: an unpublished custom primary is a third poison — its
+				// touch is neither inconclusive nor coverage-gapped, so reading
+				// only those two persisted it as confirmed clean below. The
+				// touch's own verdict is the one shared answer.
+				const primaryAnswered = touchPrimaryAnswered(touchResult);
 				const timedOut =
-					touchResult === undefined || inconclusive || declinedOutsideRoot;
+					touchResult === undefined ||
+					inconclusive ||
+					declinedOutsideRoot ||
+					!primaryAnswered;
 				if (timedOut) timedOutFiles += 1;
 				// #1618: WHY, in priority order — the outer deadline (nothing came
 				// back at all) outranks an inner inconclusive signal, which outranks
@@ -10522,7 +10555,9 @@ export class LSPService {
 											touchResult.primaryUnavailableCause ?? "unstarted"
 										]
 									: "inconclusive"
-								: undefined;
+								: !primaryAnswered
+									? "primary_no_diagnostics"
+									: undefined;
 				// #1104 (shape 5 — AGENTS.md): the touch's content binding is an
 				// EXPLICIT enumerable field on the wrapper now (#1179), so it survives
 				// `applyAuxiliarySuppressions` below rebuilding `.diags` via `.filter()`

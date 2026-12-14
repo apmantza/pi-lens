@@ -58,4 +58,71 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(result.timedOut).toBeUndefined();
 		expect(result.unconfirmedServerIds).toEqual(["typos"]);
 	});
+
+	// #6083: a collecting touch whose custom primary never publishes carries
+	// neither `inconclusive` nor a coverage gap — reading only those two
+	// persisted it as a confirmed clean in the workspace cache and replayed
+	// it on later sweeps. The touch's own `primaryAnswered: false` is the
+	// third disqualifier, and the sweep names its reason.
+	it("never writes an unpublished custom primary as clean or cached", async () => {
+		const filePath = path.join(root, "unpublished.ts");
+		fs.writeFileSync(filePath, "const value = 1;\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		const touchFile = vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			primaryAnswered: false,
+			diagnosticsUnsupportedServerIds: ["dexter"],
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBe(true);
+		expect(result.unconfirmedReason).toBe("primary_no_diagnostics");
+		expect(result.diagnostics).toEqual([]);
+
+		// A timed-out result is never persisted, so a later sweep asks again
+		// instead of replaying this empty answer as a confirmed clean.
+		await service.runWorkspaceDiagnostics(root, { files: [filePath] });
+		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("keeps an answered primary's empty sweep result confirmed", async () => {
+		const filePath = path.join(root, "answered.ts");
+		fs.writeFileSync(filePath, "const value = 1;\n");
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		vi.spyOn(service, "ensureWarmForSweep").mockResolvedValue({
+			performedWarmup: false,
+			failedServerIds: [],
+		});
+		vi.spyOn(service, "getClientsForFile").mockResolvedValue({
+			clients: [],
+			primarySpawnInFlight: false,
+		} as never);
+		vi.spyOn(service, "touchFile").mockResolvedValue({
+			diags: [],
+			confirmation: "confirmed",
+			primaryAnswered: true,
+		} as never);
+
+		const [result] = await service.runWorkspaceDiagnostics(root, {
+			files: [filePath],
+		});
+
+		expect(result.timedOut).toBeUndefined();
+		expect(result.unconfirmedReason).toBeUndefined();
+	});
 });

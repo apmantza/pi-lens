@@ -2946,6 +2946,78 @@ describe("computeCascadeForFile", () => {
 			}
 		});
 
+		// #6083: an unpublished custom primary's touch carries no confirmation
+		// and no inconclusive flag; the touch's own primaryAnswered verdict is
+		// what keeps the cascade from reconciling it as a confirmed clean.
+		it.each([
+			[
+				"producer-shaped (unsupported ids, no confirmation)",
+				{
+					diags: [],
+					primaryAnswered: false,
+					diagnosticsUnsupportedServerIds: ["dexter"],
+				},
+			],
+			[
+				"field-authoritative (primaryAnswered false beside a confirmation)",
+				{
+					diags: [],
+					primaryAnswered: false,
+					confirmation: "confirmed",
+					diagnosticsUnsupportedServerIds: ["dexter"],
+				},
+			],
+		] as const)(
+			"an unpublished-primary active touch (%s) does NOT wipe a live footer finding (#6083)",
+			async (_label, touch) => {
+				const env = setupTestEnvironment("cascade-reconcile-unpublished-6083-");
+				try {
+					const primary = path.join(env.tmpDir, "model.py");
+					const neighbor = path.join(env.tmpDir, "api.py");
+					fs.writeFileSync(primary, "class User: pass\n");
+					fs.writeFileSync(neighbor, "from model import User\n");
+					mocks.computeImpactCascade.mockReturnValue(
+						impact(primary, [neighbor]),
+					);
+					installLspService({
+						...makeLspServiceDouble(),
+						getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+						touchFile: vi.fn().mockResolvedValue(touch),
+						getDiagnostics: vi.fn(),
+					});
+					const { computeCascadeForFile } =
+						await import("../../clients/dispatch/integration.js");
+					const { recordDiagnostics, getFileDiagnostics } =
+						await import("../../clients/widget-state.js");
+					recordDiagnostics(
+						neighbor,
+						[
+							{
+								tool: "lsp",
+								severity: "error",
+								semantic: "blocking",
+								message: "live cross-file error",
+							},
+						],
+						1,
+					);
+					const run = await computeCascadeForFile(primary, env.tmpDir, {
+						turnSeq: 1,
+						writeSeq: 5,
+					});
+					expect(getFileDiagnostics(neighbor)?.map((d) => d.message)).toEqual([
+						"live cross-file error",
+					]);
+					expect(run.observedNeighborPaths).toBeUndefined();
+					expect(run.result?.neighbors[0]).toMatchObject({
+						inconclusive: true,
+					});
+				} finally {
+					env.cleanup();
+				}
+			},
+		);
+
 		it("an INCONCLUSIVE active touch (resolved [] carrying the inconclusive flag) does NOT wipe a live footer finding", async () => {
 			const env = setupTestEnvironment("cascade-reconcile-inconclusive-touch-");
 			try {

@@ -3771,7 +3771,16 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 	const unpublished = (...diags: object[]): Touch => ({
 		diags,
 		confirmation: "confirmed",
+		// #6083: the producer's own verdict now carries the shared answer.
+		primaryAnswered: false,
 		diagnosticsUnsupportedServerIds: ["typescript"],
+	});
+	// #6083: the same verdict with no ids beside it (the warm-attach shape,
+	// where ids never cross the socket) must still read unproven.
+	const unpublishedByVerdict = (...diags: object[]): Touch => ({
+		diags,
+		confirmation: "confirmed",
+		primaryAnswered: false,
 	});
 	const stillLoading = (...diags: object[]): Touch => ({
 		diags,
@@ -3791,6 +3800,11 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 				"a primary still loading its workspace",
 				stillLoading,
 				"server still loading the workspace",
+			],
+			[
+				"a primary the touch verdict says did not answer",
+				unpublishedByVerdict,
+				"a custom server with no pull provider has not published",
 			],
 		];
 

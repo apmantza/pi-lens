@@ -145,7 +145,14 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		fs.writeFileSync(file, "const x = 1;\n");
 		tryWarmAttachedDiagnostics.mockResolvedValue({
 			available: true,
-			response: { diagnostics: [], binding: { boundToCurrentDisk: true } },
+			// #6083: a confirming incumbent carries its confirmation and the
+			// shared primary-answer verdict, as the real DTO does.
+			response: {
+				diagnostics: [],
+				binding: { boundToCurrentDisk: true },
+				confirmation: "confirmed",
+				primaryAnswered: true,
+			},
 		});
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -182,6 +189,9 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 					},
 				],
 				projectIdentity: { projectKind: "inferred", association: "associated" },
+				// #6083: see the #2300 double above — an answering incumbent.
+				confirmation: "confirmed",
+				primaryAnswered: true,
 			},
 		});
 
