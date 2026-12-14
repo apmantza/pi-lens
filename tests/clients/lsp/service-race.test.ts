@@ -40,7 +40,6 @@ describe("LSPService race hardening", () => {
 		logLatency.mockReset();
 		createLSPClient.mockResolvedValue({
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: async () => {},
 		});
 	});
@@ -55,7 +54,6 @@ describe("LSPService race hardening", () => {
 		const service = new LSPService();
 		const client = {
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 		};
 		const initialize = suspendAt(createLSPClient, async () => client);
@@ -131,7 +129,6 @@ describe("LSPService race hardening", () => {
 					return {
 						serverId,
 						isAlive: () => true,
-						getDiagnostics: () => [],
 						isBusy: () => false,
 						wasShutdownIntentional: () => false,
 						getExitedAt: () => undefined,
@@ -192,7 +189,6 @@ describe("LSPService race hardening", () => {
 		}));
 		const client = {
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 		};
 		const initialize = suspendAt(createLSPClient, async () => client);
@@ -239,7 +235,6 @@ describe("LSPService race hardening", () => {
 		const client = {
 			serverId: "marksman",
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 			getOperationSupport: () => ({}),
 			getWorkspaceDiagnosticsSupport: () => ({
@@ -338,7 +333,6 @@ describe("LSPService race hardening", () => {
 		const client = {
 			serverId: "marksman",
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 			getOperationSupport: () => ({}),
 			getWorkspaceDiagnosticsSupport: () => ({
@@ -408,7 +402,6 @@ describe("LSPService race hardening", () => {
 		const client = {
 			serverId: "marksman",
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 			getOperationSupport: () => ({}),
 			getWorkspaceDiagnosticsSupport: () => ({
@@ -489,7 +482,6 @@ describe("LSPService race hardening", () => {
 			const service = new LSPService();
 			const initialize = suspendAt(createLSPClient, async () => ({
 				isAlive: () => true,
-				getDiagnostics: () => [],
 				shutdown: async () => {},
 			}));
 			getServersForFileWithConfig.mockReturnValue([
@@ -541,7 +533,6 @@ describe("LSPService race hardening", () => {
 		const service = new LSPService();
 		const initialize = suspendAt(createLSPClient, async () => ({
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: async () => {},
 		}));
 		getServersForFileWithConfig.mockReturnValue([
@@ -597,7 +588,6 @@ describe("LSPService race hardening", () => {
 		const service = new LSPService();
 		const client = {
 			isAlive: () => true,
-			getDiagnostics: () => [],
 			shutdown: vi.fn(async () => {}),
 		};
 		const initialize = suspendAt(createLSPClient, async () => client);
