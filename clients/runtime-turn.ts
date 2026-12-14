@@ -175,7 +175,6 @@ import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import {
 	findingsResult,
 	hasUsableResult,
-	IN_FLIGHT_REASON,
 	reachedNoVerdict,
 	SKIP_REASON_PHRASE,
 } from "./dispatch/types.js";
@@ -247,7 +246,7 @@ import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import {
 	drainRenderedDependencyDriftFilePaths,
 	getWidgetBlockingFilesForSweep,
-	getWidgetUncheckedReason,
+	getWidgetDeferredCoverageOwed,
 	incrementWidgetDependencyDriftDelivery,
 	markWidgetFileBlockersStale,
 	recordDeferredRunnerOutcome,
@@ -1832,22 +1831,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const settledUsable =
 			hasUsableResult(result) && result.inconclusive !== true;
 		const noVerdict = reachedNoVerdict(result);
-		// Thread 2: a usable settle clears only a *deferred* stored reason,
-		// and only when this runner establishes the coverage that reason
-		// awaits — a primary-group runner for an in-flight reason, the `lsp`
-		// runner for a deferred-servers reason. A non-deferred reason (no
-		// primary checker is enabled, primary unavailable, …) stands; the
-		// runner's findings still merge below. A no-verdict settle replaces
-		// a deferred reason with its cause, and leaves any other reason (or
-		// none) exactly as it was.
-		const storedReason = getWidgetUncheckedReason(pending.filePath);
-		const deferredReason =
-			storedReason === IN_FLIGHT_REASON ||
-			(storedReason?.includes("deferred") === true &&
-				storedReason.endsWith("(diagnostics are incomplete)"));
+		// Round 3 (F2/state table): owed coverage is data on the record
+		// (`deferredCoverageOwed`), never the displayed text — a no-verdict
+		// rename must not lose it. A usable settle clears only when this
+		// runner establishes the owed coverage (primary group for in-flight,
+		// `lsp` for deferred-servers) AND the run carries no incomplete
+		// servers (D4r7-, the dispatcher's own unchecked shape). A verdict
+		// skip keeps the reason; a no-verdict settle renames it iff owed.
+		const owed = getWidgetDeferredCoverageOwed(pending.filePath);
+		const incompleteIds = [
+			...new Set([
+				...(result.unconfirmedServerIds ?? []),
+				...(result.deferredServerIds ?? []),
+			]),
+		];
+		const incomplete = settledUsable && incompleteIds.length > 0;
 		const establishesCoverage = ((): boolean => {
-			if (!deferredReason) return false;
-			if (storedReason === IN_FLIGHT_REASON) {
+			if (!settledUsable || incomplete || owed === undefined) return false;
+			if (owed === "in-flight") {
 				const kind = detectFileKind(pending.filePath);
 				if (kind === undefined) return false;
 				const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
@@ -1855,6 +1856,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			}
 			return pending.runnerId === "lsp";
 		})();
+		const verdictSkip = result.status === "skipped" && !noVerdict;
+		const coveredByPrimary =
+			result.coveredBy !== undefined &&
+			result.skipReason === "covered-by-primary";
 		const cause =
 			result.status === "skipped"
 				? result.skipReason !== undefined
@@ -1877,27 +1882,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// `retireSettledRunnerBlockers` — a no-verdict settle preserves
 		// recorded rows (except answered servers'), and a covered-by-primary
 		// skip retires nothing.
-		const replaceRunnerRows =
-			!noVerdict &&
-			!(
-				result.coveredBy !== undefined &&
-				result.skipReason === "covered-by-primary"
-			);
+		const replaceRunnerRows = !noVerdict && !coveredByPrimary;
+		const incompleteReason = `${incompleteIds.join(", ")} deferred (diagnostics are incomplete)`;
 		recordDeferredRunnerOutcome(
 			pending.filePath,
 			pending.runnerId,
 			verdict.kept,
 			pending.writeIndex,
-			settledUsable
-				? establishesCoverage
-					? "clear"
-					: "keep"
-				: result.status === "skipped" && !noVerdict
-					? "keep"
-					: deferredReason
-						? { reason: settledReason }
-						: "keep",
-			{ replaceRunnerRows, answeredServerIds: result.answeredServerIds },
+			establishesCoverage
+				? "clear"
+				: incomplete
+					? { reason: incompleteReason }
+					: verdictSkip || settledUsable
+						? "keep"
+						: owed !== undefined
+							? { reason: settledReason }
+							: "keep",
+			{
+				replaceRunnerRows,
+				answeredServerIds: result.answeredServerIds,
+				unconfirmedServerIds: incompleteIds,
+				outOfEditScope: result.outOfEditScope,
+				...(incomplete && { owedCoverage: "deferred-servers" as const }),
+				finishSnapshot: !noVerdict && !incomplete && !coveredByPrimary,
+			},
 		);
 	};
 	const runnerFindingsStart = Date.now();
@@ -1945,14 +1953,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
-		recordRunner(
-			pending.filePath,
-			pending.runnerId,
-			result.status,
-			result.diagnostics.length,
-			Date.now() - pending.markedAtMs,
-			pending.writeIndex,
-		);
+		// D4r7x: a delivery replay already folded at its first drain; recording
+		// the runner again would reopen a completed record
+		// (`hasFinalDiagnosticsSnapshot=false`) with nothing to refold.
+		if (pending.deliveryReplay !== true)
+			recordRunner(
+				pending.filePath,
+				pending.runnerId,
+				result.status,
+				result.diagnostics.length,
+				Date.now() - pending.markedAtMs,
+				pending.writeIndex,
+			);
 		// #3796: a runner whose findings fail its check reports `failed` with
 		// `blocking_diagnostics`; that goes through the freshness gate and
 		// delivery like a success. Any other failed result (a fault kind, or

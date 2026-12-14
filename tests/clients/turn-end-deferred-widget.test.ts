@@ -611,3 +611,645 @@ describe("round 2 (CodeRabbit threads on the widget fold)", () => {
 		).toEqual(["the blocker", "the warning"]);
 	});
 });
+
+describe("round 3 state table (F1/F2 and the D4r* threads)", () => {
+	function seedAndRange(filePath: string, reason?: string): void {
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		if (reason !== undefined)
+			recordDiagnostics(filePath, [], undefined, undefined, { reason });
+	}
+
+	it("F2: a no-verdict failure from the first of two deferred primaries does not lose the owed coverage; the second primary's clean settle clears", async () => {
+		const filePath = path.join(cwd, "fixture.py");
+		fs.writeFileSync(filePath, "x = 1\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			diagnostics: [],
+			semantic: "none",
+			failureKind: "timeout",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toContain("lsp failed");
+		deferSettled(filePath, "pyright", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+		expect(summaryOf(filePath)?.hasFinalSnapshot).toBe(true);
+	});
+
+	it("F2 reverse order: a clean first primary clears, a later no-verdict second primary invents no reason", async () => {
+		const filePath = path.join(cwd, "fixture.py");
+		fs.writeFileSync(filePath, "x = 1\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		deferSettled(filePath, "pyright", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			diagnostics: [],
+			semantic: "none",
+			failureKind: "timeout",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+	});
+
+	it("deferred-servers reason: only the lsp runner's usable settle clears it", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath, DEFERRED_REASON);
+		deferSettled(filePath, "opengrep", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(DEFERRED_REASON);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+	});
+
+	it("verdict skip: a no-files-matched settle keeps the deferred reason verbatim and retires the runner's own rows", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "warning",
+					semantic: "warning",
+					message: "own row",
+					line: 1,
+					rule: "r",
+					tool: "opengrep",
+					runnerId: "opengrep",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "opengrep", {
+			status: "skipped",
+			diagnostics: [],
+			semantic: "none",
+			skipReason: "no-files-matched",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+		expect(s?.diagnostics).toHaveLength(0);
+	});
+
+	it("verdict skip covered-by-primary: reason kept and the runner's recorded rows preserved", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "lane row",
+					line: 1,
+					rule: "r",
+					tool: "opengrep",
+					runnerId: "opengrep",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "opengrep", {
+			status: "skipped",
+			diagnostics: [],
+			semantic: "none",
+			skipReason: "covered-by-primary",
+			coveredBy: { runnerId: "lsp", serverId: "typescript" },
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+		expect(s?.diagnostics.map((d) => d.message)).toEqual(["lane row"]);
+	});
+
+	it("D4r7-: a succeeded settle carrying unconfirmed/deferred servers does not clear the reason and leaves the record unfinished", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			unconfirmedServerIds: ["typescript"],
+			deferredServerIds: ["typescript"],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBeDefined();
+		expect(s?.uncheckedReason).toContain("typescript");
+		expect(s?.uncheckedReason).toContain("incomplete");
+		expect(s?.hasFinalSnapshot).toBe(false);
+	});
+
+	it("D4r8i: a verdict settle preserves rows of servers the run left unconfirmed", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "unconfirmed row",
+					line: 1,
+					rule: "r1",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+				} as never,
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "answered row",
+					line: 1,
+					rule: "r2",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "eslint",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			unconfirmedServerIds: ["typescript"],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.diagnostics.map((d) => d.message)).toEqual([
+			"unconfirmed row",
+		]);
+	});
+
+	it("D4r8K: a verdict settle preserves a recorded row the run reports in outOfEditScope", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		const row = {
+			severity: "error",
+			semantic: "blocking",
+			message: "withheld row",
+			line: 1,
+			column: 1,
+			rule: "r1",
+			tool: "lsp",
+			runnerId: "lsp",
+			serverId: "typescript",
+		} as never;
+		recordDiagnostics(filePath, [row], undefined, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			outOfEditScope: [
+				{
+					id: "lsp:r1",
+					message: "withheld row",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					rule: "r1",
+					serverId: "typescript",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBeUndefined();
+		expect(s?.diagnostics.map((d) => d.message)).toEqual(["withheld row"]);
+	});
+
+	it("D4r8z: a no-verdict settle re-reporting a recorded finding does not duplicate it", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "warning",
+					semantic: "warning",
+					message: "dup row",
+					line: 1,
+					column: 1,
+					rule: "r1",
+					tool: "opengrep",
+					runnerId: "opengrep",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "opengrep", {
+			status: "failed",
+			failureKind: "timeout",
+			semantic: "warning",
+			diagnostics: [
+				{
+					id: "opengrep:r1",
+					message: "dup row",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool: "opengrep",
+					rule: "r1",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.diagnostics.map((d) => d.message)).toEqual([
+			"dup row",
+		]);
+	});
+
+	it("answered servers: a no-verdict settle retires only its own runner's answered-server row", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "own answered",
+					line: 1,
+					rule: "r1",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+				} as never,
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "own unanswered",
+					line: 1,
+					rule: "r2",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "eslint",
+				} as never,
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "own no-server",
+					line: 1,
+					rule: "r3",
+					tool: "lsp",
+					runnerId: "lsp",
+				} as never,
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "other runner answered-server",
+					line: 1,
+					rule: "r4",
+					tool: "lsp",
+					runnerId: "other-runner",
+					serverId: "typescript",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			diagnostics: [],
+			semantic: "none",
+			failureKind: "timeout",
+			answeredServerIds: ["typescript"],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(
+			summaryOf(filePath)
+				?.diagnostics.map((d) => d.message)
+				.sort(),
+		).toEqual([
+			"other runner answered-server",
+			"own no-server",
+			"own unanswered",
+		]);
+	});
+
+	it("wholly stale: a settle whose findings are all stale touches nothing", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		const otherPath = path.join(cwd, "other.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		fs.writeFileSync(otherPath, "const y = 1;\n");
+		const past = new Date(Date.now() - 120_000);
+		fs.utimesSync(filePath, past, past);
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "warning",
+					semantic: "warning",
+					message: "prior row",
+					line: 1,
+					rule: "r0",
+					tool: "lsp",
+					runnerId: "lsp",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferRunnerFindings({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: "lsp",
+			markedAtMs: Date.now() - 60_000,
+			promise: Promise.resolve({
+				status: "succeeded",
+				semantic: "warning",
+				diagnostics: [
+					{
+						id: "lsp:r1",
+						message: "stale finding",
+						filePath: otherPath,
+						line: 1,
+						column: 1,
+						severity: "warning",
+						semantic: "warning",
+						tool: "lsp",
+						rule: "r1",
+					},
+				],
+			}),
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+		expect(s?.diagnostics.map((d) => d.message)).toEqual(["prior row"]);
+	});
+
+	it("write ordering: a settle carrying an older writeIndex than the record refuses to fold", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(filePath, [], 10, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		deferRunnerFindings({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: "lsp",
+			markedAtMs: Date.now(),
+			writeIndex: 5,
+			promise: Promise.resolve({
+				status: "succeeded",
+				diagnostics: [],
+				semantic: "none",
+			}),
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+	});
+
+	it("inconclusive succeeded: no clear, rows preserved, reason names the no-verdict cause", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "warning",
+					semantic: "warning",
+					message: "prior",
+					line: 1,
+					rule: "r0",
+					tool: "lsp",
+					runnerId: "lsp",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+			inconclusive: true,
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toContain("reached no verdict");
+		expect(s?.diagnostics.map((d) => d.message)).toEqual(["prior"]);
+		expect(s?.hasFinalSnapshot).toBe(false);
+	});
+
+	it("a failure with findings (blocking_diagnostics) is a findings verdict: publishes and clears", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			failureKind: "blocking_diagnostics",
+			semantic: "blocking",
+			diagnostics: [
+				{
+					id: "lsp:r1",
+					message: "found blocker",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					rule: "r1",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const s = summaryOf(filePath);
+		expect(s?.uncheckedReason).toBeUndefined();
+		expect(s?.diagnostics.map((d) => d.message)).toEqual(["found blocker"]);
+	});
+
+	it("a no-verdict settle with no reason owed invents no reason", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath);
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			diagnostics: [],
+			semantic: "none",
+			failureKind: "timeout",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+	});
+
+	it("D4r7x: a cap-held advisory replay does not reopen a completed record", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		const fillerPath = path.join(cwd, "filler.ts");
+		fs.writeFileSync(fillerPath, "export const f = 1;\n");
+		runtime.bumpFileSeq(fillerPath);
+		cacheManager.addModifiedRange(
+			fillerPath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		runtime.recordInlineBlockers(
+			fillerPath,
+			["🔴 STOP — filler blocker", "x".repeat(900)].join("\n"),
+			runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				{
+					id: "lsp:warn",
+					message: "the warning",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool: "lsp",
+					rule: "warn-rule",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.hasFinalSnapshot).toBe(true);
+		runtime.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.hasFinalSnapshot).toBe(true);
+		expect(summaryOf(filePath)?.diagnostics.map((d) => d.message)).toEqual([
+			"the warning",
+		]);
+	});
+});

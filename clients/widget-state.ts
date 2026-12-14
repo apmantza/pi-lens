@@ -16,7 +16,7 @@ import {
 import { fitLine } from "./tui-fit.js";
 import { WriteOrderingGuard } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
-import { findingIdentity } from "./finding-identity.js";
+import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
 import { freshnessFromMtime } from "./freshness.js";
 import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
@@ -35,7 +35,7 @@ import {
 	type DispositionMarkTarget,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { hasUsableResult } from "./dispatch/types.js";
+import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
 import { defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
@@ -368,7 +368,38 @@ interface FileRecord {
 	 * for a clean session (#5285 r2).
 	 */
 	uncheckedInapplicable?: true;
+	/**
+	 * #6146 r3: which deferred coverage this record still owes, as data
+	 * separate from the displayed `uncheckedReason` text. Classified once
+	 * when `recordDiagnostics` stores the original deferred reason;
+	 * preserved when a fold renames the displayed cause; cleared only with
+	 * the reason. The turn-end fold decides from this, never from the text,
+	 * so a no-verdict rename cannot lose the obligation (the gate decides
+	 * from data the same way, `deferred-runner-blockers.ts`).
+	 */
+	deferredCoverageOwed?: DeferredCoverageOwed;
 	touchedAt: number;
+}
+
+/** Which deferred coverage a widget record owes (see `deferredCoverageOwed`). */
+export type DeferredCoverageOwed = "in-flight" | "deferred-servers";
+
+/**
+ * Classify an ORIGINAL deferred reason at ingest — the only place the stored
+ * text is read for coverage. A renamed cause (`<runner> failed (…)`)
+ * classifies as nothing, which is why the fold preserves the stored value
+ * instead of re-deriving it.
+ */
+function classifyDeferredCoverage(
+	reason: string,
+): DeferredCoverageOwed | undefined {
+	if (reason === IN_FLIGHT_REASON) return "in-flight";
+	if (
+		reason.includes("deferred") &&
+		reason.endsWith("(diagnostics are incomplete)")
+	)
+		return "deferred-servers";
+	return undefined;
 }
 
 interface LspRecord {
@@ -803,6 +834,8 @@ export interface PersistedWidgetState {
 		uncheckedReason?: string;
 		/** #5287: absent in a snapshot older than the field, which reads as coverable. */
 		uncheckedInapplicable?: true;
+		/** #6146 r3: absent in an older snapshot; re-classified from the reason on import. */
+		deferredCoverageOwed?: DeferredCoverageOwed;
 		touchedAt: number;
 	}>;
 }
@@ -828,6 +861,9 @@ export function exportWidgetState(): PersistedWidgetState {
 				uncheckedReason: rec.uncheckedReason,
 			}),
 			...(rec.uncheckedInapplicable && { uncheckedInapplicable: true }),
+			...(rec.deferredCoverageOwed !== undefined && {
+				deferredCoverageOwed: rec.deferredCoverageOwed,
+			}),
 			touchedAt: rec.touchedAt,
 		})),
 	};
@@ -977,6 +1013,12 @@ export function importWidgetState(
 				uncheckedReason: f.uncheckedReason,
 				...(f.uncheckedInapplicable === true && {
 					uncheckedInapplicable: true,
+				}),
+				...((f.deferredCoverageOwed ??
+					classifyDeferredCoverage(f.uncheckedReason)) !== undefined && {
+					deferredCoverageOwed:
+						f.deferredCoverageOwed ??
+						classifyDeferredCoverage(f.uncheckedReason),
 				}),
 			}),
 			touchedAt: recordTouchedAt,
@@ -1206,10 +1248,14 @@ export function recordDiagnostics(
 	if (unchecked === undefined) {
 		delete rec.uncheckedReason;
 		delete rec.uncheckedInapplicable;
+		delete rec.deferredCoverageOwed;
 	} else {
 		rec.uncheckedReason = unchecked.reason;
 		if (unchecked.inapplicable) rec.uncheckedInapplicable = true;
 		else delete rec.uncheckedInapplicable;
+		const owed = classifyDeferredCoverage(unchecked.reason);
+		if (owed === undefined) delete rec.deferredCoverageOwed;
+		else rec.deferredCoverageOwed = owed;
 	}
 	commitDiagnostics(
 		rec,
@@ -1750,6 +1796,14 @@ export function recordDeferredRunnerOutcome(
 	options: {
 		replaceRunnerRows?: boolean;
 		answeredServerIds?: readonly string[] | undefined;
+		/** Servers the run left unconfirmed/deferred: their rows stand (gate mirror). */
+		unconfirmedServerIds?: readonly string[] | undefined;
+		/** Findings the run observed but withheld from delivery (gate mirror). */
+		outOfEditScope?: readonly RawWidgetDiagnostic[] | undefined;
+		/** Set the owed-coverage data when renaming the reason (incomplete coverage). */
+		owedCoverage?: DeferredCoverageOwed | undefined;
+		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
+		finishSnapshot?: boolean;
 	} = {},
 ): boolean {
 	const key = fileMapKey(filePath);
@@ -1760,9 +1814,14 @@ export function recordDeferredRunnerOutcome(
 	if (unchecked === "clear") {
 		delete rec.uncheckedReason;
 		delete rec.uncheckedInapplicable;
+		delete rec.deferredCoverageOwed;
 	} else if (unchecked !== "keep") {
+		// Renaming the displayed cause preserves the owed-coverage data
+		// unless the caller states a new obligation (F2).
 		rec.uncheckedReason = unchecked.reason;
 		delete rec.uncheckedInapplicable;
+		if (options.owedCoverage !== undefined)
+			rec.deferredCoverageOwed = options.owedCoverage;
 	}
 	// Thread 5: stamp the settled runner's identity on its incoming rows so
 	// the next settle of this runner matches them by identity.
@@ -1772,17 +1831,45 @@ export function recordDeferredRunnerOutcome(
 		observedTs,
 	);
 	const answered = new Set(options.answeredServerIds ?? []);
+	const unconfirmed = new Set(options.unconfirmedServerIds ?? []);
+	const stillObserved = new Set(
+		(options.outOfEditScope ?? []).map(
+			(d) =>
+				`${foldedFindingIdentity({ ...d, message: d.message ?? "" })}@${d.line ?? "?"}`,
+		),
+	);
 	const ownsRow = (d: WidgetDiagnostic): boolean =>
 		d.runnerId !== undefined
 			? d.runnerId === runnerId
 			: d.tool === runnerId || d.serverId === runnerId;
+	// D4r8z: an incoming row supersedes a preserved copy of the same finding
+	// at the same place (count-aware), so a re-report never duplicates.
+	const incomingLeft = new Map<string, number>();
+	for (const d of incoming) {
+		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
+		incomingLeft.set(k, (incomingLeft.get(k) ?? 0) + 1);
+	}
 	const preserved = rec.allDiagnostics.filter((d) => {
-		if (options.replaceRunnerRows === false) {
-			// Thread 4: no verdict covers these rows; only a server the
-			// result names as answered has its rows retired.
-			return !(d.serverId !== undefined && answered.has(d.serverId));
+		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
+		const left = incomingLeft.get(k) ?? 0;
+		if (left > 0) {
+			incomingLeft.set(k, left - 1);
+			return false;
 		}
-		return !ownsRow(d);
+		if (options.replaceRunnerRows === false) {
+			// Thread 4 + gate mirror: no verdict covers these rows; only this
+			// runner's row of a server the result names as answered retires.
+			return !(
+				ownsRow(d) &&
+				d.serverId !== undefined &&
+				answered.has(d.serverId)
+			);
+		}
+		if (!ownsRow(d)) return true;
+		// D4r8i/D4r8K + gate mirror: rows of unconfirmed servers and rows the
+		// run still observes outside the edit scope stand.
+		if (d.serverId !== undefined && unconfirmed.has(d.serverId)) return true;
+		return stillObserved.has(k);
 	});
 	commitDiagnostics(
 		rec,
@@ -1790,6 +1877,7 @@ export function recordDeferredRunnerOutcome(
 		[...incoming, ...preserved],
 		observedTs,
 		key,
+		{ keepUnfinished: options.finishSnapshot === false },
 	);
 	return true;
 }
@@ -1798,6 +1886,14 @@ export function recordDeferredRunnerOutcome(
  * the turn-end fold asks which reason a settle may clear before clearing). */
 export function getWidgetUncheckedReason(filePath: string): string | undefined {
 	return files.get(fileMapKey(filePath))?.uncheckedReason;
+}
+
+/** The record's owed deferred coverage as data (round 3, F2) — the fold reads
+ * this, never the displayed reason text. */
+export function getWidgetDeferredCoverageOwed(
+	filePath: string,
+): DeferredCoverageOwed | undefined {
+	return files.get(fileMapKey(filePath))?.deferredCoverageOwed;
 }
 
 /**
