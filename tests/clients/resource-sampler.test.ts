@@ -723,6 +723,8 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			// The large inherited counter delta belongs to the predecessor. A
 			// replacement starts at zero instead of appearing busy.
 			expect(replacement.get(111)?.cpuPercent).toBe(0);
+			expect(__cpuHistoryHasForTests(111, "2026-08-30T00:00:00Z")).toBe(false);
+			expect(__cpuHistoryHasForTests(111, "2026-08-30T00:01:00Z")).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
