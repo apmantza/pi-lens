@@ -102,6 +102,14 @@ export interface PendingAuxCoverageEntry {
 	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
 	role?: PendingLateRole;
 	/**
+	 * #6094 CR: the producing session (pi session id, the form turn-end
+	 * snapshots filter by). A primary pair is delivered and recorded for
+	 * this session, never for whichever session's turn end drains first.
+	 * Absent on pre-fix marks and on auxiliary scans (whose producers pass
+	 * none); consumers fall back to their own session then.
+	 */
+	sessionId?: string;
+	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
 	 * would predate it). The turn-end gate stats the file against
@@ -264,6 +272,7 @@ export function markPendingAuxiliaryCoverage(
 	rearmCount?: number,
 	backlog?: AuxPublicationBacklog,
 	role?: PendingLateRole,
+	sessionId?: string,
 ): void {
 	for (const serverId of serverIds) {
 		const key = pairKey(filePath, serverId);
@@ -286,12 +295,16 @@ export function markPendingAuxiliaryCoverage(
 							...((role ?? existing.role)
 								? { role: role ?? existing.role }
 								: {}),
+							...((sessionId ?? existing.sessionId)
+								? { sessionId: sessionId ?? existing.sessionId }
+								: {}),
 							...(backlog && { backlog }),
 						}
 					: {
 							filePath,
 							serverId,
 							...(existing.role ? { role: existing.role } : {}),
+							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -308,11 +321,14 @@ export function markPendingAuxiliaryCoverage(
 						serverId,
 						markedAtMs,
 						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
 						...(backlog && { backlog }),
 					}
 				: {
 						filePath,
 						serverId,
+						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
@@ -334,6 +350,9 @@ export function rearmPendingAuxiliaryCoverage(
 	rearmedAtMs: number = Date.now(),
 ): void {
 	const nextCount = (pair.rearmCount ?? 0) + 1;
+	// CR: role and producing session travel with the pair across the drain;
+	// a drained primary pair re-armed without them read as an auxiliary pair
+	// of no session.
 	markPendingAuxiliaryCoverage(
 		pair.filePath,
 		[pair.serverId],
@@ -341,6 +360,8 @@ export function rearmPendingAuxiliaryCoverage(
 		rearmedAtMs,
 		nextCount,
 		pair.backlog,
+		pair.role,
+		pair.sessionId,
 	);
 }
 
@@ -357,6 +378,7 @@ export function markPendingLatePrimaryCoverage(
 	serverIds: readonly string[],
 	markedAtMs: number = Date.now(),
 	backlog?: AuxPublicationBacklog,
+	sessionId?: string,
 ): void {
 	markPendingAuxiliaryCoverage(
 		filePath,
@@ -366,6 +388,7 @@ export function markPendingLatePrimaryCoverage(
 		undefined,
 		backlog,
 		"primary",
+		sessionId,
 	);
 }
 
@@ -399,6 +422,24 @@ export function clearPendingAuxiliaryCoverage(
 	serverId: string,
 ): void {
 	pending.delete(pairKey(filePath, serverId));
+}
+
+/**
+ * CR: remove the pair only when the stored entry is still the snapshot the
+ * caller judged (same `markedAtMs`). A producer re-mark during the
+ * caller's await moves the baseline; clearing by key alone would delete
+ * that newer pair and lose its late answer.
+ *
+ * @returns whether an entry was removed.
+ */
+export function clearPendingAuxiliaryPairIfMarkedAt(
+	filePath: string,
+	serverId: string,
+	markedAtMs: number,
+): boolean {
+	const key = pairKey(filePath, serverId);
+	if (pending.get(key)?.markedAtMs !== markedAtMs) return false;
+	return pending.delete(key);
 }
 
 /**

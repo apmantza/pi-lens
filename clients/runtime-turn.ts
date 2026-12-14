@@ -202,6 +202,7 @@ import {
 } from "./dispatch/finding-policy.js";
 import { detectFileRole } from "./file-role.js";
 import {
+	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
 	recordDeferredRunnerBlockers,
 	recordLatePrimaryBlockers,
@@ -2168,6 +2169,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			selfUnverifiable: blockerFreshness.selfUnverifiable,
 			hashBudgetExhausted: blockerFreshness.hashBudgetExhausted,
 		},
+	});
+
+	// CR J3: reconcile late primary answers into the blocker map AFTER the
+	// freshness sweep but BEFORE the replay snapshot below — a blocker
+	// recorded only by the drain after the snapshot reached the message as
+	// advisory text while the persisted record claimed no blocker, and one
+	// recorded before the sweep was demoted stale by it (its baseline is the
+	// pair's mark, which predates the edit the answer judges). The absorb
+	// freshness-gates its own answers against the pair baseline instead.
+	await bounded(absorbLatePrimaryBlockers(runtime, cwd, sessionId), {
+		ms: HOOK_WALL_BUDGET_MS.turn_end,
+		signal: deps.signal,
+		hook: "turn_end",
+		label: "late-primary-absorb",
 	});
 
 	// Re-surface inline blockers from this turn that the agent didn't fix.
@@ -6221,6 +6236,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					{
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
+						progressActive?: boolean;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6281,6 +6297,20 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// #6094: a primary pair rides this same drain; the role routes
 					// wording, the blocker recording, and the aux-only branches.
 					const isPrimaryPair = pair.role === "primary";
+					// CR J9: another session's primary pair is not this turn's to
+					// consume — re-arm it for its producing session's turn end. The
+					// draining turn's session is its deps id, else the coordinator's
+					// telemetry identity (the form `turnSessionId` uses above).
+					const drainSessionId = sessionId ?? runtime.telemetrySessionId;
+					if (
+						isPrimaryPair &&
+						pair.sessionId !== undefined &&
+						drainSessionId !== undefined &&
+						pair.sessionId !== drainSessionId
+					) {
+						if (canRearmPendingAuxiliary(pair)) rearmLateAux(pair);
+						continue;
+					}
 					const cachedEntry = cached.get(pair.serverId);
 					if (cachedEntry === undefined) {
 						// No live client for this server any more — best-effort probe,
@@ -6339,7 +6369,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					if (
 						cachedEntry.publishedAt === undefined ||
 						cachedEntry.publishedAt <= pair.markedAtMs ||
-						backlogPending
+						backlogPending ||
+						// CR Jh: an empty answer under active progress is the
+						// provisional native pull — still waiting, never clean.
+						(isPrimaryPair &&
+							cachedEntry.progressActive === true &&
+							rawDiags.length === 0)
 					) {
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
@@ -6533,10 +6568,19 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							lateAuxContent !== undefined
 								? Buffer.from(lateAuxContent)
 								: undefined,
-							turnStateSessionId,
+							pair.sessionId ?? drainSessionId,
 						);
 					}
-					const lines = lateAuxKept.map(
+					// CR J3: the replay above delivers blocking survivors; a
+					// primary pair's advisory carries only the rest.
+					const advisoryKept = isPrimaryPair
+						? lateAuxKept.filter((f) => f.semantic !== "blocking")
+						: lateAuxKept;
+					if (isPrimaryPair && advisoryKept.length === 0) {
+						lateAuxAnswered += 1;
+						continue;
+					}
+					const lines = advisoryKept.map(
 						(f) =>
 							`  ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
 					);

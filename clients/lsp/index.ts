@@ -825,6 +825,11 @@ export interface LSPTouchFileOptions {
 	 */
 	readStamp?: number | undefined;
 	/**
+	 * #6094 CR: the producing pi session for a late-primary pair this touch
+	 * marks, so turn end delivers and records it for that session.
+	 */
+	sessionId?: string;
+	/**
 	 * #645: per-sweep gate (see `createSweepIndexGate`/`SweepIndexGate`) that
 	 * lets a `workspaceIndexing`-strategy server (e.g. marksman) pay its full
 	 * `aggregateWaitMs` wait only once per `runWorkspaceDiagnostics` sweep
@@ -3718,6 +3723,8 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				/** CR Jh: the entry was answered while deferred-check progress was active. */
+				progressActive?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3730,6 +3737,7 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				progressActive?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3767,6 +3775,9 @@ export class LSPService {
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
 				publishedAt: unattributed ? undefined : entry?.ts,
+				// CR: an empty entry under active progress is the provisional
+				// native pull, not the deferred check's completion.
+				progressActive: client.hasActiveProgress?.() === true,
 			});
 		}
 		return out;
@@ -7512,6 +7523,7 @@ export class LSPService {
 						[entry.info.id],
 						startedAt,
 						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
 					);
 				}
 			}

@@ -44,7 +44,7 @@ import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import {
-	clearPendingAuxiliaryCoverage,
+	clearPendingAuxiliaryPairIfMarkedAt,
 	peekPendingLatePrimaryCoverage,
 } from "./lsp/pending-aux-coverage.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -302,10 +302,20 @@ export function recordLatePrimaryBlockers(
 	bytes: Buffer | undefined,
 	sessionId?: string,
 ): number {
+	// CR: cached LSP diagnostics carry no serverId, so stamp the publishing
+	// server beside runnerId. Without it the dispatcher's inconclusive
+	// (runner, server) pair matches neither field and the carried row can
+	// vanish without a clean observation retiring it.
 	const blocking = stampLineHashes(
 		survivors.flatMap((d) =>
 			d.semantic === "blocking"
-				? [{ ...d, runnerId: d.runnerId ?? serverId }]
+				? [
+						{
+							...d,
+							runnerId: d.runnerId ?? serverId,
+							serverId: d.serverId ?? serverId,
+						},
+					]
 				: [],
 		),
 		bytes?.toString("utf-8"),
@@ -335,6 +345,12 @@ export function recordLatePrimaryBlockers(
 interface LatePrimaryProbeResult {
 	diags: { range?: { start?: { line?: number } } }[];
 	publishedAt?: number;
+	/**
+	 * CR: the cached empty answer was given while the server's deferred
+	 * check was still running (its `$/progress` token active), so it is
+	 * provisional and retires nothing.
+	 */
+	progressActive?: boolean;
 }
 interface LatePrimaryProbeService {
 	readCachedDiagnosticsForServers(
@@ -357,13 +373,28 @@ interface LatePrimaryProbeService {
 export async function absorbLatePrimaryBlockers(
 	runtime: RuntimeCoordinator,
 	cwd: string,
-): Promise<Pick<DeferredBlockerRecording, "recorded" | "retired">> {
+	/** The absorbing session; a pair's producing session wins per pair. */
+	sessionId?: string,
+): Promise<
+	Pick<DeferredBlockerRecording, "recorded" | "retired"> & {
+		retiredFiles: string[];
+	}
+> {
 	const pairs = peekPendingLatePrimaryCoverage();
-	if (pairs.length === 0) return { recorded: 0, retired: 0 };
+	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const service = peekOwnedLspService<LatePrimaryProbeService>();
-	if (!service) return { recorded: 0, retired: 0 };
+	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
 	let recorded = 0;
 	let retired = 0;
+	const retiredFiles: string[] = [];
+	const noteRetired = (filePath: string, count: number) => {
+		if (count <= 0) return;
+		retired += count;
+		// CR: retirement must refresh the gate latch, as
+		// `retireSettledRunnerBlockers` does, or the memo keeps refusing.
+		runtime.updateGitGuardStatus(false, "");
+		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
+	};
 	const byFile = new Map<string, typeof pairs>();
 	for (const pair of pairs) {
 		const list = byFile.get(pair.filePath);
@@ -385,14 +416,27 @@ export async function absorbLatePrimaryBlockers(
 			if (!entry || entry.publishedAt === undefined) continue;
 			if (entry.publishedAt <= pair.markedAtMs) continue;
 			const bytes = readBytes(filePath);
+			// CR: an empty answer given under active progress is the
+			// provisional native pull, not the deferred check's completion.
+			// It retires nothing and keeps the pair for the real publish.
+			if (entry.diags.length === 0 && entry.progressActive === true) continue;
 			if (entry.diags.length === 0) {
-				retired += runtime.retireUnobservedRunnerBlockers(filePath, {
-					runnerId: pair.serverId,
-					observed: [],
-					markedAtMs: pair.markedAtMs,
-					sha256: bytes ? hashContentBytes(bytes) : undefined,
-				});
-				clearPendingAuxiliaryCoverage(filePath, pair.serverId);
+				noteRetired(
+					filePath,
+					runtime.retireUnobservedRunnerBlockers(filePath, {
+						runnerId: pair.serverId,
+						observed: [],
+						markedAtMs: pair.markedAtMs,
+						sha256: bytes ? hashContentBytes(bytes) : undefined,
+					}),
+				);
+				// CR: clear only the snapshot judged; a pair re-marked during
+				// the probe await keeps its newer baseline.
+				clearPendingAuxiliaryPairIfMarkedAt(
+					filePath,
+					pair.serverId,
+					pair.markedAtMs,
+				);
 				continue;
 			}
 			const converted = convertLspDiagnostics(
@@ -424,10 +468,33 @@ export async function absorbLatePrimaryBlockers(
 				kept,
 				pair.markedAtMs,
 				bytes,
+				pair.sessionId ?? sessionId,
+			);
+			// CR: a conclusive current answer reconciles every row this server
+			// recorded — a warning-only repair retires errors it no longer
+			// reports instead of leaving them latched forever.
+			noteRetired(
+				filePath,
+				runtime.retireUnobservedRunnerBlockers(filePath, {
+					runnerId: pair.serverId,
+					observed: kept.flatMap((d) =>
+						d.semantic === "blocking"
+							? [
+									{
+										...d,
+										runnerId: d.runnerId ?? pair.serverId,
+										serverId: d.serverId ?? pair.serverId,
+									},
+								]
+							: [],
+					),
+					markedAtMs: pair.markedAtMs,
+					sha256: bytes ? hashContentBytes(bytes) : undefined,
+				}),
 			);
 		}
 	}
-	return { recorded, retired };
+	return { recorded, retired, retiredFiles };
 }
 
 function readBytes(filePath: string): Buffer | undefined {
