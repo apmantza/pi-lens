@@ -93,7 +93,7 @@ export interface ProcessUsage {
 
 /**
  * PURE BFS over a (pid, parentPid) snapshot: every live descendant of
- * `rootPid`, however deep. Split out from `findDescendantPidsWindows` so the
+ * `rootPid`, however deep. Split out from Windows tree sampling so the
  * tree-walk itself is unit-testable with a fake pid/ppid table — no real CIM
  * query/spawn involved (mirrors clients/instance-reaper.ts's pure/impure
  * split). Cycle-guarded (`visited`) in case a malformed/racy snapshot ever
@@ -124,60 +124,6 @@ export function walkDescendantPids(
 		}
 	}
 	return descendants;
-}
-
-/**
- * Windows-only descendant-pid resolution (best-effort; `[]` on any failure).
- *
- * WHY THIS EXISTS: `clients/safe-spawn.ts` spawns with `shell: true` on
- * Windows (needed for `.cmd`-shimmed tools like pyright/biome — see its
- * `buildWindowsShellCommand` docstring), so `child.pid` there is `cmd.exe`'s
- * pid, not the real tool's. `cmd.exe` itself does almost no work — sampling
- * only its pid would report ~0% CPU / minimal RSS for the entire spawn,
- * which is a misleading answer on the platform this repo primarily runs on.
- * Resolving the live descendant tree (cmd.exe's children, and THEIR
- * children — covers e.g. `npx` re-spawning `node`) via one CIM query per poll
- * tick lets the sampler aggregate the pids that are actually doing the work.
- * Mirrors the identity-verification CIM queries in clients/instance-reaper.ts.
- */
-async function findDescendantPidsWindows(
-	rootPid: number,
-): Promise<number[] | null> {
-	if (!runningOnWindows() || !Number.isFinite(rootPid) || rootPid <= 0)
-		return [];
-	// One query pulls every process's (pid, parentPid) pair; walk the BFS in
-	// JS rather than issuing N queries for N tree levels. The listing itself is
-	// the shared seam (#2443), which also supplies the fire-and-forget spawn
-	// rails this call has always needed (#1155): the child AND its piped stdout
-	// are unref'd, so this one-shot query can never keep a settled
-	// `pi --print` process alive past its own close, and a scanner child that
-	// blows the timeout is tree-killed and verified rather than abandoned. The
-	// result status keeps a failed query distinct from a successful empty
-	// process table.
-	const result = await queryProcessTable(
-		{ fields: ["pid", "ppid"] },
-		{
-			timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
-			onTimeout: (child) =>
-				terminateScannerChild(child, {
-					kind: "resource-sampler-scanner-escalated",
-					timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
-				}),
-		},
-	);
-	if (result.status !== "ok") {
-		recordQueryFailure(
-			"windows-descendant-process-table",
-			result.status,
-			result.exitCode,
-		);
-		return null;
-	}
-
-	return walkDescendantPids(
-		rootPid,
-		result.rows.map((row) => [row.pid, row.ppid] as [number, number]),
-	);
 }
 
 /**
@@ -220,7 +166,7 @@ export function __windowsCpuHistoryHasForTests(
 
 /**
  * Windows-only CPU%/RSS sampling through the FULLY GUARDED process-table
- * seam (mirrors `findDescendantPidsWindows`): a synchronous throw from
+ * seam: a synchronous throw from
  * `spawn` (the `spawn UNKNOWN` crash vector, #620), a `child` `error` event,
  * or a non-zero/garbage exit all resolve to an errored/absent map — this
  * function can NEVER throw or reject. Deliberately does NOT call `pidusage`,
@@ -236,14 +182,20 @@ export function __windowsCpuHistoryHasForTests(
  * process's CPU baseline.
  */
 async function sampleProcessesWindows(
-	valid: number[],
+	target: { pids: number[] } | { rootPid: number },
 ): Promise<Map<number, ProcessUsage> | null> {
 	const samples = new Map<number, ProcessUsage>();
-	if (valid.length === 0) return samples;
+	const fields = [
+		"pid",
+		"rssBytes",
+		"cpuKernel100ns",
+		"cpuUser100ns",
+		"startedAt",
+	] as const;
 
-	// pids are pre-validated finite positive integers, and the seam validates
-	// them again before they reach the query text, so the filter is
-	// injection-safe. The seam also supplies the fire-and-forget spawn rails
+	// Tree reads project usage alongside parent PIDs in one snapshot. Explicit
+	// PID reads still narrow the query at the source. The shared query supplies
+	// fire-and-forget spawn rails
 	// (#1155: the child and its piped stdout are unref'd, so this one-shot
 	// query cannot keep a settled `pi --print` alive past its own close) and
 	// absorbs every failure mode this function used to guard inline — a
@@ -251,16 +203,12 @@ async function sampleProcessesWindows(
 	// async `error` event, a timeout, or a non-zero exit — reporting each
 	// through `status` rather than as an indistinguishable empty table.
 	const query = await queryProcessTable(
-		{
-			fields: [
-				"pid",
-				"rssBytes",
-				"cpuKernel100ns",
-				"cpuUser100ns",
-				"startedAt",
-			],
-			filter: { column: "ProcessId", op: "eq", values: valid },
-		},
+		"rootPid" in target
+			? { fields: [...fields, "ppid"] }
+			: {
+					fields,
+					filter: { column: "ProcessId", op: "eq", values: target.pids },
+				},
 		{
 			timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
 			onTimeout: (child) =>
@@ -271,14 +219,31 @@ async function sampleProcessesWindows(
 		},
 	);
 	if (query.status !== "ok") {
-		recordQueryFailure("windows-process-table", query.status, query.exitCode);
+		recordQueryFailure(
+			"rootPid" in target
+				? "windows-descendant-process-table"
+				: "windows-process-table",
+			query.status,
+			query.exitCode,
+		);
 		return null;
 	}
 	try {
+		const selected =
+			"rootPid" in target
+				? new Set([
+						target.rootPid,
+						...walkDescendantPids(
+							target.rootPid,
+							query.rows.map((row) => [row.pid, row.ppid]),
+						),
+					])
+				: null;
 		const now = Date.now();
 		const seen = new Set<number>();
 		for (const row of query.rows) {
 			const pid = row.pid;
+			if (selected && !selected.has(pid)) continue;
 			const workingSet = row.rssBytes;
 			const kernel100ns = row.cpuKernel100ns;
 			const user100ns = row.cpuUser100ns;
@@ -369,7 +334,7 @@ export async function sampleProcesses(
 
 	if (runningOnWindows()) {
 		// Fully guarded; cannot throw/reject.
-		return await sampleProcessesWindows(valid);
+		return await sampleProcessesWindows({ pids: valid });
 	}
 
 	try {
@@ -499,14 +464,9 @@ export async function sampleProcessTreeCpuPercent(
 		measured: boolean;
 	} | null> => {
 		try {
-			const descendants = runningOnWindows()
-				? await findDescendantPidsWindows(targetPid)
-				: [];
-			if (descendants === null) return null;
-			const pids = runningOnWindows()
-				? [targetPid, ...descendants]
-				: [targetPid];
-			const usageByPid = await sampleProcesses(pids);
+			const usageByPid = runningOnWindows()
+				? await sampleProcessesWindows({ rootPid: targetPid })
+				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return null;
 			const targetUsage = usageByPid.get(targetPid);
 			if (!targetUsage) return { cpuPercent: 0, measured: false };
@@ -597,15 +557,14 @@ const SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER = 16;
  * Windows note: `clients/safe-spawn.ts` spawns with `shell: true` on Windows,
  * so `pid` here is `cmd.exe`'s pid, not the real tool's — sampling it alone
  * would report near-zero usage for the whole invocation. Each Windows tick
- * resolves `pid`'s live descendant tree (`findDescendantPidsWindows`) and
- * sums usage across `pid` + every descendant, so a `node`/`npx`-wrapped tool
+ * resolves `pid`'s live descendant tree and its usage from one CIM snapshot,
+ * then sums usage across `pid` + every descendant, so a `node`/`npx`-wrapped tool
  * (or one that re-execs itself) is actually captured. POSIX spawns are
  * unwrapped (`shell: false`), so `pid` there is already the real tool.
  *
  * ## Backpressure: three bounds, three axes (#2968, external report)
  *
- * A Windows tick is not free — it is TWO `powershell.exe` CIM queries (the
- * descendant walk plus the usage read), and a query that blows
+ * A Windows tick starts a `powershell.exe` CIM query, and a query that blows
  * `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS` adds a `taskkill.exe`. With a `setInterval`
  * that neither waited for its own tick nor ever expired, four children that
  * hung for 5-6 hours left 234 live `powershell.exe`/`taskkill.exe` processes
@@ -614,7 +573,7 @@ const SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER = 16;
  *
  * 1. CONCURRENCY — a tick never starts while the previous one is unsettled
  *    (`inFlight`). The old `setInterval` fired regardless, so a query slower
- *    than the interval stacked one more pair of children every tick.
+ *    than the interval stacked more scanner children every tick.
  * 2. RATE — past `SPAWN_SAMPLE_FULL_RATE_TICKS` the delay doubles per tick up
  *    to `SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER × intervalMs`. The short
  *    interval exists to catch short-lived children; a 180s runner (the
@@ -654,14 +613,9 @@ export function startSpawnUsageSampler(
 	const tick = async () => {
 		if (stopped) return;
 		try {
-			const descendants = runningOnWindows()
-				? await findDescendantPidsWindows(targetPid)
-				: [];
-			if (descendants === null) return;
-			const pids = runningOnWindows()
-				? [targetPid, ...descendants]
-				: [targetPid];
-			const usageByPid = await sampleProcesses(pids);
+			const usageByPid = runningOnWindows()
+				? await sampleProcessesWindows({ rootPid: targetPid })
+				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return;
 			if (stopped || usageByPid.size === 0) return;
 			let rssBytes = 0;
@@ -711,9 +665,8 @@ export function startSpawnUsageSampler(
 		}
 		tickCount++;
 		if (inFlight) {
-			// CONCURRENCY bound: the previous tick's process-table queries have
-			// not settled, so starting another would stack a second set of
-			// children on top of them (#2968's Windows pile-up).
+			// CONCURRENCY bound: the previous tick has not settled, so starting
+			// another could stack scanner children (#2968's Windows pile-up).
 			incrementDegradationCount({
 				kind: "resource-sampler-tick-overlapped",
 				subject: SPAWN_SAMPLER_LEDGER_SUBJECT,

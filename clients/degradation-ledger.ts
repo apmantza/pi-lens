@@ -2116,9 +2116,9 @@ export type DegradationKind =
 	| "resource-sampler-scanner-escalated"
 	/**
 	 * `resource-sampler-tick-overlapped`: #2968: a `startSpawnUsageSampler` poll tick was SKIPPED because the
-	 * previous tick's process-table queries had not settled yet. Before the
+	 * previous tick's process-table query had not settled yet. Before the
 	 * in-flight guard the tick fired anyway, so on Windows — where one tick is
-	 * two `powershell.exe` CIM queries plus, past the query timeout, a
+	 * a `powershell.exe` CIM query plus, past the query timeout, a
 	 * `taskkill.exe` — every slow query stacked another set of children on the
 	 * host (the external report measured 234 of them). A skip means sampling
 	 * resolution was lost, which #1863's "a failed query must not read as an
