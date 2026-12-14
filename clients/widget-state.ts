@@ -986,6 +986,11 @@ export function importWidgetState(
 		// the record-tier classifier, the footer) trusts `diagnosticCounts`, not a
 		// live re-scan of the entries, so a derived count out of sync with its own
 		// entries is silently wrong everywhere at once.
+		const importedOwed =
+			typeof f.uncheckedReason === "string"
+				? (f.deferredCoverageOwed ??
+					classifyDeferredCoverage(f.uncheckedReason))
+				: undefined;
 		const migratedAllDiagnostics = migrateEntryStamps(
 			f.allDiagnostics,
 			recordTouchedAt,
@@ -1014,11 +1019,8 @@ export function importWidgetState(
 				...(f.uncheckedInapplicable === true && {
 					uncheckedInapplicable: true,
 				}),
-				...((f.deferredCoverageOwed ??
-					classifyDeferredCoverage(f.uncheckedReason)) !== undefined && {
-					deferredCoverageOwed:
-						f.deferredCoverageOwed ??
-						classifyDeferredCoverage(f.uncheckedReason),
+				...(importedOwed !== undefined && {
+					deferredCoverageOwed: importedOwed,
 				}),
 			}),
 			touchedAt: recordTouchedAt,
