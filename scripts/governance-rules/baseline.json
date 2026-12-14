@@ -2,9 +2,24 @@
 	"_comment": "Governance baseline (#4865). Each row is a known member with the reason it stays. Regenerate with `npm run astgrep:governance:update-baseline`; a new row is written with an empty reason and the scan refuses it until the reason is filled in. Prefer fixing the member.",
 	"allowed": [
 		{
+			"signature": "turn-count-wait::tests/clients/background-write-drains.test.ts::180566965726#0",
+			"head": "for (let turn = 0; turn < 3; turn += 1)",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/debug-handles.test.ts::a3d9de64574d#0",
 			"head": "for (let i = 0; i < 50; i++) {",
 			"reason": "real I/O behind an async read: waitFor takes a synchronous read, so the move needs an async-read form of waitFor, more than one line. Shape-86 member, follow-up."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/dispatch/runner-collect-later.test.ts::97785296069d#0",
+			"head": "for (let i = 0; i < 5; i++)",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/dispatch/runner-timeout.test.ts::8928d0ce41d6#0",
+			"head": "for (let i = 0; i < 10; i++) {",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/instance-reaper-prune-concurrency.test.ts::d87f0b973458#0",
@@ -17,9 +32,39 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/jscpd-client.test.ts::d2e3c83cace3#0",
+			"head": "for (let turn = 0; turn < 200; turn++)",
+			"reason": "helper drain for a mocked spawn (#5885 pure-flush): enough setImmediate turns for an unheld drain to return; the spawn is a mock, no real I/O."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/client-registry-direct.test.ts::14264f4b7a38#0",
+			"head": "for (let turn = 0; turn < 50; turn++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/client-registry-direct.test.ts::14264f4b7a38#1",
+			"head": "for (let turn = 0; turn < 50; turn++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/client-registry-direct.test.ts::14264f4b7a38#2",
+			"head": "for (let turn = 0; turn < 50; turn++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/client-registry-direct.test.ts::14264f4b7a38#3",
+			"head": "for (let turn = 0; turn < 50; turn++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/lsp/client-registry-direct.test.ts::fff437d36942#0",
 			"head": "for (let turn = 0; turn < 200 && !f.registry.inFlight.has(f.key); turn++) {",
 			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/created-module-project-refresh-5835.test.ts::c9974967ea00#0",
+			"head": "for (let tick = 0; tick < 3; tick++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/lsp/notify-queue-properties.test.ts::39f94fee6b2f#0",
@@ -27,9 +72,24 @@
 			"reason": "each round awaits the scheduler's real waitIdle() (a settled promise per round, not a yield); the count caps re-armed rounds of a property run. Drive loop, false positive."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/lsp/push-wait-shutdown-cancel.test.ts::d727121a4cbb#0",
+			"head": "for (let turn = 0; turn < 5; turn++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/refresh-and-sync-kind.test.ts::034066e1a895#0",
+			"head": "for (let i = 0; i < DOC_COUNT * 2 + 8; i++) {",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/lsp/refresh-and-sync-kind.test.ts::0fe82b7ed966#0",
 			"head": "for (let tick = 0; tick < DOC_COUNT * 4 + 20; tick++) {",
 			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/lsp/refresh-and-sync-kind.test.ts::b6101c4fd037#0",
+			"head": "for (let i = 0; i < DOC_COUNT + 4; i++) {",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/lsp/refresh-and-sync-kind.test.ts::f686cdb95e44#0",
@@ -57,6 +117,11 @@
 			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched. The file runs under fake timers, so a real-clock waitFor would also never time out."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/lsp/service-race.test.ts::f24fb38367a5#0",
+			"head": "for (let i = 0; i < turns; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/lsp/service-runtime-exit-breaker.test.ts::034adfbca58a#0",
 			"head": "for (let cycle = 0; cycle < MAX_CYCLES; cycle++) {",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
@@ -72,9 +137,19 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/lsp/spawn-record-truth.test.ts::9c692165c280#0",
+			"head": "for (let i = 0; i < 12; i++) {",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/observed-mutation-net.test.ts::c04f8878580f#0",
 			"head": "for (",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/package-manager.test.ts::0003ddd4e019#0",
+			"head": "for (let turn = 0; turn < 5; turn++)",
+			"reason": "negative gate drain (#5885 pure-flush): a few macrotask turns prove the gated mock drain is still held; no real I/O is awaited."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/project-changes-seq-properties.test.ts::8276c88a26e8#0",
@@ -87,9 +162,49 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/runtime-session-sequence-read-budget.test.ts::83e96977f69d#0",
+			"head": "for (let i = 0; i < 20; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/runtime-session-stale-ctx-scans-4815.test.ts::81fae17b21ef#0",
+			"head": "for (let i = 0; i < 6; i++) {",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/safe-spawn-find-command-crlf.test.ts::9bacbeec79dd#0",
+			"head": "for (let tick = 0; tick < 10; tick += 1) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
 			"signature": "turn-count-wait::tests/clients/session-generation-properties.test.ts::39f94fee6b2f#0",
 			"head": "for (",
 			"reason": "each round awaits the scheduler's real waitIdle() (a settled promise per round, not a yield); the count caps re-armed rounds of a property run. Drive loop, false positive."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/test-utils-drain-jscpd-4505.test.ts::d2e3c83cace3#0",
+			"head": "for (let turn = 0; turn < 200; turn++)",
+			"reason": "helper drain for a mocked spawn (#5885 pure-flush): enough setImmediate turns for a warm drain to finish if nothing holds it; spawn is mocked, no real I/O."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/test-utils.ts::650f8579e552#0",
+			"head": "for (let tick = 0; tick < 3; tick++) {",
+			"reason": "cleanup settle after the awaited background-write drain (#5885 pure-flush): three setImmediate turns let a final queued producer run before cleanup; no I/O awaited on the count."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/tree-sitter-cache.test.ts::69563e0ef817#0",
+			"head": "for (let i = 0; i < 6; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/tree-sitter-client-init.test.ts::69563e0ef817#0",
+			"head": "for (let i = 0; i < 6; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/tree-sitter-shared.test.ts::ea4a48aa9a48#0",
+			"head": "for (let i = 0; i < 8; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		},
 		{
 			"signature": "turn-count-wait::tests/clients/turn-end-cap-consumed-state.test.ts::7a8cfcae984d#0",
@@ -117,6 +232,26 @@
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
 		},
 		{
+			"signature": "turn-count-wait::tests/clients/word-index.test.ts::2de8273376a5#0",
+			"head": "for (let revision = 1; revision <= REVISIONS; revision += 1) {",
+			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/word-index.test.ts::2de8273376a5#1",
+			"head": "for (let revision = 1; revision <= REVISIONS; revision += 1) {",
+			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/word-index.test.ts::a74466d10e7e#0",
+			"head": "for (let id = 0; id < DOCS; id += 1) {",
+			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
+		},
+		{
+			"signature": "turn-count-wait::tests/clients/word-index.test.ts::a74466d10e7e#1",
+			"head": "for (let id = 0; id < DOCS; id += 1) {",
+			"reason": "setImmediate between synchronous in-process document edits so each edit's scheduled repack can run (#5885 pure-flush); the loops count revisions under test, not turns waiting on I/O."
+		},
+		{
 			"signature": "turn-count-wait::tests/fixtures/snapshot-persist/generate-released-writer.mjs::f485b48fda87#0",
 			"head": "for (let i = 0; i < 500; i++) { const st = snap.getProjectSnapshotPersistStateForTests(cwd); if (!st.active && !st.queued) break; await new Promise(r => setTimeout(r, 20)); }",
 			"reason": "fixture generator, run by hand once against a frozen released build to mint the fixture; not a test and not run in CI."
@@ -125,6 +260,16 @@
 			"signature": "turn-count-wait::tests/fixtures/startup-scan/released-4.4.0/generate-released-writer.mjs::8d2ddb3ac5b6#0",
 			"head": "for (let i = 0; i < 500; i++) {",
 			"reason": "fixture generator, run by hand once against the frozen 4.4.0 build to mint the fixture; not a test and not run in CI."
+		},
+		{
+			"signature": "turn-count-wait::tests/index-4484-unfixed-blocker-witness.test.ts::97785296069d#0",
+			"head": "for (let i = 0; i < 5; i++)",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/index-5261-global-bin-prime.test.ts::0811a5973bf2#0",
+			"head": "for (let turn = 0; turn < 200; turn++) await Promise.resolve();",
+			"reason": "negative drain (#5885 pure-flush): microtask turns prove no lookup spawns without a timer; deterministic in-process work, no I/O awaited."
 		},
 		{
 			"signature": "turn-count-wait::tests/scripts/check-shard-verdict.test.ts::8ee60505904f#0",
@@ -137,9 +282,29 @@
 			"reason": "in-process: the condition advances only on in-process work (mocked or gated doubles, no real I/O), so the turn count is the same on a loaded runner. Not load-sensitive; convert to waitFor when the file is next touched."
 		},
 		{
+			"signature": "turn-count-wait::tests/scripts/clean-signal.test.ts::0f851f0502e0#0",
+			"head": "for (let i = 0; i < 6; i++)",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/scripts/mutation-test-selection.test.ts::a9d8a49513c6#0",
+			"head": "for (let turn = 0; turn < 10; turn += 1) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
+		},
+		{
+			"signature": "turn-count-wait::tests/support/perf-harness.test.ts::c6097092530c#0",
+			"head": "for (let i = 0; i < 2000; i++) {",
+			"reason": "subject under measurement (#5885 pure-flush): the loop is the frequently-yielding work whose sync block is measured, not a wait for an event."
+		},
+		{
 			"signature": "turn-count-wait::tests/support/reset-explorer.ts::ea11a0d718f1#0",
 			"head": "for (let target = 0; target < tapPointCount; target += 1) {",
 			"reason": "drive loop, not a wait: each iteration runs the work under test (a turn, a cycle, a build or a run) and the exit is the outcome under test; the count caps the rounds. False positive of the fail-closed rule, which does not classify what a loop awaits."
+		},
+		{
+			"signature": "turn-count-wait::tests/tools/lens-diagnostics.test.ts::456efb3126e5#0",
+			"head": "for (let i = 0; i < 5; i++) await Promise.resolve();",
+			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."
 		}
 	]
 }

@@ -1,7 +1,13 @@
 # A loop that waits by counting turns (shape 86, docs/defect-shapes.md). The
-# rule does not classify what the loop awaits: setImmediate, setTimeout,
-# Promise.resolve, a tick or flush helper and any alias of one look the same.
-# It admits only the known-good forms below and refuses every other spelling.
+# rule does not classify what the loop awaits, except for the pure-flush
+# branch (#5885, clause 4b): a loop whose every await is a syntactic yield
+# (a timer/immediate/nextTick/microtask promise, Promise.resolve, or a
+# fake-timer advance) and that has no exit besides the count. A member
+# helper (`helpers.flush()`) is opaque to that branch — `logger.flush()` is
+# real work — so a pure flush spelled through a member helper, or counted
+# by a for-of over a generated range, stays unseen (residuals, #5885).
+# It admits only the known-good forms below and refuses every other spelling
+# with an exit besides the count.
 id: turn-count-loop
 language: TypeScript
 utils:
@@ -16,6 +22,19 @@ utils:
   logical-test:
     kind: binary_expression
     has: { field: operator, regex: '^(&&|\|\|)$' }
+  # A syntactic yield await: `await null`, `await Promise.resolve(...)`, or
+  # `await new Promise(executor)` whose executor text invokes a macrotask or
+  # microtask scheduler. Opaque helpers and aliases do not match.
+  yield-await:
+    kind: await_expression
+    regex: '^await\s+(?:null|undefined)\s*$|^await\s+\(?\s*(?:globalThis\.)?Promise\.resolve\s*\(|^await\s+new\s+Promise(?:<[^>]*>)?\s*\([\s\S]*\b(?:setTimeout|setImmediate|queueMicrotask|process\.nextTick)\s*\(|^await\s+new\s+Promise(?:<[^>]*>)?\s*\(\s*\(?\w+\)?\s*=>\s*\w+(?:\.\w+)*\s*\(|^await\s+(?:tick|flush|pump|flushMicrotasks|drainMicrotasks|flushAsyncWork)\s*\('
+  fake-advance-await:
+    kind: await_expression
+    has:
+      kind: call_expression
+      has:
+        field: function
+        regex: '^vi\.(advanceTimersByTimeAsync|advanceTimersToNextTimerAsync|runAllTimersAsync|runOnlyPendingTimersAsync)$'
 rule:
   all:
     - any:
@@ -54,7 +73,11 @@ rule:
               field: function
               regex: '^vi\.(advanceTimersByTimeAsync|advanceTimersToNextTimerAsync|runAllTimersAsync|runOnlyPendingTimersAsync)$'
 
-    # 4. an exit besides the count: a poll, not N rounds of work.
+    # 4. an exit besides the count: a poll, not N rounds of work. Clause
+    #    4b (#5885) is the exception: a pure count flush has no exit besides
+    #    the count, but every await it owns is a syntactic yield (or a
+    #    fake-timer advance), so the count is the wait itself. N rounds of
+    #    non-yield work keep no exit and stay admitted.
     - any:
         - has:
             field: condition
@@ -67,6 +90,18 @@ rule:
               - kind: break_statement
               - kind: return_statement
               - kind: throw_statement
+        - all:
+            - has:
+                stopBy: { matches: fn-boundary }
+                matches: yield-await
+            - not:
+                has:
+                  stopBy: { matches: fn-boundary }
+                  kind: await_expression
+                  not:
+                    any:
+                      - matches: yield-await
+                      - matches: fake-advance-await
     # Admitted: a real-clock DEADLINE. The clock must be compared (`<`, `<=`,
     # `>`, `>=`) inside the loop; a clock merely read (a timestamp in a
     # payload or a log line) does not bound the wait and admits nothing.

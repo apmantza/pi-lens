@@ -51,6 +51,23 @@ valid:
   # A deadline on elapsed time: the clock sits inside the compared operand.
   - |
     for (let i = 0; !done && performance.now() - started < budgetMs; i++) await tick();
+  # A pure count loop over fake timers: the count is virtual time (#5885).
+  - |
+    for (let i = 0; i < 100; i += 1) {
+      await vi.advanceTimersByTimeAsync(1);
+    }
+  # A yield nested as an argument to real awaited work is not a yield await:
+  # the outer call is the work (#5885).
+  - |
+    for (let i = 0; i < 10; i++) {
+      await bounded(Promise.resolve(i), { ms: 1000 });
+    }
+  # N rounds of real work beside a yield: not a pure flush (#5885).
+  - |
+    for (let i = 0; i < 10; i++) {
+      await appendRecentTouches({ cwd, paths: [`f${i}.ts`] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    }
 invalid:
   # The #4830 cell (pre-#4852): a for loop of setImmediate turns.
   - |
@@ -148,3 +165,33 @@ invalid:
   - |
     // ast-grep-ignore: some-other-rule
     for (let i = 0; i < 50 && pending.length === 0; i++) await tick();
+  # The pre-#5889 flushAsyncWork loop (#5885): a pure count flush of macrotask
+  # yields, no exit besides the count. Planting it back gave 0 findings.
+  - |
+    async function flushAsyncWork(ticks = 25): Promise<void> {
+      for (let index = 0; index < ticks; index += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      }
+    }
+  # The same pure flush spelled with setImmediate.
+  - |
+    async function flushAsyncWork(ticks = 25): Promise<void> {
+      for (let index = 0; index < ticks; index += 1) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+      }
+    }
+  # The same pure flush spelled as microtask yields.
+  - |
+    for (let i = 0; i < 20; i++) await Promise.resolve();
+  # A pure count flush in a while loop: counter stepped in the body, no exit.
+  - |
+    let n = 0;
+    while (n < 20) { await Promise.resolve(); n += 1; }
+  # The yield reached through an alias binding (#5885 plant, fixed): the
+  # executor is a single call of its resolve parameter.
+  - |
+    const settle = setImmediate;
+    for (let i = 0; i < 20; i++) await new Promise((r) => settle(r));
+  # A plain helper-named yield in a pure flush.
+  - |
+    for (let i = 0; i < 20; i++) await flushMicrotasks();
