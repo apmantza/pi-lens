@@ -2925,12 +2925,16 @@ export function renderWidget(
 	}
 
 	// Mouse collapse: the header row is the click target, so it stays byte-identical
-	// in both states and one dim hint line answers for the rows it hides. A frame
-	// that IS the header has nothing to collapse, and must not grow by a hint line.
-	if (opts?.collapsed && lines.length > 1) {
-		const hidden = lines.length - 1;
-		const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
-		return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
+	// in both states, and one dim hint line answers for it in each: collapsed hides
+	// the rows below, expanded ends with the way back (#6147). A frame that IS the
+	// header has nothing to collapse, and must not grow by a hint line in either state.
+	if (lines.length > 1) {
+		if (opts?.collapsed) {
+			const hidden = lines.length - 1;
+			const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
+			return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
+		}
+		lines.push(fitLine(` ${dim("└─ click to collapse")}`, w));
 	}
 
 	return lines;
