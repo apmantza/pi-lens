@@ -1205,8 +1205,7 @@ jobs:
       # #5062: a PR opened or updated with the repository GITHUB_TOKEN starts
       # no `pull_request` run, so the required checks stayed absent until a
       # maintainer closed and reopened it. `workflow_dispatch` is the one event
-      # a GITHUB_TOKEN can start, so the same job dispatches every workflow that
-      # produces a required check (those with a `merge_group` trigger, #3754) on
+      # a GITHUB_TOKEN can start, so the same job dispatches CI and advisory lint on
       # the branch it just pushed. The dispatched jobs report under the
       # required names on the head commit only: they are not in the PR's
       # statusCheckRollup, which branch protection reads, so they do not
@@ -1227,7 +1226,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/lsp-docs-refresh
-          gh workflow run hot-path-latency.yml --ref bot/lsp-docs-refresh
           gh workflow run lint.yml --ref bot/lsp-docs-refresh
 
       # #5062: this PR is always opened with GITHUB_TOKEN, so it always needs
@@ -1242,7 +1240,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/lsp-idle-evict-promote
-          gh workflow run hot-path-latency.yml --ref bot/lsp-idle-evict-promote
           gh workflow run lint.yml --ref bot/lsp-idle-evict-promote
 
       # #5951: opened with GITHUB_TOKEN like the promotion PR, so it needs the
@@ -1258,7 +1255,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/runner-fixture-drift
-          gh workflow run hot-path-latency.yml --ref bot/runner-fixture-drift
           gh workflow run lint.yml --ref bot/runner-fixture-drift
 
   # The tracking-issue writers (#4077): the only job here with `issues: write`

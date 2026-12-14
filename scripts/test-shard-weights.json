@@ -1360,7 +1360,6 @@
 		"tests/config/lsp-server-trait-table.test.ts": 0.01,
 		"tests/config/lsp-service-double-sweep.test.ts": 0.03,
 		"tests/config/lsp-spawn-heavy-coverage.test.ts": 1.52,
-		"tests/config/merge-queue-workflows.test.ts": 0.13,
 		"tests/config/module-instance-binding.test.ts": 0.01,
 		"tests/config/module-instance-coverage.test.ts": 0.97,
 		"tests/config/nightly-evaluated-floors.test.ts": 0.3,

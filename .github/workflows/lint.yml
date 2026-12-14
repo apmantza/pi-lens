@@ -1,9 +1,6 @@
 name: Lint
 
-# #1844: mechanical lint batch. Independent, cheap jobs, kept out of ci.yml so a
-# lint finding never blocks on -- or waits behind -- the full
-# install/build/test lanes. The OSV scan lives in its own osv-scan.yml (see that
-# file for why).
+# Advisory checks run separately. The gating linters feed CI gate in ci.yml.
 
 on:
   push:
@@ -13,9 +10,6 @@ on:
     # No "edited" (#3838): a retitle or body edit re-runs only the PR metadata
     # checks in pr-metadata.yml, not this workflow's whole job graph.
     types: [opened, synchronize, reopened]
-  # #3754: the merge queue needs knip and oxfmt on its own merge commit.
-  merge_group:
-    types: [checks_requested]
   # #5062: dispatched on a bot-opened PR's branch, where GITHUB_TOKEN starts no
   # `pull_request` run (docs/ci-bot-pr-checks.md).
   workflow_dispatch:
@@ -34,163 +28,6 @@ env:
   npm_config_fetch_retry_maxtimeout: 120000
 
 jobs:
-  # #5002: one gating row for the two install-free linters. Every step after the
-  # checkout runs even when the other tool went red, so the row reports both.
-  actionlint-markdownlint:
-    name: actionlint & markdownlint
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default.
-    # Measured max over last 10 successful master runs of the two former jobs:
-    # 8 + 26 = 34s; timeout = floor of 10 min.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      # Pinned release + checksum verification rather than piping a
-      # third-party install script or trusting an unpinned marketplace
-      # action (this repo dogfoods actionlint as a runner -- see
-      # clients/dispatch/runners -- so lint it with the same rigor). #5409:
-      # the fetch-verified helper caches the verified archive and retries
-      # a 504 instead of saving the error page.
-      - name: Download and verify actionlint v1.7.12 (linux_amd64)
-        if: ${{ !cancelled() }}
-        uses: ./.github/actions/fetch-verified
-        with:
-          tool: actionlint
-          version: v1.7.12
-          url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
-          sha256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-          path: ${{ runner.temp }}/actionlint_1.7.12_linux_amd64.tar.gz
-
-      - name: Unpack actionlint v1.7.12
-        if: ${{ !cancelled() }}
-        run: |
-          set -eu
-          tar -xzf "$RUNNER_TEMP/actionlint_1.7.12_linux_amd64.tar.gz" actionlint
-
-      # Bare invocation (no *.yml glob): actionlint auto-discovers every
-      # workflow under .github/workflows/, including a future .yaml
-      # extension the glob would silently miss (#1917 review F5).
-      - name: Lint workflows
-        if: ${{ !cancelled() }}
-        run: ./actionlint -color
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: ${{ !cancelled() }}
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      # SonarCloud S6505 (#1917 review, deferred; fixed here): `npx` can
-      # install AND execute a package's lifecycle scripts. `--ignore-scripts`
-      # closes that vector; `--no-save` keeps this from touching the repo's
-      # real package.json/package-lock.json (verified locally on a bare
-      # checkout -- no node_modules, no prior install -- that both files are
-      # byte-identical to HEAD after this command). Version stays pinned.
-      - name: Install markdownlint-cli2 (no npx, no lifecycle scripts)
-        if: ${{ !cancelled() }}
-        run: npm install --no-save --no-audit --no-fund --ignore-scripts markdownlint-cli2@0.23.2
-
-      - name: Lint markdown
-        if: ${{ !cancelled() }}
-        run: ./node_modules/.bin/markdownlint-cli2
-
-  oxfmt:
-    name: oxfmt format check
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default.
-    # Measured max over last 10 successful master runs: 32s; timeout = floor of
-    # 10 min.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    # Gating: preflight runs the same fmt:check locally before a PR is pushed.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      # The version comes from the `oxfmt` devDependency, which package.json
-      # pins exactly. The workflow holds no second copy of the version to
-      # drift out of sync (the single-source-of-truth rule). A full `npm ci`
-      # would also pin it, but costs this lane its "no install" cheapness for
-      # a single binary. `--ignore-scripts` blocks lifecycle-script execution
-      # (SonarCloud S6505, the #1923 posture); `--no-save` keeps the command
-      # off the repo's package.json and package-lock.json. No npx.
-      - name: Install oxfmt (version pinned by the devDependency)
-        run: |
-          set -eu
-          version=$(node -p "require('./package.json').devDependencies.oxfmt")
-          npm install --no-save --no-audit --no-fund --ignore-scripts "oxfmt@${version}"
-
-      # `npm run fmt:check` rather than a second spelling of the command:
-      # package.json defines the check once, so a contributor running it
-      # locally runs exactly what CI runs. npm puts node_modules/.bin on PATH,
-      # so this still resolves the pinned binary, and never npx.
-      #
-      # No path arguments: `.oxfmtrc.json` is the single source of truth for
-      # both which files are in scope and how they are formatted. oxfmt also
-      # honors .gitignore by default, which keeps dist/ and the compiled
-      # clients/*.js out.
-      - name: Check formatting
-        run: npm run fmt:check
-
-  knip:
-    name: knip
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default.
-    # Measured max over last 10 successful master runs: 27s; timeout = floor of
-    # 10 min.
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    # Gating (#2837 step 3): `npm run preflight` runs the same
-    # scripts/run-knip.mjs locally before a PR is pushed, and master is clean.
-    # The job name carries no `(advisory)` suffix and is not in
-    # ADVISORY_CHECKS (scripts/lib/ci-checks.mjs), so ci-verdict blocks
-    # on it. A rerun after the PR merged fails in
-    # the checkout step (`refs/pull/N/merge` is gone); ci-verdict excuses that
-    # by reading the job log (#3700), so this job needs no `if:` guard.
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      # Same pattern as the oxfmt/markdownlint jobs above: install just the
-      # one pinned binary (no peerDependency on `typescript` — knip bundles
-      # its own oxc-parser/oxc-resolver), not a full `npm ci`. Version comes
-      # from the devDependency so there is exactly one place it's pinned.
-      - name: Install knip (version pinned by the devDependency)
-        run: |
-          set -eu
-          version=$(node -p "require('./package.json').devDependencies.knip")
-          npm install --no-save --no-audit --no-fund --ignore-scripts "knip@${version}"
-
-      # scripts/run-knip.mjs purges gitignored compiled clients/*.js siblings
-      # before invoking knip (see its header comment and knip.jsonc's) —
-      # this checkout never ran `npm run build`, so there is nothing to
-      # purge here, but the same script runs identically for a contributor
-      # who has built locally.
-      - name: Run knip
-        run: node scripts/run-knip.mjs
-
   oxlint-advisory:
     name: oxlint (advisory)
     runs-on: ubuntu-latest
