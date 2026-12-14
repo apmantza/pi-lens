@@ -88,7 +88,7 @@ const {
 const {
 	sampleProcesses,
 	sampleProcessTreeCpuPercent,
-	__resetWindowsCpuHistoryForTests,
+	__resetCpuHistoryForTests,
 } = await import("../../clients/resource-sampler.js");
 const { RESOURCE_SAMPLE_QUERY_TIMEOUT_MS } =
 	await import("../../clients/resource-sampler.js");
@@ -106,7 +106,7 @@ beforeEach(() => {
 	h.state.alivePids = new Set<number>();
 	setPlatform("win32");
 	resetDegradationLedger();
-	__resetWindowsCpuHistoryForTests();
+	__resetCpuHistoryForTests();
 	vi.spyOn(process, "kill").mockImplementation(((pid: number) => {
 		if (h.state.alivePids.has(Math.abs(pid))) return true;
 		const err = new Error("no such process") as NodeJS.ErrnoException;

@@ -34,6 +34,7 @@
 
 import { spawn } from "node:child_process";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 
 /**
@@ -390,6 +391,7 @@ export function readLinuxProcessStart(pid) {
  *  Node runs on (it is 1024 only on alpha and ia64). */
 const USER_HZ = 100;
 const NSEC_PER_TICK = 1_000_000_000 / USER_HZ;
+const LINUX_DEFAULT_PAGE_SIZE = 4096;
 
 /**
  * This reader's time-namespace boottime offset, in clock ticks: 0 when the
@@ -418,6 +420,21 @@ function readBoottimeOffsetTicks() {
 }
 
 /**
+ * Parse `/proc/<pid>/stat` fields after the parenthesized command name (field 2).
+ * The command name may contain spaces or `) `, so counting starts after the LAST ")".
+ *
+ * @param {string} stat
+ * @returns {string[]|undefined}
+ */
+function parseLinuxStatFields(stat) {
+	const text = String(stat ?? "");
+	const close = text.lastIndexOf(")");
+	if (close < 0) return undefined;
+	const tail = text.slice(close + 1).trim();
+	return tail.length > 0 ? tail.split(/\s+/) : undefined;
+}
+
+/**
  * Field 22 (starttime) of a `/proc/<pid>/stat` line, or undefined. The
  * command name (field 2) is parenthesised and may itself contain ") ", so
  * the fields are counted from the LAST ")".
@@ -426,11 +443,94 @@ function readBoottimeOffsetTicks() {
  * @returns {string|undefined}
  */
 export function parseLinuxStatStart(stat) {
-	const fields = String(stat)
-		.slice(stat.lastIndexOf(")") + 2)
-		.split(" ");
-	const start = fields[19];
+	const fields = parseLinuxStatFields(stat);
+	const start = fields?.[19];
 	return /^\d+$/.test(start ?? "") ? start : undefined;
+}
+
+/**
+ * Parse CPU ticks (`utime + stime`), resident set pages (`rss`), and process
+ * start ticks (`starttime`) from a Linux `/proc/<pid>/stat` line, or undefined
+ * when malformed or missing required non-negative integer fields.
+ *
+ * @param {string} stat
+ * @returns {{ cpuTicks: number, rssPages: number, startTime: string }|undefined}
+ */
+export function parseLinuxStatUsage(stat) {
+	const fields = parseLinuxStatFields(stat);
+	if (!fields || fields.length <= 21) return undefined;
+	const utimeTicks = parseNonNegativeInt(fields[11]);
+	const stimeTicks = parseNonNegativeInt(fields[12]);
+	const startTime = fields[19];
+	const rssPages = parseNonNegativeInt(fields[21]);
+	if (
+		utimeTicks === undefined ||
+		stimeTicks === undefined ||
+		!/^\d+$/.test(startTime ?? "") ||
+		rssPages === undefined
+	) {
+		return undefined;
+	}
+	return {
+		cpuTicks: utimeTicks + stimeTicks,
+		rssPages,
+		startTime,
+	};
+}
+
+/**
+ * Parse Linux `AT_PAGESZ` (6) and `AT_CLKTCK` (17) from `/proc/self/auxv`,
+ * falling back to standard Linux `CLK_TCK=100` and `PAGESIZE=4096` defaults when
+ * unreadable or absent.
+ *
+ * @param {Buffer|Uint8Array} buf
+ * @param {string} [arch]
+ * @param {boolean} [bigEndian]
+ * @returns {{ clkTck: number, pageSize: number }}
+ */
+export function parseLinuxAuxv(
+	buf,
+	arch = process.arch,
+	bigEndian = os.endianness() === "BE",
+) {
+	const view = Buffer.isBuffer(buf)
+		? buf
+		: Buffer.from(buf.buffer, buf.byteOffset, buf.byteLength);
+	const is32Bit =
+		arch === "arm" || arch === "ia32" || arch === "mips" || arch === "mipsel";
+	const ptrSize = is32Bit ? 4 : 8;
+	let clkTck = USER_HZ;
+	let pageSize = LINUX_DEFAULT_PAGE_SIZE;
+	for (
+		let offset = 0;
+		offset + ptrSize * 2 <= view.byteLength;
+		offset += ptrSize * 2
+	) {
+		const key =
+			ptrSize === 8
+				? Number(
+						bigEndian
+							? view.readBigUInt64BE(offset)
+							: view.readBigUInt64LE(offset),
+					)
+				: bigEndian
+					? view.readUInt32BE(offset)
+					: view.readUInt32LE(offset);
+		if (key === 0) break;
+		const value =
+			ptrSize === 8
+				? Number(
+						bigEndian
+							? view.readBigUInt64BE(offset + ptrSize)
+							: view.readBigUInt64LE(offset + ptrSize),
+					)
+				: bigEndian
+					? view.readUInt32BE(offset + ptrSize)
+					: view.readUInt32LE(offset + ptrSize);
+		if (key === 6 && Number.isFinite(value) && value > 0) pageSize = value;
+		if (key === 17 && Number.isFinite(value) && value > 0) clkTck = value;
+	}
+	return { clkTck, pageSize };
 }
 
 /**

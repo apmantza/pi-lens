@@ -75,7 +75,26 @@ export function isoFromLstart(raw: string): string | undefined;
 
 export function readLinuxProcessStart(pid: number): string | undefined;
 
+export interface LinuxStatUsage {
+	cpuTicks: number;
+	rssPages: number;
+	startTime: string;
+}
+
+export interface LinuxAuxvConstants {
+	clkTck: number;
+	pageSize: number;
+}
+
 export function parseLinuxStatStart(stat: string): string | undefined;
+
+export function parseLinuxStatUsage(stat: string): LinuxStatUsage | undefined;
+
+export function parseLinuxAuxv(
+	buf: Buffer | Uint8Array,
+	arch?: string,
+	bigEndian?: boolean,
+): LinuxAuxvConstants;
 
 export function readLinuxPidNamespace(pid: number): string | undefined;
 
