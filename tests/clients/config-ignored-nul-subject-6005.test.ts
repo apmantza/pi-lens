@@ -36,11 +36,13 @@ import {
 } from "../../clients/path-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 
-interface DurableRow {
+// A type alias, not an interface: `readNdjsonRows` constrains its row to
+// `Record<string, unknown>`, and an interface carries no index signature.
+type DurableRow = {
 	phase?: string;
 	filePath?: string;
 	metadata?: Record<string, unknown>;
-}
+};
 
 const FILE = path.join(
 	path.sep,
