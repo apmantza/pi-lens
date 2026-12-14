@@ -145,6 +145,8 @@ export const EXEMPT_RAW_WRITE_FILES: Readonly<Record<string, string>> = {
 		"creates each lock generation with a raw exclusive (wx) write, where tmp+rename would destroy the exclusivity, and an empty released marker whose existence is the whole state",
 	"instance-registry-lock.ts":
 		"createLegacyLock creates the pre-#3476 O_EXCL lock file with a raw exclusive write; tmp+rename would destroy the exclusivity",
+	"probe-home-state.ts":
+		"creates the optional probe-home .gitignore with wx so existing ignore rules are never replaced; tmp+rename cannot preserve that guarantee",
 
 	// --- Append-only NDJSON logs: a torn tail is a documented, tolerated read
 	// shape (line-oriented readers skip an unparseable trailing line; #1609

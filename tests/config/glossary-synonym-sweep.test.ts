@@ -1631,7 +1631,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `markdownlintConfigBase`, so the `path.dirname` of the config is gone.
 		"clients/pipeline.ts": 25,
 		// 10 -> 12 (#4530): machineStateDir moved here from file-utils.ts.
-		"clients/probe-home-state.ts": 12,
+		// 12 -> 14 (#6128): create and check the probe home's ignore file.
+		"clients/probe-home-state.ts": 14,
 		"clients/project-changes.ts": 5,
 		"clients/project-conventions.ts": 5,
 		"clients/project-diagnostics/cache.ts": 4,
