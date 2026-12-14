@@ -145,15 +145,6 @@
 			"status": "no-floor",
 			"reason": "A job that died before staging leaves no artifact; the notifier still files the issue, without the row list, so a missing artifact never hides a red night."
 		},
-		".github/workflows/tool-smoke.yml#tool-smoke#LSP production budgets (warm clean, path parity, auxiliary)": {
-			"status": "governed-by",
-			"governedBy": "#6163",
-			"tests": [
-				"tests/config/nightly-evaluated-floors.test.ts",
-				"tests/scripts/smoke-tools-lsp-budgets.test.ts"
-			],
-			"reason": "Telemetry by design (#6163): continue-on-error so a budget-burn or lost-path row names the server and cell in the nightly summary without gating the night; the fixes for the rows it surfaces live in #6161 and #6162. tests/scripts/smoke-tools-lsp-budgets.test.ts pins the row classification."
-		},
 		".github/workflows/unit-windows-nightly.yml#windows-nightly-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance, not a producer: the windows-compare job's own result is the verdict, and this job only files, refreshes or closes the Windows nightly tracking issue by fixed title (#5981). A cancelled or skipped comparison leaves the issue untouched rather than reading clean."

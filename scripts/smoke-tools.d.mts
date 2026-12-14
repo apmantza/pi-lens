@@ -368,6 +368,16 @@ export function classifyLensFullResult(
 export function productionBudgetPopulation(
 	fixtures?: LspFixture[],
 ): LspFixture[];
+/** Production budgets read from the built wait policy + dispatch ceiling. */
+export function loadProductionBudgets(): Promise<{
+	ceilingMs: number;
+	spawnBudgetMs: number;
+	budgetForIdentity: (serverId: string, launchVariant?: string) => number;
+	budgetsFor: (fx: LspFixture) => {
+		primaryMs: number;
+		auxiliaries: Array<{ id: string; budgetMs: number }>;
+	};
+}>;
 /** Run the production-budget layer (#6163), optionally with test seams. */
 export function runLspBudgets(options?: {
 	langs?: string[];

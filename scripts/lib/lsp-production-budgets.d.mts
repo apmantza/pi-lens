@@ -10,10 +10,35 @@ export function productionBudgetMs(
 ): number;
 
 export interface BudgetRowVerdict {
-	state: "pass" | "fail";
+	state: "pass" | "fail" | "skip" | "known-defect";
 	verdict: string;
 	detail: string;
 }
+
+export interface SeededDiagnosticExpectation {
+	expectedMessage?: string;
+	expectMessageMatch?: string;
+	expectServerId?: string;
+}
+
+export function seededDiagnosticFound(
+	diags:
+		| ReadonlyArray<{ message?: string; source?: string; serverId?: string }>
+		| undefined,
+	fx?: SeededDiagnosticExpectation,
+): boolean;
+
+export interface BudgetKnownRedEntry {
+	verdict: string;
+	issue: string;
+}
+
+export const LSP_BUDGET_KNOWN_RED: Record<string, BudgetKnownRedEntry>;
+
+export function applyBudgetBaseline(
+	verdict: BudgetRowVerdict,
+	entry: BudgetKnownRedEntry | undefined,
+): BudgetRowVerdict;
 
 export function classifyWarmClean(obs: {
 	elapsedMs: number;
@@ -38,4 +63,5 @@ export function classifyAuxiliaryPublish(obs: {
 	found: boolean;
 	elapsedMs: number;
 	budgetMs: number;
+	available?: boolean;
 }): BudgetRowVerdict;

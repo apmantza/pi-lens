@@ -8,15 +8,22 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import yaml from "../../clients/deps/js-yaml.js";
 import {
+	applyBudgetBaseline,
 	classifyAuxiliaryPublish,
 	classifySeededPath,
 	classifyTurnEndCell,
 	classifyWarmClean,
 	isBudgetBurn,
+	LSP_BUDGET_KNOWN_RED,
 	productionBudgetMs,
+	seededDiagnosticFound,
 } from "../../scripts/lib/lsp-production-budgets.mjs";
-import { runLspBudgets } from "../../scripts/smoke-tools.mjs";
+import {
+	loadProductionBudgets,
+	runLspBudgets,
+} from "../../scripts/smoke-tools.mjs";
 
 describe("productionBudgetMs", () => {
 	it("reads the tighter of the strategy wait and the dispatch ceiling", () => {
@@ -223,10 +230,385 @@ describe("runLspBudgets with stubbed touches", () => {
 			};
 		}
 		const text = logs.join("\n");
-		// (a) budget-burn row failed; (b) edit passed; sweep lost the finding.
-		expect(failures).toBeGreaterThanOrEqual(2);
+		// (a) marksman burn and (b) marksman sweep lost-path are the declared
+		// known-red baseline (#6161/#6162): known-defect rows, no failures, so
+		// the gating step stays green while they are open.
+		expect(failures).toBe(0);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);
 		expect(text).toContain("lost-path");
+		expect(text).toContain("(known: #6161");
+		expect(text).toContain("(known: #6162");
+	});
+});
+
+describe("seededDiagnosticFound", () => {
+	it("rejects an unrelated finding when the fixture names its seeded message", () => {
+		const fx = { expectMessageMatch: "not assignable to type 'number'" };
+		expect(
+			seededDiagnosticFound([{ message: "something else", source: "ts" }], fx),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "Type 'string' is not assignable to type 'number'.",
+						source: "ts",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+	});
+
+	it("requires the named server when diagnostics carry a structured serverId", () => {
+		const fx = { expectServerId: "typescript", expectedMessage: "nope" };
+		expect(
+			seededDiagnosticFound([{ message: "nope", serverId: "other" }], fx),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound([{ message: "nope", serverId: "typescript" }], fx),
+		).toBe(true);
+	});
+});
+
+describe("applyBudgetBaseline", () => {
+	it("turns a matching red into known-defect, a pass into stale fail, a new verdict into fail", () => {
+		const entry = LSP_BUDGET_KNOWN_RED["marksman|warm-clean"];
+		expect(entry.issue).toContain("#6161");
+		const burn = {
+			state: "fail" as const,
+			verdict: "budget-burn",
+			detail: "burned",
+		};
+		expect(applyBudgetBaseline(burn, entry).state).toBe("known-defect");
+		const pass = {
+			state: "pass" as const,
+			verdict: "clean-in-budget",
+			detail: "fine",
+		};
+		const stale = applyBudgetBaseline(pass, entry);
+		expect(stale.state).toBe("fail");
+		expect(stale.verdict).toBe("stale-known-red");
+		const other = {
+			state: "fail" as const,
+			verdict: "unconfirmed",
+			detail: "huh",
+		};
+		expect(applyBudgetBaseline(other, entry).state).toBe("fail");
+	});
+});
+
+describe("budget identity (loadProductionBudgets)", () => {
+	it.skipIf(
+		!fs.existsSync(
+			path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"),
+		),
+	)(
+		"derives typescript7/effect-tsgo from the answering variant, fsharp-script capped at the ceiling",
+		async () => {
+			const budgets = await loadProductionBudgets();
+			// Native TS7 and effect-tsgo share the "typescript" id; the live
+			// variant selects the 1000 ms native strategy, not the 1500 ms default
+			// a fixture-label lookup fell through to.
+			expect(budgets.budgetForIdentity("typescript", "native-ts7")).toBe(1000);
+			expect(budgets.budgetForIdentity("typescript", "effect-tsgo")).toBe(1000);
+			// fsharp strategy is 5000 ms; the dispatch ceiling caps it at 2500.
+			expect(budgets.budgetForIdentity("fsharp", undefined)).toBe(
+				budgets.ceilingMs,
+			);
+		},
+	);
+});
+
+interface StubOpts {
+	fx: Record<string, unknown>;
+	touches: Array<{ diags: unknown[]; confirmation: string }>;
+	elapsed?: number[];
+	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
+	sweepDetails?: Record<string, number>;
+	ensureTool?: () => Promise<unknown>;
+	getInstallAttempt?: () => unknown;
+	classifyDeps?: unknown;
+	drained?: Array<Record<string, unknown>>;
+	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
+}
+
+async function runStubbedBudgets(opts: StubOpts) {
+	const touchTexts: string[] = [];
+	let touchIndex = 0;
+	let capturedAbsFile = "";
+	const logs: string[] = [];
+	const origLog = console.log;
+	console.log = (...args: unknown[]) => logs.push(args.join(" "));
+	let failures = -1;
+	try {
+		failures = await runLspBudgets({
+			langs: [String(opts.fx.lang)],
+			verbose: false,
+			deps: {
+				population: [opts.fx],
+				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
+				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
+				classifyDeps: opts.classifyDeps,
+				budgetKnownRed: opts.budgetKnownRed,
+				initLSPConfig: vi.fn(async () => undefined),
+				CacheManager: class {},
+				bootstrapFixtureWorkspace: vi.fn(async () => {
+					const workspace = fs.mkdtempSync(
+						path.join(os.tmpdir(), "pi-lens-budgets-stub-"),
+					);
+					const absFile = path.join(workspace, String(opts.fx.file));
+					capturedAbsFile = absFile;
+					fs.writeFileSync(absFile, "[x](missing.md)\n");
+					return {
+						workspace,
+						absFile,
+						cleanup: () =>
+							fs.rmSync(workspace, { recursive: true, force: true }),
+					};
+				}),
+				lsp: makeLspServiceDouble({
+					supportsLSP: () => true,
+					touchFile: vi.fn(async (_f: string, text: string) => {
+						touchTexts.push(text);
+						return opts.touches[touchIndex++];
+					}),
+					getAliveServerIds: () => ["stub"],
+					readCachedDiagnosticsForServers: vi.fn(
+						async () => opts.cached ?? new Map(),
+					),
+				}),
+				budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: 3500 }),
+				elapsedSequence: opts.elapsed ?? [],
+				createLensDiagnosticsTool: () => ({
+					execute: vi.fn(async () => ({
+						details: opts.sweepDetails ?? {
+							lspPrimaryDiagnosticsCount: 0,
+							lspAuxiliaryDiagnosticsCount: 0,
+							totalBlocking: 0,
+						},
+						content: [{ text: "sweep text" }],
+					})),
+				}),
+				drainPendingAuxiliaryCoverage: () =>
+					(opts.drained ?? []).map((e) => ({
+						...e,
+						filePath: capturedAbsFile,
+					})),
+				sleep: vi.fn(async () => undefined),
+			},
+		});
+	} finally {
+		console.log = origLog;
+	}
+	return { failures, text: logs.join("\n"), touchTexts };
+}
+
+const MARKS_FX = {
+	lang: "markdown",
+	serverHint: "marksman",
+	dir: "tests/fixtures/tool-smoke/markdown",
+	file: "bad.md",
+	tools: ["marksman"],
+	kit: { cleanText: "# Clean\n" },
+};
+const DIRTY = [{ message: "x", source: "Marksman" }];
+const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
+
+describe("budget baseline gating through runLspBudgets", () => {
+	it("removing the baseline entry turns the marksman burn red", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [1541, 530, 1520],
+			budgetKnownRed: {},
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("budget-burn");
+		expect(text).not.toContain("(known:");
+	});
+
+	it("a planted burn on a server with no baseline entry fails", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [1541, 530, 530],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("budget-burn");
+	});
+
+	it("a baseline cell that turns green reports stale and fails", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [320, 530, 530],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("stale-known-red");
+	});
+});
+
+describe("turn-end drained cache", () => {
+	const fx = {
+		lang: "markdown",
+		serverHint: "otherte",
+		dir: "tests/fixtures/tool-smoke/markdown",
+		file: "bad.md",
+		tools: [],
+	};
+	const drained = [
+		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
+	];
+
+	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([])],
+			elapsed: [100, 100],
+			drained,
+			cached: new Map([
+				[
+					"opengrep",
+					{
+						diags: [{ message: "seeded", source: "opengrep" }],
+						publishedAt: 200,
+					},
+				],
+			]),
+		});
+		expect(text).toContain("collected-late");
+		expect(touchTexts).toHaveLength(2);
+	});
+
+	it("does not collect a publish that predates the mark", async () => {
+		const { text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([])],
+			elapsed: [100, 100],
+			drained,
+			cached: new Map([
+				[
+					"opengrep",
+					{
+						diags: [{ message: "seeded", source: "opengrep" }],
+						publishedAt: 50,
+					},
+				],
+			]),
+		});
+		expect(text).toContain("turn-end: seeded finding neither delivered inline");
+	});
+});
+
+describe("auxiliary availability and freshness", () => {
+	const fx = {
+		lang: "opengrep",
+		serverHint: "opengrep (auxiliary)",
+		dir: "tests/fixtures/tool-smoke/opengrep-aux",
+		file: "danger.js",
+		tools: ["opengrep"],
+		auxiliaryServerIds: ["opengrep"],
+		auxiliarySourceMatch: "semgrep|opengrep",
+	};
+	const auxDiag = [{ message: "evil", source: "opengrep" }];
+
+	it("reports an uninstalled auxiliary as unavailable, not lost-path", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("auxiliary:opengrep: unavailable");
+		expect(text).not.toContain("auxiliary:opengrep: lost-path");
+	});
+
+	it("reports a genuine auxiliary install failure as a fail row", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "registry 404 package not found",
+			})),
+			classifyDeps: {
+				toolsById: new Map([["opengrep", { installStrategy: "npm" }]]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("auxiliary:opengrep: unavailable");
+	});
+
+	it("touches the auxiliary with a new byte revision so warm-up cannot carry over", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("in-budget");
+		const auxText = touchTexts[touchTexts.length - 1];
+		expect(auxText.endsWith("\n\n")).toBe(true);
+	});
+});
+
+describe("tool-smoke workflow budget step", () => {
+	it("gates, pins HOME/XDG/caches without moving PI_LENS_HOME, and runs after the evaluated floor", () => {
+		const workflow = yaml.load(
+			fs.readFileSync(
+				path.join(process.cwd(), ".github/workflows/tool-smoke.yml"),
+				"utf8",
+			),
+		) as {
+			jobs: Record<
+				string,
+				{
+					env?: Record<string, string>;
+					steps: Array<Record<string, unknown>>;
+				}
+			>;
+		};
+		const job = workflow.jobs["tool-smoke"];
+		const steps = job.steps;
+		const idx = (id: string) => steps.findIndex((s) => s.id === id);
+		const budgetStep = steps[idx("lsp_budgets")] as {
+			"continue-on-error"?: unknown;
+			env?: Record<string, string>;
+		};
+		expect(idx("lsp_budgets")).toBeGreaterThan(idx("evaluated_floor"));
+		expect(budgetStep["continue-on-error"]).toBeUndefined();
+		expect(budgetStep.env?.HOME).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.XDG_CACHE_HOME).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.npm_config_cache).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.PI_LENS_HOME).toBeUndefined();
+		expect(budgetStep.env?.PILENS_DATA_DIR).toBeUndefined();
+		expect(job.env?.PI_LENS_HOME).toBe("/tmp/pi-lens-home");
 	});
 });

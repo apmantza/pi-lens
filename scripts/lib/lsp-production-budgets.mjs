@@ -109,8 +109,93 @@ export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
 	);
 }
 
+/**
+ * Does `diags` carry the fixture's SEEDED diagnostic (not just any finding)?
+ * A fixture that declares `expectedMessage` or `expectMessageMatch` is
+ * matched on that text; `expectServerId` additionally requires a diag whose
+ * `serverId`/`source` names it when the diag carries one. Fixtures that
+ * declare neither pass on any finding, as before.
+ */
+export function seededDiagnosticFound(diags, fx = {}) {
+	if (!diags?.length) return false;
+	let pool = diags;
+	if (fx.expectServerId) {
+		// Only a structured serverId pins identity: LSP `source` spellings
+		// ("ts") are the server's own label, not the pi-lens server id.
+		const identified = pool.filter((d) => typeof d?.serverId === "string");
+		if (identified.length) {
+			pool = identified.filter((d) => d.serverId === fx.expectServerId);
+			if (!pool.length) return false;
+		}
+	}
+	if (typeof fx.expectedMessage === "string" && fx.expectedMessage) {
+		return pool.some((d) =>
+			String(d?.message ?? "").includes(fx.expectedMessage),
+		);
+	}
+	if (typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch) {
+		const re = new RegExp(fx.expectMessageMatch, "i");
+		return pool.some((d) => re.test(String(d?.message ?? "")));
+	}
+	return pool.length > 0;
+}
+
+/**
+ * Known-red baseline for the production-budget layer (#6161/#6162), in the
+ * phase grid's `knownRed` shape (#5949): keyed `<serverHint>|<cell>`, each
+ * entry names the verdict it admits and the open issue that owns it. A
+ * matching red reports `known-defect` (not a failure, not a pass); a pass
+ * under an entry reports `fail` (stale — remove the entry); a different
+ * verdict under an entry is a new red and fails.
+ */
+export const LSP_BUDGET_KNOWN_RED = {
+	"marksman|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6161 marksman warm-clean budget burn (fix in PR #6169)",
+	},
+	"marksman|sweep": {
+		verdict: "lost-path",
+		issue: "#6162 marksman sweep lost-path",
+	},
+};
+
+export function applyBudgetBaseline(verdict, entry) {
+	if (!entry || verdict.state === "skip") return verdict;
+	if (verdict.state === "pass") {
+		return {
+			state: "fail",
+			verdict: "stale-known-red",
+			detail: `now passes, so the known-red baseline entry is stale: remove it (${entry.issue}): ${verdict.detail}`,
+		};
+	}
+	if (verdict.verdict === entry.verdict) {
+		return {
+			...verdict,
+			state: "known-defect",
+			detail: `${verdict.detail} (known: ${entry.issue})`,
+		};
+	}
+	return {
+		...verdict,
+		state: "fail",
+		detail: `${verdict.detail} (baseline for this cell admits ${entry.verdict} via ${entry.issue}; this verdict is new)`,
+	};
+}
+
 /** (c) Auxiliary server: seeded finding within the auxiliary budget, one touch. */
-export function classifyAuxiliaryPublish({ found, elapsedMs, budgetMs }) {
+export function classifyAuxiliaryPublish({
+	found,
+	elapsedMs,
+	budgetMs,
+	available,
+}) {
+	if (available === false) {
+		return row(
+			"skip",
+			"unavailable",
+			"auxiliary server unavailable (tool not installed; kept distinct from a lost finding)",
+		);
+	}
 	if (!found) {
 		return row(
 			"fail",
