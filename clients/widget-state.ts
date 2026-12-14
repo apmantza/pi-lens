@@ -1872,12 +1872,6 @@ export function recordDeferredRunnerOutcome(
 	return true;
 }
 
-/** The record's stored unchecked reason, or `undefined` (round 2, thread 2:
- * the turn-end fold asks which reason a settle may clear before clearing). */
-export function getWidgetUncheckedReason(filePath: string): string | undefined {
-	return files.get(fileMapKey(filePath))?.uncheckedReason;
-}
-
 /** The record's owed deferred coverage as data (round 3, F2) — the fold reads
  * this, never the displayed reason text. */
 export function getWidgetDeferredCoverageOwed(
