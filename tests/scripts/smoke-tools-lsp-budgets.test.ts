@@ -563,6 +563,7 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		});
 		expect(failures).toBe(0);
 		expect(text).toContain("unavailable");
+		expect(text).toContain("host binary absent");
 		expect(text).not.toContain("no client ready under generous");
 	});
 });
