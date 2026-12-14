@@ -1314,9 +1314,12 @@ describe("computeVerdict — a cancelled shard row its aggregate judged green is
 		["Unit tests (shard 4/4) retry", "cancelled"],
 		["Other\nUnit tests (shard 4/4)", "cancelled"],
 	])("judges a cancellation of %s as %s", (name, expected) => {
-		const runs = shardShape().map((run) =>
-			run.id === 8 ? { ...run, name } : run,
-		);
+		// #6123: the one required context is the gate row, fed by the
+		// aggregates above; the shard judgement under test is unchanged.
+		const runs = [
+			...shardShape().map((run) => (run.id === 8 ? { ...run, name } : run)),
+			checkRun({ name: "CI gate", started_at: AFTER_SHARDS, id: 9 }),
+		];
 		expect(computeVerdict({ check_runs: runs }).kind).toBe(expected);
 	});
 
