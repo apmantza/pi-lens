@@ -19,6 +19,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { HOOK_WALL_BUDGET_MS } from "../../../../clients/hook-budgets.js";
 import { TRANSIENT_BASE_COOLDOWN_MS } from "../../../../clients/dispatch/runners/utils/availability-policy.js";
 
 const { safeSpawnAsync, logLatencySpy } = vi.hoisted(() => ({
@@ -613,5 +614,139 @@ describe("psscriptanalyzer exit-0 with unreadable stdout (#1598)", () => {
 		const result = await runner.run(ctx());
 		expect(result.status).toBe("succeeded");
 		expect(result.diagnostics).toHaveLength(0);
+	});
+});
+
+// #6130 CRvP fold: round 3b's wall deadline caps every probe at the
+// remaining wall, but notePsDecision kept recording the configured
+// PS_TIMEOUT_MS (30000) on every availability_decision row — the record named
+// a budget the wall never enforced. The rows must name what was enforced.
+describe("psscriptanalyzer decision rows name the enforced budget (#6130 CRvP)", () => {
+	type WallProbe =
+		| { mode: "hang" }
+		| { mode: "reject"; afterMs: number }
+		| { mode: "absent"; afterMs: number }
+		| { mode: "ok"; afterMs: number };
+
+	/**
+	 * A spawn double honouring the safe-spawn contract the
+	 * serial-availability-wall-deadline suite documents — the earlier of
+	 * `timeout` and the absolute `deadlineAt` wins, floored at 0 — advancing
+	 * the frozen Date only when a fake child ANSWERS, because the draw-down
+	 * is the axis under test.
+	 */
+	function wallHonouringSpawn(
+		behaviorFor: (cmd: string, args: string[]) => WallProbe,
+	): void {
+		safeSpawnAsync.mockImplementation(
+			async (
+				cmd: string,
+				args: string[],
+				options: Record<string, unknown> = {},
+			) => {
+				const configured =
+					typeof options.timeout === "number" &&
+					Number.isFinite(options.timeout)
+						? options.timeout
+						: 30_000;
+				const deadlineRemaining =
+					typeof options.deadlineAt === "number" &&
+					Number.isFinite(options.deadlineAt)
+						? options.deadlineAt - Date.now()
+						: Number.POSITIVE_INFINITY;
+				const effective = Math.max(0, Math.min(configured, deadlineRemaining));
+				const behavior = behaviorFor(cmd, args);
+				if (behavior.mode === "hang") {
+					// No Date advance: the stall sampler reads a frozen-clock jump
+					// as a host stall (a fake-clock artifact), and the timeout
+					// result is the same one this file's existing timeout cases
+					// return.
+					return timeoutResult;
+				}
+				const spent = Math.min(behavior.afterMs, effective);
+				vi.setSystemTime(new Date(Date.now() + spent));
+				if (spent < behavior.afterMs) return timeoutResult;
+				if (behavior.mode === "reject")
+					return { stdout: "", stderr: "error", status: 1 };
+				if (behavior.mode === "absent") return moduleMissing;
+				return ok();
+			},
+		);
+	}
+
+	it("the search's aggregate row names the wall the search ran under, not PS_TIMEOUT_MS", async () => {
+		const runner = await loadRunner();
+		// The reviewer's scenario: pwsh spends 3 s rejecting, powershell
+		// hangs and the wall caps it at the remaining 7 s.
+		wallHonouringSpawn((cmd) =>
+			cmd === "pwsh" ? { mode: "reject", afterMs: 3_000 } : { mode: "hang" },
+		);
+		expect((await runner.run(ctx())).status).toBe("skipped");
+
+		const searchRow = decisions().find(
+			(entry) => entry.metadata?.tool === "powershell",
+		);
+		expect(searchRow?.metadata).toMatchObject({
+			verdict: "unavailable",
+			outcome: "transient",
+			cause: "probe-timeout",
+		});
+		// The enforced budget of the whole search: the 10 s wall drawn at its
+		// start, capped by the candidates' two 30 s timeouts (they never bind).
+		// Pre-fix the row named the configured 30000 the wall capped at 10000.
+		expect(searchRow?.metadata?.budgetMs).toBe(
+			Math.min(2 * 30_000, HOOK_WALL_BUDGET_MS.tool_result_edit),
+		);
+	});
+
+	it("the module row names the budget drawn at its probe, after the search spent part of the wall", async () => {
+		const runner = await loadRunner();
+		// pwsh answers cold after 4 s; the module probe then draws the
+		// REMAINING wall instead of a fresh budget.
+		wallHonouringSpawn((_cmd, args) =>
+			args.some((arg) => arg.includes("Get-Module"))
+				? { mode: "absent", afterMs: 0 }
+				: { mode: "ok", afterMs: 4_000 },
+		);
+		expect((await runner.run(ctx())).skipReason).toBe("not-installed");
+
+		const searchRow = decisions().find(
+			(entry) => entry.metadata?.tool === "powershell",
+		);
+		const moduleRow = decisions().find(
+			(entry) => entry.metadata?.tool === "psscriptanalyzer",
+		);
+		// The interpreter probe ran at the wall's start: its enforced ceiling
+		// is the full remaining wall.
+		expect(searchRow?.metadata).toMatchObject({ verdict: "available" });
+		expect(searchRow?.metadata?.budgetMs).toBe(
+			HOOK_WALL_BUDGET_MS.tool_result_edit,
+		);
+		// The module probe drew the REMAINING wall after pwsh spent 4 s:
+		// 6000 enforced -- not the configured 30000, and not a fresh 10000
+		// either.
+		expect(moduleRow?.metadata).toMatchObject({
+			outcome: "missing",
+			cause: "not-found",
+		});
+		expect(moduleRow?.metadata?.budgetMs).toBe(
+			HOOK_WALL_BUDGET_MS.tool_result_edit - 4_000,
+		);
+	});
+
+	it("the analysis pass keeps the configured 30 s: its spawn carries no deadline", async () => {
+		const runner = await loadRunner();
+		healthyHost();
+		expect((await runner.run(ctx())).status).toBe("succeeded");
+
+		const execRow = decisions().find(
+			(entry) => entry.metadata?.tool === "psscriptanalyzer-exec",
+		);
+		expect(execRow?.metadata).toMatchObject({ verdict: "available" });
+		// The -File spawn passes no deadlineAt, so PS_TIMEOUT_MS IS the
+		// enforced budget there and the record keeps naming it.
+		expect(execRow?.metadata?.budgetMs).toBe(30_000);
+		const fileCall = callsMatching("-File")[0];
+		expect(fileCall?.[2]?.deadlineAt).toBeUndefined();
 	});
 });
