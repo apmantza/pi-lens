@@ -500,6 +500,25 @@ describe("widget header click collapses the body", () => {
 		expect(component.render(120)).toHaveLength(expanded.length);
 	});
 
+	it("collapses when the expanded hint row is clicked", async () => {
+		const forcedRepaints: boolean[] = [];
+		const component = await mountWidget(forcedRepaints);
+		seedBodyFixture();
+		const expanded = component.render(120);
+		expect(expanded.length).toBeGreaterThan(2);
+		expect(expanded.join("\n")).toContain("click to collapse");
+
+		// The hint row is the last drawn row; a row above it stays inert.
+		expect(component.handleMouse?.(leftClick({ y: 1 }))).toBeUndefined();
+		expect(
+			component.handleMouse?.(leftClick({ y: expanded.length - 1 })),
+		).toEqual({ handled: true });
+		expect(forcedRepaints).toEqual([true]);
+		const collapsed = component.render(120);
+		expect(collapsed).toHaveLength(2);
+		expect(collapsed.join("\n")).toContain("click to expand");
+	});
+
 	it("ignores the click while the widget draws one line", async () => {
 		const forcedRepaints: boolean[] = [];
 		const component = await mountWidget(forcedRepaints);

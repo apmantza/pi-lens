@@ -3342,7 +3342,9 @@ describe("renderWidget collapsed body", () => {
 			expect(collapsed).toHaveLength(2);
 			expect(collapsed[0]).toBe(expanded[0]);
 			const hint = visibleLine(collapsed[1] ?? "");
-			expect(hint).toContain(`${expanded.length - 1} more line`);
+			// Expanded carries its own hint row (#6147), so the hidden count is
+			// every expanded row below the header, that hint excluded.
+			expect(hint).toContain(`${expanded.length - 2} more line`);
 			expect(hint).toContain("click to expand");
 			expect(visibleWidth(collapsed[1] ?? "")).toBeLessThanOrEqual(width);
 			// Nothing the expanded body showed survives the collapse.
@@ -3353,6 +3355,25 @@ describe("renderWidget collapsed body", () => {
 		});
 	}
 
+	// #6147: the expanded frame answers the collapsed hint with its own dim
+	// line, so a click's second half is discoverable without guessing. The
+	// header is the click target and must stay byte-identical in both states.
+	it("ends the expanded frame with a collapse hint over an unchanged header", () => {
+		bodyFixture();
+
+		const expanded = renderWidget(120, theme);
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+
+		expect(collapsed[0]).toBe(expanded[0]);
+		expect(visibleLine(collapsed[1] ?? "")).toContain("click to expand");
+		const hint = expanded.at(-1) ?? "";
+		expect(visibleLine(hint)).toContain("└─ click to collapse");
+		expect(visibleWidth(hint)).toBeLessThanOrEqual(120);
+		expect(visibleFrame(expanded.slice(0, -1))).toContain(
+			"collapsed-widget.ts",
+		);
+	});
+
 	// Recurrence prevented: a plural-only hint, `1 more lines`. The width cases
 	// above check `more line`, a prefix of `more lines`, so they pass on both
 	// spellings. Only a body with exactly one hidden row pins the singular.
@@ -3361,7 +3382,8 @@ describe("renderWidget collapsed body", () => {
 		recordDiagnostics(filePath, [
 			{ severity: "warning", line: 4, rule: "no-console", message: "w" },
 		]);
-		expect(renderWidget(120, theme)).toHaveLength(2);
+		// Header, the one body row, and the expanded collapse hint (#6147).
+		expect(renderWidget(120, theme)).toHaveLength(3);
 
 		const collapsed = renderWidget(120, theme, { collapsed: true });
 
@@ -3390,6 +3412,11 @@ describe("renderWidget collapsed body", () => {
 	// there would make a collapse GROW the widget.
 	it("adds no hint line when the header is the whole body", () => {
 		recordLsp("typescript", "/repo", "spawn_start");
+
+		// #6147: the expanded hint obeys the same header-only rule.
+		const expanded = renderWidget(120, theme);
+		expect(expanded).toHaveLength(1);
+		expect(visibleFrame(expanded)).not.toContain("click to collapse");
 
 		const lines = renderWidget(120, theme, { collapsed: true });
 
