@@ -224,14 +224,16 @@ export function settledRunnerObservation(
 	const reported = [
 		...withoutLaneCopies(pending, recordedRows, [
 			...verdict.kept,
-			...verdict.stale.filter((d) => pathsEqual(d.filePath, pending.filePath)),
+			...verdict.stale.flatMap((d) =>
+				pathsEqual(d.filePath, pending.filePath) ? [d] : [],
+			),
 		]),
 		...outOfEditScope,
 	];
 	// #5910/G1: a promoted warning's runner copy still observes its row,
 	// counted only at the row's own line.
-	const promoted = recordedRows.filter(
-		(d) => d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE,
+	const promoted = recordedRows.flatMap((d) =>
+		d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
 	);
 	const stillPromoted = recordedFindingsStillReported(promoted, reported, {
 		positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
@@ -241,7 +243,7 @@ export function settledRunnerObservation(
 		reachedNoVerdict: reachedNoVerdictFlag,
 		replaceRunnerRows: mayRetire && !reachedNoVerdictFlag,
 		observed: [
-			...reported.filter((d) => d.semantic === "blocking"),
+			...reported.flatMap((d) => (d.semantic === "blocking" ? [d] : [])),
 			...stillPromoted,
 		],
 		answeredServerIds:
@@ -284,7 +286,7 @@ export function retireSettledRunnerBlockers(
 		observed: obs.observed,
 		markedAtMs: pending.markedAtMs,
 		sha256: bytes ? hashContentBytes(bytes) : undefined,
-		...(obs.reachedNoVerdict && {
+		...(obs.answeredServerIds !== undefined && {
 			answeredServerIds: obs.answeredServerIds,
 		}),
 		...(obs.unconfirmedServerIds !== undefined && {
@@ -309,10 +311,11 @@ function withoutLaneCopies(
 	const lane = pending.result?.coveredBy;
 	if (lane === undefined) return findings;
 	const standsFor = laneCopyStandsFor(
-		recordedRows.filter(
-			(d) =>
-				d.runnerId === lane.runnerId &&
-				(lane.serverId === undefined || d.serverId === lane.serverId),
+		recordedRows.flatMap((d) =>
+			d.runnerId === lane.runnerId &&
+			(lane.serverId === undefined || d.serverId === lane.serverId)
+				? [d]
+				: [],
 		),
 	);
 	return findings.flatMap((d) => (standsFor(d) ? [] : [d]));
