@@ -873,7 +873,13 @@
 			"`└─ ${hidden} more line${hidden === 1 ? \"\" : \"s\"} (click to expand)`": 1,
 			"` ${dim(hint)}`": 1,
 			"` ${dim(\"└─ click to collapse\")}`": 1,
-			"\"clear\"": 1
+			"\"clear\"": 1,
+			"\"in-flight\"": 1,
+			"\"deferred\"": 1,
+			"\"(diagnostics are incomplete)\"": 1,
+			"\"deferred-servers\"": 1,
+			"`${foldedFindingIdentity({ ...d, message: d.message ?? \"\" })}@${d.line ?? \"?\"}`": 1,
+			"`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`": 2
 		}
 	},
 	"mcp/analyze-cli.ts": {
@@ -1332,7 +1338,8 @@
 			"`turn_end: delivery hold failed: ${cause}`": 1,
 			"`${countDrivenFileSet}::${ cappedBlockerText.size === 0 ? content : capTurnEndMessage( composedParts .map((part) => cappedBlockerText.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`": 1,
 			"\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"": 1,
-			"\"turn-end-findings\"": 1
+			"\"turn-end-findings\"": 1,
+			"`${incompleteIds.join(\", \")} deferred (diagnostics are incomplete)`": 1
 		},
 		"neutral": {
 			"\"abort\"": 5,
@@ -1443,7 +1450,7 @@
 			"\"turn_end: skipping knip (startup scan still in flight)\"": 1,
 			"`${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`": 1,
 			"`turn_end: knip for ${scanRoot} outlived the turn_end budget`": 1,
-			"\"deferred\"": 5,
+			"\"deferred\"": 4,
 			"\"scan-exceeds-budget\"": 1,
 			"\"turn-end-knip-nested-worktrees\"": 1,
 			"\"dead-code\"": 6,
@@ -1568,11 +1575,11 @@
 			"\"turn-end-demoted\"": 2,
 			"\"turn-end-replay\"": 1,
 			"\"clear\"": 1,
-			"\"keep\"": 3,
+			"\"keep\"": 2,
 			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`": 1,
 			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`": 1,
 			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`": 1,
-			"\"(diagnostics are incomplete)\"": 1
+			"\"deferred-servers\"": 1
 		}
 	},
 	"clients/runtime-tool-result.ts": {
