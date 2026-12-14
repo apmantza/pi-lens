@@ -2956,6 +2956,19 @@ export function incrementDegradationCount(record: DegradationRecord): boolean {
 }
 
 /**
+ * The row's `filePath` names a file only when the subject carries one. A
+ * composite `<file>\0<key>` subject is an IDENTITY, not a path: `realpath`
+ * refuses the NUL byte, the identity walk tallies a `path-identity-fallback`
+ * the filesystem never produced, and `pilens_health` then reports a fault (an
+ * unreadable ancestor or a cyclic link) that did not happen (#6005). The whole
+ * subject still rides in `metadata.subject`, so nothing is lost.
+ */
+function subjectFilePath(subject: string): string {
+	const separator = subject.indexOf("\0");
+	return separator === -1 ? subject : subject.slice(0, separator);
+}
+
+/**
  * Persist the accepted ledger mutation through the existing rotated NDJSON
  * latency stream. `logLatency` owns the timestamp, PID, serialization, secret
  * redaction, and write queue. The subject and kind were already bounded by the
@@ -2972,7 +2985,7 @@ function logDurableDegradation(
 	logLatency({
 		type: "phase",
 		phase: "degradation_ledger",
-		filePath: subject,
+		filePath: subjectFilePath(subject),
 		durationMs: 0,
 		metadata: {
 			...boundedMetadata,
