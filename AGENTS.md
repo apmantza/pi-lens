@@ -411,7 +411,9 @@ One lookup for who owns a centralized concern. Call the owner; never
 re-derive its rule at a consumer (shape 83). If the owner lacks what
 you need, extend the owner. A new owner needs a stated reason in the
 PR body. `tests/config/seam-owners-table.test.ts` parses this table and
-reddens when a named module or exported symbol rots.
+reddens when a named module or exported symbol rots. A row names the
+owner to call and extend even where its concern also appears under
+"Concerns with no single owner yet"; that list records the open fold.
 
 ### Paths, files and roots
 
@@ -440,7 +442,7 @@ reddens when a named module or exported symbol rots.
 | --- | --- | --- |
 | Durable read/modify/write | `clients/durable-store.ts` (`readDurableStore`, `commitDurableStore`, `commitDurableStoreAsync`, `jsonObjectStore`) | An unlocked read-modify-write of a shared record. |
 | Degradation records | `clients/degradation-ledger.ts` (`recordDegradation`, `recordDegradationOnce`, `incrementDegradationCount`) | A free-form log or warning where a bounded ledger record belongs. |
-| Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`) | A private try/parse/catch that reads a broken own store as absent. |
+| Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`, `readOwnJson`) | A private try/parse/catch that reads a broken own store as absent. |
 | NDJSON logging | `clients/ndjson-logger.ts` (`createNdjsonLogger`) | A bespoke synchronous append logger on a hot path. |
 | Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |
 | Disk-change publication | `clients/disk-changes.ts` (`publishDiskChange`, `subscribeDiskChange`) | A change detector hand-wiring the consumers it remembers. |

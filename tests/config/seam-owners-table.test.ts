@@ -17,6 +17,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { stripCommentsAndStrings } from "../support/session-state-scan.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 
@@ -39,21 +40,37 @@ function backtickSpans(cell: string): string[] {
 	return [...cell.matchAll(/`([^`]+)`/g)].map((m) => m[1] ?? "");
 }
 
+// Match over comment-and-string-blanked source (F2): an export that only
+// appears in a comment or a string is not a live export.
 function isExported(fileText: string, symbol: string): boolean {
+	const blanked = stripCommentsAndStrings(fileText);
 	const esc = symbol.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 	const decl = new RegExp(
 		`export\\s+(?:async\\s+)?(?:declare\\s+)?(?:function|const|let|var|class|interface|type|enum|abstract\\s+class)\\s+${esc}\\b`,
 	);
-	if (decl.test(fileText)) return true;
-	const list = new RegExp(
-		`export\\s+(?:type\\s+)?\\{[^}]*\\b${esc}\\b[^}]*\\}`,
-	);
-	return list.test(fileText);
+	if (decl.test(blanked)) return true;
+	// Export-list form (F3): the exported name is the specifier's last token,
+	// so `export { realName as fakeSym }` exports `fakeSym`, not `realName`.
+	for (const m of blanked.matchAll(/export\s+(?:type\s+)?\{([^}]*)\}/g)) {
+		for (const spec of (m[1] ?? "").split(",")) {
+			const parts = spec.trim().split(/\s+as\s+/);
+			const exported = (parts[parts.length - 1] ?? "")
+				.trim()
+				.replace(/^type\s+/, "");
+			if (exported === symbol) return true;
+		}
+	}
+	return false;
 }
 
 interface OwnerEntry {
 	file: string;
 	symbols: string[];
+	// Second and later `.ts` paths in the same entry (F5). Entries are
+	// semicolon-separated, so a second path without the separator is
+	// ambiguous about which module its symbols bind to; the guard fails
+	// closed on it instead of silently checking only the first path.
+	extraFiles: string[];
 }
 
 function parseOwnerCell(cell: string): OwnerEntry[] {
@@ -63,9 +80,10 @@ function parseOwnerCell(cell: string): OwnerEntry[] {
 		.filter((entry) => entry.length > 0)
 		.map((entry) => {
 			const spans = backtickSpans(entry);
-			const file = spans.find((s) => s.endsWith(".ts")) ?? "";
+			const files = spans.filter((s) => s.endsWith(".ts"));
+			const file = files[0] ?? "";
 			const symbols = spans.filter((s) => !s.endsWith(".ts"));
-			return { file, symbols };
+			return { file, symbols, extraFiles: files.slice(1) };
 		});
 }
 
@@ -90,6 +108,12 @@ describe("AGENTS.md Seam owners table (#6149)", () => {
 				continue;
 			}
 			for (const entry of entries) {
+				if (entry.extraFiles.length > 0) {
+					failures.push(
+						`${concern}: multiple module paths in one entry (${[entry.file, ...entry.extraFiles].join(", ")}); separate entries with ;`,
+					);
+					continue;
+				}
 				const abs = path.join(REPO_ROOT, entry.file);
 				if (!fs.existsSync(abs)) {
 					failures.push(`${concern}: module does not exist: ${entry.file}`);
@@ -110,5 +134,45 @@ describe("AGENTS.md Seam owners table (#6149)", () => {
 			}
 		}
 		expect(failures).toEqual([]);
+	});
+
+	it("does not count an export that only appears in a comment (F2)", () => {
+		expect(
+			isExported("// export function commentedSym() {}", "commentedSym"),
+		).toBe(false);
+		expect(
+			isExported("/* export const commentedConst = 1; */", "commentedConst"),
+		).toBe(false);
+		expect(isExported("// export { commentedList }", "commentedList")).toBe(
+			false,
+		);
+		expect(isExported("export function liveSym() {}", "liveSym")).toBe(true);
+		expect(
+			isExported("const liveConst = 1; export { liveConst }", "liveConst"),
+		).toBe(true);
+	});
+
+	it("counts the name after `as`, not the pre-`as` name (F3)", () => {
+		const src = "const realName = 1; export { realName as fakeSym }";
+		expect(isExported(src, "fakeSym")).toBe(true);
+		expect(isExported(src, "realName")).toBe(false);
+		expect(
+			isExported(
+				'export { resolveConfig } from "./resolve.js"',
+				"resolveConfig",
+			),
+		).toBe(true);
+	});
+
+	it("records a second module path in one entry instead of dropping it (F5)", () => {
+		const entries = parseOwnerCell(
+			"`clients/path-utils.ts` (`normalizeMapKey`) `clients/definitely-not-real-6165.ts`",
+		);
+		expect(entries).toHaveLength(1);
+		expect(entries[0]?.extraFiles).toEqual([
+			"clients/definitely-not-real-6165.ts",
+		]);
+		const clean = parseOwnerCell("`clients/path-utils.ts` (`normalizeMapKey`)");
+		expect(clean[0]?.extraFiles).toEqual([]);
 	});
 });
