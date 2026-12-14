@@ -1369,7 +1369,7 @@
 			"`capped after ${deliveryCount} deliveries with no re-run; hidden from the pi-lens footer, still listed by lens_diagnostics mode=all — re-run can still confirm`": 1,
 			"\"lens-guard\"": 8,
 			"`turn_end: ${files.length} modified file(s), scheduling LSP idle reset (${idleResetMs / 1000}s)`": 1,
-			"\"no-lsp\"": 1,
+			"\"no-lsp\"": 2,
 			"`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`": 1,
 			"\"turn_end: max cycles exceeded, clearing state and forcing through\"": 1,
 			"\"this-turn\"": 1,
@@ -1442,7 +1442,7 @@
 			"\"turn_end: skipping knip (startup scan still in flight)\"": 1,
 			"`${toRunnerDisplayPath(cwd, scanRoot)} not scanned: an earlier knip scan spent the turn_end budget`": 1,
 			"`turn_end: knip for ${scanRoot} outlived the turn_end budget`": 1,
-			"\"deferred\"": 4,
+			"\"deferred\"": 5,
 			"\"scan-exceeds-budget\"": 1,
 			"\"turn-end-knip-nested-worktrees\"": 1,
 			"\"dead-code\"": 6,
@@ -1567,10 +1567,11 @@
 			"\"turn-end-demoted\"": 2,
 			"\"turn-end-replay\"": 1,
 			"\"clear\"": 1,
-			"\"keep\"": 1,
+			"\"keep\"": 3,
 			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`": 1,
 			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`": 1,
-			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`": 1
+			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`": 1,
+			"\"(diagnostics are incomplete)\"": 1
 		}
 	},
 	"clients/runtime-tool-result.ts": {

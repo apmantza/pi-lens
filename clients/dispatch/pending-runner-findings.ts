@@ -33,6 +33,15 @@ export interface PendingRunnerFindings {
 	 * `turnIndex` (review V1).
 	 */
 	carriedFromTurnKey?: number;
+	/**
+	 * Round 2 (#6146 thread 3): this entry is a delivery replay — its
+	 * complete answer already folded into scan state at an earlier drain,
+	 * and a message cap requeued only the part that was cut (a non-blocking
+	 * subset, a failure note, a skip note). The next drain delivers it and
+	 * must not fold it again as a complete runner result. Set only by the
+	 * turn-end delivery holds in `clients/runtime-turn.ts`.
+	 */
+	deliveryReplay?: true | undefined;
 }
 
 interface PendingRunnerPromise extends Omit<PendingRunnerFindings, "result"> {
@@ -60,6 +69,7 @@ function settledSnapshot(entry: PendingRunnerPromise): PendingRunnerFindings {
 		session: entry.session,
 		sessionId: entry.sessionId,
 		carriedFromTurnKey: entry.carriedFromTurnKey,
+		deliveryReplay: entry.deliveryReplay,
 		result: entry.result,
 	};
 }

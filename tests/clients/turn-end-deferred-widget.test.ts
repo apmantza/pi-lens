@@ -39,6 +39,8 @@ import {
 	resetPendingRunnerFindings,
 } from "../../clients/dispatch/pending-runner-findings.js";
 import {
+	IN_FLIGHT_REASON,
+	noPrimaryCheckerReason,
 	recordedUnchecked,
 	type RunnerResult,
 } from "../../clients/dispatch/types.js";
@@ -219,9 +221,9 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		);
 		// The deferred write's record, as the pipeline left it.
 		recordDiagnostics(filePath, [], undefined, undefined, {
-			reason: DEFERRED_REASON,
+			reason: IN_FLIGHT_REASON,
 		});
-		deferSettled(filePath, "opengrep", {
+		deferSettled(filePath, "lsp", {
 			status: "succeeded",
 			semantic: "warning",
 			diagnostics: [
@@ -332,9 +334,9 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 			],
 			undefined,
 			undefined,
-			{ reason: DEFERRED_REASON },
+			{ reason: IN_FLIGHT_REASON },
 		);
-		deferSettled(filePath, "opengrep", {
+		deferSettled(filePath, "lsp", {
 			status: "succeeded",
 			diagnostics: [],
 			semantic: "none",
@@ -348,5 +350,264 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		expect(summary?.diagnostics.map((d) => d.message)).toEqual([
 			"eslint finding",
 		]);
+	});
+});
+
+describe("round 2 (CodeRabbit threads on the widget fold)", () => {
+	it("thread 1: an empty clean settle does not clear the reason when the file changed after the run was marked", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(filePath, [], undefined, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		// An external edit after the scanner read the file: no newer widget token.
+		const future = new Date(Date.now() + 60_000);
+		fs.utimesSync(filePath, future, future);
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+	});
+
+	it("thread 2: a structural runner's clean settle does not clear the no-primary-checker reason", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		const reason = noPrimaryCheckerReason(false);
+		recordDiagnostics(filePath, [], undefined, undefined, { reason });
+		deferSettled(filePath, "tree-sitter", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(reason);
+	});
+
+	it("thread 2: findings from a non-covering runner still merge while the no-primary reason stands", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		const reason = noPrimaryCheckerReason(false);
+		recordDiagnostics(filePath, [], undefined, undefined, { reason });
+		deferSettled(filePath, "tree-sitter", {
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				{
+					id: "ts:1",
+					message: "structural finding",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool: "tree-sitter",
+					rule: "r1",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const summary = summaryOf(filePath);
+		expect(summary?.uncheckedReason).toBe(reason);
+		expect(summary?.diagnostics.map((d) => d.message)).toEqual([
+			"structural finding",
+		]);
+	});
+
+	it("thread 4: a no-verdict re-check settle preserves the carried unconfirmed blocker row", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "type error stands",
+					line: 1,
+					rule: "ts2304",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "typescript",
+					unconfirmedBy: "typescript",
+					recheckRunning: true,
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "lsp", {
+			status: "failed",
+			diagnostics: [],
+			semantic: "none",
+			failureKind: "timeout",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const summary = summaryOf(filePath);
+		expect(summary?.diagnostics.map((d) => d.message)).toEqual([
+			"type error stands",
+		]);
+		expect(summary?.uncheckedReason).toContain("lsp failed");
+	});
+
+	it("thread 5: a clean settle retires the runner's rows matched by runnerId, not tool name", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "biome blocker",
+					line: 1,
+					rule: "organizeImports",
+					tool: "biome",
+					runnerId: "biome-check-json",
+				} as never,
+				{
+					severity: "warning",
+					semantic: "warning",
+					message: "other biome row",
+					line: 1,
+					rule: "other",
+					tool: "biome",
+					runnerId: "other-runner",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		deferSettled(filePath, "biome-check-json", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.diagnostics.map((d) => d.message)).toEqual([
+			"other biome row",
+		]);
+	});
+
+	it("thread 3: a capped advisory replay does not replace the complete widget rows with its warning subset", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const fixture = 1;\n");
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(filePath, [], undefined, undefined, {
+			reason: IN_FLIGHT_REASON,
+		});
+		// Filler blocker sized so the 1000-char turn-end cap cuts the late-runner advisory.
+		const fillerPath = path.join(cwd, "filler.ts");
+		fs.writeFileSync(fillerPath, "export const f = 1;\n");
+		runtime.bumpFileSeq(fillerPath);
+		cacheManager.addModifiedRange(
+			fillerPath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		const header = "🔴 STOP — filler blocker";
+		const summary = [header, "x".repeat(900)].join("\n");
+		runtime.recordInlineBlockers(
+			fillerPath,
+			summary,
+			runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+		);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			semantic: "warning",
+			diagnostics: [
+				{
+					id: "lsp:block",
+					message: "the blocker",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					rule: "block-rule",
+				},
+				{
+					id: "lsp:warn",
+					message: "the warning",
+					filePath,
+					line: 1,
+					column: 1,
+					severity: "warning",
+					semantic: "warning",
+					tool: "lsp",
+					rule: "warn-rule",
+				},
+			],
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		const afterFirst = summaryOf(filePath);
+		expect(afterFirst?.diagnostics.map((d) => d.message).sort()).toEqual([
+			"the blocker",
+			"the warning",
+		]);
+		// The advisory holding the warning was cut by the cap and requeued; clear the filler and drain again.
+		runtime.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(
+			summaryOf(filePath)
+				?.diagnostics.map((d) => d.message)
+				.sort(),
+		).toEqual(["the blocker", "the warning"]);
 	});
 });

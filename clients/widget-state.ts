@@ -282,6 +282,16 @@ export interface WidgetDiagnostic {
 	unconfirmedBy?: string;
 	recheckRunning?: true;
 	serverId?: string;
+	/**
+	 * Round 2 (#6146 thread 5): the dispatch runner that produced this row
+	 * (`Diagnostic.runnerId`, e.g. `biome-check-json` for a `tool: "biome"`
+	 * row), preserved by `normalizeDiagnostics`. A settled deferred runner
+	 * retires only its own rows, matched by this identity — never by the
+	 * diagnostic's tool name, which another runner may share. Additive and
+	 * optional: a row persisted by an older build has none and falls back to
+	 * the legacy tool/serverId match.
+	 */
+	runnerId?: string;
 }
 
 /**
@@ -1150,6 +1160,10 @@ export function recordDiagnostics(
 		severity?: string;
 		semantic?: string;
 		filePath?: string;
+		runnerId?: string;
+		serverId?: string;
+		unconfirmedBy?: string;
+		recheckRunning?: true;
 	}>,
 	writeIndex?: number,
 	// #1093: when the truth was OBSERVED, not when it's being written. Defaults
@@ -1222,6 +1236,7 @@ interface RawWidgetDiagnostic {
 	unconfirmedBy?: string;
 	recheckRunning?: true;
 	serverId?: string;
+	runnerId?: string;
 }
 
 /** Map the raw diagnostic shape callers pass into stored {@link WidgetDiagnostic}s.
@@ -1252,8 +1267,11 @@ function normalizeDiagnostics(
 			...(d.unconfirmedBy !== undefined && {
 				unconfirmedBy: d.unconfirmedBy,
 				...(d.recheckRunning === true && { recheckRunning: true as const }),
-				...(d.serverId !== undefined && { serverId: d.serverId }),
 			}),
+			...(d.serverId !== undefined && { serverId: d.serverId }),
+			// #6146 thread 5: the producing runner's identity, so a later
+			// settle of that runner replaces exactly its own rows.
+			...(d.runnerId !== undefined && { runnerId: d.runnerId }),
 		} satisfies WidgetDiagnostic;
 	});
 }
@@ -1701,10 +1719,15 @@ export function reconcileCascadeNeighborLspErrors(
  * Like the cascade merge above, this replaces only the settled runner's
  * own rows and preserves every other source's findings verbatim — a
  * whole-record replace here would erase the rows the write path recorded
- * for the runners that did answer. The runner's rows are the ones whose
- * `tool` (or `serverId`) is the runner id, or whose tool the incoming
- * batch carries, so a clean settle (an empty batch) still retires the
- * runner's earlier rows.
+ * for the runners that did answer. Round 2 (threads 4–5): the runner's
+ * rows are matched by runner identity (the stored `runnerId`; a row with
+ * none falls back to the legacy `tool`/`serverId` match), never by the
+ * diagnostic's tool name. Replacement happens only when the caller says
+ * the settle reached a verdict (`replaceRunnerRows`): a no-verdict settle
+ * (a failed or skipped re-check) preserves every recorded row, carried
+ * `unconfirmedBy` rows included, except rows of servers the result names
+ * in `answeredServerIds`. A clean verdict-reaching settle (an empty
+ * batch) therefore still retires the runner's earlier rows.
  *
  * `unchecked` is the settled outcome's verdict on the reason, decided by
  * the caller from the result: `"clear"` when the run reached a verdict
@@ -1724,6 +1747,10 @@ export function recordDeferredRunnerOutcome(
 	diagnostics: readonly RawWidgetDiagnostic[],
 	writeIndex?: number,
 	unchecked: { reason: string } | "clear" | "keep" = "clear",
+	options: {
+		replaceRunnerRows?: boolean;
+		answeredServerIds?: readonly string[] | undefined;
+	} = {},
 ): boolean {
 	const key = fileMapKey(filePath);
 	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return false;
@@ -1737,14 +1764,26 @@ export function recordDeferredRunnerOutcome(
 		rec.uncheckedReason = unchecked.reason;
 		delete rec.uncheckedInapplicable;
 	}
-	const incoming = normalizeDiagnostics(filePath, diagnostics, observedTs);
-	const incomingTools = new Set(incoming.map((d) => d.tool));
-	const preserved = rec.allDiagnostics.filter(
-		(d) =>
-			d.tool !== runnerId &&
-			d.serverId !== runnerId &&
-			(d.tool === undefined || !incomingTools.has(d.tool)),
+	// Thread 5: stamp the settled runner's identity on its incoming rows so
+	// the next settle of this runner matches them by identity.
+	const incoming = normalizeDiagnostics(
+		filePath,
+		diagnostics.map((d) => ({ ...d, runnerId: d.runnerId ?? runnerId })),
+		observedTs,
 	);
+	const answered = new Set(options.answeredServerIds ?? []);
+	const ownsRow = (d: WidgetDiagnostic): boolean =>
+		d.runnerId !== undefined
+			? d.runnerId === runnerId
+			: d.tool === runnerId || d.serverId === runnerId;
+	const preserved = rec.allDiagnostics.filter((d) => {
+		if (options.replaceRunnerRows === false) {
+			// Thread 4: no verdict covers these rows; only a server the
+			// result names as answered has its rows retired.
+			return !(d.serverId !== undefined && answered.has(d.serverId));
+		}
+		return !ownsRow(d);
+	});
 	commitDiagnostics(
 		rec,
 		filePath,
@@ -1753,6 +1792,12 @@ export function recordDeferredRunnerOutcome(
 		key,
 	);
 	return true;
+}
+
+/** The record's stored unchecked reason, or `undefined` (round 2, thread 2:
+ * the turn-end fold asks which reason a settle may clear before clearing). */
+export function getWidgetUncheckedReason(filePath: string): string | undefined {
+	return files.get(fileMapKey(filePath))?.uncheckedReason;
 }
 
 /**
