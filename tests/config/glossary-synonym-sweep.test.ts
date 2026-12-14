@@ -2230,7 +2230,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 4 -> 3 (#4907): shouldWarmLspOnRead no longer tests the warm entry's
 		// `warming` status, so a stale warming entry expires like a ready one.
 		"clients/runtime-coordinator.ts": 3,
-		"clients/runtime-turn.ts": 6,
+		// 6 -> 7 (#6105 F3): the turn-end drain reads a settled deferred
+		// result's `status` once to render the skip-cause note.
+		"clients/runtime-turn.ts": 7,
 		// 25 -> 24 (#5289): the deleted sync `isCommandAvailable` read the spawn
 		// result's exit `status` once.
 		// 24 -> 23 (#5410 S5): the deleted sync `findCommand` read it once.
