@@ -122,8 +122,8 @@ jobs:
       - name: Validate changelog fragments
         run: node scripts/check-changelog-fragments.mjs --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
 
-  # #3918: TLC over formal/*/*.cfg runs as parallel `--shard i/N` jobs, N being
-  # the matrix length (`strategy.job-total`, so the count has ONE source). The
+  # #3918: TLC over formal/*/*.cfg runs as parallel `--shard i/N` jobs.
+  # Each shard checks its denominator against the matrix length. The
   # single job reached its 12-minute cap at 514 configs (master 623 s; PR heads
   # cancelled at 736 s, 881 s and 12m15s), because the population outgrew the
   # estimate this comment used to carry. The job id `tla-models` and the check
@@ -154,7 +154,8 @@ jobs:
   # first CI run on this change observes it (a ci.yml or checker edit is a
   # `formal` trigger).
   tla-shards:
-    name: TLA+ models (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    # GitHub appends the axis value on a run but prints the raw name on skip.
+    name: TLA+ checks
     needs: changes
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
@@ -168,7 +169,7 @@ jobs:
       # then names its own mismatched models.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [shard 1/4, shard 2/4, shard 3/4, shard 4/4]
     # refs #3572, #3517: each shard runs its configs through the CPU-sized
     # concurrency pool in scripts/check-tla-models.mjs, one TLC worker per
     # config (deterministic first violation).
@@ -225,9 +226,12 @@ jobs:
       # The runner image ships a JDK on PATH; the checker reads the jar and
       # verifies its sha256 before running it.
       - name: Model-check formal/ against each config's expected verdict
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           java -version
-          node scripts/check-tla-models.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          test "${SHARD##*/}" = "${{ strategy.job-total }}"
+          node scripts/check-tla-models.mjs --shard "${SHARD#shard }"
 
   # #3918: the ONE check-run named exactly `TLA+ models`, the name branch
   # protection requires. A job whose `needs` failed is SKIPPED by default, and
@@ -285,7 +289,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
-          SHARD_JOB_PATTERN: '^TLA\+ models \(shard [0-9]+/[0-9]+\)$'
+          SHARD_JOB_PATTERN: '^TLA\+ checks \(shard [0-9]+/[0-9]+\)$'
           SHARD_CHECK_STEP: "Model-check formal/ against each config's expected verdict"
         run: |
           echo "TLA+ models shard jobs (tla-shards): ${SHARDS_RESULT}"

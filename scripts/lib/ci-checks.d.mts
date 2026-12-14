@@ -5,7 +5,9 @@ export declare const CI_JOB_NAMES: Readonly<{
 	LINT_AND_TYPECHECK: string;
 	KNIP: string;
 	UNIT_TESTS: string;
+	TLA_CHECKS: string;
 }>;
+export declare const TLA_SHARD_PATTERN: RegExp;
 export declare function isUnitTestsJobName(name: unknown): boolean;
 export declare function isUnitTestsShardJobName(name: unknown): boolean;
 export declare const ADVISORY_CHECKS: Set<string>;

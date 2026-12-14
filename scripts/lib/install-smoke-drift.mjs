@@ -3,7 +3,7 @@
 // gh) so the body/lookup logic is unit-testable without a live `gh` CLI,
 // mirroring scripts/lib/drift-issue.mjs's own testing pattern for the SAME
 // reason (that file: nightly `tool-smoke` silentOnClean drift; this file:
-// nightly `install-smoke` host-latest install drift). `findDriftTrackingIssue`
+// nightly `strict-install.yml` host-latest install drift). `findDriftTrackingIssue`
 // from drift-issue.mjs is reused directly (its title parameter was
 // generalized for this second consumer) rather than a second title-matching
 // copy. drift-issue.mjs's OWN close condition is a computed finding COUNT
@@ -126,7 +126,7 @@ export function decideAction(report) {
 export function buildInstallSmokeDriftBody(report, opts = {}) {
 	const failingStep = firstFailingStep(report);
 	const lines = [
-		"The nightly `install-smoke` workflow's advisory lane installed" +
+		"The nightly `strict-install.yml` workflow's advisory lane installed" +
 			` \`@earendil-works/pi-coding-agent@${report.version}\`` +
 			" (the `latest` dist-tag, resolved at run time) and hit a failure —" +
 			" a pi release outside this repo's declared peerDependencies range" +
@@ -144,7 +144,7 @@ export function buildInstallSmokeDriftBody(report, opts = {}) {
 	}
 	lines.push(
 		"",
-		"_This issue is auto-refreshed by the nightly `install-smoke` workflow's" +
+		"_This issue is auto-refreshed by the nightly `strict-install.yml` workflow's" +
 			" advisory lane — do not close it while the check is failing. It is" +
 			" closed automatically once a nightly run installs `@latest` cleanly._",
 	);
