@@ -405,33 +405,130 @@ it governs. Read the file for the seam a brief or a diff names.
 | Session, telemetry, and delivery | [docs/invariants/session-telemetry.md](docs/invariants/session-telemetry.md) | `clients/runtime-*.ts`, `clients/session-lifecycle.ts`, `clients/degradation-ledger.ts`, `clients/finding-delivery-gate.ts` |
 | Git guard and host adapters | [docs/invariants/git-guard-host.md](docs/invariants/git-guard-host.md) | `clients/git-guard.ts`, `clients/inline-blocker-fields.ts`, `clients/deferred-runner-blockers.ts`, `clients/lens-engine.ts`, `index.ts`, `mcp/` |
 
-## Key source layout
+## Seam owners
 
-```text
-index.ts                         pi host adapter and lifecycle wiring
-mcp/                             MCP adapter and IPC hook bin
-clients/lens-engine.ts           engine seam shared by host adapters
-clients/runtime-session.ts       session_start lifecycle
-clients/runtime-tool-call.ts     tool_call and read guard
-clients/runtime-tool-result.ts  tool_result and dispatch
-clients/runtime-turn.ts          turn_end and deferred delivery
-clients/runtime-coordinator.ts   session, sequence, and mutation state
-clients/language-registry.ts     language identity
-clients/tool-config.ts           tool registry and activation policy
-clients/config-core/             config validation and resolution
-clients/path-utils.ts            path and walk seams
-clients/file-utils.ts            data directories and project files
-clients/safe-spawn.ts            subprocess seam
-clients/degradation-ledger.ts   bounded degradation state
-clients/lsp/                      LSP service, roots, waits, and coverage
-clients/dispatch/                dispatch plans, runners, and policies
-clients/durable-store.ts         locked durable read/modify/write
-clients/review-graph/             graph build, query, and persistence
-clients/word-index.ts             symbol index and persistence
-clients/finding-delivery-gate.ts delivery inventory and freshness policy
-tools/                            model-facing pi tool handlers
-tests/support/                    shared fixtures, fault injection, and seams
-```
+One lookup for who owns a centralized concern. Call the owner; never
+re-derive its rule at a consumer (shape 83). If the owner lacks what
+you need, extend the owner. A new owner needs a stated reason in the
+PR body. `tests/config/seam-owners-table.test.ts` parses this table and
+reddens when a named module or exported symbol rots. A row names the
+owner to call and extend even where its concern also appears under
+"Concerns with no single owner yet"; that list records the open fold.
+
+### Paths, files and roots
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Path spelling, key, identity, transformation and URI ingest | `clients/path-utils.ts` (`normalizeMapKey`, `realpathOrResolve`, `normalizeEphemeralMapKey`, `toPosix`, `uriToPath`, `uriToDiskPath`) | A `path.resolve`-first key, a second normalizer for spellings, or a hand-rolled slash fold or file-URI parse outside the ingest boundary. |
+| Analysis-root classification | `clients/analysis-root.ts` (`classifyAnalysisRoot`, `resolveSessionConfigRoot`) | A second classifier for session, linked-worktree, adopted, or none files. |
+| Data directories | `clients/file-utils.ts` (`getProjectDataDir`, `getGlobalPiLensDir`) | A spelled-out project-data or machine-state path. |
+| Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
+| File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
+| Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
+
+### Processes, spawns and install
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Tool install and binary resolution | `clients/installer/index.ts` (`TOOLS`); `clients/dispatch/runners/utils/runner-helpers.ts` (`resolveToolCommandWithInstallFallback`, `resolveInstalledToolCommand`, `resolveAvailableOrInstall`) | A PATH probe, download, or managed-binary path beside the installer. |
+| Tool availability policy and latch | `clients/dispatch/runners/utils/availability-policy.ts` (`createAvailabilityLatch`, `isLatchingOutcome`) | A second "can this tool run" latch, map, or cache (shape 52). |
+| Subprocess spawn and owned-child process-group lifetime | `clients/safe-spawn.ts` (`safeSpawnAsync`, `releaseOwnChildPid`); `clients/pid-liveness.ts` (`realIsProcessGroupGone`) | A direct child-process spawn outside the safe-spawn seam, or a leader-only liveness or kill judgement for a child tree. |
+| Tool working directory | `clients/tool-cwd.ts` (`resolveToolCwd`) | A per-runner cwd choice (shape 40). |
+| Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
+
+### Stores, caches and records
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Durable read/modify/write | `clients/durable-store.ts` (`readDurableStore`, `commitDurableStore`, `commitDurableStoreAsync`, `jsonObjectStore`) | An unlocked read-modify-write of a shared record. |
+| Degradation records | `clients/degradation-ledger.ts` (`recordDegradation`, `recordDegradationOnce`, `incrementDegradationCount`) | A free-form log or warning where a bounded ledger record belongs. |
+| Project and own-store JSON read | `clients/json-cache-read.ts` (`readProjectJson`, `readProjectJsonAsync`, `readOwnJson`) | A private try/parse/catch that reads a broken own store as absent. |
+| NDJSON logging | `clients/ndjson-logger.ts` (`createNdjsonLogger`) | A bespoke synchronous append logger on a hot path. |
+| Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |
+| Disk-change publication | `clients/disk-changes.ts` (`publishDiskChange`, `subscribeDiskChange`) | A change detector hand-wiring the consumers it remembers. |
+| Writer-route recording | `clients/mutation-bridge.ts` (`recordMutationOutcome`); `clients/writers.ts` (`WRITERS`) | A file-writing route that records nothing or through its own recorder. |
+
+### Findings and verdicts
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Finding freshness verdict and path-freshness gate | `clients/freshness.ts` (`freshnessFromMtime`, `statFindingPath`); `clients/advisory-provenance.ts` (`gateFindingsByPathFreshness`, `findingPathFreshness`) | A second mtime/content freshness stamp or verdict, or a per-surface stale-drop loop beside the gate. |
+| Finding delivery and surfaces | `clients/finding-delivery-gate.ts` (`DELIVERY_SURFACES`, `assertNoDeliveryBypass`) | A rendering path that bypasses the delivery-surface registry. |
+| Finding policy | `clients/dispatch/finding-policy.ts` (`applyPushedFindingPolicy`, `applyFindingPolicy`, `applyLspFindingPolicy`) | An inline-ignore, disposition, or policy filter re-derived at a consumer. |
+| Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
+| Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
+| Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
+| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`) | A local "was the scope checked" decision beside the producer. |
+| Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
+
+### LSP
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| LSP wait budgets and deadlines | `clients/lsp-budget.ts` (`decideLspBudget`, `getLspBudgetCeiling`); `clients/deadline-utils.ts` (`withDeadline`, `withBudget`, `bounded`) | A budget, ceiling, or deadline hand-rolled per call site. |
+| LSP request timeout, cancel and release (`safeSendRequest` + `RequestBound`) | `clients/lsp/client.ts` (`navRequest`, `runServerCommand`, `isConnectionBusy`) | A per-caller request timeout, cancel or busy-release beside the sender that owns them. |
+| LSP server role and traits | `clients/lsp/server-traits.ts` (`isAuxiliary`, `serverTraits`) | A comparison against the role literal, or a re-derived trait default. |
+| Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
+| LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
+
+### Config and tools
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Language identity | `clients/language-registry.ts` (`LANGUAGES`, `resolveLanguage`, `resolveFilenameLanguage`) | A language table or extension map beside the registry. |
+| Config resolution | `clients/config-core/index.ts` (`resolveConfig`) | A second config loader, merge, or layering rule. |
+| Tool registry and activation | `clients/tool-config.ts` (`readToolConfig`, `resolveLensToolEnabled`) | A tool-name list or activation check of your own. |
+| Config presence (which config file and directory a tool reads) | `clients/tool-config-presence.ts` (`findToolConfig`, `hasToolConfig`) | A per-tool walk of config tiers or presence beside this seam. |
+| Ast-grep rule sources | `clients/sgconfig.ts` (`getAstGrepRuleSources`, `resolveBaselineSgconfig`) | A runner-private rule-directory list beside this seam. |
+
+### Sessions, identity and trust
+
+| Concern | Owner | Never re-derive |
+| --- | --- | --- |
+| Project trust | `clients/project-trust.ts` (`readProjectTrustFromContext`, `getProjectTrustState`, `isToolInstallAllowedByTrust`) | A trust read, latch, or install/spawn refusal of your own. |
+| Generations | `clients/generation-guard.ts` (`createGenerationSource`, `createGenerationMap`, `GenerationHandle`) | A hand-rolled epoch or counter that rejects late work. |
+| Session role decision | `clients/session-lifecycle.ts` (`decideSessionStart`) | A per-host re-derivation of primary, replacement, or secondary. |
+| MCP rendezvous and IPC paths | `clients/mcp/ipc.ts` (`ipcPathForCwd`, `diagnosticsIpcPathForCwd`) | A spelled-out socket path or a second rendezvous derivation. |
+
+Layout with no single decision owner above, kept from the former block:
+`index.ts` (pi host adapter), `mcp/` (MCP adapter and IPC hook bin),
+`clients/lens-engine.ts` (engine seam shared by host adapters),
+`clients/runtime-session.ts`, `clients/runtime-tool-call.ts`,
+`clients/runtime-tool-result.ts`, `clients/runtime-turn.ts`, and
+`clients/runtime-coordinator.ts` (the four host hooks and their state),
+`clients/lsp/` (LSP service, roots, waits, and coverage),
+`clients/dispatch/` (dispatch plans and runners beyond the rows above),
+`clients/review-graph/` (graph build, query, and persistence),
+`clients/word-index.ts` (symbol index and persistence), `tools/`
+(model-facing pi tool handlers), and `tests/support/` (shared fixtures,
+fault injection, and seams). These name places, not decision owners;
+add a row above when one gains an exported decision a consumer must call.
+
+Sources: checked against `docs/fable.md`, `docs/audit1.md`,
+`docs/durable-store-audit-1202.md`, the one-owner lines in
+`docs/invariants/*.md`, and the orchestrator audits `audit-seams`,
+`audit-stores`, `audit-state`, `audit-modules`, `audit-paths`,
+`audit-writer-route`, `audit-config`, `compensating-audit`,
+`audit-lsp-answer`, `audit-deadline-abandon`, `audit-session`,
+`audit-process`, `4632-internal-seam-audit`, `5300-spawn-sweep`, and
+`cache-sweep`.
+
+### Concerns with no single owner yet
+
+One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
+
+- Project-root rule per tool and server: missing owner; ten nearest-marker finders over seven marker vocabularies, and `resolveToolCwd` forwards the LSP root (audit-seams).
+- Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
+- Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
+- Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
+- Tool-binary resolution for LSP launch: two competing ladders; the runner resolver and the LSP launch ladder with its own negative cache (audit-seams).
+- Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
+- Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
+- Disk-change and writer-route fan-out: competing recorders; routes still record through their own chain or not at all (audit-seams, audit-writer-route).
+- Commit-gate verdict: two competing answers; the record-memo verdict and the staged read (compensating-audit; record-memo side is an open spike).
+- Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
+- Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).
+- Read-guard staleness and authorship: three competing verdicts for one question, and the authorship policy itself is an open maintainer decision (compensating-audit).
 
 Use `module_report` with `blastRadius: true` before and after production edits.
 Use `read_symbol` or `read_enclosing` for bodies. Use LSP navigation as the
