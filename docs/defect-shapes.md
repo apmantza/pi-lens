@@ -833,6 +833,20 @@ file-scoped worklist and receives no project-wide scanner output.
     result shape copied from a real run of the producer, or driven through
     `tests/support/fake-child.ts`, or written by hand?
 
+96. **Gate that passes an outcome it never named:** a verdict (a workflow
+    `if:`, a harness row, a policy check) is written as "fail on these bad
+    cases" and lets everything else through: a skipped upstream job read as
+    permission (`!cancelled()` plus `result == 'skipped'`), an empty list
+    that passes `[].every(...)`, `NaN` timings compared as in budget, an
+    install failure or thrown error read as skip or timeout, an omitted or
+    self-contradicting policy field. Write the verdict as a table of row
+    kinds by outcomes, with one classifier deciding every cell; it admits
+    the named good outcomes and fails the rest. Census: not countable as one
+    command. Enforcer: `tests/config/release-publish-gate.test.ts` (partial:
+    release.yml only). Screen: list the outcomes this gate can see,
+    including empty, missing, skipped, cancelled, thrown and `NaN`. Which
+    ones reach pass or skip without being named?
+
 </important>
 
 <important if="session, turn or generation lifecycle">

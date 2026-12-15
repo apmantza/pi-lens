@@ -1,5 +1,20 @@
 # HISTORY
 
+## 2026-12-15 — a gate that passes an outcome it never named (shape 96)
+
+Source: three gates in one day that each listed the bad cases and passed the
+rest. #6184: `release.yml`'s `publish-npm` admitted a skipped `release` job,
+meant for a manual republish, and published 4.6.2 to npm after `prepare`
+failed, with no tag or GitHub release (fixed by #6186). #6164: the nightly
+production-budget harness cached a tool tree after a failed install step
+(`!cancelled()` made `outcome != 'skipped'` always true), passed `tools: []`
+fixtures through `[].every(...)`, read `NaN` timings as in budget, and read
+install failures and thrown errors as skip or timeout; its round 9 decides
+every row through one classifier over a verdict table. #6188: the Bun trust
+check passed a name with mixed version approvals and an omitted
+`trustedDependencies` field. #6185 censuses the workflow `skipped`
+admissions; the release gate test is the partial enforcer.
+
 ## 2026-12-11 — a default checked against one peer (shape 95)
 
 Source: the judgement line of #5951. Its problem statement says the replay
