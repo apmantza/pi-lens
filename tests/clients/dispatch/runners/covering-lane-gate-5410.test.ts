@@ -176,6 +176,12 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(out.skipReason).toBe("covered-by-primary");
 	});
 
+	it("shellcheck runs when no bash server is reachable anywhere", async () => {
+		plant(pathDir, "shellcheck");
+		const out = await runShellcheck();
+		expect(out.skipReason).not.toBe("covered-by-primary");
+	});
+
 	it("shellcheck still runs when its own binary is off PATH, where the bash server cannot see it", async () => {
 		plantManaged(managedNpmBin(), "bash-language-server");
 		plantManaged(managedReleaseBin(), "shellcheck");
