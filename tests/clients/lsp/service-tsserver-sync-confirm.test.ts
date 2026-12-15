@@ -45,6 +45,7 @@ import {
 	vi,
 } from "vitest";
 import type { PushWaitOutcome } from "../../../clients/lsp/client.js";
+import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { waitFor } from "../interleaving-kit.js";
 
@@ -1472,6 +1473,7 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			source: string,
 			file = FILE,
 			content = "export const a: number = 1;\n",
+			advanceMs = 5_000,
 		) {
 			createLSPClient.mockImplementation(
 				async (options: { serverId: string }) =>
@@ -1490,8 +1492,9 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				diagnostics: "document",
 				source,
 			});
-			// Past every budget a case sets (typescript's is 1000 ms).
-			await vi.advanceTimersByTimeAsync(5_000);
+			// Past every budget a case sets (typescript's is 1000 ms); a cold-spawn
+			// case that holds its race to the measured bound passes a longer advance.
+			await vi.advanceTimersByTimeAsync(advanceMs);
 			return touch;
 		}
 
@@ -1983,13 +1986,14 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 
 		// #6015 r2: a request bounded by a budget that has already passed is
 		// never sent. #6172 rewrites the bound for a cold-spawn touch: the
-		// grace outlasts the 100 ms push budget, but the race's bound is the
-		// 2,500 ms cold backstop, so the request still goes out (2,400 ms
-		// remaining after the phase settles at 100 ms) and only a grace past
-		// the backstop would send nothing.
-		it("a grace longer than the push budget still sends the racing request, bounded by the cold-spawn backstop (#6172)", async () => {
+		// grace outlasts the 100 ms push budget, but the race runs to the
+		// typescript row's measured cold bound, so the request still goes out
+		// (the bound less the 100 ms at which the phase settles) and only a
+		// grace past the bound would send nothing.
+		it("a grace longer than the push budget still sends the racing request, bounded by the cold-spawn bound (#6172)", async () => {
 			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "500";
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const coldBoundMs = getStrategy("typescript").coldSpawnSyncConfirmMs!;
 			const ends: string[] = [];
 			const primary = tsPrimary(
 				lapsingWait([]),
@@ -2000,14 +2004,17 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				primary,
 				typosAux([], 40),
 				"test-6015-r2-grace-past-budget",
+				FILE,
+				"export const a: number = 1;\n",
+				coldBoundMs + 5_000,
 			);
 
-			// The three racing requests cut at the cold backstop, then the
-			// three end-of-wait requests, on the read-only ceiling (no hook).
+			// The three racing requests cut at the cold bound, then the three
+			// end-of-wait requests, on the read-only ceiling (no hook).
 			expect(ends).toEqual([
-				"timeout:2400",
-				"timeout:2400",
-				"timeout:2400",
+				`timeout:${coldBoundMs - 100}`,
+				`timeout:${coldBoundMs - 100}`,
+				`timeout:${coldBoundMs - 100}`,
 				"timeout:default",
 				"timeout:default",
 				"timeout:default",
@@ -2015,11 +2022,69 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			expect(result?.inconclusive).toBe(true);
 		});
 
+		// #6172, the field symptom (issue #6172: 13 touches, twelve of them within
+		// three seconds of a cold spawn): a cold program build answers the sync a
+		// little past the 1000 ms push budget. Bounded by the push budget the race
+		// was cut there, the push wait lapsed into an `lsp_diagnostics_timeout`
+		// row and a degradation count, and the end-of-wait retry confirmed.
+		// Here the answer lands at about 1,825 ms, inside the cold bound: the
+		// race confirms it and no timeout row is written.
+		it("a cold touch whose sync answers past the push budget but inside the cold bound confirms in the race with no timeout row (#6172)", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			const rows = captureRows([
+				"lsp_tsserver_sync_confirm",
+				"lsp_diagnostics_timeout",
+			]);
+			const answersAfterMs = 1_800;
+			const syncCommand = vi.fn(
+				(_command: string, _args: unknown[], bound?: { timeoutMs?: number }) =>
+					new Promise<unknown>((resolve) => {
+						const cap = bound?.timeoutMs ?? 2_500;
+						if (answersAfterMs <= cap) {
+							setTimeout(
+								() =>
+									resolve({
+										executed: true,
+										result: { success: true, body: [] },
+									}),
+								answersAfterMs,
+							);
+						} else {
+							setTimeout(
+								() => resolve({ executed: false, reason: "timed out" }),
+								cap,
+							);
+						}
+					}),
+			);
+			const primary = tsPrimary(lapsingWait([]), syncCommand);
+
+			const result = await touchWithAuxiliary(
+				primary,
+				typosAux([], 40),
+				"test-6172-late-sync",
+			);
+
+			expect(rows.map((row) => row.phase)).toEqual([
+				"lsp_tsserver_sync_confirm",
+			]);
+			expect(rows[0]!.metadata).toMatchObject({
+				serverId: "typescript",
+				mode: "race",
+				confirmedDiagnosticCount: 0,
+				budgetMs: 1000,
+				// Answered after the push budget: nothing was saved against it.
+				savedVsBudgetMs: 0,
+			});
+			expect(result?.inconclusive).toBeFalsy();
+			expect(result?.confirmation).toBe("confirmed");
+		});
+
 		// #6015 r2 (CodeRabbit WQ): the racing request is bounded by the raced
 		// primary's own budget. The race no longer lets the push decide while
 		// the sync can still answer, so an unbounded request would hold the
 		// touch past every budget.
-		it("a racing sync request that never answers ends at the primary's budget", async () => {
+		it("a racing sync request that never answers ends at the hook's deadline, the earlier of it and the cold bound", async () => {
 			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
 			const ends: string[] = [];
@@ -2047,27 +2112,24 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			await vi.advanceTimersByTimeAsync(20_000);
 			await touch;
 
-			// #6172: this touch spawns the primary cold, so the three racing
-			// requests cut at the 2,500 ms cold-spawn backstop less the grace,
-			// then three end-of-wait ones cut at the hook's 10 s deadline.
-			expect(ends.slice(0, 3)).toEqual([
-				"timeout:2475",
-				"timeout:2475",
-				"timeout:2475",
-			]);
-			expect(ends.slice(3)).toEqual([
-				"timeout:7500",
-				"timeout:7500",
-				"timeout:7500",
-			]);
+			// #6172: this touch spawns the primary cold, so its race outlasts the
+			// 100 ms push budget. The hook's 10 s deadline is earlier than the
+			// measured cold bound, so it ends the three racing requests (less
+			// the grace) and leaves no time for an end-of-wait one.
+			expect(getStrategy("typescript").coldSpawnSyncConfirmMs).toBeGreaterThan(
+				10_000,
+			);
+			expect(ends).toEqual(["timeout:9975", "timeout:9975", "timeout:9975"]);
 		});
 
 		// #6015 r3 (CodeRabbit CMzPf): the warm-attach incumbent names no hook,
 		// so the end-of-wait requests ran on the 2.5 s read-only ceiling past
 		// the moment its IPC reply window closed. Its reply deadline bounds both
-		// attempts, alone or beside a later hook deadline.
+		// attempts, alone or beside a later hook deadline. #6172: a cold touch's
+		// race now runs to the measured cold bound, so a reply deadline inside
+		// it ends the race itself and no end-of-wait request follows.
 		it.each([undefined, "tool_result_edit"] as const)(
-			"the caller's reply deadline ends both sync requests (hook %s)",
+			"a reply deadline inside the cold bound ends the racing sync requests (hook %s)",
 			async (hook) => {
 				process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
 				process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
@@ -2101,20 +2163,53 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				await vi.advanceTimersByTimeAsync(20_000);
 				await touch;
 
-				// #6172: the race's three end at the cold-spawn backstop
-				// (2,500 ms less the grace), the earlier bound; the end-of-wait
-				// three at the reply deadline. The reply deadline still bounds
-				// both attempts: past it, no request is sent.
-				expect(ends).toEqual([
-					"timeout:2475",
-					"timeout:2475",
-					"timeout:2475",
-					"timeout:500",
-					"timeout:500",
-					"timeout:500",
-				]);
+				expect(ends).toEqual(["timeout:2975", "timeout:2975", "timeout:2975"]);
 			},
 		);
+
+		// #6015 r3 on the cold bound (#6172): a reply deadline PAST the cold
+		// bound leaves the race at the bound, and the end-of-wait requests that
+		// follow are cut at what remains of the reply window, not at the 2.5 s
+		// read-only ceiling.
+		it("a reply deadline past the cold bound still ends the end-of-wait requests", async () => {
+			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "25";
+			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
+			const coldBoundMs = getStrategy("typescript").coldSpawnSyncConfirmMs!;
+			const replyWindowMs = coldBoundMs + 1_800;
+			const ends: string[] = [];
+			const primary = tsPrimary(
+				lapsingWait([]),
+				unansweredSyncCommand(ends, () => true),
+			);
+			createLSPClient.mockImplementation(
+				async (options: { serverId: string }) =>
+					options.serverId === "typos" ? typosAux([], 40) : primary,
+			);
+			getServersForFileWithConfig.mockReturnValue([
+				makeServer("typescript"),
+				makeServer("typos", [".ts"], "auxiliary"),
+			]);
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const touch = new LSPService().touchFile(FILE, "export const a = 1;\n", {
+				clientScope: "with-auxiliary",
+				auxiliaryServerIds: ["typos"],
+				collectDiagnostics: true,
+				diagnostics: "document",
+				replyDeadlineAt: Date.now() + replyWindowMs,
+				source: "test-6172-reply-past-bound",
+			});
+			await vi.advanceTimersByTimeAsync(replyWindowMs + 5_000);
+			await touch;
+
+			expect(ends).toEqual([
+				`timeout:${coldBoundMs - 25}`,
+				`timeout:${coldBoundMs - 25}`,
+				`timeout:${coldBoundMs - 25}`,
+				"timeout:1800",
+				"timeout:1800",
+				"timeout:1800",
+			]);
+		});
 
 		// #6015 r4 (CodeRabbit CR10, PRRT_kwDORt8rec7CQTm0): both reply-deadline
 		// rows above set 3 s, so no row could tell a racing branch that ignores
@@ -5539,7 +5634,7 @@ describe("#6172 cold-spawn racing tsserver sync deadline", () => {
 		});
 	}
 
-	it("a touch that spawned the typescript client lets the racing sync run past the 1000 ms push budget to the 2500 ms backstop, and its lsp_touch_file row names the server (#6172)", async () => {
+	it("a touch that spawned the typescript client lets the racing sync run past the 1000 ms push budget to the row's cold bound, and its lsp_touch_file row names the server (#6172)", async () => {
 		vi.stubEnv("PI_LENS_TEST_MODE", "0");
 		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "10";
 		const bounds: Array<number | undefined> = [];
@@ -5560,8 +5655,11 @@ describe("#6172 cold-spawn racing tsserver sync deadline", () => {
 		expect(result?.inconclusive).toBeFalsy();
 		expect(bounds.length).toBeGreaterThan(0);
 		// First sync sub-command bound: push budget is 1000 ms; the cold-spawn
-		// race extends toward the 2500 ms probe backstop (minus the grace).
-		expect(bounds[0]).toBeGreaterThan(1500);
+		// race runs to the typescript row's measured cold bound (less the grace
+		// and the time the touch took to arm), read from the strategy owner.
+		const coldBoundMs = getStrategy("typescript").coldSpawnSyncConfirmMs!;
+		expect(bounds[0]).toBeGreaterThan(coldBoundMs - 1000);
+		expect(bounds[0]).toBeLessThanOrEqual(coldBoundMs);
 		await latency.flushLatencyLog();
 		const rows = readNdjsonRows(latency.getLatencyLogPath()).rows.slice(
 			initial,

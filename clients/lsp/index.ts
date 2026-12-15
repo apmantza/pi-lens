@@ -545,15 +545,6 @@ function readTsserverSyncGraceMs(): number {
 	if (!Number.isFinite(parsed) || parsed < 0) return 300;
 	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
-/**
- * #6172: the racing tsserver sync confirm's deadline when THIS touch spawned
- * the primary client. Matches the read-only probe backstop's default
- * (`PROBE_COMMAND_TIMEOUT_MS`, clients/lsp/client.ts) that already bounds
- * each sync command on the end-of-wait path, so a cold spawn's race gets the
- * same reach the retry already had, instead of the 1,000 ms push budget a
- * cold tsserver program build cannot meet.
- */
-const COLD_SPAWN_TSSERVER_SYNC_DEADLINE_MS = 2_500;
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
 export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
@@ -6396,19 +6387,22 @@ export class LSPService {
 								// primary, a cold tsserver program build cannot answer inside
 								// that push budget (field: 1,000 ms timeout, then the
 								// end-of-wait retry confirmed at 1.6-3.7 s), so the race runs
-								// to the 2,500 ms probe backstop instead; the push wait still
-								// lapses at its own budget. Warm and joined touches keep the
+								// to its measured bound (the typescript row's
+								// `coldSpawnSyncConfirmMs`); the push wait still lapses at its
+								// own budget. Warm and joined touches keep the
 								// budget-to-budget bound above.
 								const primaryBudgetMs =
 									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
+								const coldSyncBoundMs = spawnedByThisTouchServerIds.has(
+									primaryClient.serverId,
+								)
+									? getStrategy(
+											primaryClient.serverId,
+											primaryClient.getLaunchVariant?.(),
+										).coldSpawnSyncConfirmMs
+									: undefined;
 								const primaryDeadlineAt =
-									waitArmedAt +
-									(spawnedByThisTouchServerIds.has(primaryClient.serverId)
-										? Math.max(
-												primaryBudgetMs,
-												COLD_SPAWN_TSSERVER_SYNC_DEADLINE_MS,
-											)
-										: primaryBudgetMs);
+									waitArmedAt + Math.max(primaryBudgetMs, coldSyncBoundMs ?? 0);
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined

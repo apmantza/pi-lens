@@ -287,6 +287,56 @@ describe("marksman silent quiet window (#6161) — measured warm publish latency
 	});
 });
 
+describe("typescript cold-spawn sync bound (#6172) — measured cold sync answers", () => {
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/typescript-6172.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		loadedSamplesMs: number[];
+		samplesMsByCell: Record<string, number[]>;
+		derived: { n: number; p99: number; max: number };
+		chosenBoundMs: number;
+	};
+
+	// Recurrence: #6180's first cut held a 2,500 ms literal in clients/lsp/index.ts
+	// with no measurement behind it (17 of the 120 cold touches the artifact
+	// records fit under it). The bound lives on the typescript row, derived the
+	// way marksman-6161 derives its window.
+	it("the bound is the loaded p99 x 1.5 rounded up to 100 ms, and clears every cold sync answer the artifact records", () => {
+		const loaded = [...measured.loadedSamplesMs].sort((a, b) => a - b);
+		expect(loaded).toHaveLength(measured.derived.n);
+		const rank = Math.ceil(0.99 * loaded.length) - 1;
+		expect(loaded[rank]).toBe(measured.derived.p99);
+		const bound = getStrategy("typescript", "classic").coldSpawnSyncConfirmMs;
+		expect(bound).toBe(measured.chosenBoundMs);
+		expect(bound!).toBe(Math.ceil((measured.derived.p99 * 1.5) / 100) * 100);
+		const everySample = Object.values(measured.samplesMsByCell).flat();
+		expect(bound!).toBeGreaterThanOrEqual(Math.max(...everySample));
+	});
+
+	// Recurrence: #5348, where the classic-only silent-on-clean marker leaked to
+	// a typescript-go launch through the shared server id. The bound was
+	// measured on the classic server on its catalog binary only.
+	it("a typescript-go launch, a command override and every other server keep the push budget", () => {
+		expect(
+			getStrategy("typescript", "native-ts7").coldSpawnSyncConfirmMs,
+		).toBeUndefined();
+		expect(
+			getStrategy("typescript", "override").coldSpawnSyncConfirmMs,
+		).toBeUndefined();
+		for (const [id, row] of Object.entries(SERVER_DIAGNOSTIC_STRATEGIES)) {
+			if (id !== "typescript") {
+				expect(row.coldSpawnSyncConfirmMs, id).toBeUndefined();
+			}
+		}
+	});
+});
+
 describe("resolveAstGrepNativeExe", () => {
 	it("resolves the real native exe for the CURRENT platform/arch (installed in this repo's node_modules)", () => {
 		// This repo has @ast-grep/cli-win32-x64-msvc (or the platform-appropriate
