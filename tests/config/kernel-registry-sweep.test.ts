@@ -92,6 +92,7 @@ function withRows(
 
 const PATH_IDENTITY = withRows(kernel("path-identity"), {});
 const JSON_READ = withRows(kernel("project-json-read"), {});
+const PROJECT_ROOT = withRows(kernel("project-root"), {});
 const REASON = "a planted row's reason, long enough to count as one";
 
 /** The problems one planted file raises against a kernel with no rows. */
@@ -261,6 +262,80 @@ describe("kernel registry sweep: planted bypasses", () => {
 		expect(
 			await auditKernel(PATH_IDENTITY, [{ rel: "clients/other.ts", source }]),
 		).not.toEqual([]);
+	});
+});
+
+// #6086: a new nearest-marker climb outside clients/tool-cwd.ts is a new
+// answer to "which directory is this file's project" that the agreement grid
+// never sees. The three plants are the spellings the matcher was not written
+// around (STATE_TABLE in the PR body); each reds at the name it had to spell.
+describe("kernel registry sweep: project-root plants (#6086)", () => {
+	const climb = /clients\/planted\.ts#root-climb \S+@\d+ \(pinned nothing\)/;
+
+	it("reds a direct climb and an aliased import of the walk", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import { findNearestMarkerRoot } from "./path-utils.js";',
+					'export const root = (d: string) => findNearestMarkerRoot(d, ["x.toml"]);',
+				)
+			).join("\n"),
+		).toMatch(climb);
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import { walkUpDirs as up } from "./path-utils.js";',
+					"export function root(d: string) {",
+					"\tfor (const dir of up(d)) return dir;",
+					"}",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	it("reds an indirect call and a value reached through a namespace binding", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					"const pick = [pu.findNearestContaining][0];",
+					'export const root = (d: string) => pick(d, ["go.mod"]);',
+				)
+			).join("\n"),
+		).toMatch(climb);
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					'const walk = pu["walkUpDirs"];',
+					"export const first = (d: string) => [...walk(d)][0];",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	it("passes a climb named only in a comment or in a string's prose", async () => {
+		expect(
+			await plant(
+				PROJECT_ROOT,
+				"// walkUpDirs(dir) would climb past the owner",
+				'export const note = "ask resolveToolCwd, never findNearestMarkerRoot";',
+			),
+		).toEqual([]);
+	});
+
+	it("passes the owner's own climb", async () => {
+		const source = [
+			'import { walkUpDirs } from "./path-utils.js";',
+			"export const first = (d: string) => [...walkUpDirs(d)][0];",
+		].join("\n");
+		expect(
+			await auditKernel(PROJECT_ROOT, [{ rel: PROJECT_ROOT.owner, source }]),
+		).toEqual([]);
 	});
 });
 
