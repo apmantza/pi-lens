@@ -10383,6 +10383,7 @@ export class LSPService {
 					continue; // processFile's own read will surface the real error.
 				}
 				contentCache.set(filePath, content);
+				const contentHash = this.hashContent(content);
 				const languageId = lspLanguageIdForFile(filePath);
 				// #615: this pre-open pass had NO bound at all — unlike every other
 				// per-file step in this sweep (`processFile`'s `touchFile` call
@@ -10421,6 +10422,37 @@ export class LSPService {
 								if (auxKey && this.auxNotifyBacklogAtCeiling(auxKey, entry)) {
 									continue;
 								}
+							}
+							// #6162: a document this client already holds with exactly
+							// these bytes needs no burst — re-sending them clears the
+							// client's cached answer, and a server that does not
+							// republish unchanged text (marksman, clangd) then never
+							// re-answers, so the sweep touch below lapses inconclusive
+							// with the warm finding gone. `shouldSkipNotify` is the
+							// same rule `touchFile` debounces by; no client-level guard,
+							// because the client also serves intentional resends.
+							//
+							// Held bytes alone are not enough (round 2):
+							// `getAllDiagnostics`' prune can drop the cached answer
+							// while keeping the sent-content record, and the
+							// collecting touch debounces on that same record. A
+							// server that would republish on a resend then gets
+							// nothing, every sweep. Require a held answer too:
+							// `getDiagnosticsVersionForPath` reads 0 when no
+							// answer stands for the path (pruned or never
+							// published), which is the client's own cached-answer
+							// read. The touch's skip is unchanged: once this
+							// resend restores the answer, the touch collects it.
+							if (
+								this.shouldSkipNotify(
+									filePath,
+									contentHash,
+									entry.info.id,
+									entry.client,
+								) &&
+								(entry.client.getDiagnosticsVersionForPath?.(filePath) ?? 0) > 0
+							) {
+								continue;
 							}
 							try {
 								const sent = await entry.client.notify.open(
