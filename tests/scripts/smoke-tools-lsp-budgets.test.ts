@@ -272,15 +272,15 @@ describe("runLspBudgets with stubbed touches", () => {
 			};
 		}
 		const text = logs.join("\n");
-		// (a) marksman burn and (b) marksman sweep lost-path are the declared
-		// known-red baseline (#6161/#6162): known-defect rows, no failures, so
-		// the gating step stays green while they are open.
-		expect(failures).toBe(0);
+		// (a) marksman burn and (b) marksman sweep lost-path had declared
+		// known-red rows (#6161/#6162) until run 49611490718 passed both. With
+		// no row left, each is a new red: the gating step fails, and neither
+		// reads as known.
+		expect(failures).toBe(2);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);
 		expect(text).toContain("lost-path");
-		expect(text).toContain("(known: #6161");
-		expect(text).toContain("(known: #6162");
+		expect(text).not.toContain("(known:");
 	});
 });
 
@@ -315,14 +315,12 @@ describe("seededDiagnosticFound", () => {
 });
 
 describe("applyBudgetBaseline", () => {
-	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
+	it("admits the #6162 sweep-loss rows that are still red", () => {
+		// clangd, docker-langserver, lua-language-server and tinymist passed
+		// their sweep in run 49611490718 and left the baseline as stale rows.
 		for (const hint of [
 			"typescript-language-server (nested rootMarkers)",
-			"clangd",
-			"docker-langserver",
 			"fallow-lsp (auxiliary)",
-			"lua-language-server",
-			"tinymist",
 			"cmake-language-server",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
@@ -348,7 +346,6 @@ describe("applyBudgetBaseline", () => {
 		for (const hint of [
 			"vscode-css-language-server",
 			"terraform-ls",
-			"CUE Language Server (cue lsp serve)",
 			"csharp-ls",
 			"gleam lsp",
 			"tinymist",
@@ -393,8 +390,9 @@ describe("applyBudgetBaseline", () => {
 		// in every run stays strict. css, csharp and deno passed run 1
 		// and run 4 (run 4 as stale-known-red under the then-strict
 		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
-		// failing every earlier run. terraform, cue, gleam and tinymist
-		// burned in every run, so they stay strict.
+		// failing every earlier run. terraform, gleam and tinymist burned in
+		// every run through 49431583032, so they stay strict. cue also burned
+		// there and passed run 49611490718: its row is gone.
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
@@ -407,12 +405,7 @@ describe("applyBudgetBaseline", () => {
 				hint,
 			).toBe(true);
 		}
-		for (const hint of [
-			"terraform-ls",
-			"CUE Language Server (cue lsp serve)",
-			"gleam lsp",
-			"tinymist",
-		]) {
+		for (const hint of ["terraform-ls", "gleam lsp", "tinymist"]) {
 			expect(
 				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
 				hint,
@@ -516,8 +509,10 @@ describe("applyBudgetBaseline", () => {
 	});
 
 	it("turns a matching red into known-defect, a pass into stale fail, a new verdict into fail", () => {
-		const entry = LSP_BUDGET_KNOWN_RED["marksman|warm-clean"];
-		expect(entry.issue).toContain("#6161");
+		// applyBudgetBaseline is a pure function of (verdict, entry). The entry
+		// is a local strict row, not a live one: run 49611490718 passed the
+		// marksman row this test used to read, and the live rows change nightly.
+		const entry = { verdict: "budget-burn", issue: "test-local strict row" };
 		const burn = {
 			state: "fail" as const,
 			verdict: "budget-burn",
@@ -719,6 +714,9 @@ describe("budget baseline gating through runLspBudgets", () => {
 	});
 
 	it("a baseline cell that turns green reports stale and fails", async () => {
+		// The live table holds no marksman row (run 49611490718 passed it), so
+		// the stale path is pinned on an injected strict row through the same
+		// deps seam the no-baseline test above uses.
 		const { failures, text } = await runStubbedBudgets({
 			fx: MARKS_FX,
 			touches: [
@@ -729,6 +727,12 @@ describe("budget baseline gating through runLspBudgets", () => {
 			],
 			elapsed: [320, 530, 530],
 			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			budgetKnownRed: {
+				"marksman|warm-clean": {
+					verdict: "budget-burn",
+					issue: "test-local strict row",
+				},
+			},
 		});
 		expect(failures).toBeGreaterThanOrEqual(1);
 		expect(text).toContain("stale-known-red");
@@ -1143,7 +1147,8 @@ describe("tool-smoke workflow budget step", () => {
 describe("budget baseline closed-issue expiry (F5)", () => {
 	it("extracts leading owning issue numbers only (ignores parenthetical PR numbers)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
-		expect(cited).toEqual([6013, 6094, 6125, 6161, 6162, 6173, 6175]);
+		// #6161 left the set with its marksman row (run 49611490718 passed it).
+		expect(cited).toEqual([6013, 6094, 6125, 6162, 6173, 6175]);
 	});
 
 	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {

@@ -224,14 +224,6 @@ export function seededDiagnosticFound(diags, fx = {}) {
  * pass in any completed run never gains the mark.
  */
 export const LSP_BUDGET_KNOWN_RED = {
-	"marksman|warm-clean": {
-		verdict: "budget-burn",
-		issue: "#6161 marksman warm-clean budget burn (fix in PR #6169)",
-	},
-	"marksman|sweep": {
-		verdict: "lost-path",
-		issue: "#6162 marksman sweep lost-path",
-	},
 	// #6164 triage (run 49384701349): the two rows whose measured shape matches
 	// a precise open issue exactly. Every other red from that run is either a
 	// harness fix in the same PR, an ENV skip, or a TBD shape named in
@@ -257,27 +249,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue:
 			"#6162 sweep loses a finding the edit path returned (widened population)",
 	},
-	"clangd|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"docker-langserver|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
 	"fallow-lsp (auxiliary)|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"lua-language-server|sweep": {
-		verdict: "lost-path",
-		issue:
-			"#6162 sweep loses a finding the edit path returned (widened population)",
-	},
-	"tinymist|sweep": {
 		verdict: "lost-path",
 		issue:
 			"#6162 sweep loses a finding the edit path returned (widened population)",
@@ -314,7 +286,8 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
 	// Run 49424876577: css, csharp and deno passed after burning in run
 	// 49412838944, so they carry `intermittent: true` below; terraform,
-	// cue, gleam and tinymist burned in every completed run and stay strict.
+	// gleam and tinymist burned in every completed run and stay strict.
+	// Run 49611490718: cue passed, so its warm-clean row came out as stale.
 	"vscode-css-language-server|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 css warm clean edit waits out its budget",
@@ -323,10 +296,6 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"terraform-ls|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 terraform-ls warm clean edit waits out its budget",
-	},
-	"CUE Language Server (cue lsp serve)|warm-clean": {
-		verdict: "unconfirmed",
-		issue: "#6175 cue warm clean edit waits out its budget",
 	},
 	"csharp-ls|warm-clean": {
 		verdict: "unconfirmed",
