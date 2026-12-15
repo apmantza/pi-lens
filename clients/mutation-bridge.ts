@@ -51,10 +51,9 @@
  * at call time, so a replaced runtime or cache manager is picked up without
  * re-registration — the same live-getter discipline the read bridge uses.
  */
-import * as nodeFs from "node:fs";
-
 import type { CacheManager } from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { readFileContent } from "./dispatch/runners/utils.js";
 import {
 	classifyBridgeMutation,
 	isValidRange,
@@ -787,12 +786,7 @@ export function recordPiLensWrite(args: {
 	dbg: (msg: string) => void;
 }): MutationRecordOutcome {
 	const { runtime, filePath } = args;
-	let content: string | undefined;
-	try {
-		content = nodeFs.readFileSync(filePath, "utf-8");
-	} catch {
-		content = undefined;
-	}
+	const content = readFileContent(filePath);
 	return recordMutationOutcome(
 		{
 			filePath,
