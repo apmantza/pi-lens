@@ -824,7 +824,8 @@
       "profile": "https://github.com/Blue-B",
       "contributions": [
         "bug",
-        "ideas"
+        "ideas",
+        "code"
       ]
     },
     {
@@ -2414,6 +2415,62 @@
       "profile": "https://github.com/mystery4f",
       "contributions": [
         "bug"
+      ]
+    },
+    {
+      "login": "kalaso",
+      "name": "kalaso",
+      "avatar_url": "https://avatars.githubusercontent.com/u/70260354?v=4",
+      "profile": "https://github.com/kalaso",
+      "contributions": [
+        "code",
+        "bug"
+      ]
+    },
+    {
+      "login": "adhirajdevtiwari",
+      "name": "Adhiraj Dev Tiwari",
+      "avatar_url": "https://avatars.githubusercontent.com/u/178998544?v=4",
+      "profile": "https://github.com/adhirajdevtiwari",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "DuanZGit",
+      "name": "DuanZGit",
+      "avatar_url": "https://avatars.githubusercontent.com/u/110448497?v=4",
+      "profile": "https://github.com/DuanZGit",
+      "contributions": [
+        "code",
+        "bug"
+      ]
+    },
+    {
+      "login": "patrickab",
+      "name": "patrickab",
+      "avatar_url": "https://avatars.githubusercontent.com/u/82589835?v=4",
+      "profile": "https://github.com/patrickab",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "alblez",
+      "name": "alberto",
+      "avatar_url": "https://avatars.githubusercontent.com/u/914199?v=4",
+      "profile": "https://github.com/alblez",
+      "contributions": [
+        "code"
+      ]
+    },
+    {
+      "login": "carlosvillu",
+      "name": "Carlos Villuendas Zambrana",
+      "avatar_url": "https://avatars.githubusercontent.com/u/179462?v=4",
+      "profile": "https://github.com/carlosvillu",
+      "contributions": [
+        "code"
       ]
     }
   ]
