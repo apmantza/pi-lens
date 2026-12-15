@@ -112,13 +112,14 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		return filePath;
 	}
 
-	const touch = (filePath: string, content: string) => {
+	const touch = (filePath: string, content: string, sessionId?: string) => {
 		fs.writeFileSync(filePath, content);
 		return service.touchFile(filePath, content, {
 			diagnostics: "document",
 			collectDiagnostics: true,
 			clientScope: "primary",
 			source: "dispatch",
+			...(sessionId !== undefined && { sessionId }),
 		});
 	};
 
@@ -293,6 +294,26 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(result).toBeDefined();
 		expect(result?.inconclusive).toBeUndefined();
 		expect(result?.diags ?? []).toEqual([]);
+	}, 30_000);
+
+	// Recurrence (#6174 r11, CodeRabbit ETUr2): the producer call in touchFile
+	// and its sessionId, backlog and startedAt arguments had no test. Every
+	// consumer case inserts its pair by hand, so deleting the call or any
+	// argument left all 23 cases green. This case drives a real touch with a
+	// sessionId and reads back the pair that touch leaves.
+	it("a touch that marks a late primary pair records its session, backlog and start (#6094 CR ETUr2)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		const before = Date.now();
+		const first = await touch(filePath, DIRTY, "session-p");
+		const after = Date.now();
+		expect(first?.inconclusive).toBe(true);
+		const pairs = peekPendingLatePrimaryCoverage();
+		expect(pairs).toHaveLength(1);
+		expect(pairs[0]?.serverId).toBe("rust");
+		expect(pairs[0]?.sessionId).toBe("session-p");
+		expect(pairs[0]?.backlog?.readPublished()).toEqual(expect.any(Number));
+		expect(pairs[0]?.markedAtMs).toBeGreaterThanOrEqual(before);
+		expect(pairs[0]?.markedAtMs).toBeLessThanOrEqual(after);
 	}, 30_000);
 });
 
