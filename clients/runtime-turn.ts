@@ -16,7 +16,6 @@ import {
 	writeCodeQualityWarningsReport,
 } from "./code-quality-warnings.js";
 import type { CacheEntry, CacheManager } from "./cache-manager.js";
-import { hashContentBytes } from "./content-stamp.js";
 import type {
 	CascadeNeighborResult,
 	CascadeResult,
@@ -49,7 +48,7 @@ import {
 } from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
 import { logCascade } from "./cascade-logger.js";
-import { isUnderDir, normalizeMapKey } from "./path-utils.js";
+import { isUnderDir, normalizeMapKey, pathsEqual } from "./path-utils.js";
 import {
 	boundDeferredTargets,
 	mergeDeferredTargets,
@@ -159,7 +158,6 @@ import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
-import { getStrategy } from "./lsp/wait-policy/index.js";
 import {
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -211,8 +209,9 @@ import { detectFileRole } from "./file-role.js";
 import {
 	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
+	latePrimaryAnswerUnsettled,
+	reconcileLatePrimaryAnswer,
 	recordDeferredRunnerBlockers,
-	recordLatePrimaryBlockers,
 	retireSettledRunnerBlockers,
 	settledRunnerObservation,
 	type SettledRunnerObservation,
@@ -2346,6 +2345,44 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		label: "late-primary-absorb",
 	});
 
+	/**
+	 * The one renderer of a live (not demoted) blocker replay part: the
+	 * snapshot loop below, and the late-primary drain when it changes a
+	 * file's record after that snapshot (#6094 r13 E8).
+	 */
+	const pushLiveReplayPart = (
+		bPath: string,
+		displayPath: string,
+		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+	): void => {
+		// #5784: the gate's sentence for blockers carried without a verdict,
+		// indented so `clients/git-guard.ts` parses it as section body. Built
+		// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
+		// marked is out of the block, so it is out of the note too.
+		const note = unconfirmedBlockerNote(policy.keptDiagnostics, displayPath, {
+			on: "its latest write",
+			host,
+		});
+		const replayPart = `Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
+		// @delivery-surface: runtime-turn:unresolved-inline-blocker
+		blockerParts.push(replayPart);
+		// #4617: the replay is about this file, which a no-write turn did not
+		// edit; a late runner's blocking survivor is pending, not resolved.
+		citePart(replayPart, [bPath]);
+		// #5532: a blocker the model has had in full 3 times renders as one
+		// pointer line. The part stays in `blockerParts` as pushed: it is the
+		// commit gate's blocker text and the key of the stamp's citations. Only
+		// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
+		replayedBlockers.set(replayPart, { filePath: bPath, displayPath });
+		if (
+			admitBlockerReplay({
+				surface: "turn-end-replay",
+				fullDeliveries: runtime.peekBlockerFullDeliveryCount(bPath),
+			}).shown === "collapse"
+		)
+			cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
+	};
+
 	// Re-surface inline blockers from this turn that the agent didn't fix.
 	// These were shown inline during write/edit but the agent moved on without resolving them.
 	// #4921: only this turn session's: a concurrent in-process session shares
@@ -2442,32 +2479,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				policySuppressedPaths.push(bPath);
 				continue;
 			}
-			// #5784: the gate's sentence for blockers carried without a verdict,
-			// indented so `clients/git-guard.ts` parses it as section body. Built
-			// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
-			// marked is out of the block, so it is out of the note too.
-			const note = unconfirmedBlockerNote(policy.keptDiagnostics, displayPath, {
-				on: "its latest write",
-				host,
-			});
-			const replayPart = `Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
-			// @delivery-surface: runtime-turn:unresolved-inline-blocker
-			blockerParts.push(replayPart);
-			// #4617: the replay is about this file, which a no-write turn did not
-			// edit; a late runner's blocking survivor is pending, not resolved.
-			citePart(replayPart, [bPath]);
-			// #5532: a blocker the model has had in full 3 times renders as one
-			// pointer line. The part stays in `blockerParts` as pushed: it is the
-			// commit gate's blocker text and the key of the stamp's citations. Only
-			// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
-			replayedBlockers.set(replayPart, { filePath: bPath, displayPath });
-			if (
-				admitBlockerReplay({
-					surface: "turn-end-replay",
-					fullDeliveries: runtime.peekBlockerFullDeliveryCount(bPath),
-				}).shown === "collapse"
-			)
-				cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
+			pushLiveReplayPart(bPath, displayPath, { ...policy, body: policy.body });
 		}
 	}
 	// #3248: the post-policy survivor set per file is FINAL here. The commit
@@ -6353,6 +6365,42 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			restorePendingAuxiliaryPair(pair);
 			return true;
 		});
+	/**
+	 * #6094 r13 (E8, Ez; Et): the drain changed this file's blocker record
+	 * after the replay snapshot. Re-render its replay part from the live
+	 * record through the one renderer, so this turn's message and persisted
+	 * record say what the commit gate reads. A file left with no record
+	 * keeps the R7-T3 prune, and its resolution notice rides this message
+	 * (Ea6W7).
+	 */
+	const refreshLatePrimaryReplay = (filePath: string): void => {
+		let pruned = false;
+		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
+			const part = blockerParts[i];
+			if (
+				part !== undefined &&
+				replayedBlockers.get(part)?.filePath === filePath
+			) {
+				blockerParts.splice(i, 1);
+				replayedBlockers.delete(part);
+				cappedBlockerText.delete(part);
+				pruned = true;
+			}
+		}
+		const held = runtime
+			.getInlineBlockersSnapshot({ sessionId })
+			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
+		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		if (held && policy?.body !== undefined) {
+			pushLiveReplayPart(
+				held.filePath,
+				toRunnerDisplayPath(cwd, held.filePath),
+				{ ...policy, body: policy.body },
+			);
+		} else if (pruned && !runtime.getInlineBlockerDiagnostics?.(filePath)) {
+			prunedReplayPaths.add(filePath);
+		}
+	};
 	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
 	// coordinator's telemetry identity (the form `turnSessionId` uses above).
 	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
@@ -6545,23 +6593,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						cachedEntry.publishedAt === undefined ||
 						cachedEntry.publishedAt <= pair.markedAtMs ||
 						backlogPending ||
-						// CR Jh: an empty answer under active progress is the
-						// provisional native pull — still waiting, never clean.
-						(isPrimaryPair &&
-							cachedEntry.progressActive === true &&
-							rawDiags.length === 0) ||
-						// #6094 r3: inside the trait's begin window since the
-						// pair's mark with no completed cycle settling the
-						// empty answer, the work may not have begun — still
-						// waiting, never clean.
-						(isPrimaryPair &&
-							rawDiags.length === 0 &&
-							(() => {
-								const grace = getStrategy(pair.serverId).progressBeginGraceMs;
-								return (
-									grace !== undefined && Date.now() - pair.markedAtMs < grace
-								);
-							})())
+						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
+						// absorb reads too — active progress, the begin window, or
+						// a publish still in the client's quiet window keeps a
+						// primary pair waiting, never clean.
+						(isPrimaryPair && latePrimaryAnswerUnsettled(pair, cachedEntry))
 					) {
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
@@ -6611,38 +6647,21 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					if (rawDiags.length === 0) {
 						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 							// CR R7-T3: the absorb ran before the drain, so a clean settle
-							// that landed in between must retire the recorded row through
-							// the same unobserved-blocker seam before the pair is consumed.
+							// that landed in between retires the recorded rows through the
+							// one reconcile the absorb calls, before the pair is consumed.
 							const lateAuxContent = readLateAuxContent();
-							const retired = runtime.retireUnobservedRunnerBlockers(
+							const outcome = reconcileLatePrimaryAnswer(
+								runtime,
 								lateAuxPath,
-								{
-									runnerId: pair.serverId,
-									observed: [],
-									markedAtMs: pair.markedAtMs,
-									sha256:
-										lateAuxContent !== undefined
-											? hashContentBytes(Buffer.from(lateAuxContent))
-											: undefined,
-								},
+								pair.serverId,
+								[],
+								pair.markedAtMs,
+								lateAuxContent !== undefined
+									? Buffer.from(lateAuxContent)
+									: undefined,
+								pair.sessionId ?? drainSessionId,
 							);
-							if (retired > 0) {
-								runtime.updateGitGuardStatus(false, "");
-								if (!runtime.getInlineBlockerDiagnostics?.(lateAuxPath)) {
-									for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
-										const part = blockerParts[i];
-										if (
-											part !== undefined &&
-											replayedBlockers.get(part)?.filePath === lateAuxPath
-										) {
-											blockerParts.splice(i, 1);
-											replayedBlockers.delete(part);
-											cappedBlockerText.delete(part);
-											prunedReplayPaths.add(lateAuxPath);
-										}
-									}
-								}
-							}
+							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
 						}
 						lateAuxCleanConfirmed += 1;
 						continue;
@@ -6773,20 +6792,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							content: lateAuxContent,
 						});
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
-					if (lateAuxKept.length === 0) {
-						// Every late finding was suppressed. This is a PUSH surface:
-						// silence after a mark is the mark working, not a clean
-						// verdict, so the count rides the bounded per-turn record below
-						// instead of re-announcing the suppression every single turn.
-						lateAuxAnswered += 1;
-						continue;
-					}
 					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
-						// #6094: the same record the commit gate absorbs, so the
-						// blocker replay and the gate cannot disagree about this
-						// answer. Recorded before delivery, like the late-runner
-						// lane records before its replay.
-						recordLatePrimaryBlockers(
+						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
+						// absorb calls — record the blocking survivors and retire the
+						// rows this server no longer reports (a warning-only or fully
+						// suppressed answer retires the error) — then re-render this
+						// file's replay part, which was rendered before this probe, so
+						// this turn's message carries what the gate now holds.
+						const outcome = reconcileLatePrimaryAnswer(
 							runtime,
 							lateAuxPath,
 							pair.serverId,
@@ -6797,6 +6810,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								: undefined,
 							pair.sessionId ?? drainSessionId,
 						);
+						if (outcome.recorded > 0 || outcome.retired > 0)
+							refreshLatePrimaryReplay(lateAuxPath);
+					}
+					if (lateAuxKept.length === 0) {
+						// Every late finding was suppressed. This is a PUSH surface:
+						// silence after a mark is the mark working, not a clean
+						// verdict, so the count rides the bounded per-turn record below
+						// instead of re-announcing the suppression every single turn.
+						lateAuxAnswered += 1;
+						continue;
 					}
 					// CR J3: the replay above delivers blocking survivors; a
 					// primary pair's advisory carries only the rest.

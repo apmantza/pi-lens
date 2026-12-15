@@ -51,6 +51,7 @@ import {
 	clearPendingAuxiliaryPairIfSame,
 	isAuxBacklogPublished,
 	peekPendingLatePrimaryCoverage,
+	type PendingAuxCoverageEntry,
 } from "./lsp/pending-aux-coverage.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
 import { getStrategy } from "./lsp/wait-policy/index.js";
@@ -485,6 +486,85 @@ export function recordLatePrimaryBlockers(
 	return recorded;
 }
 
+/**
+ * #6094 r13: does a late primary pair's cached answer NOT settle it yet?
+ * The one predicate the commit-gate absorb and the turn-end drain both
+ * read (state table P5-P6d), so the two consumers cannot disagree about
+ * when a pair may be consumed. The caller has already required a
+ * publication newer than the pair's mark. Unsettled when:
+ *  - a newer publish waits in the client's quiet window (Db3): the stored
+ *    answer is about to be replaced, whatever it holds;
+ *  - the answer is empty and the server's check is still running
+ *    (`progressActive`, CR Jh), inside the trait's begin window since the
+ *    mark (r3), or the publication the pair was marked with is still
+ *    outstanding (EHS3F).
+ */
+export function latePrimaryAnswerUnsettled(
+	pair: PendingAuxCoverageEntry,
+	entry: Pick<
+		LatePrimaryProbeResult,
+		"diags" | "progressActive" | "publishPending"
+	>,
+	nowMs: number = Date.now(),
+): boolean {
+	if (entry.publishPending === true) return true;
+	if (entry.diags.length > 0) return false;
+	if (entry.progressActive === true) return true;
+	const grace = getStrategy(pair.serverId).progressBeginGraceMs;
+	if (grace !== undefined && nowMs - pair.markedAtMs < grace) return true;
+	return !isAuxBacklogPublished(pair);
+}
+
+/**
+ * #6094 r13 (Ez): reconcile one settled late primary answer with the
+ * blocker map: record its blocking survivors and retire every row this
+ * server recorded that the answer no longer reports. An empty `kept`
+ * retires them all (a clean settle). The one write the absorb and the drain
+ * both make, so a warning-only answer retires the error in either reader.
+ */
+export function reconcileLatePrimaryAnswer(
+	runtime: RuntimeCoordinator,
+	filePath: string,
+	serverId: string,
+	kept: readonly Diagnostic[],
+	markedAtMs: number,
+	bytes: Buffer | undefined,
+	sessionId?: string,
+): { recorded: number; retired: number } {
+	const recorded = recordLatePrimaryBlockers(
+		runtime,
+		filePath,
+		serverId,
+		kept,
+		markedAtMs,
+		bytes,
+		sessionId,
+	);
+	// CR: a conclusive current answer reconciles every row this server
+	// recorded — a warning-only repair retires errors it no longer reports
+	// instead of leaving them latched forever.
+	const retired = runtime.retireUnobservedRunnerBlockers(filePath, {
+		runnerId: serverId,
+		observed: kept.flatMap((d) =>
+			d.semantic === "blocking"
+				? [
+						{
+							...d,
+							runnerId: d.runnerId ?? serverId,
+							serverId: d.serverId ?? serverId,
+						},
+					]
+				: [],
+		),
+		markedAtMs,
+		sha256: bytes ? hashContentBytes(bytes) : undefined,
+	});
+	// CR: retirement must refresh the gate latch, as
+	// `retireSettledRunnerBlockers` does, or the memo keeps refusing.
+	if (retired > 0) runtime.updateGitGuardStatus(false, "");
+	return { recorded, retired };
+}
+
 interface LatePrimaryProbeResult {
 	diags: { range?: { start?: { line?: number } } }[];
 	publishedAt?: number;
@@ -494,6 +574,8 @@ interface LatePrimaryProbeResult {
 	 * provisional and retires nothing.
 	 */
 	progressActive?: boolean;
+	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
+	publishPending?: boolean;
 }
 interface LatePrimaryProbeService {
 	readCachedDiagnosticsForServers(
@@ -534,9 +616,6 @@ export async function absorbLatePrimaryBlockers(
 	const noteRetired = (filePath: string, count: number) => {
 		if (count <= 0) return;
 		retired += count;
-		// CR: retirement must refresh the gate latch, as
-		// `retireSettledRunnerBlockers` does, or the memo keeps refusing.
-		runtime.updateGitGuardStatus(false, "");
 		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
 	};
 	const byFile = new Map<string, typeof pairs>();
@@ -563,67 +642,39 @@ export async function absorbLatePrimaryBlockers(
 			const entry = cached.get(pair.serverId);
 			if (!entry || entry.publishedAt === undefined) continue;
 			if (entry.publishedAt <= pair.markedAtMs) continue;
+			// CR Jh / r3 / EHS3F / r13 Db3: an answer that does not settle the
+			// pair yet retires nothing and keeps the pair for the real publish.
+			if (latePrimaryAnswerUnsettled(pair, entry)) continue;
 			const bytes = readBytes(filePath);
-			// CR: an empty answer given under active progress is the
-			// provisional native pull, not the deferred check's completion.
-			// It retires nothing and keeps the pair for the real publish.
-			// #6094 r3: the same for an empty answer inside the trait's
-			// begin window since the pair's mark — the work may not have
-			// begun yet, so no completed cycle settles it either.
-			if (entry.diags.length === 0 && entry.progressActive === true) continue;
-			if (entry.diags.length === 0) {
-				const grace = getStrategy(pair.serverId).progressBeginGraceMs;
-				if (grace !== undefined && Date.now() - pair.markedAtMs < grace)
-					continue;
-				// EHS3F: an empty answer newer than the mark is still the
-				// provisional pull while the publication this pair was marked
-				// with is outstanding — the turn-end drain already keeps the
-				// pair on that evidence; the absorb must not retire or clear
-				// it ahead of the deferred publish.
-				if (!isAuxBacklogPublished(pair)) continue;
-			}
-			if (entry.diags.length === 0) {
-				noteRetired(
+			let kept: Diagnostic[] = [];
+			if (entry.diags.length > 0) {
+				// CR ETUq4: primary language-server findings use the primary tool
+				// convention (`"lsp"`, the default), matching
+				// `coveredSourcesForCheck`, while the reconcile stamps
+				// `runnerId`/`serverId` for per-server reconciliation.
+				const converted = convertLspDiagnostics(
+					entry.diags as Parameters<typeof convertLspDiagnostics>[0],
 					filePath,
-					runtime.retireUnobservedRunnerBlockers(filePath, {
-						runnerId: pair.serverId,
-						observed: [],
-						markedAtMs: pair.markedAtMs,
-						sha256: bytes ? hashContentBytes(bytes) : undefined,
-					}),
 				);
-				// CR ETUrL: clear only the exact snapshot object judged; a pair
-				// re-marked during the probe await keeps its newer object even within
-				// the same millisecond.
-				clearPendingAuxiliaryPairIfSame(pair);
-				continue;
-			}
-			// CR ETUq4: primary language-server findings use the primary tool
-			// convention (`"lsp"`, the default), matching `coveredSourcesForCheck`,
-			// while `recordLatePrimaryBlockers` stamps `runnerId`/`serverId` for
-			// per-server reconciliation.
-			const converted = convertLspDiagnostics(
-				entry.diags as Parameters<typeof convertLspDiagnostics>[0],
-				filePath,
-			);
-			const { "late-primary-findings": gate } = gateFindingsByPathFreshness({
-				cwd,
-				quiet: true,
-				sources: {
-					"late-primary-findings": {
-						findings: converted,
-						scannedAt: pair.markedAtMs,
-						citedPath: (finding: Diagnostic) => finding.filePath,
+				const { "late-primary-findings": gate } = gateFindingsByPathFreshness({
+					cwd,
+					quiet: true,
+					sources: {
+						"late-primary-findings": {
+							findings: converted,
+							scannedAt: pair.markedAtMs,
+							citedPath: (finding: Diagnostic) => finding.filePath,
+						},
 					},
-				},
-			});
-			if (gate.live.length === 0) continue;
-			const { kept } = applyPushedFindingPolicy(gate.live, {
-				cwd,
-				filePath,
-				content: bytes?.toString("utf-8"),
-			});
-			recorded += recordLatePrimaryBlockers(
+				});
+				if (gate.live.length === 0) continue;
+				kept = applyPushedFindingPolicy(gate.live, {
+					cwd,
+					filePath,
+					content: bytes?.toString("utf-8"),
+				}).kept;
+			}
+			const outcome = reconcileLatePrimaryAnswer(
 				runtime,
 				filePath,
 				pair.serverId,
@@ -632,28 +683,13 @@ export async function absorbLatePrimaryBlockers(
 				bytes,
 				pair.sessionId ?? sessionId,
 			);
-			// CR: a conclusive current answer reconciles every row this server
-			// recorded — a warning-only repair retires errors it no longer
-			// reports instead of leaving them latched forever.
-			noteRetired(
-				filePath,
-				runtime.retireUnobservedRunnerBlockers(filePath, {
-					runnerId: pair.serverId,
-					observed: kept.flatMap((d) =>
-						d.semantic === "blocking"
-							? [
-									{
-										...d,
-										runnerId: d.runnerId ?? pair.serverId,
-										serverId: d.serverId ?? pair.serverId,
-									},
-								]
-							: [],
-					),
-					markedAtMs: pair.markedAtMs,
-					sha256: bytes ? hashContentBytes(bytes) : undefined,
-				}),
-			);
+			recorded += outcome.recorded;
+			noteRetired(filePath, outcome.retired);
+			// CR ETUrL: a clean settle consumes the pair, clearing only the exact
+			// snapshot object judged; a pair re-marked during the probe await
+			// keeps its newer object even within the same millisecond. A pair
+			// with findings stays for the turn-end drain, which delivers them.
+			if (entry.diags.length === 0) clearPendingAuxiliaryPairIfSame(pair);
 		}
 	}
 	return { recorded, retired, retiredFiles };

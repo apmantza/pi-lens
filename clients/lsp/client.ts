@@ -564,6 +564,22 @@ export interface LSPClientInfo {
 	 * sent-content record. Optional beside `getSentContent`.
 	 */
 	getDocumentChangedAtMs?(filePath: string): number | undefined;
+	/**
+	 * #6094 r13: does a publication for this path wait in the client's quiet
+	 * window (received, not yet stored)? Gated like {@link hasActiveProgress}:
+	 * only a `workDoneProgress` server is read this way, because its stored
+	 * empty answer is then the earlier pull, not the check that just
+	 * published. Optional; a double that predates it reads as none pending.
+	 */
+	hasPendingPublication?(filePath: string): boolean;
+	/**
+	 * #6094 r13: the progress-begin window wait. Resolves once this path's
+	 * stored answer holds a finding (read at once, then on each stored
+	 * publication for the path), or at `deadlineAt`, whichever comes
+	 * first. The caller races it with its abort (`untilAborted`).
+	 * Optional; a caller without it does not wait.
+	 */
+	waitForStoredFindings?(filePath: string, deadlineAt: number): Promise<void>;
 	waitForDiagnostics(
 		filePath: string,
 		timeoutMs?: number,
@@ -5749,6 +5765,53 @@ function hasActiveProgress(state: LSPClientState): boolean {
 	return (state.activeProgressTokens?.size ?? 0) > 0;
 }
 
+/**
+ * #6094 r13 (state table P3/P6): a receipt in the quiet window is the
+ * check's publish on its way to the store. Between the server's progress
+ * end and the store, the stored empty answer is the earlier pull, so a
+ * reader that took it as the check's answer certified a file whose error
+ * had already arrived. Same trait gate as {@link hasActiveProgress}.
+ */
+function hasPendingPublication(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (!getStrategy(state.serverId, state.launchVariant).workDoneProgress)
+		return false;
+	return state.pendingDiagnostics.has(normalizedPath);
+}
+
+/**
+ * #6094 r13 (R13-WIN): see {@link LSPClientInfo.waitForStoredFindings}. It
+ * listens on the same `"diagnostics"` event that stores and stamps a
+ * publication, the stamp the late readers compare against their mark, so
+ * the window wait and those readers read one store on one signal.
+ */
+function waitForStoredFindings(
+	state: LSPClientState,
+	normalizedPath: string,
+	deadlineAt: number,
+): Promise<void> {
+	const holdsFinding = () =>
+		getMergedDiagnosticsForPath(state, normalizedPath).length > 0;
+	const remaining = deadlineAt - Date.now();
+	if (holdsFinding() || remaining <= 0) return Promise.resolve();
+	return new Promise<void>((resolve) => {
+		const finish = () => {
+			clearTimeout(timer);
+			state.diagnosticEmitter.off("diagnostics", onStored);
+			resolve();
+		};
+		const onStored = (storedPath: string) => {
+			if (normalizeMapKey(storedPath) === normalizedPath && holdsFinding())
+				finish();
+		};
+		const timer = setTimeout(finish, remaining);
+		timer.unref?.();
+		state.diagnosticEmitter.on("diagnostics", onStored);
+	});
+}
+
 /** #6094: record one `$/progress` notice. Malformed notices are ignored. */
 function noteProgress(
 	state: LSPClientState,
@@ -9319,6 +9382,18 @@ export async function createLSPClient(options: {
 
 		getDocumentChangedAtMs(filePath) {
 			return sentContentFor(state, filePath)?.changedAtMs;
+		},
+
+		hasPendingPublication(filePath) {
+			return hasPendingPublication(state, normalizeMapKey(filePath));
+		},
+
+		waitForStoredFindings(filePath, deadlineAt) {
+			return waitForStoredFindings(
+				state,
+				normalizeMapKey(filePath),
+				deadlineAt,
+			);
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {

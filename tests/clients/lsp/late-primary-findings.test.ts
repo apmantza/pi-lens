@@ -28,7 +28,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
-import { absorbLatePrimaryBlockers } from "../../../clients/deferred-runner-blockers.js";
+import {
+	absorbLatePrimaryBlockers,
+	recordLatePrimaryBlockers,
+} from "../../../clients/deferred-runner-blockers.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
 	retireInlineBlockerAndResyncGuard,
@@ -123,6 +127,23 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		});
 	};
 
+	/**
+	 * Warm the spawn: touch until the first check's publish lands, so no
+	 * earlier cycle's progress or publish overlaps the check under test.
+	 */
+	async function warmUntilCheckPublished(filePath: string) {
+		const warmDeadline = Date.now() + 15_000;
+		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < warmDeadline) {
+			warmed = await touch(filePath, CLEAN);
+			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(warmed?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+	}
+
 	it("reads not-finished while the check runs, then returns the late error on the next request (#6094)", async () => {
 		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
 		const started = Date.now();
@@ -210,16 +231,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
 		});
 		// Warm the spawn: poll until the first check's publish lands.
-		const warmDeadline = Date.now() + 15_000;
-		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
-		while (Date.now() < warmDeadline) {
-			warmed = await touch(filePath, CLEAN);
-			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
-			await new Promise((r) => setTimeout(r, 100));
-		}
-		expect(warmed?.diags ?? []).toEqual([
-			expect.objectContaining({ code: "FAKE6094" }),
-		]);
+		await warmUntilCheckPublished(filePath);
 		// The warm dirty save: the pull answers empty before progress begins
 		// (700 ms later), so the verdict must not read clean — and must not
 		// wait for the begin either.
@@ -250,16 +262,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			FAKE_LSP_PROGRESS_BEGIN_MS: "700",
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
 		});
-		const warmDeadline = Date.now() + 15_000;
-		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
-		while (Date.now() < warmDeadline) {
-			warmed = await touch(filePath, CLEAN);
-			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
-			await new Promise((r) => setTimeout(r, 100));
-		}
-		expect(warmed?.diags ?? []).toEqual([
-			expect.objectContaining({ code: "FAKE6094" }),
-		]);
+		await warmUntilCheckPublished(filePath);
 		fs.writeFileSync(filePath, DIRTY);
 		const controller = new AbortController();
 		setAmbientAbortSignal(controller.signal);
@@ -390,6 +393,167 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		// 1057 ms without the wait, 1455 ms with it).
 		expect(withWait.elapsed).toBeLessThan(without.elapsed + 200);
 		expect(withWait.result?.inconclusiveReason).toBe("server-progress");
+	}, 30_000);
+
+	/** The real `lsp_diagnostics` handler on this describe's service. */
+	async function runDiagnosticsTool(filePath: string) {
+		const { createLspDiagnosticsTool } =
+			await import("../../../tools/lsp-diagnostics.js");
+		const result = (await createLspDiagnosticsTool(
+			undefined,
+			undefined,
+			() => service as never,
+		).execute(
+			"probe-6094-window",
+			{ path: filePath, waitMs: 3000, serverScope: "primary" },
+			undefined,
+			null,
+			{ cwd: tmp },
+		)) as { content: Array<{ text?: string }> };
+		return String(result.content[0]?.text);
+	}
+
+	// Recurrence (#6174 r13, R13-WIN): the begin-window wait slept blind
+	// after the merge had already read the cache, so a check that published
+	// inside the 1500 ms window (fixture: 1200 ms) was dropped and the tool
+	// printed "Primary LSP (rust): confirmed clean." with the error stored.
+	it("lsp_diagnostics returns a check error published inside the begin window, never confirmed clean (#6094 r13 WIN)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		fs.writeFileSync(filePath, DIRTY);
+		const text = await runDiagnosticsTool(filePath);
+		expect(text).not.toContain("confirmed clean");
+		expect(text).toContain("FAKE6094");
+	}, 30_000);
+
+	// The begin-window wait ends on the first stored finding, not at the
+	// window's end (state table P2; the r13 brief's "one wait primitive"):
+	// a check that publishes 300 ms after the change is the answer at
+	// ~450 ms (150 ms quiet window), while a wait that ran out the 1500 ms
+	// window would return past it. Placement alone (wait before the merge)
+	// keeps the answer right; only this bound pins the early end.
+	it("lsp_diagnostics returns at the check's publish, not at the end of the begin window (#6094 r13 WIN early)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "300",
+		});
+		fs.writeFileSync(filePath, DIRTY);
+		const started = Date.now();
+		const text = await runDiagnosticsTool(filePath);
+		const elapsed = Date.now() - started;
+		expect(text).toContain("FAKE6094");
+		// The window alone is 1500 ms after the change, spawn on top.
+		expect(elapsed).toBeLessThan(1300);
+	}, 30_000);
+
+	// The inverse cell (state table P2e): an EMPTY check published inside
+	// the window does not end the wait early (the r3 grace rule would read
+	// it not-finished); the window expires and the file reads clean. The
+	// check publishes 600 ms in, not at the 1200 ms default: under a loaded
+	// pre-push run the fixture's progress end landed past the 1500 ms window
+	// and the touch rightly read not-finished, a timing red, not a verdict.
+	it("lsp_diagnostics reads a clean check published inside the begin window as confirmed clean (#6094 r13 WIN inverse)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "0",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "600",
+		});
+		fs.writeFileSync(filePath, CLEAN);
+		const text = await runDiagnosticsTool(filePath);
+		expect(text).toContain("Primary LSP (rust): confirmed clean.");
+	}, 30_000);
+
+	// Recurrence (#6174 r13, state table P3): between progress end and the
+	// client storing the debounced publish (rust: 150 ms), the cache still
+	// holds the earlier empty pull with no token active and the begin window
+	// gone, so a touch read confirmed clean with the error in flight.
+	it("a touch while the check's publish waits in the quiet window never reads clean (#6094 r13 P3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "2000",
+		});
+		const retouch = () =>
+			service.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+			});
+		await warmUntilCheckPublished(filePath);
+		fs.writeFileSync(filePath, DIRTY);
+		const started = Date.now();
+		await retouch();
+		// The check publishes at ~2000 ms and ends progress 5 ms later; the
+		// client stores the receipt 150 ms after it. A re-touch spends ~255 ms
+		// in its pull retry, so one started at 1820 ms reads inside that gap
+		// (pre-fix: 4/4 runs read clean at ~2078 ms).
+		await new Promise((r) =>
+			setTimeout(r, Math.max(0, 1820 - (Date.now() - started))),
+		);
+		const falseCleans: number[] = [];
+		let found = false;
+		while (!found && Date.now() - started < 6000) {
+			const again = await retouch();
+			found = (again?.diags ?? []).some((d: any) => d.code === "FAKE6094");
+			// Each re-touch spends its own pull retry, so no sleep paces it.
+			if (!found && again?.inconclusive !== true)
+				falseCleans.push(Date.now() - started);
+		}
+		expect(falseCleans).toEqual([]);
+		expect(found).toBe(true);
+	}, 30_000);
+
+	// Recurrence (#6174 r13, CodeRabbit Db3): the same quiet-window gap
+	// reached the commit-gate absorb, which read the earlier empty pull as
+	// the check's clean answer and consumed the pair with no record
+	// (verifier: `2661:p0:rec0:ret0:rows0`, then a re-touch returned the
+	// error). The absorb is polled across the 2500 ms publish.
+	it("the commit-gate absorb polled across the check's publish never consumes the pair without a record (#6094 r13 Db3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "2500",
+		});
+		const { getLSPService: getOwnedService, resetLSPService } =
+			await import("../../../clients/lsp/index.js");
+		const owned = getOwnedService();
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmp;
+		try {
+			fs.writeFileSync(filePath, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(filePath, past, past);
+			const first = await owned.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+			});
+			expect(first?.inconclusive).toBe(true);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			const silentConsumes: number[] = [];
+			const started = Date.now();
+			while (
+				peekPendingLatePrimaryCoverage().length > 0 &&
+				Date.now() - started < 8000
+			) {
+				const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
+				const rows = runtime.getInlineBlockerDiagnostics?.(filePath) ?? [];
+				if (
+					peekPendingLatePrimaryCoverage().length === 0 &&
+					absorbed.recorded === 0 &&
+					absorbed.retired === 0 &&
+					rows.length === 0
+				)
+					silentConsumes.push(Date.now() - started);
+				if (rows.length > 0) break;
+				await new Promise((r) => setTimeout(r, 5));
+			}
+			expect(silentConsumes).toEqual([]);
+			expect(
+				(runtime.getInlineBlockerDiagnostics?.(filePath) ?? []).length,
+			).toBeGreaterThan(0);
+		} finally {
+			await owned.shutdown();
+			resetLSPService();
+		}
 	}, 30_000);
 });
 
@@ -1204,11 +1368,17 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					["rust", { diags: [], publishedAt: undefined }] as any,
 				]);
 			});
+			// CR DcN: the surviving pair must be this exact object, put back
+			// after the rejecting probe actually ran (call 2, the drain).
+			const original = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
 			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			expect(probeCalls).toBe(2);
 			const aPair = peekPendingLatePrimaryCoverage().find(
 				(p) => p.sessionId === "session-a",
 			);
-			expect(aPair).toBeDefined();
+			expect(aPair).toBe(original);
 			expect(aPair?.rearmCount).toBe(7);
 		} finally {
 			env.cleanup();
@@ -1448,6 +1618,242 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	/** A pending session-a primary pair, five seconds old (past the grace). */
+	function markOwnPair(env: any, cacheManager: any, file: string) {
+		markPendingLatePrimaryCoverage(
+			file,
+			["rust"],
+			Date.now() - 5000,
+			undefined,
+			"session-a",
+		);
+		cacheManager.addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"session-a",
+		);
+	}
+
+	function lateWarning() {
+		return [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 2 },
+				},
+				severity: 2,
+				code: "W6094",
+				source: "rustc",
+				message: "unused variable",
+			},
+		];
+	}
+
+	// Recurrence (#6174 r13, Db3 at the drain, state table P6d): the drain
+	// shares the absorb's empty-settle condition, so a probe answered while
+	// the check's publish sat in the client's quiet window consumed the pair
+	// as clean. Call 1 (the absorb) sees nothing published; call 2 (the
+	// drain) sees the earlier empty pull with the receipt still pending.
+	it("turn-end drain keeps the pair while the check's publish waits in the quiet window (#6094 r13 Db3 drain)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-receipt-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const original = peekPendingLatePrimaryCoverage()[0];
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					[
+						"rust",
+						{ diags: [], publishedAt: Date.now(), publishPending: true },
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			const pairs = peekPendingLatePrimaryCoverage();
+			expect(pairs).toHaveLength(1);
+			expect(pairs[0]?.markedAtMs).toBe(original?.markedAtMs);
+			expect(pairs[0]?.rearmCount).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit Ez): the drain recorded a
+	// warning-only answer's blockers (none) but never reconciled the error
+	// the absorb had recorded, so the gate kept blocking on an error the
+	// server no longer reports (verifier: rowsAfterDrain=1 gateBlocks=true,
+	// "STOP" beside the warning). The absorb already reconciles it.
+	it("turn-end drain reconciles a recorded error away on a warning-only answer (#6094 r13 Ez)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-warning-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : lateWarning(),
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+			expect(staged?.content ?? "").toContain("unused variable");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit E8): a blocker the drain recorded
+	// for a publish after the replay snapshot was kept out of the advisory
+	// (the replay owns blockers) but was not in the replay either, so this
+	// turn's message and persisted record omitted it until the next turn.
+	it("turn-end drain delivers a blocker it records after the replay snapshot in this turn's message (#6094 r13 E8)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-late-blocker-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			const staged = cacheManager.readCache<{
+				content?: string;
+				hasBlockers?: boolean;
+			}>("turn-end-findings", env.tmpDir)?.data;
+			expect(staged?.content ?? "").toContain("borrow of moved value");
+			expect(staged?.hasBlockers).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit Et): a clean settle that retired
+	// only the rust row of a file that also held another runner's blocker
+	// left the retired error in this turn's replay part (verifier:
+	// rowsAfter=['ruff:OTHER-RUNNER-BLOCKER'] contentHasRetiredRust=true).
+	// The drain now re-renders the part from the live record.
+	it("turn-end drain re-renders a partly retired file's replay from the live record (#6094 r13 Et)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-partial-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const other = convertLspDiagnostics(
+				[
+					{
+						...lateError()[0]!,
+						severity: 1 as const,
+						code: "R1",
+						message: "OTHER-RUNNER-BLOCKER",
+					},
+				],
+				file,
+			);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"ruff",
+					other,
+					// Older than the rust pair's mark, so the drain's settle is
+					// newer than every row it may retire.
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				(runtime.getInlineBlockerDiagnostics?.(file) ?? []).map(
+					(d: any) => d.runnerId,
+				),
+			).toEqual(["ruff"]);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
 		} finally {
 			env.cleanup();
 		}

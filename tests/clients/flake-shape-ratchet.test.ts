@@ -234,7 +234,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
-			"#6094: a still-checking or clean Rust edit must return before the fixture's 1200 ms check publishes (no extra wait on an edit), an aborted window wait must settle before the grace expires, the begin-window wait must add no time once the pull spent the touch budget (CR FS), and the mark must carry the touch start, not the time after a delayed pull (CR FG); the bound is the behaviour and a fake clock cannot time a child process's publish.",
+			"#6094: a still-checking or clean Rust edit must return before the fixture's 1200 ms check publishes (no extra wait on an edit), an aborted window wait must settle before the grace expires, the begin-window wait must add no time once the pull spent the touch budget (CR FS) and must end at the check's publish, not at the window's end (r13), and the mark must carry the touch start, not the time after a delayed pull (CR FG); the bound is the behaviour and a fake clock cannot time a child process's publish.",
 	},
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
@@ -744,7 +744,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
-			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, and the CR FB case sleeps past the real 1500 ms begin grace while the check stays open; a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
 	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",

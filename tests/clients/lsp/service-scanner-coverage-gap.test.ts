@@ -787,6 +787,7 @@ describe("#1459 — sweep fan-out must not black out a scanner silently", () => 
 			diags: [],
 			publishedAt: undefined,
 			progressActive: false,
+			publishPending: false,
 		});
 		resetPendingAuxiliaryCoverage();
 	});

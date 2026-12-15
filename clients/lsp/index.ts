@@ -3757,6 +3757,8 @@ export class LSPService {
 				publishedAt?: number;
 				/** CR Jh: the entry was answered while deferred-check progress was active. */
 				progressActive?: boolean;
+				/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
+				publishPending?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3770,6 +3772,7 @@ export class LSPService {
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
 				progressActive?: boolean;
+				publishPending?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3810,6 +3813,8 @@ export class LSPService {
 				// CR: an empty entry under active progress is the provisional
 				// native pull, not the deferred check's completion.
 				progressActive: client.hasActiveProgress?.() === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced.
+				publishPending: client.hasPendingPublication?.(filePath) === true,
 			});
 		}
 		return out;
@@ -7278,6 +7283,62 @@ export class LSPService {
 				}
 			}
 
+			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
+			// `waitOutProgressBeginWindow` on a route that must not take the
+			// #5306 floor) asked for an answer inside the caller's own wait
+			// budget, so it waits out the remainder of a trait primary's
+			// progress-begin window (bounded by what is left of that budget)
+			// before the merge below reads the caches. The pipeline touch keeps
+			// the no-inline-wait rule.
+			// #6094 r13 (R13-WIN): the wait sits HERE, before the one-tick
+			// merge snapshot (#1586, #5040, #6015), and ends on the first
+			// stored finding, so a check that publishes inside the window is
+			// the touch's answer. It slept blind after the merge before, and
+			// the tool printed "confirmed clean" with the error stored. An
+			// empty publication does not end it (the r3 grace rule reads an
+			// empty answer inside the window as unsettled); progress begun in
+			// the window reads inconclusive through the active-token arm of the
+			// verdict, a receipt still in the quiet window at the exit through
+			// its pending-publication arm, and an expired window settles clean
+			// instead of timing the query out.
+			if (
+				options.explicitQuery === true ||
+				options.waitOutProgressBeginWindow === true
+			) {
+				// #6174 CR FS: the caller's budget runs from the touch start, so
+				// the window wait gets only what the pull and the earlier waits
+				// left of it. One deadline for every primary, never a fresh
+				// `maxClientWaitMs` per wait.
+				const budgetEndsAt =
+					options.maxClientWaitMs !== undefined
+						? startedAt + options.maxClientWaitMs
+						: Infinity;
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					const grace = strategy.progressBeginGraceMs;
+					if (grace === undefined || strategy.workDoneProgress !== true)
+						continue;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					if (changedAtMs === undefined) continue;
+					const stored = entry.client.waitForStoredFindings?.(
+						filePath,
+						Math.min(changedAtMs + grace, budgetEndsAt),
+					);
+					// CR fW: Escape ends this wait, not the window expiry
+					// (`untilAborted`, the file's abort-aware race). The primitive
+					// returns at once when the cache already holds a finding or
+					// the deadline has passed.
+					if (stored) await untilAborted(stored, touchAbortSignal);
+					if (touchAbortSignal?.aborted === true) break;
+				}
+			}
+
 			// #1586: THE coverage evaluation, taken ONCE, here — the last statement before
 			// the merge, with no `await` between it and the drop it authorizes. Everything
 			// that shares the merge's consequences reads this frozen set and never asks
@@ -7605,66 +7666,18 @@ export class LSPService {
 			// after this verdict (the measured #6094 order); the one drain
 			// and the commit-gate absorb retire it when the check's publish
 			// lands. A finding present means the answer speaks; no mark.
-			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
-			// `waitOutProgressBeginWindow` on a route that must not take the
-			// #5306 floor) asked for an answer inside the caller's own wait
-			// budget, so it waits out the remainder of the begin window
-			// (bounded by what is left of that budget)
-			// before the verdict inputs are read: a publish that lands in
-			// the window is then the answer, progress begun in the window
-			// reads inconclusive through the active-token arm below, and an
-			// expired window settles clean instead of timing the query out.
-			// The pipeline touch keeps the no-inline-wait rule above.
-			if (
-				options.explicitQuery === true ||
-				options.waitOutProgressBeginWindow === true
-			) {
-				// #6174 CR FS: the caller's budget runs from the touch start, so
-				// the window wait gets only what the pull and the earlier waits
-				// left of it. One deadline for every primary, never a fresh
-				// `maxClientWaitMs` per sleep.
-				const budgetEndsAt =
-					options.maxClientWaitMs !== undefined
-						? startedAt + options.maxClientWaitMs
-						: Infinity;
-				for (const entry of spawned) {
-					if (isAuxiliary(entry.info)) continue;
-					const strategy = getStrategy(
-						entry.info.id,
-						entry.client.getLaunchVariant?.(),
-					);
-					const grace = strategy.progressBeginGraceMs;
-					if (grace === undefined || strategy.workDoneProgress !== true)
-						continue;
-					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
-						continue;
-					const changedAtMs =
-						entry.client.getDocumentChangedAtMs?.(filePath) ??
-						entry.client.getSentContent?.(filePath)?.changedAtMs;
-					if (changedAtMs === undefined) continue;
-					const remaining = grace - (Date.now() - changedAtMs);
-					if (remaining <= 0) continue;
-					const waitMs = Math.min(remaining, budgetEndsAt - Date.now());
-					if (waitMs > 0)
-						// CR fW: Escape must end this wait, not the grace expiry.
-						// `untilAborted` is the file's abort-aware sleep (the
-						// warmup backoff above uses the same shape).
-						await untilAborted(
-							new Promise<void>((resolve) => {
-								const timer = setTimeout(resolve, waitMs);
-								timer.unref?.();
-							}),
-							touchAbortSignal,
-						);
-					if (touchAbortSignal?.aborted === true) break;
-				}
-			}
 			const progressPrimaryServerIds = spawned
 				.filter((entry) => {
 					if (isAuxiliary(entry.info)) return false;
 					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
 						return false;
 					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6094 r13 (state table P3): the check published and ended
+					// its progress, but the client has not stored the publish yet
+					// (rust: 150 ms quiet window); the empty answer read here is
+					// the earlier pull, not the check's. Trait-gated in the client.
+					if (entry.client.hasPendingPublication?.(filePath) === true)
+						return true;
 					// #6094 r3: the warm order — the pull answered before the
 					// server's checking work even began. Inside the trait's
 					// measured begin window since this document's bytes last
