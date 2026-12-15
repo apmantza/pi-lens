@@ -3065,9 +3065,9 @@ export class LSPService {
 		 */
 		trustRefusedServerIds?: Set<string>,
 		/**
-		 * #6161: receives the served client's acquisition outcome, so a touch
-		 * that JOINED a spawn an earlier touch started can tell that apart from
-		 * a spawn it started itself (`cold-spawn-joined` vs `cold-spawn`).
+		 * Receives the served client's acquisition outcome, so a touch can tell
+		 * a spawn it started itself (`cold-spawn`, #6172) from one that joined a
+		 * spawn an earlier touch started (`cold-spawn-joined`, #6161).
 		 */
 		onAcquisitionOutcome?: (
 			serverId: string,
@@ -4696,18 +4696,23 @@ export class LSPService {
 				coldAuxiliaryServerIds.add(serverId);
 			}
 		};
+		// #6172: primaries THIS touch spawned itself (`cold-spawn`). Only these
+		// get the racing tsserver sync confirm's extended cold-start deadline
+		// below; a joined or warm client keeps the push budget.
+		const spawnedByThisTouchServerIds = new Set<string>();
 		// #6161 bullet 2: primaries whose spawn an earlier touch (the tool_call
 		// auto-touch) started and this touch merely joined. Their initialize
 		// predates this touch, so the wait clock — which starts after the
 		// notify, post-initialize — sees warm publish latency, and the cold
-		// start is not charged to this touch's silence verdict. A spawn this
-		// touch started itself (`cold-spawn`) is not in this set.
+		// start is not charged to this touch's silence verdict.
 		const joinedSpawnServerIds = new Set<string>();
-		const noteJoinedSpawn = (
+		const noteAcquisitionOutcome = (
 			serverId: string,
 			outcome: LSPClientAcquisitionOutcome,
 		): void => {
-			if (outcome === "cold-spawn-joined") joinedSpawnServerIds.add(serverId);
+			if (outcome === "cold-spawn") spawnedByThisTouchServerIds.add(serverId);
+			else if (outcome === "cold-spawn-joined")
+				joinedSpawnServerIds.add(serverId);
 		};
 		let spawned: SpawnedServer[];
 		let serverCountAttempted: number;
@@ -4734,7 +4739,7 @@ export class LSPService {
 					resolvedPrimaryRoots,
 					waitSkipReasons,
 					trustRefusedServerIds,
-					noteJoinedSpawn,
+					noteAcquisitionOutcome,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4771,7 +4776,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				waitSkipReasons,
 				trustRefusedServerIds,
-				noteJoinedSpawn,
+				noteAcquisitionOutcome,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -4910,6 +4915,10 @@ export class LSPService {
 					durationMs: Date.now() - startedAt,
 					metadata: {
 						serverCountReady: spawned.length,
+						// #6172: name the servers this touch waited on, as the
+						// `lsp_diagnostics_timeout` row does, so per-server touch
+						// latency is readable from the field log.
+						serverIds: spawned.map((e) => e.info.id),
 						clientScope,
 						diagnosticsMode,
 						source,
@@ -6374,10 +6383,26 @@ export class LSPService {
 								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
 								// longer than it would have waited) and the hook's or the
-								// caller's reply deadline.
-								const primaryDeadlineAt =
-									waitArmedAt +
+								// caller's reply deadline. #6172: when THIS touch spawned the
+								// primary, a cold tsserver program build cannot answer inside
+								// that push budget (field: 1,000 ms timeout, then the
+								// end-of-wait retry confirmed at 1.6-3.7 s), so the race runs
+								// to its measured bound (the typescript row's
+								// `coldSpawnSyncConfirmMs`); the push wait still lapses at its
+								// own budget. Warm and joined touches keep the
+								// budget-to-budget bound above.
+								const primaryBudgetMs =
 									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
+								const coldSyncBoundMs = spawnedByThisTouchServerIds.has(
+									primaryClient.serverId,
+								)
+									? getStrategy(
+											primaryClient.serverId,
+											primaryClient.getLaunchVariant?.(),
+										).coldSpawnSyncConfirmMs
+									: undefined;
+								const primaryDeadlineAt =
+									waitArmedAt + Math.max(primaryBudgetMs, coldSyncBoundMs ?? 0);
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -7982,6 +8007,10 @@ export class LSPService {
 				durationMs: Date.now() - startedAt,
 				metadata: {
 					serverCountReady: spawned.length,
+					// #6172: name the servers this touch waited on, as the
+					// `lsp_diagnostics_timeout` row does, so per-server touch
+					// latency is readable from the field log.
+					serverIds: spawned.map((e) => e.info.id),
 					clientScope,
 					diagnosticsMode,
 					source,
@@ -10354,6 +10383,7 @@ export class LSPService {
 					continue; // processFile's own read will surface the real error.
 				}
 				contentCache.set(filePath, content);
+				const contentHash = this.hashContent(content);
 				const languageId = lspLanguageIdForFile(filePath);
 				// #615: this pre-open pass had NO bound at all — unlike every other
 				// per-file step in this sweep (`processFile`'s `touchFile` call
@@ -10392,6 +10422,37 @@ export class LSPService {
 								if (auxKey && this.auxNotifyBacklogAtCeiling(auxKey, entry)) {
 									continue;
 								}
+							}
+							// #6162: a document this client already holds with exactly
+							// these bytes needs no burst — re-sending them clears the
+							// client's cached answer, and a server that does not
+							// republish unchanged text (marksman, clangd) then never
+							// re-answers, so the sweep touch below lapses inconclusive
+							// with the warm finding gone. `shouldSkipNotify` is the
+							// same rule `touchFile` debounces by; no client-level guard,
+							// because the client also serves intentional resends.
+							//
+							// Held bytes alone are not enough (round 2):
+							// `getAllDiagnostics`' prune can drop the cached answer
+							// while keeping the sent-content record, and the
+							// collecting touch debounces on that same record. A
+							// server that would republish on a resend then gets
+							// nothing, every sweep. Require a held answer too:
+							// `getDiagnosticsVersionForPath` reads 0 when no
+							// answer stands for the path (pruned or never
+							// published), which is the client's own cached-answer
+							// read. The touch's skip is unchanged: once this
+							// resend restores the answer, the touch collects it.
+							if (
+								this.shouldSkipNotify(
+									filePath,
+									contentHash,
+									entry.info.id,
+									entry.client,
+								) &&
+								(entry.client.getDiagnosticsVersionForPath?.(filePath) ?? 0) > 0
+							) {
+								continue;
 							}
 							try {
 								const sent = await entry.client.notify.open(

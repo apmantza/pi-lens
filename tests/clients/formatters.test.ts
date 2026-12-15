@@ -416,8 +416,6 @@ describe("formatter child cwd", () => {
 			"biome",
 			"prettier",
 			"oxfmt",
-			"ruff",
-			"black",
 			"sqlfluff",
 			"rustfmt",
 			"rubocop",
@@ -446,7 +444,9 @@ describe("formatter child cwd", () => {
 		const unknown = Object.keys(FORMATTER_MARKERS).filter(
 			(name) => !registered.has(name),
 		);
-		// A missing row silently changes that formatter to the generic fallback.
+		// A missing row silently changes that formatter to its language's table.
+		// ruff and black have none on purpose: they read the Python table their
+		// runner twin reads (#6086).
 		expect(missing).toEqual([]);
 		expect(unknown).toEqual([]);
 	});
