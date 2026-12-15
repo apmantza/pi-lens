@@ -1,3 +1,4 @@
+// flake-shape: in-process-mock — the analyzer bootstrap is the shared seam double, because the real one starts git children the edit-repair cases never read; handleToolCall, the read guard, the autopatches and the fix-run restore are real.
 /**
  * #6167: a file whose lines end in a lone CR must reach every edit-side
  * consumer the way the same file with LF or CRLF endings does.
