@@ -632,7 +632,7 @@ npm run test:unit                     serialized unit suite
 npm run test:integration              serialized integration suite
 npm run preflight                     local merge/preflight gates
 npm run check:lockfile                lockfile consistency, plus a libc field dropped against the lock a commit records (#5207)
-npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185), and trustedDependencies vs its approvals (#6187)
+npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185), and trustedDependencies and pnpm-workspace.yaml allowBuilds vs its approvals (#6187, #6189)
 npm run changelog:check               rollup check: fragment area and shape (.changelog/README.md); check-changelog-fragments.mjs runs it standalone
 npm run docs:rule-catalogs            regenerate rule catalogs
 npm run hygiene -- --dry-run          inspect worktree/process hygiene
