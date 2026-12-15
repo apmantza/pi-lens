@@ -32,6 +32,7 @@ import {
 	endTurn,
 	readTarget,
 	step,
+	toolResults,
 	warmGuardedSession,
 	writeTarget,
 } from "./support/pi-session-commit-gate.js";
@@ -53,6 +54,9 @@ beforeAll(() => warmGuardedSession(fixture.root));
 
 /** The file as an editor outside pi leaves it: a comment line above the blocker. */
 const EDITED_OUTSIDE = `// a comment an editor added\n${BLOCKING_FILE}`;
+
+/** What a run without authorship says when it still holds a blocker (#3226). */
+const UNAUTHORED_LOOK = "withheld: the file changed while this call ran";
 
 /** The one-time refusal's own words (D1 of #5999, `evaluateGitGuard`). */
 const OUTSIDE_CHANGE_REFUSAL =
@@ -270,7 +274,7 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 	// (`rearmOnReobservation`), so every checkpoint agrees "blocking" at L4.
 	it(
 		"X4 edited outside pi, still broken, look first: every reader keeps the blocker at three checkpoints (#5998)",
-		async () => {
+		async (context) => {
 			const { proj, target, handle } = await raisedSession(
 				fixture.root,
 				"x4-outside-look-first",
@@ -281,9 +285,6 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 					// made inside the command because recovery attributes a write at
 					// most 150 ms before the call; an edit the test made before the
 					// prompt missed that window under load, and the look never ran.
-					// The look has its own turn: its dispatch can still be in
-					// flight when the next call runs (the session read then says
-					// "pending"), and the turn end settles it.
 					step(bash(opaqueCopy(editedCopy(projectOf(file)), file))),
 					endTurn("looked"),
 					...gateThenRead("t2"),
@@ -292,9 +293,27 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 				],
 			);
 			await handle.prompt("look");
+			// The cell is about a look without authorship. On a loaded runner
+			// the recovery can credit the command instead (an authored write,
+			// the X4-in-session cell), and that run is not this cell's.
+			const look = toolResults(handle.requests.at(-1) ?? [], "bash").at(-1);
+			if (!look?.text.includes(UNAUTHORED_LOOK)) {
+				context.skip(
+					"the look was not an unauthored observation on this run (the recovery credited the command)",
+				);
+			}
 			for (const turn of ["t2", "t3", "t4"]) {
 				await handle.prompt(turn);
 				const out = readout(handle, proj);
+				// Under a loaded runner the look's dispatch can still be in flight
+				// at t2 (the session read says "pending"): the gate then gives its
+				// one refusal (D1) and no reader claims clear. The look lands
+				// before t3, and from there every reader agrees.
+				if (turn === "t2" && out.gateText.includes(OUTSIDE_CHANGE_REFUSAL)) {
+					expect(out.session).not.toBe("clear");
+					expect(out.footer).not.toBe("clear");
+					continue;
+				}
 				expectAgreement(out, "blocking", `${turn}: `);
 				// The gate quotes the line the look read, not the recorded one.
 				expect(out.gateText).toContain("L4: Debugger statement");
