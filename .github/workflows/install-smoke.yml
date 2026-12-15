@@ -372,9 +372,10 @@ jobs:
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
     # master history to measure yet; local probe of the same sequence (clone,
-    # install with the root prepare, probes): under 2 minutes per manager. The
-    # 10 min floor is the repo minimum, and the script's own install timeout
-    # (8 min) sits below it.
+    # install with the root prepare, probes) on a warm cache: 23 s under pnpm
+    # and 1 s under bun, where the root prepare fails early (#6193). The 10 min
+    # floor is the repo minimum, and the script's own install timeout (8 min)
+    # sits below it.
     timeout-minutes: 10
     permissions:
       contents: read
