@@ -46,6 +46,7 @@
  * Usage:
  *   node scripts/smoke-tools.mjs [lang ...] [--step2] [--tier1] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp [lang ...] [--install] [--verbose]
+ *   node scripts/smoke-tools.mjs --lsp-budgets [lang ...] [--install] [--verbose]  (#6163: production budgets)
  *   node scripts/smoke-tools.mjs --lsp-gate [lang ...] [--install] [--verbose]
  *   node scripts/smoke-tools.mjs --lsp-cascade [lang ...] [--install] [--verbose] [--times-out=<file>] [--min-pass=N]
  *   node scripts/smoke-tools.mjs --lens-full [lang ...] [--install] [--verbose]
@@ -93,6 +94,20 @@ import {
 	describeLastTouch,
 } from "./lib/lsp-cascade-smoke.mjs";
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
+import {
+	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
+	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
+	classifySeededPath,
+	classifyServerCeiling,
+	classifyTurnEndCell,
+	classifyWarmClean,
+	LSP_BUDGET_KNOWN_RED,
+	productionBudgetMs,
+	seededDiagnosticFound,
+} from "./lib/lsp-production-budgets.mjs";
 import {
 	evaluateTestRunnerRow,
 	TEST_RUNNER_ROWS,
@@ -1077,6 +1092,7 @@ const LSP_FIXTURES = [
 		file: "bad.zsh",
 		serverHint: "shuck",
 		tools: [],
+		optionalHostBinary: "shuck",
 	},
 	{
 		lang: "css",
@@ -1631,6 +1647,7 @@ const LSP_FIXTURES = [
 		file: "Main.lean",
 		serverHint: "lake serve (Lean 4)",
 		tools: [],
+		optionalHostBinary: "lake",
 	},
 	{
 		lang: "swift",
@@ -2663,6 +2680,18 @@ const AUX_TOUCH_ATTEMPTS = 3;
 const AUX_RETRY_SETTLE_MS =
 	(Number.parseInt(process.env.PI_LENS_LSP_TOUCH_DEBOUNCE_MS ?? "1500", 10) ||
 		1500) + 250;
+// Total bounds for the budget layer's own polls (run 49394921505: the
+// r3 landing poll and the instant-unconfirmed re-touch loops had no
+// wall-clock ceiling — the re-touch loop counted only touch time toward
+// the budget, so the 1750 ms settle between instant answers was free
+// and a 1500 ms budget spun ~60 iterations, ~2 min per cell). Every
+// poll here now has a ceiling: the landing gives up at
+// LANDING_CEILING_MS, a judged re-touch loop stops when its wall time
+// (touches + counted settles) reaches the cell budget plus one settle,
+// and no cell starts once the per-server total is spent. A cell that
+// exhausts a ceiling records landing-unconfirmed / server-ceiling.
+export const LANDING_CEILING_MS = 20_000;
+export const SERVER_TOTAL_CEILING_MS = 90_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function parseArgs(argv) {
@@ -2671,6 +2700,7 @@ function parseArgs(argv) {
 	let verbose = false;
 	let install = false;
 	let lsp = false;
+	let lspBudgets = false;
 	let lspGate = false;
 	let lspCascade = false;
 	let timesOut = null;
@@ -2684,12 +2714,14 @@ function parseArgs(argv) {
 	let installRegistry = false;
 	let installerRoot = null;
 	let gridIssues = null;
+	let budgetIssues = null;
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === "--step2") step2 = true;
 		else if (arg === "--verbose" || arg === "-v") verbose = true;
 		else if (arg === "--install") install = true;
 		else if (arg === "--lsp") lsp = true;
+		else if (arg === "--lsp-budgets") lspBudgets = true;
 		else if (arg === "--lsp-gate") lspGate = true;
 		else if (arg === "--lsp-cascade") lspCascade = true;
 		else if (arg.startsWith("--times-out="))
@@ -2707,6 +2739,8 @@ function parseArgs(argv) {
 		else if (arg === "--autofix") autofix = true;
 		else if (arg.startsWith("--grid-issues="))
 			gridIssues = arg.slice("--grid-issues=".length);
+		else if (arg.startsWith("--budget-issues="))
+			budgetIssues = arg.slice("--budget-issues=".length);
 		else langs.push(arg);
 	}
 	return {
@@ -2715,6 +2749,7 @@ function parseArgs(argv) {
 		verbose,
 		install,
 		lsp,
+		lspBudgets,
 		lspGate,
 		lspCascade,
 		timesOut,
@@ -2728,6 +2763,7 @@ function parseArgs(argv) {
 		installRegistry,
 		installerRoot,
 		gridIssues,
+		budgetIssues,
 	};
 }
 
@@ -5201,6 +5237,794 @@ export async function runLensFull({ langs = [], install, verbose, deps } = {}) {
 }
 
 /**
+ * #6163 population: fixtures that can carry a production-budget row — a
+ * phase-kit fixture (its `kit.cleanText` seeds the warm-clean cell) or an
+ * auxiliary fixture (its seeded finding seeds the auxiliary cell). Clean
+ * counterparts and absence contracts carry neither and stay out.
+ */
+export function productionBudgetPopulation(fixtures = LSP_FIXTURES) {
+	return fixtures.filter(
+		(f) => Boolean(f.kit?.cleanText) || (f.auxiliaryServerIds?.length ?? 0) > 0,
+	);
+}
+
+export async function loadProductionBudgets() {
+	const strategiesEntry = path.join(
+		repoRoot,
+		"dist",
+		"clients",
+		"lsp",
+		"wait-policy",
+		"strategies.js",
+	);
+	const runnerEntry = path.join(
+		repoRoot,
+		"dist",
+		"clients",
+		"dispatch",
+		"runners",
+		"lsp.js",
+	);
+	const runtimeConfigEntry = path.join(
+		repoRoot,
+		"dist",
+		"clients",
+		"runtime-config.js",
+	);
+	const { getStrategy } = await import(pathToFileURL(strategiesEntry).href);
+	const { LSP_DIAGNOSTICS_WAIT_MS } = await import(
+		pathToFileURL(runnerEntry).href
+	);
+	const { RUNTIME_CONFIG } = await import(
+		pathToFileURL(runtimeConfigEntry).href
+	);
+	const { strategyKeyForLang } = await import(
+		pathToFileURL(path.join(repoRoot, "scripts", "lib", "clean-signal.mjs"))
+			.href
+	);
+	const ceilingMs = LSP_DIAGNOSTICS_WAIT_MS;
+	// The budget is derived from the ANSWERING client's identity: getStrategy
+	// keys native TS7 / effect-tsgo by launch variant off the shared
+	// "typescript" server id, so a fixture label (typescript7, fsharp-script)
+	// resolves to the default strategy and misjudges the row.
+	const budgetFor = (serverId, launchVariant) =>
+		productionBudgetMs(
+			getStrategy(serverId, launchVariant)?.aggregateWaitMs,
+			ceilingMs,
+		);
+	return {
+		ceilingMs,
+		budgetForIdentity: budgetFor,
+		spawnBudgetMs: RUNTIME_CONFIG.pipeline.lspSpawnBudgetMs,
+		budgetsFor: (fx) => {
+			const primaryId =
+				fx.serverId ?? fx.expectServerId ?? strategyKeyForLang(fx.lang);
+			return {
+				primaryMs: budgetFor(primaryId),
+				auxiliaries: (fx.auxiliaryServerIds ?? []).map((id) => ({
+					id,
+					budgetMs: budgetFor(id),
+				})),
+			};
+		},
+	};
+}
+
+const SWEEP_CEILING_TIMEOUT = Symbol("sweep-server-ceiling-timeout");
+
+/**
+ * Single unavailability classifier for `runLspBudgets` (primary warm-up and
+ * auxiliary rows, #6164 F2/F8/F9). Admits known-good skip forms only:
+ *   1. Managed tool(s) in `fx.tools` failed to resolve during
+ *      `ensureFixtureTools` — delegated to `resolveUnavailabilityRow` so a
+ *      genuine non-transient install failure returns `fail` and only
+ *      declined/transient/toolchain-absent outcomes return `skip`.
+ *   2. Primary row with `tools: []`, no `setup`, no `expectLaunchVariant`,
+ *      and a declared `optionalHostBinary` verified absent on PATH — returns
+ *      `skip`.
+ * Everything else refuses (returns `null`, so warm-up emits `fail` and an
+ * auxiliary check proceeds to judge the touch).
+ */
+function classifyBudgetUnavailability({
+	fx,
+	unavailableTools,
+	attemptSnapshots,
+	classifyDeps,
+	hasHostBinary,
+	fallbackSkipDetail,
+	allowOptionalHostBinary = false,
+}) {
+	const toolList = fx.tools ?? [];
+	if (toolList.some((t) => unavailableTools.has(t))) {
+		return resolveUnavailabilityRow(
+			toolList,
+			unavailableTools,
+			attemptSnapshots,
+			classifyDeps,
+			fallbackSkipDetail,
+		);
+	}
+	if (
+		allowOptionalHostBinary &&
+		toolList.length === 0 &&
+		!fx.setup &&
+		!fx.expectLaunchVariant &&
+		typeof fx.optionalHostBinary === "string" &&
+		fx.optionalHostBinary.length > 0 &&
+		!hasHostBinary(fx.optionalHostBinary)
+	) {
+		return {
+			row: "skip",
+			detail: `${fx.serverHint} unavailable (no managed install; host binary absent (${fx.optionalHostBinary}))`,
+		};
+	}
+	return null;
+}
+
+/**
+ * Production-budget layer (#6163): for each fixture, warm the server under
+ * the generous handshake budgets, then judge it at production budgets —
+ * (a) a warm clean edit (budget burn when the wall time equals the budget),
+ * (b) a seeded finding on the edit path, the `mode=full` sweep and turn end
+ * (a lost path is reported), (c) an auxiliary seeded finding in ONE touch
+ * within the auxiliary budget. Budgets come from the built wait policy and
+ * dispatch ceilings (`loadProductionBudgets`), never a copy here. The
+ * nightly step gates (no continue-on-error): a fail row reds the night,
+ * except the declared known-red baseline (`LSP_BUDGET_KNOWN_RED`, #6161/
+ * #6162), whose stale pass reds as stale.
+ */
+export async function runLspBudgets({
+	langs = [],
+	install,
+	verbose,
+	deps,
+} = {}) {
+	await loadCommandPathModule();
+	const hasHostBinary =
+		deps?.hasHostBinary ??
+		((cmd) => {
+			if (!commandPathModule?.findCommandOnPath) return true;
+			return Boolean(commandPathModule.findCommandOnPath(cmd));
+		});
+	let lsp = deps?.lsp;
+	let initLSPConfig = deps?.initLSPConfig;
+	let createLensDiagnosticsTool = deps?.createLensDiagnosticsTool;
+	let CacheManager = deps?.CacheManager;
+	let ensureTool = deps?.ensureTool;
+	let getInstallAttempt = deps?.getInstallAttempt;
+	let drainPending = deps?.drainPendingAuxiliaryCoverage;
+	let backlogPublished = deps?.isAuxBacklogPublished;
+	let classifyDeps = deps?.classifyDeps ?? {
+		toolsById: new Map(),
+		toolchainPresence: {},
+		pipCandidates: [],
+	};
+	let budgets;
+	if (!deps) {
+		const lspEntry = path.join(repoRoot, "dist", "clients", "lsp", "index.js");
+		if (!fs.existsSync(lspEntry)) {
+			console.error(
+				`dist build missing: ${lspEntry}\nRun \`npm run build:dist\` first.`,
+			);
+			process.exit(2);
+		}
+		await adoptFixtureProjectTrust({ repoRoot });
+		const { getLSPService } = await import(pathToFileURL(lspEntry).href);
+		lsp = getLSPService();
+		({ initLSPConfig } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "lsp", "config.js"))
+				.href
+		));
+		({ createLensDiagnosticsTool } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "tools", "lens-diagnostics.js"))
+				.href
+		));
+		({ CacheManager } = await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "cache-manager.js"))
+				.href
+		));
+		const installerEntry = path.join(
+			repoRoot,
+			"dist",
+			"clients",
+			"installer",
+			"index.js",
+		);
+		let toolsRegistry = [];
+		let pipCandidatesFn;
+		({
+			ensureTool,
+			getInstallAttempt,
+			TOOLS: toolsRegistry,
+			pipCommandCandidates: pipCandidatesFn,
+		} = await import(pathToFileURL(installerEntry).href));
+		classifyDeps = {
+			toolsById: new Map((toolsRegistry ?? []).map((t) => [t.id, t])),
+			toolchainPresence: {},
+			pipCandidates: pipCandidatesFn?.() ?? [],
+		};
+		({
+			drainPendingAuxiliaryCoverage: drainPending,
+			isAuxBacklogPublished: backlogPublished,
+		} = await import(
+			pathToFileURL(
+				path.join(
+					repoRoot,
+					"dist",
+					"clients",
+					"lsp",
+					"pending-aux-coverage.js",
+				),
+			).href
+		));
+		budgets = await loadProductionBudgets();
+	}
+	const population = deps?.population ?? productionBudgetPopulation();
+	const selected = population.filter(
+		(f) => !langs.length || langs.includes(f.lang),
+	);
+	if (selected.length === 0) {
+		console.error(`No production-budget fixture matched: ${langs.join(", ")}`);
+		return 1;
+	}
+	const budgetSpec = deps?.budgetsFor ? null : budgets;
+	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
+	const measure = async (fn) => {
+		const start = Date.now();
+		const value = await fn();
+		return {
+			value,
+			elapsedMs: elapsedQueue?.length
+				? elapsedQueue.shift()
+				: Date.now() - start,
+		};
+	};
+	const doSleep = deps?.sleep ?? sleep;
+	const rows = [];
+	const knownRedBaseline = deps?.budgetKnownRed ?? LSP_BUDGET_KNOWN_RED;
+	const pushCell = (fx, cell, verdict, diags = 0) => {
+		const applied = applyBudgetBaseline(
+			verdict,
+			knownRedBaseline[`${fx.serverHint}|${cell}`],
+		);
+		rows.push({
+			lang: fx.lang,
+			runner: `${fx.serverHint} [${cell}]`,
+			state: applied.state,
+			detail: `${cell}: ${applied.verdict} — ${applied.detail}`,
+			diags,
+		});
+	};
+	for (const fx of selected) {
+		const { unavailableTools, attemptSnapshots } = await ensureFixtureTools(
+			fx.tools ?? [],
+			deps && !install
+				? ensureTool
+				: install
+					? ensureTool
+					: (toolId) => ensureTool?.(toolId, { allowInstall: false }),
+			getInstallAttempt,
+			(toolId, resolved) =>
+				verbose &&
+				console.error(
+					`[${fx.lang}] ensureTool(${toolId}) → ${resolved ?? "UNAVAILABLE"}`,
+				),
+		);
+		let workspace;
+		let absFile;
+		let cleanup;
+		try {
+			({ workspace, absFile, cleanup } = await (
+				deps?.bootstrapFixtureWorkspace ?? bootstrapFixtureWorkspace
+			)(fx, {
+				initLSPConfig,
+				repoRoot,
+				tmpPrefix: "pi-lens-smoke-budgets-",
+				resolvedTools: undefined,
+			}));
+			if (fx.setup) {
+				const setupResult = runFixtureSetup(fx.setup, workspace, verbose);
+				if (!setupResult.ok) {
+					rows.push({
+						lang: fx.lang,
+						runner: fx.serverHint,
+						state: "setup-failed",
+						detail: setupResult.detail,
+						diags: 0,
+					});
+					continue;
+				}
+			}
+			if (!lsp.supportsLSP(absFile)) {
+				rows.push({
+					lang: fx.lang,
+					runner: fx.serverHint,
+					state: "skip",
+					detail: "no LSP server registered for this file",
+					diags: 0,
+				});
+				continue;
+			}
+			let spec = deps?.budgetsFor?.(fx) ?? budgetSpec.budgetsFor(fx);
+			const auxList =
+				spec.auxiliaries ??
+				(spec.auxiliaryMs != null
+					? (fx.auxiliaryServerIds ?? []).map((id) => ({
+							id,
+							budgetMs: spec.auxiliaryMs,
+						}))
+					: []);
+			const ceilingMs = budgetSpec?.ceilingMs ?? 2500;
+			const spawnBudgetMs = budgetSpec?.spawnBudgetMs ?? 5000;
+			const useAux = (fx.auxiliaryServerIds?.length ?? 0) > 0;
+			const prodOptions = {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: useAux ? "with-auxiliary" : "primary",
+				...(useAux ? { auxiliaryServerIds: fx.auxiliaryServerIds } : {}),
+				maxClientWaitMs: spawnBudgetMs,
+				maxDiagnosticsWaitMs: ceilingMs,
+				source: "smoke-lsp-budgets",
+			};
+			const warmOptions = {
+				...prodOptions,
+				maxClientWaitMs: LSP_CLIENT_WAIT_MS,
+				maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
+			};
+			const dirtyText = fs.readFileSync(absFile, "utf8");
+			const auxRe =
+				useAux && fx.auxiliarySourceMatch
+					? new RegExp(fx.auxiliarySourceMatch, "i")
+					: null;
+			const foundIn = (diags, auxOnly) => {
+				if (!diags?.length) return false;
+				if (auxOnly && auxRe)
+					return diags.some((d) => auxRe.test(d.source || ""));
+				return true;
+			};
+			// Per-server total ceiling (run 49394921505): wall time since this
+			// fixture started, plus the settle sleeps counted nominally (a
+			// conservative overstatement when the real sleep already elapsed).
+			// No judged cell starts once it is spent; each records
+			// server-ceiling instead of spending more of the step.
+			const landingCeilingMs = deps?.landingCeilingMs ?? LANDING_CEILING_MS;
+			const serverCeilingMs = deps?.serverCeilingMs ?? SERVER_TOTAL_CEILING_MS;
+			const serverStartedAt = Date.now();
+			let countedSettleMs = 0;
+			const countedSleep = async (ms) => {
+				countedSettleMs += ms;
+				await doSleep(ms);
+			};
+			const serverWallMs = () => Date.now() - serverStartedAt + countedSettleMs;
+			const serverExhausted = () => serverWallMs() >= serverCeilingMs;
+			const pushCeiling = (cell) =>
+				pushCell(
+					fx,
+					cell,
+					classifyServerCeiling({
+						cell,
+						elapsedMs: serverWallMs(),
+						ceilingMs: serverCeilingMs,
+					}),
+				);
+			// Warm-up (not judged): generous budgets until the seeded finding
+			// appears, so a cold spawn/rule-load cannot pose as a production red.
+			let warmDiags;
+			for (let attempt = 1; attempt <= AUX_TOUCH_ATTEMPTS; attempt++) {
+				const touched = await lsp.touchFile(absFile, dirtyText, warmOptions);
+				warmDiags = touchAnsweredDiagnostics(touched, warmOptions, lsp);
+				if (warmDiags && foundIn(warmDiags, useAux)) break;
+				if (attempt < AUX_TOUCH_ATTEMPTS)
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+			}
+			if (!warmDiags) {
+				const unavailable = classifyBudgetUnavailability({
+					fx,
+					unavailableTools,
+					attemptSnapshots,
+					classifyDeps,
+					hasHostBinary,
+					fallbackSkipDetail: `${fx.serverHint} unavailable (no client ready; pass --install)`,
+					allowOptionalHostBinary: true,
+				});
+				rows.push({
+					lang: fx.lang,
+					runner: fx.serverHint,
+					state: unavailable ? unavailable.row : "fail",
+					detail: unavailable
+						? unavailable.detail
+						: `no client ready under generous warm-up budgets`,
+					diags: 0,
+				});
+				continue;
+			}
+			// Derive the primary budget from the client that ANSWERED the
+			// warm-up (its live server id + launch variant, the same inputs
+			// touchFile uses), not the fixture label. A declared
+			// expectLaunchVariant that the answering client violates is a
+			// fail row here too, not only in the clean gate.
+			if (budgetSpec?.budgetForIdentity) {
+				const warm = await lsp.getWarmClientForFile?.(absFile);
+				const liveId = warm?.info?.id;
+				const liveVariant =
+					warm?.client?.getLaunchVariant?.() ?? warm?.info?.launchVariant;
+				if (liveId) {
+					spec = {
+						...spec,
+						primaryMs: budgetSpec.budgetForIdentity(liveId, liveVariant),
+					};
+				}
+				if (fx.expectLaunchVariant && lsp.getCapabilitySnapshots) {
+					const mismatch = launchVariantMismatch(
+						fx.expectLaunchVariant,
+						await lsp.getCapabilitySnapshots(absFile),
+					);
+					if (mismatch) {
+						rows.push({
+							lang: fx.lang,
+							runner: fx.serverHint,
+							state: "fail",
+							detail: mismatch,
+							diags: 0,
+						});
+						continue;
+					}
+				}
+			}
+			// (a) Warm clean edit at production budget. The judged touch is
+			// clean→clean (#6161): a dirty→clean transition may publish the
+			// empty set and end the wait early, which would hide the burn a
+			// silent server charges on every clean edit. So first land the
+			// clean text (warm-up, unjudged), then judge a byte-changing
+			// clean→clean touch.
+			if (fx.kit?.cleanText && serverExhausted()) {
+				pushCeiling("warm-clean");
+			} else if (fx.kit?.cleanText) {
+				// HARNESS (#6164 triage): land the clean text under the generous
+				// warm-up budgets until it reads confirmed clean. One production
+				// touch left the seeded dirty answer attached on pyright (explicit
+				// command), fsautocomplete and jedi, and the judged touch then
+				// reported that stale finding as `unexpected-findings` — the
+				// clean text itself is clean (the clean-gate's confirmedClean /
+				// fixToClean phases pass it on the same servers). The poll has
+				// a wall-clock ceiling (run 49394921505): a landing that never
+				// reads confirmed clean records landing-unconfirmed and the
+				// judged touch is not spent on a text that never landed.
+				await countedSleep(AUX_RETRY_SETTLE_MS);
+				let landedClean = false;
+				let landingWallMs = 0;
+				let landingAttempts = 0;
+				// The ceiling is the landing poll's only bound (run 49412838944:
+				// rust stopped after 3 touches over 3595 ms against a printed
+				// 20000 ms ceiling — the warm-up attempt cap was binding, so the
+				// printed ceiling was not the bound that stopped the poll). Each
+				// iteration counts its touch and its settle toward the ceiling.
+				for (;;) {
+					landingAttempts += 1;
+					const touchStartedAt = Date.now();
+					const landed = await lsp.touchFile(
+						absFile,
+						fx.kit.cleanText,
+						warmOptions,
+					);
+					landingWallMs += Date.now() - touchStartedAt;
+					const landedDiags = touchAnsweredDiagnostics(
+						landed,
+						warmOptions,
+						lsp,
+					);
+					if (
+						landed?.confirmation === "confirmed" &&
+						landedDiags !== undefined &&
+						landedDiags.length === 0
+					) {
+						landedClean = true;
+						break;
+					}
+					if (landingWallMs >= landingCeilingMs) break;
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					landingWallMs += AUX_RETRY_SETTLE_MS;
+					if (landingWallMs >= landingCeilingMs) break;
+				}
+				if (!landedClean) {
+					pushCell(
+						fx,
+						"warm-clean",
+						classifyLandingUnconfirmed({
+							elapsedMs: landingWallMs,
+							ceilingMs: landingCeilingMs,
+							attempts: landingAttempts,
+						}),
+					);
+				} else {
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					// HARNESS (#6164 triage): a pull server can answer a judged touch
+					// instantly and unconfirmed (rust: 23-33 ms) because the answer
+					// is not computed yet. Re-touch inside the same production
+					// budget until the answer is conclusive; a touch that already
+					// waited out its budget is classified as-is, and a confidently
+					// confirmed answer is never re-touched. The loop's wall time
+					// (touches + counted settles, run 49394921505) stops at the
+					// budget plus one settle: an instant answer no longer buys
+					// a free settle per iteration. The verdict elapsed stays
+					// cumulative touch time.
+					let judged = await measure(() =>
+						lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+					);
+					let elapsedMs = judged.elapsedMs;
+					let wallMs = judged.elapsedMs;
+					const cellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+					let touched = judged.value;
+					let diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					// A confirmed answer carrying diagnostics is not settled
+					// either (run 49412838944): pyright-explicit,
+					// docker-langserver, fsharp-script, dart and clojure-lsp
+					// each returned exactly their seeded dirty count on the
+					// judged touch while the clean gate confirms the same
+					// clean text clean — a stale dirty publish survived the
+					// landing. Re-touch inside the same wall bound; a clean
+					// text that is genuinely dirty still exhausts the bound
+					// and reports unexpected-findings from its last answer.
+					while (
+						!(
+							touched?.confirmation === "confirmed" &&
+							(diags?.length ?? 0) === 0
+						) &&
+						wallMs < cellCeilingMs
+					) {
+						await countedSleep(AUX_RETRY_SETTLE_MS);
+						wallMs += AUX_RETRY_SETTLE_MS;
+						if (wallMs >= cellCeilingMs) break;
+						judged = await measure(() =>
+							lsp.touchFile(absFile, `${fx.kit.cleanText}\n`, prodOptions),
+						);
+						elapsedMs += judged.elapsedMs;
+						wallMs += judged.elapsedMs;
+						touched = judged.value;
+						diags = touchAnsweredDiagnostics(touched, prodOptions, lsp);
+					}
+					pushCell(
+						fx,
+						"warm-clean",
+						classifyWarmClean({
+							elapsedMs,
+							budgetMs: spec.primaryMs,
+							confirmed: touched?.confirmation === "confirmed",
+							diagCount: diags?.length ?? 0,
+						}),
+						diags?.length ?? 0,
+					);
+				}
+			}
+			// (b) Seeded finding: edit path at production budget. Same
+			// instant-unconfirmed rule as warm-clean (#6164 triage): re-touch
+			// only while the answer is inconclusive and budget remains; a
+			// confirmed empty answer for dirty text is a real lost-path. The
+			// re-touch loop is wall-bounded the same way (run 49394921505).
+			let editDiags;
+			let editFound = false;
+			if (serverExhausted()) {
+				pushCeiling("edit");
+			} else {
+				await countedSleep(AUX_RETRY_SETTLE_MS);
+				let edit = await measure(() =>
+					lsp.touchFile(absFile, dirtyText, prodOptions),
+				);
+				editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+				editFound = seededDiagnosticFound(editDiags, fx);
+				let editWallMs = edit.elapsedMs;
+				const editCellCeilingMs = spec.primaryMs + AUX_RETRY_SETTLE_MS;
+				while (
+					!editFound &&
+					edit.value?.confirmation !== "confirmed" &&
+					editWallMs < editCellCeilingMs
+				) {
+					await countedSleep(AUX_RETRY_SETTLE_MS);
+					editWallMs += AUX_RETRY_SETTLE_MS;
+					if (editWallMs >= editCellCeilingMs) break;
+					const next = await measure(() =>
+						lsp.touchFile(absFile, dirtyText, prodOptions),
+					);
+					edit = {
+						value: next.value,
+						elapsedMs: edit.elapsedMs + next.elapsedMs,
+					};
+					editWallMs += next.elapsedMs;
+					editDiags = touchAnsweredDiagnostics(edit.value, prodOptions, lsp);
+					editFound = seededDiagnosticFound(editDiags, fx);
+				}
+				pushCell(
+					fx,
+					"edit",
+					classifySeededPath({
+						pathCell: "edit",
+						found: editFound,
+						elapsedMs: edit.elapsedMs,
+						budgetMs: spec.primaryMs,
+					}),
+					editDiags?.length ?? 0,
+				);
+			}
+			// (b) Seeded finding: mode=full sweep. The sweep has no internal
+			// timeout, so it races the remaining per-server ceiling, applied
+			// with a real timer (never the injected test sleep); losing the
+			// race records server-ceiling for this cell.
+			const sweepTool = createLensDiagnosticsTool(
+				new CacheManager(false),
+				() => workspace,
+			);
+			let sweep = null;
+			let sweepTimedOut = false;
+			if (serverExhausted()) {
+				pushCeiling("sweep");
+				sweepTimedOut = true;
+			} else {
+				const remainingMs = Math.max(1, serverCeilingMs - serverWallMs());
+				let sweepTimer;
+				try {
+					sweep = await measure(() =>
+						Promise.race([
+							sweepTool.execute(
+								`smoke-lsp-budgets-${fx.lang}`,
+								{ mode: "full", refreshRunners: "cheap", paths: [absFile] },
+								undefined,
+								null,
+								{ cwd: workspace },
+							),
+							new Promise((_, reject) => {
+								sweepTimer = setTimeout(
+									() => reject(SWEEP_CEILING_TIMEOUT),
+									remainingMs,
+								);
+							}),
+						]),
+					);
+				} catch (err) {
+					if (err === SWEEP_CEILING_TIMEOUT) {
+						sweepTimedOut = true;
+					} else {
+						throw err;
+					}
+				} finally {
+					clearTimeout(sweepTimer);
+				}
+				if (sweepTimedOut) pushCeiling("sweep");
+			}
+			if (!sweepTimedOut) {
+				const sDetails = sweep.value?.details ?? {};
+				const sweepText = String(sweep.value?.content?.[0]?.text ?? "");
+				const sweepSeeded =
+					typeof fx.expectedMessage === "string" && fx.expectedMessage
+						? sweepText.includes(fx.expectedMessage)
+						: typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch
+							? new RegExp(fx.expectMessageMatch, "i").test(sweepText)
+							: true;
+				const sweepFound =
+					sweepSeeded &&
+					(Number(sDetails.lspPrimaryDiagnosticsCount ?? 0) > 0 ||
+						(useAux && Number(sDetails.lspAuxiliaryDiagnosticsCount ?? 0) > 0));
+				pushCell(
+					fx,
+					"sweep",
+					classifySeededPath({
+						pathCell: "sweep",
+						found: sweepFound,
+						elapsedMs: sweep.elapsedMs,
+						budgetMs: spec.primaryMs,
+					}),
+					Number(sDetails.lspPrimaryDiagnosticsCount ?? 0),
+				);
+			}
+			// (b) Turn end: inline, or pending coverage drained and read back
+			// through the read-only cache seam production turn-end uses — a
+			// fresh publish for the drained (server, file) pair past its mark
+			// with no outstanding backlog. No second touch: a new scan's
+			// finding is not evidence the drained entry was collectable.
+			let pendingCollected = false;
+			const drained = drainPending?.() ?? [];
+			const drainedPairs = drained.filter((e) => e.filePath === absFile);
+			if (!editFound && drainedPairs.length && !serverExhausted()) {
+				try {
+					const cached = await lsp.readCachedDiagnosticsForServers?.(
+						absFile,
+						new Set(drainedPairs.map((p) => p.serverId)),
+					);
+					pendingCollected = drainedPairs.some((pair) => {
+						const entry = cached?.get(pair.serverId);
+						if (!entry?.diags?.length) return false;
+						if (
+							entry.publishedAt === undefined ||
+							entry.publishedAt <= (pair.markedAtMs ?? 0)
+						)
+							return false;
+						if (backlogPublished && !backlogPublished(pair)) return false;
+						return seededDiagnosticFound(entry.diags, fx);
+					});
+				} catch {
+					pendingCollected = false;
+				}
+			}
+			if (!editFound && serverExhausted()) {
+				pushCeiling("turn-end");
+			} else {
+				pushCell(
+					fx,
+					"turn-end",
+					classifyTurnEndCell({
+						inlineFound: editFound,
+						pendingCollected,
+					}),
+					editDiags?.length ?? 0,
+				);
+			}
+			// (c) Auxiliary: ONE production touch, no retries. An auxiliary
+			// whose tool never installed is a skip/fail by its own install
+			// outcome, never a lost-path the primary's answer manufactured;
+			// the judged touch carries a NEW byte revision (trailing newline,
+			// seeded content unchanged) so a warm-up finding carried over by
+			// content binding cannot satisfy the measured touch.
+			for (const aux of auxList) {
+				const unavailable = classifyBudgetUnavailability({
+					fx,
+					unavailableTools,
+					attemptSnapshots,
+					classifyDeps,
+					hasHostBinary,
+					fallbackSkipDetail: `auxiliary ${aux.id} unavailable (tool not installed; pass --install)`,
+				});
+				if (unavailable) {
+					rows.push({
+						lang: fx.lang,
+						runner: `${fx.serverHint} [auxiliary:${aux.id}]`,
+						state: unavailable.row,
+						detail: `auxiliary:${aux.id}: unavailable — ${unavailable.detail}`,
+						diags: 0,
+					});
+					continue;
+				}
+				if (serverExhausted()) {
+					pushCeiling(`auxiliary:${aux.id}`);
+					continue;
+				}
+				await countedSleep(AUX_RETRY_SETTLE_MS);
+				const auxTouch = await measure(() =>
+					lsp.touchFile(absFile, `${dirtyText}\n`, prodOptions),
+				);
+				const auxDiags = touchAnsweredDiagnostics(
+					auxTouch.value,
+					prodOptions,
+					lsp,
+				);
+				pushCell(
+					fx,
+					`auxiliary:${aux.id}`,
+					classifyAuxiliaryPublish({
+						found: foundIn(auxDiags, true),
+						elapsedMs: auxTouch.elapsedMs,
+						budgetMs: aux.budgetMs,
+					}),
+					auxDiags?.length ?? 0,
+				);
+			}
+		} catch (err) {
+			rows.push({
+				lang: fx.lang,
+				runner: fx.serverHint,
+				state: "fail",
+				detail: `error: ${err?.message ?? err}`,
+				diags: 0,
+			});
+		} finally {
+			cleanup?.();
+		}
+	}
+	try {
+		await lsp.shutdown?.();
+	} catch {}
+	return report(rows, "LSP production budgets (#6163)");
+}
+
+/**
  * LSP handshake layer — drives the real `LSPService.touchFile` (same entry the
  * lsp runner uses) per fixture, then asserts the handshake via
  * `getDiagnosticsHealth` (serverCountReady > 0). Returns the failure count.
@@ -6336,6 +7160,51 @@ export async function runGridIssues(
 	return problems.length;
 }
 
+/**
+ * #6164 F5: live closed-issue check for `LSP_BUDGET_KNOWN_RED` (mirroring
+ * `runGridIssues`). Every baseline entry — including `intermittent: true`
+ * rows that never trigger `stale-known-red` on a single pass — must cite an
+ * OPEN issue; a CLOSED or unreadable issue exits nonzero so a fixed issue
+ * stops masking future regressions.
+ */
+export async function runBudgetIssues(
+	mode,
+	{ baseline = LSP_BUDGET_KNOWN_RED, fetchState = githubIssueState } = {},
+) {
+	if (mode !== "check") {
+		console.error(`--budget-issues takes check, not ${mode}`);
+		return 1;
+	}
+	const live = new Map();
+	const fetchProblems = [];
+	const cited = budgetBaselineCitedIssues(baseline);
+	for (const n of cited) {
+		let state;
+		try {
+			state = await fetchState(n);
+		} catch (err) {
+			state = undefined;
+			fetchProblems.push(
+				`#${n}: live state unreadable (${err?.message ?? err})`,
+			);
+		}
+		if (state === "OPEN" || state === "CLOSED") live.set(n, state);
+		else if (state !== undefined)
+			fetchProblems.push(
+				`#${n}: live state ${JSON.stringify(state)} is not OPEN or CLOSED`,
+			);
+	}
+	const problems = [
+		...fetchProblems,
+		...budgetBaselineIssueProblems(baseline, live),
+	];
+	for (const problem of problems) console.error(`budget baseline: ${problem}`);
+	console.log(
+		`LSP budget-baseline issues (${mode}): ${cited.length} cited, ${live.size} read live, ${problems.length} problem${problems.length === 1 ? "" : "s"}`,
+	);
+	return problems.length;
+}
+
 async function main() {
 	// #2670/#2506-shape: pin PI_LENS_HOME/PILENS_DATA_DIR to a scratch temp
 	// dir BEFORE the first dist/ import any lane below performs —
@@ -6350,6 +7219,7 @@ async function main() {
 		verbose,
 		install,
 		lsp,
+		lspBudgets,
 		lspGate,
 		lspCascade,
 		timesOut,
@@ -6363,12 +7233,16 @@ async function main() {
 		installRegistry,
 		installerRoot,
 		gridIssues,
+		budgetIssues,
 	} = parseArgs(process.argv.slice(2));
 
 	// `!== null`: an empty `--grid-issues=` must reach the mode check and be
 	// refused, not fall through to the default smoke (review 5966 R8).
 	if (gridIssues !== null) {
 		process.exit((await runGridIssues(gridIssues)) > 0 ? 1 : 0);
+	}
+	if (budgetIssues !== null) {
+		process.exit((await runBudgetIssues(budgetIssues)) > 0 ? 1 : 0);
 	}
 
 	// Clean leftovers from prior runs (their file locks are released now).
@@ -6385,6 +7259,12 @@ async function main() {
 	if (lsp) {
 		process.exit(
 			(await runLspHandshake({ langs, install, verbose, minPass })) > 0 ? 1 : 0,
+		);
+	}
+
+	if (lspBudgets) {
+		process.exit(
+			(await runLspBudgets({ langs, install, verbose })) > 0 ? 1 : 0,
 		);
 	}
 

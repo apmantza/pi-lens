@@ -263,6 +263,7 @@ jobs:
       format_layer: ${{ steps.format_layer.outcome }}
       resolution_layer: ${{ steps.resolution_layer.outcome }}
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
+      lsp_budgets: ${{ steps.lsp_budgets.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
       runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
@@ -925,16 +926,56 @@ jobs:
           set -o pipefail
           node scripts/assert-evaluated.mjs --records "$PI_LENS_EVALUATED_DIR" --docs 2>&1 | tee "$RUNNER_TEMP/tool-smoke-evaluated-floor.log"
 
-      # #4358: save the tool tree once every `--install` layer above has run.
-      # The key is first-wins for the week, so a tree saved after an early red
-      # layer (the later layers skipped, their tools never installed) would be
-      # restored all week and re-download the rest each night. A red layer that
-      # still let the last install step run saves a complete tree, so the gate
-      # is that step's outcome, not the job's. Skipped on an exact hit, and on
-      # a cancel, which can leave a half-written tree. A save problem never
-      # reds the job.
+      # Production-budget layer (#6163): `lsp_handshake` above remains gating
+      # as the install/spawn/initialize floor (`--min-pass=40`), while this
+      # layer is added on top of it based on the #6161/#6162/opengrep fire data
+      # (where generous-budget handshakes passed while warm clean edits burned
+      # their full budget and sweeps lost findings). It judges each server at
+      # the budgets users run with — a warm clean edit that waits out its
+      # budget, a seeded finding on the edit path, the mode=full sweep and turn
+      # end, and an auxiliary seeded finding in one touch. It GATES: no
+      # continue-on-error, so a BUDGET-BURN or LOST-PATH row reds the night,
+      # except the declared known-red baseline
+      # (scripts/lib/lsp-production-budgets.mjs), whose stale pass reds as
+      # stale and whose cited issues (including `intermittent: true` rows) are
+      # checked live before the run (`--budget-issues=check`, #6164 F5) so a
+      # closed issue stops masking. It runs AFTER the evaluated floor so its
+      # worst-case runtime cannot consume the job's 55 minutes before the floor
+      # runs, and before the tool-tree save below, whose claim is that every
+      # --install layer succeeded. HOME/XDG, TMPDIR, and the child caches (npm
+      # for the fixture installs) are pinned to a step-private scratch home;
+      # PI_LENS_HOME/PILENS_DATA_DIR stay on the job-level shared tool tree
+      # above, never moved by this step.
+      - name: LSP production budgets (warm clean, path parity, auxiliary)
+        id: lsp_budgets
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          HOME: ${{ runner.temp }}/pi-lens-budgets-home
+          XDG_DATA_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.local/share
+          XDG_CONFIG_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.config
+          XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
+          PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
+          TMPDIR: ${{ runner.temp }}/pi-lens-budgets-home/tmp
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
+          status=0
+          node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          exit "$status"
+
+      # #4358 / #6164 F1: save the tool tree only when EVERY `--install` step
+      # above succeeded. The key is first-wins for the week, so a tree saved
+      # after an early red layer (later layers skipped, their tools never
+      # installed) or a failed `--install` step would be restored all week and
+      # re-download the rest each night. Checking `outcome == 'success'` on
+      # every `--install` step admits only the complete-tree state and refuses
+      # any failed, skipped, or unknown outcome — even when the final install
+      # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
+      # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.lsp_cascade.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
@@ -1398,6 +1439,11 @@ jobs:
           # tracked layers)" for a step whose evidence it has in hand.
           SAVE_VERDICT_OUTCOME: ${{ needs.tool-smoke.outputs.save_verdict }}
           SAVE_VERDICT_LOG: ${{ runner.temp }}/tool-smoke-save-verdict.log
+          # #6163/#6164 F3: lsp_budgets is gating (no continue-on-error), so a
+          # budget-only red night must file under its own layer name with its
+          # failing rows instead of "(outside the tracked layers)".
+          LSP_BUDGETS_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_budgets }}
+          LSP_BUDGETS_LOG: ${{ runner.temp }}/tool-smoke-lsp-budgets.log
           # #2723 review F3: a job failure BEFORE the eight tracked layers
           # even start (checkout, a best-effort setup action, npm install,
           # build:dist — twelve steps, none of which set an *_OUTCOME above)

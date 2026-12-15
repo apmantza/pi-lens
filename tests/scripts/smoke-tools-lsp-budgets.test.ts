@@ -1,0 +1,1401 @@
+// #6163: the nightly judges each LSP server at production budgets, not only
+// that it answered under a generous one. These cases pin the row logic of
+// scripts/lib/lsp-production-budgets.mjs (burn / lost-path / in-budget) and
+// the --lsp-budgets layer's row emission through runLspBudgets with stubbed
+// touch/tool results — no real server spawns.
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
+import { makeLspServiceDouble } from "../support/lsp-service-double.js";
+import yaml from "../../clients/deps/js-yaml.js";
+import {
+	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
+	classifyAuxiliaryPublish,
+	classifyLandingUnconfirmed,
+	classifySeededPath,
+	classifyTurnEndCell,
+	classifyWarmClean,
+	isBudgetBurn,
+	LSP_BUDGET_KNOWN_RED,
+	productionBudgetMs,
+	seededDiagnosticFound,
+} from "../../scripts/lib/lsp-production-budgets.mjs";
+import {
+	loadProductionBudgets,
+	runBudgetIssues,
+	runLspBudgets,
+} from "../../scripts/smoke-tools.mjs";
+
+describe("productionBudgetMs", () => {
+	it("reads the tighter of the strategy wait and the dispatch ceiling", () => {
+		expect(productionBudgetMs(1500, 2500)).toBe(1500);
+		expect(productionBudgetMs(8000, 2500)).toBe(2500);
+	});
+});
+
+describe("isBudgetBurn", () => {
+	it("reports a wall time that equals the budget as a burn (#6161)", () => {
+		expect(isBudgetBurn(1513, 1500)).toBe(true);
+		expect(isBudgetBurn(1500, 1500)).toBe(true);
+		expect(isBudgetBurn(400, 1500)).toBe(false);
+	});
+});
+
+describe("classifyWarmClean", () => {
+	it("marks a warm clean touch that waited out its budget as a budget burn", () => {
+		const row = classifyWarmClean({
+			elapsedMs: 1541,
+			budgetMs: 1500,
+			confirmed: true,
+			diagCount: 0,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("budget-burn");
+	});
+
+	it("passes a warm clean touch that resolved well inside its budget", () => {
+		const row = classifyWarmClean({
+			elapsedMs: 320,
+			budgetMs: 1500,
+			confirmed: true,
+			diagCount: 0,
+		});
+		expect(row.state).toBe("pass");
+		expect(row.verdict).toBe("clean-in-budget");
+	});
+
+	it("fails an inconclusive warm clean touch as unconfirmed, not a burn", () => {
+		const row = classifyWarmClean({
+			elapsedMs: 3041,
+			budgetMs: 1500,
+			confirmed: false,
+			diagCount: 0,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("unconfirmed");
+	});
+
+	it("fails closed on non-finite or non-positive timing instead of passing (F7)", () => {
+		for (const bad of [
+			{ elapsedMs: Number.NaN, budgetMs: 1500 },
+			{ elapsedMs: undefined as unknown as number, budgetMs: 1500 },
+			{ elapsedMs: -1, budgetMs: 1500 },
+			{ elapsedMs: 320, budgetMs: Number.NaN },
+			{ elapsedMs: 320, budgetMs: undefined as unknown as number },
+			{ elapsedMs: 320, budgetMs: 0 },
+		]) {
+			const row = classifyWarmClean({
+				...bad,
+				confirmed: true,
+				diagCount: 0,
+			});
+			expect(row.state, JSON.stringify(bad)).toBe("fail");
+			expect(row.verdict, JSON.stringify(bad)).toBe("invalid-timing");
+		}
+	});
+});
+
+describe("classifySeededPath", () => {
+	it("reports a path that loses the seeded finding (#6162 sweep)", () => {
+		const row = classifySeededPath({
+			pathCell: "sweep",
+			found: false,
+			elapsedMs: 1520,
+			budgetMs: 1500,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("lost-path");
+	});
+
+	it("passes a path that returns the seeded finding", () => {
+		const row = classifySeededPath({
+			pathCell: "edit",
+			found: true,
+			elapsedMs: 530,
+			budgetMs: 1500,
+		});
+		expect(row.state).toBe("pass");
+		expect(row.verdict).toBe("found");
+	});
+});
+
+describe("classifyTurnEndCell", () => {
+	it("passes when the finding was delivered inline (nothing to collect)", () => {
+		const row = classifyTurnEndCell({
+			inlineFound: true,
+			pendingCollected: false,
+		});
+		expect(row.state).toBe("pass");
+		expect(row.verdict).toBe("inline");
+	});
+
+	it("passes when the late publish is collected from pending coverage", () => {
+		const row = classifyTurnEndCell({
+			inlineFound: false,
+			pendingCollected: true,
+		});
+		expect(row.state).toBe("pass");
+		expect(row.verdict).toBe("collected-late");
+	});
+
+	it("reports a finding that is neither inline nor pending as lost at turn end", () => {
+		const row = classifyTurnEndCell({
+			inlineFound: false,
+			pendingCollected: false,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("lost-path");
+	});
+});
+
+describe("classifyAuxiliaryPublish", () => {
+	it("passes an auxiliary finding that arrives within its budget", () => {
+		const row = classifyAuxiliaryPublish({
+			found: true,
+			elapsedMs: 1200,
+			budgetMs: 3500,
+		});
+		expect(row.state).toBe("pass");
+		expect(row.verdict).toBe("in-budget");
+	});
+
+	it("fails an auxiliary finding that arrives after its budget", () => {
+		const row = classifyAuxiliaryPublish({
+			found: true,
+			elapsedMs: 4100,
+			budgetMs: 3500,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("over-budget");
+	});
+
+	it("fails a seeded auxiliary finding that never arrives in one production touch", () => {
+		const row = classifyAuxiliaryPublish({
+			found: false,
+			elapsedMs: 3500,
+			budgetMs: 3500,
+		});
+		expect(row.state).toBe("fail");
+		expect(row.verdict).toBe("lost-path");
+	});
+
+	it("fails closed on non-finite or non-positive timing instead of passing (F7)", () => {
+		for (const bad of [
+			{ elapsedMs: Number.NaN, budgetMs: 3500 },
+			{ elapsedMs: undefined as unknown as number, budgetMs: 3500 },
+			{ elapsedMs: -1, budgetMs: 3500 },
+			{ elapsedMs: 100, budgetMs: Number.NaN },
+			{ elapsedMs: 100, budgetMs: undefined as unknown as number },
+			{ elapsedMs: 100, budgetMs: 0 },
+		]) {
+			const row = classifyAuxiliaryPublish({
+				found: true,
+				...bad,
+			});
+			expect(row.state, JSON.stringify(bad)).toBe("fail");
+			expect(row.verdict, JSON.stringify(bad)).toBe("invalid-timing");
+		}
+	});
+});
+
+describe("runLspBudgets with stubbed touches", () => {
+	it("emits one row per cell naming the server and cell, with the marksman burn red", async () => {
+		const dirty = [{ message: "x", source: "Marksman" }];
+		const touches = [
+			{ diags: dirty, confirmation: "confirmed" }, // warm-up dirty
+			{ diags: [], confirmation: "confirmed" }, // (a) unjudged clean landing
+			{ diags: [], confirmation: "confirmed" }, // (a) judged clean→clean, budget burn elapsed
+			{ diags: dirty, confirmation: "confirmed" }, // (b) edit seeded
+		];
+		const elapsed = [1541, 530, 1520]; // clean (burn), edit, sweep — in measure order
+		let touchIndex = 0;
+		const fx = {
+			lang: "markdown",
+			serverHint: "marksman",
+			dir: "tests/fixtures/tool-smoke/markdown",
+			file: "bad.md",
+			tools: ["marksman"],
+			kit: { cleanText: "# Clean\n" },
+		};
+		const logs: string[] = [];
+		const origLog = console.log;
+		console.log = (...args: unknown[]) => logs.push(args.join(" "));
+		let failures: number;
+		try {
+			failures = await runLspBudgets({
+				langs: ["markdown"],
+				verbose: false,
+				deps: {
+					population: [fx],
+					ensureTool: vi.fn(async () => "/bin/marksman"),
+					getInstallAttempt: vi.fn(),
+					initLSPConfig: vi.fn(async () => undefined),
+					CacheManager: class {},
+					bootstrapFixtureWorkspace: vi.fn(async () => {
+						const workspace = fs.mkdtempSync(
+							path.join(os.tmpdir(), "pi-lens-budgets-test-"),
+						);
+						const absFile = path.join(workspace, "bad.md");
+						fs.writeFileSync(absFile, "[x](missing.md)\n");
+						return {
+							workspace,
+							absFile,
+							cleanup: () =>
+								fs.rmSync(workspace, { recursive: true, force: true }),
+						};
+					}),
+					lsp: makeLspServiceDouble({
+						supportsLSP: () => true,
+						touchFile: vi.fn(async () => touches[touchIndex++]),
+						getAliveServerIds: () => ["marksman"],
+					}),
+					budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: null }),
+					elapsedSequence: elapsed,
+					createLensDiagnosticsTool: () => classifySweepStub(),
+					drainPendingAuxiliaryCoverage: () => [],
+					sleep: vi.fn(async () => undefined),
+				},
+			});
+		} finally {
+			console.log = origLog;
+		}
+		function classifySweepStub() {
+			return {
+				execute: vi.fn(async () => ({
+					details: { lspPrimaryDiagnosticsCount: 0, totalBlocking: 0 },
+					content: [{ text: "0 confirmed, 1 unconfirmed" }],
+				})),
+			};
+		}
+		const text = logs.join("\n");
+		// (a) marksman burn and (b) marksman sweep lost-path are the declared
+		// known-red baseline (#6161/#6162): known-defect rows, no failures, so
+		// the gating step stays green while they are open.
+		expect(failures).toBe(0);
+		expect(text).toContain("budget-burn");
+		expect(text).toMatch(/sweep/);
+		expect(text).toContain("lost-path");
+		expect(text).toContain("(known: #6161");
+		expect(text).toContain("(known: #6162");
+	});
+});
+
+describe("seededDiagnosticFound", () => {
+	it("rejects an unrelated finding when the fixture names its seeded message", () => {
+		const fx = { expectMessageMatch: "not assignable to type 'number'" };
+		expect(
+			seededDiagnosticFound([{ message: "something else", source: "ts" }], fx),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "Type 'string' is not assignable to type 'number'.",
+						source: "ts",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+	});
+
+	it("requires the named server when diagnostics carry a structured serverId", () => {
+		const fx = { expectServerId: "typescript", expectedMessage: "nope" };
+		expect(
+			seededDiagnosticFound([{ message: "nope", serverId: "other" }], fx),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound([{ message: "nope", serverId: "typescript" }], fx),
+		).toBe(true);
+	});
+});
+
+describe("applyBudgetBaseline", () => {
+	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
+		for (const hint of [
+			"typescript-language-server (nested rootMarkers)",
+			"clangd",
+			"docker-langserver",
+			"fallow-lsp (auxiliary)",
+			"lua-language-server",
+			"tinymist",
+			"cmake-language-server",
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
+			expect(entry?.verdict, hint).toBe("lost-path");
+			expect(entry?.issue, hint).toContain("#6162");
+		}
+	});
+
+	it("admits the rust-borrow cargo-push rows (#6094) and the fallow auxiliary row (#6173)", () => {
+		for (const cell of ["edit", "sweep", "turn-end"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer (cargo check)|${cell}`];
+			expect(entry?.verdict, cell).toBe("lost-path");
+			expect(entry?.issue, cell).toContain("#6094");
+		}
+		const aux = LSP_BUDGET_KNOWN_RED["fallow-lsp (auxiliary)|auxiliary:fallow"];
+		expect(aux?.verdict).toBe("lost-path");
+		expect(aux?.issue).toContain("#6173");
+	});
+
+	it("admits the #6175 warm-clean budget burns and their lost-path cells", () => {
+		// Run 49412838944: the same servers waited out their budget in both
+		// completed runs (49384701349 and 49412838944), so #6175 owns them.
+		for (const hint of [
+			"vscode-css-language-server",
+			"terraform-ls",
+			"CUE Language Server (cue lsp serve)",
+			"csharp-ls",
+			"gleam lsp",
+			"tinymist",
+			"deno (alternate of typescript)",
+		]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe("unconfirmed");
+			expect(entry?.issue, hint).toContain("#6175");
+		}
+		for (const hint of [
+			"docker-language-server (official)",
+			"Expert (alternate of ElixirLS)",
+			"cmake-language-server",
+		]) {
+			const landing = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(landing?.verdict, hint).toBe("landing-unconfirmed");
+			expect(landing?.issue, hint).toContain("#6175");
+			for (const cell of ["edit", "turn-end"]) {
+				const entry = LSP_BUDGET_KNOWN_RED[`${hint}|${cell}`];
+				expect(entry?.verdict, `${hint}|${cell}`).toBe("lost-path");
+				expect(entry?.issue, `${hint}|${cell}`).toContain("#6175");
+			}
+		}
+		const dockerSweep =
+			LSP_BUDGET_KNOWN_RED["docker-language-server (official)|sweep"];
+		expect(dockerSweep?.verdict).toBe("lost-path");
+		expect(dockerSweep?.issue).toContain("#6175");
+	});
+
+	it("admits the plain rust lost-path cells beside rust-borrow (#6094)", () => {
+		for (const cell of ["edit", "sweep", "turn-end"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`rust-analyzer|${cell}`];
+			expect(entry?.verdict, cell).toBe("lost-path");
+			expect(entry?.issue, cell).toContain("#6094");
+		}
+	});
+
+	it("marks only the rows that both passed and failed across the completed runs intermittent", () => {
+		// Standing rule (TRIAGE.md run-5 table, runs 49384701349,
+		// 49412838944, 49424876577, 49431583032): a row that both passed
+		// and failed across those runs is intermittent; a row that failed
+		// in every run stays strict. css, csharp and deno passed run 1
+		// and run 4 (run 4 as stale-known-red under the then-strict
+		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
+		// failing every earlier run. terraform, cue, gleam and tinymist
+		// burned in every run, so they stay strict.
+		for (const hint of [
+			"vscode-css-language-server",
+			"csharp-ls",
+			"deno (alternate of typescript)",
+			"dart language-server",
+			"lua-language-server",
+		]) {
+			expect(
+				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
+				hint,
+			).toBe(true);
+		}
+		for (const hint of [
+			"terraform-ls",
+			"CUE Language Server (cue lsp serve)",
+			"gleam lsp",
+			"tinymist",
+		]) {
+			expect(
+				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
+				hint,
+			).toBeUndefined();
+		}
+	});
+
+	it("reads a pass under an intermittent entry as ok and under a strict entry as stale", () => {
+		const pass = {
+			state: "pass" as const,
+			verdict: "clean-in-budget",
+			detail: "fine",
+		};
+		const intermittent =
+			LSP_BUDGET_KNOWN_RED["vscode-css-language-server|warm-clean"];
+		const ok = applyBudgetBaseline(pass, intermittent);
+		expect(ok.state).toBe("pass");
+		expect(ok.verdict).toBe("clean-in-budget");
+		const strict = LSP_BUDGET_KNOWN_RED["terraform-ls|warm-clean"];
+		const stale = applyBudgetBaseline(pass, strict);
+		expect(stale.state).toBe("fail");
+		expect(stale.verdict).toBe("stale-known-red");
+	});
+
+	it("admits the php and dart burns intermittently by the run-history rule", () => {
+		// php passed runs 49384701349 and 49412838944 and burned in
+		// 49424876577 and 49431583032, so it is intermittent.
+		const php = LSP_BUDGET_KNOWN_RED["intelephense|warm-clean"];
+		expect(php?.verdict).toBe("budget-burn");
+		expect(php?.issue).toContain("#6175");
+		expect(php?.intermittent).toBe(true);
+		// dart failed runs 49384701349 (unconfirmed), 49412838944
+		// (unexpected-findings) and 49424876577 (unconfirmed), then
+		// passed in 49431583032 (907 ms of 1500 ms), so the same rule
+		// marks it intermittent rather than patching it alone.
+		const dart = LSP_BUDGET_KNOWN_RED["dart language-server|warm-clean"];
+		expect(dart?.verdict).toBe("unconfirmed");
+		expect(dart?.issue).toContain("#6175");
+		expect(dart?.intermittent).toBe(true);
+		// lua passed in 49431583032 (1416 ms of 2000 ms) after budget-burn
+		// in every earlier completed run, so #6125 joins the class too.
+		const lua = LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"];
+		expect(lua?.verdict).toBe("budget-burn");
+		expect(lua?.issue).toContain("#6125");
+		expect(lua?.intermittent).toBe(true);
+	});
+
+	it("pins the intermittent set to exactly the six run-disagreeing rows", () => {
+		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
+			.filter(([, entry]) => entry.intermittent)
+			.map(([key]) => key)
+			.sort();
+		expect(intermittentKeys).toEqual([
+			"csharp-ls|warm-clean",
+			"dart language-server|warm-clean",
+			"deno (alternate of typescript)|warm-clean",
+			"intelephense|warm-clean",
+			"lua-language-server|warm-clean",
+			"vscode-css-language-server|warm-clean",
+		]);
+	});
+
+	it("admits rust and rust-borrow landing-unconfirmed as a #6094 known setup outcome", () => {
+		for (const hint of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe("landing-unconfirmed");
+			expect(entry?.issue, hint).toContain("#6094");
+			const landing = classifyLandingUnconfirmed({
+				elapsedMs: 21_220,
+				ceilingMs: 20_000,
+				attempts: 12,
+			});
+			expect(applyBudgetBaseline(landing, entry).state).toBe("known-defect");
+		}
+	});
+
+	it("records a landing that never confirmed as a setup outcome, not a server failure", () => {
+		const row = classifyLandingUnconfirmed({
+			elapsedMs: 20_100,
+			ceilingMs: 20_000,
+			attempts: 11,
+		});
+		expect(row.state).toBe("setup-failed");
+		expect(row.verdict).toBe("landing-unconfirmed");
+		expect(row.detail).toContain("landing ceiling 20000ms");
+	});
+
+	it("admits the typos auxiliary burn (#6013) and the lua warm-clean burn (#6125) only", () => {
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.issue,
+		).toContain("#6013");
+		expect(
+			LSP_BUDGET_KNOWN_RED["typos (auxiliary)|auxiliary:typos"]?.verdict,
+		).toBe("over-budget");
+		expect(
+			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.issue,
+		).toContain("#6125");
+		expect(
+			LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"]?.verdict,
+		).toBe("budget-burn");
+	});
+
+	it("turns a matching red into known-defect, a pass into stale fail, a new verdict into fail", () => {
+		const entry = LSP_BUDGET_KNOWN_RED["marksman|warm-clean"];
+		expect(entry.issue).toContain("#6161");
+		const burn = {
+			state: "fail" as const,
+			verdict: "budget-burn",
+			detail: "burned",
+		};
+		expect(applyBudgetBaseline(burn, entry).state).toBe("known-defect");
+		const pass = {
+			state: "pass" as const,
+			verdict: "clean-in-budget",
+			detail: "fine",
+		};
+		const stale = applyBudgetBaseline(pass, entry);
+		expect(stale.state).toBe("fail");
+		expect(stale.verdict).toBe("stale-known-red");
+		const other = {
+			state: "fail" as const,
+			verdict: "unconfirmed",
+			detail: "huh",
+		};
+		expect(applyBudgetBaseline(other, entry).state).toBe("fail");
+	});
+});
+
+describe("budget identity (loadProductionBudgets)", () => {
+	// The dist import is paid once here (CI run 49394920486: the dynamic
+	// import inside the case alone hit the 5000 ms default on a slow
+	// runner), under a scaled hook budget, not per case.
+	let budgets: Awaited<ReturnType<typeof loadProductionBudgets>>;
+	beforeAll(async () => {
+		if (
+			!fs.existsSync(
+				path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"),
+			)
+		)
+			return;
+		budgets = await loadProductionBudgets();
+	}, scaledTestTimeout(30_000));
+	it.skipIf(
+		!fs.existsSync(
+			path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"),
+		),
+	)(
+		"derives typescript7/effect-tsgo from the answering variant, fsharp-script capped at the ceiling",
+		async () => {
+			// Native TS7 and effect-tsgo share the "typescript" id; the live
+			// variant selects the 1000 ms native strategy, not the 1500 ms default
+			// a fixture-label lookup fell through to.
+			expect(budgets.budgetForIdentity("typescript", "native-ts7")).toBe(1000);
+			expect(budgets.budgetForIdentity("typescript", "effect-tsgo")).toBe(1000);
+			// The variant reaches getStrategy: an override launch resets the
+			// strategy budget to the 1500 ms default, so dropping the variant
+			// (the pre-fix label lookup) misjudges this row at 1000 ms.
+			expect(budgets.budgetForIdentity("typescript", "override")).toBe(1500);
+			// fsharp strategy is 5000 ms; the dispatch ceiling caps it at 2500.
+			expect(budgets.budgetForIdentity("fsharp", undefined)).toBe(
+				budgets.ceilingMs,
+			);
+		},
+	);
+});
+
+interface StubOpts {
+	fx: Record<string, unknown>;
+	touches: Array<{ diags: unknown[]; confirmation: string }>;
+	elapsed?: number[];
+	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
+	sweepDetails?: Record<string, number>;
+	sweepExecute?: () => Promise<unknown>;
+	langs?: string[];
+	ensureTool?: () => Promise<unknown>;
+	getInstallAttempt?: () => unknown;
+	classifyDeps?: unknown;
+	drained?: Array<Record<string, unknown>>;
+	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
+	landingCeilingMs?: number;
+	serverCeilingMs?: number;
+	hasHostBinary?: (cmd: string) => boolean;
+}
+
+async function runStubbedBudgets(opts: StubOpts) {
+	const touchTexts: string[] = [];
+	let touchIndex = 0;
+	let capturedAbsFile = "";
+	const logs: string[] = [];
+	const origLog = console.log;
+	console.log = (...args: unknown[]) => logs.push(args.join(" "));
+	let failures = -1;
+	try {
+		failures = await runLspBudgets({
+			langs: opts.langs ?? [String(opts.fx.lang)],
+			verbose: false,
+			deps: {
+				population: [opts.fx],
+				ensureTool: opts.ensureTool ?? vi.fn(async () => "/bin/tool"),
+				getInstallAttempt: opts.getInstallAttempt ?? vi.fn(() => undefined),
+				classifyDeps: opts.classifyDeps,
+				budgetKnownRed: opts.budgetKnownRed,
+				landingCeilingMs: opts.landingCeilingMs,
+				serverCeilingMs: opts.serverCeilingMs,
+				hasHostBinary: opts.hasHostBinary,
+				initLSPConfig: vi.fn(async () => undefined),
+				CacheManager: class {},
+				bootstrapFixtureWorkspace: vi.fn(async () => {
+					const workspace = fs.mkdtempSync(
+						path.join(os.tmpdir(), "pi-lens-budgets-stub-"),
+					);
+					const absFile = path.join(workspace, String(opts.fx.file));
+					capturedAbsFile = absFile;
+					fs.writeFileSync(absFile, "[x](missing.md)\n");
+					return {
+						workspace,
+						absFile,
+						cleanup: () =>
+							fs.rmSync(workspace, { recursive: true, force: true }),
+					};
+				}),
+				lsp: makeLspServiceDouble({
+					supportsLSP: () => true,
+					touchFile: vi.fn(async (_f: string, text: string) => {
+						touchTexts.push(text);
+						return opts.touches[touchIndex++];
+					}),
+					getAliveServerIds: () => ["stub"],
+					readCachedDiagnosticsForServers: vi.fn(
+						async () => opts.cached ?? new Map(),
+					),
+				}),
+				budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: 3500 }),
+				elapsedSequence: opts.elapsed ?? [],
+				createLensDiagnosticsTool: () => ({
+					execute:
+						opts.sweepExecute ??
+						vi.fn(async () => ({
+							details: opts.sweepDetails ?? {
+								lspPrimaryDiagnosticsCount: 0,
+								lspAuxiliaryDiagnosticsCount: 0,
+								totalBlocking: 0,
+							},
+							content: [{ text: "sweep text" }],
+						})),
+				}),
+				drainPendingAuxiliaryCoverage: () =>
+					(opts.drained ?? []).map((e) => ({
+						...e,
+						filePath: capturedAbsFile,
+					})),
+				sleep: vi.fn(async () => undefined),
+			},
+		});
+	} finally {
+		console.log = origLog;
+	}
+	return { failures, text: logs.join("\n"), touchTexts };
+}
+
+const MARKS_FX = {
+	lang: "markdown",
+	serverHint: "marksman",
+	dir: "tests/fixtures/tool-smoke/markdown",
+	file: "bad.md",
+	tools: ["marksman"],
+	kit: { cleanText: "# Clean\n" },
+};
+const DIRTY = [{ message: "x", source: "Marksman" }];
+const confirmed = (diags: unknown[]) => ({ diags, confirmation: "confirmed" });
+
+describe("budget baseline gating through runLspBudgets", () => {
+	it("removing the baseline entry turns the marksman burn red", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [1541, 530, 1520],
+			budgetKnownRed: {},
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("budget-burn");
+		expect(text).not.toContain("(known:");
+	});
+
+	it("a planted burn on a server with no baseline entry fails", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [1541, 530, 530],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("budget-burn");
+	});
+
+	it("a baseline cell that turns green reports stale and fails", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [320, 530, 530],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("stale-known-red");
+	});
+});
+
+describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
+	it("lands the clean text until it reads clean, so a stale seeded finding cannot pose as unexpected", async () => {
+		// Pre-fix the landing was one production touch: it consumed the stale
+		// seeded answer, and the judged touch then read the next stale answer.
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed(DIRTY), // landing attempt 1: stale seeded answer
+				confirmed([]), // landing attempt 2: clean
+				confirmed([]), // judged warm-clean
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("unexpected-findings");
+	});
+
+	it("re-touches inside the budget when a judged touch answers unconfirmed instantly", async () => {
+		// rust on CI: 23-33 ms unconfirmed/lost-path — the cell judged an
+		// answer the server had not computed yet, not a lost finding.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				unconfirmed, // judged warm-clean: instant, unanswered
+				confirmed([]), // judged re-touch: confirmed clean
+				unconfirmed, // edit: instant, unanswered
+				confirmed(DIRTY), // edit re-touch: seeded found
+			],
+			elapsed: [25, 200, 30, 150, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("clean-in-budget");
+		expect(text).toContain("edit: found");
+	});
+
+	it("does not re-touch a confidently clean edit answer (a real lost-path stays lost)", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed([]), // edit: confirmed clean for dirty text — lost
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("edit: lost-path");
+		expect(touchTexts).toHaveLength(4);
+	});
+
+	it("stops landing at its ceiling and records landing-unconfirmed instead of judging a stale clean", async () => {
+		// Run 49394921505: the landing poll had no time ceiling, so a server
+		// that never reads confirmed-clean burned the step's whole budget.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				unconfirmed, // landing attempt 1: ceiling already spent
+				confirmed([]), // judged warm-clean (must not be consumed)
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			landingCeilingMs: 0,
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("landing-unconfirmed");
+		// warm-up + one landing touch; the judged touch is not spent on a
+		// clean text that never landed.
+		expect(touchTexts).toHaveLength(3);
+	});
+
+	it("re-touches a judged warm-clean touch that answers confirmed with the stale seeded finding", async () => {
+		// Run 49412838944: pyright-explicit, docker-langserver, fsharp-script,
+		// dart and clojure-lsp each returned exactly their seeded dirty count
+		// on the judged clean touch, while the clean gate confirms the same
+		// clean text clean — a stale dirty answer survived landing, and the
+		// judged loop only re-touched unconfirmed answers, never this one.
+		const { failures, text } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				confirmed(DIRTY), // judged warm-clean: stale seeded answer
+				confirmed([]), // judged re-touch: the clean answer
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("unexpected-findings");
+		expect(text).toContain("clean-in-budget");
+	});
+
+	it("keeps polling the landing past the warm-up attempt cap until the ceiling", async () => {
+		// Run 49412838944: rust stopped landing after 3 touches over 3595 ms
+		// against a printed 20000 ms ceiling — the attempt cap, not the
+		// ceiling, was the binding bound.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				unconfirmed, // landing 1
+				unconfirmed, // landing 2
+				unconfirmed, // landing 3 (the old attempt cap)
+				unconfirmed, // landing 4
+				confirmed([]), // landing 5: clean
+				confirmed([]), // judged warm-clean
+				confirmed(DIRTY), // edit seeded
+			],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+			landingCeilingMs: 60_000,
+		});
+		expect(failures).toBe(0);
+		expect(text).not.toContain("landing-unconfirmed");
+		expect(text).toContain("clean-in-budget");
+		expect(touchTexts).toHaveLength(8);
+	});
+
+	it("bounds a judged re-touch loop by wall time, settle sleeps included", async () => {
+		// Run 49394921505: instant unconfirmed answers (23-33 ms) counted
+		// only touch time toward the budget, so the 1750 ms settle between
+		// touches was free and a 1500 ms budget spun ~60 iterations (~2 min
+		// per cell). The loop must stop within budget + one settle.
+		const unconfirmed = { diags: [], confirmation: "unconfirmed" };
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [
+				confirmed(DIRTY), // warm-up dirty
+				confirmed([]), // clean landing
+				...Array.from({ length: 400 }, () => unconfirmed),
+			],
+			elapsed: Array.from({ length: 400 }, () => 25),
+			landingCeilingMs: 60_000,
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("warm-clean: unconfirmed");
+		expect(touchTexts.length).toBeLessThanOrEqual(8);
+	});
+
+	it("stops spending on a server past its total ceiling and names every skipped cell", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx: { ...MARKS_FX, serverHint: "other-server" },
+			touches: [confirmed(DIRTY)],
+			elapsed: [100, 100, 100],
+			serverCeilingMs: 0,
+		});
+		expect(failures).toBeGreaterThanOrEqual(3);
+		expect(text).toContain("server-ceiling");
+		expect(touchTexts).toHaveLength(1);
+	});
+
+	it("skips a no-managed-tool fixture only when its optional host binary is verified absent (F2)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		const { failures, text } = await runStubbedBudgets({
+			fx: {
+				lang: "shuck",
+				serverHint: "shuck",
+				dir: "tests/fixtures/tool-smoke/shuck",
+				file: "bad.zsh",
+				tools: [],
+				optionalHostBinary: "shuck",
+				kit: { cleanText: 'echo "hello"\n' },
+			},
+			hasHostBinary: () => false,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("unavailable");
+		expect(text).toContain("host binary absent");
+		expect(text).not.toContain("no client ready under generous");
+	});
+
+	it("fails closed when a tools: [] fixture crashes or times out during warm-up (F2)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		// Case 1: tools: [] with no optionalHostBinary (typescript7, effect-tsgo, dockerfile-official, custom)
+		const r1 = await runStubbedBudgets({
+			fx: {
+				lang: "typescript7",
+				serverHint: "typescript native (tsc --lsp --stdio, TS7+)",
+				dir: "tests/fixtures/tool-smoke/typescript7",
+				file: "bad.ts",
+				tools: [],
+				expectLaunchVariant: "native",
+				kit: { cleanText: "export const count: number = 1;\n" },
+			},
+			hasHostBinary: () => false,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(r1.failures).toBe(1);
+		expect(r1.text).toContain("no client ready under generous warm-up budgets");
+		expect(r1.text).not.toContain("host binary absent");
+
+		// Case 2: tools: [] with optionalHostBinary whose binary IS present on PATH
+		const r2 = await runStubbedBudgets({
+			fx: {
+				lang: "shuck",
+				serverHint: "shuck",
+				dir: "tests/fixtures/tool-smoke/shuck",
+				file: "bad.zsh",
+				tools: [],
+				optionalHostBinary: "shuck",
+				kit: { cleanText: 'echo "hello"\n' },
+			},
+			hasHostBinary: () => true,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(r2.failures).toBe(1);
+		expect(r2.text).toContain("no client ready under generous warm-up budgets");
+		expect(r2.text).not.toContain("host binary absent");
+	});
+});
+
+describe("turn-end drained cache", () => {
+	const fx = {
+		lang: "markdown",
+		serverHint: "otherte",
+		dir: "tests/fixtures/tool-smoke/markdown",
+		file: "bad.md",
+		tools: [],
+	};
+	const drained = [
+		{ filePath: "placeholder", serverId: "opengrep", markedAtMs: 100 },
+	];
+
+	it("collects late only from a fresh drained-pair publish, without a second touch", async () => {
+		const { text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([])],
+			elapsed: [100, 100],
+			drained,
+			cached: new Map([
+				[
+					"opengrep",
+					{
+						diags: [{ message: "seeded", source: "opengrep" }],
+						publishedAt: 200,
+					},
+				],
+			]),
+		});
+		expect(text).toContain("collected-late");
+		expect(touchTexts).toHaveLength(2);
+	});
+
+	it("does not collect a publish that predates the mark", async () => {
+		const { text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(DIRTY), confirmed([])],
+			elapsed: [100, 100],
+			drained,
+			cached: new Map([
+				[
+					"opengrep",
+					{
+						diags: [{ message: "seeded", source: "opengrep" }],
+						publishedAt: 50,
+					},
+				],
+			]),
+		});
+		expect(text).toContain("turn-end: seeded finding neither delivered inline");
+	});
+});
+
+describe("auxiliary availability and freshness", () => {
+	const fx = {
+		lang: "opengrep",
+		serverHint: "opengrep (auxiliary)",
+		dir: "tests/fixtures/tool-smoke/opengrep-aux",
+		file: "danger.js",
+		tools: ["opengrep"],
+		auxiliaryServerIds: ["opengrep"],
+		auxiliarySourceMatch: "semgrep|opengrep",
+	};
+	const auxDiag = [{ message: "evil", source: "opengrep" }];
+
+	it("reports an uninstalled auxiliary as unavailable, not lost-path", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("auxiliary:opengrep: unavailable");
+		expect(text).not.toContain("auxiliary:opengrep: lost-path");
+	});
+
+	it("reports a genuine auxiliary install failure as a fail row", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "registry 404 package not found",
+			})),
+			classifyDeps: {
+				toolsById: new Map([["opengrep", { installStrategy: "npm" }]]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBeGreaterThanOrEqual(1);
+		expect(text).toContain("auxiliary:opengrep: unavailable");
+	});
+
+	it("touches the auxiliary with a new byte revision so warm-up cannot carry over", async () => {
+		const { failures, text, touchTexts } = await runStubbedBudgets({
+			fx,
+			touches: [confirmed(auxDiag), confirmed(auxDiag), confirmed(auxDiag)],
+			elapsed: [100, 100, 100],
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(failures).toBe(0);
+		expect(text).toContain("in-budget");
+		const auxText = touchTexts[touchTexts.length - 1];
+		expect(auxText.endsWith("\n\n")).toBe(true);
+	});
+});
+
+describe("tool-smoke workflow budget step", () => {
+	it("gates, pins HOME/XDG/caches without moving PI_LENS_HOME, and runs after the evaluated floor", () => {
+		const workflow = yaml.load(
+			fs.readFileSync(
+				path.join(process.cwd(), ".github/workflows/tool-smoke.yml"),
+				"utf8",
+			),
+		) as {
+			jobs: Record<
+				string,
+				{
+					env?: Record<string, string>;
+					steps: Array<Record<string, unknown>>;
+				}
+			>;
+		};
+		const job = workflow.jobs["tool-smoke"];
+		const steps = job.steps;
+		const idx = (id: string) => steps.findIndex((s) => s.id === id);
+		const budgetStep = steps[idx("lsp_budgets")] as {
+			"continue-on-error"?: unknown;
+			env?: Record<string, string>;
+			run?: string;
+		};
+		expect(idx("lsp_budgets")).toBeGreaterThan(idx("evaluated_floor"));
+		expect(budgetStep["continue-on-error"]).toBeUndefined();
+		expect(budgetStep.env?.HOME).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.XDG_CACHE_HOME).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.TMPDIR).toBe(
+			"${{ runner.temp }}/pi-lens-budgets-home/tmp",
+		);
+		expect(budgetStep.run).toContain('"$TMPDIR"');
+		// #6164 F5: live closed-issue check runs before --lsp-budgets and records
+		// its exit status so a closed issue on an intermittent baseline entry
+		// reds the step without skipping the budget table.
+		expect(budgetStep.run).toContain(
+			'node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1',
+		);
+		expect(budgetStep.run).toContain(
+			'node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1',
+		);
+		expect(budgetStep.run).toContain('exit "$status"');
+		// #6164 F4: workflow comment must not falsely claim lsp_handshake no
+		// longer gates while lsp_handshake still runs without continue-on-error.
+		const rawWorkflow = fs.readFileSync(
+			path.join(process.cwd(), ".github/workflows/tool-smoke.yml"),
+			"utf8",
+		);
+		expect(rawWorkflow).not.toContain("it no longer gates");
+		// No npm_* env key: workflow env may not set npm config (#5420); the
+		// HOME pin above is what moves npm's cache (~/.npm) into the scratch.
+		expect(budgetStep.env?.npm_config_cache).toBeUndefined();
+		expect(budgetStep.env?.PI_LENS_HOME).toBeUndefined();
+		expect(budgetStep.env?.PILENS_DATA_DIR).toBeUndefined();
+		expect(job.env?.PI_LENS_HOME).toBe("/tmp/pi-lens-home");
+	});
+});
+
+describe("budget baseline closed-issue expiry (F5)", () => {
+	it("extracts leading owning issue numbers only (ignores parenthetical PR numbers)", () => {
+		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
+		expect(cited).toEqual([6013, 6094, 6125, 6161, 6162, 6173, 6175]);
+	});
+
+	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
+		const intermittentOnly = Object.fromEntries(
+			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
+		);
+		expect(Object.keys(intermittentOnly).length).toBe(6);
+
+		// All open -> 0 problems
+		const openStates = new Map([
+			[6125, "OPEN"],
+			[6175, "OPEN"],
+		]);
+		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
+			[],
+		);
+
+		// #6125 closes -> lua-language-server|warm-clean expires and reds
+		const closedProblems = budgetBaselineIssueProblems(
+			intermittentOnly,
+			new Map([
+				[6125, "CLOSED"],
+				[6175, "OPEN"],
+			]),
+		);
+		expect(closedProblems).toHaveLength(1);
+		expect(closedProblems[0]).toContain("lua-language-server|warm-clean");
+		expect(closedProblems[0]).toContain("#6125 is CLOSED");
+
+		// Unreadable/unknown state fails closed through runBudgetIssues
+		const origLog = console.log;
+		const origErr = console.error;
+		const errs: string[] = [];
+		console.log = () => {};
+		console.error = (...args: unknown[]) => errs.push(args.join(" "));
+		try {
+			const closedCount = await runBudgetIssues("check", {
+				baseline: intermittentOnly,
+				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
+			});
+			expect(closedCount).toBe(5);
+			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
+
+			errs.length = 0;
+			const errCount = await runBudgetIssues("check", {
+				baseline: intermittentOnly,
+				fetchState: async () => {
+					throw new Error("HTTP 500");
+				},
+			});
+			expect(errCount).toBeGreaterThan(0);
+			expect(errs.some((l) => l.includes("live state unreadable"))).toBe(true);
+
+			const badMode = await runBudgetIssues("invalid", {
+				baseline: intermittentOnly,
+				fetchState: async () => "OPEN",
+			});
+			expect(badMode).toBe(1);
+		} finally {
+			console.log = origLog;
+			console.error = origErr;
+		}
+	});
+});
+
+describe("round 9 fail-closed verdict guards (F8-F12)", () => {
+	it("fails closed on non-transient managed primary install failure and skips transient (F8)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		const cssFx = {
+			lang: "css",
+			serverHint: "vscode-css-language-server",
+			dir: "tests/fixtures/tool-smoke/css",
+			file: "bad.css",
+			tools: ["vscode-css-language-server"],
+			kit: { cleanText: "body { color: red; }\n" },
+		};
+		const nonTransient = await runStubbedBudgets({
+			fx: cssFx,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "npm ERR! 404 Not Found - vscode-css-language-server",
+			})),
+			classifyDeps: {
+				toolsById: new Map([
+					["vscode-css-language-server", { installStrategy: "npm" }],
+				]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+		});
+		expect(nonTransient.failures).toBe(1);
+		expect(nonTransient.text).toContain(
+			"ensureTool(vscode-css-language-server) failed",
+		);
+
+		const transient = await runStubbedBudgets({
+			fx: cssFx,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "request failed: ETIMEDOUT",
+			})),
+			classifyDeps: {
+				toolsById: new Map([
+					["vscode-css-language-server", { installStrategy: "npm" }],
+				]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+		});
+		expect(transient.failures).toBe(0);
+		expect(transient.text).toContain("unavailable");
+	});
+
+	it("keys auxiliary unavailability on installer tool IDs (fx.tools), not LSP server ID (F9)", async () => {
+		const typosFx = {
+			lang: "typos",
+			serverHint: "typos (auxiliary)",
+			dir: "tests/fixtures/tool-smoke/typos-aux",
+			file: "bad.md",
+			tools: ["typos-lsp"],
+			auxiliaryServerIds: ["typos"],
+			auxiliarySourceMatch: "typos",
+		};
+		const primaryDiag = [{ message: "broken link", source: "Marksman" }];
+		const fourPrimaryTouches = [
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+		];
+
+		const skipped = await runStubbedBudgets({
+			fx: typosFx,
+			touches: fourPrimaryTouches,
+			elapsed: [100, 100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(skipped.failures).toBe(0);
+		expect(skipped.text).toContain("auxiliary:typos: unavailable");
+		expect(skipped.text).not.toContain("auxiliary:typos: lost-path");
+
+		const installFailed = await runStubbedBudgets({
+			fx: typosFx,
+			touches: fourPrimaryTouches,
+			elapsed: [100, 100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "npm ERR! 404 Not Found - typos-lsp",
+			})),
+			classifyDeps: {
+				toolsById: new Map([["typos-lsp", { installStrategy: "npm" }]]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(installFailed.failures).toBe(1);
+		expect(installFailed.text).toContain("auxiliary:typos: unavailable");
+		expect(installFailed.text).toContain("ensureTool(typos-lsp) failed");
+		expect(installFailed.text).not.toContain("auxiliary:typos: lost-path");
+	});
+
+	it("records the real error when sweepTool.execute throws instead of misclassifying as server-ceiling (F10)", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [100, 100],
+			serverCeilingMs: 120_000,
+			budgetKnownRed: {},
+			sweepExecute: vi.fn(async () => {
+				throw new Error("boom-immediate-sweep-crash");
+			}),
+		});
+		expect(failures).toBe(1);
+		expect(text).toContain("error: boom-immediate-sweep-crash");
+		expect(text).not.toContain("server-ceiling");
+	});
+
+	it("honours fx.expectDiagnosticCode in seededDiagnosticFound (F11)", () => {
+		const fx = {
+			expectServerId: "docker-official",
+			expectDiagnosticCode: "JSONArgsRecommended",
+		};
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "some other warning",
+						serverId: "docker-official",
+						code: "OtherRule",
+					},
+				],
+				fx,
+			),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "JSON arguments recommended",
+						serverId: "docker-official",
+						code: "JSONArgsRecommended",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "JSON arguments recommended",
+						serverId: "docker-official",
+						rule: "JSONArgsRecommended",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+	});
+
+	it("returns non-zero when an explicit language filter matches no fixture (F12)", async () => {
+		const origErr = console.error;
+		const errs: string[] = [];
+		console.error = (...args: unknown[]) => errs.push(args.join(" "));
+		try {
+			const { failures } = await runStubbedBudgets({
+				fx: MARKS_FX,
+				langs: ["no-such-language"],
+				touches: [],
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(errs.join("\n")).toContain("no-such-language");
+		} finally {
+			console.error = origErr;
+		}
+	});
+});
