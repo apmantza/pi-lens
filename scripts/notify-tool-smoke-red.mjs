@@ -84,6 +84,9 @@ const LAYERS = /** @type {const} */ ([
 	// so its failure reds the job and must be filed under its own name with its
 	// log attached instead of reading as "(outside the tracked layers)".
 	["SAVE_VERDICT_OUTCOME", "SAVE_VERDICT_LOG", "LSP save verdict"],
+	// #6163/#6164 F3: production-budget gate — no `continue-on-error`, so a
+	// budget-only red night must file under its own layer name with its rows.
+	["LSP_BUDGETS_OUTCOME", "LSP_BUDGETS_LOG", "LSP production budgets"],
 ]);
 
 const argv = process.argv.slice(2);

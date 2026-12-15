@@ -263,6 +263,7 @@ jobs:
       format_layer: ${{ steps.format_layer.outcome }}
       resolution_layer: ${{ steps.resolution_layer.outcome }}
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
+      lsp_budgets: ${{ steps.lsp_budgets.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
       runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
@@ -1431,6 +1432,11 @@ jobs:
           # tracked layers)" for a step whose evidence it has in hand.
           SAVE_VERDICT_OUTCOME: ${{ needs.tool-smoke.outputs.save_verdict }}
           SAVE_VERDICT_LOG: ${{ runner.temp }}/tool-smoke-save-verdict.log
+          # #6163/#6164 F3: lsp_budgets is gating (no continue-on-error), so a
+          # budget-only red night must file under its own layer name with its
+          # failing rows instead of "(outside the tracked layers)".
+          LSP_BUDGETS_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_budgets }}
+          LSP_BUDGETS_LOG: ${{ runner.temp }}/tool-smoke-lsp-budgets.log
           # #2723 review F3: a job failure BEFORE the eight tracked layers
           # even start (checkout, a best-effort setup action, npm install,
           # build:dist — twelve steps, none of which set an *_OUTCOME above)
