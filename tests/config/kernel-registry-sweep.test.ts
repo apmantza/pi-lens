@@ -388,6 +388,14 @@ describe("kernel registry sweep: project-root plants (#6086)", () => {
 		expect([...CLIMB_NAMES].sort()).toEqual([...WITNESSED_CLIMB_NAMES].sort());
 	});
 
+	// Without the sloppy-mode reading eleven live strings (`tool\.ruff` in a
+	// template) would count as uncookable sites; the reading keeps them clean.
+	it("passes a string whose unknown escape holds no climb name", async () => {
+		expect(
+			await plant(PROJECT_ROOT, "export const header = `tool\\.ruff`;"),
+		).toEqual([]);
+	});
+
 	it("passes a climb named only in a comment or in a string's prose", async () => {
 		expect(
 			await plant(
