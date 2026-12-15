@@ -55,7 +55,11 @@ import { BUILTIN_SERVER_RUNNER_COVERS } from "../../../lsp/server-covers.js";
 // Also a leaf: the role vocabulary imports nothing, so the ONE auxiliary
 // predicate (#1488) costs this file no edge into the registry graph.
 import { isAuxiliary } from "../../../lsp/server-traits.js";
-import { serverLaunchPlan } from "../../../lsp/server-launch.js";
+import { isLspProjectCodeAdmitted } from "../../../lsp/launch.js";
+import {
+	lspSpawnRefusal,
+	serverLaunchPlan,
+} from "../../../lsp/server-launch.js";
 import { resolveLspServerCwd } from "../../../lsp/server-roots.js";
 import type { LSPServerInfo } from "../../../lsp/server.js";
 import {
@@ -349,16 +353,18 @@ export async function coveringLaneAvailable(
 }
 
 /**
- * Would `server.spawn` start a server for `filePath` (#5410)? Read from the
- * launcher's own plan (`serverLaunchPlan`) at the root the registry resolves
- * (`resolveLspServerCwd`): each launch candidate (a path that exists and that
- * trust admits, or a bare name on the trust-scoped PATH), then pi-lens's
- * store (`getToolPath` storeOnly: the release binary the launcher tries
- * first, or the npm shim it repairs to). No other
- * directory is read (no venv, no ancestor walk), nothing is spawned and
- * nothing is installed: a server that only an install would bring is not
- * there yet, so the CLI runner keeps the file until it is. Not cached, so a
- * PATH or store change shows on the next dispatch (#5410 CR3).
+ * Would the registry start `server` for `filePath` (#5410)? At the root the
+ * registry resolves (`resolveLspServerCwd`), the registry's own spawn
+ * admission (`lspSpawnRefusal`, which `spawnClient` applies before it
+ * launches) must admit it, and then the launcher's own plan
+ * (`serverLaunchPlan`) must find a copy: a launch candidate (a path that
+ * exists and that trust admits, or a bare name on the trust-scoped PATH), or
+ * pi-lens's store (`getToolPath` storeOnly: the release binary the launcher
+ * tries first, or the npm shim it repairs to). No other directory is read (no
+ * venv, no ancestor walk), nothing is spawned and nothing is installed: a
+ * server that only an install would bring is not there yet, so the CLI
+ * runner keeps the file until it is. Not cached, so a PATH or store change
+ * shows on the next dispatch (#5410 CR3).
  */
 async function serverLaunchable(
 	server: LSPServerInfo,
@@ -369,12 +375,15 @@ async function serverLaunchable(
 	if (!plan) return false;
 	const root = await resolveLspServerCwd(server, filePath, sessionCwd);
 	if (!root) return false;
+	// A dispatched file is never in an adopted root (no covered runner is on
+	// `ADOPTED_ROOT_RUNNER_ALLOWLIST`), so pi's answer is the root's trust.
+	if (await lspSpawnRefusal(server, root, getProjectTrustState)) return false;
 	for (const candidate of plan.candidates(root)) {
 		const found = isFullyQualified(candidate)
 			? fs.existsSync(candidate) &&
 				// `launchLSP` refuses a project-local binary unless pi trusts it.
 				(!isProjectLocalBinPath(candidate, root) ||
-					getProjectTrustState() === "trusted")
+					isLspProjectCodeAdmitted(true))
 			: findBoundPathCommand(candidate, root) !== undefined;
 		if (found) return true;
 	}

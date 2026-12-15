@@ -2541,8 +2541,11 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// presence: the root resolver (`resolveLspServerCwd`, marker stats) and
 	// the installer's store read (`getToolPath` storeOnly, presence only since
 	// #5410 V1). Neither spawns; both are file-system lookups with no signal
-	// to bound them by (#2523 AC4).
-	"clients/dispatch/runners/utils/runner-helpers.ts": 36,
+	// to bound them by (#2523 AC4). 36 -> 37 (#5410 V5-1): the gate awaits
+	// the registry's own spawn admission (`lspSpawnRefusal`), the refusals
+	// `spawnClient` applies before it launches: a trust read and, for a server
+	// that needs a project file only, a bounded directory walk.
+	"clients/dispatch/runners/utils/runner-helpers.ts": 37,
 	// #5087: the edit's re-measure plus its one default-branch read (9 in
 	// all; 10 -> 9 when the first touch took its table from the analyzer's
 	// own measure, #5443 review F6). Its awaits are the shared parser (init,
@@ -2888,7 +2891,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #5410: 31 -> 33. With installs refused, `resolveAndLaunch` reads the
 	// store (`getToolPath` store-only) and launches what it finds, the same
 	// two awaits its install-allowed managed step already makes unbounded.
-	"clients/lsp/server-launch.ts": 33,
+	// 33 -> 35 (#5410 V5-1): `lspSpawnRefusal` moved here from
+	// `ClientRegistry.spawnClient` with its two awaits (an adopted root's trust
+	// read and the bounded projectless-root walk).
+	"clients/lsp/server-launch.ts": 35,
 	"clients/lsp/server-roots.ts": 22,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,

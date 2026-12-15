@@ -38,8 +38,6 @@ import {
 	getProjectTrustState,
 	readAdoptedProjectTrust,
 	type ProjectTrustState,
-	isLspSpawnAllowedByTrust,
-	projectTrustDenialReason,
 } from "../project-trust.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { recordLsp } from "../widget-state.js";
@@ -54,13 +52,9 @@ import type {
 } from "./client.js";
 import { createLSPClient, killProcessTree } from "./client.js";
 import { getServerInitOverride } from "./config.js";
-import {
-	refuseUntrustedLspExecution,
-	withLspProjectCodePermission,
-} from "./launch.js";
+import { withLspProjectCodePermission } from "./launch.js";
 import {
 	declinesLooseFileRoot,
-	declinesProjectlessRoot,
 	enforceLspRootCeiling,
 	getServerById,
 	hasProjectBoundaryMarker,
@@ -69,6 +63,7 @@ import {
 	type LSPServerInfo,
 	type LSPSpawnResult,
 } from "./server.js";
+import { lspSpawnRefusal } from "./server-launch.js";
 import { isAuxiliary } from "./server-traits.js";
 import {
 	getSessionRootsForTelemetry,
@@ -1510,55 +1505,25 @@ export class ClientRegistry {
 		allowInstall: boolean,
 	): Promise<SpawnedServer | undefined> {
 		const adopted = this.analysisRootModeForFile(filePath) === "adopted";
-		// #6098: the trust answer the refusal below is decided on. The verdict
-		// reads the same value, so an `unknown` answer (a host that gave none) is
-		// recorded as a failed start and only an `untrusted` one as a refusal.
-		let refusalTrust: ProjectTrustState | undefined;
-		try {
-			if (server.executesProjectCode === true) {
-				refusalTrust = adopted
-					? await this.trustForAdoptedRoot(root)
-					: getProjectTrustState();
-				refuseUntrustedLspExecution(
-					{
-						kind: "project-code-server",
-						serverId: server.id,
-						root,
-					},
-					refusalTrust,
-				);
+		// #5410 V5-1: every pre-launch refusal is the one admission the
+		// covering-lane gate also reads, so the two cannot disagree.
+		const refusal = await lspSpawnRefusal(server, root, () =>
+			adopted ? this.trustForAdoptedRoot(root) : getProjectTrustState(),
+		);
+		if (refusal) {
+			if (refusal.kind === "projectless-root") {
+				// #4806: on the policy path like `declinesLooseFileRoot`: no
+				// `spawn_failed`, no failure ladder, no breaker, and one record per
+				// (server, root) per session.
+				recordDegradationOnce({
+					kind: "lsp-root-declined",
+					subject: key,
+					reason: refusal.reason,
+				});
+			} else {
+				logSessionStart(`lsp spawn ${server.id}: refused — ${refusal.reason}`);
 			}
-		} catch (error) {
-			logSessionStart(
-				`lsp spawn ${server.id}: refused — ${error instanceof Error ? error.message : String(error)}`,
-			);
-			this.noteSpawnVerdict(
-				key,
-				refusalTrust === "untrusted" ? "trust-refused" : "failed",
-			);
-			return undefined;
-		}
-		// Admission is normally performed by compileLspRegistry. Keep this
-		// service-side backstop for uncompiled test/host entries so a raw server
-		// object cannot bypass the registry's trust decision.
-		if (server.trustAllowed !== true && !isLspSpawnAllowedByTrust()) {
-			logSessionStart(
-				`lsp spawn ${server.id}: refused — ${projectTrustDenialReason()}`,
-			);
-			this.noteSpawnVerdict(key, "trust-refused");
-			return undefined;
-		}
-		// #4806: a server whose process aborts without a project file below its
-		// root (csharp-ls, SIGABRT) is declined BEFORE any process starts, on the
-		// policy path like `declinesLooseFileRoot`: no `spawn_failed`, no failure
-		// ladder, no breaker, and one record per (server, root) per session.
-		if (await declinesProjectlessRoot(server, root)) {
-			recordDegradationOnce({
-				kind: "lsp-root-declined",
-				subject: key,
-				reason: `LSP spawn declined for ${server.id}: no project file at or below ${root}`,
-			});
-			this.noteSpawnVerdict(key, "declined");
+			this.noteSpawnVerdict(key, refusal.verdict);
 			return undefined;
 		}
 		const isOptionalServer = OPTIONAL_LSP_SERVER_IDS.has(server.id); // NOSONAR: set intentionally empty — no optional servers configured yet

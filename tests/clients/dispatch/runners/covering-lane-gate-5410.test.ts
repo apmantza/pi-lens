@@ -168,6 +168,16 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(spawnCalls).toEqual([]);
 	});
 
+	// V5-1: the registry refuses every builtin server in an untrusted project
+	// before it launches, so a stored server never starts there. The gate
+	// reads that refusal; it read the store alone, and TOML findings vanished.
+	it("taplo runs in an untrusted project whose toml server sits only in the managed dir", async () => {
+		setProjectTrustState("untrusted");
+		plantManaged(managedReleaseBin(), "taplo");
+		const out = await runTaplo();
+		expect(out.skipReason).not.toBe("covered-by-primary");
+	});
+
 	// CR1: the project's taplo is npm `@taplo/cli`, which has no LSP. The toml
 	// server never launches it, so the CLI keeps the file, as on master.
 	it("taplo runs when the trusted project's only taplo is its node_modules/.bin CLI", async () => {
@@ -245,6 +255,14 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(out.skipReason).toBe("covered-by-primary");
 	});
 
+	it("shellcheck runs in an untrusted project whose bash server sits only in the managed dir", async () => {
+		setProjectTrustState("untrusted");
+		plantManaged(managedNpmBin(), "bash-language-server");
+		plant(pathDir, "shellcheck");
+		const out = await runShellcheck();
+		expect(out.skipReason).not.toBe("covered-by-primary");
+	});
+
 	it("shellcheck defers to a bash server in the trusted root's node_modules/.bin", async () => {
 		plant(
 			path.join(env.tmpDir, "node_modules", ".bin"),
@@ -255,8 +273,10 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(out.skipReason).toBe("covered-by-primary");
 	});
 
+	// `unknown`, not `untrusted`: the registry admits the spawn under
+	// `unknown`, so only the launcher's project-local refusal keeps it shut.
 	it("shellcheck runs when the root's bash server is refused by trust (the launcher refuses it too)", async () => {
-		setProjectTrustState("untrusted");
+		setProjectTrustState("unknown");
 		plant(
 			path.join(env.tmpDir, "node_modules", ".bin"),
 			"bash-language-server",

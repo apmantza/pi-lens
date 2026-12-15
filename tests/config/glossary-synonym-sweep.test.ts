@@ -485,7 +485,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lens-config.ts": 4,
 		"clients/live-bus-emitter.ts": 4,
 		"clients/lsp/cascade-tier.ts": 1,
-		"clients/lsp/client-registry.ts": 4,
+		// 4 -> 0 (#5410 V5-1): the project-code refusal's catch moved into
+		// `lspSpawnRefusal` (server-launch.ts), which names its thrown value `err`.
 		// 12 -> 9 (#6014): `recordPullFailure` names its thrown value `failure`.
 		"clients/lsp/client.ts": 9,
 		"clients/lsp/index.ts": 24,

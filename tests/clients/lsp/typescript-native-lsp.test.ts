@@ -25,6 +25,7 @@ vi.mock("../../../clients/lsp/launch.js", () => ({
 	admitProjectSuppliedTsserver: (tsserverPath: string) => tsserverPath,
 	// The launcher double admits project code, as its tsserver admission does.
 	isLspProjectCodeAdmitted: () => true,
+	refuseUntrustedLspExecution: () => undefined,
 }));
 
 import { TypeScriptServer } from "../../../clients/lsp/server.js";

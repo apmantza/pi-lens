@@ -29,6 +29,7 @@ vi.mock("../../../clients/lsp/launch.js", () => ({
 	admitProjectSuppliedTsserver: (tsserverPath: string) => tsserverPath,
 	// The launcher double admits project code, as its tsserver admission does.
 	isLspProjectCodeAdmitted: () => true,
+	refuseUntrustedLspExecution: () => undefined,
 }));
 // #5410 S5: the PATH answer (`which`, behind clients/safe-spawn) is the process
 // boundary; `onPath` stands in for what it reports.
