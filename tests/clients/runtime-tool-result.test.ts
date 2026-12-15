@@ -18,6 +18,11 @@ import {
 	vi,
 } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	type CascadeWrite,
+	noteCascadeWrite,
+	settleCascadePendingAfterWrite,
+} from "../../clients/cascade-format.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	AgentBehaviorClient,
@@ -8798,10 +8803,17 @@ async function sweepSiblingAndControl(
 	return result.drifted;
 }
 
-/** The agent writes main.rs; the pipeline's fixer rewrites helper.rs too. */
-async function writeWithSiblingFix(f: PipelineFixture): Promise<void> {
+/**
+ * The agent writes main.rs; the pipeline's fixer rewrites helper.rs too.
+ * `beforeFix` runs inside the pipeline, before that rewrite.
+ */
+async function writeWithSiblingFix(
+	f: PipelineFixture,
+	beforeFix?: () => void,
+): Promise<void> {
 	const { runPipeline } = await import("../../clients/pipeline.js");
 	vi.mocked(runPipeline).mockImplementationOnce((async () => {
+		beforeFix?.();
 		fs.writeFileSync(f.sibling, "pub fn h() -> u32 { 1 }\n");
 		return {
 			output: "",
@@ -8843,8 +8855,12 @@ describe("#5551: the in-band pipeline's side-effect writes record as the pipelin
 			await writeWithSiblingFix(f);
 			fs.writeFileSync(f.control, "pub fn c() -> u32 { 2 }\n");
 			const drifted = await sweepSiblingAndControl(f, 2);
-			expect(drifted).toContain(path.resolve(f.control));
-			expect(drifted).not.toContain(path.resolve(f.sibling));
+			// The sweep keys each drift by normalizeMapKey(path.resolve(file)).
+			// Compare through that key: on win32 a host spelling never matches, so
+			// the negative arm would pass without testing anything (the Windows
+			// unit job of #6198 r1). The positive arm proves the key matches.
+			expect(drifted).toContain(normalizeMapKey(path.resolve(f.control)));
+			expect(drifted).not.toContain(normalizeMapKey(path.resolve(f.sibling)));
 		} finally {
 			env.cleanup();
 		}
@@ -8869,4 +8885,33 @@ describe("#5551: the in-band pipeline's side-effect writes record as the pipelin
 			env.cleanup();
 		}
 	});
+
+	// The guard on the sibling loop's cascade note: master's `if (!resultLive)
+	// continue` (#3596) became a record that always runs plus this guard in
+	// #5551. Without the guard a replaced session's late pipeline re-bumps the
+	// sibling's latest write, so the claim the new session took on that file
+	// can no longer answer (the #5812 F2 latch). A live pipeline's sibling
+	// write is a later write and detaches the claim, so both arms are pinned.
+	it.each([
+		{ replaced: true, answerable: true },
+		{ replaced: false, answerable: false },
+	])(
+		"a pipeline sibling write with replaced=$replaced leaves the claim answerable=$answerable",
+		async ({ replaced, answerable }) => {
+			const env = setupTestEnvironment("pi-lens-5551-pipeline-claim-");
+			try {
+				const f = pipelineFixture(env.tmpDir);
+				const seen: { claim?: CascadeWrite } = {};
+				await writeWithSiblingFix(f, () => {
+					if (replaced) f.runtime.resetForSession();
+					seen.claim = noteCascadeWrite(f.sibling, []);
+				});
+				expect(seen.claim).toBeDefined();
+				seen.claim?.answer(["lsp"]);
+				expect(settleCascadePendingAfterWrite(f.sibling, 1)).toBe(answerable);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 });
