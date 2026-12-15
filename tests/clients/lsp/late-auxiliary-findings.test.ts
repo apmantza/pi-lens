@@ -55,6 +55,7 @@ import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import {
 	captureAuxPublicationBacklog,
 	drainPendingAuxiliaryCoverage,
+	isAuxBacklogPublished,
 	markPendingAuxiliaryCoverage,
 	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
@@ -1989,6 +1990,45 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 		await handleNotifyOpen(scanner.state, file, "a", "yaml", false, true, true);
 		expect(didSaves(scanner)).toBe(1);
 		expect(counts()).toEqual({ sent: 2, published: 0 });
+	});
+
+	// #6173 round 2 (Major): fallow's save publish ANSWERS the change's send;
+	// it is not an extra publication on top of it. A judged touch that times
+	// out between the save being sent and its publication marks a backlog of
+	// exactly the one owed answer, so that single late save publication must
+	// satisfy the mark (`isAuxBacklogPublished`, the runtime-turn gate).
+	// Round 1 counted the save as additional (`rescansOnSave`), so the mark
+	// expected 2, the save publish raised the count by 1, and the gate
+	// withheld the fresh answer.
+	it("FALLOW-SAVE-ANSWER: one late save publication satisfies a timed-out fallow touch's mark (#6173)", async () => {
+		const scanner = armOpengrep("/project", "fallow");
+		scanner.state.saveOptions = { includeText: false };
+		const file = "/project/src/fallow.ts";
+		const counts = () =>
+			publicationCountsForPath(scanner.state, normalizeMapKey(file));
+		await handleNotifyOpen(scanner.state, file, "a", "ts", false, true);
+		scanner.publish(file, [diag(0, "open answer")]);
+		expect(counts()).toEqual({ sent: 1, published: 1 });
+		// The judged touch times out after change+save were sent, before the
+		// save publication lands: mark with the backlog captured then. (Not
+		// `touchAndMark`: that helper writes the file, and this case's
+		// `/project` root is virtual, like SAVE-RESCAN-EXPECTED's.)
+		await handleNotifyOpen(scanner.state, file, "b", "ts", false, true, true);
+		markPendingAuxiliaryCoverage(
+			file,
+			["fallow"],
+			Date.now() - 20_000,
+			undefined,
+			undefined,
+			captureAuxPublicationBacklog(scanner.client, file),
+		);
+		expect(counts()).toEqual({ sent: 2, published: 1 });
+		// Fallow's only answer to the change: the save publication.
+		scanner.publish(file, [diag(0, "save answer")]);
+		expect(counts()).toEqual({ sent: 2, published: 2 });
+		const drained = drainPendingAuxiliaryCoverage();
+		expect(drained).toHaveLength(1);
+		expect(isAuxBacklogPublished(drained[0]!)).toBe(true);
 	});
 
 	it("REPLAY-REOPEN-INFLIGHT: a scan queued before a close cannot answer the reopened file's send (#3482 lifetime)", async () => {

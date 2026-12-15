@@ -108,8 +108,22 @@ export interface DiagnosticStrategy {
 	/** #3482: `textDocument/didSave` makes this server scan the document again
 	 *  and publish once more, an answer to no send (opengrep@1a5fd9d
 	 *  `Notification_handler.on_notification`: `DidSaveTextDocument` ->
-	 *  `Scan_helpers.scan_file`). The client expects that publication. */
+	 *  `Scan_helpers.scan_file`). The client expects that publication.
+	 *  Counting only: this trait never grants save negotiation, and a server
+	 *  whose save publish answers its own change must NOT set it (#6173 r2). */
 	rescansOnSave?: boolean;
+	/** #6173 r2: this server's answer to a `didChange` arrives only via a
+	 *  following `didSave`, as that send's OWN answer — not an additional
+	 *  publication. Negotiation permission only: the bare-number
+	 *  `textDocumentSync` shape cannot express save options, so this trait
+	 *  grants them for that shape on the measured (catalog) launch
+	 *  (sync-kind.ts); sending stays gated on the touch's `saved` purpose.
+	 *  Fallow-lsp 3.37.0 measured: didChange silent 3 s, didSave publishes
+	 *  at the current version in 577-600 ms. Disjoint from `rescansOnSave`:
+	 *  that trait counts a save publish as one MORE than the send's own;
+	 *  setting both (or the wrong one) makes a pending-aux mark expect two
+	 *  publications a fallow save answers with one. */
+	changeAnsweredOnSave?: boolean;
 	/** #4763: until this server sends `semgrep/rulesRefreshed`, an EMPTY publish
 	 *  is not an answer. Opengrep with `--config auto` loads its rules after
 	 *  `didOpen`; a scan before that logs "Rules not loaded yet, not scanning
@@ -191,6 +205,21 @@ export interface DiagnosticStrategy {
 	 * the next touch surfaces it; the findings are not lost.
 	 */
 	silentQuietWindowMs?: number;
+	/**
+	 * #6172: the MEASURED bound (ms) on the racing tsserver sync confirm when
+	 * THIS touch spawned the `silentOnClean` primary itself (`cold-spawn`, not
+	 * a joined or warm client). The sync's answer needs the project's program
+	 * built, and a cold build does not fit the push budget (`aggregateWaitMs`),
+	 * so `touchFile` lets the race run to this bound while the push wait still
+	 * lapses at its own budget. Measured through the production `touchFile`
+	 * path on the catalog classic server (tests/fixtures/lsp-wait-measurements/
+	 * typescript-6172.json: cold-spawn sync answers over a copy of this
+	 * repository's sources, idle and under bounded CPU load); the bound is the
+	 * loaded p99 x 1.5, rounded up. Absent is the fail-safe default: the race
+	 * keeps the push budget. Residual: a build slower than the bound times the
+	 * race out and the end-of-wait retry confirms, as before #6172.
+	 */
+	coldSpawnSyncConfirmMs?: number | undefined;
 	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
@@ -363,6 +392,11 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// classifier checks the live snapshot's launchVariant, so neither
 			// applies this flag to a native-ts7 instance.
 			silentOnClean: true,
+			// #6172: loaded p99 8,772 ms x 1.5, rounded up to 100 ms (60 cold
+			// touches, idle host contention included); the 120-sample table is
+			// tests/fixtures/lsp-wait-measurements/typescript-6172.json, pinned by
+			// tests/clients/lsp/server-strategies.test.ts.
+			coldSpawnSyncConfirmMs: 13_200,
 		},
 		// rust (rust-analyzer) has NO row on purpose (#5485). The row that stood
 		// here was keyed `rust-analyzer`, the display name, not the registry id, so
@@ -502,6 +536,31 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// #3548: see `publishesOnClose`'s doc comment above — typos'
 			// `did_close` always publishes an empty, version-less set.
 			publishesOnClose: true,
+		},
+		// fallow (dead-code scanner, auxiliary LSP #6173). Push-only. Measured
+		// against fallow-lsp 3.37.0 over raw stdio and through the production
+		// touch seam: it publishes on first open and on `didSave` only, never
+		// on `didChange` (identical, newline-only and semantic changes all
+		// silent for 3 s; close+reopen silent 3.5 s), and a `didSave` publishes
+		// at the current version 577-600 ms later. It advertises the bare-
+		// number sync shape (`textDocumentSync: 1`), which carries no save
+		// options, so `negotiateSaveOptions` honours `changeAnsweredOnSave`
+		// for that shape (sync-kind.ts); a saved touch then sends the save
+		// through the ordinary #3405 path. NOT `rescansOnSave`: fallow's save
+		// publish answers the change's own send, so counting it as additional
+		// leaves a timed-out touch's mark expecting a second publication
+		// that never comes (#6173 r2).
+		// seedFirstPush: the open publish already carries the complete set
+		// (one `unused-export` finding, version 1, in the raw probe).
+		// aggregateWaitMs stays at the 1500 default: the measured save-to-
+		// publish latency fits inside it with margin.
+		fallow: {
+			seedFirstPush: true,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			changeAnsweredOnSave: true,
 		},
 		// marksman (Markdown LSP, #274). Push-based; native binary so the per-file
 		// parse is fast, but its value is CROSS-file (broken intra-repo links,
@@ -809,6 +868,9 @@ const NATIVE_TS7_DIAGNOSTIC_STRATEGY: DiagnosticStrategy = {
 	// also its) are pull servers, so the marker is not read for them today (see
 	// `silentOnClean`).
 	silentOnClean: false,
+	// #6172: the cold sync bound was measured on the classic server only; the
+	// shared server id must not carry it to a typescript-go launch (#5348 shape).
+	coldSpawnSyncConfirmMs: undefined,
 };
 
 /** Fallback for unknown servers. Conservative defaults. */
@@ -881,6 +943,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 		keep: "inherit",
 		why: "Expects the publish a save triggers; at worst the wait times out as unconfirmed.",
 	},
+	changeAnsweredOnSave: {
+		keep: "reset",
+		why: "Permission to send a save this binary never advertised, measured on the catalog binary only; the default grants no bare-number exception, and an object-shaped declaration from the override binary is still honored by negotiation itself.",
+	},
 	emptyUntilRulesRefreshed: {
 		keep: "inherit",
 		why: "Holds the empty publish before the rules load; dropping it reads that empty as clean.",
@@ -908,6 +974,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	silentQuietWindowMs: {
 		keep: "reset",
 		why: "Shortens a silent server's wait on a warm latency measured on the catalog binary; an override binary pays the full aggregate.",
+	},
+	coldSpawnSyncConfirmMs: {
+		keep: "reset",
+		why: "Lengthens a cold-spawn confirm on a bound measured on the catalog binary; an override binary keeps the push budget.",
 	},
 	workspaceIndexing: {
 		keep: "reset",

@@ -2295,8 +2295,12 @@ function toolBinaryChecker(
 					: order === "path-only" || order === "bound-path"
 						? { pathOnly: true, boundPath: order === "bound-path" }
 						: // markdownlint's autofix spawns from the config base, not the
-							// probe's cwd, so its PATH rung is bound too (#5891 r7).
-							{ order, boundPath: toolId === "markdownlint" }),
+							// probe's cwd, so its PATH rung is bound too (#5891 r7); so is
+							// mypy's, which spawns at its config (#6086).
+							{
+								order,
+								boundPath: toolId === "markdownlint" || toolId === "mypy",
+							}),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>

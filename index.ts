@@ -2835,7 +2835,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 						dbg(
 							`session_start: ${sessionStartDecision.classification} detected (count=${sessionStartDecision.secondaryCount}, sameRoot=${sessionStartDecision.sameRoot}) — skipping handleSessionStart`,
 						);
+						// #6192: on a module instance no start has bound (pi
+						// re-evaluated the extension for this load), this session is
+						// the root's only claimant; a bound root stays (#473).
+						const boundRoot =
+							typeof sessionStartCwd === "string" &&
+							runtime.bindProjectRootIfUnbound(sessionStartCwd);
 						logConcurrentSessionBind({
+							boundRoot,
 							secondaryCount: sessionStartDecision.secondaryCount,
 							sessionReason,
 							sameCwd: (ctx as { cwd?: string })?.cwd === process.cwd(),
