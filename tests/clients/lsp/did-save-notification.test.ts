@@ -115,26 +115,35 @@ describe("negotiateSaveOptions — the `save` half of textDocumentSync (#3405)",
 	// current version in 577-600 ms). The strategy trait is the measured
 	// evidence that this shape's server does take a save, so negotiation
 	// honours it for that shape only; every other shape keeps upstream's rule.
-	it("honours the rescansOnSave trait for the bare-number sync shape (#6173)", () => {
+	// Round 2: the trait is `changeAnsweredOnSave`, NOT `rescansOnSave` —
+	// fallow's save publish answers the change's own send (no additional
+	// publication), so the #3482 counting trait must stay off its row.
+	it("honours the changeAnsweredOnSave trait for the bare-number sync shape (#6173)", () => {
 		expect(
-			negotiateSaveOptions({ textDocumentSync: 1 }, { rescansOnSave: true }),
+			negotiateSaveOptions(
+				{ textDocumentSync: 1 },
+				{ changeAnsweredOnSave: true },
+			),
 		).toEqual({ includeText: false });
 		expect(negotiateSaveOptions({ textDocumentSync: 1 })).toBeUndefined();
 		expect(
-			negotiateSaveOptions({ textDocumentSync: 1 }, { rescansOnSave: false }),
+			negotiateSaveOptions(
+				{ textDocumentSync: 1 },
+				{ changeAnsweredOnSave: false },
+			),
 		).toBeUndefined();
 		// An explicit refusal still refuses, trait or not.
 		expect(
 			negotiateSaveOptions(
 				{ textDocumentSync: { save: false } },
-				{ rescansOnSave: true },
+				{ changeAnsweredOnSave: true },
 			),
 		).toBeUndefined();
 		// The object shape can express save and omitted it: no override.
 		expect(
 			negotiateSaveOptions(
 				{ textDocumentSync: { openClose: true, change: 1 } },
-				{ rescansOnSave: true },
+				{ changeAnsweredOnSave: true },
 			),
 		).toBeUndefined();
 	});
@@ -756,12 +765,13 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 	}, 15_000);
 
 	// #6173: the fallow shape end to end — bare-number sync (no save options
-	// expressible), publishes only from its didSave branch, and the touching
-	// caller declares no save (the dispatch runner's auxiliary touch does
-	// not set `saved`). The `rescansOnSave` strategy trait on the `fallow`
-	// row is what makes the client send the save after the didChange, so the
-	// changed-bytes touch reads the finding instead of timing out partial.
-	it("reads the bare-number save-only server's diagnostics after a changed touch (#6173)", async () => {
+	// expressible), publishes only from its didSave branch. Round 2: the
+	// touch-purpose signal is `saved` and nothing else — an unsaved changed
+	// touch (sweep/cascade shape) must send no didSave, while a saved
+	// (judged/foreground) changed touch sends it and reads the finding.
+	// Negotiation grants the bare-number save options from the fallow row's
+	// `changeAnsweredOnSave` trait; sending stays purpose-gated.
+	it("reads the bare-number save-only server's diagnostics after a saved changed touch, never after an unsaved one (#6173)", async () => {
 		const proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
 			env: {
@@ -793,7 +803,9 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			);
 			await recorder.until("textDocument/didOpen");
 			expect(recorder.saves).toEqual([]);
-			// The judged touch: changed bytes, still no `saved` declaration.
+			// An unsaved changed touch (the sweep/cascade shape): the change
+			// lands but no save follows it — round 1 auto-saved here, which
+			// the invariant forbids for background touches.
 			await client.notify.open(
 				filePath,
 				"const x = 1;\n\n",
@@ -802,12 +814,53 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 				true,
 				false,
 			);
+			await recorder.until("textDocument/didChange");
+			await client.pingLiveness?.(5000);
+			expect(recorder.methods).not.toContain("textDocument/didSave");
+			// The judged touch: changed bytes with the save declaration.
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n\n\n",
+				"typescript",
+				undefined,
+				true,
+				true,
+			);
 			await recorder.untilSave();
 			await client.waitForDiagnostics(filePath, 5000);
 			expect(client.getDiagnostics(filePath).map((d) => d.code)).toEqual([
 				"P3405",
 			]);
 			expect(recorder.methods).toContain("textDocument/didChange");
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 15_000);
+
+	// Round 2 (thread 2): the bare-number exception is measured on the
+	// catalog binary only. A `serverOverrides.fallow.command` launch runs an
+	// unmeasured binary under the fallow id; it must not inherit save options
+	// its binary never advertised. (An object-shaped declaration from that
+	// binary would still be honored by negotiation itself.)
+	it("grants no bare-number save options to a fallow command override (#6173)", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_SYNC_BARE_NUMBER: "1",
+				FAKE_LSP_PUBLISH_ON_SAVE: "1",
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "fallow",
+			launchVariant: "override",
+			process: proc,
+			root: process.cwd(),
+		});
+		try {
+			expect(client.getSaveOptions?.()).toBeUndefined();
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});

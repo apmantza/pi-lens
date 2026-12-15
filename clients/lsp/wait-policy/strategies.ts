@@ -108,8 +108,22 @@ export interface DiagnosticStrategy {
 	/** #3482: `textDocument/didSave` makes this server scan the document again
 	 *  and publish once more, an answer to no send (opengrep@1a5fd9d
 	 *  `Notification_handler.on_notification`: `DidSaveTextDocument` ->
-	 *  `Scan_helpers.scan_file`). The client expects that publication. */
+	 *  `Scan_helpers.scan_file`). The client expects that publication.
+	 *  Counting only: this trait never grants save negotiation, and a server
+	 *  whose save publish answers its own change must NOT set it (#6173 r2). */
 	rescansOnSave?: boolean;
+	/** #6173 r2: this server's answer to a `didChange` arrives only via a
+	 *  following `didSave`, as that send's OWN answer — not an additional
+	 *  publication. Negotiation permission only: the bare-number
+	 *  `textDocumentSync` shape cannot express save options, so this trait
+	 *  grants them for that shape on the measured (catalog) launch
+	 *  (sync-kind.ts); sending stays gated on the touch's `saved` purpose.
+	 *  Fallow-lsp 3.37.0 measured: didChange silent 3 s, didSave publishes
+	 *  at the current version in 577-600 ms. Disjoint from `rescansOnSave`:
+	 *  that trait counts a save publish as one MORE than the send's own;
+	 *  setting both (or the wrong one) makes a pending-aux mark expect two
+	 *  publications a fallow save answers with one. */
+	changeAnsweredOnSave?: boolean;
 	/** #4763: until this server sends `semgrep/rulesRefreshed`, an EMPTY publish
 	 *  is not an answer. Opengrep with `--config auto` loads its rules after
 	 *  `didOpen`; a scan before that logs "Rules not loaded yet, not scanning
@@ -491,8 +505,12 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// silent for 3 s; close+reopen silent 3.5 s), and a `didSave` publishes
 		// at the current version 577-600 ms later. It advertises the bare-
 		// number sync shape (`textDocumentSync: 1`), which carries no save
-		// options, so `negotiateSaveOptions` honours this trait for that shape
-		// (sync-kind.ts) and the client sends the save after a didChange.
+		// options, so `negotiateSaveOptions` honours `changeAnsweredOnSave`
+		// for that shape (sync-kind.ts); a saved touch then sends the save
+		// through the ordinary #3405 path. NOT `rescansOnSave`: fallow's save
+		// publish answers the change's own send, so counting it as additional
+		// leaves a timed-out touch's mark expecting a second publication
+		// that never comes (#6173 r2).
 		// seedFirstPush: the open publish already carries the complete set
 		// (one `unused-export` finding, version 1, in the raw probe).
 		// aggregateWaitMs stays at the 1500 default: the measured save-to-
@@ -503,7 +521,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			debounceMs: 150,
 			aggregateWaitMs: 1500,
 			expectSemanticSecondPush: false,
-			rescansOnSave: true,
+			changeAnsweredOnSave: true,
 		},
 		// marksman (Markdown LSP, #274). Push-based; native binary so the per-file
 		// parse is fast, but its value is CROSS-file (broken intra-repo links,
@@ -873,6 +891,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	rescansOnSave: {
 		keep: "inherit",
 		why: "Expects the publish a save triggers; at worst the wait times out as unconfirmed.",
+	},
+	changeAnsweredOnSave: {
+		keep: "reset",
+		why: "Permission to send a save this binary never advertised, measured on the catalog binary only; the default grants no bare-number exception, and an object-shaped declaration from the override binary is still honored by negotiation itself.",
 	},
 	emptyUntilRulesRefreshed: {
 		keep: "inherit",
