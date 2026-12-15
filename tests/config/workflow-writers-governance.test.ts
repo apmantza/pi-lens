@@ -187,8 +187,6 @@ const SCRIPT_NON_WRITERS: Record<string, string> = {
 		"the `-f` is yamllint's format flag in a captured-fixture argv",
 	"scripts/check-ci-job-p90.mjs":
 		"imports only read helpers from ci-verdict; every gh call it makes is a GET",
-	"scripts/release-install-gate.mjs":
-		"imports only the check-runs GET from ci-verdict; its `publish` words are prose about the release it gates",
 	"scripts/ci-changed-files.mjs":
 		"its `push` literal is the GitHub event name it compares; its only external calls are `gh api` reads and `git diff`",
 	"scripts/hooks/guard-bash.mjs":
@@ -426,6 +424,17 @@ function withVariableFindings(source: string, workflowPath: string): string[] {
 // only one.
 const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 
+// A job-level call of a local reusable workflow is flagged as a writer because
+// its steps are invisible here. These callers grant the called jobs no write
+// scope (a called job's token never exceeds its caller job's permissions), so
+// they write nothing. The write-token sweep below never flags them.
+const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
+	".github/workflows/install-smoke.yml:install-cells":
+		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; its jobs only clone, install and probe",
+	".github/workflows/release.yml:install-cells":
+		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; it must also run on a branch dispatch, so a master guard would hide the cells there",
+};
+
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
@@ -452,7 +461,9 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/compat-smoke.yml": 1,
 	".github/workflows/strict-install.yml": 1,
 	".github/workflows/labels.yml": 1,
-	".github/workflows/release.yml": 3,
+	".github/workflows/release.yml": 4,
+	// #6193: each calls the read-only install-cells.yml (registered above).
+	".github/workflows/install-smoke.yml": 1,
 	".github/workflows/shuffle-census-nightly.yml": 1,
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
@@ -1184,14 +1195,13 @@ describe("workflow writer governance (#4053)", () => {
 				const unguarded = writers
 					.filter((record) => !record.guard.guarded)
 					.map((record) => record.id);
-				// No exception is registered since #4105, so a clean tree flags 0: the
-				// floor moves from "matched something" to "walked the writers" (the
+				// The floor is "walked the writers", not "matched something" (the
 				// detector itself is pinned by the fixture rows above).
 				const audit = auditRegistry({
 					sweepName: "unguarded dispatchable writers",
 					flagged: unguarded,
 					registered: [],
-					exemptions: REGISTERED_EXCEPTIONS,
+					exemptions: { ...REGISTERED_EXCEPTIONS, ...READ_ONLY_REUSABLE_CALLS },
 					minReasonLength: 30,
 					minFlagged: 0,
 					scannedCount: writers.length,

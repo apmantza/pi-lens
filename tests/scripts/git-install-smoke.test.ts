@@ -1,4 +1,4 @@
-// flake-shape: none — pure verdicts plus a fake process boundary; the one real read is the committed workflow file.
+// flake-shape: none — pure verdicts plus a fake process boundary; the real reads are committed workflow and workspace files.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -30,6 +30,9 @@ const PNPM_CLEAN =
 	"Automatically ignored builds during installation:\n  None\n";
 const PNPM_BLOCKED =
 	'Automatically ignored builds during installation:\n  @ast-grep/cli\nhint: To allow the execution of build scripts for a package, add its name to "allowBuilds" and set to "true", then run "pnpm rebuild".\n';
+// pnpm 10.34.10 `ignored-builds` in a root whose package.json pins npm, with
+// `packageManagerStrict: false` (thin spaces around WARN, as pnpm prints it).
+const PNPM10_WARN = "\u2009WARN\u2009 This project is configured to use npm\n";
 const PLACEHOLDER_WARNING =
 	"[warn] postinstall script did not run; falling back to runtime binary resolution.\nEnable postinstall to avoid the per-invocation overhead.\n";
 const BUN_PREPARE_LOG =
@@ -126,6 +129,16 @@ describe("git-install smoke verdicts (#6189)", () => {
 	// A report whose text this gate does not recognise is a failure, not a pass:
 	// a package manager that rewords its "none blocked" line must turn the cell
 	// red rather than green.
+	// Recurrence (#6209 review F8): pnpm 10 prints its packageManager warning
+	// before the report, and the cell read a clean install as blocked.
+	it("passes pnpm 10's clean report behind its packageManager warning", () => {
+		expect(
+			verdict("pnpm", facts({ report: ok(PNPM10_WARN + PNPM_CLEAN) }))[
+				"blocked-scripts"
+			],
+		).toBe(true);
+	});
+
 	it("fails a report it does not recognise or that failed to run", () => {
 		for (const stdout of [
 			"",
@@ -148,6 +161,15 @@ describe("git-install smoke verdicts (#6189)", () => {
 		}
 		expect(reportsNoBlockedScripts("bun", BUN_CLEAN)).toBe(true);
 		expect(reportsNoBlockedScripts("pnpm", PNPM_CLEAN)).toBe(true);
+		// Only the one pnpm 10 warning line may lead the report.
+		for (const stdout of [
+			PNPM10_WARN + PNPM_BLOCKED,
+			"\u2009WARN\u2009 Something else\n" + PNPM_CLEAN,
+			PNPM10_WARN + PNPM10_WARN + PNPM_CLEAN,
+			PNPM_CLEAN + PNPM10_WARN,
+		]) {
+			expect(reportsNoBlockedScripts("pnpm", stdout), stdout).toBe(false);
+		}
 		const exited = facts({
 			report: { status: 1, stdout: BUN_CLEAN, stderr: "" },
 		});
@@ -380,6 +402,8 @@ describe("git-install smoke collection (#6189)", () => {
 
 	// Recurrence (#6197 review F7, shape 82): the cell's children ran with the
 	// caller's real HOME, so a local run wrote ~/.bun, the pnpm store and ~/.npm.
+	// #6209 review F13: an exported PI_LENS_INSTALL_LOG or PILENS_DATA_DIR took
+	// the install record and pi's project data out of the scratch home.
 	// Every spawn (git, the package manager, its report, ast-grep) gets the one
 	// scratch home under --work; the real home stays out of every child env.
 	it("pins the scratch home for every child it spawns", () => {
@@ -392,6 +416,8 @@ describe("git-install smoke collection (#6189)", () => {
 					HOME: home,
 					USERPROFILE: home,
 					XDG_CACHE_HOME: path.join(home, ".cache"),
+					PI_LENS_INSTALL_LOG: path.join(home, "install.log"),
+					PILENS_DATA_DIR: path.join(home, ".pilens-data"),
 				});
 				expect(c.env?.HOME).not.toBe(process.env.HOME);
 			}
@@ -517,28 +543,22 @@ describe("git-install smoke collection (#6189)", () => {
 
 // Recurrence: #6187 shipped because the pnpm and bun cells of `smoke` ran the
 // selftest with `--allow-soft`. The git-install job must run this script for
-// both managers with nothing that can turn a red or a skip green.
-describe("install-smoke git-install job is strict (#6189)", () => {
-	const workflow = yaml.load(
-		fs.readFileSync(
-			path.join(REPO_ROOT, ".github/workflows/install-smoke.yml"),
-			"utf8",
-		),
-	) as {
-		jobs: Record<
-			string,
-			{
-				steps: Array<Record<string, unknown>>;
-				strategy?: { matrix?: Record<string, unknown> };
-				"continue-on-error"?: unknown;
-			}
-		>;
+// every manager with nothing that can turn a red or a skip green.
+describe("install-cells git-install job is strict (#6189, #6193)", () => {
+	type Job = {
+		steps: Array<Record<string, unknown>>;
+		strategy?: { matrix?: Record<string, unknown> };
+		"continue-on-error"?: unknown;
 	};
-	const job = workflow.jobs["git-install"];
+	const load = (file: string) =>
+		yaml.load(
+			fs.readFileSync(path.join(REPO_ROOT, ".github/workflows", file), "utf8"),
+		) as { on?: Record<string, unknown>; jobs: Record<string, Job> };
+	const job = load("install-cells.yml").jobs["git-install"];
 
-	it("runs the smoke script for bun and pnpm with no soft allowance", () => {
+	it("runs the smoke script for npm, bun and pnpm with no soft allowance", () => {
 		expect(job).toBeDefined();
-		expect(job.strategy?.matrix?.pm).toEqual(["bun", "pnpm"]);
+		expect(job.strategy?.matrix?.pm).toEqual(["npm", "bun", "pnpm"]);
 		expect(job["continue-on-error"]).toBeUndefined();
 		const smoke = job.steps.filter((s) =>
 			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
@@ -552,25 +572,71 @@ describe("install-smoke git-install job is strict (#6189)", () => {
 	});
 
 	// Recurrence (#6197 review F3): the pin above read the step's keys, not its
-	// shell and not the job's own `if`. `... || true` after the node command and
-	// `if: false` on the job both survived 33 workflow-reading test files, so a
-	// green cell could mean "the script never ran or its status was dropped".
-	// Both are pinned as exact text: the job runs on a pull request that touches
-	// an install path and on every other event, and the script step is exactly
-	// the three lines below, so nothing can follow the node command.
-	it("pins the job's own `if` and the script step's exact shell", () => {
-		expect((job as { needs?: unknown }).needs).toBe("scope");
-		expect((job as { if?: unknown }).if).toBe(
-			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
-		);
+	// shell. `... || true` after the node command survived 33 workflow-reading
+	// test files, so a green cell could mean "the script's status was dropped".
+	// The script step is exactly the lines below, so nothing can follow the
+	// node command.
+	it("pins the script step's exact shell", () => {
 		const smoke = job.steps.find((s) =>
 			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
 		);
-		expect(String(smoke?.run).trim().split("\n")).toEqual([
+		expect(
+			String(smoke?.run)
+				.trim()
+				.split("\n")
+				.filter((l) => !l.trim().startsWith("#")),
+		).toEqual([
 			"set -euxo pipefail",
 			'mkdir -p "$RUNNER_TEMP/git-install"',
-			'node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/pi/node_modules/.bin/pi"',
+			'PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH" node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"',
 		]);
 		expect(smoke?.shell).toBe("bash");
+	});
+
+	// Recurrence (#6209 review F2): the cells checked out `github.ref`, which
+	// on a master push names the branch, not the release commit. Every cell
+	// checks out the commit its caller names.
+	it("checks out the caller's ref in every cell", () => {
+		const wf = load("install-cells.yml");
+		expect(Object.keys(wf.on ?? {})).toEqual(["workflow_call"]);
+		for (const [id, j] of Object.entries(wf.jobs)) {
+			const checkout = j.steps.find((s) =>
+				String(s.uses ?? "").startsWith("actions/checkout@"),
+			);
+			expect(
+				(checkout?.with as Record<string, unknown> | undefined)?.ref,
+				id,
+			).toBe("${{ inputs.ref }}");
+		}
+	});
+
+	// Recurrence (#6197 review F3): `if: false` on the job survived every
+	// workflow-reading test. install-smoke's caller runs the cells on a pull
+	// request that touches an install path and on every other event.
+	it("pins install-smoke's call: its own `if` and the commit it passes", () => {
+		const caller = load("install-smoke.yml").jobs["install-cells"] as Record<
+			string,
+			unknown
+		>;
+		expect(caller.uses).toBe("./.github/workflows/install-cells.yml");
+		expect(caller.needs).toBe("scope");
+		expect(caller.if).toBe(
+			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
+		);
+		expect(caller.with).toEqual({ ref: "${{ github.sha }}" });
+	});
+});
+
+// Recurrence (#6209 review F5): pnpm 10 refuses a root whose package.json pins
+// npm unless `packageManagerStrict` is false, and pnpm 11 and 12 unless
+// `pmOnFail` is ignore (#6194). No CI cell runs pnpm 10, so deleting its key
+// passed every test.
+describe("pnpm-workspace.yaml lets pnpm install a root that pins npm (#6194)", () => {
+	it("sets both pnpm keys", () => {
+		const ws = yaml.load(
+			fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"),
+		) as Record<string, unknown>;
+		expect(ws.pmOnFail).toBe("ignore");
+		expect(ws.packageManagerStrict).toBe(false);
 	});
 });

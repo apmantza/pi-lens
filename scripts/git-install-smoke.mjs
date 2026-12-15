@@ -114,10 +114,19 @@ export function reportsNoBlockedScripts(pm, output) {
 		);
 	}
 	if (pm === "pnpm") {
+		// pnpm 10 reads `packageManagerStrict: false` as a warning, not a pass,
+		// and prints it first on every command: `WARN This project is configured
+		// to use npm`, with thin spaces around WARN (pnpm 10.34.10). That one
+		// line, and no other, may precede the report.
+		const report =
+			lines[0]?.replace(/\s+/g, " ") ===
+			"WARN This project is configured to use npm"
+				? lines.slice(1)
+				: lines;
 		return (
-			lines.length === 2 &&
-			lines[0] === "Automatically ignored builds during installation:" &&
-			lines[1] === "None"
+			report.length === 2 &&
+			report[0] === "Automatically ignored builds during installation:" &&
+			report[1] === "None"
 		);
 	}
 	return false;
@@ -293,7 +302,14 @@ export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
 	// machine the cell runs on.
 	const home = path.join(root, "home");
 	fs.mkdirSync(home, { recursive: true });
-	const homeEnv = scratchHomeEnv(home);
+	// The install's warm-loader record and pi's project data follow their own
+	// variables before PI_LENS_HOME, so an exported value would leak the
+	// clone's writes out of the scratch home (#6209 review F13).
+	const homeEnv = {
+		...scratchHomeEnv(home),
+		PI_LENS_INSTALL_LOG: path.join(home, "install.log"),
+		PILENS_DATA_DIR: path.join(home, ".pilens-data"),
+	};
 	const clone = run("git", ["clone", repo, dir], { env: homeEnv });
 	if (clone.error || clone.status !== 0) {
 		facts.checkout = { ...clone, step: "git clone" };

@@ -193,7 +193,7 @@ Dependabot bump of a script-bearing package needs that maintainer commit.
 A consumer's own `allowScripts` is read from the install root, never from an
 installed dependency. pi's generated root declares none, so under
 `--strict-allow-scripts` an install of `pi-lens` there fails closed on
-`@ast-grep/cli`; the `npm-strict` job in `install-smoke.yml` pins that and the
+`@ast-grep/cli`; the `npm-strict` job in `install-cells.yml` pins that and the
 approved-root install.
 
 Bun never reads `allowScripts`: it runs a dependency's script only when the
