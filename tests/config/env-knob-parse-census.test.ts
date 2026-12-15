@@ -82,6 +82,7 @@ import {
 	relativePosix,
 } from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+import { currentPeakRssMb, reportPeakRss } from "../support/worker-peak-rss.js";
 
 const ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -783,6 +784,26 @@ describe("env knob parse census (#6166)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	// Recurrence (PR #6202 F19): the walk parsed 299 files in one synchronous
+	// loop and peaked at 2,787 MB, over the 2,048 MB budget (#3058), and red CI
+	// shard 3/5. With the exact pre-filter and a turn per file it peaks at
+	// ~550 MB; the filter alone peaks at ~1,400 MB, which the budget would pass.
+	// This ceiling sits ~550 MB above the fixed peak and below that one, the
+	// way silent-catch-sweep pins its own (#4736). It reads the fork's peak,
+	// so it holds only when it runs after the walk above (file order).
+	it("holds the census's peak RSS under 1,100 MB (F19)", () => {
+		expect(() =>
+			reportPeakRss({
+				file: "tests/config/env-knob-parse-census.test.ts",
+				peakRssMb: currentPeakRssMb(),
+				heapUsedMb: 0,
+				externalMb: 0,
+				write: () => {},
+				ceilingMb: 1100,
+			}),
+		).not.toThrow();
+	});
 
 	// Recurrence: #6166. The first draft of this census matched the two literal
 	// spellings the issue named; each plant below is a spelling it would have
