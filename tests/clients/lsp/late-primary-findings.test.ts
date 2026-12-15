@@ -595,29 +595,55 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 		try {
 			runtime.setTelemetryIdentity({ sessionId: "prog" });
 			runtime.beginTurn();
-			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			// CR R7-T4: mark older than rust's 1500 ms progressBeginGraceMs so
+			// only the progressActive guard keeps the pair pending.
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"prog",
+			);
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () =>
 					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
 			);
-			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
 			// The provisional native pull: empty, newer than the mark, but the
 			// deferred check is still running.
-			readCachedDiagnosticsForServers.mockImplementation(
-				async () =>
-					new Map([
-						[
-							"rust",
-							{ diags: [], publishedAt: Date.now(), progressActive: true },
-						],
-					]),
-			);
-			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			let progressProbeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				progressProbeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{ diags: [], publishedAt: Date.now(), progressActive: true },
+					],
+				]);
+			});
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
+			expect(progressProbeCalls).toBe(1);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
-			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
-			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			// CR R7-T4: record a modified range so handleTurnEnd reaches the drain
+			// instead of taking the #4698 quiet-turn early return.
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"prog",
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "prog" }),
+			);
+			// Call 2 is turn-end absorb, call 3 is turn-end drain.
+			expect(progressProbeCalls).toBe(3);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			const remaining = peekPendingLatePrimaryCoverage();
+			expect(remaining).toHaveLength(1);
+			expect(remaining[0]?.rearmCount).toBe(1);
 		} finally {
 			env.cleanup();
 		}
@@ -1184,6 +1210,58 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(probeCalls).toBe(2);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain does not record a late primary blocker when the coordinator resets mid-probe (#6094 CR R7-M7)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-gen-reset-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb: unpublished, leaves pair pending for drain.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				// Call 2 is the turn-end drain probe: coordinator resets to a new
+				// session while the probe is in flight.
+				runtime.resetForSession(Date.now() + 1000);
+				resetPendingAuxiliaryCoverage();
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
