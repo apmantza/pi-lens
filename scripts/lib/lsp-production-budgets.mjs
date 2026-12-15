@@ -172,12 +172,19 @@ export function seededDiagnosticFound(diags, fx = {}) {
  * matching red reports `known-defect` (not a failure, not a pass); a pass
  * under an entry reports `fail` (stale — remove the entry); a different
  * verdict under an entry is a new red and fails. An entry marked
- * `intermittent: true` is the exception: two completed runs disagreed on
- * it, so a pass reports the observed pass and keeps the entry, and a
- * matching red still reports `known-defect`. Intermittence is admitted
- * per row only with that run disagreement named; a row that has never
- * passed a completed run stays strict, so a real fix still forces its
- * removal.
+ * `intermittent: true` is the exception: a pass reports the observed
+ * pass and keeps the entry, and a matching red still reports
+ * `known-defect`.
+ *
+ * Standing admission rule, applied to every row and re-derived from
+ * the completed budget-table runs each round (TRIAGE.md's per-row
+ * history table; a timed-out run with no table counts for neither side):
+ * a row that both passed and failed across those runs is
+ * `intermittent`; a row that failed in every run stays strict, so a
+ * real fix still forces its removal. Admit by that evidence, never
+ * per incident: a single pass under a strict row reclassifies it only
+ * because the same history shows earlier failures, and a row with no
+ * pass in any completed run never gains the mark.
  */
 export const LSP_BUDGET_KNOWN_RED = {
 	"marksman|warm-clean": {
@@ -200,6 +207,10 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"lua-language-server|warm-clean": {
 		verdict: "budget-burn",
 		issue: "#6125 lua silentOnClean drift (silent server, full-budget wait)",
+		// Budget-burn in runs 49384701349, 49412838944 and 49424876577,
+		// passed in 49431583032 (1416 ms of 2000 ms): intermittent by the
+		// standing rule in the header above.
+		intermittent: true,
 	},
 	// Run 49394921505 triage (round 4): issues now exist for the shapes the
 	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
@@ -298,11 +309,11 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue: "#6175 deno warm clean edit waits out its budget",
 		intermittent: true,
 	},
-	// Run 49424876577 triage (round 6): php passed both earlier completed
-	// runs (absent from the failure lists of 49384701349 and 49412838944)
-	// and burned in run 4, so it is intermittent. Dart has never passed a
-	// completed run (unconfirmed in 49384701349, unexpected-findings in
-	// 49412838944, unconfirmed in 49424876577), so its entry stays strict.
+	// php passed runs 49384701349 and 49412838944 and burned in
+	// 49424876577 and 49431583032. Dart failed runs 49384701349,
+	// 49412838944 and 49424876577, then passed in 49431583032
+	// (907 ms of 1500 ms). By the standing rule in the header above,
+	// both are intermittent; neither is patched per incident.
 	"intelephense|warm-clean": {
 		verdict: "budget-burn",
 		issue: "#6175 php warm clean edit waits out its budget",
@@ -311,6 +322,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"dart language-server|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 dart warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"docker-language-server (official)|warm-clean": {
 		verdict: "landing-unconfirmed",

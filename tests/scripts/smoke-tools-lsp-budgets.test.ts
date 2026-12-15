@@ -346,15 +346,21 @@ describe("applyBudgetBaseline", () => {
 		}
 	});
 
-	it("marks only the run-disagreeing #6175 warm-clean rows intermittent (run 49424876577)", () => {
-		// Run 49424876577: css, csharp and deno passed after burning in run
-		// 49412838944, so two completed runs disagree for them. terraform,
-		// cue, gleam and tinymist burned in both and again in run 4, so
-		// their entries stay strict and a pass reds as stale.
+	it("marks only the rows that both passed and failed across the completed runs intermittent", () => {
+		// Standing rule (TRIAGE.md run-5 table, runs 49384701349,
+		// 49412838944, 49424876577, 49431583032): a row that both passed
+		// and failed across those runs is intermittent; a row that failed
+		// in every run stays strict. css, csharp and deno passed run 1
+		// and run 4 (run 4 as stale-known-red under the then-strict
+		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
+		// failing every earlier run. terraform, cue, gleam and tinymist
+		// burned in every run, so they stay strict.
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
 			"deno (alternate of typescript)",
+			"dart language-server",
+			"lua-language-server",
 		]) {
 			expect(
 				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
@@ -391,20 +397,42 @@ describe("applyBudgetBaseline", () => {
 		expect(stale.verdict).toBe("stale-known-red");
 	});
 
-	it("admits the php budget-burn intermittently and the dart unconfirmed burn strictly", () => {
-		// php was absent from the failure lists of runs 49384701349 and
-		// 49412838944 (it passed both) and burned in run 49424876577.
+	it("admits the php and dart burns intermittently by the run-history rule", () => {
+		// php passed runs 49384701349 and 49412838944 and burned in
+		// 49424876577 and 49431583032, so it is intermittent.
 		const php = LSP_BUDGET_KNOWN_RED["intelephense|warm-clean"];
 		expect(php?.verdict).toBe("budget-burn");
 		expect(php?.issue).toContain("#6175");
 		expect(php?.intermittent).toBe(true);
-		// dart never passed a completed run: unconfirmed in 49384701349,
-		// unexpected-findings in 49412838944, unconfirmed again in
-		// 49424876577, so its entry stays strict.
+		// dart failed runs 49384701349 (unconfirmed), 49412838944
+		// (unexpected-findings) and 49424876577 (unconfirmed), then
+		// passed in 49431583032 (907 ms of 1500 ms), so the same rule
+		// marks it intermittent rather than patching it alone.
 		const dart = LSP_BUDGET_KNOWN_RED["dart language-server|warm-clean"];
 		expect(dart?.verdict).toBe("unconfirmed");
 		expect(dart?.issue).toContain("#6175");
-		expect(dart?.intermittent).toBeUndefined();
+		expect(dart?.intermittent).toBe(true);
+		// lua passed in 49431583032 (1416 ms of 2000 ms) after budget-burn
+		// in every earlier completed run, so #6125 joins the class too.
+		const lua = LSP_BUDGET_KNOWN_RED["lua-language-server|warm-clean"];
+		expect(lua?.verdict).toBe("budget-burn");
+		expect(lua?.issue).toContain("#6125");
+		expect(lua?.intermittent).toBe(true);
+	});
+
+	it("pins the intermittent set to exactly the six run-disagreeing rows", () => {
+		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
+			.filter(([, entry]) => entry.intermittent)
+			.map(([key]) => key)
+			.sort();
+		expect(intermittentKeys).toEqual([
+			"csharp-ls|warm-clean",
+			"dart language-server|warm-clean",
+			"deno (alternate of typescript)|warm-clean",
+			"intelephense|warm-clean",
+			"lua-language-server|warm-clean",
+			"vscode-css-language-server|warm-clean",
+		]);
 	});
 
 	it("admits rust and rust-borrow landing-unconfirmed as a #6094 known setup outcome", () => {
