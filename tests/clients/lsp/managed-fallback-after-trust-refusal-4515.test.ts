@@ -893,6 +893,19 @@ describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
 		},
 	);
 
+	// #5410: the read behind an install refusal is the store alone. A PATH
+	// lookup there would run `<cmd> --version` through the project's bin dir.
+	it("never runs the project's binary through PATH when installs are refused and the store is empty", async () => {
+		setProjectTrustState("unknown");
+		const { bin, spec, marker } = makeProject("intelephense", true);
+		process.env.PATH = [bin, outsideBin].join(path.delimiter);
+
+		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
+
+		expect(managedLaunch).not.toHaveBeenCalled();
+		expect(fs.existsSync(marker)).toBe(false);
+	});
+
 	it("returns no process and records the refusal when installs are blocked and the store is empty", async () => {
 		setProjectTrustState("unknown");
 		const { spec, marker } = makeProject("intelephense", true);
