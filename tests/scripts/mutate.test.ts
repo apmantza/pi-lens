@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { expect, it, vi } from "vitest";
+import { classifyTestRun } from "../../scripts/mutate.mjs";
 import { waitFor } from "../clients/interleaving-kit.js";
 import { isProcessAlive } from "../support/process-tree.js";
 
@@ -46,6 +47,77 @@ function invoke(testFile: string, ...extra: string[]) {
 		{ cwd: root },
 	);
 }
+
+// #6154: a run whose targeted cases never executed (every case skipped)
+// measured nothing. It must not read SURVIVED, and its exit code must not
+// read as success.
+it("reports NOT-RUN, exits 1 and shows it in the table row when no targeted case ran (#6154)", async () => {
+	const before = digest();
+	const result = await run([
+		cli,
+		"--file",
+		target,
+		"--find",
+		find,
+		"--replace",
+		replace,
+		"--tests",
+		"tests/scripts/mutate-not-run.test.ts",
+		"--table",
+	]);
+	expect(result.code).toBe(1);
+	expect(result.stdout).toMatch(/\nNOT-RUN\n/);
+	expect(result.stdout).not.toMatch(/\nSURVIVED\n/);
+	expect(result.stdout).toContain(
+		"mutation-table: | tests/scripts/mutate-fixture.test.ts | 1 | NOT-RUN |",
+	);
+	expect(digest()).toBe(before);
+});
+
+// #6154: the classifier itself, through its exported seam. Vitest omits a
+// zero count, so an all-skipped run reads passed=null; an explicit
+// `0 passed` summary is the same not-run verdict.
+it.each([
+	["an all-skipped summary", "      Tests  2 skipped (2)\n", 0, "NOT-RUN"],
+	[
+		"an explicit passed-0 summary",
+		"      Tests  0 passed | 2 skipped (2)\n",
+		0,
+		"NOT-RUN",
+	],
+	["a todo-only summary", "      Tests  2 todo (2)\n", 0, "NOT-RUN"],
+	["a normal pass", "      Tests  1 passed (1)\n", 0, "SURVIVED"],
+	[
+		"a pass beside skips",
+		"      Tests  1 passed | 1 skipped (2)\n",
+		0,
+		"SURVIVED",
+	],
+	["a failed case", "      Tests  1 failed (1)\n", 1, "RED"],
+	[
+		"a pass beside a failure",
+		"      Tests  1 failed | 1 passed (2)\n",
+		1,
+		"RED",
+	],
+	["no summary at all", "Vitest crashed\n", 1, "ERROR"],
+	["no tests", "      Tests  no tests\n", 1, "ERROR"],
+] as const)(
+	"classifyTestRun reads %s as %s (#6154)",
+	(_name, output, code, expected) => {
+		expect(classifyTestRun({ code, signal: null, output })).toBe(expected);
+	},
+);
+
+it("classifyTestRun reads a signal close as ERROR even with a passing summary (#6154)", () => {
+	expect(
+		classifyTestRun({
+			code: 130,
+			signal: "SIGKILL",
+			output: "      Tests  1 passed (1)\n",
+		}),
+	).toBe("ERROR");
+});
 
 it("restores the source after a successful test run and reports SURVIVED", async () => {
 	const before = digest();
