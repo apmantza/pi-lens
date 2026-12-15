@@ -245,16 +245,7 @@ export function checkBunTrustPolicy(pkg) {
 		);
 		return problems;
 	}
-	const policy = isJsonObject(pkg?.allowScripts) ? pkg.allowScripts : {};
-	const namesWith = (decision) =>
-		new Set(
-			Object.entries(policy)
-				.filter(([, value]) => value === decision)
-				.map(([key]) => splitPolicyKey(key).name),
-		);
-	const skipped = namesWith(false);
-	const mixed = new Set([...namesWith(true)].filter((n) => skipped.has(n)));
-	const approved = new Set([...namesWith(true)].filter((n) => !mixed.has(n)));
+	const { policy, approved, mixed } = nameDecisions(pkg);
 	if (trusted === undefined) {
 		const names = JSON.stringify([...approved].sort());
 		add(
@@ -278,24 +269,130 @@ export function checkBunTrustPolicy(pkg) {
 		);
 	}
 	if (trusted === undefined) return problems;
-	const listed = new Set(trusted);
+	problems.push(
+		...nameMirrorProblems({
+			listed: new Set(trusted),
+			approved,
+			mixed,
+			kindPrefix: "bun-trust",
+			list: "trustedDependencies",
+			runtime: "Bun",
+			fixField: "package.json trustedDependencies",
+		}),
+	);
+	return problems;
+}
+
+/**
+ * pnpm counterpart of the policy (#6189). pnpm 10.26 and later read the
+ * approved dependency build scripts from `allowBuilds` in the install root's
+ * `pnpm-workspace.yaml`; pnpm 11 and 12 ignore a package.json
+ * `pnpm.onlyBuiltDependencies` and block every script the map does not
+ * approve, so a git install ran none of ours. `workspace` is the parsed file,
+ * or `undefined` when it does not exist: an absent file or map is an empty
+ * list, so each approved name is reported missing. Only `true` entries count;
+ * a `false` entry mirrors a skip. A name mixed across versions is left to
+ * `checkBunTrustPolicy`, which reports it once.
+ */
+export function checkPnpmBuildPolicy(pkg, workspace) {
+	const invalid = (subject, message, remediation) => [
+		{ kind: "invalid-policy", subject, message, remediation },
+	];
+	if (workspace !== undefined && !isJsonObject(workspace)) {
+		return invalid(
+			"pnpm-workspace.yaml",
+			"pnpm-workspace.yaml must be a map",
+			"Rewrite it as a map holding an allowBuilds map of package name to true or false.",
+		);
+	}
+	const builds = workspace?.allowBuilds;
+	if (builds !== undefined && !isJsonObject(builds)) {
+		return invalid(
+			"allowBuilds",
+			"pnpm-workspace.yaml allowBuilds must be a map of package name to true or false",
+			"Rewrite it as { name: true | false }, listing each package allowScripts approves.",
+		);
+	}
+	// pnpm writes `name: set this to true or false` into this map itself on a
+	// blocked install, so a string value is an undecided entry, not a list name.
+	const undecided = Object.entries(builds ?? {}).find(
+		([, value]) => typeof value !== "boolean",
+	);
+	if (undecided) {
+		return invalid(
+			`allowBuilds.${undecided[0]}`,
+			`pnpm-workspace.yaml allowBuilds["${undecided[0]}"] must be true or false, got ${JSON.stringify(undecided[1])}`,
+			"Decide it after reviewing the script: true when allowScripts approves it, false otherwise.",
+		);
+	}
+	const { approved, mixed } = nameDecisions(pkg);
+	return nameMirrorProblems({
+		listed: new Set(
+			Object.entries(builds ?? {})
+				.filter(([, value]) => value === true)
+				.map(([name]) => name),
+		),
+		approved,
+		mixed,
+		kindPrefix: "pnpm-builds",
+		list: "pnpm-workspace.yaml allowBuilds",
+		runtime: "pnpm",
+		fixField: "pnpm-workspace.yaml allowBuilds (set to true)",
+	});
+}
+
+/**
+ * The names `allowScripts` decides for the package managers that trust by
+ * name (Bun, pnpm): `approved` holds the names with only `true` entries,
+ * `mixed` the names approved for one version and skipped for another. A
+ * by-name list cannot express a mix, so no caller compares it.
+ */
+function nameDecisions(pkg) {
+	const policy = isJsonObject(pkg?.allowScripts) ? pkg.allowScripts : {};
+	const namesWith = (decision) =>
+		new Set(
+			Object.entries(policy)
+				.filter(([, value]) => value === decision)
+				.map(([key]) => splitPolicyKey(key).name),
+		);
+	const skipped = namesWith(false);
+	const mixed = new Set([...namesWith(true)].filter((n) => skipped.has(n)));
+	const approved = new Set([...namesWith(true)].filter((n) => !mixed.has(n)));
+	return { policy, approved, mixed };
+}
+
+/**
+ * The missing and unapproved halves of a by-name mirror of `allowScripts`,
+ * shared by the Bun and pnpm checks so the two lists keep one meaning: every
+ * approved name is listed, and nothing else is.
+ */
+function nameMirrorProblems({
+	listed,
+	approved,
+	mixed,
+	kindPrefix,
+	list,
+	runtime,
+	fixField,
+}) {
+	const problems = [];
 	for (const name of [...approved].sort()) {
 		if (listed.has(name)) continue;
-		add(
-			"bun-trust-missing",
-			name,
-			`allowScripts approves ${name} but trustedDependencies does not list it, so Bun installs skip its script`,
-			`Add "${name}" to package.json trustedDependencies.`,
-		);
+		problems.push({
+			kind: `${kindPrefix}-missing`,
+			subject: name,
+			message: `allowScripts approves ${name} but ${list} does not list it, so ${runtime} installs skip its script`,
+			remediation: `Add "${name}" to ${fixField}.`,
+		});
 	}
 	for (const name of [...listed].sort()) {
 		if (approved.has(name) || mixed.has(name)) continue;
-		add(
-			"bun-trust-unapproved",
-			name,
-			`trustedDependencies lists ${name}, which allowScripts does not approve, so Bun runs a script npm skips`,
-			`Remove "${name}" from trustedDependencies, or review its script and approve it in allowScripts.`,
-		);
+		problems.push({
+			kind: `${kindPrefix}-unapproved`,
+			subject: name,
+			message: `${list} lists ${name}, which allowScripts does not approve, so ${runtime} runs a script npm skips`,
+			remediation: `Remove "${name}" from ${fixField}, or review its script and approve it in allowScripts.`,
+		});
 	}
 	return problems;
 }

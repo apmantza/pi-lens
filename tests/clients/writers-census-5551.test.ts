@@ -821,6 +821,7 @@ describe("the writer table", () => {
 				"lens-diagnostic-mark",
 				"runner-format-autofix",
 				"agent-end-lsp-quickfix",
+				"runner-whole-package-fix",
 			],
 			"tool-result": [
 				"host-write",
@@ -833,12 +834,9 @@ describe("the writer table", () => {
 				"bash-script-credited",
 				"foreign-path-less",
 				"runner-format-autofix",
-			],
-			none: [
-				"fix-run-restore",
 				"runner-whole-package-fix",
-				"tsbuildinfo-cleanup",
 			],
+			none: ["fix-run-restore", "tsbuildinfo-cleanup"],
 		});
 		const unprobed = Object.fromEntries(
 			WRITER_CONSUMERS.map((consumer) => [
@@ -851,13 +849,14 @@ describe("the writer table", () => {
 		expect(unprobed).toEqual({
 			dispatch: 7,
 			"inline-stop": 3,
-			"change-log": 8,
+			"change-log": 7,
 			"commit-gate": 7,
 			"pre-edit-baseline": 13,
 			"fix-run-capture": 14,
 			"deferred-queue": 12,
 			"lsp-documents": 9,
-			"read-guard": 8,
+			"read-guard": 7,
+			"sweep-handled": 20,
 			"word-index": 23,
 		});
 	});

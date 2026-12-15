@@ -36,6 +36,7 @@
 
 import { scanPathIdentitySites } from "./path-identity-scan.js";
 import { isUnadmittedShape, scanFileSource } from "./project-json-read-scan.js";
+import { scanRootClimbSites } from "./project-root-scan.js";
 import { auditSymbolCounts, stableOccurrenceKey } from "./sweep-kit.js";
 
 /** One site of a primitive, as a matcher reports it. */
@@ -711,7 +712,452 @@ const PROJECT_JSON_READ: Kernel = {
 	},
 };
 
-export const KERNELS: readonly Kernel[] = [PATH_IDENTITY, PROJECT_JSON_READ];
+// ── project root (#6086) ────────────────────────────────────────────────────
+
+const LSP_SERVER_ROOT_RULE =
+	"an LSP server's root rule, still decided in clients/lsp: async and memoised, with the #5978 venv veto and the #1671/#5939 workspace hoists. tests/clients/project-root-agreement-6086.test.ts pins its answer beside the runner and formatter roots, and moving the rules onto tool-cwd is #6086's next slice";
+
+const DISPATCH_LANGUAGE_ROOT =
+	"resolveLanguageRootForFile is the dispatch context's language root (`ctx.cwd`), the start the tool-cwd seam climbs from and bounds by; it reads the same language table (`rootMarkersForFile`) the seam reads, and the agreement grid pins it";
+
+const WALK_ENGINE =
+	"the walk itself: path-utils.ts defines walkUpDirs and the marker finders built on it, and workspace-topology.ts is the cached sync listing; both are engines a root rule calls, not a rule of their own, and the audit's fold keeps them as the two engines";
+
+const TOOL_ROOT_PENDING_FOLD =
+	"a tool's own project root with its own marker list (knip's and vulture's roots, the whole-package clippy and dart autofix crates, the node lockfile root); none differed in the #6086 agreement table, so each waits for the slice that moves it onto a tool-cwd marker row";
+
+const HELM_CHART_ROOT =
+	"a Helm chart root (the nearest Chart.yaml): a chart is a unit helm renders, not a project root, and helm-render passes it to the seam through `ctx.rootMarkers` already";
+
+const SESSION_CLASSIFICATION =
+	"who owns a file or a session, not a tool's root: analysis-root classifies an out-of-session file (#4242, #6192), startup-scan and runtime-session ask whether the session cwd is a project (above HOME too), and the ephemeral and session-repository checks classify a directory";
+
+const OWN_INSTALL =
+	"pi-lens's own install or repository root (the package that holds this module, the warm-build checkout), found from its own location; it never names a user's project";
+
+const CONFIG_LOOKUP =
+	"a config or environment lookup that reads a value out of the file it finds (a config's presence or settings, a Cargo edition, a Gradle style, a venv, a uv workspace); config presence is clients/tool-config-presence.ts's seam (#5408), and none of these picks a spawn root";
+
+const BINARY_LOOKUP =
+	"a binary, grammar or node_modules lookup that climbs for an executable or an install, not a root: which tool runs is the resolver's question (#5410), and the spawn root still comes from tool-cwd";
+
+const GIT_BOUNDARY =
+	"a git boundary: whether a file sits in a repository, a nested repository or a foreign checkout, and where its .git or .gitignore root is; a repository is not a tool's project root";
+
+const MODULE_RESOLUTION =
+	"import resolution for the review graph: the nearest tsconfig, go.mod or source root for an import specifier is the language's module resolution, which #6086 lists outside its scope";
+
+const EXISTING_ANCESTOR =
+	"the nearest ancestor that exists, or every ancestor of a path (a cache clear at and above a root, a parent check before a write); no marker decides it, so it is not a project root";
+
+const PROJECT_ROOT: Kernel = {
+	id: "project-root",
+	owner: "clients/tool-cwd.ts",
+	primitives: ["root-climb"],
+	match: (source) =>
+		scanRootClimbSites(source).map((site) => ({
+			primitive: "root-climb",
+			line: site.line + 1,
+			form: site.form,
+		})),
+	remedy:
+		"Ask clients/tool-cwd.ts for the root (resolveToolCwd, with the tool's marker row or config anchor), or pin the row with the reason this climb is not a project-root decision (a config lookup the presence seam owns, a module resolution, a registry). Refs #6086.",
+	exceptions: {
+		"clients/analysis-root.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"configRootOnFileSpelling:f90a8bd9",
+				"hasProjectMarker:9dc2e02d",
+				"nearestProjectRoot:4686015b",
+				"resolveAnalysisRootPath:0eb34fd9",
+			],
+			reason: SESSION_CLASSIFICATION,
+		},
+		"clients/cargo-manifest.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"b2029e6a",
+				"resolveCargoPackageEdition:2130bb79",
+				"resolveCargoPackageEdition:2dcbb169",
+			],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/config-locations.ts#root-climb": {
+			sites: ["03f954f3", "configSearchDirs:029f0d55"],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/dead-code-client.ts#root-climb": {
+			sites: ["PythonDeadCodeClient:74b04f44", "a86bcc39"],
+			reason: TOOL_ROOT_PENDING_FOLD,
+		},
+		"clients/dispatch/integration.ts#root-climb": {
+			sites: ["03f954f3", "existingDirOf:18efe123"],
+			reason: EXISTING_ANCESTOR,
+		},
+		"clients/dispatch/runner-context.ts#root-climb": {
+			sites: ["03f954f3", "resolveAgainstAncestors:a6e7168c"],
+			reason: EXISTING_ANCESTOR,
+		},
+		"clients/dispatch/runners/helm-lint.ts#root-climb": {
+			sites: ["939136d9", "helmLintRunner:aeec8334"],
+			reason: HELM_CHART_ROOT,
+		},
+		"clients/dispatch/runners/helm-render.ts#root-climb": {
+			sites: ["939136d9", "helmRenderRunner:aeec8334"],
+			reason: HELM_CHART_ROOT,
+		},
+		"clients/ephemeral-root.ts#root-climb": {
+			sites: ["03f954f3", "classifyTmpDir:167fdea2"],
+			reason: SESSION_CLASSIFICATION,
+		},
+		"clients/file-kinds.ts#root-climb": {
+			sites: ["1f756f52", "isHelmYamlTemplatePath:2fefeb37"],
+			reason: HELM_CHART_ROOT,
+		},
+		"clients/file-utils.ts#root-climb": {
+			sites: ["03f954f3", "resolveGitIgnoreRoot:d2c0c6d3"],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/formatters.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"_findUpForTests:166e05e9",
+				"canUseBundleExec:585e067d",
+				"clangFormatFormatter:8822023c",
+				"fileExists:5d8cc943",
+				"findUp:fccf97e8",
+				"formatterConfigSignature:9304b840",
+				"gleamFormatter:59e0de01",
+				"ocamlformatFormatter:8822023c",
+				"phpCsFixerFormatter:e5c9e469",
+				"styluaFormatter:18913b8d",
+			],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/gitleaks-client.ts#root-climb": {
+			sites: ["03f954f3", "isInsideNestedGitRepository:28999dbf"],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/gradle-ktfmt-style.ts#root-climb": {
+			sites: ["c1f8088a", "resolveKtfmtGradleStyle:8b4f396a"],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/knip-client.ts#root-climb": {
+			sites: ["KnipClient:74b04f44", "b2029e6a"],
+			reason: TOOL_ROOT_PENDING_FOLD,
+		},
+		"clients/language-profile.ts#root-climb": {
+			sites: ["fe7a8ebb", "resolveLanguageRootForFile:571bf51d"],
+			reason: DISPATCH_LANGUAGE_ROOT,
+		},
+		"clients/lsp/edits.ts#root-climb": {
+			sites: ["6c1e56da", "assertParentIsUsable:d965f2b3"],
+			reason: EXISTING_ANCESTOR,
+		},
+		"clients/lsp/environment-gap.ts#root-climb": {
+			sites: [
+				"7f06dd88",
+				"declaredPackageNames:0e080ddb",
+				"hasResolvableNodeModules:0e080ddb",
+			],
+			reason: BINARY_LOOKUP,
+		},
+		"clients/lsp/server-roots.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"IgnoreHomeRoot:d02484ad",
+				"NearestRoot:b4a0c20c",
+				"NearestRoot:b4a0c20c",
+				"NearestRoot:fccf97e8",
+				"PriorityRoot:e648f721",
+				"RootWithFallback:8891e9e0",
+				"WorkspacePriorityRoot:260b7324",
+				"findGitBoundary:ac12da87",
+				"nearestNonExcludedFallbackRoot:42dcc78d",
+				"rootMtimeBound:6b32e369",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/server.ts#root-climb": {
+			sites: ["344bd8b7", "4ce77026", "84e5c607", "9a1d23c1"],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/auxiliary.ts#root-climb": {
+			sites: [
+				"344bd8b7",
+				"9a1d23c1",
+				"AstGrepServer:5113e8a5",
+				"AstGrepServer:6fab045d",
+				"FallowServer:1dd1d275",
+				"OpengrepServer:1dd1d275",
+				"TyposServer:1dd1d275",
+				"ZizmorServer:1dd1d275",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/dotnet.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"9a1d23c1",
+				"CSharpWorkspaceRoot:67403c80",
+				"FSharpServer:ceb9dc3c",
+				"csharpSolutionRoot:76ed00d0",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/jvm.ts#root-climb": {
+			sites: [
+				"0259a7b5",
+				"9a1d23c1",
+				"GroovyServer:05a9ce6f",
+				"JavaWorkspaceRoot:76ed00d0",
+				"JavaWorkspaceRoot:834f4cf4",
+				"KotlinServer:0f9e95ab",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/python.ts#root-climb": {
+			sites: ["344bd8b7", "PythonProjectRoot:304bd26b"],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/rust.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"9a1d23c1",
+				"RustWorkspaceRoot:48727279",
+				"RustWorkspaceRoot:76ed00d0",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/simple.ts#root-climb": {
+			sites: [
+				"4ce77026",
+				"84e5c607",
+				"9a1d23c1",
+				"CMakeServer:9105089d",
+				"ClojureServer:28a477e5",
+				"CppServer:3de9a562",
+				"CssServer:c9ad0da0",
+				"CueServer:9a84a8d6",
+				"DartServer:291d5cb2",
+				"DockerOfficialServer:c9ad0da0",
+				"DockerServer:c9ad0da0",
+				"ElixirExpertServer:9b1292e7",
+				"ElixirServer:9b1292e7",
+				"FishServer:d9ad2937",
+				"GleamServer:cd3a931f",
+				"GoServer:0d2d8057",
+				"HaskellServer:9b918446",
+				"HtmlServer:23b3fcba",
+				"JsonServer:855f028b",
+				"LeanServer:1dd9b456",
+				"LuaServer:5da3ef5a",
+				"MarksmanServer:40aa7c31",
+				"NixServer:121624fc",
+				"OCamlServer:3bd529a7",
+				"PHPServer:b187b111",
+				"PowerShellServer:d9ad2937",
+				"PrismaServer:aa74cc1b",
+				"RubyServer:4dae2d78",
+				"SvelteServer:3de9a562",
+				"SwiftServer:211b87d2",
+				"TerraformServer:0fa76390",
+				"TinymistServer:68a122e7",
+				"TomlServer:99a0d8a6",
+				"VueServer:3de9a562",
+				"YamlServer:c9ad0da0",
+				"ZigServer:fa242059",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/servers/typescript.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"8e3578a9",
+				"9a1d23c1",
+				"DenoExcludeRoot:ee5bb8f0",
+				"DenoServer:d6d223ed",
+				"TypeScriptConfigRootEither:bae2693e",
+				"TypeScriptConfigRootTsOnly:cdeecb89",
+				"TypeScriptToolingRoot:395bc3e6",
+				"findAncestorFile:7ae061a3",
+				"findAncestorFile:b3a7e972",
+				"findAncestorFileAmong:5763f316",
+				"findExtensionBoundedRoot:38d990db",
+				"findNativeTypeScriptLsp:a2fa913f",
+				"findTsserverPath:d118ad13",
+				"launchClassicTypeScript:3348881b",
+				"launchClassicTypeScript:46042766",
+				"launchClassicTypeScript:579cc55e",
+			],
+			reason: LSP_SERVER_ROOT_RULE,
+		},
+		"clients/lsp/workspace-diagnostics-cache.ts#root-climb": {
+			sites: ["03f954f3", "clearWorkspaceDiagnosticsCacheAtAndAbove:1defd500"],
+			reason: EXISTING_ANCESTOR,
+		},
+		"clients/metrics-history.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"bc578df8",
+				"getCurrentCommit:7049c4a1",
+				"isInsideGitRepo:df3197bc",
+			],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/metrics/complexity-baseline.ts#root-climb": {
+			sites: ["03f954f3", "existingDir:38763942"],
+			reason: EXISTING_ANCESTOR,
+		},
+		"clients/package-manager.ts#root-climb": {
+			sites: ["03f954f3", "localBinDirs:29cb8fbb"],
+			reason: BINARY_LOOKUP,
+		},
+		"clients/package-root.ts#root-climb": {
+			sites: ["c1f8088a", "getPackageRoot:c3806fb9"],
+			reason: OWN_INSTALL,
+		},
+		"clients/path-utils.ts#root-climb": {
+			sites: [
+				"findLocalToolConfig:549600b1",
+				"findNearestContaining:7049c4a1",
+				"findNearestMarkerRoot:cd0fdd99",
+				"findNearestMarkerRoot:deba1140",
+				"findNearestMarkerRootDetailed:cd0fdd99",
+				"isRealGitMarker:636aef88",
+				"pathsEqual:8ac6e7d9",
+				"walkUpDirs:12aa0176",
+			],
+			reason: WALK_ENGINE,
+		},
+		"clients/pipeline.ts#root-climb": {
+			sites: ["bc578df8", "tryDartFix:a4b70be3", "tryRustClippyFix:433e5b57"],
+			reason: TOOL_ROOT_PENDING_FOLD,
+		},
+		"clients/project-lens-config.ts#root-climb": {
+			sites: ["03f954f3", "findNestedProjectMutationValue:48e90702"],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/python-environment.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"detectPythonTargetVersion:28f57681",
+				"findUvWorkspace:029f0d55",
+			],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/review-graph/git-identity.ts#root-climb": {
+			sites: ["03f954f3", "resolveGitDir:0519011a"],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/review-graph/import-resolvers.ts#root-climb": {
+			sites: [
+				"ebb217b5",
+				"findGoModule:999fbd88",
+				"javaSourceRoots:999fbd88",
+				"pythonRoots:873c1627",
+			],
+			reason: MODULE_RESOLUTION,
+		},
+		"clients/runtime-session.ts#root-climb": {
+			sites: ["e29ecbdf", "resolveSnapshotRoot:6a1dcdb3"],
+			reason: SESSION_CLASSIFICATION,
+		},
+		"clients/session-repository.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"projectLocalBinDirs:f1212760",
+				"sessionRepositoryJudge:6e025358",
+			],
+			reason: SESSION_CLASSIFICATION,
+		},
+		"clients/sg-runner.ts#root-climb": {
+			sites: [
+				"SgRunner:1ccaa288",
+				"SgRunner:2f339e9e",
+				"SgRunner:ae1dadde",
+				"ed381b63",
+				"ed381b63",
+			],
+			reason: BINARY_LOOKUP,
+		},
+		"clients/startup-scan.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"computeStartupScanContext:bf8e075e",
+				"findNearestProjectRoot:29cb8fbb",
+				"isStartupScanVerdictFresh:aecbf63d",
+				"resolveStartupScanContextAsync:bf8e075e",
+			],
+			reason: SESSION_CLASSIFICATION,
+		},
+		"clients/test-runner-client.ts#root-climb": {
+			sites: [
+				"9e7d36ba",
+				"daa1f54e",
+				"findHoistedNodeModulesPackage:47f3ab60",
+				"foreignGitRoot:38f932cc",
+				"foreignGitRoot:3e8dc594",
+			],
+			reason: GIT_BOUNDARY,
+		},
+		"clients/tool-agreement.ts#root-climb": {
+			sites: [
+				"10b8fe6d",
+				"establishToolAgreement:90a24f9b",
+				"hasMarker:ff5411ea",
+				"nodeAgreement:0e24641c",
+			],
+			reason: TOOL_ROOT_PENDING_FOLD,
+		},
+		"clients/tool-config-presence.ts#root-climb": {
+			sites: [
+				"03f954f3",
+				"b2029e6a",
+				"markdownlintConfigBase:f8585b5a",
+				"toolConfigDirs:7049c4a1",
+			],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/tool-policy.ts#root-climb": {
+			sites: [
+				"c65f8842",
+				"findCompiledClassesDir:a6e7168c",
+				"findNearestPackageJsonPath:a6e7168c",
+			],
+			reason: CONFIG_LOOKUP,
+		},
+		"clients/tree-sitter-client.ts#root-climb": {
+			sites: ["3cb6ef30", "grammarWriteBlockedReason:7cb57d65"],
+			reason: BINARY_LOOKUP,
+		},
+		"clients/workspace-topology.ts#root-climb": {
+			sites: [
+				"0319fc78",
+				"findGoverningTsconfigDir:b7500698",
+				"hasBasenameMarker:feabb219",
+				"walkToNearestMatch:029f0d55",
+				"walkToNearestMatch:32386a85",
+			],
+			reason: WALK_ENGINE,
+		},
+		"mcp/server.ts#root-climb": {
+			sites: [
+				"44dd03a0",
+				"REPO_ROOT:4e31df21",
+				"findRepoRoot:dd22bcaf",
+				"isWarmBuildStale:8f8121cc",
+			],
+			reason: OWN_INSTALL,
+		},
+	},
+};
+
+export const KERNELS: readonly Kernel[] = [
+	PATH_IDENTITY,
+	PROJECT_JSON_READ,
+	PROJECT_ROOT,
+];
 
 /** One runtime file the sweep read. */
 export interface ScannedFile {

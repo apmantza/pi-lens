@@ -25,6 +25,12 @@ name: install-smoke
 #            then runs the selftest with NO soft allowance and runs the ast-grep
 #            executable.
 #
+# - git-install: the strict Bun and pnpm cells (#6189). Clones the checked-out
+#            head and runs the package manager inside the clone, as pi's
+#            `git:` install does, so pi-lens's own `trustedDependencies` and
+#            `pnpm-workspace.yaml` `allowBuilds` decide which scripts run, and
+#            fails unless none was blocked and the ast-grep binary is real.
+#
 # - scope / lsp-handshake: the deep pull-request run (#4291). `scope` reads the PR's
 #            changed files through scripts/ci-changed-files.mjs and says whether
 #            they touch PR_SMOKE_PATHS (RPC, install, LSP launch, trust). If so,
@@ -119,6 +125,11 @@ on:
       # Review F3: invoked directly as its own step now (T2 restructure),
       # not just transitively through the `prepare` lifecycle script.
       - "scripts/download-grammars.js"
+      # #6189: the git-install cells. The verdict script and the file pnpm 11
+      # reads its approved builds from decide whether they pass, so an edit to
+      # either must run them before merge, not only on master.
+      - "scripts/git-install-smoke.mjs"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/install-smoke.yml"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
@@ -344,6 +355,68 @@ jobs:
           SELFTEST="$(node -e 'console.log(require.resolve("pi-lens/scripts/install-selftest.mjs"))')"
           echo "running: bun $SELFTEST"
           bun "$SELFTEST" --allow-soft
+
+  # #6189: the STRICT git-install cells for Bun and pnpm. `smoke` above installs
+  # the packed tarball into a scratch project, where the scratch project is the
+  # install root and pi-lens's own `trustedDependencies` (Bun) and
+  # `pnpm-workspace.yaml` `allowBuilds` (pnpm) never apply, and it soft-allows
+  # a blocked postinstall; #6187 shipped through both. `pi install git:...`
+  # clones the repo and runs the package manager inside the clone, so the
+  # checkout is the root. This job does exactly that to the checked-out head
+  # (`scripts/git-install-smoke.mjs`, with pi's own install arguments) and
+  # fails unless the package manager reports no blocked script and the ast-grep
+  # binary is the real one. No `--allow-soft`, no `continue-on-error`, no step
+  # `if`: the one script step is the whole verdict, and it fails closed on any
+  # outcome it does not recognise. This file is a gate file.
+  git-install:
+    name: git install · ${{ matrix.pm }} (strict)
+    # Same trigger as `smoke`: a pull request runs it when its diff touches an
+    # install path (this file included), every other event runs it.
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
+    # master history to measure yet; local probe of the same sequence (clone,
+    # install with the root prepare, probes) on a warm cache: 23 s under pnpm
+    # and 1 s under bun, where the root prepare fails early (#6193). The 10 min
+    # floor is the repo minimum, and the script's own install timeout (8 min)
+    # sits below it.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pm: [bun, pnpm]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Setup pnpm
+        if: matrix.pm == 'pnpm'
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      # Same form as the `smoke` job (#5420).
+      - name: Setup bun
+        if: matrix.pm == 'bun'
+        shell: bash
+        run: npm install --global bun@latest
+
+      - name: Git install under ${{ matrix.pm }} (every outcome must pass)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/git-install"
+          node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install"
 
   # #1185: the release-blocking STRICT npm cell. The `smoke` cells above soft-
   # allow what pnpm/bun block (`--allow-soft`) and the npm cell installs through

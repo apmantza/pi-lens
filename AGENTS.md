@@ -434,7 +434,7 @@ owner to call and extend even where its concern also appears under
 | Tool install and binary resolution | `clients/installer/index.ts` (`TOOLS`); `clients/dispatch/runners/utils/runner-helpers.ts` (`resolveToolCommandWithInstallFallback`, `resolveInstalledToolCommand`, `resolveAvailableOrInstall`) | A PATH probe, download, or managed-binary path beside the installer. |
 | Tool availability policy and latch | `clients/dispatch/runners/utils/availability-policy.ts` (`createAvailabilityLatch`, `isLatchingOutcome`) | A second "can this tool run" latch, map, or cache (shape 52). |
 | Subprocess spawn and owned-child process-group lifetime | `clients/safe-spawn.ts` (`safeSpawnAsync`, `releaseOwnChildPid`); `clients/pid-liveness.ts` (`realIsProcessGroupGone`) | A direct child-process spawn outside the safe-spawn seam, or a leader-only liveness or kill judgement for a child tree. |
-| Tool working directory | `clients/tool-cwd.ts` (`resolveToolCwd`) | A per-runner cwd choice (shape 40). |
+| Tool working directory and a runner's or formatter's project root | `clients/tool-cwd.ts` (`resolveToolCwd`: one marker table and config anchor per tool) | A per-runner cwd choice (shape 40), or a nearest-marker climb outside the owner (the `project-root` kernel row). |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
 
 ### Stores, caches and records
@@ -518,14 +518,14 @@ Sources: checked against `docs/fable.md`, `docs/audit1.md`,
 
 One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
 
-- Project-root rule per tool and server: missing owner; ten nearest-marker finders over seven marker vocabularies, and `resolveToolCwd` forwards the LSP root (audit-seams).
+- Project-root rule per LSP server: competing owners; runners and formatters resolve in `resolveToolCwd`, while each server's root rule stays in `clients/lsp` and `resolveToolCwd` forwards it (audit-seams).
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
 - Tool-binary resolution for LSP launch: two competing ladders; the runner resolver and the LSP launch ladder with its own negative cache (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
 - Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
-- Disk-change and writer-route fan-out: competing recorders; routes still record through their own chain or not at all (audit-seams, audit-writer-route).
+- Disk-change and writer-route fan-out: competing recorders; the classified chain's record of a call's own write (nine tool-result routes) stays apart from the writer recorder pending a maintainer verdict on its ranges, and spawned writers have no census (audit-seams, audit-writer-route).
 - Commit-gate verdict: two competing answers; the record-memo verdict and the staged read (compensating-audit; record-memo side is an open spike).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
 - Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).
@@ -632,7 +632,7 @@ npm run test:unit                     serialized unit suite
 npm run test:integration              serialized integration suite
 npm run preflight                     local merge/preflight gates
 npm run check:lockfile                lockfile consistency, plus a libc field dropped against the lock a commit records (#5207)
-npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185), and trustedDependencies vs its approvals (#6187)
+npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185), and trustedDependencies and pnpm-workspace.yaml allowBuilds vs its approvals (#6187, #6189)
 npm run changelog:check               rollup check: fragment area and shape (.changelog/README.md); check-changelog-fragments.mjs runs it standalone
 npm run docs:rule-catalogs            regenerate rule catalogs
 npm run hygiene -- --dry-run          inspect worktree/process hygiene

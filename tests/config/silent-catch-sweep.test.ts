@@ -1175,10 +1175,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 9,
-		identities: "b34b5e082d0b70b8",
+		silent: 8,
+		identities: "977535548e73835d",
 		reason: SHARP_TOOL_RESULT,
-	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507, :3731
+	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
 	"clients/runtime-turn.ts": {
 		silent: 20,
 		identities: "b4ecc1c40c2804e8",

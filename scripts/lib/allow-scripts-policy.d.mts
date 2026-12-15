@@ -21,6 +21,10 @@ export function checkAllowScriptsPolicy(
 	options?: { readPhases?: (installPath: string) => string[] | undefined },
 ): AllowScriptsProblem[];
 export function checkBunTrustPolicy(pkg: unknown): AllowScriptsProblem[];
+export function checkPnpmBuildPolicy(
+	pkg: unknown,
+	workspace: unknown,
+): AllowScriptsProblem[];
 export function formatAllowScriptsProblems(
 	problems: AllowScriptsProblem[],
 ): string;
