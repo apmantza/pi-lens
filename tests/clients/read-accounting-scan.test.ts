@@ -141,6 +141,24 @@ describe("scanFileLines matches the released split (#1649)", () => {
 		).toBe(3);
 	});
 
+	it("does not let a CR that ends chunk 1 swallow the LF that opens chunk 3", () => {
+		// Recurrence prevented (#6204 review F10): the flag that the last chunk
+		// ended in CR must clear once that chunk is judged. Left set, it made the
+		// LF opening chunk 3 the second half of a CRLF and dropped it, so the
+		// file counted one line short. Chunk 2 holds no break, so only the flag
+		// carries the CR across.
+		const bytes = Buffer.concat([
+			Buffer.alloc(CHUNK - 1, 0x61),
+			Buffer.from("\r"),
+			Buffer.alloc(CHUNK, 0x62),
+			Buffer.from("\nc"),
+		]);
+		assertParity(bytes, [[1, 3]]);
+		expect(
+			scanFileLines(fileWith(bytes), [], { count: true })?.totalLines,
+		).toBe(3);
+	});
+
 	// Recurrence prevented: wanted lines lost when their decode run is still
 	// open as the chunk ends and the chunk is refilled.
 	it("ends a run of wanted lines at the end of each chunk", () => {

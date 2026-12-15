@@ -634,7 +634,10 @@ function readLinesOrNone(filePath: string): string[] {
 	}
 }
 
-/** `splitLines` semantics, but without scanning/allocating beyond `maxLines`. */
+/**
+ * `splitLines` semantics for the first `maxLines` lines. The whole text is
+ * folded first; only the split stops early.
+ */
 function splitLinesThrough(text: string, maxLines: number): string[] {
 	if (maxLines <= 0) return [];
 	const folded = normalizeToLF(text);

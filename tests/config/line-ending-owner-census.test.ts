@@ -291,7 +291,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/review-graph/builder.ts regex x1": ANALYSIS,
 	"clients/review-graph/import-resolvers.ts regex x1": CHAR_CLASS,
 	"clients/review-graph/workspace-modules.ts regex x1": CONFIG,
-	"clients/runtime-tool-result.ts regex x1": HOST_LINES,
 	"clients/runtime-turn.ts number x1":
 		"13 bounds the English ordinal-suffix rule (11, 12, 13), not a carriage return",
 	"clients/safe-spawn.ts regex x1":

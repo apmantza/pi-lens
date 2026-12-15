@@ -70,6 +70,7 @@ import {
 	deliveredLineEvidence,
 	type ReadGuard,
 	scanFileLines,
+	splitLines,
 } from "./read-guard.js";
 import {
 	expectationFromToolInput,
@@ -2358,7 +2359,7 @@ function ownEditEvidence(
 	if (!edit.newText.endsWith("\n")) return full;
 	const certain = deliveredLineEvidence(edit.newText.slice(0, -1), edit.start);
 	try {
-		const next = nodeFs.readFileSync(filePath, "utf-8").split(/\r?\n/)[
+		const next = splitLines(nodeFs.readFileSync(filePath, "utf-8"))[
 			edit.start + certain.lineCount - 1
 		];
 		return next !== undefined && next.trim() === "" ? full : certain;

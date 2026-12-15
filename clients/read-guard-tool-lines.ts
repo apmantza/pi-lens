@@ -966,16 +966,6 @@ function resolveOldTextEdits(
 	};
 }
 
-// Canonical applied-edit keying lives beside the partial-apply seam that both
-// writes and consumes it (partial-edit-apply.ts, #1053/#2402).
-
-/**
- * Normalises an oldText string for whitespace-only differences that editors routinely
- * introduce: trailing spaces/tabs on each line are stripped, and any trailing blank
- * lines (lines that are empty after trimming) are removed from the end. CRLF is
- * normalised to LF. Returns the same string if no change was needed.
- */
-
 /**
  * Tries to fix a tab/space indentation mismatch between the model's oldText and the
  * actual file. Returns the corrected oldText if a matching variant is found, or
