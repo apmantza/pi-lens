@@ -52,6 +52,7 @@ const EXPECTED_PERMISSIONS: Record<
 			// #4291: the diff classifier reads the PR's file list.
 			scope: { contents: "read", "pull-requests": "read" },
 			smoke: { contents: "read" },
+			"git-install": { contents: "read" },
 			"npm-strict": { contents: "read" },
 			"pi-load": { contents: "read" },
 			"lsp-handshake": { contents: "read" },
