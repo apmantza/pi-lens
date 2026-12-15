@@ -58,6 +58,7 @@ import {
 	getFileDiagnosticSummaries,
 	exportWidgetState,
 	getWidgetSummary,
+	recordDeferredRunnerOutcome,
 	recordDiagnostics,
 	renderWidget,
 } from "../../clients/widget-state.js";
@@ -1778,6 +1779,63 @@ describe("round 6 (Qwen verify F5-F10 on df842b1ef5)", () => {
 		expect(row?.unconfirmedBy).toBe("typescript");
 		settleRecheck({ status: "succeeded", diagnostics: [], semantic: "none" });
 		await settle();
+	});
+
+	it("F14: a no-verdict settle keeps an answered server's row it still reports out of edit scope", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(
+			filePath,
+			Array.from({ length: 10 }, (_, i) => `const v${i} = ${i};`).join("\n") +
+				"\n",
+		);
+		cacheManager.addModifiedRange(
+			filePath,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			SESSION_ID,
+		);
+		recordDiagnostics(
+			filePath,
+			[
+				{
+					severity: "error",
+					semantic: "blocking",
+					message: "still observed blocker",
+					line: 10,
+					rule: "sg1",
+					tool: "lsp",
+					runnerId: "lsp",
+					serverId: "ast-grep",
+				} as never,
+			],
+			undefined,
+			undefined,
+			{ reason: IN_FLIGHT_REASON },
+		);
+		// Reviewer probe shape through the real seam: no-verdict settle,
+		// answered server is ast-grep, same finding still reported out of
+		// edit scope — the row must survive as the usable-verdict tail keeps it.
+		recordDeferredRunnerOutcome(filePath, "lsp", [], undefined, "keep", {
+			replaceRunnerRows: false,
+			answeredServerIds: ["ast-grep"],
+			outOfEditScope: [
+				{
+					id: "lsp:sg1",
+					message: "still observed blocker",
+					filePath,
+					line: 10,
+					column: 1,
+					severity: "error",
+					semantic: "blocking",
+					tool: "lsp",
+					rule: "sg1",
+					serverId: "ast-grep",
+				} as never,
+			],
+		});
+		const messages = summaryOf(filePath)?.diagnostics.map((d) => d.message);
+		expect(messages).toEqual(["still observed blocker"]);
 	});
 
 	it("F5: a promoted warning that moved lines stays one blocking row at the observed line", async () => {

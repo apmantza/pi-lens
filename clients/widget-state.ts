@@ -1893,10 +1893,13 @@ export function recordDeferredRunnerOutcome(
 		if (options.replaceRunnerRows === false) {
 			// Thread 4: no verdict covers these rows; only this
 			// runner's row of a server the result names as answered retires.
+			// F14: a row the run still reports out of edit scope stands,
+			// exactly as the usable-verdict tail below keeps it (D4r8K).
 			return !(
 				ownsRow(d) &&
 				d.serverId !== undefined &&
-				answered.has(d.serverId)
+				answered.has(d.serverId) &&
+				!stillObserved.has(k)
 			);
 		}
 		if (!ownsRow(d)) return true;
