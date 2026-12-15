@@ -1647,6 +1647,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	>();
 	const cappedBlockerText = new Map<string, string>();
 	/**
+	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
+	 * after a clean settle. The message no longer lists them as unresolved,
+	 * so their resolution notice is not held for the next turn end.
+	 */
+	const prunedReplayKeys = new Set<string>();
+	/**
 	 * #1622 review M2: findings the freshness gate demoted. A third tier between
 	 * blockers and advisories — not a blocker, because the cached coordinate is
 	 * untrustworthy; not an advisory, because the advisory label reads "no action
@@ -6631,6 +6637,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 											blockerParts.splice(i, 1);
 											replayedBlockers.delete(part);
 											cappedBlockerText.delete(part);
+											prunedReplayKeys.add(
+												normalizeMapKey(path.resolve(lateAuxPath)),
+											);
 										}
 									}
 								}
@@ -6922,9 +6931,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// formats them. Consumed HERE, once, so a retire is delivered exactly once
 	// (the coordinator clears its list and the line cannot re-serve).
 	const unresolvedKeys = new Set(
-		unresolvedBlockers.map((record) =>
-			normalizeMapKey(path.resolve(record.filePath)),
-		),
+		unresolvedBlockers
+			.map((record) => normalizeMapKey(path.resolve(record.filePath)))
+			.filter((key) => !prunedReplayKeys.has(key)),
 	);
 	// A file this message still lists under `Unresolved` is HELD for the next
 	// turn_end, not dropped: a retire that landed after the snapshot above

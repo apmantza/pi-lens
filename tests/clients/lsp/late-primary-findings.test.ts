@@ -678,14 +678,35 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 			expect(peekPendingLatePrimaryCoverage()[0].sessionId).toBe("session-a");
-			// Session A's turn end records under A.
+			// CR Ea6XG: B's commit-gate absorb already recorded the blocker under
+			// A, so the snapshot alone passes without A's turn end. Only A's turn
+			// end consumes A's pair and stages delivery to A. The modified range
+			// keeps A's turn end past the #4698 quiet-turn return.
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
 			await handleTurnEnd(
 				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
 			);
+			expect(
+				peekPendingLatePrimaryCoverage().some(
+					(p) => p.sessionId === "session-a",
+				),
+			).toBe(false);
 			const owned = runtime.getInlineBlockersSnapshot({
 				sessionId: "session-a",
 			});
 			expect(owned.length).toBeGreaterThan(0);
+			const staged = cacheManager.readCache<{
+				content?: string;
+				deliverTo?: string;
+			}>("turn-end-findings", env.tmpDir)?.data;
+			expect(staged?.deliverTo).toBe("session-a");
+			expect(staged?.content).toContain("borrow of moved value");
 		} finally {
 			env.cleanup();
 		}
@@ -749,16 +770,15 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			const aPair = afterForeign.find((p) => p.sessionId === "session-a");
 			expect(aPair).toBeDefined();
 			expect(aPair?.rearmCount).toBe(7);
-			// Clearing is partitioned too: judging A's snapshot under B's
-			// identity must not remove A's entry (and vice versa).
+			// CR Ea6XQ: clearing is partitioned. Clearing B's exact pair returns
+			// true and removes B, and A's entry stays the same object, so a no-op
+			// clear and a clear that drops every session's pair both fail here.
 			const bPair = afterForeign.find((p) => p.sessionId === "session-b");
 			expect(bPair).toBeDefined();
-			expect(
-				clearPendingAuxiliaryPairIfSame(bPair!) === false ||
-					peekPendingLatePrimaryCoverage().some(
-						(p) => p.sessionId === "session-a",
-					),
-			).toBe(true);
+			expect(clearPendingAuxiliaryPairIfSame(bPair!)).toBe(true);
+			const afterClear = peekPendingLatePrimaryCoverage();
+			expect(afterClear.some((p) => p.sessionId === "session-b")).toBe(false);
+			expect(afterClear.find((p) => p.sessionId === "session-a")).toBe(aPair);
 			// A's own turn end can still spend its last re-arm and keep waiting.
 			await handleTurnEnd(
 				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
@@ -1214,6 +1234,61 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain delivers the resolution notice in the message its prune removed the blocker from (#6094 CR Ea6W7)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-clean-notice-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1, the absorb, records the error before the replay snapshot;
+				// call 2, the drain, settles clean and prunes the replay part.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: lateError(), publishedAt: Date.now() }],
+					]);
+				}
+				return new Map([["rust", { diags: [], publishedAt: Date.now() }]]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			// The message no longer lists the file as unresolved, so its notice
+			// is not held for the next turn end: it rides this message.
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("Resolved this turn");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+			expect(
+				runtime.consumeResolvedBlockerFiles(() => false, {
+					sessionId: "session-a",
+				}).files,
+			).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
