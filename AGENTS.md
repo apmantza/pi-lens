@@ -522,7 +522,7 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
-- Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate and the direct-command negative cache ride the owner and the availability latch (audit-seams).
+- Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate reads the launcher's own plan (`serverLaunchPlan`) and the direct-command negative cache rides the availability latch (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
 - Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
 - Disk-change and writer-route fan-out: competing recorders; the classified chain's record of a call's own write (nine tool-result routes) stays apart from the writer recorder pending a maintainer verdict on its ranges, and spawned writers have no census (audit-seams, audit-writer-route).

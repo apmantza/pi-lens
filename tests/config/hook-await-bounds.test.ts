@@ -2536,11 +2536,13 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// awaited through single-flight before this fold; no new unbounded work
 	// joins the hook path — the count rises because the await is now explicit in
 	// this module, and the spawn carries its own host-side timeout (#2523 AC4).
-	// #5410: 33 -> 35. The covering-lane gate awaits `toolLaunchable` beside
-	// its `hasTool` loop, and the launch-presence rung awaits the installer's
-	// `findManagedToolBinary`, an `fs.access` stat. Neither spawns; both are
-	// file-system lookups with no signal to bound them by (#2523 AC4).
-	"clients/dispatch/runners/utils/runner-helpers.ts": 35,
+	// #5410: 33 -> 36. The covering-lane gate awaits `serverLaunchable`
+	// beside its `hasTool` loop, and that reads the server's launch plan by
+	// presence: the root resolver (`resolveLspServerCwd`, marker stats) and
+	// the installer's store read (`getToolPath` storeOnly, presence only since
+	// #5410 V1). Neither spawns; both are file-system lookups with no signal
+	// to bound them by (#2523 AC4).
+	"clients/dispatch/runners/utils/runner-helpers.ts": 36,
 	// #5087: the edit's re-measure plus its one default-branch read (9 in
 	// all; 10 -> 9 when the first touch took its table from the analyzer's
 	// own measure, #5443 review F6). Its awaits are the shared parser (init,

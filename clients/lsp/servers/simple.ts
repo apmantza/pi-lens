@@ -767,10 +767,10 @@ export const TomlServer: LSPServerInfo = launchedServer({
 		PriorityRoot([["pyproject.toml", "Cargo.toml", "taplo.toml"], [".git"]]),
 	),
 	launch: {
-		// #5410: the project's own `@taplo/cli` shim before PATH (the launcher
-		// tries pi-lens's release binary ahead of both), as the taplo runner's
-		// resolver and the covering-lane gate find it (trust-gated at launch).
-		candidates: (root) => nodeBinCandidates(root, "taplo"),
+		// #5410 CR4: never the project's `node_modules/.bin/taplo`. That is npm
+		// `@taplo/cli`, a build without the LSP (`taplo lsp` exits 1): the taplo
+		// runner runs it as a CLI, and the server cannot.
+		candidates: ["taplo"],
 		args: ["lsp", "stdio"],
 		managedToolId: "taplo",
 	},

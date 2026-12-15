@@ -626,7 +626,7 @@ export async function resolveAndLaunch(
 		});
 		// #5410: refusing installs is discovery-only, not no-discovery (#241).
 		// A copy already in pi-lens's own store starts, as the covering-lane
-		// gate (`toolLaunchable`) reads it; it is not project code, so no trust
+		// gate (`serverLaunchable`) reads it; it is not project code, so no trust
 		// is needed. Nothing on PATH is probed and nothing is installed; the
 		// read spawns no store shim, so `launchLSP` and its trimmed PATH run it.
 		const stored = spec.managedToolId
@@ -1160,6 +1160,31 @@ export interface LaunchField {
 	initialization?: (root: string) => InitializationConfig | undefined;
 }
 
+/** What a `launchedServer` row tries, in order, at `root`. */
+export interface ServerLaunchPlan {
+	candidates(root: string): string[];
+	managedToolId?: string;
+}
+
+/**
+ * #5410: each `launchedServer` row's plan, keyed by the row object. A config
+ * override's copy of a builtin row is another object and launches its own
+ * command, so it has no plan here.
+ */
+const serverLaunchPlans = new WeakMap<LSPServerInfo, ServerLaunchPlan>();
+
+/**
+ * The plan `server.spawn` launches from (#5410), for a caller that must answer
+ * "would this server start" without starting it: the covering-lane gate reads
+ * the same candidate list the launcher tries. `undefined` for a row with a
+ * hand-written `spawn` or a config override.
+ */
+export function serverLaunchPlan(
+	server: LSPServerInfo,
+): ServerLaunchPlan | undefined {
+	return serverLaunchPlans.get(server);
+}
+
 /**
  * A definition with a declarative `launch` in place of `spawn` (#277). The
  * returned row has no `launch` key, so every `LSPServerInfo` consumer, and a
@@ -1169,13 +1194,19 @@ export function launchedServer(
 	def: Omit<LSPServerInfo, "spawn"> & { launch: LaunchField },
 ): LSPServerInfo {
 	const { launch, ...info } = def;
-	return {
+	const plan: ServerLaunchPlan = {
+		candidates: (root) =>
+			typeof launch.candidates === "function"
+				? launch.candidates(root)
+				: [...launch.candidates],
+		...(launch.managedToolId !== undefined && {
+			managedToolId: launch.managedToolId,
+		}),
+	};
+	const row: LSPServerInfo = {
 		...info,
 		async spawn(root, options) {
-			const candidates =
-				typeof launch.candidates === "function"
-					? launch.candidates(root)
-					: [...launch.candidates];
+			const candidates = plan.candidates(root);
 			// A throw below must not leave the previous attempt's record standing.
 			noteLspLaunchNotFound(info.id, info.name, []);
 			// #6051: a launch that outlives the service must not publish into the
@@ -1208,6 +1239,8 @@ export function launchedServer(
 				: { ...launched, initialization };
 		},
 	};
+	serverLaunchPlans.set(row, plan);
+	return row;
 }
 
 interface InteractiveServerSpec {

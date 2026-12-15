@@ -1,10 +1,15 @@
 /**
  * #5410: the covering-lane gate of the taplo and shellcheck runners asks the
- * question the LSP launcher answers. The `toml` and `bash` servers launch
- * through the managed ladder (pi-lens's own install, the project's
- * `node_modules/.bin`, then PATH), so a managed-only server starts; the gate
- * used to probe PATH alone (`DispatchContext.hasTool`), read that server as
- * absent, and the CLI runner never deferred to it (duplicate findings).
+ * question the LSP launcher answers, from the server row's own launch plan
+ * (`serverLaunchPlan`) at the server's root: the managed release binary, the
+ * row's candidates (bash: the root's `node_modules/.bin`, then PATH; toml:
+ * PATH only), then pi-lens's store. The gate used to probe PATH alone
+ * (`DispatchContext.hasTool`), read a managed-only server as absent, and the
+ * CLI runner never deferred to it (duplicate findings). Round 3 (CR1, CR2):
+ * a gate with its own ladder (venv dirs, an ancestor walk, a project taplo)
+ * read servers the launcher never starts, so the CLI was skipped for a
+ * server that never ran (TOML findings lost wherever npm `@taplo/cli` is a
+ * devDependency).
  *
  * Driven through the real runners, the real `hasTool`
  * (`checkToolAvailability`), the real owner resolver and the real trust seam.
@@ -18,11 +23,17 @@
  */
 
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { checkToolAvailability } from "../../../../clients/dispatch/dispatcher.js";
 import { resetDispatchAvailabilityState } from "../../../../clients/dispatch/runners/utils/runner-helpers.js";
 import { getGlobalPiLensDir } from "../../../../clients/file-utils.js";
+import { isUnderDir } from "../../../../clients/path-utils.js";
+import {
+	initLSPConfig,
+	resetLSPConfigStateForTests,
+} from "../../../../clients/lsp/config.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -61,14 +72,19 @@ vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-/** A file the doubled child treats as the binary, in every launcher spelling. */
+/**
+ * A file the doubled child treats as the binary, in every launcher spelling.
+ * Its body exits 1 on `lsp`, as npm `@taplo/cli` does: the gate reads presence
+ * from the launcher's candidates, and nothing here answers every argv (the r1
+ * to r3 agreement cells read AGREE through a stub that did).
+ */
 function plant(dir: string, bin: string): void {
 	fs.mkdirSync(dir, { recursive: true });
 	const names =
 		process.platform === "win32" ? [bin, `${bin}.cmd`, `${bin}.exe`] : [bin];
 	for (const name of names) {
 		const file = path.join(dir, name);
-		fs.writeFileSync(file, "#!/bin/sh\n");
+		fs.writeFileSync(file, '#!/bin/sh\n[ "$1" = lsp ] && exit 1\nexit 0\n');
 		fs.chmodSync(file, 0o755);
 	}
 }
@@ -126,11 +142,12 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		)) as { status: string; skipReason?: string };
 	}
 
-	async function runShellcheck(): Promise<{
+	async function runShellcheck(dir = env.tmpDir): Promise<{
 		status: string;
 		skipReason?: string;
 	}> {
-		const file = path.join(env.tmpDir, "run.sh");
+		fs.mkdirSync(dir, { recursive: true });
+		const file = path.join(dir, "run.sh");
 		fs.writeFileSync(file, "echo ok\n");
 		const runner = (
 			await import("../../../../clients/dispatch/runners/shellcheck.js")
@@ -151,15 +168,24 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(spawnCalls).toEqual([]);
 	});
 
-	it("taplo defers to a toml server in the trusted project's node_modules/.bin", async () => {
+	// CR1: the project's taplo is npm `@taplo/cli`, which has no LSP. The toml
+	// server never launches it, so the CLI keeps the file, as on master.
+	it("taplo runs when the trusted project's only taplo is its node_modules/.bin CLI", async () => {
 		plant(path.join(env.tmpDir, "node_modules", ".bin"), "taplo");
 		const out = await runTaplo();
-		expect(out.skipReason).toBe("covered-by-primary");
+		expect(out.skipReason).not.toBe("covered-by-primary");
 	});
 
-	it("taplo runs when the project's server is refused by trust (the launcher refuses it too)", async () => {
-		setProjectTrustState("untrusted");
-		plant(path.join(env.tmpDir, "node_modules", ".bin"), "taplo");
+	// CR2 (a): the launcher reads no venv.
+	it("taplo runs when its only taplo sits in the project's .venv", async () => {
+		plant(
+			path.join(
+				env.tmpDir,
+				".venv",
+				process.platform === "win32" ? "Scripts" : "bin",
+			),
+			"taplo",
+		);
 		const out = await runTaplo();
 		expect(out.skipReason).not.toBe("covered-by-primary");
 	});
@@ -188,6 +214,25 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		}
 	});
 
+	// A config override's copy of the toml row launches its own command, not
+	// the builtin's plan, so a taplo on PATH says nothing about that server.
+	it("taplo runs when lsp.serverOverrides.toml.command replaces the toml server", async () => {
+		plant(pathDir, "taplo");
+		fs.writeFileSync(
+			path.join(env.tmpDir, ".pi-lens.json"),
+			JSON.stringify({
+				lsp: { serverOverrides: { toml: { command: "my-toml-lsp" } } },
+			}),
+		);
+		await initLSPConfig(env.tmpDir);
+		try {
+			const out = await runTaplo();
+			expect(out.skipReason).not.toBe("covered-by-primary");
+		} finally {
+			resetLSPConfigStateForTests();
+		}
+	});
+
 	it("taplo runs when no toml server is reachable anywhere", async () => {
 		const out = await runTaplo();
 		expect(out.skipReason).not.toBe("covered-by-primary");
@@ -200,11 +245,59 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(out.skipReason).toBe("covered-by-primary");
 	});
 
+	it("shellcheck defers to a bash server in the trusted root's node_modules/.bin", async () => {
+		plant(
+			path.join(env.tmpDir, "node_modules", ".bin"),
+			"bash-language-server",
+		);
+		plant(pathDir, "shellcheck");
+		const out = await runShellcheck();
+		expect(out.skipReason).toBe("covered-by-primary");
+	});
+
+	it("shellcheck runs when the root's bash server is refused by trust (the launcher refuses it too)", async () => {
+		setProjectTrustState("untrusted");
+		plant(
+			path.join(env.tmpDir, "node_modules", ".bin"),
+			"bash-language-server",
+		);
+		plant(pathDir, "shellcheck");
+		const out = await runShellcheck();
+		expect(out.skipReason).not.toBe("covered-by-primary");
+	});
+
+	// CR2 (b): a monorepo package (its own package.json) is the bash server's
+	// root, and the launcher tries only that root's node_modules/.bin, so a
+	// copy hoisted to the repository root never starts.
+	it("shellcheck runs when the bash server is hoisted above the package that roots the server", async () => {
+		plant(
+			path.join(env.tmpDir, "node_modules", ".bin"),
+			"bash-language-server",
+		);
+		plant(pathDir, "shellcheck");
+		const pkg = path.join(env.tmpDir, "packages", "a");
+		fs.mkdirSync(pkg, { recursive: true });
+		fs.writeFileSync(path.join(pkg, "package.json"), "{}\n");
+		const out = await runShellcheck(pkg);
+		expect(out.skipReason).not.toBe("covered-by-primary");
+	});
+
 	it("shellcheck defers to a bash server found only on PATH", async () => {
 		plant(pathDir, "bash-language-server");
 		plant(pathDir, "shellcheck");
 		const out = await runShellcheck();
 		expect(out.skipReason).toBe("covered-by-primary");
+	});
+
+	// The registry gives a file in a host `pi-agent-*` staging dir no root, so
+	// no server starts there, whatever is installed.
+	it("shellcheck runs for a file the registry gives no server root", async () => {
+		plant(pathDir, "bash-language-server");
+		plant(pathDir, "shellcheck");
+		// A `pi-agent-*` segment anywhere below the OS temp root is staging.
+		expect(isUnderDir(env.tmpDir, os.tmpdir())).toBe(true);
+		const out = await runShellcheck(path.join(env.tmpDir, "pi-agent-5410"));
+		expect(out.skipReason).not.toBe("covered-by-primary");
 	});
 
 	it("shellcheck runs when no bash server is reachable anywhere", async () => {

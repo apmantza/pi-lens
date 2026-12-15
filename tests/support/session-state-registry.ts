@@ -2701,8 +2701,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
-	// 2 to server-launch.ts and 2 to server-roots.ts.
-	"lsp/server-launch.ts": 2,
+	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 2 -> 3 for
+	// `serverLaunchPlans`, filled once per `launchedServer` row at import and
+	// never written after, so it is an import-time constant (no reset).
+	"lsp/server-launch.ts": 3,
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,

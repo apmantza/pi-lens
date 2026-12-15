@@ -35,12 +35,12 @@ export interface ServerRunnerCoverFact {
 	 */
 	gateCommands: readonly string[];
 	/**
-	 * Registry tool ids the server itself launches through the managed ladder
-	 * (#5410). The gate asks the owner resolver, which finds a managed or
-	 * project-local server as the launcher does; a PATH-only probe of these
-	 * read a managed server as absent, so the runner never deferred to it.
+	 * The gate is the server's own launch (#5410): the lane opens only where
+	 * the row's launch plan would start it, read by presence from the same
+	 * candidates and pi-lens store the launcher tries. A PATH-only
+	 * probe read a managed server as absent, so the runner never deferred.
 	 */
-	launchToolIds?: readonly string[];
+	gatedByLaunch?: true;
 }
 
 export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
@@ -52,12 +52,9 @@ export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
 		{
 			runnerIds: ["shellcheck"],
 			gateCommands: [],
-			launchToolIds: ["bash-language-server"],
+			gatedByLaunch: true,
 		},
 	],
 	["shuck", { runnerIds: ["shellcheck"], gateCommands: ["shuck"] }],
-	[
-		"toml",
-		{ runnerIds: ["taplo"], gateCommands: [], launchToolIds: ["taplo"] },
-	],
+	["toml", { runnerIds: ["taplo"], gateCommands: [], gatedByLaunch: true }],
 ]);
