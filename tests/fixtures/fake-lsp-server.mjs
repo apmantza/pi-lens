@@ -1567,7 +1567,13 @@ function handle(raw) {
 			id: data.id,
 			result: {
 				capabilities: {
-					textDocumentSync: {
+					// #6173: `FAKE_LSP_SYNC_BARE_NUMBER=1` advertises the legacy bare
+					// number shape (`textDocumentSync: 1`, fallow-lsp's), which cannot
+					// express save options at all.
+					textDocumentSync:
+						process.env.FAKE_LSP_SYNC_BARE_NUMBER === "1"
+							? 1
+							: {
 						openClose: true,
 						// #1669 review F5: only advertise a non-default sync kind when
 						// asked, so the bulk of the integration tests stay on Full — the

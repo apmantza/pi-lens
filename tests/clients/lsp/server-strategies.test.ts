@@ -95,6 +95,27 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 	// records a publish. (fsharp left this list in #6050: its reason was a
 	// missing initialization option, #5916, and with it the publish lands at
 	// about 2 s, see below.)
+	// #6173: fallow-lsp publishes only on open and on didSave, never on
+	// didChange (raw probe: didChange silent 3 s, didSave publishes at the
+	// current version in 577-600 ms). Round 2: its row moves exactly one
+	// field off the default, `changeAnsweredOnSave` (the save publish answers
+	// the change's own send; negotiation permission only). It must NOT carry
+	// `rescansOnSave`: that #3482 trait counts the save as an ADDITIONAL
+	// publication, which withholds fallow's answer behind a mark expecting 2.
+	it("marks fallow changeAnsweredOnSave, never rescansOnSave (#6173)", () => {
+		expect(getStrategy("fallow")).toEqual({
+			...defaults,
+			seedFirstPush: true,
+			changeAnsweredOnSave: true,
+		});
+	});
+
+	it("resets both save traits on a fallow command override (#6173)", () => {
+		const override = getStrategy("fallow", "override");
+		expect(override.changeAnsweredOnSave).toBeUndefined();
+		expect(override.rescansOnSave).toBeUndefined();
+	});
+
 	it("gives expert/vue no strategy entry at all", () => {
 		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);
