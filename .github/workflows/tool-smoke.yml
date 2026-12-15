@@ -951,21 +951,23 @@ jobs:
           XDG_CONFIG_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.config
           XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
           PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
+          TMPDIR: ${{ runner.temp }}/pi-lens-budgets-home/tmp
         run: |
           set -o pipefail
-          mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm"
+          mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
           node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log"
 
-      # #4358: save the tool tree once every `--install` layer above has run.
-      # The key is first-wins for the week, so a tree saved after an early red
-      # layer (the later layers skipped, their tools never installed) would be
-      # restored all week and re-download the rest each night. A red layer that
-      # still let the last install step run saves a complete tree, so the gate
-      # is that step's outcome, not the job's. Skipped on an exact hit, and on
-      # a cancel, which can leave a half-written tree. A save problem never
-      # reds the job.
+      # #4358 / #6164 F1: save the tool tree only when EVERY `--install` step
+      # above succeeded. The key is first-wins for the week, so a tree saved
+      # after an early red layer (later layers skipped, their tools never
+      # installed) or a failed `--install` step would be restored all week and
+      # re-download the rest each night. Checking `outcome == 'success'` on
+      # every `--install` step admits only the complete-tree state and refuses
+      # any failed, skipped, or unknown outcome — even when the final install
+      # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
+      # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.lsp_budgets.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:

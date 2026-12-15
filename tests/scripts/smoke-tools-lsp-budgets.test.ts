@@ -1011,11 +1011,16 @@ describe("tool-smoke workflow budget step", () => {
 		const budgetStep = steps[idx("lsp_budgets")] as {
 			"continue-on-error"?: unknown;
 			env?: Record<string, string>;
+			run?: string;
 		};
 		expect(idx("lsp_budgets")).toBeGreaterThan(idx("evaluated_floor"));
 		expect(budgetStep["continue-on-error"]).toBeUndefined();
 		expect(budgetStep.env?.HOME).toContain("pi-lens-budgets-home");
 		expect(budgetStep.env?.XDG_CACHE_HOME).toContain("pi-lens-budgets-home");
+		expect(budgetStep.env?.TMPDIR).toBe(
+			"${{ runner.temp }}/pi-lens-budgets-home/tmp",
+		);
+		expect(budgetStep.run).toContain('"$TMPDIR"');
 		// No npm_* env key: workflow env may not set npm config (#5420); the
 		// HOME pin above is what moves npm's cache (~/.npm) into the scratch.
 		expect(budgetStep.env?.npm_config_cache).toBeUndefined();
