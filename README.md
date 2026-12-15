@@ -246,7 +246,7 @@ Thanks goes to these wonderful people:
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/MzaGuille"><img src="https://avatars.githubusercontent.com/u/151482698?v=4" width="100px;" alt=""/><br /><sub><b>Mza.Guille</b></sub></a><br /><a href="#bug-MzaGuille" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="http://jasonrimmer.com/"><img src="https://avatars.githubusercontent.com/u/629?v=4" width="100px;" alt=""/><br /><sub><b>Jason Rimmer</b></sub></a><br /><a href="#bug-jrimmer" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/ArthurHeymans"><img src="https://avatars.githubusercontent.com/u/15137817?v=4" width="100px;" alt=""/><br /><sub><b>Arthur Heymans</b></sub></a><br /><a href="#ideas-ArthurHeymans" title="Ideas & Planning">🤔</a></td>
-      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Blue-B"><img src="https://avatars.githubusercontent.com/u/55532956?v=4" width="100px;" alt=""/><br /><sub><b>Blue-B</b></sub></a><br /><a href="#bug-Blue-B" title="Bug reports">🐛</a> <a href="#ideas-Blue-B" title="Ideas & Planning">🤔</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/Blue-B"><img src="https://avatars.githubusercontent.com/u/55532956?v=4" width="100px;" alt=""/><br /><sub><b>Blue-B</b></sub></a><br /><a href="#bug-Blue-B" title="Bug reports">🐛</a> <a href="#ideas-Blue-B" title="Ideas & Planning">🤔</a> <a href="#code-Blue-B" title="Code">💻</a></td>
     </tr>
     <tr>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/bisko"><img src="https://avatars.githubusercontent.com/u/184938?v=4" width="100px;" alt=""/><br /><sub><b>Biser Perchinkov</b></sub></a><br /><a href="#bug-bisko" title="Bug reports">🐛</a></td>
@@ -468,6 +468,14 @@ Thanks goes to these wonderful people:
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/Slach"><img src="https://avatars.githubusercontent.com/u/105560?v=4" width="100px;" alt=""/><br /><sub><b>Eugene Klimov</b></sub></a><br /><a href="#bug-Slach" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/micahlt"><img src="https://avatars.githubusercontent.com/u/28816297?v=4" width="100px;" alt=""/><br /><sub><b>Micah Lindley</b></sub></a><br /><a href="#bug-micahlt" title="Bug reports">🐛</a></td>
       <td align="center" valign="top" width="14.28%"><a href="https://github.com/mystery4f"><img src="https://avatars.githubusercontent.com/u/40482524?v=4" width="100px;" alt=""/><br /><sub><b>mystery4f</b></sub></a><br /><a href="#bug-mystery4f" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/kalaso"><img src="https://avatars.githubusercontent.com/u/70260354?v=4" width="100px;" alt=""/><br /><sub><b>kalaso</b></sub></a><br /><a href="#code-kalaso" title="Code">💻</a> <a href="#bug-kalaso" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/adhirajdevtiwari"><img src="https://avatars.githubusercontent.com/u/178998544?v=4" width="100px;" alt=""/><br /><sub><b>Adhiraj Dev Tiwari</b></sub></a><br /><a href="#code-adhirajdevtiwari" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/DuanZGit"><img src="https://avatars.githubusercontent.com/u/110448497?v=4" width="100px;" alt=""/><br /><sub><b>DuanZGit</b></sub></a><br /><a href="#code-DuanZGit" title="Code">💻</a> <a href="#bug-DuanZGit" title="Bug reports">🐛</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/patrickab"><img src="https://avatars.githubusercontent.com/u/82589835?v=4" width="100px;" alt=""/><br /><sub><b>patrickab</b></sub></a><br /><a href="#code-patrickab" title="Code">💻</a></td>
+    </tr>
+    <tr>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/alblez"><img src="https://avatars.githubusercontent.com/u/914199?v=4" width="100px;" alt=""/><br /><sub><b>alberto</b></sub></a><br /><a href="#code-alblez" title="Code">💻</a></td>
+      <td align="center" valign="top" width="14.28%"><a href="https://github.com/carlosvillu"><img src="https://avatars.githubusercontent.com/u/179462?v=4" width="100px;" alt=""/><br /><sub><b>Carlos Villuendas Zambrana</b></sub></a><br /><a href="#code-carlosvillu" title="Code">💻</a></td>
     </tr>
   </tbody>
 </table>
