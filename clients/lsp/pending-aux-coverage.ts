@@ -469,6 +469,13 @@ export function restorePendingAuxiliaryPair(
 	pair: PendingAuxCoverageEntry,
 ): void {
 	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	// CR fn: the producing session may have re-marked a NEWER pair for this
+	// key while the draining turn awaited its probe. Restoring the drained
+	// snapshot over it would resurrect the old baseline and re-arm count
+	// (the same hazard `clearPendingAuxiliaryPairIfMarkedAt` guards on the
+	// clear path). Restore only when the key holds no replacement.
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return;
 	pending.delete(key);
 	const evicted = pending.set(key, pair);
 	capEvictedCount += evicted.length;

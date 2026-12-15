@@ -7551,9 +7551,17 @@ export class LSPService {
 							? Math.min(remaining, options.maxClientWaitMs)
 							: remaining;
 					if (waitMs > 0)
-						await new Promise<void>((resolve) => {
-							setTimeout(resolve, waitMs);
-						});
+						// CR fW: Escape must end this wait, not the grace expiry.
+						// `untilAborted` is the file's abort-aware sleep (the
+						// warmup backoff above uses the same shape).
+						await untilAborted(
+							new Promise<void>((resolve) => {
+								const timer = setTimeout(resolve, waitMs);
+								timer.unref?.();
+							}),
+							touchAbortSignal,
+						);
+					if (touchAbortSignal?.aborted === true) break;
 				}
 			}
 			const progressPrimaryServerIds = spawned

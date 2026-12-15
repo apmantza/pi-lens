@@ -42,6 +42,7 @@ import {
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
@@ -206,6 +207,47 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(again?.diags ?? []).toEqual([
 			expect.objectContaining({ code: "FAKE6094" }),
 		]);
+	}, 30_000);
+
+	it("an abort during the progress-begin window wait ends the touch promptly (#6094 CR fW)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_BEGIN_MS: "700",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
+		});
+		const warmDeadline = Date.now() + 15_000;
+		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < warmDeadline) {
+			warmed = await touch(filePath, CLEAN);
+			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(warmed?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+		fs.writeFileSync(filePath, DIRTY);
+		const controller = new AbortController();
+		setAmbientAbortSignal(controller.signal);
+		const abortTimer = setTimeout(() => controller.abort(), 250);
+		const started = Date.now();
+		let result: Awaited<ReturnType<typeof touch>> | undefined;
+		try {
+			result = await service.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				waitOutProgressBeginWindow: true,
+			});
+		} finally {
+			clearTimeout(abortTimer);
+			setAmbientAbortSignal(undefined);
+		}
+		const elapsed = Date.now() - started;
+		expect(result).toBeDefined();
+		// The window remainder is up to the 1500 ms grace; the abort at ~250 ms
+		// must end the touch well before it expires.
+		expect(elapsed).toBeLessThan(1100);
 	}, 30_000);
 
 	it("a server that never sends progress keeps its measured clean (#6094 inverse)", async () => {
@@ -698,6 +740,63 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					(p) => p.sessionId === "session-a",
 				),
 			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a foreign drain does not overwrite the owner's newer pair marked during its probe (#6094 CR fn)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-restore-race-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			const newerMarkedAt = Date.now() - 100;
+			// The drain's probe await is the interleaving point: the turn-end
+			// absorb probes first (call 1, still waiting), then the drain probes
+			// (call 2) — and session A's collecting touch re-marks its pair
+			// (newer baseline) while B's drain waits on that probe.
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 2)
+					(markPendingLatePrimaryCoverage as any)(
+						file,
+						["rust"],
+						newerMarkedAt,
+						undefined,
+						"session-a",
+					);
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBeDefined();
+			expect(aPair?.markedAtMs).toBe(newerMarkedAt);
+			expect(aPair?.rearmCount).not.toBe(7);
 		} finally {
 			env.cleanup();
 		}
