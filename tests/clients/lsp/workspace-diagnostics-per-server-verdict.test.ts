@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	cacheKeyFor,
+	loadWorkspaceDiagnosticsCache,
+} from "../../../clients/lsp/workspace-diagnostics-cache.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 vi.mock("../../../clients/lsp/client.js", () => ({
@@ -93,7 +97,14 @@ describe("#1549 workspace sweep per-server verdict", () => {
 		expect(result.diagnostics).toEqual([]);
 
 		// A timed-out result is never persisted, so a later sweep asks again
-		// instead of replaying this empty answer as a confirmed clean.
+		// instead of replaying this empty answer as a confirmed clean. Assert
+		// the persisted cache directly: this fixture has no project snapshot,
+		// so cache replay is not imports-eligible and a second touch would
+		// happen even if the result had been (incorrectly) admitted — the
+		// touch count alone cannot detect incorrect admission (CodeRabbit).
+		expect(
+			loadWorkspaceDiagnosticsCache(root)?.entries[cacheKeyFor(filePath)],
+		).toBeUndefined();
 		await service.runWorkspaceDiagnostics(root, { files: [filePath] });
 		expect(touchFile.mock.calls.length).toBeGreaterThanOrEqual(2);
 	});
