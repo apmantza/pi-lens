@@ -51,7 +51,9 @@
  * at call time, so a replaced runtime or cache manager is picked up without
  * re-registration — the same live-getter discipline the read bridge uses.
  */
+import type { CacheManager } from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { readFileContent } from "./dispatch/runners/utils.js";
 import {
 	classifyBridgeMutation,
 	isValidRange,
@@ -67,7 +69,8 @@ import {
 	rebindableProcessBridgeDeps,
 	registerProcessBridge,
 } from "./process-bridge.js";
-import { recordDroppedRead } from "./session-scope.js";
+import type { RuntimeCoordinator } from "./runtime-coordinator.js";
+import { type LineageHandle, recordDroppedRead } from "./session-scope.js";
 import { publishFormatQueued } from "./format-events-publish.js";
 
 /** Stable Symbol key — identical across module reloads in the same process. */
@@ -390,8 +393,16 @@ function rejectedOutcome(
  *   before writing (`retireChangedAuthorshipBeforeDrain`, #4131). Its bytes
  *   are pi-lens's, not the agent's, so a fix run never captures them: its own
  *   fixer's restore is still running when the drain records what it changed.
+ * - `pipeline`: the in-band pipeline that a write's `tool_result` dispatched
+ *   rewrote another file (format, autofix, a whole-package fixer). The bytes
+ *   landed whatever session reads them next, so the receipt and the handled
+ *   mark land as an agent's do. They are pi-lens's, so no fix-run capture.
+ *   No read-guard stamp: the dispatch that wrote them re-stamps its changed
+ *   files under its own authority (`dispatchPipelineAnalysis`). No deferred
+ *   pass (`recordPiLensWrite` offers no `deferMutation`): the pipeline was
+ *   the pass.
  */
-export type MutationWriter = "agent" | "drain";
+export type MutationWriter = "agent" | "drain" | "pipeline";
 
 export interface MutationRecordOptions {
 	/**
@@ -445,13 +456,15 @@ function stampLiveMutation(
 	}
 	// #3677: resolve the foreign epoch BEFORE either consumer sees it, so the
 	// `Math.max` merge of the deferred queue never gets a value this scope
-	// cannot hold. A dead session's replay was dropped above, unresolved.
-	const stamp = sessionLive
-		? resolveReadGuardBranchEpoch(
-				entry.readGuardBranchEpoch,
-				runtime.readGuard.currentBranchEpoch,
-			)
-		: undefined;
+	// cannot hold. A dead session's replay was dropped above, unresolved. A
+	// `pipeline` writer feeds neither consumer, so it reads no guard.
+	const stamp =
+		sessionLive && ctx.writer !== "pipeline"
+			? resolveReadGuardBranchEpoch(
+					entry.readGuardBranchEpoch,
+					runtime.readGuard.currentBranchEpoch,
+				)
+			: undefined;
 	// 1. Staleness stamp: the file changed under pi-lens, so a later edit is
 	//    judged by read coverage rather than by this write.
 	if (sessionLive && stampReadGuard)
@@ -619,7 +632,9 @@ function runMutationBookkeeping(
 	ctx: MutationBookkeepingContext,
 	queued: Array<"autofix" | "format">,
 ): boolean {
-	const stampReadGuard = ctx.deps.shouldStampReadGuard?.() ?? true;
+	// A `pipeline` writer's dispatch stamps its own changed files.
+	const stampReadGuard =
+		ctx.writer !== "pipeline" && (ctx.deps.shouldStampReadGuard?.() ?? true);
 	const { sessionLive, stamp } = stampLiveMutation(ctx, stampReadGuard);
 	applyTurnAndChangeLog(ctx, sessionLive);
 	runStage(ctx, "deferral", () =>
@@ -740,6 +755,77 @@ function runAdmittedMutation(
 	return accepted
 		? { recorded: true, accepted: true, queued }
 		: { recorded: true, accepted: false, reason: "stale-lineage", queued };
+}
+
+/**
+ * #5551: a file pi-lens itself rewrote, recorded through the one body. The
+ * agent_end drain records as the `drain` writer and the in-band pipeline as
+ * the `pipeline` writer ({@link MutationWriter}); this builds the deps from
+ * the coordinator and the cache, so neither caller copies them.
+ *
+ * The whole file is the range, read once here: an unreadable file counts
+ * one line and reports no import change. The runtime view has no
+ * `deferMutation`, so a pi-lens write queues no further pass.
+ */
+export function recordPiLensWrite(args: {
+	writer: "drain" | "pipeline";
+	runtime: RuntimeCoordinator;
+	cacheManager: CacheManager;
+	session: LineageHandle;
+	filePath: string;
+	/** The turn-state cwd, which the change-log row is appended in. */
+	turnStateCwd: string;
+	source: ProjectChangeSource;
+	/** #4943: the session that owns the records. */
+	sessionId: string | undefined;
+	/** A drain's record: the epoch its write was queued at (#3521). */
+	queuedAt?: { readGuardBranchEpoch: number };
+	getFlag: (name: string, filePath?: string) => unknown;
+	dbg: (msg: string) => void;
+}): MutationRecordOutcome {
+	const { runtime, filePath } = args;
+	const content = readFileContent(filePath);
+	return recordMutationOutcome(
+		{
+			filePath,
+			kind: "write",
+			importsChanged: content !== undefined && /^import\s/m.test(content),
+			// The producer name a drain's dropped credit is counted under
+			// (`deferred-<source>`, #3611 F1).
+			consumer:
+				args.writer === "drain" ? `deferred-${args.source}` : args.source,
+			lineage: args.session,
+			...args.queuedAt,
+			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
+		},
+		{
+			getRuntime: () => ({
+				turnIndex: runtime.turnIndex,
+				telemetrySessionId: runtime.telemetrySessionId,
+				// Read only once the seam found the session live: a replaced
+				// session's guard must not be created for it (#3528).
+				get readGuard() {
+					return runtime.readGuardFor(args.sessionId);
+				},
+				recordProjectMutation: (mutation) =>
+					(runtime as Partial<RuntimeCoordinator>).recordProjectMutation?.call(
+						runtime,
+						mutation,
+					),
+			}),
+			getCacheManager: () => args.cacheManager,
+			getProjectRoot: () => args.turnStateCwd,
+			getDispatchCwd: () => args.turnStateCwd,
+			countFileLines: () =>
+				content === undefined ? 1 : content.split("\n").length,
+			// Both writers rewrite only a file a recorded write dispatched or
+			// queued, and an adopted root runs neither (its writers are off).
+			isRecordable: () => true,
+			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
+			dbg: args.dbg,
+		},
+		{ writer: args.writer, source: args.source },
+	);
 }
 
 /**
