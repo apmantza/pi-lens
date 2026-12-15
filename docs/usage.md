@@ -233,6 +233,9 @@ loads no pi-lens skills. To install from git, run
 > (maintainers: see CONTRIBUTING.md "Lifecycle-script approvals"). Installing from a git source (`pi install
 > git:...` / `pi update --extension git:...`) may similarly prompt for
 > git-dependency approval; accept it to let the `prepare` build step run.
+> With Bun as pi's package manager, a git install reads pi-lens's own
+> `trustedDependencies`, which lists the same approved packages, so no
+> extra step is needed.
 
 #### Android and Termux fallback
 

@@ -204,6 +204,11 @@
 		"fsevents@2.3.3": false,
 		"protobufjs@7.6.6": true
 	},
+	"trustedDependencies": [
+		"@ast-grep/cli",
+		"esbuild",
+		"protobufjs"
+	],
 	"overrides": {
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"
