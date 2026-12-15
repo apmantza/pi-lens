@@ -829,104 +829,141 @@ describe("an own edit's stated text folds like the host's on a lone-CR file (#61
 		},
 	);
 
+	// The own-edit flow of #6204 review F8, driven through handleToolCall and
+	// handleToolResult: a whole read through pi's read tool (so line 2 is
+	// covered), then an own edit that writes `newText` over line 2. The host
+	// then writes the file as `diskAfter`. Returns the spy on the read record
+	// the own-edit result pushed.
+	async function ownEditRecord(
+		eol: string,
+		newText: string,
+		diskAfter: string,
+	) {
+		const env = setupTestEnvironment("pi-lens-6204-own-edit-");
+		try {
+			const filePath = createTempFile(
+				env.tmpDir,
+				"src/f.ts",
+				`${["l1", "l2", "l3", "l4"].join(eol)}${eol}`,
+			);
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const call = (event: {
+				toolName: string;
+				toolCallId: string;
+				input: Record<string, unknown>;
+			}) =>
+				runHandlerExpectingNoThrow(() =>
+					handleToolCall(
+						baseDeps({ runtime, ctx: { cwd: env.tmpDir }, event }),
+					),
+				) as Promise<{ block?: boolean; reason?: string } | undefined>;
+			const resultFor = (
+				toolName: string,
+				toolCallId: string,
+				input: Record<string, unknown>,
+				content: unknown,
+			) =>
+				handleToolResult({
+					event: { toolName, toolCallId, input, content },
+					getFlag: () => false,
+					dbg: () => {},
+					runtime,
+					cacheManager: new CacheManager(false),
+					resetLSPService: () => {},
+					readGuard: runtime.readGuard,
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+				} as unknown as Parameters<typeof handleToolResult>[0]);
+			const readInput = { path: filePath };
+			await call({ toolName: "read", toolCallId: "read-1", input: readInput });
+			const delivered = await createReadToolDefinition(env.tmpDir).execute(
+				"read-1",
+				readInput,
+				undefined,
+				undefined,
+				{ cwd: env.tmpDir } as never,
+			);
+			await resultFor("read", "read-1", readInput, delivered.content);
+			const input = {
+				path: filePath,
+				edits: [{ range: { start: { line: 2 }, end: { line: 2 } }, newText }],
+			};
+			const verdict = await call({
+				toolName: "edit",
+				toolCallId: "edit-1",
+				input,
+			});
+			expect(verdict?.block).toBeUndefined();
+			fs.writeFileSync(filePath, diskAfter);
+			const recordRead = vi.spyOn(runtime.readGuard, "recordRead");
+			await resultFor("edit", "edit-1", input, [{ type: "text", text: "ok" }]);
+			return { filePath, recordRead };
+		} finally {
+			env.cleanup();
+		}
+	}
+
 	// Recurrence prevented (#6204 review F8): ownEditEvidence read the line after
 	// the edit from the disk with split(/\r?\n/), host space, while the stated
 	// newText folds through splitLines. On a lone-CR file that lookup missed, so
 	// the empty line after the edit's own terminator, which the LF and CRLF twins
-	// credit, was dropped. Driven through handleToolCall and handleToolResult.
+	// credit, was dropped.
 	it.each(ENDINGS)(
 		"credits an own edit's trailing empty line on a %s file",
 		async (_name, eol) => {
-			const env = setupTestEnvironment("pi-lens-6204-own-edit-");
-			try {
-				const filePath = createTempFile(
-					env.tmpDir,
-					"src/f.ts",
-					`${["l1", "l2", "l3", "l4"].join(eol)}${eol}`,
-				);
-				const runtime = new RuntimeCoordinator();
-				runtime.projectRoot = env.tmpDir;
-				const call = (event: {
-					toolName: string;
-					toolCallId: string;
-					input: Record<string, unknown>;
-				}) =>
-					runHandlerExpectingNoThrow(() =>
-						handleToolCall(
-							baseDeps({ runtime, ctx: { cwd: env.tmpDir }, event }),
-						),
-					) as Promise<{ block?: boolean; reason?: string } | undefined>;
-				const resultFor = (
-					toolName: string,
-					toolCallId: string,
-					input: Record<string, unknown>,
-					content: unknown,
-				) =>
-					handleToolResult({
-						event: { toolName, toolCallId, input, content },
-						getFlag: () => false,
-						dbg: () => {},
-						runtime,
-						cacheManager: new CacheManager(false),
-						resetLSPService: () => {},
-						readGuard: runtime.readGuard,
-						agentBehaviorRecord: () => [],
-						formatBehaviorWarnings: () => "",
-					} as unknown as Parameters<typeof handleToolResult>[0]);
-				// A whole read through pi's own read tool, so line 2 is covered.
-				const readInput = { path: filePath };
-				await call({
-					toolName: "read",
-					toolCallId: "read-1",
-					input: readInput,
-				});
-				const delivered = await createReadToolDefinition(env.tmpDir).execute(
-					"read-1",
-					readInput,
-					undefined,
-					undefined,
-					{ cwd: env.tmpDir } as never,
-				);
-				await resultFor("read", "read-1", readInput, delivered.content);
-				// Line 2 becomes "NEW2" and the agent's own "\n" terminator.
-				const input = {
-					path: filePath,
-					edits: [
-						{
-							range: { start: { line: 2 }, end: { line: 2 } },
-							newText: "NEW2\n",
-						},
-					],
-				};
-				const verdict = await call({
-					toolName: "edit",
-					toolCallId: "edit-1",
-					input,
-				});
-				expect(verdict?.block).toBeUndefined();
-				// The host writes the edit on the file's own separators.
-				fs.writeFileSync(
+			// Line 2 becomes "NEW2" and the agent's own "\n" terminator. The host
+			// writes the terminator's empty line after NEW2.
+			const { filePath, recordRead } = await ownEditRecord(
+				eol,
+				"NEW2\n",
+				`${["l1", "NEW2\n", "l3", "l4"].join(eol)}${eol}`,
+			);
+			// NEW2 and the empty line its terminator leaves: two lines, as the
+			// LF and CRLF twins record.
+			expect(recordRead).toHaveBeenCalledWith(
+				expect.objectContaining({
 					filePath,
-					`${["l1", "NEW2\n", "l3", "l4"].join(eol)}${eol}`,
-				);
-				const recordRead = vi.spyOn(runtime.readGuard, "recordRead");
-				await resultFor("edit", "edit-1", input, [
-					{ type: "text", text: "ok" },
-				]);
-				// NEW2 and the empty line its terminator leaves: two lines, as the
-				// LF and CRLF twins record.
-				expect(recordRead).toHaveBeenCalledWith(
-					expect.objectContaining({
-						filePath,
-						source: "own-edit",
-						requestedOffset: 2,
-						requestedLimit: 2,
-					}),
-					expect.anything(),
-				);
-			} finally {
-				env.cleanup();
-			}
+					source: "own-edit",
+					requestedOffset: 2,
+					requestedLimit: 2,
+				}),
+				expect.anything(),
+			);
+		},
+	);
+
+	// Recurrence prevented (#6204 review F13, CodeRabbit CR3): ownEditEvidence
+	// counted the stated newText before folding it, so a trailing CRLF or lone
+	// CR counted as an extra line. The record then covered the line after the
+	// edit, which master leaves to the guard. The five rows are the file and
+	// terminator pairs the F13 matrix ran. LF/LF, CRLF/LF and CR/LF already
+	// matched master; the CRLF/CRLF and CR/CR rows are the defect.
+	it.each([
+		["LF", "LF", "\n", "\n"],
+		["CRLF", "CRLF", "\r\n", "\r\n"],
+		["lone CR", "lone CR", "\r", "\r"],
+		["CRLF", "LF", "\r\n", "\n"],
+		["lone CR", "LF", "\r", "\n"],
+	] as const)(
+		"credits one line for an own edit with a %s terminator on a %s file",
+		async (_fileName, _terminatorName, eol, newEol) => {
+			// The host writes NEW2 on its own line, so the line after the edit is
+			// line 3, not an empty line.
+			const { filePath, recordRead } = await ownEditRecord(
+				eol,
+				`NEW2${newEol}`,
+				`${["l1", "NEW2", "l3", "l4"].join(eol)}${eol}`,
+			);
+			expect(recordRead).toHaveBeenCalledWith(
+				expect.objectContaining({
+					filePath,
+					source: "own-edit",
+					requestedOffset: 2,
+					requestedLimit: 1,
+				}),
+				expect.anything(),
+			);
 		},
 	);
 });
