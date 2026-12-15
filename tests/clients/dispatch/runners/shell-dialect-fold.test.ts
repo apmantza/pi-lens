@@ -35,6 +35,40 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setupTestEnvironment } from "../../test-utils.js";
 
+/**
+ * The bash and toml servers launch through the managed ladder, so their
+ * covering-lane gate asks the owner resolver, not `hasTool` (#5410). An arm's
+ * `present` entry for them plants or removes the managed shim the launcher
+ * would start.
+ */
+const LAUNCH_TOOL_IDS = ["bash-language-server", "taplo"] as const;
+async function managedShim(tool: string): Promise<string> {
+	// Loaded on use: a static import would load safe-spawn before its double.
+	const { getGlobalPiLensDir } =
+		await import("../../../../clients/file-utils.js");
+	return path.join(
+		getGlobalPiLensDir(),
+		"tools",
+		"node_modules",
+		".bin",
+		process.platform === "win32" ? tool + ".cmd" : tool,
+	);
+}
+async function setManagedShims(
+	present: Record<string, boolean>,
+): Promise<void> {
+	for (const tool of LAUNCH_TOOL_IDS) {
+		const shim = await managedShim(tool);
+		if (present[tool] ?? true) {
+			fs.mkdirSync(path.dirname(shim), { recursive: true });
+			fs.writeFileSync(shim, "#!/bin/sh\n");
+			fs.chmodSync(shim, 0o755);
+		} else {
+			fs.rmSync(shim, { force: true });
+		}
+	}
+}
+
 const safeSpawn = vi.fn((..._args: unknown[]) => ({
 	error: null,
 	status: 0,
@@ -85,6 +119,8 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 
 	afterEach(async () => {
 		(await import("../../../../clients/project-trust.js")).resetProjectTrust();
+		for (const tool of LAUNCH_TOOL_IDS)
+			fs.rmSync(await managedShim(tool), { force: true });
 	});
 
 	/** The fold seam: real registry + real runner + real covers selection. */
@@ -139,6 +175,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		fs.mkdirSync(path.dirname(filePath), { recursive: true });
 		fs.writeFileSync(filePath, content);
 		const present = options.present ?? {};
+		await setManagedShims(present);
 		const ctx = makeRunnerCtx(filePath, tmpDir, {
 			kind: options.kind ?? "shell",
 			pi: { getFlag: (f: string) => options.noLsp === true && f === "no-lsp" },

@@ -1087,7 +1087,7 @@ export class ClientRegistry {
 
 		if (
 			server.availabilityKey &&
-			isDirectLspCommandTemporarilyUnavailable(server.availabilityKey)
+			isDirectLspCommandTemporarilyUnavailable(server.availabilityKey, root)
 		) {
 			// #1743: during an outage this path runs once per file per touch,
 			// so a raw write here is a per-file log storm. The ledger counts

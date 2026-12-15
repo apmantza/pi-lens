@@ -29,8 +29,18 @@
 export interface ServerRunnerCoverFact {
 	/** The dispatch runner ids this server subsumes. */
 	runnerIds: readonly string[];
-	/** Commands whose `hasTool` verdict gates the covering lane. */
+	/**
+	 * Commands whose `hasTool` verdict gates the covering lane: names the server
+	 * looks up on its own PATH, so a PATH answer is the right one.
+	 */
 	gateCommands: readonly string[];
+	/**
+	 * Registry tool ids the server itself launches through the managed ladder
+	 * (#5410). The gate asks the owner resolver, which finds a managed or
+	 * project-local server as the launcher does; a PATH-only probe of these
+	 * read a managed server as absent, so the runner never deferred to it.
+	 */
+	launchToolIds?: readonly string[];
 }
 
 export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
@@ -39,8 +49,15 @@ export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
 > = new Map([
 	[
 		"bash",
-		{ runnerIds: ["shellcheck"], gateCommands: ["bash-language-server"] },
+		{
+			runnerIds: ["shellcheck"],
+			gateCommands: [],
+			launchToolIds: ["bash-language-server"],
+		},
 	],
 	["shuck", { runnerIds: ["shellcheck"], gateCommands: ["shuck"] }],
-	["toml", { runnerIds: ["taplo"], gateCommands: ["taplo"] }],
+	[
+		"toml",
+		{ runnerIds: ["taplo"], gateCommands: [], launchToolIds: ["taplo"] },
+	],
 ]);

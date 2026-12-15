@@ -670,17 +670,20 @@ describe("runner-helpers availability checker", () => {
 		} as unknown as DispatchContext;
 		// the `toml` LSP server (taplo lsp) is the sole primary for .toml, and
 		// the fact table maps it onto the taplo RUNNER capability with that
-		// binary as the availability gate.
+		// binary as the availability gate, resolved as the launcher resolves
+		// it (#5410), not on PATH alone.
 		const taploCover = lspPrimaryCoversFile(ctx, "taplo");
 		expect(taploCover?.serverId).toBe("toml");
-		expect(taploCover?.gateCommands).toEqual(["taplo"]);
+		expect(taploCover?.gateCommands).toEqual([]);
+		expect(taploCover?.launchToolIds).toEqual(["taplo"]);
 		const sh = {
 			filePath: "/proj/deploy.sh",
 			pi: { getFlag: () => false },
 		} as unknown as DispatchContext;
 		const shellCover = lspPrimaryCoversFile(sh, "shellcheck");
 		expect(shellCover?.serverId).toBe("bash");
-		expect(shellCover?.gateCommands).toEqual(["bash-language-server"]);
+		expect(shellCover?.gateCommands).toEqual([]);
+		expect(shellCover?.launchToolIds).toEqual(["bash-language-server"]);
 	});
 
 	it("lspPrimaryCoversFile: the shuck builtin fact covers shellcheck for .zsh (no-lsp stays kill-switched) (#3968)", () => {

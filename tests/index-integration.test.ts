@@ -1330,6 +1330,7 @@ describe("index.ts integration", () => {
 			const lspServer = await import("../clients/lsp/server.js");
 			lspServer._markDirectLspCommandUnavailableForTests(
 				"secondary-must-not-reset",
+				tmpDir,
 			);
 			const secondary = createPiMock();
 			registerExtension(secondary.asExtensionAPI());
@@ -1342,6 +1343,7 @@ describe("index.ts integration", () => {
 			expect(
 				lspServer.isDirectLspCommandTemporarilyUnavailable(
 					"secondary-must-not-reset",
+					tmpDir,
 				),
 			).toBe(true);
 			await secondary.emit(

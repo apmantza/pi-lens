@@ -75,6 +75,7 @@ import { probeToolAsync } from "../../../tool-probe.js";
 import { compareOrdinal } from "../../../string-utils.js";
 import {
 	getToolCommandSpec,
+	type ToolCommandSpec,
 	shouldAutoInstallTool,
 } from "../../../tool-policy.js";
 import {
@@ -235,6 +236,12 @@ export interface PrimaryRunnerCoverage {
 	 */
 	gateCommands: readonly string[];
 	/**
+	 * Registry tool ids the covering server launches through the managed ladder
+	 * (#5410). Asked of the owner resolver (`toolLaunchable`), so a managed or
+	 * project-local server gates the lane open exactly when it would start.
+	 */
+	launchToolIds?: readonly string[];
+	/**
 	 * Which fact source supplied the claim — row provenance, never an id
 	 * lookup (#3968 F2). The runners stamp it on the skip so the durable
 	 * latency row shows who claimed (`covered-by-primary` + `claimSource`).
@@ -309,6 +316,9 @@ export function lspPrimaryCoversFile(
 	return {
 		serverId: primary.id,
 		gateCommands,
+		...(fact?.launchToolIds !== undefined && {
+			launchToolIds: fact.launchToolIds,
+		}),
 		claimSource: fact ? "builtin-fact" : "declared",
 	};
 }
@@ -325,6 +335,9 @@ export async function coveringLaneAvailable(
 ): Promise<boolean> {
 	for (const gate of cover.gateCommands) {
 		if (!(await ctx.hasTool(gate))) return false;
+	}
+	for (const toolId of cover.launchToolIds ?? []) {
+		if (!(await toolLaunchable(toolId, ctx.cwd))) return false;
 	}
 	return true;
 }
@@ -2187,7 +2200,38 @@ type ToolBinaryOrder =
 	| NonNullable<AvailabilityCheckerOptions["order"]>
 	| "path-only"
 	| "bound-path"
-	| "biome-installed";
+	| "biome-installed"
+	| "launch-presence";
+
+/**
+ * The rungs a language-server launch reaches for `spec`, by presence alone
+ * (#5410): the project's own bin dirs from `cwd` up to the trusted root, the
+ * managed installs (npm shim, then release binary), then the trust-scoped
+ * PATH. The launcher spawns the file it finds without a version probe, so a
+ * presence answer is the question it answers; a `--version` here would cost a
+ * cold start the launch itself does not pay (bash-language-server, about 10 s).
+ */
+async function launchPresence(
+	spec: ToolCommandSpec,
+	cwd: string,
+): Promise<string | null> {
+	const project = localBinPath(
+		findLocalBinAt(spec.command, cwd, {
+			windowsExt: spec.windowsExt ?? "",
+			binDirs: [...VENV_BIN_DIRS, ...NODE_MODULES_BIN_DIRS],
+			binDirWindowsExt: PROJECT_BIN_DIR_WINDOWS_EXT,
+		}),
+	);
+	if (project) return project;
+	const managedShim = managedNodeToolCandidates(spec.command).find(
+		(candidate) => fs.existsSync(candidate),
+	);
+	if (managedShim) return managedShim;
+	const release = spec.managedToolId
+		? await findManagedToolBinary(spec.managedToolId)
+		: undefined;
+	return release ?? findBoundPathCommand(spec.command, cwd) ?? null;
+}
 
 /**
  * One checker per (tool id, order): a runner (managed before PATH) and a
@@ -2214,40 +2258,45 @@ function toolBinaryChecker(
 			...(spec.probeTimeoutMs !== undefined && {
 				probeTimeout: spec.probeTimeoutMs,
 			}),
-			...(order === "biome-installed"
+			...(order === "launch-presence"
 				? {
 						fastPathOnly: true,
-						fastPath: async (cwd: string) => {
-							const local = localBinPath(
-								findLocalBinAt(spec.command, cwd, {
-									windowsExt: ".cmd",
-								}),
-							);
-							if (local) return local;
-							const base = path.join(
-								getGlobalPiLensDir(),
-								"tools",
-								"node_modules",
-								".bin",
-							);
-							const managed =
-								process.platform === "win32"
-									? [path.join(base, "biome.cmd"), path.join(base, "biome")]
-									: [path.join(base, "biome")];
-							// The scan root is `cwd`, not the process cwd: a global link whose
-							// target sits in it is refused under unknown trust (#5782 V3).
-							return (
-								managed.find((candidate) => fs.existsSync(candidate)) ??
-								(await findGlobalBinary(spec.command, ".cmd", cwd)) ??
-								null
-							);
-						},
+						fastPath: (cwd: string) => launchPresence(spec, cwd),
 					}
-				: order === "path-only" || order === "bound-path"
-					? { pathOnly: true, boundPath: order === "bound-path" }
-					: // markdownlint's autofix spawns from the config base, not the
-						// probe's cwd, so its PATH rung is bound too (#5891 r7).
-						{ order, boundPath: toolId === "markdownlint" }),
+				: order === "biome-installed"
+					? {
+							fastPathOnly: true,
+							fastPath: async (cwd: string) => {
+								const local = localBinPath(
+									findLocalBinAt(spec.command, cwd, {
+										windowsExt: ".cmd",
+									}),
+								);
+								if (local) return local;
+								const base = path.join(
+									getGlobalPiLensDir(),
+									"tools",
+									"node_modules",
+									".bin",
+								);
+								const managed =
+									process.platform === "win32"
+										? [path.join(base, "biome.cmd"), path.join(base, "biome")]
+										: [path.join(base, "biome")];
+								// The scan root is `cwd`, not the process cwd: a global link whose
+								// target sits in it is refused under unknown trust (#5782 V3).
+								return (
+									managed.find((candidate) => fs.existsSync(candidate)) ??
+									(await findGlobalBinary(spec.command, ".cmd", cwd)) ??
+									null
+								);
+							},
+						}
+					: order === "path-only" || order === "bound-path"
+						? { pathOnly: true, boundPath: order === "bound-path" }
+						: // markdownlint's autofix spawns from the config base, not the
+							// probe's cwd, so its PATH rung is bound too (#5891 r7).
+							{ order, boundPath: toolId === "markdownlint" }),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>
@@ -2305,6 +2354,21 @@ export async function toolOnPath(toolId: string): Promise<boolean | undefined> {
 	if (getProjectTrustGeneration() !== trustGeneration) return undefined;
 	if (onPath) return true;
 	return checker.getOutcome() === "transient" ? undefined : false;
+}
+
+/**
+ * Can a language server that launches `toolId` through the managed ladder
+ * start in `cwd` (#5410)? The covering-lane gate of a runner asks this, so
+ * its answer is the launcher's: a managed or project-local server counts, as
+ * it does when the server starts. No install and no version probe; the
+ * verdict, its trust stamp and the session reset are the shared checker's.
+ */
+export async function toolLaunchable(
+	toolId: string,
+	cwd: string,
+): Promise<boolean> {
+	const checker = toolBinaryChecker(toolId, "launch-presence");
+	return checker ? checker.isAvailableAsync(cwd) : false;
 }
 
 function findBoundPathCommand(

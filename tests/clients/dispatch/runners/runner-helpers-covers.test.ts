@@ -239,7 +239,8 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 		);
 		expect(cover).toMatchObject({
 			serverId: "bash",
-			gateCommands: ["bash-language-server"],
+			gateCommands: [],
+			launchToolIds: ["bash-language-server"],
 			claimSource: "builtin-fact",
 		});
 	});

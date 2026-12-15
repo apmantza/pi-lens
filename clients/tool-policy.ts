@@ -1296,6 +1296,18 @@ const TOOL_COMMAND_SPECS = new Map<string, ToolCommandSpec>([
 		},
 	],
 	[
+		// #5410: the bash language server, so the covering-lane gate of the
+		// shellcheck runner resolves it the way the LSP launcher does (managed
+		// npm shim, project node_modules/.bin, PATH) instead of PATH alone.
+		"bash-language-server",
+		{
+			command: "bash-language-server",
+			windowsExt: ".cmd",
+			versionArgs: ["--version"],
+			managedToolId: "bash-language-server",
+		},
+	],
+	[
 		"hadolint",
 		{
 			command: "hadolint",
