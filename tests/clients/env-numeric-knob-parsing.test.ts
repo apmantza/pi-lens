@@ -85,13 +85,15 @@ const RAW_VALUES: ReadonlyArray<
 	["negative", "-1"],
 	["infinity", "Infinity"],
 	["fraction", "7.9"],
+	["seconds", "7s"],
+	["a ms suffix", "7ms"],
 	["seven", "7"],
 ];
 
 /**
- * The contract, per raw value: explicit 0 is a value, a fraction floors to its
- * integer, and every other value (unset, blank, non-numeric, negative,
- * non-finite) is the default.
+ * The contract, per raw value: explicit 0 is a value, a `ms` suffix is read as
+ * written, and every other value (unset, blank, non-numeric, negative,
+ * non-finite, a fraction, `7s`) is the default (#6166: one text rule).
  */
 function expectedFor(
 	raw: string | undefined,
@@ -99,7 +101,7 @@ function expectedFor(
 	zeroIsDefault = false,
 ): number {
 	if (raw === "0") return zeroIsDefault ? defaultValue : 0;
-	if (raw === "7" || raw === "7.9") return 7;
+	if (raw === "7" || raw === "7ms") return 7;
 	return defaultValue;
 }
 
@@ -402,8 +404,9 @@ describe("#4907 the LSP client's wait budgets read the positive-integer contract
 		["zero", "0", "default"],
 		["negative", "-1", "default"],
 		["non-numeric", "abc", "default"],
-		["a fraction", "1.5", 1],
-		["a leading integer", "12ms", 12],
+		["a fraction", "1.5", "default"],
+		["seconds", "10s", "default"],
+		["a ms suffix", "12ms", 12],
 		["seven", "7", 7],
 		["thirty days", THIRTY_DAYS, TIMER_CEILING],
 		["the ceiling itself", "2147483647", TIMER_CEILING],

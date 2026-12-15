@@ -260,6 +260,40 @@ describe("install lock across versions (#3476)", () => {
 		await gate.release?.();
 	});
 
+	// #6166: the waiter's bound is a positive knob (`positiveIntEnv`, never
+	// `nonNegativeIntEnv`) read through the one text rule. A zero would be "give
+	// up now" and `10s` was a 10 ms wait on the old leading-integer reader, so
+	// each is the 150 s default; the fake clock shows the waiter still waiting
+	// after ten seconds and giving up at the default.
+	it.each([
+		["zero", "0"],
+		["seconds", "10s"],
+	])(
+		"waits the 150 s default when the lock timeout is %s",
+		async (_label, raw) => {
+			vi.useFakeTimers();
+			const restoreKnob = withEnv({ PI_LENS_INSTALL_LOCK_TIMEOUT_MS: raw });
+			try {
+				writeLegacy(
+					JSON.stringify({ pid: process.pid, createdAt: Date.now() }),
+				);
+				let settled = false;
+				const attempt = acquireManagedInstallGate("test").then((gate) => {
+					settled = true;
+					return gate;
+				});
+				await vi.advanceTimersByTimeAsync(10_000);
+				expect(settled).toBe(false);
+				await vi.advanceTimersByTimeAsync(150_000);
+				const gate = await attempt;
+				expect(gate.ok).toBe(false);
+				expect(gate.reason).toContain("timed out after 150000ms");
+			} finally {
+				restoreKnob();
+			}
+		},
+	);
+
 	// #3515: the lease (installLockMaxAgeMs — the install timeout plus 60s
 	// slack, 180s by default) is shorter than a legitimate ERESOLVE npm
 	// install, which runs two 120s runInstallAttempts inside ONE hold

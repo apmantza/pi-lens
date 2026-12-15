@@ -68,8 +68,11 @@ export function isLspInstallDisabled(): boolean {
 
 /**
  * Coerce an arbitrary input to a non-negative finite number, or 0 otherwise.
+ * NOT for environment text: a `PI_LENS_*` number goes through
+ * {@link nonNegativeIntEnv} or {@link positiveIntEnv}. This is for a number a
+ * config file or an option already holds.
  *
- * Use this to gate config / env values before they flow into `Math.max` /
+ * Use this to gate config values before they flow into `Math.max` /
  * `Math.min` / `setTimeout`. `Number(undefined)` is `NaN`, and a single NaN
  * argument makes `Math.max` return NaN, which `setTimeout` silently treats
  * as 0 — see the runner-timeout-floor regression caught in PR #109.
@@ -77,7 +80,7 @@ export function isLspInstallDisabled(): boolean {
  * @example
  * ```ts
  * const floor = Math.max(
- *   toPositiveFinite(process.env.PI_LENS_KNOB_MS),
+ *   positiveIntEnv("PI_LENS_KNOB_MS", 0),
  *   toPositiveFinite(loadedConfig?.knobMs),
  *   0,
  * );
@@ -89,27 +92,46 @@ export function toPositiveFinite(value: unknown): number {
 }
 
 /**
- * The parse rules the `PI_LENS_*` numeric readers share (#6166). A knob is read
- * through exactly one of two readers, chosen by what a zero means to its
- * consumer, and a reader's rule is the same for every knob that uses it:
+ * The ONE text rule every numeric `PI_LENS_*` knob shares (#6166): the whole
+ * value is a whole decimal number, an optional `ms` suffix and surrounding
+ * spaces (`^\s*\d+\s*(ms)?\s*$`). `12`, ` 12 ` and `12ms` are 12. Anything else
+ * is refused, and a refused value is the knob's default: `10s`, `2m`, `2e5`,
+ * `-5`, `12.5`, `Infinity`, `abc`, a blank and a whitespace-only value. A unit
+ * the text does not carry is never guessed (`10s` was 10 ms, `2m` was 2 ms and
+ * `2e5` was 2 ms through a leading-integer parse, a 1000x shorter install
+ * budget than the default and no record of it).
+ *
+ * What a zero means then decides the reader, and the rule applies to the parsed
+ * integer, not the text:
  *
  * - {@link nonNegativeIntEnv}: zero is a VALUE (a debounce, grace or backoff
- *   that `0` switches off). The text is a whole decimal number as `Number()`
- *   reads it, so `12ms` and `abc` are invalid, `1e3` is 1000 and `7.9` floors
- *   to 7. A negative or non-finite value is invalid.
- * - {@link positiveIntEnv}: zero is INVALID (a timeout, budget, count or
- *   window where `0` would mean "no wait" or "nothing"). The text is its
- *   leading integer, so `12ms` is 12; zero, a negative and a value with no
- *   leading integer are invalid.
+ *   that `0` switches off).
+ * - {@link positiveIntEnv}: zero is INVALID (a timeout, budget, count or window
+ *   where `0` would mean "no wait" or "nothing").
  *
- * A blank or unset variable is the default and says nothing. An INVALID value
- * is the default too, and the first one per knob lands in
+ * An UNSET variable is the default and says nothing. A set variable the rule
+ * refuses is the default too, and the first one per knob lands in
  * {@link getInvalidEnvKnobs}, which the degradation ledger folds into its
  * `env-knob-invalid` row (once per knob per process: a boundary reset would
  * erase a refusal a module-load constant recorded before the first session).
  * A consumer never parses a `PI_LENS_*` number itself
  * (`tests/config/env-knob-parse-census.test.ts`).
  */
+const KNOB_TEXT = /^\s*(\d+)\s*(?:ms)?\s*$/;
+
+/**
+ * The rule above, as the one function both readers call: the integer the whole
+ * text names, or `undefined` for text the rule refuses (and for a digit string
+ * too long to be finite, which names no number a timer or a count could use).
+ * Pure: it records nothing. The readers record, because they know the knob's
+ * name.
+ */
+function parseKnobInteger(raw: string): number | undefined {
+	const match = KNOB_TEXT.exec(raw);
+	if (!match) return undefined;
+	const parsed = Number(match[1]);
+	return Number.isFinite(parsed) ? parsed : undefined;
+}
 
 /** Names kept in the invalid-value tally; the numeric knobs number well under it. */
 const MAX_INVALID_ENV_KNOBS = 128;
@@ -162,11 +184,11 @@ export function _resetInvalidEnvKnobsForTests(): void {
 }
 
 /**
- * The ONE read of a non-negative integer `PI_LENS_*` knob (#5419). An unset,
- * blank or whitespace-only variable is the default, and an explicit `0` is a
- * value: a knob whose documented setting is "0 disables" can be set to it. A
- * non-numeric or negative value is the default and is recorded once
- * ({@link getInvalidEnvKnobs}). A fraction floors; a value above `max` is `max`.
+ * The ONE read of a non-negative integer `PI_LENS_*` knob (#5419). An unset
+ * variable is the default, and an explicit `0` is a value: a knob whose
+ * documented setting is "0 disables" can be set to it. A value the text rule
+ * refuses is the default and is recorded once ({@link getInvalidEnvKnobs}). A
+ * value above `max` is `max`.
  *
  * `fallback` may be `undefined` for a knob whose absence is itself an answer
  * (a caller that chains to another source): the reader then returns
@@ -191,13 +213,13 @@ export function nonNegativeIntEnv(
 	max: number = Number.POSITIVE_INFINITY,
 ): number | undefined {
 	const raw = process.env[name];
-	if (raw === undefined || raw.trim() === "") return fallback;
-	const parsed = Number(raw);
-	if (!Number.isFinite(parsed) || parsed < 0) {
+	if (raw === undefined) return fallback;
+	const parsed = parseKnobInteger(raw);
+	if (parsed === undefined) {
 		noteInvalidEnvKnob(name, raw, "non-negative");
 		return fallback;
 	}
-	return Math.min(Math.floor(parsed), max);
+	return Math.min(parsed, max);
 }
 
 /**
@@ -230,11 +252,9 @@ export function timerDelay(ms: number): number {
 }
 
 /**
- * The ONE read of a positive-integer `PI_LENS_*` knob that is parsed as a
- * leading integer: `12ms` is 12, which `docs/environment-variables.md` states
- * for `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`. An unset or blank value is the
- * default; a zero, negative, non-numeric or infinite value is the default and
- * is recorded once ({@link getInvalidEnvKnobs}). A value above `max` is `max`: a
+ * The ONE read of a positive-integer `PI_LENS_*` knob. An unset value is the
+ * default; a value the text rule refuses, and a zero, is the default and is
+ * recorded once ({@link getInvalidEnvKnobs}). A value above `max` is `max`: a
  * timer knob passes {@link MAX_TIMER_DELAY_MS}, a count knob passes nothing.
  *
  * `fallback` may be `undefined` for a knob whose absence is itself an answer
@@ -267,26 +287,25 @@ export function positiveIntEnv(
 	beyondSafe: "default" | "max" = "default",
 ): number | undefined {
 	const raw = process.env[name];
-	const parsed = Number.parseInt(raw ?? "", 10);
-	if (parsed > 0) {
+	if (raw === undefined) return fallback;
+	const parsed = parseKnobInteger(raw);
+	if (parsed !== undefined && parsed > 0) {
 		if (Number.isSafeInteger(parsed)) return Math.min(parsed, max);
-		if (beyondSafe === "max" && Number.isFinite(parsed)) return max;
+		if (beyondSafe === "max") return max;
 	}
-	if (raw !== undefined && raw.trim() !== "")
-		noteInvalidEnvKnob(name, raw, "positive");
+	noteInvalidEnvKnob(name, raw, "positive");
 	return fallback;
 }
 
 /**
- * Factory for the lazy-memoized "positive-finite-number env override, else a
+ * Factory for the lazy-memoized "positive-integer env override, else a
  * default" getter pattern repeated across `startup-scan.ts` (#699, #758) and
  * originally documented as house style in `runtime-config.ts` / `slow-fs.ts` /
  * `subagent-mode.ts` (#763).
  *
- * `get()` reads `process.env[envName]` through {@link toPositiveFinite} the
+ * `get()` reads `process.env[envName]` through {@link positiveIntEnv} the
  * first time it's called, memoizes the result (or `fallback` when the env var
- * is unset/non-finite/non-positive), and returns the memo on every subsequent
- * call. `_resetForTests()` clears the memo so a test can flip the env var and
+ * is unset or refused), and returns the memo on every subsequent call. `_resetForTests()` clears the memo so a test can flip the env var and
  * observe a fresh read (matching the existing `_resetForTests` convention).
  *
  * Deliberately does NOT touch `process.env` until `get()` is first called —
@@ -307,9 +326,7 @@ export function lazyEnvNumber(
 	let memo: number | undefined;
 	return {
 		get(): number {
-			if (memo !== undefined) return memo;
-			const envValue = toPositiveFinite(process.env[envName]);
-			memo = envValue > 0 ? envValue : fallback;
+			memo ??= positiveIntEnv(envName, fallback);
 			return memo;
 		},
 		_resetForTests(): void {

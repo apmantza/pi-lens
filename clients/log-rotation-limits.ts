@@ -1,7 +1,9 @@
 /**
  * The log rotation threshold, in its own leaf (#5702).
  *
- * This module deliberately imports NOTHING: every `*-logger.ts` module reads
+ * This module deliberately imports only `env-utils.ts`, the owner of the one
+ * numeric text rule (#6166), itself a leaf over `bounded-cache.ts` that the
+ * loggers already import: every `*-logger.ts` module reads
  * this value at module load, and those modules are imported from everywhere —
  * including by `clients/log-cleanup.ts`'s own graph (its retention sweep
  * reaches `file-utils.ts`, `mcp/ipc.ts` and `session-state-store.ts`, whose
@@ -11,6 +13,8 @@
  * exist for (#2504): a heavyweight importer reaches a small shared primitive
  * without dragging the primitive's owner's graph along.
  */
+
+import { nonNegativeIntEnv } from "./env-utils.js";
 
 export const UNLIMITED = Number.POSITIVE_INFINITY;
 
@@ -22,30 +26,28 @@ export interface LimitReading {
 }
 
 /**
- * Read a numeric limit from the environment. Unset or empty is the default;
- * `0` (however many zeros), `off` or `unlimited` is no limit; a positive
- * integer is itself. Anything else, including an integer too long to be
- * finite, falls back to the default and says so in `invalid`, so the caller
- * can report it instead of silently running with a number the user did not
- * write.
+ * Read a numeric limit from the environment. Unset is the default; `0` (however
+ * many zeros), `off` or `unlimited` is no limit; a positive integer is itself.
+ * The number follows the one text rule every numeric `PI_LENS_*` knob shares
+ * (`nonNegativeIntEnv`: a whole number, an optional `ms`), and a refusal lands
+ * in its `env-knob-invalid` tally as well. Anything else,
+ * including a blank, an integer too long to be finite and `7d`, falls back to
+ * the default and says so in `invalid`, so the caller can report it instead of
+ * silently running with a number the user did not write.
  */
 export function readLimitFromEnv(
 	name: string,
 	defaultValue: number,
 ): LimitReading {
-	const raw = process.env[name]?.trim();
-	if (raw === undefined || raw === "") return { value: defaultValue };
-	const word = raw.toLowerCase();
+	const raw = process.env[name];
+	if (raw === undefined) return { value: defaultValue };
+	const word = raw.trim().toLowerCase();
 	if (word === "off" || word === "unlimited") return { value: UNLIMITED };
-	if (/^\d+$/.test(raw)) {
-		const parsed = Number.parseInt(raw, 10);
-		// A 400-digit integer parses to Infinity: unusable, not "no limit".
-		if (Number.isFinite(parsed)) {
-			// `000` is zero too: every spelling of zero means no limit.
-			return { value: parsed === 0 ? UNLIMITED : parsed };
-		}
-	}
-	return { value: defaultValue, invalid: `${name}=${raw}` };
+	// A 400-digit integer is refused by the rule: unusable, not "no limit".
+	const parsed = nonNegativeIntEnv(name, undefined);
+	// `000` is zero too: every spelling of zero means no limit.
+	if (parsed !== undefined) return { value: parsed === 0 ? UNLIMITED : parsed };
+	return { value: defaultValue, invalid: `${name}=${raw.trim()}` };
 }
 
 /** Every environment variable that bounds a log's age or size, with its default. */

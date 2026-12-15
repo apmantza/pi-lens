@@ -19,7 +19,7 @@ The idle-window variables (`PI_LENS_LSP_IDLE_EVICT_MS`, `PI_LENS_TS_IDLE_EVICT_M
 `PI_LENS_PROJECT_SNAPSHOT_IDLE_EVICT_MS`, `PI_LENS_REVIEW_GRAPH_IDLE_EVICT_MS`,
 `PI_LENS_REVERSE_DEPS_IDLE_EVICT_MS`, `PI_LENS_READ_GUARD_IDLE_EVICT_MS` and
 `PI_LENS_WORKSPACE_TOPOLOGY_IDLE_EVICT_MS`) read a positive integer of
-milliseconds: zero, a negative, a non-numeric value or one above
+milliseconds: zero, text the numeric rule refuses or a number above
 `9007199254740991` (the largest safe integer) is the default. For
 `PI_LENS_LSP_IDLE_EVICT_MS` an invalid or zero value reads
 `PI_LENS_TS_IDLE_EVICT_MS` first and the default only when that is invalid too.
@@ -37,21 +37,24 @@ event-loop keep-alive) is capped again where its timer is armed. The knobs compa
 with a clock instead of armed (`PI_LENS_INSTALL_LOCK_TIMEOUT_MS`, the `*_TTL_MS`
 and `*_INTERVAL_MS` throttles) take any value.
 
-**How a numeric value is read.** Each numeric `PI_LENS_*` setting reads its value
-through one of two readers in `clients/env-utils.ts`, chosen by what zero means to
-the setting. A setting where zero is invalid (a timeout, a budget, a count or a
-window, where `0` would mean "no wait" or "nothing") reads the leading integer of
-the text, so `12ms` is 12 and `10s` is 10 milliseconds. Zero, a negative and text
-with no leading integer give the default. A setting where zero is a value (a
-debounce, a grace or a backoff that `0` switches off) reads a whole number as
-`Number()` reads it, so `12ms` and `abc` give the default, `1e3` is 1000 and a
-fraction rounds down. For both, an unset or blank variable is the default and
-says nothing. A value the reader refuses runs on the default, and the first
-refusal per setting is counted once in the `env-knob-invalid` degradation row that
-`/lens-perf` and `pilens_health` print.
-The fraction-keeping settings (the byte, microsecond and ceiling thresholds that
-read a positive finite number) keep their fraction and give the default for
-zero, a negative or text.
+**How a numeric value is read.** Every numeric `PI_LENS_*` setting reads its value
+through one rule in `clients/env-utils.ts`. The whole value must be a whole
+number, with an optional `ms` suffix and spaces around it: `12`, ` 12 ` and `12ms`
+are 12. Anything else is refused and the setting runs on its default: `10s`,
+`2m`, `2e5`, `1e3`, `-5`, `12.5`, `Infinity`, `abc`, a blank and a whitespace-only
+value. pi-lens does not guess a unit, so `10s` is not 10 ms and `2e5` is not 2.
+The rule applies to the text first. What a zero means then decides the rest: a
+setting where zero is invalid (a timeout, a budget, a count or a window, where `0`
+would mean "no wait" or "nothing") takes the default for `0`, and a setting where
+zero is a value (a debounce, a grace or a backoff that `0` switches off) reads
+`0` as zero. The log limits (`PI_LENS_LOG_RETENTION_DAYS`,
+`PI_LENS_MAX_LOG_SIZE_MB` and the `*_LOG_MAX_BYTES` and
+`PI_LENS_READ_GUARD_MAX_BYTES` caps) read the same text, and also take `off` or
+`unlimited`; for them `0` means no limit. An unset variable is the default and says
+nothing. A refused value runs on the default, and the first refusal per setting is
+counted once in the `env-knob-invalid` degradation row that `/lens-perf` and
+`pilens_health` print (the log limits report theirs through the log-cleanup
+sweep).
 
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.
@@ -203,10 +206,9 @@ symbols, rename, code actions, call hierarchy and file-rename requests. A server
 that accepts a request and never replies stops holding the tool call after this
 window. Each timeout counts in the `lsp-nav-request-timeout` degradation ledger,
 keyed by method and file. Only the first timeout per method and file in a
-session writes an `lsp_nav_request_timeout` latency entry. A missing or empty
-value, a value with no leading integer, or a zero or negative value falls back
-to the default. The parser reads the leading integer, so `10s` sets a 10 ms
-ceiling. **Default:** 10 seconds (`10000`).
+session writes an `lsp_nav_request_timeout` latency entry. A missing
+value, a value the numeric rule refuses (`10s`, `2e5`), or a zero falls back
+to the default. **Default:** 10 seconds (`10000`).
 
 ### `PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS`
 

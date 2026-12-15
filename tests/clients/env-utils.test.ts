@@ -115,14 +115,30 @@ describe("lazyEnvNumber", () => {
 		expect(knob.get()).toBe(42);
 	});
 
-	it("honours a positive finite env override", () => {
-		process.env[ENV_NAME] = "123";
-		const knob = lazyEnvNumber(ENV_NAME, 42);
-		expect(knob.get()).toBe(123);
+	it("honours a positive whole-number env override, with an optional ms suffix", () => {
+		for (const [raw, expected] of [
+			["123", 123],
+			[" 123 ", 123],
+			["123ms", 123],
+		] as const) {
+			process.env[ENV_NAME] = raw;
+			expect(lazyEnvNumber(ENV_NAME, 42).get()).toBe(expected);
+		}
 	});
 
-	it("falls back on a non-finite/negative/zero override", () => {
-		for (const bad of ["not-a-number", "-5", "0", "", "Infinity"]) {
+	// #6166: one text rule, so a fraction, another unit and an exponent are the
+	// default here exactly as they are for every other numeric knob.
+	it("falls back on text the numeric rule refuses, a negative and a zero", () => {
+		for (const bad of [
+			"not-a-number",
+			"-5",
+			"0",
+			"",
+			"Infinity",
+			"12.5",
+			"10s",
+			"2e5",
+		]) {
 			process.env[ENV_NAME] = bad;
 			const knob = lazyEnvNumber(ENV_NAME, 42);
 			expect(knob.get()).toBe(42);

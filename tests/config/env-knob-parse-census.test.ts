@@ -45,9 +45,9 @@
  * |   (`raw.split(",").map(Number)`)                                  |         |
  * | unary `+`, `-`, `~` or a binary `* / % - \| & ^ << >> >>> **` with  | HIT     |
  * |   a tainted operand                                               |         |
- * | `toPositiveFinite(<env>)`: the owner's own coercer, spelled by    | admitted|
- * |   its exported name (the fraction-keeping family `env-positive-   |         |
- * |   knob-parsing.test.ts` pins)                                     |         |
+ * | `toPositiveFinite(<env>)`: the owner's float coercer, for numbers | HIT     |
+ * |   a config file or an option already holds; the owner's READERS   |         |
+ * |   take the name of the variable, never its text                   |         |
  * | `toPositiveFinite` imported under another name                    | HIT     |
  * | a comparison, `.trim()`, `=== "1"`, a path or string use          | no hit  |
  * | everything else that coerces (a coercer this list does not name)  | not read|
@@ -80,6 +80,12 @@ const ROOT = path.resolve(
 /** The owner: the one module allowed to coerce environment text. */
 const OWNER = "clients/env-utils.ts";
 
+/**
+ * The owner's `toPositiveFinite` counts too: a consumer that hands it
+ * environment text has written a second rule beside the readers (it kept
+ * fractions and read `12ms` as the default while the readers read it as 12; 14
+ * sites did until #6166's last fold).
+ */
 const COERCER_NAMES = new Set([
 	"Number",
 	"parseInt",
@@ -87,6 +93,7 @@ const COERCER_NAMES = new Set([
 	"isNaN",
 	"isFinite",
 	"BigInt",
+	"toPositiveFinite",
 ]);
 const COERCER_NAMESPACES = new Set(["Number", "Math", "globalThis", "global"]);
 const ARITHMETIC = new Set([
@@ -114,11 +121,6 @@ const ADMITTED: Readonly<Record<string, { count: number; reason: string }>> = {
 		count: 1,
 		reason:
 			"PI_SUBAGENT_PARENT_PID is a process id the pi-subagents host hands over (not a PI_LENS_* knob), checked as a safe positive integer on the next lines; a leading-integer or default-bearing reader would turn a malformed pid into a live one",
-	},
-	"clients/log-rotation-limits.ts": {
-		count: 1,
-		reason:
-			"readLimitFromEnv reads a limit that is also the words `off`/`unlimited`, tests the text with /^\\d+$/ before parsing, and returns the refused text in `invalid` for its caller to report (tests/clients/log-cleanup.test.ts)",
 	},
 };
 
@@ -584,7 +586,7 @@ export function scanEnvCoercions(source: string): Hit[] {
 			)
 				add(node, "arithmetic-coercion");
 		} else if (kind === "import_specifier") {
-			// `toPositiveFinite` is admitted by its own name only.
+			// A renamed import hides the name the coercer set knows.
 			const name = textOf(node.field("name"));
 			const alias = textOf(node.field("alias"));
 			if (alias && name === "toPositiveFinite")
@@ -727,6 +729,18 @@ describe("env knob parse census (#6166)", () => {
 				'let raw = "5";\nraw = process.env.PI_LENS_X ?? raw;\nconst a = Number(raw);',
 			],
 			[
+				"the owner's float coercer on environment text",
+				"const a = toPositiveFinite(process.env.PI_LENS_X);",
+			],
+			[
+				"the float coercer kept in a const",
+				"const parse = toPositiveFinite;\nconst a = parse(process.env.PI_LENS_X);",
+			],
+			[
+				"the float coercer on an aliased text",
+				"const raw = process.env.PI_LENS_X;\nconst a = toPositiveFinite(raw) || 5;",
+			],
+			[
 				"the owner's coercer under another name",
 				'import { toPositiveFinite as parse } from "./env-utils.js";',
 			],
@@ -745,10 +759,6 @@ describe("env knob parse census (#6166)", () => {
 			[
 				"the owner's readers",
 				'const a = positiveIntEnv("PI_LENS_X", 5);\nconst b = nonNegativeIntEnv("PI_LENS_Y", 0);',
-			],
-			[
-				"the owner's float coercer by name",
-				"const a = toPositiveFinite(process.env.PI_LENS_X);",
 			],
 			[
 				"a number that did not come from the environment",

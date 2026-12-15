@@ -27,7 +27,6 @@ import {
 	nonNegativeIntEnv,
 	positiveIntEnv,
 	timerDelay,
-	toPositiveFinite,
 } from "../env-utils.js";
 import { featureHintMetadata } from "../feature-hints.js";
 import { detectFileKind, KIND_EXTENSIONS } from "../file-kinds.js";
@@ -743,9 +742,9 @@ export function estimateReviewGraphStoreBytes(
 const GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT = 512 * 1024 * 1024;
 
 function graphMaxInMemoryBytes(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES) ||
-		GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT
+	return positiveIntEnv(
+		"PI_LENS_GRAPH_MAX_IN_MEMORY_BYTES",
+		GRAPH_MAX_IN_MEMORY_BYTES_DEFAULT,
 	);
 }
 
@@ -2098,9 +2097,9 @@ export function graphPersistDebounceMs(): number {
 }
 
 function graphPersistMaxElements(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS) ||
-		GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT
+	return positiveIntEnv(
+		"PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS",
+		GRAPH_PERSIST_MAX_ELEMENTS_DEFAULT,
 	);
 }
 

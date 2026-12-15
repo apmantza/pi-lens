@@ -534,8 +534,9 @@ export type DegradationKind =
 	/**
 	 * `env-knob-invalid`: #6166: a `PI_LENS_*` numeric knob was set to a value its
 	 * reader refused (`nonNegativeIntEnv` / `positiveIntEnv` in
-	 * `clients/env-utils.ts`: not a number, a negative, or a zero where zero
-	 * means "invalid"), so the knob runs on its default and the user is told.
+	 * `clients/env-utils.ts`: text that is not a whole number with an optional
+	 * `ms` (`10s`, `2e5`, `12.5`, `-5`, a blank), or a zero where zero means
+	 * "invalid"), so the knob runs on its default and the user is told.
 	 * Same read-time fold as `path-identity-fallback`: env-utils is a
 	 * dependency leaf of the loggers this module writes through, so
 	 * `getDegradationSummary()` PULLS its tally. One entry per knob; subject is

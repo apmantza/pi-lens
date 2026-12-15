@@ -116,16 +116,16 @@ const DEFAULT_NEIGHBOUR_COST_MS = 100;
 
 /** Read per call — sized once per cascade run, never on a hot path. */
 function neighbourCostMs(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_CASCADE_NEIGHBOUR_COST_MS) ||
-		DEFAULT_NEIGHBOUR_COST_MS
+	return positiveIntEnv(
+		"PI_LENS_CASCADE_NEIGHBOUR_COST_MS",
+		DEFAULT_NEIGHBOUR_COST_MS,
 	);
 }
 
 function neighbourFloor(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_CASCADE_NEIGHBOUR_FLOOR) ||
-		MIN_NEIGHBOUR_BUDGET
+	return positiveIntEnv(
+		"PI_LENS_CASCADE_NEIGHBOUR_FLOOR",
+		MIN_NEIGHBOUR_BUDGET,
 	);
 }
 

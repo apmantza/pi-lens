@@ -9,15 +9,20 @@
  * rows marked "was" are the inputs whose answer CHANGED; each is red on the
  * pre-change tree.
  *
- * The rule per kind (`clients/env-utils.ts`):
- * - positive (zero is invalid): the leading integer, so `12ms` is 12; zero, a
- *   negative and a value with no leading integer are the default;
- * - non-negative (zero is a value): a whole number as `Number()` reads it, so
- *   `12ms` is the default; a negative is the default.
+ * ONE text rule for every numeric knob (`clients/env-utils.ts`): the whole value
+ * is a whole number, an optional `ms` and spaces (`^\s*\d+\s*(ms)?\s*$`).
+ * `10s`, `2m`, `2e5`, `-5`, `12.5` and a blank are refused: the default applies
+ * and one `env-knob-invalid` row is written per knob. Then the kind decides what
+ * a zero means:
+ * - positive (zero is invalid): zero is the default too;
+ * - non-negative (zero is a value): zero is zero.
  *
  * Recurrence: #6166 (AGENTS.md shape 83, a rule re-derived beside its owner).
  */
-import { afterEach, describe, expect, it, vi } from "vitest";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -26,16 +31,30 @@ import {
 	_resetAgentNudgeEnabledForTests,
 	_resetInvalidEnvKnobsForTests,
 	getInvalidEnvKnobs,
-	isAgentNudgeEnabled,
 	nonNegativeIntEnv,
 	positiveIntEnv,
 	testNpmScriptOverride,
 } from "../../clients/env-utils.js";
+import {
+	getMaxLogSizeMB,
+	unusableLogLimitEnv,
+} from "../../clients/log-rotation-limits.js";
 import { refreshTimeoutMs } from "../../clients/installer/managed-tool-refresh.js";
 import { readEnvAuxGraceMs } from "../../clients/lsp/auxiliary-lifecycle.js";
 import { readLateAuxRearmTtlMs } from "../../clients/lsp/pending-aux-coverage.js";
-import { _resetAgentNudgeForTests } from "../../clients/agent-nudge.js";
-import { _resetRecentTouchesForTests } from "../../clients/recent-touches.js";
+import {
+	_resetAgentNudgeForTests,
+	consumeAgentNudge,
+	recordCrossProcessTouches,
+} from "../../clients/agent-nudge.js";
+import {
+	_resetProjectDataDirMemoForTests,
+	getProjectDataDir,
+} from "../../clients/file-utils.js";
+import {
+	_resetRecentTouchesForTests,
+	appendRecentTouches,
+} from "../../clients/recent-touches.js";
 
 afterEach(() => {
 	vi.unstubAllEnvs();
@@ -46,14 +65,15 @@ afterEach(() => {
 
 type Row = readonly [label: string, raw: string, expected: number];
 
-describe("positive knobs read the leading integer, and zero or a negative is the default", () => {
+describe("positive knobs read a whole number, and anything else or a zero is the default", () => {
 	// Was `Math.max(0, parseInt(raw) || 750)`: -5 was a 0 ms touch budget, which
 	// `getClientForFile` reads as "no timeout".
 	const TOUCH: readonly Row[] = [
-		["a unit suffix", "12ms", 12],
+		["a ms suffix", "12ms", 12],
 		["zero", "0", 750],
 		["a negative (was 0)", "-5", 750],
-		["a fraction", "3.9", 3],
+		["a fraction (was 3)", "3.9", 750],
+		["seconds (was 10)", "10s", 750],
 	];
 	it.each(TOUCH)(
 		"PI_LENS_TOOLCALL_TOUCH_MS reads %s",
@@ -67,10 +87,11 @@ describe("positive knobs read the leading integer, and zero or a negative is the
 
 	// Was `Math.max(5, parseInt(raw) || 40)`: -5 was the floor of 5.
 	const NEIGHBOURS: readonly Row[] = [
-		["a unit suffix", "12ms", 12],
+		["a ms suffix", "12ms", 12],
 		["zero", "0", 40],
 		["a negative (was 5)", "-5", 40],
-		["a fraction", "7.9", 7],
+		["a fraction (was 7)", "7.9", 40],
+		["minutes (was 2)", "2m", 40],
 	];
 	it.each(NEIGHBOURS)(
 		"PI_LENS_CASCADE_NEIGHBOUR_BUDGET reads %s",
@@ -86,16 +107,44 @@ describe("positive knobs read the leading integer, and zero or a negative is the
 	// that times out before the spawn starts, while the installer read the same
 	// variable as `Number(raw) || 120_000`.
 	const INSTALL: readonly Row[] = [
-		["a unit suffix (was the default)", "12ms", 12],
+		["a ms suffix (was the default)", "12ms", 12],
+		["a padded ms suffix", "  12 ms ", 12],
 		["zero (was 0)", "0", 120_000],
 		["a negative", "-5", 120_000],
-		["a fraction", "3.9", 3],
+		["a fraction (was 3)", "3.9", 120_000],
 	];
 	it.each(INSTALL)(
 		"PI_LENS_INSTALL_TIMEOUT_MS reads %s",
 		(_label, raw, expected) => {
 			vi.stubEnv("PI_LENS_INSTALL_TIMEOUT_MS", raw);
 			expect(refreshTimeoutMs()).toBe(expected);
+		},
+	);
+
+	// Recurrence: the leading-integer parse read `10s` as 10 ms, `2m` as 2 ms and
+	// `2e5` as 2 ms, a spawn budget 1000x shorter than the default that died with
+	// "timed out after 2ms", and wrote no record. The unit is never guessed: the
+	// default applies and the refusal is told once.
+	it.each([
+		["seconds (was 10 ms)", "10s"],
+		["minutes (was 2 ms)", "2m"],
+		["an exponent (was 2 ms)", "2e5"],
+	])(
+		"PI_LENS_INSTALL_TIMEOUT_MS reads %s as the default and tells it once",
+		(_label, raw) => {
+			vi.stubEnv("PI_LENS_INSTALL_TIMEOUT_MS", raw);
+			expect(refreshTimeoutMs()).toBe(120_000);
+			expect(refreshTimeoutMs()).toBe(120_000);
+			const row = getDegradationSummary().find(
+				(group) => group.kind === "env-knob-invalid",
+			);
+			expect(row?.count).toBe(1);
+			expect(row?.latestReasons).toEqual([
+				{
+					subject: "PI_LENS_INSTALL_TIMEOUT_MS",
+					reason: `"${raw}" is not a positive whole number; the default applies`,
+				},
+			]);
 		},
 	);
 });
@@ -105,10 +154,12 @@ describe("non-negative knobs read a whole number, and zero is a value", () => {
 	const AUX_GRACE: ReadonlyArray<
 		readonly [string, string, number | undefined]
 	> = [
-		["a unit suffix (was 12)", "12ms", undefined],
+		["a ms suffix (was 12)", "12ms", 12],
 		["zero", "0", 0],
 		["a negative", "-5", undefined],
-		["a fraction", "3.9", 3],
+		["a fraction (was 3)", "3.9", undefined],
+		["an exponent (was 1000)", "1e3", undefined],
+		["seconds", "10s", undefined],
 	];
 	it.each(AUX_GRACE)(
 		"PI_LENS_AUX_GRACE_MS reads %s",
@@ -119,10 +170,11 @@ describe("non-negative knobs read a whole number, and zero is a value", () => {
 	);
 
 	const LATE_REARM: readonly Row[] = [
-		["a unit suffix (was 12)", "12ms", readLateAuxRearmTtlMs()],
+		["a ms suffix (was 12)", "12ms", 12],
 		["zero", "0", 0],
 		["a negative", "-5", readLateAuxRearmTtlMs()],
-		["a fraction", "3.9", 3],
+		["a fraction (was 3)", "3.9", readLateAuxRearmTtlMs()],
+		["an exponent (was 1000)", "1e3", readLateAuxRearmTtlMs()],
 	];
 	it.each(LATE_REARM)(
 		"PI_LENS_LATE_AUX_REARM_TTL_MS reads %s",
@@ -131,6 +183,32 @@ describe("non-negative knobs read a whole number, and zero is a value", () => {
 			expect(readLateAuxRearmTtlMs()).toBe(expected);
 		},
 	);
+});
+
+describe("the log limits read the same text rule (#6166)", () => {
+	// Recurrence: `log-rotation-limits.ts` kept its own `/^\\d+$/` parse beside the
+	// owner, so `PI_LENS_MAX_LOG_SIZE_MB=10ms` was a refused value there and 10
+	// everywhere else. It now reads through the owner, and still takes `off`,
+	// `unlimited` and zero as "no limit".
+	it.each([
+		["a whole number", "10", 10, false],
+		["a ms suffix", " 10 ms ", 10, false],
+		["zero", "0", Number.POSITIVE_INFINITY, false],
+		["a word", "off", Number.POSITIVE_INFINITY, false],
+		["seconds", "10s", 10, true],
+		["a fraction", "1.5", 10, true],
+		["an exponent", "2e5", 10, true],
+	])("PI_LENS_MAX_LOG_SIZE_MB reads %s", (_label, raw, expected, refused) => {
+		vi.stubEnv("PI_LENS_MAX_LOG_SIZE_MB", raw);
+		// The default is 10 MB; a refused value runs on it.
+		expect(getMaxLogSizeMB()).toBe(expected);
+		expect(getInvalidEnvKnobs().map((knob) => knob.name)).toEqual(
+			refused ? ["PI_LENS_MAX_LOG_SIZE_MB"] : [],
+		);
+		expect(unusableLogLimitEnv()).toEqual(
+			refused ? ["PI_LENS_MAX_LOG_SIZE_MB=" + raw] : [],
+		);
+	});
 });
 
 describe("a non-negative knob that reaches a timer or a percentage is clamped (#6166)", () => {
@@ -172,20 +250,25 @@ describe("a refused value is told once per knob (#6166)", () => {
 		expect(envKnobRow()?.count).toBe(2);
 	});
 
-	it("records a zero the knob cannot take, and nothing for an unset, blank or valid value", () => {
+	it("records a zero the knob cannot take and a blank, and nothing for an unset or valid value", () => {
 		vi.stubEnv("PI_LENS_A", undefined);
-		vi.stubEnv("PI_LENS_B", "   ");
 		vi.stubEnv("PI_LENS_C", "7");
 		vi.stubEnv("PI_LENS_D", "0");
+		vi.stubEnv("PI_LENS_E", " 7 ms ");
 		positiveIntEnv("PI_LENS_A", 1);
-		positiveIntEnv("PI_LENS_B", 1);
 		positiveIntEnv("PI_LENS_C", 1);
 		nonNegativeIntEnv("PI_LENS_D", 1);
+		positiveIntEnv("PI_LENS_E", 1);
+		nonNegativeIntEnv("PI_LENS_E", 1);
 		expect(getInvalidEnvKnobs()).toEqual([]);
 		expect(envKnobRow()).toBeUndefined();
 		positiveIntEnv("PI_LENS_D", 1);
+		// A blank is text the rule refuses (it has no digits), so it is told too.
+		vi.stubEnv("PI_LENS_B", "   ");
+		nonNegativeIntEnv("PI_LENS_B", 1);
 		expect(getInvalidEnvKnobs().map((knob) => knob.name)).toEqual([
 			"PI_LENS_D",
+			"PI_LENS_B",
 		]);
 	});
 
@@ -215,18 +298,80 @@ describe("a refused value is told once per knob (#6166)", () => {
 describe("PI_LENS_AGENT_NUDGE is one memoized switch (#6166)", () => {
 	// Recurrence: `agent-nudge.ts` and `recent-touches.ts` each memoized their own
 	// read, so a test (or a host) that reset one left the other answering the old
-	// environment. Both now ask `isAgentNudgeEnabled` in env-utils.
-	it("either module's reset re-reads the one switch", () => {
-		vi.stubEnv("PI_LENS_AGENT_NUDGE", undefined);
-		expect(isAgentNudgeEnabled()).toBe(true);
-		vi.stubEnv("PI_LENS_AGENT_NUDGE", "0");
-		expect(isAgentNudgeEnabled()).toBe(true);
+	// environment. Both now ask `isAgentNudgeEnabled` in env-utils. The cells
+	// drive the production producer (`appendRecentTouches`, which writes the
+	// cross-process record) and consumer (`recordCrossProcessTouches` then
+	// `consumeAgentNudge`), never the shared function alone: a private memo put
+	// back in either module reds the cell that resets the OTHER module.
+	const CWD = "/fake/project";
+	let dataDir: string;
+
+	beforeEach(() => {
+		dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-nudge-switch-"));
+		vi.stubEnv("PILENS_DATA_DIR", dataDir);
+		_resetProjectDataDirMemoForTests();
 		_resetRecentTouchesForTests();
-		expect(isAgentNudgeEnabled()).toBe(false);
-		vi.stubEnv("PI_LENS_AGENT_NUDGE", undefined);
-		expect(isAgentNudgeEnabled()).toBe(false);
 		_resetAgentNudgeForTests();
-		expect(isAgentNudgeEnabled()).toBe(true);
+	});
+
+	afterEach(() => {
+		_resetProjectDataDirMemoForTests();
+		_resetRecentTouchesForTests();
+		_resetAgentNudgeForTests();
+		fs.rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	/** Whether the producer wrote `name` into the on-disk record. */
+	async function producerWrites(name: string): Promise<boolean> {
+		await appendRecentTouches({
+			cwd: CWD,
+			reason: "autofix",
+			paths: [`/fake/project/${name}`],
+		});
+		const record = path.join(getProjectDataDir(CWD), "recent-touches.json");
+		if (!fs.existsSync(record)) return false;
+		const entries = JSON.parse(fs.readFileSync(record, "utf8")).entries ?? [];
+		return entries.some((entry: { path: string }) =>
+			entry.path.endsWith(`/${name}`),
+		);
+	}
+
+	/** Whether the consumer accumulated `name` and would inject a nudge for it. */
+	function consumerNudges(name: string): boolean {
+		recordCrossProcessTouches([
+			{ path: `/fake/project/${name}`, reason: "autofix" },
+		]);
+		return consumeAgentNudge() !== undefined;
+	}
+
+	it("answers from the first read until a reset, in the producer and the consumer alike", async () => {
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", undefined);
+		expect(await producerWrites("a.ts")).toBe(true);
+		expect(consumerNudges("a.ts")).toBe(true);
+		// The switch flips after the first read: both modules keep the memo.
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", "0");
+		expect(await producerWrites("b.ts")).toBe(true);
+		expect(consumerNudges("b.ts")).toBe(true);
+	});
+
+	it("the consumer's reset re-reads the switch for the producer too", async () => {
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", undefined);
+		expect(await producerWrites("a.ts")).toBe(true);
+		expect(consumerNudges("a.ts")).toBe(true);
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", "0");
+		_resetAgentNudgeForTests();
+		expect(consumerNudges("b.ts")).toBe(false);
+		expect(await producerWrites("b.ts")).toBe(false);
+	});
+
+	it("the producer's reset re-reads the switch for the consumer too", async () => {
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", "0");
+		expect(await producerWrites("a.ts")).toBe(false);
+		expect(consumerNudges("a.ts")).toBe(false);
+		vi.stubEnv("PI_LENS_AGENT_NUDGE", undefined);
+		_resetRecentTouchesForTests();
+		expect(consumerNudges("b.ts")).toBe(true);
+		expect(await producerWrites("b.ts")).toBe(true);
 	});
 });
 
