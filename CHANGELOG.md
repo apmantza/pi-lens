@@ -54,6 +54,8 @@ All notable changes to pi-lens will be documented in this file.
 
 - **The duplicate-export STOP no longer fires for test files.** Two test files that each define a local helper of the same name are not a redefinition, so a write to a test file is not checked, and a name owned only by a test file no longer blocks a write elsewhere.
 
+- **A deferred scanner's footer warning clears when it settles.** The turn-end delivery now updates the file's widget record, so a clean settle clears the warning, findings show in the footer counts, and a skip names its cause. (refs #6146)
+
 #### Runners and scanners
 
 - **A cold first tool probe now gets a first-use budget instead of skipping the tool.** On a cold host the first version probe or toolchain scan can outlast the warm budget, so an installed tool such as helm or go-vet was skipped on the first edit of a session. The first probe of each tool now runs under a stated budget the edit wall can wait for, and a runner that probes several checkers in series (cpp-check's compiler search, fish-indent, elixir-check, psscriptanalyzer's PowerShell search) shares one wall deadline across them instead of restarting the budget per probe, so the first edit keeps its findings or skip reason. Warm checks, missing tools and explicit timeouts are unchanged. (refs #6118)
@@ -78,7 +80,7 @@ All notable changes to pi-lens will be documented in this file.
 ### Internal
 
 <details>
-<summary>8 internal changes: tests, CI, tooling, and refactors</summary>
+<summary>9 internal changes: tests, CI, tooling, and refactors</summary>
 
 - `CI gate` checks the blocking jobs in `ci.yml`, including lint and hot-path latency. The verdict tool no longer queries the unused merge queue. (refs #5505)
 
@@ -95,6 +97,8 @@ All notable changes to pi-lens will be documented in this file.
 - The #6050 analyzed-marker wait fixture now derives its file path and file-URI spellings from the host's own root and the repo's one file-URI producer, so the Windows lane no longer keys the analyzed marker under the raw URI string and miss every wait. (refs #6122)
 
 - **Two test expectations now compare through the display-path functions production renders with.** The #5999 blocker-line expectation builds its path with `toRunnerDisplayPath` (the turn-end composer's own seam) instead of `path.join`, and the did-save ledger subject expectation goes through `normalizeMapKey` (the tool's `absPath` seam) instead of `path.join`; both hard-coded a native separator where the value is portable on every host, which reddened them on the Windows nightly only. (refs #6122)
+
+- `scripts/mutate.mjs` now reports `NOT-RUN` (exit 1) when a mutation run executes no targeted case, instead of `SURVIVED`, so an all-skipped run no longer reads as an untested guard. (refs #6154)
 
 </details>
 
