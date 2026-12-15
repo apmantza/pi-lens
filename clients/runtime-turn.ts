@@ -152,6 +152,8 @@ import {
 	advisoryPathKey,
 	snapshotAdvisoryProvenance,
 } from "./advisory-provenance.js";
+import { detectFileKind } from "./file-kinds.js";
+import { getPrimaryDispatchGroup } from "./language-policy.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
@@ -174,7 +176,9 @@ import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import {
 	findingsResult,
 	hasUsableResult,
+	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
+	type RunnerResult,
 } from "./dispatch/types.js";
 import {
 	PRIMARY_UNAVAILABLE_CAUSE,
@@ -209,6 +213,8 @@ import {
 	recordDeferredRunnerBlockers,
 	recordLatePrimaryBlockers,
 	retireSettledRunnerBlockers,
+	settledRunnerObservation,
+	type SettledRunnerObservation,
 } from "./deferred-runner-blockers.js";
 import {
 	applyInlineBlockerPolicy,
@@ -246,8 +252,10 @@ import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import {
 	drainRenderedDependencyDriftFilePaths,
 	getWidgetBlockingFilesForSweep,
+	getWidgetDeferredCoverageOwed,
 	incrementWidgetDependencyDriftDelivery,
 	markWidgetFileBlockersStale,
+	recordDeferredRunnerOutcome,
 	recordRunner,
 	retireWidgetDependencyDriftBlockers,
 } from "./widget-state.js";
@@ -1801,6 +1809,132 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// survivors only. Delivered after the replay, a finding the commit gate had
 	// recorded first reached the agent twice in one message, and the persisted
 	// record said no blockers.
+	// D-r6y: the one cause sentence both surfaces (widget reason, skip note)
+	// state for a skipped runner: its stated skip reason, else its fault
+	// (`faultSkip`, which sets no `skipReason`), else the primary's
+	// unavailability cause, else the inconclusive touch reason.
+	const skippedCause = (result: RunnerResult): string | undefined =>
+		result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: result.skipFault !== undefined
+				? SKIP_FAULT_PHRASE[result.skipFault]
+				: result.primaryUnavailableCause !== undefined
+					? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
+					: result.inconclusiveReason !== undefined
+						? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+						: undefined;
+	// #6146: fold one settled deferred outcome into the file's widget
+	// record. A verdict clears the write's deferred unchecked reason and
+	// publishes the kept findings; a no-verdict settle keeps a reason
+	// naming the settled cause; a policy skip whose covering lane answers
+	// for itself leaves the reason alone; a wholly stale answer touches
+	// nothing, because a newer write owns that record.
+	const recordSettledWidgetOutcome = (
+		pending: (typeof pendingRunnerFindings)[number],
+		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
+		observation: SettledRunnerObservation,
+	): void => {
+		const result = pending.result;
+		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
+		// Thread 3: a cap-held delivery replay folds nothing — its complete
+		// answer already folded at the drain that requeued the subset.
+		if (pending.deliveryReplay === true) return;
+		// Thread 1/D-r6s/r6-F9: the verdict owner's freshness answer for the
+		// pending file alone; stale/missing folds nothing (B still delivers).
+		if (verdict.editedFileFreshness !== "live") return;
+		const settledUsable =
+			hasUsableResult(result) && result.inconclusive !== true;
+		// Round 3 (F2/state table): owed coverage is data on the record
+		// (`deferredCoverageOwed`), never the displayed text — a no-verdict
+		// rename must not lose it. A usable settle clears only when this
+		// runner establishes the owed coverage (primary group for in-flight,
+		// `lsp` for deferred-servers) AND the run carries no incomplete
+		// servers (D4r7-, the dispatcher's own unchecked shape). A verdict
+		// skip keeps the reason; a no-verdict settle renames it iff owed.
+		const owed = getWidgetDeferredCoverageOwed(pending.filePath);
+		const incompleteIds = observation.incompleteServerIds;
+		const incomplete = settledUsable && incompleteIds.length > 0;
+		const inPrimaryGroup = ((): boolean => {
+			if (owed !== "in-flight") return false;
+			const kind = detectFileKind(pending.filePath);
+			if (kind === undefined) return false;
+			const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
+			return group?.runnerIds.includes(pending.runnerId) ?? false;
+		})();
+		// F13: the settling runner owns the owed coverage — the same
+		// predicate establishesCoverage uses, minus its usability terms.
+		// An unrelated runner's no-verdict settle must not rename the
+		// reason the file is still waiting on.
+		const owedOwnership =
+			owed !== undefined &&
+			(owed === "in-flight" ? inPrimaryGroup : pending.runnerId === "lsp");
+		const establishesCoverage = settledUsable && !incomplete && owedOwnership;
+		// D-r6-: a verdict skip by the owed primary itself settles what the
+		// record was waiting for (it checked and matched nothing), so the
+		// reason names that cause instead of claiming the check still runs.
+		// It stays a reason, never a clean verdict.
+		const owedPrimaryVerdictSkip =
+			result.status === "skipped" &&
+			!observation.reachedNoVerdict &&
+			inPrimaryGroup;
+		const cause =
+			result.status === "skipped"
+				? skippedCause(result)
+				: result.inconclusiveReason !== undefined
+					? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+					: undefined;
+		const settledReason =
+			result.status === "failed"
+				? `${pending.runnerId} failed (${result.failureKind ?? "unknown"})${result.failureMessage ? `: ${result.failureMessage}` : ""}`
+				: result.status === "skipped"
+					? `${pending.runnerId} skipped${cause ? `: ${cause}` : ""}`
+					: `${pending.runnerId} reached no verdict${cause ? `: ${cause}` : ""}`;
+		// D-r65: deferred and silent are different sets (the dispatcher's own
+		// partition, carried by the shared observation): only servers a late
+		// delivery was queued for read "deferred".
+		const incompleteParts: string[] = [];
+		if (observation.deferredServerIds.length > 0)
+			incompleteParts.push(
+				`${observation.deferredServerIds.join(", ")} deferred`,
+			);
+		if (observation.silentServerIds.length > 0)
+			incompleteParts.push(`${observation.silentServerIds.join(", ")} silent`);
+		const incompleteReason = `${incompleteParts.join(", ")} (diagnostics are incomplete)`;
+		// F10: a no-verdict settle names the deferred/silent partition too.
+		const noVerdictReason =
+			observation.reachedNoVerdict && incompleteParts.length > 0
+				? `${settledReason}: ${incompleteReason}`
+				: settledReason;
+		recordDeferredRunnerOutcome(
+			pending.filePath,
+			pending.runnerId,
+			verdict.kept,
+			pending.writeIndex,
+			establishesCoverage
+				? "clear"
+				: incomplete
+					? { reason: incompleteReason }
+					: owedPrimaryVerdictSkip
+						? { reason: settledReason }
+						: (result.status === "skipped" && !observation.reachedNoVerdict) ||
+							  settledUsable
+							? "keep"
+							: owedOwnership
+								? { reason: noVerdictReason }
+								: "keep",
+			{
+				// Thread 4: row replacement follows the shared observation.
+				replaceRunnerRows: observation.replaceRunnerRows,
+				answeredServerIds: observation.answeredServerIds,
+				unconfirmedServerIds: incompleteIds,
+				outOfEditScope: observation.outOfEditScope,
+				promotedMatches: observation.stillPromotedMatches,
+				recheckStillQueued: observation.recheckStillQueued,
+				...(incomplete && { owedCoverage: "deferred-servers" as const }),
+				finishSnapshot: observation.replaceRunnerRows && !incomplete,
+			},
+		);
+	};
 	const runnerFindingsStart = Date.now();
 	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
@@ -1846,14 +1980,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
-		recordRunner(
-			pending.filePath,
-			pending.runnerId,
-			result.status,
-			result.diagnostics.length,
-			Date.now() - pending.markedAtMs,
-			pending.writeIndex,
-		);
 		// #3796: a runner whose findings fail its check reports `failed` with
 		// `blocking_diagnostics`; that goes through the freshness gate and
 		// delivery like a success. Any other failed result (a fault kind, or
@@ -1875,6 +2001,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						...pending,
 						result: { ...result, diagnostics: [] },
 						carriedFromTurnKey: deliveryTurnKey,
+						deliveryReplay: true,
 					}),
 			});
 			// #4617 population B: the note names no file, so no file stamp can
@@ -1901,13 +2028,44 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}
+		// One shared derivation of what this settle observes; the gate
+		// retire below and the widget fold both consume it.
+		const observation = settledRunnerObservation(
+			pending,
+			verdict,
+			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+		);
 		// #4484 r2: a settled run of a recorded blocker's own runner that no
 		// longer observes it retires it, before the replay below reads the map.
 		runnerBlockersRetired += retireSettledRunnerBlockers(
 			runtime,
 			pending,
 			verdict,
+			observation,
 		);
+		// The cause a settled skip states, in the coverage notice's vocabulary
+		// (#6105 F3 below): a stated skip reason, else the primary's
+		// unavailability cause, else the inconclusive touch reason.
+		const skipCause =
+			result.status === "skipped" ? skippedCause(result) : undefined;
+		// D4r7x/r6-F9: stamp the runner only for a live edited file, and
+		// never for a replay (it already folded at its first drain).
+		if (
+			pending.deliveryReplay !== true &&
+			verdict.editedFileFreshness === "live"
+		)
+			recordRunner(
+				pending.filePath,
+				pending.runnerId,
+				result.status,
+				result.diagnostics.length,
+				Date.now() - pending.markedAtMs,
+				pending.writeIndex,
+			);
+		// #6146: the settled outcome also folds into the file's widget
+		// record, whose deferred unchecked reason only a later write
+		// retired before this.
+		recordSettledWidgetOutcome(pending, verdict, observation);
 		// #6105 F3: a deferred runner that settled skipped used to say nothing
 		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
 		// <id>" and then silence. No false clean and no blocker lifted, but the
@@ -1925,14 +2083,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			!skipNoticedRunners.has(pending.runnerId)
 		) {
 			skipNoticedRunners.add(pending.runnerId);
-			const skipCause =
-				result.skipReason !== undefined
-					? SKIP_REASON_PHRASE[result.skipReason]
-					: result.primaryUnavailableCause !== undefined
-						? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
-						: result.inconclusiveReason !== undefined
-							? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
-							: undefined;
 			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
 			// #3813: the drain above removed this settled entry for good. If the
 			// cap cuts the note, hand it back for the next turn end. #4617: the
@@ -1945,6 +2095,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						...pending,
 						result,
 						carriedFromTurnKey: deliveryTurnKey,
+						deliveryReplay: true,
 					}),
 			});
 			// The note names no file, so no file stamp can vouch for it (#4617
@@ -2013,6 +2164,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				requeueRunnerFindings({
 					...pending,
 					result: findingsResult(advisoryKept, findingsOnly),
+					deliveryReplay: true,
 				}),
 		});
 		// @delivery-surface: runtime-turn:late-runner-findings

@@ -249,6 +249,7 @@ export function parseVitestSummary(output) {
 		testsFailed: inLine(testsLine, "failed"),
 		testsPassed: inLine(testsLine, "passed"),
 		testsSkipped: inLine(testsLine, "skipped"),
+		testsTodo: inLine(testsLine, "todo"),
 		failedTestsHeader: count(text, /\bFailed Tests\s+(\d+)\b/i),
 		suitesFailed: count(text, /\bFailed Suites\s+(\d+)\b/i),
 		filesFailed: inLine(filesLine, "failed"),
