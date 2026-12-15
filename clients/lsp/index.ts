@@ -10275,6 +10275,7 @@ export class LSPService {
 					continue; // processFile's own read will surface the real error.
 				}
 				contentCache.set(filePath, content);
+				const contentHash = this.hashContent(content);
 				const languageId = lspLanguageIdForFile(filePath);
 				// #615: this pre-open pass had NO bound at all — unlike every other
 				// per-file step in this sweep (`processFile`'s `touchFile` call
@@ -10313,6 +10314,24 @@ export class LSPService {
 								if (auxKey && this.auxNotifyBacklogAtCeiling(auxKey, entry)) {
 									continue;
 								}
+							}
+							// #6162: a document this client already holds with exactly
+							// these bytes needs no burst — re-sending them clears the
+							// client's cached answer, and a server that does not
+							// republish unchanged text (marksman, clangd) then never
+							// re-answers, so the sweep touch below lapses inconclusive
+							// with the warm finding gone. `shouldSkipNotify` is the
+							// same rule `touchFile` debounces by; no client-level guard,
+							// because the client also serves intentional resends.
+							if (
+								this.shouldSkipNotify(
+									filePath,
+									contentHash,
+									entry.info.id,
+									entry.client,
+								)
+							) {
+								continue;
 							}
 							try {
 								const sent = await entry.client.notify.open(
