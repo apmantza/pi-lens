@@ -1,6 +1,6 @@
 // flake-shape: real-process-spawn — the progress/publish order comes from a real server over stdio; a stub cannot send that sequence
 // flake-shape: elapsed-time-assertion — a clean edit must return before the fixture's 1200 ms check publishes; the bound is the behaviour (no extra wait), and a fake clock cannot time a child's publish
-// flake-shape: raw-timer-wait — the first touch must return before the fixture's 1200 ms check publishes; ordering is by the fixture's own window, asserted as elapsed < window, never a sleep in the test
+// flake-shape: raw-timer-wait — the first touch must return before the fixture's 1200 ms check publishes; ordering is by the fixture's own window, asserted as elapsed < window; the one sleep (CR FB) lets the real 1500 ms begin grace pass, which no fake clock can do for a child's progress token
 /**
  * #6094: a primary server's error that arrives after the clean verdict
  * reaches nobody.
@@ -152,6 +152,35 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(again?.inconclusive).toBeUndefined();
 	}, 30_000);
 
+	// Recurrence (#6174 r12, CodeRabbit FB): every wire case read its verdict
+	// inside the 1500 ms begin grace, which answers `server-progress` alone,
+	// so forcing `hasActiveProgress()` false left the file green. Here the
+	// check stays open 5 s and the touch reads past the grace: only the
+	// active-token arm can keep the empty answer unconfirmed.
+	it("an active progress token keeps the empty answer unconfirmed past the begin grace (#6094 CR FB)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "5000",
+		});
+		const started = Date.now();
+		const first = await touch(filePath, DIRTY);
+		const firstReturned = Date.now();
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		// The change was sent before the first touch returned, so 1600 ms
+		// after that return the begin grace has passed. The bytes do not
+		// change, so the re-touch moves no change stamp.
+		await new Promise((r) =>
+			setTimeout(r, Math.max(0, 1600 - (Date.now() - firstReturned))),
+		);
+		const later = await touch(filePath, DIRTY);
+		// Still before the 5 s publish.
+		expect(Date.now() - started).toBeLessThan(4500);
+		expect(later?.inconclusive).toBe(true);
+		expect(later?.inconclusiveReason).toBe("server-progress");
+		expect(later?.inconclusiveServerIds).toEqual(["rust"]);
+		expect(later?.diags ?? []).toEqual([]);
+	}, 30_000);
+
 	it("a clean check costs no extra wait on the edit (#6094)", async () => {
 		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "0" });
 		const started = Date.now();
@@ -301,19 +330,66 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 	// consumer case inserts its pair by hand, so deleting the call or any
 	// argument left all 23 cases green. This case drives a real touch with a
 	// sessionId and reads back the pair that touch leaves.
+	//
+	// Recurrence (#6174 r12, CodeRabbit FG): with an instant pull the mark ran
+	// inside the same window as the touch start, so dropping `startedAt` (the
+	// mark then defaults to its own clock) stayed green. The pull is delayed
+	// 600 ms here, so the touch start and the mark fall in disjoint intervals.
 	it("a touch that marks a late primary pair records its session, backlog and start (#6094 CR ETUr2)", async () => {
-		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_DELAY_FIRST_PULL: "1",
+			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "600",
+		});
 		const before = Date.now();
 		const first = await touch(filePath, DIRTY, "session-p");
 		const after = Date.now();
+		// The mark is taken after the delayed pull answered.
+		expect(after - before).toBeGreaterThanOrEqual(600);
 		expect(first?.inconclusive).toBe(true);
 		const pairs = peekPendingLatePrimaryCoverage();
 		expect(pairs).toHaveLength(1);
 		expect(pairs[0]?.serverId).toBe("rust");
 		expect(pairs[0]?.sessionId).toBe("session-p");
 		expect(pairs[0]?.backlog?.readPublished()).toEqual(expect.any(Number));
+		// The baseline is the touch start, not the mark time: it sits in the
+		// start interval, well before the pull answered.
 		expect(pairs[0]?.markedAtMs).toBeGreaterThanOrEqual(before);
-		expect(pairs[0]?.markedAtMs).toBeLessThanOrEqual(after);
+		expect(pairs[0]?.markedAtMs).toBeLessThan(before + 300);
+	}, 30_000);
+
+	// Recurrence (#6174 r12, CodeRabbit FS): the begin-window wait was capped
+	// at the whole `maxClientWaitMs`, not what the pull left of it, so a
+	// touch whose pull spent the budget slept up to one budget more
+	// (measured: 307 ms without the wait, 409 ms with it, budget 100).
+	it("the progress-begin window wait never runs past the touch budget (#6094 CR FS)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_DELAY_FIRST_PULL: "1",
+			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "600",
+		});
+		await touch(filePath, DIRTY);
+		const timed = async (content: string, waitOut: boolean) => {
+			fs.writeFileSync(filePath, content);
+			const started = Date.now();
+			const result = await service.touchFile(filePath, content, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "lsp_diagnostics",
+				maxClientWaitMs: 400,
+				waitOutProgressBeginWindow: waitOut,
+			});
+			return { result, elapsed: Date.now() - started };
+		};
+		// Each change restarts the begin window, and the 600 ms pull spends
+		// the 400 ms budget, so the window wait has nothing left to spend.
+		const without = await timed(`// change 1\n`, false);
+		const withWait = await timed(`// change 2\n`, true);
+		// The bug added min(window remainder, 400) ms here (measured
+		// 1057 ms without the wait, 1455 ms with it).
+		expect(withWait.elapsed).toBeLessThan(without.elapsed + 200);
+		expect(withWait.result?.inconclusiveReason).toBe("server-progress");
 	}, 30_000);
 });
 
@@ -801,14 +877,24 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(afterClear.some((p) => p.sessionId === "session-b")).toBe(false);
 			expect(afterClear.find((p) => p.sessionId === "session-a")).toBe(aPair);
 			// A's own turn end can still spend its last re-arm and keep waiting.
+			// CR FM: A's modified range keeps its turn end past the #4698
+			// quiet-turn return, so it reaches A's drain; the pair surviving
+			// with 8 proves that drain ran and spent the last re-arm (removing
+			// the call left the pair at 7, green).
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
 			await handleTurnEnd(
 				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
 			);
-			expect(
-				peekPendingLatePrimaryCoverage().some(
-					(p) => p.sessionId === "session-a",
-				),
-			).toBe(true);
+			const aAfterOwn = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aAfterOwn?.rearmCount).toBe(8);
 		} finally {
 			env.cleanup();
 		}

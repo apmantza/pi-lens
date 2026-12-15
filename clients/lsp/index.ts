@@ -879,7 +879,8 @@ export interface LSPTouchFileOptions {
 	 * #6094 r5: this touch is a diagnostic query that asked for an answer
 	 * now, so when an empty answer lands inside a trait primary's
 	 * progress-begin window the touch waits out the window remainder
-	 * (bounded by `maxClientWaitMs` when set) before the verdict is taken,
+	 * (bounded by what is left of `maxClientWaitMs`, counted from the touch
+	 * start, when set) before the verdict is taken,
 	 * instead of reading the warm empty answer as timed out. Kept separate
 	 * from `explicitQuery`: that flag also floors the per-server wait at
 	 * the caller's `waitMs` (#5306), which only the single-file route may
@@ -7608,7 +7609,7 @@ export class LSPService {
 			// `waitOutProgressBeginWindow` on a route that must not take the
 			// #5306 floor) asked for an answer inside the caller's own wait
 			// budget, so it waits out the remainder of the begin window
-			// (bounded by that budget)
+			// (bounded by what is left of that budget)
 			// before the verdict inputs are read: a publish that lands in
 			// the window is then the answer, progress begun in the window
 			// reads inconclusive through the active-token arm below, and an
@@ -7618,6 +7619,14 @@ export class LSPService {
 				options.explicitQuery === true ||
 				options.waitOutProgressBeginWindow === true
 			) {
+				// #6174 CR FS: the caller's budget runs from the touch start, so
+				// the window wait gets only what the pull and the earlier waits
+				// left of it. One deadline for every primary, never a fresh
+				// `maxClientWaitMs` per sleep.
+				const budgetEndsAt =
+					options.maxClientWaitMs !== undefined
+						? startedAt + options.maxClientWaitMs
+						: Infinity;
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const strategy = getStrategy(
@@ -7635,10 +7644,7 @@ export class LSPService {
 					if (changedAtMs === undefined) continue;
 					const remaining = grace - (Date.now() - changedAtMs);
 					if (remaining <= 0) continue;
-					const waitMs =
-						options.maxClientWaitMs !== undefined
-							? Math.min(remaining, options.maxClientWaitMs)
-							: remaining;
+					const waitMs = Math.min(remaining, budgetEndsAt - Date.now());
 					if (waitMs > 0)
 						// CR fW: Escape must end this wait, not the grace expiry.
 						// `untilAborted` is the file's abort-aware sleep (the
