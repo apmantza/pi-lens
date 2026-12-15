@@ -16,6 +16,7 @@ import {
 	writeCodeQualityWarningsReport,
 } from "./code-quality-warnings.js";
 import type { CacheEntry, CacheManager } from "./cache-manager.js";
+import { hashContentBytes } from "./content-stamp.js";
 import type {
 	CascadeNeighborResult,
 	CascadeResult,
@@ -6601,6 +6602,37 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 					}
 					if (rawDiags.length === 0) {
+						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+							// CR R7-T3: the absorb ran before the drain, so a clean settle
+							// that landed in between must retire the recorded row through
+							// the same unobserved-blocker seam before the pair is consumed.
+							const lateAuxContent = readLateAuxContent();
+							const retired = runtime.retireUnobservedRunnerBlockers(
+								lateAuxPath,
+								{
+									runnerId: pair.serverId,
+									observed: [],
+									markedAtMs: pair.markedAtMs,
+									sha256:
+										lateAuxContent !== undefined
+											? hashContentBytes(Buffer.from(lateAuxContent))
+											: undefined,
+								},
+							);
+							if (retired > 0) {
+								runtime.updateGitGuardStatus(false, "");
+								if (!runtime.getInlineBlockerDiagnostics?.(lateAuxPath)) {
+									for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
+										const part = blockerParts[i];
+										if (replayedBlockers.get(part)?.filePath === lateAuxPath) {
+											blockerParts.splice(i, 1);
+											replayedBlockers.delete(part);
+											cappedBlockerText.delete(part);
+										}
+									}
+								}
+							}
+						}
 						lateAuxCleanConfirmed += 1;
 						continue;
 					}

@@ -1141,4 +1141,55 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			env.cleanup();
 		}
 	});
+
+	it("turn-end drain retires a recorded late primary blocker when its probe settles clean (#6094 CR R7-T3)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-clean-retire-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb: sees the late error and records it.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: lateError(), publishedAt: Date.now() }],
+					]);
+				}
+				// Call 2 is the turn-end drain: a repair settled clean before drain.
+				return new Map([["rust", { diags: [], publishedAt: Date.now() }]]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
 });
