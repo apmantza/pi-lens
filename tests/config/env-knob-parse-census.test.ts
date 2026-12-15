@@ -38,9 +38,11 @@
  *
  * | form                                                              | read as |
  * | ----------------------------------------------------------------- | ------- |
- * | a coercer called with an argument that is, or contains, an        | HIT     |
- * |   expression mentioning `process.env`, `process[...]` or a        |         |
- * |   tainted name (direct, aliased, destructured, through a helper)  |         |
+ * | a coercer called with an argument that IS environment text: a     | HIT     |
+ * |   property of `process.env`/`process[...]`, a tainted name, a     |         |
+ * |   `??`/`||`/ternary branch, a template or array holding one, or  |         |
+ * |   a text method (`TEXT_METHODS`) of one; direct, aliased,         |         |
+ * |   destructured, through a same-file helper                        |         |
  * | a coercer passed as a value to a call on a tainted receiver       | HIT     |
  * |   (`raw.split(",").map(Number)`)                                  |         |
  * | unary `+`, `-`, `~` or a binary `* / % - \| & ^ << >> >>> **` with  | HIT     |
@@ -53,9 +55,18 @@
  * | everything else that coerces (a coercer this list does not name)  | not read|
  *
  * The last row is the stated residual: a coercer outside the list (`JSON.parse`,
- * an `Intl` call) is not seen. The first three rows are closed over the
- * coercers a numeric knob can be parsed with; a new spelling of THOSE is a
- * hit by construction.
+ * an `Intl` call) is not seen. The first rows are closed over the coercers a
+ * numeric knob can be parsed with; what they miss is listed below.
+ *
+ * The first row classifies by SHAPE, not by containment. These spellings of
+ * environment text pass (live population 0, PR #6202 verify-r3 F5, F8, F13,
+ * F15): a method outside `TEXT_METHODS` (`.charAt(0)`, `.match(/\d+/)?.[0]`,
+ * an index into `.split(":")`), a namespace import of the owner
+ * (`eu.toPositiveFinite(env)`), a coercer reached by `.call`, `.apply`, `.bind`
+ * or `Reflect.apply`, a coercer destructured from `Math`, two same-named
+ * helpers in different scopes, `import { env } from "node:process"`,
+ * `const { env } = process`, `globalThis.process.env`, `this.raw`,
+ * `Object.assign({}, process.env)` and a helper in another file.
  *
  * Every hit outside the admission table below is a failure. A row of the table
  * pins its file's exact hit count, so a new hit and a stale row each red.
@@ -112,13 +123,29 @@ const ARITHMETIC = new Set([
 const UNARY = new Set(["+", "-", "~"]);
 
 /**
- * Hits the census admits, `file` to its exact count and the reason. Each is a
- * reader that is NOT a plain number knob: it answers more than a number, so it
- * cannot ride `nonNegativeIntEnv`/`positiveIntEnv`.
+ * One admitted reader. The admission names the EXACT hit (its normalised text)
+ * and the one declaration that binds its input, never only a file and a count:
+ * a count admits any single coercion in the file, so `Number(parentPidRaw)`
+ * swapped for `Number(process.env.PI_LENS_TIMEOUT_MS)` kept the census green
+ * (shape 36, a baseline that launders a new member in place of the old).
  */
-const ADMITTED: Readonly<Record<string, { count: number; reason: string }>> = {
+interface Admission {
+	/** The whitespace-normalised text of each admitted hit, in source order. */
+	readonly hits: readonly string[];
+	/** The one declaration (`name = value`, normalised) that binds the input. */
+	readonly binding: string;
+	readonly reason: string;
+}
+
+/**
+ * Hits the census admits, by file. Each is a reader that is NOT a plain number
+ * knob: it answers more than a number, so it cannot ride
+ * `nonNegativeIntEnv`/`positiveIntEnv`.
+ */
+const ADMITTED: Readonly<Record<string, Admission>> = {
 	"clients/subagent-mode.ts": {
-		count: 1,
+		hits: ["Number(parentPidRaw)"],
+		binding: "parentPidRaw = process.env.PI_SUBAGENT_PARENT_PID || undefined",
 		reason:
 			"PI_SUBAGENT_PARENT_PID is a process id the pi-subagents host hands over (not a PI_LENS_* knob), checked as a safe positive integer on the next lines; a leading-integer or default-bearing reader would turn a malformed pid into a live one",
 	},
@@ -238,6 +265,8 @@ interface FileFacts {
 	/** Same-file functions whose return is a bag / environment text. */
 	bagFunctions: Set<string>;
 	textFunctions: Set<string>;
+	/** True when the passes ran out before the facts stopped growing. */
+	exhausted: boolean;
 }
 
 function descendantsOf(node: Node): Node[] {
@@ -463,6 +492,9 @@ function bind(
 	}
 }
 
+/** The most passes the fixpoint takes before the scan reads as unfinished. */
+const TAINT_PASSES = 12;
+
 /** Builds the bag, text and coercer-alias sets to a fixpoint. */
 function collectFacts(nodes: Node[]): FileFacts {
 	const facts: FileFacts = {
@@ -472,6 +504,7 @@ function collectFacts(nodes: Node[]): FileFacts {
 		coercers: new ScopedNames(),
 		bagFunctions: new Set(),
 		textFunctions: new Set(),
+		exhausted: true,
 	};
 	const functions = new Map<string, Node>();
 	for (const node of nodes) {
@@ -501,7 +534,7 @@ function collectFacts(nodes: Node[]): FileFacts {
 		facts.coercers.size +
 		facts.bagFunctions.size +
 		facts.textFunctions.size;
-	for (let pass = 0; pass < 12; pass++) {
+	for (let pass = 0; pass < TAINT_PASSES; pass++) {
 		const before = size();
 		for (const node of nodes) {
 			const kind = String(node.kind());
@@ -540,7 +573,10 @@ function collectFacts(nodes: Node[]): FileFacts {
 			if (returns.some((r) => isBag(r, facts))) facts.bagFunctions.add(name);
 			if (returns.some((r) => isText(r, facts))) facts.textFunctions.add(name);
 		}
-		if (size() === before) break;
+		if (size() === before) {
+			facts.exhausted = false;
+			break;
+		}
 	}
 	return facts;
 }
@@ -555,6 +591,15 @@ export function scanEnvCoercions(source: string): Hit[] {
 			line: node.range().start.line + 1,
 			form,
 			text: node.text().replace(/\s+/g, " ").slice(0, 120),
+		});
+	// A scan that ran out of passes holds partial facts: it cannot say the file
+	// is clean, so it says so as a hit (fail closed, never a clean read).
+	if (facts.exhausted)
+		hits.push({
+			line: 1,
+			form: "taint-passes-exhausted",
+			text:
+				"the taint fixpoint did not converge in " + TAINT_PASSES + " passes",
 		});
 	for (const node of nodes) {
 		const kind = String(node.kind());
@@ -596,14 +641,67 @@ export function scanEnvCoercions(source: string): Hit[] {
 	return hits;
 }
 
-function runtimeFiles(): string[] {
-	const files = ["clients", "mcp", "tools"].flatMap((dir) =>
-		listSourceFiles(path.join(ROOT, dir), {
-			extensions: [".ts"],
-			skipTests: true,
-		}),
+/**
+ * Why `hits` in `source` are not what `admission` names, or `undefined` when
+ * they are: the same hits as text, in order, and exactly one declaration
+ * binding the input (read from the AST, so a comment quoting the binding
+ * cannot satisfy it).
+ */
+export function admissionProblem(
+	admission: Admission,
+	source: string,
+	hits: readonly Hit[],
+): string | undefined {
+	const found = hits.map((hit) => hit.text);
+	if (
+		found.length !== admission.hits.length ||
+		found.some((text, index) => text !== admission.hits[index])
+	)
+		return `admitted ${JSON.stringify(admission.hits)}, found ${JSON.stringify(found)}`;
+	const bindings = parseNodes(source).filter(
+		(node) =>
+			String(node.kind()) === "variable_declarator" &&
+			node.text().replace(/\s+/g, " ") === admission.binding,
 	);
-	files.push(path.join(ROOT, "index.ts"));
+	if (bindings.length !== 1)
+		return `the input is bound by "${admission.binding}" ${bindings.length} time(s), not once`;
+	return undefined;
+}
+
+/**
+ * Whether a file can read the environment at all, so the scan skips one that
+ * cannot. A word test on `process`, not the spelling `process.env`: a comment
+ * between the two (`process /* c *\/ .env`) is still a read, and a file the
+ * filter wrongly keeps costs only parse time.
+ */
+export function mentionsEnvironment(source: string): boolean {
+	return /\bprocess\b/.test(source);
+}
+
+/**
+ * The runtime sources: every `.ts` root `tsconfig.dist.json` ships, so a source
+ * the package ships cannot sit outside the census (`i18n.ts` did). A `dir/**`
+ * entry is that directory's tree; a directory the config names but the tree
+ * does not have yet (`commands/`) is skipped.
+ */
+function runtimeFiles(): string[] {
+	const include: string[] = JSON.parse(
+		fs.readFileSync(path.join(ROOT, "tsconfig.dist.json"), "utf8"),
+	).include;
+	const files: string[] = [];
+	for (const entry of include.filter((e) => e.endsWith(".ts"))) {
+		const tree = entry.indexOf("/**");
+		if (tree === -1) {
+			files.push(path.join(ROOT, entry));
+		} else if (fs.existsSync(path.join(ROOT, entry.slice(0, tree)))) {
+			files.push(
+				...listSourceFiles(path.join(ROOT, entry.slice(0, tree)), {
+					extensions: [".ts"],
+					skipTests: true,
+				}),
+			);
+		}
+	}
 	return files.filter((file) => relativePosix(ROOT, file) !== OWNER);
 }
 
@@ -616,15 +714,16 @@ describe("env knob parse census (#6166)", () => {
 			// them naming the environment): a mistyped root or a broken pre-filter
 			// would otherwise read as a clean tree (AGENTS.md shape 10).
 			assertNonEmptyScan("env knob census files", files.length, 290);
-			const found = new Map<string, Hit[]>();
+			const found = new Map<string, { hits: Hit[]; source: string }>();
 			let envFiles = 0;
 			for (const file of files) {
 				const source = fs.readFileSync(file, "utf8");
 				// Cheap pre-filter: a file with no environment mention has no hit.
-				if (!/process\s*(\.\s*env|\[)/.test(source)) continue;
+				if (!mentionsEnvironment(source)) continue;
 				envFiles++;
 				const hits = scanEnvCoercions(source);
-				if (hits.length > 0) found.set(relativePosix(ROOT, file), hits);
+				if (hits.length > 0)
+					found.set(relativePosix(ROOT, file), { hits, source });
 			}
 			assertNonEmptyScan(
 				"env knob census files naming the environment",
@@ -632,13 +731,15 @@ describe("env knob parse census (#6166)", () => {
 				35,
 			);
 			const problems: string[] = [];
-			for (const [file, hits] of found) {
+			for (const [file, { hits, source }] of found) {
 				const admitted = ADMITTED[file];
-				if (admitted?.count === hits.length) continue;
+				if (admitted && admissionProblem(admitted, source, hits) === undefined)
+					continue;
+				const why = admitted
+					? ` (${admissionProblem(admitted, source, hits)})`
+					: "";
 				problems.push(
-					`${file}: ${hits.length} coercion(s)${
-						admitted ? ` (admitted ${admitted.count})` : ""
-					}:\n${hits.map((h) => `  :${h.line} [${h.form}] ${h.text}`).join("\n")}`,
+					`${file}: ${hits.length} coercion(s)${why}:\n${hits.map((h) => `  :${h.line} [${h.form}] ${h.text}`).join("\n")}`,
 				);
 			}
 			for (const file of Object.keys(ADMITTED)) {
@@ -772,6 +873,147 @@ describe("env knob parse census (#6166)", () => {
 
 		it.each(CLEAN)("%s is not a hit", (_label, source) => {
 			expect(scanEnvCoercions(source)).toEqual([]);
+		});
+	});
+
+	// Recurrence: the admission was a file and a count, so `Number(parentPidRaw)`
+	// swapped for `Number(process.env.PI_LENS_TIMEOUT_MS)` kept the census green
+	// (CodeRabbit PRRT_kwDORt8rec7EpghT, verify-r3 F10; AGENTS.md shape 36). Each
+	// cell edits the real file's source and asks the admission about it.
+	describe("the admission names the exact reader and its input (F10)", () => {
+		const FILE = "clients/subagent-mode.ts";
+		const live = fs.readFileSync(path.join(ROOT, FILE), "utf8");
+		const problem = (source: string) =>
+			admissionProblem(ADMITTED[FILE], source, scanEnvCoercions(source));
+
+		it("accepts the file as it stands", () => {
+			expect(problem(live)).toBeUndefined();
+		});
+
+		it.each([
+			[
+				"another variable parsed in place of the pid",
+				(t: string) =>
+					t.replace(
+						"Number(parentPidRaw)",
+						"Number(process.env.PI_LENS_TIMEOUT_MS)",
+					),
+			],
+			[
+				"the pid binding read from another variable",
+				(t: string) =>
+					t.replace(
+						"parentPidRaw = process.env.PI_SUBAGENT_PARENT_PID || undefined",
+						"parentPidRaw = process.env.PI_LENS_TIMEOUT_MS || undefined",
+					),
+			],
+			[
+				"a second coercion beside the admitted one",
+				(t: string) => t + "\nconst extra = Number(process.env.PI_LENS_X);\n",
+			],
+			[
+				"a comment that quotes the old binding while the code reads another",
+				(t: string) =>
+					t.replace(
+						"parentPidRaw = process.env.PI_SUBAGENT_PARENT_PID || undefined",
+						"parentPidRaw = process.env.PI_LENS_TIMEOUT_MS || undefined; // parentPidRaw = process.env.PI_SUBAGENT_PARENT_PID || undefined",
+					),
+			],
+		])("refuses %s", (_label, mutate) => {
+			const mutated = mutate(live);
+			expect(mutated).not.toBe(live);
+			expect(problem(mutated)).toEqual(expect.any(String));
+		});
+	});
+
+	// Recurrence: the taint fixpoint stopped after 12 passes and returned the
+	// partial facts as a clean scan, so a 13-deep forwarding chain ending in
+	// `Number(v)` read as no hit (CodeRabbit, verify-r3 F14). A gate that must
+	// fail closed reads an unfinished scan as a hit.
+	describe("a taint scan that does not converge is a hit (F14)", () => {
+		function forwardingChain(depth: number): string {
+			const functions: string[] = [];
+			for (let i = 0; i < depth; i++) {
+				functions.push(
+					i === depth - 1
+						? "function f" + i + "(v: string) { return Number(v); }"
+						: "function f" + i + "(v: string) { return f" + (i + 1) + "(v); }",
+				);
+			}
+			// Callee first: a pass then moves the taint one link, never the chain.
+			return (
+				functions.reverse().join("\n") +
+				"\nconst a = f0(process.env.PI_LENS_X);\n"
+			);
+		}
+
+		it.each([1, 6, 12, 13, 14, 40])(
+			"a %i-deep forwarding chain ending in Number(v) is a hit",
+			(depth) => {
+				expect(scanEnvCoercions(forwardingChain(depth)).length).toBeGreaterThan(
+					0,
+				);
+			},
+		);
+
+		it("names the exhaustion, not a coercion, when the passes ran out", () => {
+			const forms = scanEnvCoercions(forwardingChain(40)).map((h) => h.form);
+			expect(forms).toContain("taint-passes-exhausted");
+		});
+
+		it("does not report exhaustion for a file that converges", () => {
+			const forms = scanEnvCoercions(forwardingChain(3)).map((h) => h.form);
+			expect(forms).not.toContain("taint-passes-exhausted");
+		});
+	});
+
+	// Recurrence: tsconfig.dist.json ships `i18n.ts` and the census roots named
+	// only `clients`, `mcp`, `tools` and `index.ts`, so a read added there would
+	// never be scanned (CodeRabbit, verify-r3 F17).
+	describe("the roots are the shipped sources (F17)", () => {
+		it(
+			"scans every .ts entry point tsconfig.dist.json ships",
+			() => {
+				const scanned = runtimeFiles().map((file) => relativePosix(ROOT, file));
+				expect(scanned).toContain("index.ts");
+				expect(scanned).toContain("i18n.ts");
+				expect(scanned).not.toContain(OWNER);
+			},
+			TREE_WALK_TIMEOUT_MS,
+		);
+	});
+
+	// Recurrence: the pre-filter skipped a file whose only read was
+	// `process /* c */ .env`, a spelling the scan itself reports as a hit
+	// (CodeRabbit, verify-r3 F18). The filter may keep a file it need not;
+	// it may never drop one the scan would flag.
+	describe("the pre-filter keeps every file that can read the environment (F18)", () => {
+		it.each([
+			[
+				"a comment between process and env",
+				"const a = Number(process /* c */ .env.PI_LENS_X);",
+			],
+			[
+				"a line comment between them",
+				"const a = Number(process // c\n.env.PI_LENS_X);",
+			],
+			[
+				"whitespace between them",
+				"const a = Number(process\n\t.env.PI_LENS_X);",
+			],
+			[
+				"a computed read",
+				'const a = Number(process /* c */ ["env"].PI_LENS_X);',
+			],
+		])("%s", (_label, source) => {
+			expect(scanEnvCoercions(source).length).toBeGreaterThan(0);
+			expect(mentionsEnvironment(source)).toBe(true);
+		});
+
+		it("skips a file that never names process", () => {
+			expect(mentionsEnvironment("const a = Number(options.timeout);")).toBe(
+				false,
+			);
 		});
 	});
 });

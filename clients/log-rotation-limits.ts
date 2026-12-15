@@ -26,12 +26,12 @@ export interface LimitReading {
 }
 
 /**
- * Read a numeric limit from the environment. Unset is the default; `0` (however
- * many zeros), `off` or `unlimited` is no limit; a positive integer is itself.
- * The number follows the one text rule every numeric `PI_LENS_*` knob shares
- * (`nonNegativeIntEnv`: a whole number, an optional `ms`), and a refusal lands
- * in its `env-knob-invalid` tally as well. Anything else,
- * including a blank, an integer too long to be finite and `7d`, falls back to
+ * Read a numeric limit from the environment. Unset or blank is the default; `0`
+ * (however many zeros), `off` or `unlimited` is no limit; a positive integer is
+ * itself. The number follows the one text rule every numeric `PI_LENS_*` knob
+ * shares (`nonNegativeIntEnv`: a whole number, an optional `ms`), and a refusal
+ * lands in its `env-knob-invalid` tally as well. Anything else,
+ * including an integer too long to be finite and `7d`, falls back to
  * the default and says so in `invalid`, so the caller can report it instead of
  * silently running with a number the user did not write.
  */
@@ -40,7 +40,8 @@ export function readLimitFromEnv(
 	defaultValue: number,
 ): LimitReading {
 	const raw = process.env[name];
-	if (raw === undefined) return { value: defaultValue };
+	// A blank reads as unset, as it does for every numeric knob (#6166).
+	if (raw === undefined || raw.trim() === "") return { value: defaultValue };
 	const word = raw.trim().toLowerCase();
 	if (word === "off" || word === "unlimited") return { value: UNLIMITED };
 	// A 400-digit integer is refused by the rule: unusable, not "no limit".

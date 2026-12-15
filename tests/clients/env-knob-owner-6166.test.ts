@@ -11,8 +11,9 @@
  *
  * ONE text rule for every numeric knob (`clients/env-utils.ts`): the whole value
  * is a whole number, an optional `ms` and spaces (`^\s*\d+\s*(ms)?\s*$`).
- * `10s`, `2m`, `2e5`, `-5`, `12.5` and a blank are refused: the default applies
- * and one `env-knob-invalid` row is written per knob. Then the kind decides what
+ * `10s`, `2m`, `2e5`, `-5` and `12.5` are refused: the default applies
+ * and one `env-knob-invalid` row is written per knob. A blank is not refused: it
+ * reads as unset (maintainer decision 2026-12-15), the default with no row. Then the kind decides what
  * a zero means:
  * - positive (zero is invalid): zero is the default too;
  * - non-negative (zero is a value): zero is zero.
@@ -195,6 +196,7 @@ describe("the log limits read the same text rule (#6166)", () => {
 		["a ms suffix", " 10 ms ", 10, false],
 		["zero", "0", Number.POSITIVE_INFINITY, false],
 		["a word", "off", Number.POSITIVE_INFINITY, false],
+		["a blank (unset, nothing told)", "  ", 10, false],
 		["seconds", "10s", 10, true],
 		["a fraction", "1.5", 10, true],
 		["an exponent", "2e5", 10, true],
@@ -250,7 +252,7 @@ describe("a refused value is told once per knob (#6166)", () => {
 		expect(envKnobRow()?.count).toBe(2);
 	});
 
-	it("records a zero the knob cannot take and a blank, and nothing for an unset or valid value", () => {
+	it("records a zero the knob cannot take, and nothing for an unset or valid value", () => {
 		vi.stubEnv("PI_LENS_A", undefined);
 		vi.stubEnv("PI_LENS_C", "7");
 		vi.stubEnv("PI_LENS_D", "0");
@@ -263,12 +265,49 @@ describe("a refused value is told once per knob (#6166)", () => {
 		expect(getInvalidEnvKnobs()).toEqual([]);
 		expect(envKnobRow()).toBeUndefined();
 		positiveIntEnv("PI_LENS_D", 1);
-		// A blank is text the rule refuses (it has no digits), so it is told too.
-		vi.stubEnv("PI_LENS_B", "   ");
-		nonNegativeIntEnv("PI_LENS_B", 1);
 		expect(getInvalidEnvKnobs().map((knob) => knob.name)).toEqual([
 			"PI_LENS_D",
-			"PI_LENS_B",
+		]);
+	});
+
+	// Decision (maintainer, 2026-12-15, #6166): a numeric setting that is set but
+	// blank (`FOO=`) reads as unset, silently, with no refusal row. Recurrence:
+	// the first cut of this PR refused a blank and recorded it, a row for a
+	// setting the user left empty; `log-rotation-limits.ts` read a blank as unset
+	// before the PR. Both readers answer it. A whitespace-only value is a blank:
+	// it names no number any more than an empty one.
+	it.each([
+		["an empty", ""],
+		["a spaces-only", "   "],
+		["a tab-and-newline", "\t\n"],
+	])(
+		"reads %s value as unset on the positive and the non-negative reader, with no row",
+		(_label, raw) => {
+			vi.stubEnv("PI_LENS_BLANK_P", raw);
+			vi.stubEnv("PI_LENS_BLANK_N", raw);
+			expect(positiveIntEnv("PI_LENS_BLANK_P", 750)).toBe(750);
+			expect(positiveIntEnv("PI_LENS_BLANK_P", undefined)).toBeUndefined();
+			expect(nonNegativeIntEnv("PI_LENS_BLANK_N", 40)).toBe(40);
+			expect(nonNegativeIntEnv("PI_LENS_BLANK_N", undefined)).toBeUndefined();
+			expect(getInvalidEnvKnobs()).toEqual([]);
+			expect(envKnobRow()).toBeUndefined();
+		},
+	);
+
+	// Recurrence: `KNOB_TEXT` is case-sensitive on purpose (`12ms`, not `12MS`),
+	// and nothing pinned it: a `/i` flag added to the rule kept every suite green
+	// while `12MS` became 12 on every knob, the unit-guessing the rule refuses.
+	it.each([
+		["upper case", "12MS"],
+		["mixed case", "12Ms"],
+	])("refuses %s ms as the default and tells it once", (_label, raw) => {
+		vi.stubEnv("PI_LENS_CASE_P", raw);
+		vi.stubEnv("PI_LENS_CASE_N", raw);
+		expect(positiveIntEnv("PI_LENS_CASE_P", 750)).toBe(750);
+		expect(nonNegativeIntEnv("PI_LENS_CASE_N", 40)).toBe(40);
+		expect(getInvalidEnvKnobs().map((knob) => knob.name)).toEqual([
+			"PI_LENS_CASE_P",
+			"PI_LENS_CASE_N",
 		]);
 	});
 

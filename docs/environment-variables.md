@@ -41,17 +41,18 @@ and `*_INTERVAL_MS` throttles) take any value.
 through one rule in `clients/env-utils.ts`. The whole value must be a whole
 number, with an optional `ms` suffix and spaces around it: `12`, ` 12 ` and `12ms`
 are 12. Anything else is refused and the setting runs on its default: `10s`,
-`2m`, `2e5`, `1e3`, `-5`, `12.5`, `Infinity`, `abc`, a blank and a whitespace-only
-value. pi-lens does not guess a unit, so `10s` is not 10 ms and `2e5` is not 2.
-The rule applies to the text first. What a zero means then decides the rest: a
+`2m`, `2e5`, `1e3`, `-5`, `12.5`, `Infinity`, `12MS` (the suffix is lower case)
+and `abc`. pi-lens does not guess a unit, so `10s` is not 10 ms and `2e5` is not 2.
+A setting that is set but blank (`FOO=`, or only spaces) is not refused: it reads
+as unset. The rule applies to the text first. What a zero means then decides the rest: a
 setting where zero is invalid (a timeout, a budget, a count or a window, where `0`
 would mean "no wait" or "nothing") takes the default for `0`, and a setting where
 zero is a value (a debounce, a grace or a backoff that `0` switches off) reads
 `0` as zero. The log limits (`PI_LENS_LOG_RETENTION_DAYS`,
 `PI_LENS_MAX_LOG_SIZE_MB` and the `*_LOG_MAX_BYTES` and
 `PI_LENS_READ_GUARD_MAX_BYTES` caps) read the same text, and also take `off` or
-`unlimited`; for them `0` means no limit. An unset variable is the default and says
-nothing. A refused value runs on the default, and the first refusal per setting is
+`unlimited`; for them `0` means no limit. An unset or blank variable is the default
+and says nothing. A refused value runs on the default, and the first refusal per setting is
 counted once in the `env-knob-invalid` degradation row that `/lens-perf` and
 `pilens_health` print (the log limits report theirs through the log-cleanup
 sweep).

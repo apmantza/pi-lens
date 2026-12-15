@@ -94,12 +94,20 @@ export function toPositiveFinite(value: unknown): number {
 /**
  * The ONE text rule every numeric `PI_LENS_*` knob shares (#6166): the whole
  * value is a whole decimal number, an optional `ms` suffix and surrounding
- * spaces (`^\s*\d+\s*(ms)?\s*$`). `12`, ` 12 ` and `12ms` are 12. Anything else
+ * spaces (`\d+` then an optional `ms`, trimmed). `12`, ` 12 ` and `12ms` are 12. Anything else
  * is refused, and a refused value is the knob's default: `10s`, `2m`, `2e5`,
- * `-5`, `12.5`, `Infinity`, `abc`, a blank and a whitespace-only value. A unit
+ * `-5`, `12.5`, `Infinity`, `12MS` (the suffix is lower case) and `abc`. A unit
  * the text does not carry is never guessed (`10s` was 10 ms, `2m` was 2 ms and
  * `2e5` was 2 ms through a leading-integer parse, a 1000x shorter install
  * budget than the default and no record of it).
+ *
+ * A BLANK is not text the rule refuses: a variable that is set but empty or all
+ * whitespace reads as unset, the default with no record (maintainer decision,
+ * #6166, 2026-12-15; {@link knobText}).
+ *
+ * The rule trims first and then matches one optional `ms` group. A pattern with
+ * a `\s*` on each side of the optional group shares its spaces between the two,
+ * so a refused `1` + 64000 spaces + `x` took 2 s per read.
  *
  * What a zero means then decides the reader, and the rule applies to the parsed
  * integer, not the text:
@@ -109,15 +117,15 @@ export function toPositiveFinite(value: unknown): number {
  * - {@link positiveIntEnv}: zero is INVALID (a timeout, budget, count or window
  *   where `0` would mean "no wait" or "nothing").
  *
- * An UNSET variable is the default and says nothing. A set variable the rule
- * refuses is the default too, and the first one per knob lands in
+ * An UNSET or blank variable is the default and says nothing. A set variable
+ * the rule refuses is the default too, and the first one per knob lands in
  * {@link getInvalidEnvKnobs}, which the degradation ledger folds into its
  * `env-knob-invalid` row (once per knob per process: a boundary reset would
  * erase a refusal a module-load constant recorded before the first session).
  * A consumer never parses a `PI_LENS_*` number itself
  * (`tests/config/env-knob-parse-census.test.ts`).
  */
-const KNOB_TEXT = /^\s*(\d+)\s*(?:ms)?\s*$/;
+const KNOB_TEXT = /^(\d+)(?:\s*ms)?$/;
 
 /**
  * The rule above, as the one function both readers call: the integer the whole
@@ -127,10 +135,21 @@ const KNOB_TEXT = /^\s*(\d+)\s*(?:ms)?\s*$/;
  * name.
  */
 function parseKnobInteger(raw: string): number | undefined {
-	const match = KNOB_TEXT.exec(raw);
+	const match = KNOB_TEXT.exec(raw.trim());
 	if (!match) return undefined;
 	const parsed = Number(match[1]);
 	return Number.isFinite(parsed) ? parsed : undefined;
+}
+
+/**
+ * The text of a numeric knob, or `undefined` when it is unset or blank (empty
+ * or only whitespace): both read as the default, silently (maintainer decision,
+ * #6166, 2026-12-15). The ONE place the readers answer a blank, so the two
+ * cannot disagree on it again (#5419).
+ */
+function knobText(name: string): string | undefined {
+	const raw = process.env[name];
+	return raw === undefined || raw.trim() === "" ? undefined : raw;
 }
 
 /** Names kept in the invalid-value tally; the numeric knobs number well under it. */
@@ -212,7 +231,7 @@ export function nonNegativeIntEnv(
 	fallback: number | undefined,
 	max: number = Number.POSITIVE_INFINITY,
 ): number | undefined {
-	const raw = process.env[name];
+	const raw = knobText(name);
 	if (raw === undefined) return fallback;
 	const parsed = parseKnobInteger(raw);
 	if (parsed === undefined) {
@@ -286,7 +305,7 @@ export function positiveIntEnv(
 	max: number = Number.MAX_SAFE_INTEGER,
 	beyondSafe: "default" | "max" = "default",
 ): number | undefined {
-	const raw = process.env[name];
+	const raw = knobText(name);
 	if (raw === undefined) return fallback;
 	const parsed = parseKnobInteger(raw);
 	if (parsed !== undefined && parsed > 0) {

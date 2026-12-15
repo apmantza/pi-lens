@@ -729,9 +729,10 @@ describe("readLimitFromEnv", () => {
 
 	it.each([
 		[undefined, 7, undefined],
-		// #6166: a set blank is text the one numeric rule refuses, so it is told.
-		["", 7, `${NAME}=`],
-		["  ", 7, `${NAME}=`],
+		// #6166 (maintainer decision 2026-12-15): a set blank reads as unset, the
+		// default with nothing reported, as it did before the one numeric rule.
+		["", 7, undefined],
+		["  ", 7, undefined],
 		["30", 30, undefined],
 		[" 30 ", 30, undefined],
 		["30ms", 30, undefined],
