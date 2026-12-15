@@ -24,7 +24,12 @@ import {
 	noteAgentMutation,
 	runWithFixRestore,
 } from "../../clients/fix-run-restore.js";
-import { getTouchedLinesForGuard } from "../../clients/read-guard-tool-lines.js";
+import { computeTrailingWhitespaceOldTextPatch } from "../../clients/oldtext-autopatch.js";
+import {
+	getTouchedLinesForGuard,
+	stripOldTextTrailingWhitespace,
+	tryCorrectIndentationMismatch,
+} from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
@@ -74,13 +79,13 @@ function baseDeps(
 	};
 }
 
-/** The edit's oldText after the tool_call handlers ran (autopatches rewrite it in place). */
-async function oldTextAfterToolCall(
+/** The edit input after the tool_call handlers ran (autopatches rewrite it in place). */
+async function inputAfterToolCall(
 	filePath: string,
 	cwd: string,
 	oldText: string,
 	newText: string,
-): Promise<string> {
+): Promise<{ oldText: string; newText: string }> {
 	const runtime = new RuntimeCoordinator();
 	runtime.projectRoot = cwd;
 	const event = {
@@ -90,7 +95,16 @@ async function oldTextAfterToolCall(
 	await runHandlerExpectingNoThrow(() =>
 		handleToolCall(baseDeps({ runtime, ctx: { cwd }, event })),
 	);
-	return (event.input as { oldText: string }).oldText;
+	return event.input;
+}
+
+async function oldTextAfterToolCall(
+	filePath: string,
+	cwd: string,
+	oldText: string,
+	newText: string,
+): Promise<string> {
+	return (await inputAfterToolCall(filePath, cwd, oldText, newText)).oldText;
 }
 
 describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", () => {
@@ -145,6 +159,31 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 		},
 	);
 
+	// The same repair when the model typed the separators: a plain LF file,
+	// an oldText whose lines end in CR (or CRLF) after the stray whitespace.
+	it.each(ENDINGS)(
+		"trailing-whitespace autopatch repairs a %s-separated oldText",
+		async (_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-trailing-sep-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"src/f.ts",
+					["const a = 1;", "const b = 2;", "const c = 3;", ""].join("\n"),
+				);
+				const patched = await oldTextAfterToolCall(
+					filePath,
+					env.tmpDir,
+					["const a = 1;  ", "const b = 2;"].join(eol),
+					"const a = 10;\nconst b = 20;",
+				);
+				expect(patched).toBe("const a = 1;\nconst b = 2;");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	// The same oldText with the file's own separators: the read guard's
 	// preflight must resolve it whatever the file's line endings are.
 	it.each(ENDINGS)(
@@ -175,8 +214,9 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 		},
 	);
 
-	// A drifted second line: the error must still point at the first line
-	// that exists in the file, as it does for an LF oldText.
+	// A drifted tail: the error must still point at the first line that exists
+	// in the file, and its "Did you mean" rows are scored from that first line
+	// alone, as they are for an LF oldText.
 	it.each(ENDINGS)(
 		"the read guard locates the first line of a drifted %s oldText",
 		(_name, eol) => {
@@ -185,11 +225,19 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 				const filePath = createTempFile(
 					env.tmpDir,
 					"src/f.ts",
-					["const alpha = compute(1);", "const beta = other(2);", ""].join(eol),
+					[
+						"const alpha = compute(1);",
+						"const beta = other(2);",
+						"const gamma = elsewhere(3);",
+						"const alpha2 = compute(10);",
+						"function unrelated() {}",
+						"",
+					].join(eol),
 				);
 				const oldText = [
 					"const alpha = compute(1);",
-					"const beta = changed(9);",
+					"const zeta = changed(9);",
+					"const omega = more(9);",
 				].join(eol);
 				const result = getTouchedLinesForGuard(
 					{
@@ -201,9 +249,95 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 				expect(result.preflightError).toContain(
 					"The first line of your oldText appears near line 1 but the rest doesn't match",
 				);
+				expect(result.preflightError).toContain(
+					"Did you mean one of these current lines?\n         1 │ const alpha = compute(1);",
+				);
 			} finally {
 				env.cleanup();
 			}
+		},
+	);
+
+	// The model copies a lone-CR file's text with its CR separators. The
+	// indent autopatch must repair that oldText, and retarget the newText the
+	// same way it does for an LF-separated pair: the file is plain LF, so only
+	// the separators the agent typed differ.
+	it.each(ENDINGS)(
+		"indent autopatch repairs a %s-separated oldText and newText",
+		async (_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-separated-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"src/f.ts",
+					["function f() {", "\tgo();", "\tstop();", "}", ""].join("\n"),
+				);
+				const patched = await inputAfterToolCall(
+					filePath,
+					env.tmpDir,
+					["function f() {", "  go();", "  stop();", "}"].join(eol),
+					["function f() {", "  go();", "}"].join(eol),
+				);
+				expect(patched.oldText).toBe("function f() {\n\tgo();\n\tstop();\n}");
+				// A CRLF pair is written back in CRLF; LF and lone CR give LF.
+				const newline = eol === "\r\n" ? "\r\n" : "\n";
+				expect(patched.newText).toBe(
+					["function f() {", "\tgo();", "}"].join(newline),
+				);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// The file-reading variant of the indentation repair, called when the
+	// handler could not read the file itself.
+	it.each(ENDINGS)(
+		"the file-reading indentation repair reads a %s file",
+		(_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-fileread-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"src/f.ts",
+					["function f() {", "\tgo();", "\tstop();", "}", ""].join(eol),
+				);
+				expect(
+					tryCorrectIndentationMismatch(
+						"function f() {\n  go();\n  stop();\n}",
+						filePath,
+					),
+				).toBe("function f() {\n\tgo();\n\tstop();\n}");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// The patch builder itself, handed the file's raw text: it must fold it as
+	// it folds oldText before it counts the stripped candidate.
+	it.each(ENDINGS)(
+		"the trailing-whitespace patch counts a candidate in a %s file",
+		(_name, eol) => {
+			const patch = computeTrailingWhitespaceOldTextPatch({
+				oldText: "const a = 1;  \nconst b = 2;",
+				newText: "const a = 10;\nconst b = 20;",
+				fileContent: ["const a = 1;", "const b = 2;", "const c = 3;", ""].join(
+					eol,
+				),
+			});
+			expect(patch?.oldText).toBe("const a = 1;\nconst b = 2;");
+		},
+	);
+
+	// The canonical key a retry payload is matched under: one key per text,
+	// whichever line endings the two passes typed.
+	it.each(ENDINGS)(
+		"keys a %s-separated oldText like its LF text",
+		(_name, eol) => {
+			expect(
+				stripOldTextTrailingWhitespace(["a;  ", "b;  ", ""].join(eol)),
+			).toBe(stripOldTextTrailingWhitespace("a;  \nb;  \n"));
 		},
 	);
 
@@ -265,6 +399,35 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 				expect(report.lost).toEqual([]);
 				expect(report.restored).toEqual([file]);
 				expect(fs.readFileSync(file, "utf8")).toContain("let z = 3;");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// A whole-file write stores its bytes as given, lone CR included. The
+	// verdict compares the disk with the stated content under one fold, so a
+	// write that survived is still verified and gets restored.
+	it.each(ENDINGS)(
+		"the fix-run restore keeps a whole-file write with %s endings",
+		async (_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-write-");
+			try {
+				const file = createTempFile(env.tmpDir, "a.rs", "fn a() {}\n");
+				const content = ["fn b() {", "    work();", "}", ""].join(eol);
+				const { restoring } = await runWithFixRestore(
+					{ tool: "rust-clippy", extension: ".rs", candidates: [file] },
+					async () => {
+						fs.writeFileSync(file, content);
+						noteAgentMutation(file, { content });
+						fs.writeFileSync(file, "fn tool() {}\n");
+					},
+					async () => {},
+				);
+				const report = await restoring;
+				expect(report.lost).toEqual([]);
+				expect(report.restored).toEqual([file]);
+				expect(fs.readFileSync(file, "utf8")).toBe(content);
 			} finally {
 				env.cleanup();
 			}
