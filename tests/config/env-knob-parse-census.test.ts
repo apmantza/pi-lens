@@ -64,7 +64,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import { parseNodes } from "../support/ast-census.js";
+import { parseNodes, walkAst } from "../support/ast-census.js";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
@@ -149,6 +149,11 @@ function isProcessEnvBag(node: Node): boolean {
 	return false;
 }
 
+/** The named children of a node: the one child read in this census. */
+function kids(node: Node | null | undefined): Node[] {
+	return node ? node.namedChildren() : [];
+}
+
 /** Every identifier name bound by a pattern (a name, a destructuring, a default). */
 function boundNames(node: Node | null | undefined): string[] {
 	if (!node) return [];
@@ -156,7 +161,7 @@ function boundNames(node: Node | null | undefined): string[] {
 	if (kind === "identifier" || kind === "shorthand_property_identifier_pattern")
 		return [node.text()];
 	const names: string[] = [];
-	for (const child of node.children()) {
+	for (const child of kids(node)) {
 		// A pair pattern `{ key: name }` binds `name`, never `key`.
 		if (kind === "pair_pattern" && child === node.field("key")) continue;
 		names.push(...boundNames(child));
@@ -235,12 +240,7 @@ interface FileFacts {
 
 function descendantsOf(node: Node): Node[] {
 	const out: Node[] = [];
-	const stack: Node[] = [node];
-	while (stack.length > 0) {
-		const next = stack.pop() as Node;
-		out.push(next);
-		for (const child of next.children()) stack.push(child);
-	}
+	walkAst(node, (n) => out.push(n));
 	return out;
 }
 
@@ -275,7 +275,7 @@ const WRAPPERS = new Set([
 /** The operands a `??`, `||`, `&&` or ternary can evaluate to. */
 function valueBranches(node: Node): Node[] | undefined {
 	const kind = String(node.kind());
-	if (WRAPPERS.has(kind)) return node.namedChildren();
+	if (WRAPPERS.has(kind)) return kids(node);
 	if (kind === "binary_expression") {
 		return ["??", "||", "&&"].includes(textOf(node.field("operator")))
 			? [node.field("left"), node.field("right")].filter(
@@ -303,7 +303,7 @@ function isHolder(node: Node | null | undefined, facts: FileFacts): boolean {
 	const branches = valueBranches(node);
 	if (branches) return branches.some((b) => isHolder(b, facts));
 	if (kind === "object") {
-		return node.namedChildren().some((child) => {
+		return kids(node).some((child) => {
 			const childKind = String(child.kind());
 			if (childKind === "pair") return isBag(child.field("value"), facts);
 			if (childKind === "shorthand_property_identifier")
@@ -329,10 +329,9 @@ function isBag(node: Node | null | undefined, facts: FileFacts): boolean {
 	if (kind === "member_expression" || kind === "subscript_expression")
 		return isHolder(node.field("object"), facts);
 	if (kind === "object") {
-		return node.namedChildren().some((child) => {
+		return kids(node).some((child) => {
 			const childKind = String(child.kind());
-			if (childKind === "spread_element")
-				return isBag(child.namedChildren()[0], facts);
+			if (childKind === "spread_element") return isBag(kids(child)[0], facts);
 			if (childKind === "pair") return isText(child.field("value"), facts);
 			if (childKind === "shorthand_property_identifier")
 				return facts.texts.has(child, child.text());
@@ -369,19 +368,15 @@ function isText(node: Node | null | undefined, facts: FileFacts): boolean {
 		return descendantsOf(node).some(
 			(n) =>
 				String(n.kind()) === "template_substitution" &&
-				isText(n.namedChildren()[0], facts),
+				isText(kids(n)[0], facts),
 		);
 	if (kind === "array")
-		return node
-			.namedChildren()
-			.some((child) =>
-				isText(
-					String(child.kind()) === "spread_element"
-						? child.namedChildren()[0]
-						: child,
-					facts,
-				),
-			);
+		return kids(node).some((child) =>
+			isText(
+				String(child.kind()) === "spread_element" ? kids(child)[0] : child,
+				facts,
+			),
+		);
 	if (kind === "call_expression") {
 		const callee = node.field("function");
 		if (!callee) return false;
@@ -392,9 +387,7 @@ function isText(node: Node | null | undefined, facts: FileFacts): boolean {
 			);
 		if (String(callee.kind()) === "identifier") {
 			if (callee.text() === "String")
-				return (node.field("arguments")?.namedChildren() ?? []).some((a) =>
-					isText(a, facts),
-				);
+				return kids(node.field("arguments")).some((a) => isText(a, facts));
 			return facts.textFunctions.has(callee.text());
 		}
 	}
@@ -406,7 +399,7 @@ function isCoercer(node: Node | null | undefined, facts: FileFacts): boolean {
 	if (!node) return false;
 	const kind = String(node.kind());
 	if (kind === "parenthesized_expression") {
-		return isCoercer(node.namedChildren()[0], facts);
+		return isCoercer(kids(node)[0], facts);
 	}
 	if (kind === "identifier") {
 		return (
@@ -429,7 +422,7 @@ function isCoercer(node: Node | null | undefined, facts: FileFacts): boolean {
 
 function functionParams(fn: Node): Node[] {
 	const params = fn.field("parameters");
-	if (params) return params.namedChildren();
+	if (params) return kids(params);
 	const single = fn.field("parameter");
 	return single ? [single] : [];
 }
@@ -524,7 +517,7 @@ function collectFacts(nodes: Node[]): FileFacts {
 				const fn = callee ? functions.get(callee.text()) : undefined;
 				if (fn) {
 					const params = functionParams(fn);
-					const args = node.field("arguments")?.namedChildren() ?? [];
+					const args = kids(node.field("arguments"));
 					args.forEach((arg, index) => {
 						const param = params[index];
 						if (param) bind(patternOf(param), arg, facts);
@@ -541,7 +534,7 @@ function collectFacts(nodes: Node[]): FileFacts {
 					? [body]
 					: descendantsOf(body)
 							.filter((n) => String(n.kind()) === "return_statement")
-							.map((n) => n.namedChildren()[0]);
+							.map((n) => kids(n)[0]);
 			if (returns.some((r) => isBag(r, facts))) facts.bagFunctions.add(name);
 			if (returns.some((r) => isText(r, facts))) facts.textFunctions.add(name);
 		}
@@ -567,7 +560,7 @@ export function scanEnvCoercions(source: string): Hit[] {
 			const callee = node.field(
 				kind === "new_expression" ? "constructor" : "function",
 			);
-			const args = node.field("arguments")?.namedChildren() ?? [];
+			const args = kids(node.field("arguments"));
 			if (isCoercer(callee, facts) && args.some((a) => isText(a, facts))) {
 				add(node, "coercer-of-env");
 			} else if (
