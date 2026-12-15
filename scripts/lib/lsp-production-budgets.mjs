@@ -182,6 +182,14 @@ export function seededDiagnosticFound(diags, fx = {}) {
 			if (!pool.length) return false;
 		}
 	}
+	if (typeof fx.expectDiagnosticCode === "string" && fx.expectDiagnosticCode) {
+		pool = pool.filter(
+			(d) =>
+				String(d?.code ?? "") === fx.expectDiagnosticCode ||
+				String(d?.rule ?? "") === fx.expectDiagnosticCode,
+		);
+		if (!pool.length) return false;
+	}
 	if (typeof fx.expectedMessage === "string" && fx.expectedMessage) {
 		return pool.some((d) =>
 			String(d?.message ?? "").includes(fx.expectedMessage),

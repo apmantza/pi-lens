@@ -5310,6 +5310,57 @@ export async function loadProductionBudgets() {
 	};
 }
 
+const SWEEP_CEILING_TIMEOUT = Symbol("sweep-server-ceiling-timeout");
+
+/**
+ * Single unavailability classifier for `runLspBudgets` (primary warm-up and
+ * auxiliary rows, #6164 F2/F8/F9). Admits known-good skip forms only:
+ *   1. Managed tool(s) in `fx.tools` failed to resolve during
+ *      `ensureFixtureTools` — delegated to `resolveUnavailabilityRow` so a
+ *      genuine non-transient install failure returns `fail` and only
+ *      declined/transient/toolchain-absent outcomes return `skip`.
+ *   2. Primary row with `tools: []`, no `setup`, no `expectLaunchVariant`,
+ *      and a declared `optionalHostBinary` verified absent on PATH — returns
+ *      `skip`.
+ * Everything else refuses (returns `null`, so warm-up emits `fail` and an
+ * auxiliary check proceeds to judge the touch).
+ */
+function classifyBudgetUnavailability({
+	fx,
+	unavailableTools,
+	attemptSnapshots,
+	classifyDeps,
+	hasHostBinary,
+	fallbackSkipDetail,
+	allowOptionalHostBinary = false,
+}) {
+	const toolList = fx.tools ?? [];
+	if (toolList.some((t) => unavailableTools.has(t))) {
+		return resolveUnavailabilityRow(
+			toolList,
+			unavailableTools,
+			attemptSnapshots,
+			classifyDeps,
+			fallbackSkipDetail,
+		);
+	}
+	if (
+		allowOptionalHostBinary &&
+		toolList.length === 0 &&
+		!fx.setup &&
+		!fx.expectLaunchVariant &&
+		typeof fx.optionalHostBinary === "string" &&
+		fx.optionalHostBinary.length > 0 &&
+		!hasHostBinary(fx.optionalHostBinary)
+	) {
+		return {
+			row: "skip",
+			detail: `${fx.serverHint} unavailable (no managed install; host binary absent (${fx.optionalHostBinary}))`,
+		};
+	}
+	return null;
+}
+
 /**
  * Production-budget layer (#6163): for each fixture, warm the server under
  * the generous handshake budgets, then judge it at production budgets —
@@ -5413,8 +5464,8 @@ export async function runLspBudgets({
 		(f) => !langs.length || langs.includes(f.lang),
 	);
 	if (selected.length === 0) {
-		console.log(`No production-budget fixture matched: ${langs.join(", ")}`);
-		return 0;
+		console.error(`No production-budget fixture matched: ${langs.join(", ")}`);
+		return 1;
 	}
 	const budgetSpec = deps?.budgetsFor ? null : budgets;
 	const elapsedQueue = deps?.elapsedSequence ? [...deps.elapsedSequence] : null;
@@ -5567,34 +5618,21 @@ export async function runLspBudgets({
 					await countedSleep(AUX_RETRY_SETTLE_MS);
 			}
 			if (!warmDiags) {
-				const toolList = fx.tools ?? [];
-				// #6164 F2: an empty `tools` list means "nothing to install", never
-				// "nothing to judge". `[].every(...)` is vacuously true, which
-				// turned crashing/timing-out `tools: []` servers (typescript7,
-				// effect-tsgo, dockerfile-official) into silent skips. Admit skip
-				// only when (a) every declared managed tool is unavailable
-				// (`toolList.length > 0`), or (b) the fixture explicitly opts in as
-				// an optional host-only binary (no setup, no expectLaunchVariant)
-				// and that binary is verified absent on PATH.
-				const managedUnavailable =
-					toolList.length > 0 && toolList.every((t) => unavailableTools.has(t));
-				const optionalHostAbsent =
-					toolList.length === 0 &&
-					!fx.setup &&
-					!fx.expectLaunchVariant &&
-					typeof fx.optionalHostBinary === "string" &&
-					fx.optionalHostBinary.length > 0 &&
-					!hasHostBinary(fx.optionalHostBinary);
-				const unavailable = managedUnavailable || optionalHostAbsent;
-				const unavailableWhy = optionalHostAbsent
-					? `no managed install; host binary absent (${fx.optionalHostBinary})`
-					: "no client ready; pass --install";
+				const unavailable = classifyBudgetUnavailability({
+					fx,
+					unavailableTools,
+					attemptSnapshots,
+					classifyDeps,
+					hasHostBinary,
+					fallbackSkipDetail: `${fx.serverHint} unavailable (no client ready; pass --install)`,
+					allowOptionalHostBinary: true,
+				});
 				rows.push({
 					lang: fx.lang,
 					runner: fx.serverHint,
-					state: unavailable ? "skip" : "fail",
+					state: unavailable ? unavailable.row : "fail",
 					detail: unavailable
-						? `${fx.serverHint} unavailable (${unavailableWhy})`
+						? unavailable.detail
 						: `no client ready under generous warm-up budgets`,
 					diags: 0,
 				});
@@ -5835,14 +5873,18 @@ export async function runLspBudgets({
 							),
 							new Promise((_, reject) => {
 								sweepTimer = setTimeout(
-									() => reject(new Error("server-ceiling")),
+									() => reject(SWEEP_CEILING_TIMEOUT),
 									remainingMs,
 								);
 							}),
 						]),
 					);
-				} catch {
-					sweepTimedOut = true;
+				} catch (err) {
+					if (err === SWEEP_CEILING_TIMEOUT) {
+						sweepTimedOut = true;
+					} else {
+						throw err;
+					}
 				} finally {
 					clearTimeout(sweepTimer);
 				}
@@ -5922,19 +5964,20 @@ export async function runLspBudgets({
 			// seeded content unchanged) so a warm-up finding carried over by
 			// content binding cannot satisfy the measured touch.
 			for (const aux of auxList) {
-				if (unavailableTools.has(aux.id)) {
-					const outcome = resolveUnavailabilityRow(
-						[aux.id],
-						unavailableTools,
-						attemptSnapshots,
-						classifyDeps,
-						`auxiliary ${aux.id} unavailable (tool not installed; pass --install)`,
-					);
+				const unavailable = classifyBudgetUnavailability({
+					fx,
+					unavailableTools,
+					attemptSnapshots,
+					classifyDeps,
+					hasHostBinary,
+					fallbackSkipDetail: `auxiliary ${aux.id} unavailable (tool not installed; pass --install)`,
+				});
+				if (unavailable) {
 					rows.push({
 						lang: fx.lang,
 						runner: `${fx.serverHint} [auxiliary:${aux.id}]`,
-						state: outcome.row,
-						detail: `auxiliary:${aux.id}: unavailable — ${outcome.detail}`,
+						state: unavailable.row,
+						detail: `auxiliary:${aux.id}: unavailable — ${unavailable.detail}`,
 						diags: 0,
 					});
 					continue;

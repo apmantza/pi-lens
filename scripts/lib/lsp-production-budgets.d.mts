@@ -21,11 +21,18 @@ export interface SeededDiagnosticExpectation {
 	expectedMessage?: string;
 	expectMessageMatch?: string;
 	expectServerId?: string;
+	expectDiagnosticCode?: string;
 }
 
 export function seededDiagnosticFound(
 	diags:
-		| ReadonlyArray<{ message?: string; source?: string; serverId?: string }>
+		| ReadonlyArray<{
+				message?: string;
+				source?: string;
+				serverId?: string;
+				code?: string | number;
+				rule?: string;
+		  }>
 		| undefined,
 	fx?: SeededDiagnosticExpectation,
 ): boolean;

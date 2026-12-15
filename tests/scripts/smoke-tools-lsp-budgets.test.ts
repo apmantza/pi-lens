@@ -585,6 +585,8 @@ interface StubOpts {
 	elapsed?: number[];
 	budgetKnownRed?: Record<string, { verdict: string; issue: string }>;
 	sweepDetails?: Record<string, number>;
+	sweepExecute?: () => Promise<unknown>;
+	langs?: string[];
 	ensureTool?: () => Promise<unknown>;
 	getInstallAttempt?: () => unknown;
 	classifyDeps?: unknown;
@@ -605,7 +607,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 	let failures = -1;
 	try {
 		failures = await runLspBudgets({
-			langs: [String(opts.fx.lang)],
+			langs: opts.langs ?? [String(opts.fx.lang)],
 			verbose: false,
 			deps: {
 				population: [opts.fx],
@@ -646,14 +648,16 @@ async function runStubbedBudgets(opts: StubOpts) {
 				budgetsFor: () => ({ primaryMs: 1500, auxiliaryMs: 3500 }),
 				elapsedSequence: opts.elapsed ?? [],
 				createLensDiagnosticsTool: () => ({
-					execute: vi.fn(async () => ({
-						details: opts.sweepDetails ?? {
-							lspPrimaryDiagnosticsCount: 0,
-							lspAuxiliaryDiagnosticsCount: 0,
-							totalBlocking: 0,
-						},
-						content: [{ text: "sweep text" }],
-					})),
+					execute:
+						opts.sweepExecute ??
+						vi.fn(async () => ({
+							details: opts.sweepDetails ?? {
+								lspPrimaryDiagnosticsCount: 0,
+								lspAuxiliaryDiagnosticsCount: 0,
+								totalBlocking: 0,
+							},
+							content: [{ text: "sweep text" }],
+						})),
 				}),
 				drainPendingAuxiliaryCoverage: () =>
 					(opts.drained ?? []).map((e) => ({
@@ -1200,6 +1204,197 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 			expect(badMode).toBe(1);
 		} finally {
 			console.log = origLog;
+			console.error = origErr;
+		}
+	});
+});
+
+describe("round 9 fail-closed verdict guards (F8-F12)", () => {
+	it("fails closed on non-transient managed primary install failure and skips transient (F8)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		const cssFx = {
+			lang: "css",
+			serverHint: "vscode-css-language-server",
+			dir: "tests/fixtures/tool-smoke/css",
+			file: "bad.css",
+			tools: ["vscode-css-language-server"],
+			kit: { cleanText: "body { color: red; }\n" },
+		};
+		const nonTransient = await runStubbedBudgets({
+			fx: cssFx,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "npm ERR! 404 Not Found - vscode-css-language-server",
+			})),
+			classifyDeps: {
+				toolsById: new Map([
+					["vscode-css-language-server", { installStrategy: "npm" }],
+				]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+		});
+		expect(nonTransient.failures).toBe(1);
+		expect(nonTransient.text).toContain(
+			"ensureTool(vscode-css-language-server) failed",
+		);
+
+		const transient = await runStubbedBudgets({
+			fx: cssFx,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "request failed: ETIMEDOUT",
+			})),
+			classifyDeps: {
+				toolsById: new Map([
+					["vscode-css-language-server", { installStrategy: "npm" }],
+				]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+		});
+		expect(transient.failures).toBe(0);
+		expect(transient.text).toContain("unavailable");
+	});
+
+	it("keys auxiliary unavailability on installer tool IDs (fx.tools), not LSP server ID (F9)", async () => {
+		const typosFx = {
+			lang: "typos",
+			serverHint: "typos (auxiliary)",
+			dir: "tests/fixtures/tool-smoke/typos-aux",
+			file: "bad.md",
+			tools: ["typos-lsp"],
+			auxiliaryServerIds: ["typos"],
+			auxiliarySourceMatch: "typos",
+		};
+		const primaryDiag = [{ message: "broken link", source: "Marksman" }];
+		const fourPrimaryTouches = [
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+			confirmed(primaryDiag),
+		];
+
+		const skipped = await runStubbedBudgets({
+			fx: typosFx,
+			touches: fourPrimaryTouches,
+			elapsed: [100, 100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(skipped.failures).toBe(0);
+		expect(skipped.text).toContain("auxiliary:typos: unavailable");
+		expect(skipped.text).not.toContain("auxiliary:typos: lost-path");
+
+		const installFailed = await runStubbedBudgets({
+			fx: typosFx,
+			touches: fourPrimaryTouches,
+			elapsed: [100, 100, 100],
+			ensureTool: vi.fn(async () => undefined),
+			getInstallAttempt: vi.fn(() => ({
+				outcome: "failed",
+				reason: "npm ERR! 404 Not Found - typos-lsp",
+			})),
+			classifyDeps: {
+				toolsById: new Map([["typos-lsp", { installStrategy: "npm" }]]),
+				toolchainPresence: {},
+				pipCandidates: [],
+			},
+			sweepDetails: { lspPrimaryDiagnosticsCount: 1 },
+		});
+		expect(installFailed.failures).toBe(1);
+		expect(installFailed.text).toContain("auxiliary:typos: unavailable");
+		expect(installFailed.text).toContain("ensureTool(typos-lsp) failed");
+		expect(installFailed.text).not.toContain("auxiliary:typos: lost-path");
+	});
+
+	it("records the real error when sweepTool.execute throws instead of misclassifying as server-ceiling (F10)", async () => {
+		const { failures, text } = await runStubbedBudgets({
+			fx: MARKS_FX,
+			touches: [
+				confirmed(DIRTY),
+				confirmed([]),
+				confirmed([]),
+				confirmed(DIRTY),
+			],
+			elapsed: [100, 100],
+			serverCeilingMs: 120_000,
+			budgetKnownRed: {},
+			sweepExecute: vi.fn(async () => {
+				throw new Error("boom-immediate-sweep-crash");
+			}),
+		});
+		expect(failures).toBe(1);
+		expect(text).toContain("error: boom-immediate-sweep-crash");
+		expect(text).not.toContain("server-ceiling");
+	});
+
+	it("honours fx.expectDiagnosticCode in seededDiagnosticFound (F11)", () => {
+		const fx = {
+			expectServerId: "docker-official",
+			expectDiagnosticCode: "JSONArgsRecommended",
+		};
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "some other warning",
+						serverId: "docker-official",
+						code: "OtherRule",
+					},
+				],
+				fx,
+			),
+		).toBe(false);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "JSON arguments recommended",
+						serverId: "docker-official",
+						code: "JSONArgsRecommended",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+		expect(
+			seededDiagnosticFound(
+				[
+					{
+						message: "JSON arguments recommended",
+						serverId: "docker-official",
+						rule: "JSONArgsRecommended",
+					},
+				],
+				fx,
+			),
+		).toBe(true);
+	});
+
+	it("returns non-zero when an explicit language filter matches no fixture (F12)", async () => {
+		const origErr = console.error;
+		const errs: string[] = [];
+		console.error = (...args: unknown[]) => errs.push(args.join(" "));
+		try {
+			const { failures } = await runStubbedBudgets({
+				fx: MARKS_FX,
+				langs: ["no-such-language"],
+				touches: [],
+			});
+			expect(failures).toBeGreaterThan(0);
+			expect(errs.join("\n")).toContain("no-such-language");
+		} finally {
 			console.error = origErr;
 		}
 	});
