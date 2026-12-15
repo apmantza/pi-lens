@@ -48,7 +48,7 @@ import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import {
-	clearPendingAuxiliaryPairIfMarkedAt,
+	clearPendingAuxiliaryPairIfSame,
 	isAuxBacklogPublished,
 	peekPendingLatePrimaryCoverage,
 } from "./lsp/pending-aux-coverage.js";
@@ -527,6 +527,7 @@ export async function absorbLatePrimaryBlockers(
 	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const service = peekOwnedLspService<LatePrimaryProbeService>();
 	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
+	const sessionGeneration = runtime.sessionGeneration;
 	let recorded = 0;
 	let retired = 0;
 	const retiredFiles: string[] = [];
@@ -554,6 +555,10 @@ export async function absorbLatePrimaryBlockers(
 		} catch {
 			continue;
 		}
+		// CR ETUqz (shape 22): a session reset mid-probe retired the scope we
+		// started in; bail before recording, retiring, or clearing into the new
+		// session.
+		if (!runtime.isCurrentSession(sessionGeneration)) break;
 		for (const pair of filePairs) {
 			const entry = cached.get(pair.serverId);
 			if (!entry || entry.publishedAt === undefined) continue;
@@ -587,20 +592,19 @@ export async function absorbLatePrimaryBlockers(
 						sha256: bytes ? hashContentBytes(bytes) : undefined,
 					}),
 				);
-				// CR: clear only the snapshot judged; a pair re-marked during
-				// the probe await keeps its newer baseline.
-				clearPendingAuxiliaryPairIfMarkedAt(
-					filePath,
-					pair.serverId,
-					pair.markedAtMs,
-					pair.sessionId,
-				);
+				// CR ETUrL: clear only the exact snapshot object judged; a pair
+				// re-marked during the probe await keeps its newer object even within
+				// the same millisecond.
+				clearPendingAuxiliaryPairIfSame(pair);
 				continue;
 			}
+			// CR ETUq4: primary language-server findings use the primary tool
+			// convention (`"lsp"`, the default), matching `coveredSourcesForCheck`,
+			// while `recordLatePrimaryBlockers` stamps `runnerId`/`serverId` for
+			// per-server reconciliation.
 			const converted = convertLspDiagnostics(
 				entry.diags as Parameters<typeof convertLspDiagnostics>[0],
 				filePath,
-				{ tool: pair.serverId },
 			);
 			const { "late-primary-findings": gate } = gateFindingsByPathFreshness({
 				cwd,

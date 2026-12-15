@@ -6330,13 +6330,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * `rearmed` count (#4168 F2).
 	 */
 	// One subject for the store (#4168 F3): the row's count carries how many.
-	const guardedStoreWrite = (write: () => void): boolean =>
+	const guardedStoreWrite = (write: () => boolean): boolean =>
 		isSecondarySession
-			? (write(), true)
-			: holdScope.guardedWrite("turn-end:late-aux-rearm", () => {
-					write();
-					return true;
-				}) === true;
+			? write()
+			: holdScope.guardedWrite("turn-end:late-aux-rearm", write) === true;
 	const rearmLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
 		guardedStoreWrite(() => rearmPendingAuxiliaryCoverage(pair));
 	/**
@@ -6344,7 +6341,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * session's re-arm budget and TTL anchor are not this turn's to spend.
 	 */
 	const restoreLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
-		guardedStoreWrite(() => restorePendingAuxiliaryPair(pair));
+		guardedStoreWrite(() => {
+			restorePendingAuxiliaryPair(pair);
+			return true;
+		});
+	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
+	// coordinator's telemetry identity (the form `turnSessionId` uses above).
+	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
+	const isForeignPrimaryPair = (pair: (typeof drainedPairs)[number]): boolean =>
+		pair.role === "primary" &&
+		pair.sessionId !== undefined &&
+		drainSessionId !== undefined &&
+		pair.sessionId !== drainSessionId;
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
@@ -6415,6 +6423,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// ceilingExhausted/expired below.
 					lateAuxProbeFailed += pairs.length;
 					for (const pair of pairs) {
+						// CR ETUrf / EHS3S: a foreign primary pair is never this turn's to
+						// spend or expire — restore verbatim even when the probe rejects.
+						if (isForeignPrimaryPair(pair)) {
+							restoreLateAux(pair);
+							continue;
+						}
 						if (canRearmPendingAuxiliary(pair)) {
 							if (rearmLateAux(pair)) lateAuxRearmed += 1;
 						} else if (isPendingAuxiliaryPastRearmTtl(pair)) {
@@ -6456,16 +6470,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// wording, the blocker recording, and the aux-only branches.
 					const isPrimaryPair = pair.role === "primary";
 					// CR J9: another session's primary pair is not this turn's to
-					// consume — re-arm it for its producing session's turn end. The
-					// draining turn's session is its deps id, else the coordinator's
-					// telemetry identity (the form `turnSessionId` uses above).
-					const drainSessionId = sessionId ?? runtime.telemetrySessionId;
-					if (
-						isPrimaryPair &&
-						pair.sessionId !== undefined &&
-						drainSessionId !== undefined &&
-						pair.sessionId !== drainSessionId
-					) {
+					// consume — restore it verbatim for its producing session's turn end.
+					if (isForeignPrimaryPair(pair)) {
 						// EHS3S: restore verbatim, at any count/TTL — retirement is
 						// the producing session's turn end (or the session reset),
 						// never a bystander's drain.
@@ -6611,9 +6617,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const lateAuxContent = readLateAuxContent();
-					const converted = convertLspDiagnostics(anchored, lateAuxPath, {
-						tool: pair.serverId,
-					});
+					// CR ETUq4: primary language-server findings use the primary tool
+					// convention (`"lsp"`, the default), matching `coveredSourcesForCheck`;
+					// auxiliaries keep their own `pair.serverId` before retagging.
+					const converted = convertLspDiagnostics(
+						anchored,
+						lateAuxPath,
+						isPrimaryPair ? undefined : { tool: pair.serverId },
+					);
 					// #3046/#3047: the auxiliary's REAL tool id (and its own native
 					// inline suppression — opengrep's `# nosemgrep`, ast-grep's
 					// test-file gate), from the ONE shared derivation every other
@@ -6727,7 +6738,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxAnswered += 1;
 						continue;
 					}
-					if (isPrimaryPair) {
+					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094: the same record the commit gate absorbs, so the
 						// blocker replay and the gate cannot disagree about this
 						// answer. Recorded before delivery, like the late-runner
@@ -6786,8 +6797,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						part: lateAuxPart,
 						canHold: () => canRearmPendingAuxiliary(pair),
 						onHeld: () => {
-							rearmPendingAuxiliaryCoverage(pair);
-							lateAuxHoldRearmed += 1;
+							if (rearmPendingAuxiliaryCoverage(pair)) lateAuxHoldRearmed += 1;
 						},
 						onDropped: () => {
 							// The bound the drain's own branches count as expired or

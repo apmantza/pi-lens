@@ -361,7 +361,14 @@ export function markPendingAuxiliaryCoverage(
 export function rearmPendingAuxiliaryCoverage(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number = Date.now(),
-): void {
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	// CR ETUrf: same object-identity rule as restore and clear — a producer
+	// re-mark during the drain's probe await (or before a #3813 hold settles)
+	// created a distinct replacement at this key. Keep the replacement intact
+	// instead of charging the drained pair's rearmCount onto it.
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return false;
 	const nextCount = (pair.rearmCount ?? 0) + 1;
 	// CR: role and producing session travel with the pair across the drain;
 	// a drained primary pair re-armed without them read as an auxiliary pair
@@ -376,6 +383,7 @@ export function rearmPendingAuxiliaryCoverage(
 		pair.role,
 		pair.sessionId,
 	);
+	return true;
 }
 
 /**
@@ -438,22 +446,20 @@ export function clearPendingAuxiliaryCoverage(
 }
 
 /**
- * CR: remove the pair only when the stored entry is still the snapshot the
- * caller judged (same `markedAtMs`). A producer re-mark during the
- * caller's await moves the baseline; clearing by key alone would delete
- * that newer pair and lose its late answer.
+ * CR ETUrL: remove the pair only when the stored entry is still the exact
+ * object the caller judged (object identity, matching
+ * {@link restorePendingAuxiliaryPair} and {@link rearmPendingAuxiliaryCoverage}).
+ * A producer re-mark during the caller's await allocates a new object — even
+ * within the same millisecond — so comparing `markedAtMs` by value would
+ * delete that newer pair and lose its late answer.
  *
  * @returns whether an entry was removed.
  */
-export function clearPendingAuxiliaryPairIfMarkedAt(
-	filePath: string,
-	serverId: string,
-	markedAtMs: number,
-	/** The producing session whose partition to clear (EHS3J); absent = legacy partition. */
-	sessionId?: string,
+export function clearPendingAuxiliaryPairIfSame(
+	pair: PendingAuxCoverageEntry,
 ): boolean {
-	const key = pairKey(filePath, serverId, sessionId);
-	if (pending.get(key)?.markedAtMs !== markedAtMs) return false;
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
 	return pending.delete(key);
 }
 
@@ -472,7 +478,7 @@ export function restorePendingAuxiliaryPair(
 	// CR fn: the producing session may have re-marked a NEWER pair for this
 	// key while the draining turn awaited its probe. Restoring the drained
 	// snapshot over it would resurrect the old baseline and re-arm count
-	// (the same hazard `clearPendingAuxiliaryPairIfMarkedAt` guards on the
+	// (the same hazard `clearPendingAuxiliaryPairIfSame` guards on the
 	// clear path). Restore only when the key holds no replacement.
 	const existing = pending.get(key);
 	if (existing !== undefined && existing !== pair) return;

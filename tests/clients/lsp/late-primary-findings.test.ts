@@ -29,16 +29,21 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import { absorbLatePrimaryBlockers } from "../../../clients/deferred-runner-blockers.js";
-import { evaluateGitGuard } from "../../../clients/git-guard.js";
+import {
+	evaluateGitGuard,
+	retireInlineBlockerAndResyncGuard,
+} from "../../../clients/git-guard.js";
 import { getLSPService } from "../../../clients/lsp/capabilities.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
-	clearPendingAuxiliaryPairIfMarkedAt,
+	canRearmPendingAuxiliary,
+	clearPendingAuxiliaryPairIfSame,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	peekPendingLatePrimaryCoverage,
+	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
@@ -720,13 +725,10 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(aPair?.rearmCount).toBe(7);
 			// Clearing is partitioned too: judging A's snapshot under B's
 			// identity must not remove A's entry (and vice versa).
+			const bPair = afterForeign.find((p) => p.sessionId === "session-b");
+			expect(bPair).toBeDefined();
 			expect(
-				clearPendingAuxiliaryPairIfMarkedAt(
-					file,
-					"rust",
-					markedAt,
-					"session-b",
-				) === false ||
+				clearPendingAuxiliaryPairIfSame(bPair!) === false ||
 					peekPendingLatePrimaryCoverage().some(
 						(p) => p.sessionId === "session-a",
 					),
@@ -839,6 +841,302 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(0);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a confirmed clean primary check retires a delivered late primary blocker (#6094 CR ETUq4)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-retire-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 2000,
+				undefined,
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			const row = runtime.getInlineBlockerDiagnostics?.(file)?.[0];
+			expect(row?.runnerId).toBe("rust");
+			expect(row?.serverId).toBe("rust");
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			// Server clears; a confirmed clean primary check covers ["lsp"]
+			// (coveredSourcesForCheck) and must retire the late primary row.
+			const retired = retireInlineBlockerAndResyncGuard({
+				runtime,
+				cacheManager,
+				cwd: env.tmpDir,
+				filePath: file,
+				coveredSources: ["lsp"],
+				lensGuardEnabled: true,
+			});
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			expect(retired).toBe(true);
+			expect(row?.tool).toBe("lsp");
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+
+			// Same primary tool convention when the error arrives between absorb
+			// and the turn-end drain (runtime-turn.ts convertLspDiagnostics).
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 2000,
+				undefined,
+				"session-a",
+			);
+			let calls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				calls += 1;
+				if (calls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			const drainRow = runtime.getInlineBlockerDiagnostics?.(file)?.[0];
+			expect(drainRow?.tool).toBe("lsp");
+			expect(
+				retireInlineBlockerAndResyncGuard({
+					runtime,
+					cacheManager,
+					cwd: env.tmpDir,
+					filePath: file,
+					coveredSources: ["lsp"],
+					lensGuardEnabled: true,
+				}),
+			).toBe(true);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("an owner drain re-arm does not overwrite or charge a replacement marked during its probe (#6094 CR ETUrf)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-rearm-race-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			const newerMarkedAt = Date.now() - 100;
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb; call 2 is the drain probe.
+				if (probeCalls === 2) {
+					markPendingLatePrimaryCoverage(
+						file,
+						["rust"],
+						newerMarkedAt,
+						undefined,
+						"session-a",
+					);
+				}
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBeDefined();
+			expect(aPair?.markedAtMs).toBe(newerMarkedAt);
+			expect(aPair?.rearmCount).toBeUndefined();
+			expect(aPair ? canRearmPendingAuxiliary(aPair) : false).toBe(true);
+			// Direct re-arm (the #3813 delivery hold's onHeld form) also refuses
+			// to overwrite the distinct replacement object.
+			expect(
+				rearmPendingAuxiliaryCoverage({
+					filePath: file,
+					serverId: "rust",
+					role: "primary",
+					sessionId: "session-a",
+					markedAtMs: oldMarkedAt,
+					rearmCount: 7,
+				}),
+			).toBe(false);
+			expect(peekPendingLatePrimaryCoverage()[0]?.rearmCount).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a foreign drain whose probe rejects restores the owner's pair verbatim without spending its retry budget (#6094 CR ETUrf)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-foreign-catch-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 2) throw new Error("transient cache probe failure");
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBeDefined();
+			expect(aPair?.rearmCount).toBe(7);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb empty-answer clear does not delete a same-millisecond replacement marked during its probe (#6094 CR ETUrL)", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-same-ms-",
+		);
+		try {
+			const sameMs = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				sameMs,
+				undefined,
+				"session-a",
+			);
+			const initial = peekPendingLatePrimaryCoverage()[0];
+			let replacement: typeof initial | undefined;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				// Distinct replacement object stamped with the SAME millisecond.
+				markPendingLatePrimaryCoverage(
+					file,
+					["rust"],
+					sameMs,
+					undefined,
+					"session-a",
+				);
+				replacement = peekPendingLatePrimaryCoverage()[0];
+				return new Map([["rust", { diags: [], publishedAt: sameMs + 1000 }]]);
+			});
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "session-a");
+			const remaining = peekPendingLatePrimaryCoverage();
+			expect(replacement).toBeDefined();
+			expect(replacement).not.toBe(initial);
+			expect(remaining).toHaveLength(1);
+			expect(remaining[0]).toBe(replacement);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb bails when the coordinator resets to a new session mid-probe (#6094 CR ETUqz)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-gen-reset-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			let resolveProbe: ((value: unknown) => void) | undefined;
+			readCachedDiagnosticsForServers.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolveProbe = resolve;
+					}),
+			);
+			const absorbPromise = absorbLatePrimaryBlockers(
+				runtime,
+				env.tmpDir,
+				"session-a",
+			);
+			runtime.resetForSession(Date.now() + 1000);
+			resetPendingAuxiliaryCoverage();
+			resolveProbe?.(
+				new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			const result = await absorbPromise;
+			expect(result.recorded).toBe(0);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
 		} finally {
 			env.cleanup();
 		}
