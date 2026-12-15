@@ -1,7 +1,7 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
 import { skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
-import * as path from "node:path";
+import path, { delimiter } from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
@@ -86,7 +86,7 @@ function searchPathEnv(
 	if (packageDir === cwd) return undefined;
 	const own = process.env.MYPYPATH;
 	return {
-		MYPYPATH: own ? [packageDir, own].join(path.delimiter) : packageDir,
+		MYPYPATH: own ? [packageDir, own].join(delimiter) : packageDir,
 	};
 }
 
@@ -113,10 +113,11 @@ const mypyRunner: RunnerDefinition = {
 
 		if (!cmd) return toolAbsentSkip(packageDir, { id: "mypy" });
 
+		const env = searchPathEnv(cwd, packageDir);
 		const result = await safeSpawnAsync(
 			cmd,
 			["--no-error-summary", "--show-column-numbers", ctx.filePath],
-			{ timeout: 30000, cwd, env: searchPathEnv(cwd, packageDir) },
+			{ timeout: 30000, cwd, ...(env && { env }) },
 		);
 
 		// #1816: this runner read `result.status` zero times, so an exit-2
