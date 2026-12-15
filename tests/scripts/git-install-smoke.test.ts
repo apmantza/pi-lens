@@ -263,6 +263,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 			["no cause line", 1, log(L1, L2)],
 			["a reworded cause line", 1, log("[build-dist-tsc] something", L1, L2)],
 			["a third error line", 1, log(CAUSE, L1, L2, "error: boom")],
+			["a different second error line", 1, log(CAUSE, L1, "error: boom")],
+			["the two lines in the other order", 1, log(CAUSE, L2, L1)],
 			["a capitalised error line", 1, log(CAUSE, L1, L2, "Error: boom")],
 			[
 				"an ANSI-coloured third error line",
@@ -398,6 +400,9 @@ describe("git-install smoke collection (#6189)", () => {
 			expect(install?.args).toEqual(GIT_INSTALL_ARGS[pm]);
 			expect(install?.cwd).toBe(calls[1].cwd);
 			expect(install?.env).toMatchObject(PM_ENV[pm]);
+			expect(calls.find((c) => c.command.endsWith("ast-grep"))?.args).toEqual([
+				"--version",
+			]);
 		}
 	});
 
