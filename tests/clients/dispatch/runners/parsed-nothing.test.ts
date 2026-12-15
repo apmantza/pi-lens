@@ -876,6 +876,18 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 			}),
 		).toBe(false);
 		expect(summary.getDegradationSummary()).toEqual([]);
+		// A run that never exited (no status) is no exit-0 reading, whatever the
+		// caller says about its bytes (#5258).
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: null,
+				output: "garbage",
+				parsedCount: 0,
+				unreadable: true,
+			}),
+		).toBe(false);
+		expect(summary.getDegradationSummary()).toEqual([]);
 		expect(
 			recordParsedNothing({
 				tool: "sometool",
