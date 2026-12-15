@@ -65,7 +65,11 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseNodes } from "../support/ast-census.js";
-import { listSourceFiles, relativePosix } from "../support/sweep-kit.js";
+import {
+	assertNonEmptyScan,
+	listSourceFiles,
+	relativePosix,
+} from "../support/sweep-kit.js";
 import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 
 const ROOT = path.resolve(
@@ -613,15 +617,25 @@ describe("env knob parse census (#6166)", () => {
 		"no runtime source outside the owner turns environment text into a number",
 		() => {
 			const files = runtimeFiles();
-			expect(files.length).toBeGreaterThan(200);
+			// Floors, half of the population measured on 2026-12-15 (579 files, 69 of
+			// them naming the environment): a mistyped root or a broken pre-filter
+			// would otherwise read as a clean tree (AGENTS.md shape 10).
+			assertNonEmptyScan("env knob census files", files.length, 290);
 			const found = new Map<string, Hit[]>();
+			let envFiles = 0;
 			for (const file of files) {
 				const source = fs.readFileSync(file, "utf8");
 				// Cheap pre-filter: a file with no environment mention has no hit.
 				if (!/process\s*(\.\s*env|\[)/.test(source)) continue;
+				envFiles++;
 				const hits = scanEnvCoercions(source);
 				if (hits.length > 0) found.set(relativePosix(ROOT, file), hits);
 			}
+			assertNonEmptyScan(
+				"env knob census files naming the environment",
+				envFiles,
+				35,
+			);
 			const problems: string[] = [];
 			for (const [file, hits] of found) {
 				const admitted = ADMITTED[file];

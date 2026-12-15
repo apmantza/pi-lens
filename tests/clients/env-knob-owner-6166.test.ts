@@ -132,6 +132,21 @@ describe("non-negative knobs read a whole number, and zero is a value", () => {
 	);
 });
 
+describe("a non-negative knob that reaches a timer or a percentage is clamped (#6166)", () => {
+	// Recurrence: `PI_LENS_VULTURE_MIN_CONFIDENCE=500` and a debounce past Node's
+	// timer ceiling were each clamped by a private `Math.min`; the owner takes the
+	// ceiling now, so a consumer that passes none would run unclamped.
+	it("clamps a valid value above the ceiling and keeps one at or below it", () => {
+		vi.stubEnv("PI_LENS_CLAMP", "5000");
+		expect(nonNegativeIntEnv("PI_LENS_CLAMP", 60, 100)).toBe(100);
+		vi.stubEnv("PI_LENS_CLAMP", "100");
+		expect(nonNegativeIntEnv("PI_LENS_CLAMP", 60, 100)).toBe(100);
+		vi.stubEnv("PI_LENS_CLAMP", "99");
+		expect(nonNegativeIntEnv("PI_LENS_CLAMP", 60, 100)).toBe(99);
+		expect(getInvalidEnvKnobs()).toEqual([]);
+	});
+});
+
 describe("a refused value is told once per knob (#6166)", () => {
 	function envKnobRow() {
 		return getDegradationSummary().find(
