@@ -178,9 +178,8 @@ function recordDrainWrite(args: {
 		filePath,
 		turnStateCwd: args.turnStateCwd,
 		source: args.source,
-		consumer: `deferred-${args.source}`,
 		sessionId: args.sessionId,
-		branchEpoch: args.branchEpoch,
+		queuedAt: { readGuardBranchEpoch: args.branchEpoch },
 		getFlag: args.getFlag,
 		dbg: args.dbg,
 	});

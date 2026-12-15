@@ -5238,7 +5238,6 @@ export async function handleToolResult(
 			filePath: resolvedChanged,
 			turnStateCwd,
 			source: "autofix",
-			consumer: "autofix",
 			sessionId: deps.sessionId,
 			getFlag,
 			dbg,

@@ -776,12 +776,10 @@ export function recordPiLensWrite(args: {
 	/** The turn-state cwd, which the change-log row is appended in. */
 	turnStateCwd: string;
 	source: ProjectChangeSource;
-	/** The entry's producer name, which a dropped credit is counted under. */
-	consumer: string;
 	/** #4943: the session that owns the records. */
 	sessionId: string | undefined;
-	/** The epoch the write was queued at (#3521). */
-	branchEpoch?: number;
+	/** A drain's record: the epoch its write was queued at (#3521). */
+	queuedAt?: { readGuardBranchEpoch: number };
 	getFlag: (name: string, filePath?: string) => unknown;
 	dbg: (msg: string) => void;
 }): MutationRecordOutcome {
@@ -792,11 +790,12 @@ export function recordPiLensWrite(args: {
 			filePath,
 			kind: "write",
 			importsChanged: content !== undefined && /^import\s/m.test(content),
-			consumer: args.consumer,
+			// The producer name a drain's dropped credit is counted under
+			// (`deferred-<source>`, #3611 F1).
+			consumer:
+				args.writer === "drain" ? `deferred-${args.source}` : args.source,
 			lineage: args.session,
-			...(args.branchEpoch !== undefined && {
-				readGuardBranchEpoch: args.branchEpoch,
-			}),
+			...args.queuedAt,
 			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
 		},
 		{
