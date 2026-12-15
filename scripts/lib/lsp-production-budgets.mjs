@@ -171,7 +171,13 @@ export function seededDiagnosticFound(diags, fx = {}) {
  * entry names the verdict it admits and the open issue that owns it. A
  * matching red reports `known-defect` (not a failure, not a pass); a pass
  * under an entry reports `fail` (stale — remove the entry); a different
- * verdict under an entry is a new red and fails.
+ * verdict under an entry is a new red and fails. An entry marked
+ * `intermittent: true` is the exception: two completed runs disagreed on
+ * it, so a pass reports the observed pass and keeps the entry, and a
+ * matching red still reports `known-defect`. Intermittence is admitted
+ * per row only with that run disagreement named; a row that has never
+ * passed a completed run stays strict, so a real fix still forces its
+ * removal.
  */
 export const LSP_BUDGET_KNOWN_RED = {
 	"marksman|warm-clean": {
@@ -258,9 +264,13 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// that reads unconfirmed, plus docker-official / Expert / cmake, whose
 	// clean text never lands within the landing ceiling and whose edit,
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
+	// Run 49424876577: css, csharp and deno passed after burning in run
+	// 49412838944, so they carry `intermittent: true` below; terraform,
+	// cue, gleam and tinymist burned in every completed run and stay strict.
 	"vscode-css-language-server|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 css warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"terraform-ls|warm-clean": {
 		verdict: "unconfirmed",
@@ -273,6 +283,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"csharp-ls|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 csharp warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"gleam lsp|warm-clean": {
 		verdict: "unconfirmed",
@@ -285,6 +296,21 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"deno (alternate of typescript)|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 deno warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	// Run 49424876577 triage (round 6): php passed both earlier completed
+	// runs (absent from the failure lists of 49384701349 and 49412838944)
+	// and burned in run 4, so it is intermittent. Dart has never passed a
+	// completed run (unconfirmed in 49384701349, unexpected-findings in
+	// 49412838944, unconfirmed in 49424876577), so its entry stays strict.
+	"intelephense|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6175 php warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	"dart language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 dart warm clean edit waits out its budget",
 	},
 	"docker-language-server (official)|warm-clean": {
 		verdict: "landing-unconfirmed",
@@ -349,11 +375,33 @@ export const LSP_BUDGET_KNOWN_RED = {
 		issue:
 			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
 	},
+	// Run 49424876577 triage (round 6): both rust rows' clean texts never
+	// confirm clean within the 20 s landing ceiling on CI (12 touches over
+	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
+	// #6094 late/progress-answer shape (fix PR #6174), so the warm-clean
+	// cell admits it as a known setup outcome; until #6174 lands the
+	// warm-clean cell cannot judge rust.
+	"rust-analyzer|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6094 rust-analyzer clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+	},
+	"rust-analyzer (cargo check)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6094 rust-analyzer (cargo check) clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+	},
 };
 
 export function applyBudgetBaseline(verdict, entry) {
 	if (!entry || verdict.state === "skip") return verdict;
 	if (verdict.state === "pass") {
+		if (entry.intermittent) {
+			return {
+				...verdict,
+				detail: `${verdict.detail} (intermittent known-red passed this run; entry kept: ${entry.issue})`,
+			};
+		}
 		return {
 			state: "fail",
 			verdict: "stale-known-red",

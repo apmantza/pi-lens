@@ -31,6 +31,7 @@ export function seededDiagnosticFound(
 export interface BudgetKnownRedEntry {
 	verdict: string;
 	issue: string;
+	intermittent?: boolean;
 }
 
 export const LSP_BUDGET_KNOWN_RED: Record<string, BudgetKnownRedEntry>;

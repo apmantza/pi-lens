@@ -346,6 +346,81 @@ describe("applyBudgetBaseline", () => {
 		}
 	});
 
+	it("marks only the run-disagreeing #6175 warm-clean rows intermittent (run 49424876577)", () => {
+		// Run 49424876577: css, csharp and deno passed after burning in run
+		// 49412838944, so two completed runs disagree for them. terraform,
+		// cue, gleam and tinymist burned in both and again in run 4, so
+		// their entries stay strict and a pass reds as stale.
+		for (const hint of [
+			"vscode-css-language-server",
+			"csharp-ls",
+			"deno (alternate of typescript)",
+		]) {
+			expect(
+				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
+				hint,
+			).toBe(true);
+		}
+		for (const hint of [
+			"terraform-ls",
+			"CUE Language Server (cue lsp serve)",
+			"gleam lsp",
+			"tinymist",
+		]) {
+			expect(
+				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
+				hint,
+			).toBeUndefined();
+		}
+	});
+
+	it("reads a pass under an intermittent entry as ok and under a strict entry as stale", () => {
+		const pass = {
+			state: "pass" as const,
+			verdict: "clean-in-budget",
+			detail: "fine",
+		};
+		const intermittent =
+			LSP_BUDGET_KNOWN_RED["vscode-css-language-server|warm-clean"];
+		const ok = applyBudgetBaseline(pass, intermittent);
+		expect(ok.state).toBe("pass");
+		expect(ok.verdict).toBe("clean-in-budget");
+		const strict = LSP_BUDGET_KNOWN_RED["terraform-ls|warm-clean"];
+		const stale = applyBudgetBaseline(pass, strict);
+		expect(stale.state).toBe("fail");
+		expect(stale.verdict).toBe("stale-known-red");
+	});
+
+	it("admits the php budget-burn intermittently and the dart unconfirmed burn strictly", () => {
+		// php was absent from the failure lists of runs 49384701349 and
+		// 49412838944 (it passed both) and burned in run 49424876577.
+		const php = LSP_BUDGET_KNOWN_RED["intelephense|warm-clean"];
+		expect(php?.verdict).toBe("budget-burn");
+		expect(php?.issue).toContain("#6175");
+		expect(php?.intermittent).toBe(true);
+		// dart never passed a completed run: unconfirmed in 49384701349,
+		// unexpected-findings in 49412838944, unconfirmed again in
+		// 49424876577, so its entry stays strict.
+		const dart = LSP_BUDGET_KNOWN_RED["dart language-server|warm-clean"];
+		expect(dart?.verdict).toBe("unconfirmed");
+		expect(dart?.issue).toContain("#6175");
+		expect(dart?.intermittent).toBeUndefined();
+	});
+
+	it("admits rust and rust-borrow landing-unconfirmed as a #6094 known setup outcome", () => {
+		for (const hint of ["rust-analyzer", "rust-analyzer (cargo check)"]) {
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry?.verdict, hint).toBe("landing-unconfirmed");
+			expect(entry?.issue, hint).toContain("#6094");
+			const landing = classifyLandingUnconfirmed({
+				elapsedMs: 21_220,
+				ceilingMs: 20_000,
+				attempts: 12,
+			});
+			expect(applyBudgetBaseline(landing, entry).state).toBe("known-defect");
+		}
+	});
+
 	it("records a landing that never confirmed as a setup outcome, not a server failure", () => {
 		const row = classifyLandingUnconfirmed({
 			elapsedMs: 20_100,
