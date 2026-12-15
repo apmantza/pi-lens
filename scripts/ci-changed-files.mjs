@@ -159,6 +159,8 @@ export const HOT_PATH_PATHS = [
 export const INSTALL_PATHS = [
 	"package.json",
 	"package-lock.json",
+	// pnpm's approved build scripts for a git install (#6189).
+	"pnpm-workspace.yaml",
 	"bin/**",
 	"clients/installer/**",
 	"clients/bootstrap.ts",
@@ -188,6 +190,7 @@ export const INSTALL_PATHS = [
 	"scripts/lib/web-tree-sitter-dir.mjs",
 	// Run by the job's own steps against the packed tarball.
 	"scripts/install-selftest.mjs",
+	"scripts/git-install-smoke.mjs",
 	"scripts/check-extensions.mjs",
 	"scripts/check-prod-install-shape.mjs",
 	"scripts/supply-host-provided-deps.mjs",
