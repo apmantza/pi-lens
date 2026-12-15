@@ -170,13 +170,16 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	});
 
 	// Recurrence: the from-source `--omit=dev` installs (the git: path) are the
-	// production tree; a script landing there must be a reviewed one.
+	// production tree; a script landing there must be a reviewed one. The
+	// clean-clone install now runs pi's own npm arguments through
+	// scripts/git-install-smoke.mjs (#6193), so the workspace install is the one
+	// pinned-npm install left here.
 	it("ci.yml prod-install-build: every pinned-npm install is --strict-allow-scripts", () => {
 		const installs = pinnedInstalls(
 			load("ci.yml"),
 			"prod-install-build",
 		).filter((l) => / install\b/.test(l));
-		expect(installs).toHaveLength(2);
+		expect(installs).toHaveLength(1);
 		for (const line of installs) {
 			expect(line, line).toContain("--strict-allow-scripts");
 		}

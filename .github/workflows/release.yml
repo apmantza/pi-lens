@@ -202,8 +202,10 @@ jobs:
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. This job only
     # runs when should_publish is true; measured 47s on the last successful
-    # publish run (34533001889, 2026-09-10) -- timeout = floor of 10 min.
-    timeout-minutes: 10
+    # publish run (34533001889, 2026-09-10). #6193: the install gate below may
+    # wait up to 35 min for the install cells of this sha, so the cap is that
+    # wait plus the 10 min the publish itself was given.
+    timeout-minutes: 45
     needs: [prepare, release]
     # Runs after a real release (release job succeeded) or on a manual
     # `republish` (release job skipped because the tag already exists).
@@ -226,6 +228,8 @@ jobs:
                   && github.event.inputs.republish == 'true')) }}
     permissions:
       contents: read
+      # #6193: the install gate reads this commit's check-runs.
+      checks: read
       # Required for OIDC trusted publishing: npm exchanges this job's GitHub
       # Actions ID token for a short-lived registry token, so no NPM_TOKEN
       # secret is needed. Configured as the trusted publisher for this package
@@ -243,6 +247,17 @@ jobs:
         with:
           node-version: 22
           registry-url: https://registry.npmjs.org
+
+      # #6193: 4.6.2 published while a `git:` install of it failed under Bun
+      # and pnpm, because the cells that judge installs ran in other workflows
+      # and nothing tied the publish to them. Publish only when every strict
+      # install cell (prod-install-build, npm-strict, git-install bun and
+      # pnpm) concluded success on this exact commit; absent, still running at
+      # the deadline, cancelled, skipped or failed all mean no publish.
+      - name: Require the strict install cells on this commit
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/release-install-gate.mjs --repo "$GITHUB_REPOSITORY" --sha "$(git rev-parse HEAD)"
 
       # OIDC trusted publishing needs npm >= 11.5.1. Node 22's bundled npm
       # isn't guaranteed to be new enough, so pin explicitly. Pinned (not

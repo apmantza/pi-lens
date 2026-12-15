@@ -187,6 +187,8 @@ const SCRIPT_NON_WRITERS: Record<string, string> = {
 		"the `-f` is yamllint's format flag in a captured-fixture argv",
 	"scripts/check-ci-job-p90.mjs":
 		"imports only read helpers from ci-verdict; every gh call it makes is a GET",
+	"scripts/release-install-gate.mjs":
+		"imports only the check-runs GET from ci-verdict; its `publish` words are prose about the release it gates",
 	"scripts/ci-changed-files.mjs":
 		"its `push` literal is the GitHub event name it compares; its only external calls are `gh api` reads and `git diff`",
 	"scripts/hooks/guard-bash.mjs":

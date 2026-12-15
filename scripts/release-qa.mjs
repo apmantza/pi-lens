@@ -922,12 +922,13 @@ export function classifyPublishToolchain(observed) {
 
 /**
  * Run `scripts/git-install-smoke.mjs`'s clone, install and probes for `pm`
- * against the exported candidate commit, and read its five outcomes. A host
+ * against the exported candidate commit, and read its six outcomes, the last
+ * being the run's own pi loading the clone. A host
  * without `pm` on PATH cannot measure the row: SKIPPED with that reason, never
  * PASS. Any other failed outcome is FAIL.
  *
  * @param {"bun" | "pnpm"} pm
- * @param {{ exportedCommit?: string, scratchRoot: string }} ctx
+ * @param {{ exportedCommit?: string, scratchRoot: string, piBin?: string }} ctx
  * @param {{ collect?: typeof collectFacts, repo?: string }} [deps]
  */
 export function runGitInstallPmProbe(
@@ -946,7 +947,13 @@ export function runGitInstallPmProbe(
 	}
 	const work = path.join(ctx.scratchRoot, `git-install-${pm}`);
 	fs.mkdirSync(work, { recursive: true });
-	const facts = collect({ pm, repo, ref: ctx.exportedCommit, work });
+	const facts = collect({
+		pm,
+		repo,
+		ref: ctx.exportedCommit,
+		work,
+		pi: ctx.piBin,
+	});
 	if (facts.install?.error?.code === "ENOENT") {
 		return {
 			status: "unreachable",

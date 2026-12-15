@@ -81,7 +81,7 @@ export const CODEMODE_POLL_SCRIPT: string;
 /** A `git:` install of the candidate commit under Bun or pnpm (#6193). */
 export function runGitInstallPmProbe(
 	pm: "bun" | "pnpm",
-	ctx: { exportedCommit?: string; scratchRoot: string },
+	ctx: { exportedCommit?: string; scratchRoot: string; piBin?: string },
 	deps?: {
 		collect?: typeof import("./git-install-smoke.mjs").collectFacts;
 		repo?: string;

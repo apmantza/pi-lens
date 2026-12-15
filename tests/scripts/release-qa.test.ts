@@ -2798,6 +2798,7 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 			run: ok("ast-grep 0.51.3\n"),
 		},
 		entries: [{ rel: "./dist/index.js", present: true }],
+		piLoad: ok("PASS: pi-lens loaded"),
 	});
 
 	it("is a documented row for each manager", () => {
@@ -2815,7 +2816,7 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 		const seen: Array<Record<string, unknown>> = [];
 		const raw = runGitInstallPmProbe(
 			"pnpm",
-			{ exportedCommit: "abc123", scratchRoot },
+			{ exportedCommit: "abc123", scratchRoot, piBin: "/bin/pi" },
 			{
 				repo: "/repo",
 				collect: (args: Record<string, unknown>) => {
@@ -2830,6 +2831,7 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 				repo: "/repo",
 				ref: "abc123",
 				work: path.join(scratchRoot, "git-install-pnpm"),
+				pi: "/bin/pi",
 			},
 		]);
 		expect(raw.status).toBe("pass");

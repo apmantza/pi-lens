@@ -12,6 +12,7 @@ import {
 	judge,
 	main,
 	reportsNoBlockedScripts,
+	RPC_LOAD_CHECK,
 } from "../../scripts/git-install-smoke.mjs";
 
 const REPO_ROOT = path.resolve(
@@ -54,15 +55,16 @@ function facts(over: Record<string, unknown> = {}) {
 			run: ok("ast-grep 0.51.3\n"),
 		},
 		entries: [{ rel: "./dist/index.js", present: true }],
+		piLoad: ok("PASS: pi-lens loaded"),
 		...over,
 	};
 }
 
-const verdict = (pm: "bun" | "pnpm", f: unknown) =>
+const verdict = (pm: "npm" | "bun" | "pnpm", f: unknown) =>
 	Object.fromEntries(
 		judge(pm, f).map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
 	);
-const detail = (pm: "bun" | "pnpm", f: unknown, name: string) =>
+const detail = (pm: "npm" | "bun" | "pnpm", f: unknown, name: string) =>
 	judge(pm, f).find((r: { name: string }) => r.name === name)?.detail ?? "";
 
 const ALL_PASS = {
@@ -71,6 +73,7 @@ const ALL_PASS = {
 	"blocked-scripts": true,
 	"ast-grep-binary": true,
 	"extension-entry": true,
+	"pi-loads": true,
 };
 
 describe("git-install smoke verdicts (#6189)", () => {
@@ -211,6 +214,30 @@ describe("git-install smoke verdicts (#6189)", () => {
 		).toBe(false);
 	});
 
+	// npm keeps no blocked-scripts report (#6193 scope, the npm cell): its
+	// row passes only once the install ran, and ast-grep-binary carries the
+	// witness, so a blocked postinstall still reds there.
+	it("judges npm's blocked-scripts row by the install, and its binary as for the others", () => {
+		const { report: _report, ...npmFacts } = facts();
+		expect(verdict("npm", npmFacts)).toEqual(ALL_PASS);
+		expect(
+			verdict("npm", { checkout: facts().checkout })["blocked-scripts"],
+		).toBe(false);
+		expect(
+			verdict(
+				"npm",
+				facts({
+					binary: {
+						path: "/b",
+						present: true,
+						pinned: "0.51.3",
+						run: ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+					},
+				}),
+			)["ast-grep-binary"],
+		).toBe(false);
+	});
+
 	// An outcome that never ran is a failure: a clone or checkout error, an
 	// absent step and an empty fact set all leave the later outcomes red.
 	it("fails every outcome that was not reached", () => {
@@ -224,6 +251,7 @@ describe("git-install smoke verdicts (#6189)", () => {
 			"blocked-scripts": false,
 			"ast-grep-binary": false,
 			"extension-entry": false,
+			"pi-loads": false,
 		});
 		expect(Object.values(verdict("bun", {})).every((v) => v === false)).toBe(
 			true,
@@ -244,9 +272,9 @@ describe("git-install smoke collection (#6189)", () => {
 	});
 
 	function drive(
-		pm: "bun" | "pnpm",
+		pm: "npm" | "bun" | "pnpm",
 		over: Record<string, Run> = {},
-		{ relativeWork = false, built = true } = {},
+		{ relativeWork = false, built = true, pi = "/pi" } = {},
 	) {
 		const work = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-git-smoke-"));
 		dirs.push(work);
@@ -263,11 +291,13 @@ describe("git-install smoke collection (#6189)", () => {
 		) => {
 			calls.push({ command, args, ...opts });
 			const key =
-				command === "git"
-					? `git ${args[0]}`
-					: command.endsWith("ast-grep")
-						? "ast-grep"
-						: `${command} ${args[0]}`;
+				command === process.execPath
+					? "rpc-load-check"
+					: command === "git"
+						? `git ${args[0]}`
+						: command.endsWith("ast-grep")
+							? "ast-grep"
+							: `${command} ${args[0]}`;
 			if (over[key]) return over[key];
 			if (command === "git" && args[0] === "clone") {
 				const dir = args[2];
@@ -294,7 +324,7 @@ describe("git-install smoke collection (#6189)", () => {
 				fs.writeFileSync(path.join(dir, "dist", "index.js"), "");
 			}
 			if (key === "ast-grep") return ok("ast-grep 0.51.3\n");
-			if (key === `${pm} ${BLOCKED_REPORT_ARGS[pm][0]}`)
+			if (key === `${pm} ${BLOCKED_REPORT_ARGS[pm]?.[0]}`)
 				return ok(pm === "bun" ? BUN_CLEAN : PNPM_CLEAN);
 			return ok();
 		};
@@ -308,6 +338,7 @@ describe("git-install smoke collection (#6189)", () => {
 					repo: "/r",
 					ref: "abc123",
 					work: relativeWork ? path.relative(process.cwd(), work) : work,
+					pi,
 					run,
 				}),
 			),
@@ -315,7 +346,7 @@ describe("git-install smoke collection (#6189)", () => {
 	}
 
 	it("clones, checks out the ref, then installs with pi's arguments in the clone", () => {
-		for (const pm of ["bun", "pnpm"] as const) {
+		for (const pm of ["npm", "bun", "pnpm"] as const) {
 			const { calls, results } = drive(pm);
 			expect(results.every((r: { ok: boolean }) => r.ok)).toBe(true);
 			expect(calls[0]).toMatchObject({
@@ -335,9 +366,12 @@ describe("git-install smoke collection (#6189)", () => {
 			// more: an override that lifts a package-manager refusal (#6194's
 			// `pnpm_config_pm_on_fail`) would hide the failure a user meets.
 			expect(install?.env).toEqual(calls[0].env);
-			expect(
-				calls.find((c) => c.command === pm && c.args[0] !== "install")?.env,
-			).toEqual(calls[0].env);
+			const report = calls.find(
+				(c) => c.command === pm && c.args[0] !== "install",
+			);
+			// npm keeps no blocked-scripts report, so it runs none.
+			expect(report?.args).toEqual(BLOCKED_REPORT_ARGS[pm]);
+			if (report) expect(report.env).toEqual(calls[0].env);
 			expect(calls.find((c) => c.command.endsWith("ast-grep"))?.args).toEqual([
 				"--version",
 			]);
@@ -349,7 +383,7 @@ describe("git-install smoke collection (#6189)", () => {
 	// Every spawn (git, the package manager, its report, ast-grep) gets the one
 	// scratch home under --work; the real home stays out of every child env.
 	it("pins the scratch home for every child it spawns", () => {
-		for (const pm of ["bun", "pnpm"] as const) {
+		for (const pm of ["npm", "bun", "pnpm"] as const) {
 			const { calls, work } = drive(pm);
 			expect(calls.length).toBeGreaterThanOrEqual(5);
 			for (const c of calls) {
@@ -394,7 +428,11 @@ describe("git-install smoke collection (#6189)", () => {
 		const byName = Object.fromEntries(
 			results.map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
 		);
-		expect(byName).toEqual({ ...ALL_PASS, "extension-entry": false });
+		expect(byName).toEqual({
+			...ALL_PASS,
+			"extension-entry": false,
+			"pi-loads": false,
+		});
 		expect(drive("pnpm").results.every((r: { ok: boolean }) => r.ok)).toBe(
 			true,
 		);
@@ -405,6 +443,44 @@ describe("git-install smoke collection (#6189)", () => {
 			expect(
 				verdict("bun", facts({ entries }))["extension-entry"],
 				JSON.stringify(entries),
+			).toBe(false);
+		}
+	});
+
+	// Recurrence: the #6197 cells judged "no script blocked", not "pi loads
+	// pi-lens", and an install audit found the gap (issue #6193 comment). The
+	// cell ends in pi itself: rpc-load-check from this tree, the clone as the
+	// extension, run from a committed scratch project under --work.
+	it("runs pi on the clone through rpc-load-check and fails when it does not load", () => {
+		const { calls, work, results } = drive("bun");
+		const load = calls.find((c) => c.command === process.execPath);
+		const clone = path.join(work, "pi-lens");
+		expect(load?.args).toEqual([RPC_LOAD_CHECK, "/pi", "--extension", clone]);
+		expect(load?.cwd).toBe(path.join(work, "rpc-project"));
+		expect(fs.existsSync(path.join(work, "rpc-project", "a.ts"))).toBe(true);
+		expect(
+			results.find((r: { name: string }) => r.name === "pi-loads")?.ok,
+		).toBe(true);
+		const red = drive("bun", {
+			"rpc-load-check": {
+				status: 1,
+				stdout: "FAIL: pi-lens registered no commands (did it load?)\n",
+				stderr: "",
+			},
+		});
+		const byName = Object.fromEntries(
+			red.results.map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
+		);
+		expect(byName).toEqual({ ...ALL_PASS, "pi-loads": false });
+	});
+
+	it("does not run pi, and fails, with no pi binary or no built entry", () => {
+		for (const opts of [{ pi: "" }, { built: false }]) {
+			const { calls, results } = drive("pnpm", {}, opts);
+			expect(calls.some((c) => c.command === process.execPath)).toBe(false);
+			expect(
+				results.find((r: { name: string }) => r.name === "pi-loads")?.ok,
+				JSON.stringify(opts),
 			).toBe(false);
 		}
 	});
@@ -432,6 +508,10 @@ describe("git-install smoke collection (#6189)", () => {
 			main(["--pm", "yarn", "--repo", "/r", "--ref", "x", "--work", "/w"]),
 		).toBe(2);
 		expect(main(["--pm", "bun", "--repo", "/r", "--ref"])).toBe(2);
+		// --pi is required: a cell that cannot run pi cannot pass.
+		expect(
+			main(["--pm", "npm", "--repo", "/r", "--ref", "x", "--work", "/w"]),
+		).toBe(2);
 	});
 });
 
@@ -489,7 +569,7 @@ describe("install-smoke git-install job is strict (#6189)", () => {
 		expect(String(smoke?.run).trim().split("\n")).toEqual([
 			"set -euxo pipefail",
 			'mkdir -p "$RUNNER_TEMP/git-install"',
-			'node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install"',
+			'node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/pi/node_modules/.bin/pi"',
 		]);
 		expect(smoke?.shell).toBe("bash");
 	});

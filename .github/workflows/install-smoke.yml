@@ -393,8 +393,8 @@ jobs:
   # checkout is the root. This job does exactly that to the checked-out head
   # (`scripts/git-install-smoke.mjs`, with pi's own install arguments) and
   # fails unless the package manager reports no blocked script, the ast-grep
-  # binary is the real one and the root prepare built the `pi.extensions` entry
-  # (#6193). No `--allow-soft`, no `continue-on-error`, no step
+  # binary is the real one, the root prepare built the `pi.extensions` entry
+  # and pi loads the clone (#6193). No `--allow-soft`, no `continue-on-error`, no step
   # `if`: the one script step is the whole verdict, and it fails closed on any
   # outcome it does not recognise. This file is a gate file.
   git-install:
@@ -406,9 +406,8 @@ jobs:
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
     # master history to measure yet; local probe of the same sequence (clone,
-    # install with the root prepare, probes) on a warm cache: 25 s under pnpm
-    # 11.21.0 and 14 s under bun 1.4.4, both through the whole root prepare
-    # since #6193 (2026-12-15). The 10 min floor is the repo minimum, and the
+    # install with the root prepare, probes, pi loading the clone) on a warm
+    # cache: 30 s under pnpm 11.21.0 and 20 s under bun 1.4.4 (2026-12-15). The 10 min floor is the repo minimum, and the
     # script's own install timeout (8 min) sits below it.
     timeout-minutes: 10
     permissions:
@@ -440,12 +439,21 @@ jobs:
         shell: bash
         run: npm install --global bun@latest
 
+      # #6193: the cell ends in pi loading the clone, so it needs the pi the
+      # lockfile pins, installed outside the workspace the cell clones.
+      - name: Install pi
+        shell: bash
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
+          pi_pin="$(node -p "require('./package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].version")"
+          npm install --prefix "$RUNNER_TEMP/pi" --no-audit --no-fund "@earendil-works/pi-coding-agent@${pi_pin}"
+
       - name: Git install under ${{ matrix.pm }} (every outcome must pass)
         shell: bash
         run: |
           set -euxo pipefail
           mkdir -p "$RUNNER_TEMP/git-install"
-          node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install"
+          node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/pi/node_modules/.bin/pi"
 
   # #1185: the release-blocking STRICT npm cell. The `smoke` cells above soft-
   # allow what pnpm/bun block (`--allow-soft`) and the npm cell installs through

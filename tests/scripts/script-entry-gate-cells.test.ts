@@ -163,6 +163,8 @@ const NO_CELL: Record<string, string> = {
 	"lib/mutation-touch-build.mjs": "touches build mtimes and prints nothing",
 	"lint-js-advisory.mjs": "runs oxlint over the tree on any argv",
 	"promote-lsp-idle-eviction.mjs": "rewrites the capability docs on any argv",
+	"release-install-gate.mjs":
+		"reads check-runs from the GitHub API, and polls for up to 35 minutes, on any valid argv",
 	"prune-actions-cache.mjs": "calls the GitHub API through `gh` on any argv",
 	"seed-matrix-from-bot-branch.mjs": "runs `git` over the checkout on any argv",
 	"stamp-package-lock.mjs": "writes the install stamp and prints nothing",
