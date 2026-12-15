@@ -71,12 +71,40 @@ export interface TextDocumentSaveOptions {
 	includeText: boolean;
 }
 
+export interface NegotiateSaveOptionsTraits {
+	/**
+	 * #6173: the server's wait-strategy row says its answer to a `didChange`
+	 * arrives only via a following `didSave`
+	 * (`changeAnsweredOnSave`, clients/lsp/wait-policy/strategies.ts),
+	 * measured against the real binary. Only the legacy bare-number shape
+	 * gets the override: that shape cannot express save options at all, so
+	 * the measured trait is the server's only way to declare one. The object
+	 * shape CAN express it, so an omitted or refused `save` there still
+	 * fails closed. The caller reads the trait through
+	 * `getStrategy(serverId, launchVariant)`, so a command-override launch
+	 * (trait reset) never receives the exception; an object-shaped
+	 * declaration from such a binary is still honored below.
+	 *
+	 * Deliberately NOT `rescansOnSave`: that trait is publication counting
+	 * (a save brings one MORE publication than the send's own), and letting
+	 * it grant negotiation re-conflates permission with expectation (#6173
+	 * r2, fallow's save answers its own send).
+	 */
+	readonly changeAnsweredOnSave?: boolean | undefined;
+}
+
 export function negotiateSaveOptions(
 	serverCapabilities: unknown,
+	traits?: NegotiateSaveOptionsTraits,
 ): TextDocumentSaveOptions | undefined {
 	const sync = (
 		serverCapabilities as { textDocumentSync?: unknown } | null | undefined
 	)?.textDocumentSync;
+	if (isSyncKind(sync)) {
+		return traits?.changeAnsweredOnSave === true
+			? { includeText: false }
+			: undefined;
+	}
 	if (!sync || typeof sync !== "object") return undefined;
 	const save = (sync as { save?: unknown }).save;
 	if (save === true) return { includeText: false };
