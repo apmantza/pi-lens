@@ -33,6 +33,7 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { normalizeFilePath } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 
@@ -118,14 +119,11 @@ export const SUCCESSOR_HANDOFF_TTL_MS = 24 * 60 * 60 * 1000;
  * `VITEST` is required because `PI_LENS_TEST_MODE=0` is user-settable.
  */
 function successorPendingTtlMs(): number {
-	const raw = process.env.PI_LENS_TEST_SUCCESSOR_PENDING_TTL_MS;
-	if (
-		process.env.VITEST &&
-		process.env.PI_LENS_TEST_MODE === "0" &&
-		raw !== undefined
-	) {
-		const value = Number(raw);
-		if (Number.isFinite(value) && value >= 0) return value;
+	if (process.env.VITEST && process.env.PI_LENS_TEST_MODE === "0") {
+		return nonNegativeIntEnv(
+			"PI_LENS_TEST_SUCCESSOR_PENDING_TTL_MS",
+			SUCCESSOR_PENDING_TTL_MS,
+		);
 	}
 	return SUCCESSOR_PENDING_TTL_MS;
 }

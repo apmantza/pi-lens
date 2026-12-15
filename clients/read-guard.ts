@@ -17,7 +17,11 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "./env-utils.js";
 import { createFileTime, type FileTime } from "./file-time.js";
 import { hashContentBytes, hashFileBytes } from "./content-stamp.js";
 import { normalizeEphemeralMapKey, normalizeFilePath } from "./path-utils.js";
@@ -247,12 +251,9 @@ const DEFAULT_CONFIG: ReadGuardConfig = {
 };
 
 /** Avoid hashing very large reads in the hot path. */
-const READ_HASH_MAX_LINES = Math.max(
-	0,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_HASH_MAX_LINES ?? "3000",
-		10,
-	) || 3000,
+const READ_HASH_MAX_LINES = positiveIntEnv(
+	"PI_LENS_READ_GUARD_HASH_MAX_LINES",
+	3000,
 );
 
 /**
@@ -592,26 +593,18 @@ const currentContentMatchesBinding = _currentContentMatchesBindingForTests;
 // widens with edits already applied to the file (accumulated line drift) —
 // floor + per-edit growth, capped — the analog of pi-hashline-readmap's
 // edits-scaled relocation window.
-const RELOCATION_WINDOW_MIN = Math.max(
-	1,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_MIN ?? "40",
-		10,
-	) || 40,
+const RELOCATION_WINDOW_MIN = positiveIntEnv(
+	"PI_LENS_READ_GUARD_RELOCATION_WINDOW_MIN",
+	40,
 );
-const RELOCATION_WINDOW_PER_EDIT = Math.max(
-	0,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_PER_EDIT ?? "20",
-		10,
-	) || 20,
+// Zero is a value here: no per-edit growth, a fixed window at the floor.
+const RELOCATION_WINDOW_PER_EDIT = nonNegativeIntEnv(
+	"PI_LENS_READ_GUARD_RELOCATION_WINDOW_PER_EDIT",
+	20,
 );
 const RELOCATION_WINDOW_MAX = Math.max(
 	RELOCATION_WINDOW_MIN,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_MAX ?? "400",
-		10,
-	) || 400,
+	positiveIntEnv("PI_LENS_READ_GUARD_RELOCATION_WINDOW_MAX", 400),
 );
 
 function splitLines(text: string): string[] {

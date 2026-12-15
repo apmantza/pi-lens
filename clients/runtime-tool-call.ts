@@ -29,7 +29,11 @@ import {
 	type PendingOpaqueBaseline,
 } from "./opaque-mutation-scan.js";
 import { bounded } from "./deadline-utils.js";
-import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import { normalizeForGuardMatch } from "./host-edit-normalize.js";
 import { retargetReplacementIndentation } from "./indent-retarget.js";
@@ -119,11 +123,9 @@ export const LSP_TOOLCALL_NAV_TOUCH_BUDGET_MS = Math.min(
 	) || 1500,
 	MAX_TIMER_DELAY_MS,
 );
-export const LSP_TOOLCALL_TOUCH_BUDGET_MS = Math.min(
-	Math.max(
-		0,
-		Number.parseInt(process.env.PI_LENS_TOOLCALL_TOUCH_MS ?? "750", 10) || 750,
-	),
+export const LSP_TOOLCALL_TOUCH_BUDGET_MS = positiveIntEnv(
+	"PI_LENS_TOOLCALL_TOUCH_MS",
+	750,
 	MAX_TIMER_DELAY_MS,
 );
 

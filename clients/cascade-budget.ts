@@ -47,7 +47,11 @@
  */
 
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { nonNegativeIntEnv, toPositiveFinite } from "./env-utils.js";
+import {
+	nonNegativeIntEnv,
+	positiveIntEnv,
+	toPositiveFinite,
+} from "./env-utils.js";
 // The knobs only, never the scheduler — this module is arithmetic and has no
 // business depending on a task registry to read two numbers (#1462 review N4).
 // Note it buys nothing at load time: `runtime-config.js` below already reaches
@@ -81,8 +85,7 @@ const DEFAULT_NEIGHBOUR_BUDGET = 40;
 
 export const CASCADE_NEIGHBOUR_BUDGET = Math.max(
 	MIN_NEIGHBOUR_BUDGET,
-	Number.parseInt(process.env.PI_LENS_CASCADE_NEIGHBOUR_BUDGET ?? "40", 10) ||
-		DEFAULT_NEIGHBOUR_BUDGET,
+	positiveIntEnv("PI_LENS_CASCADE_NEIGHBOUR_BUDGET", DEFAULT_NEIGHBOUR_BUDGET),
 );
 
 /**
@@ -113,16 +116,16 @@ const DEFAULT_NEIGHBOUR_COST_MS = 100;
 
 /** Read per call — sized once per cascade run, never on a hot path. */
 function neighbourCostMs(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_CASCADE_NEIGHBOUR_COST_MS) ||
-		DEFAULT_NEIGHBOUR_COST_MS
+	return positiveIntEnv(
+		"PI_LENS_CASCADE_NEIGHBOUR_COST_MS",
+		DEFAULT_NEIGHBOUR_COST_MS,
 	);
 }
 
 function neighbourFloor(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_CASCADE_NEIGHBOUR_FLOOR) ||
-		MIN_NEIGHBOUR_BUDGET
+	return positiveIntEnv(
+		"PI_LENS_CASCADE_NEIGHBOUR_FLOOR",
+		MIN_NEIGHBOUR_BUDGET,
 	);
 }
 

@@ -1961,8 +1961,10 @@ function dispatchSnapshotPersist(pending: PendingSnapshotBody): void {
 		priorFingerprints: pending.dedupeFingerprints,
 		testDelayMs:
 			process.env.NODE_ENV === "test"
-				? Number(process.env.PI_LENS_TEST_SNAPSHOT_PERSIST_WORKER_DELAY_MS) ||
-					undefined
+				? positiveIntEnv(
+						"PI_LENS_TEST_SNAPSHOT_PERSIST_WORKER_DELAY_MS",
+						undefined,
+					)
 				: undefined,
 	};
 	try {

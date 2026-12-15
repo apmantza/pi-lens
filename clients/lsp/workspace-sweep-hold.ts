@@ -40,7 +40,7 @@
  * apart again (#1618 acceptance criterion 6).
  */
 
-import { MAX_TIMER_DELAY_MS, toPositiveFinite } from "../env-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../env-utils.js";
 import { logLatency } from "../latency-logger.js";
 import { getProcessSingleton } from "../process-singletons.js";
 
@@ -199,9 +199,10 @@ export function _resetWorkspaceSweepHoldForTests(): void {
 export function getFullScanWallClockMs(): number {
 	// Capped at the timer ceiling: the sweep arms `AbortSignal.timeout` with this,
 	// and Node arms a longer delay as 1 ms (#4907).
-	return Math.min(
-		toPositiveFinite(process.env.PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS) ||
-			300_000, // 5 min default
+	return positiveIntEnv(
+		"PI_LENS_LENS_DIAGNOSTICS_FULL_TIMEOUT_MS",
+		300_000, // 5 min default
 		MAX_TIMER_DELAY_MS,
+		"max",
 	);
 }

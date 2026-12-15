@@ -460,7 +460,9 @@
 			"\"none\"": 3,
 			"\"trusted\"": 2,
 			"\"aggregate\"": 1,
-			"\"the next edit.\"": 1
+			"\"the next edit.\"": 1,
+			"\"PI_LENS_LSP_BATCH_FILE_MS\"": 1,
+			"\"max\"": 1
 		}
 	},
 	"index.ts": {
@@ -1182,7 +1184,8 @@
 			"`autofix: ${toolName} declined (${refusal})`": 1,
 			"\"the project config exists but no usable markdownlint command was found on PATH\"": 1,
 			"`autofix: ${toolName} declined (project trust changed)`": 1,
-			"\"lens-warnings-as-errors\"": 1
+			"\"lens-warnings-as-errors\"": 1,
+			"\"PI_LENS_LSP_SYNC_BUDGET_MS\"": 1
 		}
 	},
 	"clients/runtime-turn.ts": {
@@ -1823,7 +1826,8 @@
 			"\"named\"": 1,
 			"\"head\"": 1,
 			"\"credited-script-seed\"": 1,
-			"\"clean\"": 1
+			"\"clean\"": 1,
+			"\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\"": 1
 		}
 	}
 }

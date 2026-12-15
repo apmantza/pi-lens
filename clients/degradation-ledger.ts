@@ -2,6 +2,7 @@
 
 import type { ConfigDiagnosticCode } from "./config-diagnostic-codes.js";
 import { createHash } from "node:crypto";
+import { getInvalidEnvKnobs } from "./env-utils.js";
 import { logExtension } from "./extension-log.js";
 import {
 	DEGRADATION_ENTRIES_PER_KIND,
@@ -530,6 +531,20 @@ export type DegradationKind =
 	 * produce. Subject is the raw `ctx.filePath` received.
 	 */
 	| "dispatch-non-absolute-baseline-path"
+	/**
+	 * `env-knob-invalid`: #6166: a `PI_LENS_*` numeric knob was set to a value its
+	 * reader refused (`nonNegativeIntEnv` / `positiveIntEnv` in
+	 * `clients/env-utils.ts`: text that is not a whole number with an optional
+	 * `ms` (`10s`, `2e5`, `12.5`, `-5`, a blank), or a zero where zero means
+	 * "invalid"), so the knob runs on its default and the user is told.
+	 * Same read-time fold as `path-identity-fallback`: env-utils is a
+	 * dependency leaf of the loggers this module writes through, so
+	 * `getDegradationSummary()` PULLS its tally. One entry per knob; subject is
+	 * the variable name, reason the refused text and the rule it broke. The
+	 * tally is process-lifetime (see `_resetInvalidEnvKnobsForTests`), so
+	 * `resetDegradationLedger` does not clear it.
+	 */
+	| "env-knob-invalid"
 	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
@@ -3078,6 +3093,21 @@ export function getDegradationSummary(): DegradationGroup[] {
 				subject: truncateForLedger(row.code),
 				reason: truncateForLedger(
 					`${row.count} fallback(s) to an ancestor identity; first: ${row.firstPath}`,
+				),
+			})),
+		});
+	}
+	// #6166, the same read-time fold: see the `env-knob-invalid` doc comment.
+	const invalidKnobs = getInvalidEnvKnobs();
+	if (invalidKnobs.length > 0) {
+		summary.push({
+			kind: "env-knob-invalid",
+			count: invalidKnobs.length,
+			droppedCount: 0,
+			latestReasons: invalidKnobs.map((knob) => ({
+				subject: truncateForLedger(knob.name),
+				reason: truncateForLedger(
+					`"${knob.raw}" is not a ${knob.rule === "positive" ? "positive" : "non-negative"} whole number; the default applies`,
 				),
 			})),
 		});
