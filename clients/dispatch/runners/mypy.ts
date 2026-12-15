@@ -73,6 +73,23 @@ export function parseMypyOutput(
 	return diagnostics;
 }
 
+/**
+ * mypy searches its cwd for modules and has no flag for more. Moving the cwd
+ * to the config (#6086) must not drop the package the file lives in: a nested
+ * `app/` with no `__init__.py` imports `app.models` through that directory.
+ * `MYPYPATH` is mypy's own switch for it; the user's value stays after ours.
+ */
+function searchPathEnv(
+	cwd: string,
+	packageDir: string,
+): NodeJS.ProcessEnv | undefined {
+	if (packageDir === cwd) return undefined;
+	const own = process.env.MYPYPATH;
+	return {
+		MYPYPATH: own ? [packageDir, own].join(path.delimiter) : packageDir,
+	};
+}
+
 const mypyRunner: RunnerDefinition = {
 	id: "mypy",
 	appliesTo: ["python"],
@@ -99,7 +116,7 @@ const mypyRunner: RunnerDefinition = {
 		const result = await safeSpawnAsync(
 			cmd,
 			["--no-error-summary", "--show-column-numbers", ctx.filePath],
-			{ timeout: 30000, cwd },
+			{ timeout: 30000, cwd, env: searchPathEnv(cwd, packageDir) },
 		);
 
 		// #1816: this runner read `result.status` zero times, so an exit-2

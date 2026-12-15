@@ -18,7 +18,10 @@
  *   reference, a declaration, an import or export specifier), a property
  *   (`ns.walkUpDirs`), a shorthand or destructured key;
  * - any string literal, or template without a substitution, whose cooked
- *   value is a climb name (`ns["walkUpDirs"]`).
+ *   value is a climb name (`ns["walkUpDirs"]`), read as sloppy-mode
+ *   JavaScript reads it (`"\walkUpDirs"` is `walkUpDirs`);
+ * - a string literal that cannot be cooked at all: it may hold a climb name, so
+ *   it counts as a site until it is pinned (fail closed).
  *
  * Every other form is no site, and the registry refuses every site its row
  * does not pin, so an alias, an indirect call and a value reached through a
@@ -31,12 +34,10 @@
  * - a climb written with no climb name: a hand-rolled `dirname` loop is the
  *   `path-identity` row's `hand-rolled-upward-walk` site, and its named
  *   residuals (a `reduce`, a regex or split climb) are this row's too;
- * - an uncookable string is skipped here: the `path-identity` row already
- *   counts it as a `raw-realpath` site, so the census fails closed on it once.
  */
 
 import { Lang, parse } from "@ast-grep/napi";
-import { cookedIdentifier, cookedString } from "./cooked-literal.js";
+import { cookedIdentifier, cookedString, lenient } from "./cooked-literal.js";
 
 /** The walk kernel and every nearest-marker finder built on it. */
 export const CLIMB_NAMES: ReadonlySet<string> = new Set([
@@ -91,8 +92,15 @@ export function scanRootClimbSites(source: string): RootClimbSite[] {
 			node.children().some((child) => child.kind() === "template_substitution")
 		)
 			continue;
-		const cooked = cookedString(node.text());
-		if (cooked !== undefined && CLIMB_NAMES.has(cooked))
+		const text = node.text();
+		// The sloppy-mode reading too: `"\walkUpDirs"` holds `walkUpDirs`.
+		const cooked = cookedString(text) ?? cookedString(lenient(text));
+		if (cooked === undefined)
+			sites.push({
+				line: node.range().start.line,
+				form: "uncookable string",
+			});
+		else if (CLIMB_NAMES.has(cooked))
 			sites.push({ line: node.range().start.line, form: "string value" });
 	}
 	return sites.sort((a, b) => a.line - b.line);

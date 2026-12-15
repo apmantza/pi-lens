@@ -30,6 +30,7 @@ import {
 	SCAN_ROOTS,
 	type ScannedFile,
 } from "../support/kernel-registry.js";
+import { CLIMB_NAMES } from "../support/project-root-scan.js";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
@@ -316,6 +317,75 @@ describe("kernel registry sweep: project-root plants (#6086)", () => {
 				)
 			).join("\n"),
 		).toMatch(climb);
+	});
+
+	// Recurrence (review r1, CodeRabbit on project-root-scan.ts): a string with
+	// an identity escape (`"\walkUpDirs"` is `walkUpDirs` in sloppy mode) cooked
+	// to nothing and was dropped, though the header said the path-identity row
+	// counted it (its lenient reading decodes it, so it never did).
+	it("reds a climb spelled with an identity or a legacy octal escape", async () => {
+		for (const spelled of ['"\\walkUpDirs"', '"\\167alkUpDirs"'])
+			expect(
+				(
+					await plant(
+						PROJECT_ROOT,
+						'import * as pu from "./path-utils.js";',
+						"const walk = pu[" + spelled + "];",
+						"export const first = (d: string) => [...walk(d)][0];",
+					)
+				).join("\n"),
+			).toMatch(climb);
+	});
+
+	// `\400` is a legacy octal escape neither reading decodes: fail closed.
+	it("reds a string it cannot cook rather than reading it as no climb", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					'const walk = pu["\\400walkUpDirs"];',
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	// Recurrence (review r1 F2): the live census lets a fifth of the pins
+	// vanish, so dropping a name from CLIMB_NAMES left the tree green. Each
+	// name is witnessed here from a list this file owns, so a drop reds the
+	// name's own case and an addition reds the equality below.
+	const WITNESSED_CLIMB_NAMES = [
+		"walkUpDirs",
+		"findNearestContaining",
+		"findNearestMarkerRoot",
+		"findNearestMarkerRootDetailed",
+		"findNearestDirWithMarker",
+		"findNearestDirWithAnyBasename",
+		"NearestRoot",
+		"createRootDetector",
+		"PriorityRoot",
+		"WorkspacePriorityRoot",
+		"findAncestorFile",
+		"findAncestorFileAmong",
+		"findUp",
+		"nearestProjectRoot",
+		"findNearestProjectRoot",
+		"findRepoRoot",
+	];
+
+	it.each(WITNESSED_CLIMB_NAMES)("reds a climb through %s", async (name) => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					"export const root = (d: string) => " + name + "(d);",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	it("matches exactly the climb names it witnesses", () => {
+		expect([...CLIMB_NAMES].sort()).toEqual([...WITNESSED_CLIMB_NAMES].sort());
 	});
 
 	it("passes a climb named only in a comment or in a string's prose", async () => {

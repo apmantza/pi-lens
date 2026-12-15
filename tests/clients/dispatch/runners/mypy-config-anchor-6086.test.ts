@@ -1,12 +1,20 @@
 /**
- * #6086: mypy runs in the directory of the config it is gated on, and the
- * package the file lives in still decides which mypy runs.
+ * #6086: mypy runs in the directory of the config it is gated on, the
+ * package the file lives in still decides which mypy runs, and that package
+ * stays on mypy's module search path.
  *
  * Recurrence: the gate (`hasToolConfig("mypy", cwd)`) climbs to a repo-root
  * `[tool.mypy]` while the spawn ran at the nearest Python marker below it.
  * mypy 1.10 reads its config from the cwd only, so it read none and reported
  * the file clean (probe in the PR body). Moving the spawn must not move the
  * binary lookup: a package's own venv mypy is still the one that runs.
+ *
+ * Recurrence (review r1, F1): mypy puts its cwd on the module search path, so
+ * moving the cwd to the config dropped the package dir: a nested package with
+ * no `__init__.py` doing `from app.models import User` went from clean to
+ * `import-not-found` (real mypy 1.10, probe in the PR body). The runner hands
+ * the package dir back through `MYPYPATH`, mypy's only search-path switch
+ * besides a config key.
  *
  * Driven through the real runner, the real tool-cwd seam, the real trust seam
  * and the real command resolver; only the child process is doubled.
@@ -29,14 +37,20 @@ const { safeSpawnAsync, spawnCalls } = vi.hoisted(() => {
 		cmd: string;
 		args: readonly string[];
 		cwd: string | undefined;
+		env: NodeJS.ProcessEnv | undefined;
 	}> = [];
 	const safeSpawnAsync = vi.fn(
 		async (
 			cmd: string,
 			args: readonly string[] = [],
-			opts: { cwd?: string } = {},
+			opts: { cwd?: string; env?: NodeJS.ProcessEnv } = {},
 		) => {
-			spawnCalls.push({ cmd: String(cmd), args, cwd: opts.cwd });
+			spawnCalls.push({
+				cmd: String(cmd),
+				args,
+				cwd: opts.cwd,
+				env: opts.env,
+			});
 			const fs = await import("node:fs");
 			if (!fs.existsSync(cmd))
 				return {
@@ -179,5 +193,72 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 			skipReason: "install-disabled",
 		});
 		expect(mypyRuns()).toEqual([]);
+	});
+
+	it("keeps the package dir on mypy's search path when the cwd moves to the config", async () => {
+		const root = workspace.tmpDir;
+		write(path.join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+		const pkg = path.join(root, "services", "api");
+		write(path.join(pkg, "requirements.txt"));
+		plantMypy(pkg);
+		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
+
+		await runMypy(file, pkg);
+
+		expect(mypyRuns().map(({ env }) => env?.MYPYPATH)).toEqual([pkg]);
+	});
+
+	it("appends the user's own MYPYPATH after the package dir", async () => {
+		const root = workspace.tmpDir;
+		write(path.join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+		const pkg = path.join(root, "services", "api");
+		write(path.join(pkg, "requirements.txt"));
+		plantMypy(pkg);
+		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
+		vi.stubEnv("MYPYPATH", "/opt/stubs");
+
+		await runMypy(file, pkg);
+
+		expect(mypyRuns().map(({ env }) => env?.MYPYPATH)).toEqual([
+			[pkg, "/opt/stubs"].join(path.delimiter),
+		]);
+	});
+
+	it("leaves MYPYPATH alone when the cwd already is the package", async () => {
+		const root = workspace.tmpDir;
+		const pkg = path.join(root, "services", "api");
+		write(path.join(pkg, "requirements.txt"));
+		write(path.join(pkg, "mypy.ini"), "[mypy]\n");
+		plantMypy(pkg);
+		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
+		vi.stubEnv("MYPYPATH", "/opt/stubs");
+
+		await runMypy(file, pkg);
+
+		// mypy already searches its cwd: nothing to hand back, the user's value
+		// is left as the ambient env carries it.
+		expect(mypyRuns().map(({ env }) => env?.MYPYPATH)).toEqual([undefined]);
+	});
+
+	it("spawns the file a relative PATH entry named at the package, from the config root", async () => {
+		// Recurrence: markdownlint's probe ran at one cwd and its spawn at
+		// another, so a relative PATH entry named a file the child could not
+		// find (#5891 r7). mypy's probe runs at the package, its spawn at the
+		// config root since #6086.
+		const root = workspace.tmpDir;
+		write(path.join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+		const pkg = path.join(root, "services", "api");
+		write(path.join(pkg, "requirements.txt"));
+		const bin = write(path.join(pkg, "tools", "mypy"), "#!/bin/sh\n");
+		fs.chmodSync(bin, 0o755);
+		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
+		vi.stubEnv("PATH", "tools");
+
+		const result = await runMypy(file, pkg);
+
+		expect(result.status).toBe("succeeded");
+		expect(mypyRuns().map(({ cmd, cwd }) => ({ cmd, cwd }))).toEqual([
+			{ cmd: fs.realpathSync(bin), cwd: root },
+		]);
 	});
 });
