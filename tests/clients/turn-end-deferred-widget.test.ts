@@ -258,7 +258,7 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		expect(drainTurnEndText()).toContain("Late runner diagnostics");
 	});
 
-	it("a skipped settle keeps an unchecked reason naming the cause", async () => {
+	it("F13: a non-owner skipped settle keeps the deferred-servers reason verbatim", async () => {
 		const filePath = path.join(cwd, "fixture.ts");
 		fs.writeFileSync(filePath, "const fixture = 1;\n");
 		cacheManager.addModifiedRange(
@@ -271,7 +271,11 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		recordDiagnostics(filePath, [], undefined, undefined, {
 			reason: DEFERRED_REASON,
 		});
-		deferSettled(filePath, "opengrep", {
+		// eslint does not own the deferred-servers coverage (`lsp` does):
+		// its no-verdict skip must not rename the reason naming what the
+		// file still waits for. Owner-skip cause naming stays pinned by
+		// D-r6- and F2.
+		deferSettled(filePath, "eslint", {
 			status: "skipped",
 			diagnostics: [],
 			semantic: "none",
@@ -281,10 +285,7 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
 		const summary = summaryOf(filePath);
-		expect(summary?.uncheckedReason).toBeDefined();
-		expect(summary?.uncheckedReason).toContain("opengrep");
-		expect(summary?.uncheckedReason).toContain("not installed");
-		expect(summary?.uncheckedReason).not.toBe(DEFERRED_REASON);
+		expect(summary?.uncheckedReason).toBe(DEFERRED_REASON);
 	});
 
 	it("a deferred runner that never settles keeps the deferred reason", async () => {
