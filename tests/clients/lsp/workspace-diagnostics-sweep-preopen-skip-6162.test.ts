@@ -27,6 +27,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CASCADE_DIAGNOSTICS_TTL_MS } from "../../../clients/cascade-types.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -50,11 +51,14 @@ function makeServer(id: string, ext: string) {
 	};
 }
 
-function makeNoRepublishClient(serverId: string) {
+function makeSweepClient(serverId: string, mode: "no-republish" | "republish") {
 	const openDocuments = new Set<string>();
 	const sent = new Map<string, { hash: string }>();
-	const cache = new Map<string, LSPDiagnostic[]>();
-	const publications = new Map<string, number>();
+	const cache = new Map<string, { diags: LSPDiagnostic[]; ts: number }>();
+	// Real client's per-path stamp: bumped on store, deleted when the cached
+	// answer is cleared (clearDiagnosticsForPath), so a cleared path reads 0.
+	const versions = new Map<string, number>();
+	let versionCounter = 0;
 	const finding: LSPDiagnostic = {
 		range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
 		severity: 1,
@@ -62,25 +66,30 @@ function makeNoRepublishClient(serverId: string) {
 		serverId,
 		message: "seeded finding",
 	};
+	const publish = (filePath: string) => {
+		cache.set(filePath, { diags: [finding], ts: Date.now() });
+		versionCounter += 1;
+		versions.set(filePath, versionCounter);
+	};
 	const notify = makeClientNotifyDouble({
 		open: vi.fn(async (filePath: string, content: string) => {
 			const hash = hashDiagnosticContent(content);
 			if (openDocuments.has(filePath)) {
 				// Real client already-open branch: clear the cached answer.
+				const identical = sent.get(filePath)?.hash === hash;
 				cache.delete(filePath);
-				if (sent.get(filePath)?.hash === hash) {
+				versions.delete(filePath);
+				sent.set(filePath, { hash });
+				if (identical && mode === "no-republish") {
 					// No-republish server: identical bytes never re-answer.
 					return;
 				}
-				sent.set(filePath, { hash });
-				cache.set(filePath, [finding]);
-				publications.set(filePath, (publications.get(filePath) ?? 0) + 1);
+				publish(filePath);
 				return;
 			}
 			openDocuments.add(filePath);
 			sent.set(filePath, { hash });
-			cache.set(filePath, [finding]);
-			publications.set(filePath, (publications.get(filePath) ?? 0) + 1);
+			publish(filePath);
 		}) as never,
 	});
 	return {
@@ -96,22 +105,45 @@ function makeNoRepublishClient(serverId: string) {
 		getSentContent: (filePath: string) => sent.get(filePath),
 		hasNotifyInFlight: () => false,
 		getDiagnosticsVersionForPath: (filePath: string) =>
-			publications.get(filePath) ?? 0,
+			versions.get(filePath) ?? 0,
+		getDiagnostics: vi.fn(
+			(filePath: string) => cache.get(filePath)?.diags ?? [],
+		),
+		getTrackedDiagnosticPaths: () => [...cache.keys()],
+		getAllDiagnostics: () =>
+			new Map(
+				[...cache.entries()].map(([k, v]) => [k, { diags: v.diags, ts: v.ts }]),
+			),
+		pruneDiagnostics: (
+			predicate: (
+				filePath: string,
+				ts: number,
+				diags: LSPDiagnostic[],
+			) => boolean,
+		) => {
+			let removed = 0;
+			for (const [filePath, entry] of [...cache.entries()]) {
+				if (!predicate(filePath, entry.ts, entry.diags)) continue;
+				cache.delete(filePath);
+				versions.delete(filePath);
+				removed++;
+			}
+			return removed;
+		},
 		notify,
 		waitForDiagnostics: vi.fn(
 			async (filePath: string, ms: number, opts?: { minVersion?: number }) => {
 				const answered =
 					opts?.minVersion !== undefined
-						? (publications.get(filePath) ?? 0) > opts.minVersion
+						? (versions.get(filePath) ?? 0) > opts.minVersion
 						: cache.has(filePath);
 				if (answered) return "answered" as const;
 				// Never settles: `touchFile` cuts the wait at its own server
-				// budget, exactly as a silent no-republish server lapses.
+				// budget, exactly as a silent server lapses.
 				void ms;
 				return new Promise<never>(() => {});
 			},
 		),
-		getDiagnostics: vi.fn((filePath: string) => cache.get(filePath) ?? []),
 	};
 }
 
@@ -157,7 +189,7 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 			getServersForFileWithConfig.mockImplementation((fp: string) =>
 				fp.endsWith(c.ext) ? [server] : [],
 			);
-			const client = makeNoRepublishClient(c.serverId);
+			const client = makeSweepClient(c.serverId, "no-republish");
 			createLSPClient.mockResolvedValue(client);
 
 			const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -188,4 +220,61 @@ describe("runWorkspaceDiagnostics — sweep pre-open does not resend held bytes 
 			);
 		}, 15_000);
 	}
+
+	it("pre-open rechecks after the warm answer is pruned but bytes are still held", async () => {
+		// Short sweep budget: on the red path the touch lapses at this bound
+		// instead of racing the test's own timeout.
+		vi.stubEnv("PI_LENS_LSP_WORKSPACE_PER_FILE_MS", "3000");
+		const c = cases[0];
+		const filePath = path.join(tmp, c.file);
+		fs.writeFileSync(filePath, c.content);
+		const server = makeServer(c.serverId, c.ext);
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(c.ext) ? [server] : [],
+		);
+		const client = makeSweepClient(c.serverId, "republish");
+		createLSPClient.mockResolvedValue(client);
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const warm = await service.touchFile(filePath, c.content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "test_6162_prune_warm",
+		});
+		expect(warm?.diags.map((d) => d.message)).toContain("seeded finding");
+		const opensAfterWarm = client.notify.open.mock.calls.length;
+
+		// Real prune path: service.getAllDiagnostics() prunes answers older
+		// than CASCADE_DIAGNOSTICS_TTL_MS. Inject the clock only for that call.
+		const realNow = Date.now();
+		const nowSpy = vi
+			.spyOn(Date, "now")
+			.mockImplementation(() => realNow + CASCADE_DIAGNOSTICS_TTL_MS + 1);
+		try {
+			await service.getAllDiagnostics();
+		} finally {
+			nowSpy.mockRestore();
+		}
+		// Prune removed the answer but kept the sent-content record.
+		expect(client.getDiagnostics(filePath)).toEqual([]);
+		expect(client.getDiagnosticsVersionForPath(filePath)).toBe(0);
+		expect(client.getSentContent(filePath)?.hash).toBe(
+			hashDiagnosticContent(c.content),
+		);
+
+		const results = await service.runWorkspaceDiagnostics(tmp, {
+			files: [filePath],
+		});
+
+		expect(results).toHaveLength(1);
+		expect(results[0]?.timedOut).toBeFalsy();
+		expect(results[0]?.diagnostics.map((d) => d.message)).toContain(
+			"seeded finding",
+		);
+		// Exactly one recovery resend: the pre-open, which the touch then
+		// debounces as usual because the answer is back.
+		expect(client.notify.open.mock.calls.length).toBe(opensAfterWarm + 1);
+	}, 15_000);
 });

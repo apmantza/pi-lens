@@ -113,6 +113,11 @@ describe("runWorkspaceDiagnostics — batch-open restores #271 coalescing for a 
 		// record the gate fails closed and every touch pushes, which is not the
 		// coalescing seam this case pins.
 		const sent = new Map<string, { hash: string }>();
+		// The double's wait resolves as answered (a stored, clean answer), so
+		// its per-path publication stamp stands > 0 once opened — the real
+		// client's `getDiagnosticsVersionForPath` after a store. Round 2 of
+		// #6162: the pre-open skip requires that stamp as well as held bytes.
+		const publications = new Map<string, number>();
 		const client = {
 			isAlive: () => true,
 			shutdown: async () => {},
@@ -124,6 +129,8 @@ describe("runWorkspaceDiagnostics — batch-open restores #271 coalescing for a 
 			getOperationSupport: () => ({}),
 			serverId: "typescript",
 			getSentContent: (filePath: string) => sent.get(filePath),
+			getDiagnosticsVersionForPath: (filePath: string) =>
+				publications.get(filePath) ?? 0,
 			hasNotifyInFlight: () => false,
 			notify: {
 				announceCreated: () => undefined,
@@ -133,6 +140,7 @@ describe("runWorkspaceDiagnostics — batch-open restores #271 coalescing for a 
 				// just a didChange (no further enqueue).
 				open: vi.fn(async (filePath: string, content: string) => {
 					sent.set(filePath, { hash: hashDiagnosticContent(content) });
+					publications.set(filePath, (publications.get(filePath) ?? 0) + 1);
 					if (openDocuments.has(filePath)) return;
 					openDocuments.add(filePath);
 					watchQueue.enqueue(`file://${filePath}`, 2);

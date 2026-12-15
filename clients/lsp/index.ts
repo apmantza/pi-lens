@@ -10323,13 +10323,26 @@ export class LSPService {
 							// with the warm finding gone. `shouldSkipNotify` is the
 							// same rule `touchFile` debounces by; no client-level guard,
 							// because the client also serves intentional resends.
+							//
+							// Held bytes alone are not enough (round 2):
+							// `getAllDiagnostics`' prune can drop the cached answer
+							// while keeping the sent-content record, and the
+							// collecting touch debounces on that same record. A
+							// server that would republish on a resend then gets
+							// nothing, every sweep. Require a held answer too:
+							// `getDiagnosticsVersionForPath` reads 0 when no
+							// answer stands for the path (pruned or never
+							// published), which is the client's own cached-answer
+							// read. The touch's skip is unchanged: once this
+							// resend restores the answer, the touch collects it.
 							if (
 								this.shouldSkipNotify(
 									filePath,
 									contentHash,
 									entry.info.id,
 									entry.client,
-								)
+								) &&
+								(entry.client.getDiagnosticsVersionForPath?.(filePath) ?? 0) > 0
 							) {
 								continue;
 							}
