@@ -1648,10 +1648,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const cappedBlockerText = new Map<string, string>();
 	/**
 	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
-	 * after a clean settle. The message no longer lists them as unresolved,
-	 * so their resolution notice is not held for the next turn end.
+	 * after a clean settle, by the snapshot record's own `filePath`. The
+	 * message no longer lists them as unresolved, so their resolution notice
+	 * is not held for the next turn end.
 	 */
-	const prunedReplayKeys = new Set<string>();
+	const prunedReplayPaths = new Set<string>();
 	/**
 	 * #1622 review M2: findings the freshness gate demoted. A third tier between
 	 * blockers and advisories — not a blocker, because the cached coordinate is
@@ -6637,9 +6638,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 											blockerParts.splice(i, 1);
 											replayedBlockers.delete(part);
 											cappedBlockerText.delete(part);
-											prunedReplayKeys.add(
-												normalizeMapKey(path.resolve(lateAuxPath)),
-											);
+											prunedReplayPaths.add(lateAuxPath);
 										}
 									}
 								}
@@ -6930,11 +6929,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// file, how many blockers, and the retiring write; this composer only
 	// formats them. Consumed HERE, once, so a retire is delivered exactly once
 	// (the coordinator clears its list and the line cannot re-serve).
-	const unresolvedKeys = new Set(
-		unresolvedBlockers
-			.map((record) => normalizeMapKey(path.resolve(record.filePath)))
-			.filter((key) => !prunedReplayKeys.has(key)),
-	);
+	const unresolvedKeys = new Set<string>();
+	for (const record of unresolvedBlockers) {
+		const { filePath } = record;
+		if (prunedReplayPaths.has(filePath)) continue;
+		unresolvedKeys.add(normalizeMapKey(path.resolve(filePath)));
+	}
 	// A file this message still lists under `Unresolved` is HELD for the next
 	// turn_end, not dropped: a retire that landed after the snapshot above
 	// (the awaits between it and here) is real, and discarding it leaves the
