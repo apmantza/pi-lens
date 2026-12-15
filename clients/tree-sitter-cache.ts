@@ -16,6 +16,7 @@ import { logTreeSitterDiagnostic } from "./tree-sitter-logger.js";
 import * as fs from "node:fs";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { hashContentBytes } from "./content-stamp.js";
+import { positiveIntEnv } from "./env-utils.js";
 import { normalizeFilePath } from "./path-utils.js";
 
 const TREE_RETIREMENT_GRACE_MICROTASKS = 4;
@@ -123,13 +124,10 @@ export function deriveScanTreeCacheCapacity(
 	fileCount: number,
 	currentMaxSize: number,
 ): number {
-	const envRaw = process.env.PI_LENS_TREE_SITTER_CACHE_SCAN_CAP;
-	const envValue =
-		envRaw !== undefined ? Number.parseInt(envRaw, 10) : Number.NaN;
-	const ceiling =
-		Number.isSafeInteger(envValue) && envValue > 0
-			? envValue
-			: TREE_CACHE_SCAN_CAPACITY_CEILING;
+	const ceiling = positiveIntEnv(
+		"PI_LENS_TREE_SITTER_CACHE_SCAN_CAP",
+		TREE_CACHE_SCAN_CAPACITY_CEILING,
+	);
 	const target = Math.min(
 		Math.max(fileCount, TREE_CACHE_DEFAULT_MAX_SIZE),
 		ceiling,

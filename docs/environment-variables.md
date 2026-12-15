@@ -30,12 +30,28 @@ Every other `PI_LENS_*` millisecond knob whose value reaches a timer (a wait,
 timeout, grace, delay, debounce or sample window, for example
 `PI_LENS_LSP_INIT_TIMEOUT_MS`, `PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS`,
 `PI_LENS_LSP_WARMUP_TIMEOUT_MS`, `PI_LENS_WARMUP_DELAY_MS`,
-`PI_LENS_CASCADE_SETTLE_WAIT_MS` and `PI_LENS_INSTALL_TIMEOUT_MS`) keeps its own
-parse and clamps to the same ceiling for the same reason. A delay computed
+`PI_LENS_CASCADE_SETTLE_WAIT_MS` and `PI_LENS_INSTALL_TIMEOUT_MS`) clamps to the
+same ceiling for the same reason. A delay computed
 from one of them (a wait plus a margin, such as the pull race's backstop or the
 event-loop keep-alive) is capped again where its timer is armed. The knobs compared
 with a clock instead of armed (`PI_LENS_INSTALL_LOCK_TIMEOUT_MS`, the `*_TTL_MS`
 and `*_INTERVAL_MS` throttles) take any value.
+
+**How a numeric value is read.** Each numeric `PI_LENS_*` setting reads its value
+through one of two readers in `clients/env-utils.ts`, chosen by what zero means to
+the setting. A setting where zero is invalid (a timeout, a budget, a count or a
+window, where `0` would mean "no wait" or "nothing") reads the leading integer of
+the text, so `12ms` is 12 and `10s` is 10 milliseconds. Zero, a negative and text
+with no leading integer give the default. A setting where zero is a value (a
+debounce, a grace or a backoff that `0` switches off) reads a whole number as
+`Number()` reads it, so `12ms` and `abc` give the default, `1e3` is 1000 and a
+fraction rounds down. For both, an unset or blank variable is the default and
+says nothing. A value the reader refuses runs on the default, and the first
+refusal per setting is counted once in the `env-knob-invalid` degradation row that
+`/lens-perf` and `pilens_health` print.
+The fraction-keeping settings (the byte, microsecond and ceiling thresholds that
+read a positive finite number) keep their fraction and give the default for
+zero, a negative or text.
 
 Boolean-style variables are compared literally against `"1"` or `"0"` — only the
 exact string flips the switch.

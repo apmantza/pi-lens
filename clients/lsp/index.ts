@@ -59,7 +59,11 @@ import {
 	withDeadline,
 } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
-import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
@@ -383,14 +387,12 @@ const SCOPED_DEPENDENCY_TOUCH_MAX = 32;
 // the notify — a negative override would silently disable rename propagation
 // instead of merely shortening its budget.
 // #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.min(
-	MAX_TIMER_DELAY_MS,
-	Math.max(
-		50,
-		Number.parseInt(
-			process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
-			10,
-		) || 1500,
+const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
+	50,
+	positiveIntEnv(
+		"PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS",
+		1500,
+		MAX_TIMER_DELAY_MS,
 	),
 );
 
@@ -490,13 +492,11 @@ function tsserverSyncChannel(
 }
 
 function warmupTimeoutMs(): number {
-	const raw = Number.parseInt(
-		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_WARMUP_TIMEOUT_MS",
+		20_000,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 20_000;
 }
 
 // #744: short pause between the first warm-up round trip and the single retry
@@ -507,13 +507,11 @@ function warmupTimeoutMs(): number {
 // tests can drive the retry without waiting out a real backoff. 0 disables the
 // pause entirely (retry fires immediately).
 function warmupRetryBackoffMs(): number {
-	const raw = Number.parseInt(
-		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS ?? "",
-		10,
+	return nonNegativeIntEnv(
+		"PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS",
+		500,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isFinite(raw) && raw >= 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 500;
 }
 
 /**
@@ -523,11 +521,11 @@ function warmupRetryBackoffMs(): number {
  * chain in {@link LSPService.touchFile}.
  */
 function readEnvDiagnosticsWaitMs(): number | undefined {
-	const raw = process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
-	if (raw === undefined) return undefined;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-	return Math.min(parsed, MAX_TIMER_DELAY_MS);
+	return positiveIntEnv(
+		"PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS",
+		undefined,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 /**
@@ -539,11 +537,11 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
  * and users can tune without a rebuild.
  */
 function readTsserverSyncGraceMs(): number {
-	const raw = process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
-	if (raw === undefined) return 300;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed < 0) return 300;
-	return Math.min(parsed, MAX_TIMER_DELAY_MS);
+	return nonNegativeIntEnv(
+		"PI_LENS_TSSERVER_SYNC_GRACE_MS",
+		300,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
@@ -1137,10 +1135,10 @@ const WORKSPACE_DIAGNOSTICS_CONCURRENCY = 8;
 // original #608 bug pre-opened lazily one file at a time with a full
 // diagnostics wait in between, which is what defeated the debounce), while no
 // single burst ever exceeds this width regardless of total group size.
-const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = (() => {
-	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PREOPEN_CHUNK);
-	return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 8;
-})();
+const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = positiveIntEnv(
+	"PI_LENS_LSP_WORKSPACE_PREOPEN_CHUNK",
+	8,
+);
 
 // #584: opengrep has no `workspace/diagnostic` pull support (push-only,
 // docs/servercapabilities.md) and `reopenOnResync: true` (wait-policy/strategies.ts)
@@ -1166,10 +1164,11 @@ const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
 // edits), and the workspace sweep. Bounding it here degrades a wedged server to
 // "no fresh diagnostics" instead of hanging the edit, for ALL callers.
 function notifyWriteBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 2000;
+	return positiveIntEnv(
+		"PI_LENS_LSP_NOTIFY_BUDGET_MS",
+		2000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // #2239: the SAME effective per-server wait floor `getClientForFile` uses to
@@ -1212,10 +1211,11 @@ const NOTIFY_WEDGED_EWMA_MULTIPLIER = 2;
 const NOTIFY_WEDGED_CAP_MS = 60_000;
 
 function notifyWedgedCapMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: NOTIFY_WEDGED_CAP_MS;
+	return positiveIntEnv(
+		"PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS",
+		NOTIFY_WEDGED_CAP_MS,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // #2358: how long the CPU-liveness discriminator watches the server between
@@ -1223,8 +1223,7 @@ function notifyWedgedCapMs(): number {
 // on a server whose write is already past its patience window — never on the
 // per-edit hot path.
 function notifyStallCpuSampleMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 1200;
+	return positiveIntEnv("PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS", 1200);
 }
 
 // A server burning more than this percent of one core across the sample
@@ -1261,10 +1260,11 @@ export type NotifyStallDemotionReason =
 // than a per-file wait — it's a single request but scans the whole program —
 // yet bounded so a hung server still falls back to the per-file path.
 function workspacePullBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PULL_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 30_000;
+	return positiveIntEnv(
+		"PI_LENS_LSP_WORKSPACE_PULL_MS",
+		30_000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
@@ -1274,13 +1274,10 @@ function workspacePullBudgetMs(): number {
 const DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES = 5000;
 
 function getMaxWorkspaceDiagnosticFiles(): number {
-	const override = Number.parseInt(
-		process.env.PI_LENS_LSP_WORKSPACE_MAX_FILES ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_WORKSPACE_MAX_FILES",
+		DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES,
 	);
-	return Number.isFinite(override) && override > 0
-		? override
-		: DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES;
 }
 
 /**
@@ -10084,12 +10081,11 @@ export class LSPService {
 		// diagnostic wait is bounded, but client acquisition here is not) — the root
 		// of an observed multi-hour hang. Budget each file so the worker always
 		// returns to the loop (and its abort check). Env-tunable.
-		const perFileMs = (() => {
-			const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PER_FILE_MS);
-			return Number.isFinite(raw) && raw > 0
-				? Math.min(raw, MAX_TIMER_DELAY_MS)
-				: 15_000;
-		})();
+		const perFileMs = positiveIntEnv(
+			"PI_LENS_LSP_WORKSPACE_PER_FILE_MS",
+			15_000,
+			MAX_TIMER_DELAY_MS,
+		);
 		const results: LSPWorkspaceDiagnosticResult[] = [];
 		let completed = 0;
 		let timedOutFiles = 0;

@@ -1393,23 +1393,19 @@ function diffSignatureMaps(
 // table reproduces that same 1,000-file default at the default base, so this
 // is behavior-neutral when nothing is configured.
 function getReviewGraphMaxFiles(cwd?: string): number {
-	const override = Number.parseInt(
-		process.env.PI_LENS_REVIEW_GRAPH_MAX_FILES ?? "",
-		10,
+	// `undefined` fallback: the derived budget is computed only when no valid
+	// override exists, as before.
+	return (
+		positiveIntEnv("PI_LENS_REVIEW_GRAPH_MAX_FILES", undefined) ??
+		getReviewGraphMaxFilesDerived(cwd)
 	);
-	return Number.isFinite(override) && override > 0
-		? override
-		: getReviewGraphMaxFilesDerived(cwd);
 }
 
 function getReviewGraphMaxFileBytes(): number {
-	const override = Number.parseInt(
-		process.env.PI_LENS_REVIEW_GRAPH_MAX_FILE_BYTES ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_REVIEW_GRAPH_MAX_FILE_BYTES",
+		RUNTIME_CONFIG.reviewGraph.maxFileBytes,
 	);
-	return Number.isFinite(override) && override > 0
-		? override
-		: RUNTIME_CONFIG.reviewGraph.maxFileBytes;
 }
 
 function isWithinReviewGraphSizeLimit(file: string): boolean {
@@ -2822,7 +2818,7 @@ function writePending(key: string): void {
 		elements: pending.elementCount,
 		testDelayMs:
 			process.env.NODE_ENV === "test"
-				? Number(process.env.PI_LENS_TEST_PERSIST_WORKER_DELAY_MS) || undefined
+				? positiveIntEnv("PI_LENS_TEST_PERSIST_WORKER_DELAY_MS", undefined)
 				: undefined,
 	};
 	_workerRequests.set(id, { key, pending, stagePath });
@@ -3112,10 +3108,10 @@ const GRAPH_CHECKPOINT_EVERY_FILES_DEFAULT = 250;
 const GRAPH_CHECKPOINT_MIN_INTERVAL_MS_DEFAULT = 5_000;
 
 function graphCheckpointEveryFiles(): number {
-	const raw = Number(process.env.PI_LENS_GRAPH_CHECKPOINT_EVERY_FILES);
-	return Number.isFinite(raw) && raw > 0
-		? Math.floor(raw)
-		: GRAPH_CHECKPOINT_EVERY_FILES_DEFAULT;
+	return positiveIntEnv(
+		"PI_LENS_GRAPH_CHECKPOINT_EVERY_FILES",
+		GRAPH_CHECKPOINT_EVERY_FILES_DEFAULT,
+	);
 }
 
 export function graphCheckpointMinIntervalMs(): number {
@@ -3268,7 +3264,7 @@ function writeReviewGraphCheckpoint(
 		elements: graph.nodes.size + graph.edges.length,
 		testDelayMs:
 			process.env.NODE_ENV === "test"
-				? Number(process.env.PI_LENS_TEST_PERSIST_WORKER_DELAY_MS) || undefined
+				? positiveIntEnv("PI_LENS_TEST_PERSIST_WORKER_DELAY_MS", undefined)
 				: undefined,
 	};
 	worker.postMessage(request);
@@ -6064,8 +6060,9 @@ async function _doBuildGraph(
 	// and a min wall-time interval so a long build pays only a handful of writes.
 	const checkpointEvery = graphCheckpointEveryFiles();
 	const checkpointMinIntervalMs = graphCheckpointMinIntervalMs();
-	const testStopAfter = Number(
-		process.env.PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER,
+	const testStopAfter = positiveIntEnv(
+		"PI_LENS_GRAPH_CHECKPOINT_TEST_STOP_AFTER",
+		undefined,
 	);
 	let filesSinceCheckpoint = 0;
 	let lastCheckpointMs = Date.now();
@@ -6091,11 +6088,7 @@ async function _doBuildGraph(
 			// just written a checkpoint. Write SYNCHRONOUSLY so the checkpoint is
 			// deterministically on disk before the abort throw — the offloaded path
 			// would not have promoted yet. The next (un-stopped) build resumes it.
-			if (
-				Number.isFinite(testStopAfter) &&
-				testStopAfter > 0 &&
-				extractedCount >= testStopAfter
-			) {
+			if (testStopAfter !== undefined && extractedCount >= testStopAfter) {
 				writeReviewGraphCheckpointSync(
 					cwd,
 					buildReviewGraphCheckpointData(

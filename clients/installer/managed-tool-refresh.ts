@@ -56,6 +56,7 @@ import {
 	isTestMode,
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
+	positiveIntEnv,
 } from "../env-utils.js";
 import {
 	pmBinary,
@@ -125,8 +126,11 @@ export function maxPerSession(): number {
 }
 
 export function refreshTimeoutMs(): number {
-	return Math.min(
-		nonNegativeIntEnv("PI_LENS_INSTALL_TIMEOUT_MS", DEFAULT_TIMEOUT_MS),
+	// Zero is invalid for this knob (#6166): the installer reads the same variable
+	// with the same rule, and a 0 ms spawn budget times out before it starts.
+	return positiveIntEnv(
+		"PI_LENS_INSTALL_TIMEOUT_MS",
+		DEFAULT_TIMEOUT_MS,
 		MAX_TIMER_DELAY_MS,
 	);
 }

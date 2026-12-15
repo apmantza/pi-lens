@@ -2,8 +2,11 @@
  * Environment / config input helpers.
  *
  * Small, dependency-free utilities used by logger modules and runtime tuning
- * knobs to keep duplicated env-handling expressions in a single place.
+ * knobs to keep duplicated env-handling expressions in a single place. Its one
+ * import, `bounded-cache.ts`, is itself a dependency leaf.
  */
+
+import { BoundedFifoMap } from "./bounded-cache.js";
 
 /**
  * True when pi-lens should suppress side-effecting log writes — e.g. inside
@@ -68,19 +71,115 @@ export function toPositiveFinite(value: unknown): number {
 }
 
 /**
+ * The parse rules the `PI_LENS_*` numeric readers share (#6166). A knob is read
+ * through exactly one of two readers, chosen by what a zero means to its
+ * consumer, and a reader's rule is the same for every knob that uses it:
+ *
+ * - {@link nonNegativeIntEnv}: zero is a VALUE (a debounce, grace or backoff
+ *   that `0` switches off). The text is a whole decimal number as `Number()`
+ *   reads it, so `12ms` and `abc` are invalid, `1e3` is 1000 and `7.9` floors
+ *   to 7. A negative or non-finite value is invalid.
+ * - {@link positiveIntEnv}: zero is INVALID (a timeout, budget, count or
+ *   window where `0` would mean "no wait" or "nothing"). The text is its
+ *   leading integer, so `12ms` is 12; zero, a negative and a value with no
+ *   leading integer are invalid.
+ *
+ * A blank or unset variable is the default and says nothing. An INVALID value
+ * is the default too, and the first one per knob lands in
+ * {@link getInvalidEnvKnobs}, which the degradation ledger folds into its
+ * `env-knob-invalid` row (once per knob per process: a boundary reset would
+ * erase a refusal a module-load constant recorded before the first session).
+ * A consumer never parses a `PI_LENS_*` number itself
+ * (`tests/config/env-knob-parse-census.test.ts`).
+ */
+
+/** Names kept in the invalid-value tally; the numeric knobs number well under it. */
+const MAX_INVALID_ENV_KNOBS = 128;
+/** The raw text kept per knob; the ledger bounds it again at fold time. */
+const INVALID_ENV_RAW_MAX = 80;
+
+interface InvalidEnvKnob {
+	readonly name: string;
+	readonly raw: string;
+	readonly rule: "non-negative" | "positive";
+}
+
+const invalidEnvKnobs = new BoundedFifoMap<string, InvalidEnvKnob>(
+	MAX_INVALID_ENV_KNOBS,
+);
+
+function noteInvalidEnvKnob(
+	name: string,
+	raw: string,
+	rule: InvalidEnvKnob["rule"],
+): void {
+	if (invalidEnvKnobs.has(name)) return;
+	invalidEnvKnobs.set(name, {
+		name,
+		raw: raw.slice(0, INVALID_ENV_RAW_MAX),
+		rule,
+	});
+}
+
+/**
+ * The knobs whose value was set and refused, one row per knob
+ * (first raw value wins). Pulled by `degradation-ledger.ts` at read time: this
+ * module is a dependency leaf of the loggers the ledger writes through, so it
+ * cannot import the ledger without a no-client-cycles cycle (the same inversion
+ * `getPathIdentityFallbacks` uses).
+ */
+export function getInvalidEnvKnobs(): readonly InvalidEnvKnob[] {
+	return [...invalidEnvKnobs.values()];
+}
+
+/**
+ * Test-only. The tally is process-lifetime on purpose, not re-armed at a
+ * session boundary: a knob read at module load (a `const` another module
+ * computes once) records its refusal before the first `session_start`, and a
+ * boundary reset would erase the only record it will ever make. The tally
+ * holds at most one row per knob name, so it stays bounded for the process.
+ */
+export function _resetInvalidEnvKnobsForTests(): void {
+	invalidEnvKnobs.clear();
+}
+
+/**
  * The ONE read of a non-negative integer `PI_LENS_*` knob (#5419). An unset,
  * blank or whitespace-only variable is the default, and an explicit `0` is a
  * value: a knob whose documented setting is "0 disables" can be set to it. A
- * non-numeric or negative value is the default. A fraction floors.
+ * non-numeric or negative value is the default and is recorded once
+ * ({@link getInvalidEnvKnobs}). A fraction floors; a value above `max` is `max`.
+ *
+ * `fallback` may be `undefined` for a knob whose absence is itself an answer
+ * (a caller that chains to another source): the reader then returns
+ * `undefined` for an unset or invalid value.
  *
  * Reads `process.env` on each call. A caller that stores the result keeps it
  * for its own lifetime.
  */
-export function nonNegativeIntEnv(name: string, fallback: number): number {
+export function nonNegativeIntEnv(
+	name: string,
+	fallback: number,
+	max?: number,
+): number;
+export function nonNegativeIntEnv(
+	name: string,
+	fallback: undefined,
+	max?: number,
+): number | undefined;
+export function nonNegativeIntEnv(
+	name: string,
+	fallback: number | undefined,
+	max: number = Number.POSITIVE_INFINITY,
+): number | undefined {
 	const raw = process.env[name];
 	if (raw === undefined || raw.trim() === "") return fallback;
 	const parsed = Number(raw);
-	return Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : fallback;
+	if (!Number.isFinite(parsed) || parsed < 0) {
+		noteInvalidEnvKnob(name, raw, "non-negative");
+		return fallback;
+	}
+	return Math.min(Math.floor(parsed), max);
 }
 
 /**
@@ -115,9 +214,13 @@ export function timerDelay(ms: number): number {
 /**
  * The ONE read of a positive-integer `PI_LENS_*` knob that is parsed as a
  * leading integer: `12ms` is 12, which `docs/environment-variables.md` states
- * for `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`. An unset, blank, zero, negative,
- * non-numeric or infinite value is the default. A value above `max` is `max`: a
+ * for `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS`. An unset or blank value is the
+ * default; a zero, negative, non-numeric or infinite value is the default and
+ * is recorded once ({@link getInvalidEnvKnobs}). A value above `max` is `max`: a
  * timer knob passes {@link MAX_TIMER_DELAY_MS}, a count knob passes nothing.
+ *
+ * `fallback` may be `undefined` for a knob whose absence is itself an answer
+ * (see {@link nonNegativeIntEnv}).
  *
  * `beyondSafe` says what an integer past `Number.MAX_SAFE_INTEGER` (finite, but
  * no longer exact) is: `"default"` for the idle windows, which never read one as
@@ -130,13 +233,30 @@ export function timerDelay(ms: number): number {
 export function positiveIntEnv(
 	name: string,
 	fallback: number,
+	max?: number,
+	beyondSafe?: "default" | "max",
+): number;
+export function positiveIntEnv(
+	name: string,
+	fallback: undefined,
+	max?: number,
+	beyondSafe?: "default" | "max",
+): number | undefined;
+export function positiveIntEnv(
+	name: string,
+	fallback: number | undefined,
 	max: number = Number.MAX_SAFE_INTEGER,
 	beyondSafe: "default" | "max" = "default",
-): number {
-	const parsed = Number.parseInt(process.env[name] ?? "", 10);
-	if (!(parsed > 0)) return fallback;
-	if (Number.isSafeInteger(parsed)) return Math.min(parsed, max);
-	return beyondSafe === "max" && Number.isFinite(parsed) ? max : fallback;
+): number | undefined {
+	const raw = process.env[name];
+	const parsed = Number.parseInt(raw ?? "", 10);
+	if (parsed > 0) {
+		if (Number.isSafeInteger(parsed)) return Math.min(parsed, max);
+		if (beyondSafe === "max" && Number.isFinite(parsed)) return max;
+	}
+	if (raw !== undefined && raw.trim() !== "")
+		noteInvalidEnvKnob(name, raw, "positive");
+	return fallback;
 }
 
 /**
@@ -178,4 +298,25 @@ export function lazyEnvNumber(
 			memo = undefined;
 		},
 	};
+}
+
+/**
+ * The ONE read of the agent-nudge kill switch (#6166). `PI_LENS_AGENT_NUDGE=0`
+ * disables the accumulator, the injection and the cross-process touch record
+ * together, so the producer (`recent-touches.ts`) and the consumer
+ * (`agent-nudge.ts`) ask here instead of each holding its own memo that a test
+ * could reset out of step with the other.
+ *
+ * Read lazily and memoized: importing a module must not touch `process.env`.
+ */
+let agentNudgeEnabled: boolean | undefined;
+
+export function isAgentNudgeEnabled(): boolean {
+	agentNudgeEnabled ??= process.env.PI_LENS_AGENT_NUDGE !== "0";
+	return agentNudgeEnabled;
+}
+
+/** Test-only: the single reset behind both modules' own `_resetFor*Tests`. */
+export function _resetAgentNudgeEnabledForTests(): void {
+	agentNudgeEnabled = undefined;
 }

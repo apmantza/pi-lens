@@ -1,0 +1,760 @@
+/**
+ * #6166: no source outside `clients/env-utils.ts` turns environment text into a
+ * number.
+ *
+ * ## The recurrence this guards
+ *
+ * `clients/env-utils.ts` owns how a `PI_LENS_*` value becomes a number
+ * (`nonNegativeIntEnv`, `positiveIntEnv`), yet 40 sites in 19 files (seven of
+ * them through a `const raw = process.env.X` alias) parsed their own with
+ * `Number(process.env.X)` or `Number.parseInt(process.env.X ?? "d", 10)` and a
+ * guard of their own, so one input gave a different answer depending on which
+ * knob the user set: `PI_LENS_TOOLCALL_TOUCH_MS=12ms` was 12 and
+ * `PI_LENS_LSP_NOTIFY_BUDGET_MS=12ms` was ignored; `PI_LENS_INSTALL_TIMEOUT_MS=-5`
+ * was a lock age already past. The defect shape is AGENTS.md shape 83 (a rule
+ * re-derived beside its owner). On `ccc4c7ad25` this census reports 42 hits
+ * (the 40 plus the two admitted below); it is red there and green here.
+ *
+ * ## Fail closed: the population is every numeric coercion of environment text
+ *
+ * A guard that lists the spellings `Number(process.env.PI_LENS_` and
+ * `parseInt(process.env.PI_LENS_` finds the next spelling the way every
+ * enumerated gate does (AGENTS.md shape 69): `const raw = process.env.X;
+ * Number(raw)`, `const { X } = process.env`, a `Number.parseInt` kept in a
+ * `const`, a helper that parses its parameter. So the census reads the code's
+ * structure (an AST, so a comment or a string that quotes the needle can
+ * neither satisfy nor excuse it) and judges two facts:
+ *
+ * 1. a name is TAINTED when it is bound from an expression that mentions
+ *    `process.env`/`process[...]` or another tainted name: a `const`/`let`
+ *    initializer, a destructuring pattern, an assignment, a parameter default,
+ *    a parameter of a same-file function that is called with a tainted
+ *    argument, and the name of a function that returns a tainted value;
+ * 2. a numeric COERCER is `Number`, `parseInt`, `parseFloat`, `isNaN`,
+ *    `isFinite`, `BigInt`, any member of `Number`, `Math` or `globalThis`
+ *    reached by `.` or `[...]`, and any name bound to one of them.
+ *
+ * ## STATE TABLE (written before the detector)
+ *
+ * | form                                                              | read as |
+ * | ----------------------------------------------------------------- | ------- |
+ * | a coercer called with an argument that is, or contains, an        | HIT     |
+ * |   expression mentioning `process.env`, `process[...]` or a        |         |
+ * |   tainted name (direct, aliased, destructured, through a helper)  |         |
+ * | a coercer passed as a value to a call on a tainted receiver       | HIT     |
+ * |   (`raw.split(",").map(Number)`)                                  |         |
+ * | unary `+`, `-`, `~` or a binary `* / % - \| & ^ << >> >>> **` with  | HIT     |
+ * |   a tainted operand                                               |         |
+ * | `toPositiveFinite(<env>)`: the owner's own coercer, spelled by    | admitted|
+ * |   its exported name (the fraction-keeping family `env-positive-   |         |
+ * |   knob-parsing.test.ts` pins)                                     |         |
+ * | `toPositiveFinite` imported under another name                    | HIT     |
+ * | a comparison, `.trim()`, `=== "1"`, a path or string use          | no hit  |
+ * | everything else that coerces (a coercer this list does not name)  | not read|
+ *
+ * The last row is the stated residual: a coercer outside the list (`JSON.parse`,
+ * an `Intl` call) is not seen. The first three rows are closed over the
+ * coercers a numeric knob can be parsed with; a new spelling of THOSE is a
+ * hit by construction.
+ *
+ * Every hit outside the admission table below is a failure. A row of the table
+ * pins its file's exact hit count, so a new hit and a stale row each red.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import { parseNodes } from "../support/ast-census.js";
+import { listSourceFiles, relativePosix } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
+
+const ROOT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../..",
+);
+
+/** The owner: the one module allowed to coerce environment text. */
+const OWNER = "clients/env-utils.ts";
+
+const COERCER_NAMES = new Set([
+	"Number",
+	"parseInt",
+	"parseFloat",
+	"isNaN",
+	"isFinite",
+	"BigInt",
+]);
+const COERCER_NAMESPACES = new Set(["Number", "Math", "globalThis", "global"]);
+const ARITHMETIC = new Set([
+	"*",
+	"/",
+	"%",
+	"-",
+	"|",
+	"&",
+	"^",
+	"<<",
+	">>",
+	">>>",
+	"**",
+]);
+const UNARY = new Set(["+", "-", "~"]);
+
+/**
+ * Hits the census admits, `file` to its exact count and the reason. Each is a
+ * reader that is NOT a plain number knob: it answers more than a number, so it
+ * cannot ride `nonNegativeIntEnv`/`positiveIntEnv`.
+ */
+const ADMITTED: Readonly<Record<string, { count: number; reason: string }>> = {
+	"clients/subagent-mode.ts": {
+		count: 1,
+		reason:
+			"PI_SUBAGENT_PARENT_PID is a process id the pi-subagents host hands over (not a PI_LENS_* knob), checked as a safe positive integer on the next lines; a leading-integer or default-bearing reader would turn a malformed pid into a live one",
+	},
+	"clients/log-rotation-limits.ts": {
+		count: 1,
+		reason:
+			"readLimitFromEnv reads a limit that is also the words `off`/`unlimited`, tests the text with /^\\d+$/ before parsing, and returns the refused text in `invalid` for its caller to report (tests/clients/log-cleanup.test.ts)",
+	},
+};
+
+export interface Hit {
+	line: number;
+	form: string;
+	text: string;
+}
+
+type Node = ReturnType<typeof parseNodes>[number];
+
+function textOf(node: Node | null | undefined): string {
+	return node?.text() ?? "";
+}
+
+/** `process.env` itself, or `process[...]` (computed, so fail closed). */
+function isProcessEnvBag(node: Node): boolean {
+	const kind = String(node.kind());
+	if (kind === "member_expression") {
+		return (
+			textOf(node.field("object")) === "process" &&
+			textOf(node.field("property")) === "env"
+		);
+	}
+	if (kind === "subscript_expression") {
+		return textOf(node.field("object")) === "process";
+	}
+	return false;
+}
+
+/** Every identifier name bound by a pattern (a name, a destructuring, a default). */
+function boundNames(node: Node | null | undefined): string[] {
+	if (!node) return [];
+	const kind = String(node.kind());
+	if (kind === "identifier" || kind === "shorthand_property_identifier_pattern")
+		return [node.text()];
+	const names: string[] = [];
+	for (const child of node.children()) {
+		// A pair pattern `{ key: name }` binds `name`, never `key`.
+		if (kind === "pair_pattern" && child === node.field("key")) continue;
+		names.push(...boundNames(child));
+	}
+	return names;
+}
+
+function isDestructuring(node: Node | null | undefined): boolean {
+	const kind = String(node?.kind());
+	return kind === "object_pattern" || kind === "array_pattern";
+}
+
+const SCOPE_KINDS = new Set([
+	"function_declaration",
+	"function_expression",
+	"function",
+	"arrow_function",
+	"method_definition",
+	"generator_function",
+	"generator_function_declaration",
+	"program",
+]);
+
+/** The scope keys enclosing `node`, nearest first (a scope node counts itself). */
+function scopeChain(node: Node): string[] {
+	const chain: string[] = [];
+	let current: Node | null = node;
+	while (current) {
+		const kind = String(current.kind());
+		if (SCOPE_KINDS.has(kind))
+			chain.push(String(current.range().start.index) + ":" + kind);
+		current = current.parent();
+	}
+	return chain;
+}
+
+/**
+ * Names keyed by the function scope that binds them, so a `raw` tainted in one
+ * function never taints a `raw` in another (a whole file shares dozens of them).
+ * A lookup walks the enclosing scopes, so a closure still sees its outer names.
+ */
+class ScopedNames {
+	private readonly entries = new Set<string>();
+	/** Binds `name` in the scope enclosing `site`. */
+	add(site: Node, name: string): void {
+		const [scope] = scopeChain(site);
+		if (scope !== undefined) this.entries.add(scope + "|" + name);
+	}
+	/** Binds `name` in every scope enclosing `site` (an assignment's target). */
+	addEverywhere(site: Node, name: string): void {
+		for (const scope of scopeChain(site)) this.entries.add(scope + "|" + name);
+	}
+	has(site: Node, name: string): boolean {
+		return scopeChain(site).some((scope) =>
+			this.entries.has(scope + "|" + name),
+		);
+	}
+	get size(): number {
+		return this.entries.size;
+	}
+}
+
+interface FileFacts {
+	/** Names bound to the environment BAG (`process.env`, a copy, a spread). */
+	bags: ScopedNames;
+	/** Names bound to an object that HOLDS a bag (`{ env: process.env }`). */
+	holders: ScopedNames;
+	/** Names bound to environment TEXT (a property read of a bag). */
+	texts: ScopedNames;
+	/** Names bound to a numeric coercer (`const toInt = Number.parseInt`). */
+	coercers: ScopedNames;
+	/** Same-file functions whose return is a bag / environment text. */
+	bagFunctions: Set<string>;
+	textFunctions: Set<string>;
+}
+
+function descendantsOf(node: Node): Node[] {
+	const out: Node[] = [];
+	const stack: Node[] = [node];
+	while (stack.length > 0) {
+		const next = stack.pop() as Node;
+		out.push(next);
+		for (const child of next.children()) stack.push(child);
+	}
+	return out;
+}
+
+/** String methods whose result is still environment text. */
+const TEXT_METHODS = new Set([
+	"trim",
+	"trimStart",
+	"trimEnd",
+	"toLowerCase",
+	"toUpperCase",
+	"slice",
+	"substring",
+	"substr",
+	"replace",
+	"replaceAll",
+	"split",
+	"at",
+	"toString",
+	"normalize",
+	"padStart",
+	"padEnd",
+	"concat",
+]);
+const WRAPPERS = new Set([
+	"parenthesized_expression",
+	"as_expression",
+	"non_null_expression",
+	"satisfies_expression",
+	"await_expression",
+]);
+
+/** The operands a `??`, `||`, `&&` or ternary can evaluate to. */
+function valueBranches(node: Node): Node[] | undefined {
+	const kind = String(node.kind());
+	if (WRAPPERS.has(kind)) return node.namedChildren();
+	if (kind === "binary_expression") {
+		return ["??", "||", "&&"].includes(textOf(node.field("operator")))
+			? [node.field("left"), node.field("right")].filter(
+					(n): n is Node => n !== null && n !== undefined,
+				)
+			: undefined;
+	}
+	if (kind === "ternary_expression") {
+		return [node.field("consequence"), node.field("alternative")].filter(
+			(n): n is Node => n !== null && n !== undefined,
+		);
+	}
+	return undefined;
+}
+
+/**
+ * Whether `node` is an object that HOLDS a bag as one property
+ * (`{ env: process.env }`): its other properties are not environment text, but
+ * the property that holds the bag is a bag.
+ */
+function isHolder(node: Node | null | undefined, facts: FileFacts): boolean {
+	if (!node) return false;
+	const kind = String(node.kind());
+	if (kind === "identifier") return facts.holders.has(node, node.text());
+	const branches = valueBranches(node);
+	if (branches) return branches.some((b) => isHolder(b, facts));
+	if (kind === "object") {
+		return node.namedChildren().some((child) => {
+			const childKind = String(child.kind());
+			if (childKind === "pair") return isBag(child.field("value"), facts);
+			if (childKind === "shorthand_property_identifier")
+				return facts.bags.has(child, child.text());
+			return false;
+		});
+	}
+	return false;
+}
+
+/**
+ * Whether `node` can evaluate to the environment BAG: `process.env`, a name
+ * bound to it, an object that spreads it or holds environment text, the bag
+ * property of a holder, or a same-file function that returns one.
+ */
+function isBag(node: Node | null | undefined, facts: FileFacts): boolean {
+	if (!node) return false;
+	if (isProcessEnvBag(node)) return true;
+	const kind = String(node.kind());
+	if (kind === "identifier") return facts.bags.has(node, node.text());
+	const branches = valueBranches(node);
+	if (branches) return branches.some((b) => isBag(b, facts));
+	if (kind === "member_expression" || kind === "subscript_expression")
+		return isHolder(node.field("object"), facts);
+	if (kind === "object") {
+		return node.namedChildren().some((child) => {
+			const childKind = String(child.kind());
+			if (childKind === "spread_element")
+				return isBag(child.namedChildren()[0], facts);
+			if (childKind === "pair") return isText(child.field("value"), facts);
+			if (childKind === "shorthand_property_identifier")
+				return facts.texts.has(child, child.text());
+			return false;
+		});
+	}
+	if (kind === "call_expression") {
+		const callee = node.field("function");
+		return (
+			String(callee?.kind()) === "identifier" &&
+			facts.bagFunctions.has(callee?.text() ?? "")
+		);
+	}
+	return false;
+}
+
+/**
+ * Whether `node` can evaluate to environment TEXT: a property read of a bag, a
+ * tainted name, or that text carried through `??`, `||`, `&&`, a ternary
+ * branch, a string method, a template, an array literal or a same-file
+ * function's return. A comparison, an arithmetic result and the return of an
+ * owner reader are numbers or booleans, not text, so taint stops there.
+ */
+function isText(node: Node | null | undefined, facts: FileFacts): boolean {
+	if (!node) return false;
+	const kind = String(node.kind());
+	if (kind === "member_expression" || kind === "subscript_expression")
+		return isBag(node.field("object"), facts);
+	if (kind === "identifier" || kind === "shorthand_property_identifier")
+		return facts.texts.has(node, node.text());
+	const branches = valueBranches(node);
+	if (branches) return branches.some((b) => isText(b, facts));
+	if (kind === "template_string")
+		return descendantsOf(node).some(
+			(n) =>
+				String(n.kind()) === "template_substitution" &&
+				isText(n.namedChildren()[0], facts),
+		);
+	if (kind === "array")
+		return node
+			.namedChildren()
+			.some((child) =>
+				isText(
+					String(child.kind()) === "spread_element"
+						? child.namedChildren()[0]
+						: child,
+					facts,
+				),
+			);
+	if (kind === "call_expression") {
+		const callee = node.field("function");
+		if (!callee) return false;
+		if (String(callee.kind()) === "member_expression")
+			return (
+				TEXT_METHODS.has(textOf(callee.field("property"))) &&
+				isText(callee.field("object"), facts)
+			);
+		if (String(callee.kind()) === "identifier") {
+			if (callee.text() === "String")
+				return (node.field("arguments")?.namedChildren() ?? []).some((a) =>
+					isText(a, facts),
+				);
+			return facts.textFunctions.has(callee.text());
+		}
+	}
+	return false;
+}
+
+/** Whether `node` names a numeric coercer (directly, by member, or by alias). */
+function isCoercer(node: Node | null | undefined, facts: FileFacts): boolean {
+	if (!node) return false;
+	const kind = String(node.kind());
+	if (kind === "parenthesized_expression") {
+		return isCoercer(node.namedChildren()[0], facts);
+	}
+	if (kind === "identifier") {
+		return (
+			COERCER_NAMES.has(node.text()) || facts.coercers.has(node, node.text())
+		);
+	}
+	if (kind === "member_expression" || kind === "subscript_expression") {
+		const object = textOf(node.field("object"));
+		if (!COERCER_NAMESPACES.has(object)) return false;
+		// `Number.x` and `Math.x` count whatever `x` is (fail closed);
+		// `globalThis.x` counts when `x` is a coercer or computed.
+		if (object === "globalThis" || object === "global") {
+			const prop = node.field("property") ?? node.field("index");
+			return COERCER_NAMES.has(textOf(prop)) || kind === "subscript_expression";
+		}
+		return true;
+	}
+	return false;
+}
+
+function functionParams(fn: Node): Node[] {
+	const params = fn.field("parameters");
+	if (params) return params.namedChildren();
+	const single = fn.field("parameter");
+	return single ? [single] : [];
+}
+
+function patternOf(param: Node): Node | null | undefined {
+	return param.field("pattern") ?? param;
+}
+
+/** Binds `names` by what `value` evaluates to; a destructuring binds text. */
+function bind(
+	pattern: Node | null | undefined,
+	value: Node | null | undefined,
+	facts: FileFacts,
+	everywhere = false,
+): void {
+	const names = boundNames(pattern);
+	if (!pattern || names.length === 0 || !value) return;
+	const into = (set: ScopedNames, name: string) =>
+		everywhere ? set.addEverywhere(pattern, name) : set.add(pattern, name);
+	if (isCoercer(value, facts)) for (const n of names) into(facts.coercers, n);
+	const holder = isHolder(value, facts);
+	const bag = isBag(value, facts);
+	const text = isText(value, facts);
+	if (!holder && !bag && !text) return;
+	// `const { X } = process.env` and `const [a] = raw.split(",")` read text out;
+	// `const { env } = options` reads the held bag out.
+	if (isDestructuring(pattern)) {
+		for (const n of names) {
+			if (bag || text) into(facts.texts, n);
+			if (holder) into(facts.bags, n);
+		}
+	} else {
+		if (holder) for (const n of names) into(facts.holders, n);
+		if (bag) for (const n of names) into(facts.bags, n);
+		if (text) for (const n of names) into(facts.texts, n);
+	}
+}
+
+/** Builds the bag, text and coercer-alias sets to a fixpoint. */
+function collectFacts(nodes: Node[]): FileFacts {
+	const facts: FileFacts = {
+		bags: new ScopedNames(),
+		holders: new ScopedNames(),
+		texts: new ScopedNames(),
+		coercers: new ScopedNames(),
+		bagFunctions: new Set(),
+		textFunctions: new Set(),
+	};
+	const functions = new Map<string, Node>();
+	for (const node of nodes) {
+		const kind = String(node.kind());
+		if (kind === "function_declaration") {
+			const name = textOf(node.field("name"));
+			if (name) functions.set(name, node);
+		} else if (kind === "variable_declarator") {
+			const value = node.field("value");
+			const name = node.field("name");
+			if (
+				name &&
+				String(name.kind()) === "identifier" &&
+				value &&
+				["arrow_function", "function_expression", "function"].includes(
+					String(value.kind()),
+				)
+			) {
+				functions.set(name.text(), value);
+			}
+		}
+	}
+	const size = () =>
+		facts.bags.size +
+		facts.holders.size +
+		facts.texts.size +
+		facts.coercers.size +
+		facts.bagFunctions.size +
+		facts.textFunctions.size;
+	for (let pass = 0; pass < 12; pass++) {
+		const before = size();
+		for (const node of nodes) {
+			const kind = String(node.kind());
+			if (kind === "variable_declarator") {
+				bind(node.field("name"), node.field("value"), facts);
+			} else if (kind === "assignment_expression") {
+				bind(node.field("left"), node.field("right"), facts, true);
+			} else if (
+				kind === "required_parameter" ||
+				kind === "optional_parameter"
+			) {
+				bind(patternOf(node), node.field("value"), facts);
+			} else if (kind === "call_expression") {
+				const callee = node.field("function");
+				const fn = callee ? functions.get(callee.text()) : undefined;
+				if (fn) {
+					const params = functionParams(fn);
+					const args = node.field("arguments")?.namedChildren() ?? [];
+					args.forEach((arg, index) => {
+						const param = params[index];
+						if (param) bind(patternOf(param), arg, facts);
+					});
+				}
+			}
+		}
+		// A function that returns a bag or text makes its own calls the same.
+		for (const [name, fn] of functions) {
+			const body = fn.field("body");
+			if (!body) continue;
+			const returns =
+				String(body.kind()) !== "statement_block"
+					? [body]
+					: descendantsOf(body)
+							.filter((n) => String(n.kind()) === "return_statement")
+							.map((n) => n.namedChildren()[0]);
+			if (returns.some((r) => isBag(r, facts))) facts.bagFunctions.add(name);
+			if (returns.some((r) => isText(r, facts))) facts.textFunctions.add(name);
+		}
+		if (size() === before) break;
+	}
+	return facts;
+}
+
+/** Every numeric coercion of environment text in one source text. */
+export function scanEnvCoercions(source: string): Hit[] {
+	const nodes = parseNodes(source);
+	const facts = collectFacts(nodes);
+	const hits: Hit[] = [];
+	const add = (node: Node, form: string) =>
+		hits.push({
+			line: node.range().start.line + 1,
+			form,
+			text: node.text().replace(/\s+/g, " ").slice(0, 120),
+		});
+	for (const node of nodes) {
+		const kind = String(node.kind());
+		if (kind === "call_expression" || kind === "new_expression") {
+			const callee = node.field(
+				kind === "new_expression" ? "constructor" : "function",
+			);
+			const args = node.field("arguments")?.namedChildren() ?? [];
+			if (isCoercer(callee, facts) && args.some((a) => isText(a, facts))) {
+				add(node, "coercer-of-env");
+			} else if (
+				callee &&
+				String(callee.kind()) === "member_expression" &&
+				isText(callee.field("object"), facts) &&
+				args.some((a) => isCoercer(a, facts))
+			) {
+				add(node, "coercer-passed-to-env-text");
+			}
+		} else if (kind === "unary_expression") {
+			const operator = textOf(node.field("operator"));
+			if (UNARY.has(operator) && isText(node.field("argument"), facts))
+				add(node, "unary-coercion");
+		} else if (kind === "binary_expression") {
+			const operator = textOf(node.field("operator"));
+			if (
+				ARITHMETIC.has(operator) &&
+				(isText(node.field("left"), facts) ||
+					isText(node.field("right"), facts))
+			)
+				add(node, "arithmetic-coercion");
+		} else if (kind === "import_specifier") {
+			// `toPositiveFinite` is admitted by its own name only.
+			const name = textOf(node.field("name"));
+			const alias = textOf(node.field("alias"));
+			if (alias && name === "toPositiveFinite")
+				add(node, "renamed-owner-coercer");
+		}
+	}
+	return hits;
+}
+
+function runtimeFiles(): string[] {
+	const files = ["clients", "mcp", "tools"].flatMap((dir) =>
+		listSourceFiles(path.join(ROOT, dir), {
+			extensions: [".ts"],
+			skipTests: true,
+		}),
+	);
+	files.push(path.join(ROOT, "index.ts"));
+	return files.filter((file) => relativePosix(ROOT, file) !== OWNER);
+}
+
+describe("env knob parse census (#6166)", () => {
+	it(
+		"no runtime source outside the owner turns environment text into a number",
+		() => {
+			const files = runtimeFiles();
+			expect(files.length).toBeGreaterThan(200);
+			const found = new Map<string, Hit[]>();
+			for (const file of files) {
+				const source = fs.readFileSync(file, "utf8");
+				// Cheap pre-filter: a file with no environment mention has no hit.
+				if (!/process\s*(\.\s*env|\[)/.test(source)) continue;
+				const hits = scanEnvCoercions(source);
+				if (hits.length > 0) found.set(relativePosix(ROOT, file), hits);
+			}
+			const problems: string[] = [];
+			for (const [file, hits] of found) {
+				const admitted = ADMITTED[file];
+				if (admitted?.count === hits.length) continue;
+				problems.push(
+					`${file}: ${hits.length} coercion(s)${
+						admitted ? ` (admitted ${admitted.count})` : ""
+					}:\n${hits.map((h) => `  :${h.line} [${h.form}] ${h.text}`).join("\n")}`,
+				);
+			}
+			for (const file of Object.keys(ADMITTED)) {
+				if (!found.has(file))
+					problems.push(
+						`${file}: admitted but no longer a hit; delete its row`,
+					);
+			}
+			expect(
+				problems,
+				`Read a PI_LENS_* number through nonNegativeIntEnv, positiveIntEnv or lazyEnvNumber in clients/env-utils.ts:\n${problems.join("\n")}`,
+			).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	// Recurrence: #6166. The first draft of this census matched the two literal
+	// spellings the issue named; each plant below is a spelling it would have
+	// passed (an alias, a destructuring, an indirect call, a helper).
+	describe("plants: every spelling of a coercion is a hit", () => {
+		const PLANTS: ReadonlyArray<readonly [label: string, source: string]> = [
+			["direct Number", "const a = Number(process.env.PI_LENS_X);"],
+			[
+				"parseInt with a default",
+				'const a = Number.parseInt(process.env.PI_LENS_X ?? "5", 10) || 5;',
+			],
+			["parseFloat", "const a = parseFloat(process.env.PI_LENS_X);"],
+			[
+				"a const holding the text, parsed later",
+				"const raw = process.env.PI_LENS_X;\nconst a = Number(raw);",
+			],
+			[
+				"a destructured name",
+				"const { PI_LENS_X } = process.env;\nconst a = Number(PI_LENS_X);",
+			],
+			[
+				"a renamed destructured name",
+				"const { PI_LENS_X: raw } = process.env;\nconst a = parseInt(raw, 10);",
+			],
+			[
+				"process.env kept in a const",
+				"const env = process.env;\nconst a = Number(env.PI_LENS_X);",
+			],
+			[
+				"a coercer kept in a const",
+				"const toInt = Number.parseInt;\nconst a = toInt(process.env.PI_LENS_X, 10);",
+			],
+			[
+				"a coercer destructured from Number",
+				"const { parseInt: toInt } = Number;\nconst a = toInt(process.env.PI_LENS_X, 10);",
+			],
+			[
+				"a helper that parses its parameter",
+				"function parse(v: string | undefined) { return Number(v); }\nconst a = parse(process.env.PI_LENS_X);",
+			],
+			[
+				"a helper that returns the text",
+				"function rawKnob() { return process.env.PI_LENS_X; }\nconst a = Number(rawKnob());",
+			],
+			[
+				"an arrow helper returning the text",
+				"const rawKnob = () => process.env.PI_LENS_X;\nconst a = Number(rawKnob());",
+			],
+			["unary plus", "const a = +process.env.PI_LENS_X;"],
+			[
+				"arithmetic on the text",
+				"const raw = process.env.PI_LENS_X;\nconst a = raw * 1000;",
+			],
+			[
+				"a Math call on the text",
+				'const a = Math.min(process.env.PI_LENS_X ?? "5", 10);',
+			],
+			[
+				"a coercer passed to map",
+				'const a = (process.env.PI_LENS_X ?? "").split(",").map(Number);',
+			],
+			[
+				"a computed member of Number",
+				'const a = Number["parseInt"](process.env.PI_LENS_X, 10);',
+			],
+			["a computed process.env", 'const a = Number(process["env"].PI_LENS_X);'],
+			[
+				"a parameter defaulting to process.env",
+				"function read(env = process.env) { return Number(env.PI_LENS_X); }",
+			],
+			[
+				"a reassigned name",
+				'let raw = "5";\nraw = process.env.PI_LENS_X ?? raw;\nconst a = Number(raw);',
+			],
+			[
+				"the owner's coercer under another name",
+				'import { toPositiveFinite as parse } from "./env-utils.js";',
+			],
+		];
+
+		it.each(PLANTS)("%s", (_label, source) => {
+			expect(scanEnvCoercions(source).length).toBeGreaterThan(0);
+		});
+
+		const CLEAN: ReadonlyArray<readonly [label: string, source: string]> = [
+			["a literal comparison", 'const a = process.env.PI_LENS_X === "1";'],
+			[
+				"trimmed text",
+				"const raw = process.env.PI_LENS_X?.trim();\nconst a = raw === undefined ? 0 : raw.length;",
+			],
+			[
+				"the owner's readers",
+				'const a = positiveIntEnv("PI_LENS_X", 5);\nconst b = nonNegativeIntEnv("PI_LENS_Y", 0);',
+			],
+			[
+				"the owner's float coercer by name",
+				"const a = toPositiveFinite(process.env.PI_LENS_X);",
+			],
+			[
+				"a number that did not come from the environment",
+				"const a = Number(options.timeout);\nconst b = Number.parseInt(line, 10);",
+			],
+			[
+				"the needle in a comment and a string",
+				'// Number(process.env.PI_LENS_X)\nconst note = "Number(process.env.PI_LENS_X)";',
+			],
+		];
+
+		it.each(CLEAN)("%s is not a hit", (_label, source) => {
+			expect(scanEnvCoercions(source)).toEqual([]);
+		});
+	});
+});

@@ -39,6 +39,7 @@ import {
 	realpathOrResolve,
 	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
@@ -1192,12 +1193,15 @@ const DEFAULT_DEBOUNCE_MS = 0;
 const MAX_DEBOUNCE_MS = 1000;
 
 function getDebounceMs(): number {
-	const raw = Number(process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS);
-	if (!Number.isFinite(raw) || raw < 0) return DEFAULT_DEBOUNCE_MS;
 	// Cap at 1s so turn_end and agent_end don't block on the timer for
 	// pathologically long windows. flushDebouncedToolResults below also
-	// short-circuits at boundary events.
-	return Math.min(raw, MAX_DEBOUNCE_MS);
+	// short-circuits at boundary events. Zero is a value: it is the default and
+	// the switch that turns the debounce off.
+	return nonNegativeIntEnv(
+		"PI_LENS_TOOL_RESULT_DEBOUNCE_MS",
+		DEFAULT_DEBOUNCE_MS,
+		MAX_DEBOUNCE_MS,
+	);
 }
 
 /**

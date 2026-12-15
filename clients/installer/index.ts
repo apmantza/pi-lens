@@ -66,7 +66,11 @@ import { registerBackgroundWriteDrain } from "../background-write-drains.js";
 import { BoundedLruCache } from "../bounded-cache.js";
 import { findCommandOnPath } from "../command-path.js";
 import { logExtension } from "../extension-log.js";
-import { isToolInstallDisabled, timerDelay } from "../env-utils.js";
+import {
+	isToolInstallDisabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+} from "../env-utils.js";
 import {
 	isFullyQualified,
 	isUnderDir,
@@ -177,7 +181,22 @@ interface InstallLockHold {
  * has recycled, and that lock would poison every later install.
  */
 function installLockMaxAgeMs(): number {
-	return (Number(process.env.PI_LENS_INSTALL_TIMEOUT_MS) || 120_000) + 60_000;
+	return installTimeoutMs() + 60_000;
+}
+
+/**
+ * The owner's install bound (`PI_LENS_INSTALL_TIMEOUT_MS`, default 120 s), read
+ * once for the install spawn and the lock's stale age. Zero is invalid, not
+ * "no wait": a spawn armed with a 0 ms budget times out before it starts
+ * (`safeSpawnAsync`), so a zero or negative value is the default. Capped at the
+ * timer ceiling (#4907).
+ */
+function installTimeoutMs(): number {
+	return positiveIntEnv(
+		"PI_LENS_INSTALL_TIMEOUT_MS",
+		120_000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 /**
@@ -320,8 +339,7 @@ async function acquireInstallLock(): Promise<{
 	// (PI_LENS_INSTALL_TIMEOUT_MS, default 120s) — a 30s waiter gave up on a
 	// legitimate slow install and reported the tool unavailable for the whole
 	// session even though it arrived seconds later.
-	const timeoutMs =
-		Number(process.env.PI_LENS_INSTALL_LOCK_TIMEOUT_MS) || 150_000;
+	const timeoutMs = positiveIntEnv("PI_LENS_INSTALL_LOCK_TIMEOUT_MS", 150_000);
 	const deadline = Date.now() + timeoutMs;
 	const maxAgeMs = installLockMaxAgeMs();
 	let legacyHeldRecorded = false;
@@ -6072,12 +6090,8 @@ async function installNpmTool(
 			ignoreScripts: !needsScripts,
 		});
 
-		// #4907: a finite value is capped at the timer ceiling (a longer delay is
-		// armed as 1 ms); a non-finite one passes through unchanged, so
-		// `safeSpawnAsync`'s own parse applies its 30 s fallback, as on master.
-		const INSTALL_TIMEOUT_MS = timerDelay(
-			Number(process.env.PI_LENS_INSTALL_TIMEOUT_MS) || 120_000,
-		);
+		// #4907: capped at the timer ceiling (a longer delay is armed as 1 ms).
+		const INSTALL_TIMEOUT_MS = installTimeoutMs();
 		const runInstallAttempt = async (
 			args: string[],
 		): Promise<{ ok: boolean; stderr: string }> => {
