@@ -18,7 +18,7 @@ import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
 import {
 	primaryUnavailableCause,
 	readBoundToCurrentDisk,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 	warmAnswerBinding,
 } from "../../lsp/diagnostic-binding.js";
@@ -313,6 +313,10 @@ const lspRunner: RunnerDefinition = {
 						...(answer.answeredServerIds !== undefined && {
 							answeredServerIds: answer.answeredServerIds,
 						}),
+						// #6083: the incumbent's shared primary-answer verdict
+						// crosses as a DTO field; an older incumbent's
+						// confirmation stands in for it.
+						primaryAnswered: touchPrimaryAnswered(answer),
 						...(answer.skipReason === "outside-project-root" && {
 							skipReason: "outside-project-root" as const,
 						}),
@@ -369,8 +373,7 @@ const lspRunner: RunnerDefinition = {
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
 				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
-				primaryAnswered =
-					touchCompletedConfirmationPolicy(touched) && !primaryAnswerStale;
+				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
 					// bytes, so a row stays only with provenance that its server

@@ -81,6 +81,7 @@
 			"\"errored\"": 1,
 			"\"stale binding\"": 1,
 			"\"primary disabled, fallback did not answer\"": 1,
+			"\"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)\"": 1,
 			"`${count} ${UNCONFIRMED_REASON_COUNT_LABEL[reason]}`": 1,
 			"\"projectDelta rows fell back to the fold time because generatedAt could not be parsed\"": 1,
 			"\"confirmed diagnostic result could not replace retained widget state\"": 1,
@@ -206,6 +207,7 @@
 			"\"primary refused, project not trusted\"": 1,
 			"\"primary refused (project not trusted) or not started\"": 1,
 			"\"primary disabled in config\"": 1,
+			"\"primary published no diagnostics\"": 1,
 			"\"binding_mismatch\"": 1,
 			"\"budget\"": 1,
 			"\", \"": 2,
@@ -790,7 +792,7 @@
 			"\"the marked file could not be read, so its suppressed rows fall back to the file-mtime retirement gate and the footer chip may under-count it\"": 1,
 			"\"widget-store\"": 1,
 			"`store-change listener threw: ${err instanceof Error ? err.message : String(err)}`": 1,
-			"\"error\"": 5,
+			"\"error\"": 6,
 			"\"warning\"": 6,
 			"\"missing\"": 1,
 			"\"stale\"": 2,
@@ -802,7 +804,7 @@
 			"` ${STALE_LINE_MARKER}`": 1,
 			"` ${d.stale ? dim(\"○\") : red(\"●\")} ${loc}${rule} `": 1,
 			"`${prefix}${msg}${staleTag}`": 1,
-			"\"blocking\"": 1,
+			"\"blocking\"": 2,
 			"\"⚠\"": 1,
 			"`${errors}E`": 3,
 			"`${warnings}W`": 4,
@@ -862,7 +864,7 @@
 			"`+${dropped}`": 2,
 			"\"?\"": 1,
 			"\"✎\"": 1,
-			"\"·\"": 2,
+			"\"·\"": 3,
 			"\"pending\"": 1,
 			"`${dotChar} ${linked}${countsStyled}`": 1,
 			"`\\x1b]8;;${uri}\\x1b\\\\${label}\\x1b]8;;\\x1b\\\\`": 1,
@@ -872,7 +874,14 @@
 			"`hide-timer repaint threw: ${err instanceof Error ? err.message : String(err)}`": 1,
 			"`└─ ${hidden} more line${hidden === 1 ? \"\" : \"s\"} (click to expand)`": 1,
 			"` ${dim(hint)}`": 1,
-			"` ${dim(\"└─ click to collapse\")}`": 1
+			"` ${dim(\"└─ click to collapse\")}`": 1,
+			"\"clear\"": 1,
+			"\"in-flight\"": 1,
+			"\"deferred\"": 1,
+			"\"(diagnostics are incomplete)\"": 1,
+			"\"deferred-servers\"": 1,
+			"`${foldedFindingIdentity({ ...d, message: d.message ?? \"\" })}@${d.line ?? \"?\"}`": 1,
+			"`${foldedFindingIdentity(d)}@${d.line ?? \"?\"}`": 2
 		}
 	},
 	"mcp/analyze-cli.ts": {
@@ -1331,7 +1340,11 @@
 			"`turn_end: delivery hold failed: ${cause}`": 1,
 			"`${countDrivenFileSet}::${ cappedBlockerText.size === 0 ? content : capTurnEndMessage( composedParts .map((part) => cappedBlockerText.has(part.raw) ? part.raw : part.text, ) .join(\"\\n\\n\"), holdPlan.heldCount, ) }`": 1,
 			"\"turn_end: duplicate findings detected (same session), suppressing re-prompt\"": 1,
-			"\"turn-end-findings\"": 1
+			"\"turn-end-findings\"": 1,
+			"`${observation.deferredServerIds.join(\", \")} deferred`": 1,
+			"`${observation.silentServerIds.join(\", \")} silent`": 1,
+			"`${incompleteParts.join(\", \")} (diagnostics are incomplete)`": 1,
+			"`${settledReason}: ${incompleteReason}`": 1
 		},
 		"neutral": {
 			"\"abort\"": 5,
@@ -1369,7 +1382,7 @@
 			"`capped after ${deliveryCount} deliveries with no re-run; hidden from the pi-lens footer, still listed by lens_diagnostics mode=all — re-run can still confirm`": 1,
 			"\"lens-guard\"": 8,
 			"`turn_end: ${files.length} modified file(s), scheduling LSP idle reset (${idleResetMs / 1000}s)`": 1,
-			"\"no-lsp\"": 1,
+			"\"no-lsp\"": 2,
 			"`turn_end: ${files.length} file(s) modified, cycles: ${turnState.turnCycles}/${turnState.maxCycles}, access: ${access}, owner: ${gateOwnerLabel}`": 1,
 			"\"turn_end: max cycles exceeded, clearing state and forcing through\"": 1,
 			"\"this-turn\"": 1,
@@ -1565,7 +1578,13 @@
 			"\"its latest write\"": 1,
 			"`Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\\n${policy.body}${note === undefined ? \"\" : `\\n ${note}`}`": 1,
 			"\"turn-end-demoted\"": 2,
-			"\"turn-end-replay\"": 1
+			"\"turn-end-replay\"": 1,
+			"\"clear\"": 1,
+			"\"keep\"": 2,
+			"`${pending.runnerId} failed (${result.failureKind ?? \"unknown\"})${result.failureMessage ? `: ${result.failureMessage}` : \"\"}`": 1,
+			"`${pending.runnerId} skipped${cause ? `: ${cause}` : \"\"}`": 1,
+			"`${pending.runnerId} reached no verdict${cause ? `: ${cause}` : \"\"}`": 1,
+			"\"deferred-servers\"": 1
 		}
 	},
 	"clients/runtime-tool-result.ts": {

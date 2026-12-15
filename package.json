@@ -1,6 +1,6 @@
 {
 	"name": "pi-lens",
-	"version": "4.6.1",
+	"version": "4.6.2",
 	"type": "module",
 	"description": "Real-time code feedback for pi — LSP, linters, formatters, type-checking, structural analysis & booboo",
 	"repository": {
@@ -204,6 +204,11 @@
 		"fsevents@2.3.3": false,
 		"protobufjs@7.6.6": true
 	},
+	"trustedDependencies": [
+		"@ast-grep/cli",
+		"esbuild",
+		"protobufjs"
+	],
 	"overrides": {
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"

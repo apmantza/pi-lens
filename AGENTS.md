@@ -353,6 +353,7 @@ entry's screen, or its first sentence when it has none.
 85. **Default-budget tree census:** Screen: does this case call a walker or read a binding one produced, and is its budget one of those two forms?
 86. **Turn-count wait for real I/O:** Screen: does the wait end on the event it waits for or on a real-clock deadline, never on a count?
 92. **Test double with a result shape the real producer never returns:** Screen: was the double's result shape copied from a real run of the producer, or driven through `tests/support/fake-child.ts`, or written by hand?
+96. **Gate that passes an outcome it never named:** Screen: list the outcomes this gate can see, including empty, missing, skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip though nobody named them?
 
 </important>
 
@@ -631,7 +632,7 @@ npm run test:unit                     serialized unit suite
 npm run test:integration              serialized integration suite
 npm run preflight                     local merge/preflight gates
 npm run check:lockfile                lockfile consistency, plus a libc field dropped against the lock a commit records (#5207)
-npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185)
+npm run check:allow-scripts           allowScripts policy vs the resolved lockfile (#1185), and trustedDependencies vs its approvals (#6187)
 npm run changelog:check               rollup check: fragment area and shape (.changelog/README.md); check-changelog-fragments.mjs runs it standalone
 npm run docs:rule-catalogs            regenerate rule catalogs
 npm run hygiene -- --dry-run          inspect worktree/process hygiene

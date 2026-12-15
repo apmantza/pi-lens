@@ -1,0 +1,573 @@
+// #6163: pure row classification for the `--lsp-budgets` smoke layer.
+//
+// The nightly used to prove each LSP server answered under a generous budget
+// (`serverCountReady > 0`). These classifiers judge the same servers at the
+// budgets users run with — read by the runner from the built wait policy and
+// dispatch ceilings, never copied here — so a warm clean edit that waits out
+// its whole budget (#6161), a finding path that loses a seeded finding
+// (#6162), and an auxiliary publish that arrives late or never each report
+// as a named row instead of passing silently.
+
+// A touch that resolves at or near its budget waited for a publish that never
+// came: the wall time equals the budget within a small slack for timer jitter.
+export const BUDGET_BURN_SLACK_MS = 50;
+
+export function isValidTiming(elapsedMs, budgetMs) {
+	return (
+		typeof elapsedMs === "number" &&
+		Number.isFinite(elapsedMs) &&
+		elapsedMs >= 0 &&
+		typeof budgetMs === "number" &&
+		Number.isFinite(budgetMs) &&
+		budgetMs > 0
+	);
+}
+
+export function isBudgetBurn(elapsedMs, budgetMs) {
+	if (!isValidTiming(elapsedMs, budgetMs)) return false;
+	return elapsedMs >= budgetMs - BUDGET_BURN_SLACK_MS;
+}
+
+/**
+ * The production diagnostics wait for one server: its strategy
+ * `aggregateWaitMs` capped by the dispatch runner's ceiling. `touchFile`
+ * applies the same min (the strategy caps the caller's ceiling), so the row
+ * budget is the wait a user edit actually pays.
+ */
+export function productionBudgetMs(strategyWaitMs, dispatchCeilingMs) {
+	const strategy = Number(strategyWaitMs);
+	const ceiling = Number(dispatchCeilingMs);
+	if (!Number.isFinite(strategy) || strategy <= 0) return ceiling;
+	if (!Number.isFinite(ceiling) || ceiling <= 0) return strategy;
+	return Math.min(strategy, ceiling);
+}
+
+function row(state, verdict, detail) {
+	return { state, verdict, detail };
+}
+
+/** (a) Warm clean edit at production budget. */
+export function classifyWarmClean({
+	elapsedMs,
+	budgetMs,
+	confirmed,
+	diagCount,
+}) {
+	if (!isValidTiming(elapsedMs, budgetMs)) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`warm clean edit received invalid timing (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		);
+	}
+	if (
+		typeof diagCount !== "number" ||
+		!Number.isFinite(diagCount) ||
+		diagCount < 0
+	) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`warm clean edit received invalid diagCount (${diagCount}) (invalid-timing)`,
+		);
+	}
+	if (!confirmed) {
+		return row(
+			"fail",
+			"unconfirmed",
+			`warm clean edit unconfirmed after ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	if (diagCount > 0) {
+		return row(
+			"fail",
+			"unexpected-findings",
+			`warm clean edit returned ${diagCount} diagnostic(s) in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	if (isBudgetBurn(elapsedMs, budgetMs)) {
+		return row(
+			"fail",
+			"budget-burn",
+			`warm clean edit waited out its budget: ${elapsedMs}ms of ${budgetMs}ms budget (budget-burn)`,
+		);
+	}
+	return row(
+		"pass",
+		"clean-in-budget",
+		`warm clean edit confirmed in ${elapsedMs}ms of ${budgetMs}ms budget`,
+	);
+}
+
+/**
+ * Harness ceiling rows (run 49394921505): the clean landing never read
+ * confirmed clean within its ceiling, or the per-server total ceiling was
+ * already spent before this cell ran. A landing that never lands is a
+ * harness/setup outcome (run 49412838944 triage): the judged clean edit
+ * would judge input the harness never established, so it records
+ * `setup-failed`, not a product failure counted against the server. A
+ * #6175 baseline entry still admits it as known-defect.
+ */
+export function classifyLandingUnconfirmed({ elapsedMs, ceilingMs, attempts }) {
+	return row(
+		"setup-failed",
+		"landing-unconfirmed",
+		`clean text never landed confirmed clean after ${attempts} touch(es) over ${elapsedMs}ms (landing ceiling ${ceilingMs}ms) (landing-unconfirmed)`,
+	);
+}
+
+export function classifyServerCeiling({ cell, elapsedMs, ceilingMs }) {
+	return row(
+		"fail",
+		"server-ceiling",
+		`${cell}: per-server ceiling already spent (${elapsedMs}ms of ${ceilingMs}ms) before this cell ran (server-ceiling)`,
+	);
+}
+
+/** (b) One finding path (edit / sweep) carrying a seeded known finding. */
+export function classifySeededPath({ pathCell, found, elapsedMs, budgetMs }) {
+	if (found) {
+		return row(
+			"pass",
+			"found",
+			`${pathCell} path returned the seeded finding in ${elapsedMs}ms (budget ${budgetMs}ms)`,
+		);
+	}
+	return row(
+		"fail",
+		"lost-path",
+		`${pathCell} path lost the seeded finding after ${elapsedMs}ms (budget ${budgetMs}ms) (lost-path)`,
+	);
+}
+
+/** (b) Turn end: delivered inline, collected late from pending coverage, or lost. */
+export function classifyTurnEndCell({ inlineFound, pendingCollected }) {
+	if (inlineFound) {
+		return row(
+			"pass",
+			"inline",
+			"turn-end: seeded finding already delivered inline on the edit path",
+		);
+	}
+	if (pendingCollected) {
+		return row(
+			"pass",
+			"collected-late",
+			"turn-end: seeded finding collected from pending coverage",
+		);
+	}
+	return row(
+		"fail",
+		"lost-path",
+		"turn-end: seeded finding neither delivered inline nor pending for collection (lost-path)",
+	);
+}
+
+/**
+ * Does `diags` carry the fixture's SEEDED diagnostic (not just any finding)?
+ * A fixture that declares `expectedMessage` or `expectMessageMatch` is
+ * matched on that text; `expectServerId` additionally requires a diag whose
+ * `serverId`/`source` names it when the diag carries one. Fixtures that
+ * declare neither pass on any finding, as before.
+ */
+export function seededDiagnosticFound(diags, fx = {}) {
+	if (!diags?.length) return false;
+	let pool = diags;
+	if (fx.expectServerId) {
+		// Only a structured serverId pins identity: LSP `source` spellings
+		// ("ts") are the server's own label, not the pi-lens server id.
+		const identified = pool.filter((d) => typeof d?.serverId === "string");
+		if (identified.length) {
+			pool = identified.filter((d) => d.serverId === fx.expectServerId);
+			if (!pool.length) return false;
+		}
+	}
+	if (typeof fx.expectDiagnosticCode === "string" && fx.expectDiagnosticCode) {
+		pool = pool.filter(
+			(d) =>
+				String(d?.code ?? "") === fx.expectDiagnosticCode ||
+				String(d?.rule ?? "") === fx.expectDiagnosticCode,
+		);
+		if (!pool.length) return false;
+	}
+	if (typeof fx.expectedMessage === "string" && fx.expectedMessage) {
+		return pool.some((d) =>
+			String(d?.message ?? "").includes(fx.expectedMessage),
+		);
+	}
+	if (typeof fx.expectMessageMatch === "string" && fx.expectMessageMatch) {
+		const re = new RegExp(fx.expectMessageMatch, "i");
+		return pool.some((d) => re.test(String(d?.message ?? "")));
+	}
+	return pool.length > 0;
+}
+
+/**
+ * Known-red baseline for the production-budget layer (#6161/#6162), in the
+ * phase grid's `knownRed` shape (#5949): keyed `<serverHint>|<cell>`, each
+ * entry names the verdict it admits and the open issue that owns it. A
+ * matching red reports `known-defect` (not a failure, not a pass); a pass
+ * under an entry reports `fail` (stale — remove the entry); a different
+ * verdict under an entry is a new red and fails. An entry marked
+ * `intermittent: true` is the exception: a pass reports the observed
+ * pass and keeps the entry, and a matching red still reports
+ * `known-defect`.
+ *
+ * Standing admission rule, applied to every row and re-derived from
+ * the completed budget-table runs each round (TRIAGE.md's per-row
+ * history table; a timed-out run with no table counts for neither side):
+ * a row that both passed and failed across those runs is
+ * `intermittent`; a row that failed in every run stays strict, so a
+ * real fix still forces its removal. Admit by that evidence, never
+ * per incident: a single pass under a strict row reclassifies it only
+ * because the same history shows earlier failures, and a row with no
+ * pass in any completed run never gains the mark.
+ */
+export const LSP_BUDGET_KNOWN_RED = {
+	"marksman|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6161 marksman warm-clean budget burn (fix in PR #6169)",
+	},
+	"marksman|sweep": {
+		verdict: "lost-path",
+		issue: "#6162 marksman sweep lost-path",
+	},
+	// #6164 triage (run 49384701349): the two rows whose measured shape matches
+	// a precise open issue exactly. Every other red from that run is either a
+	// harness fix in the same PR, an ENV skip, or a TBD shape named in
+	// TRIAGE.md until the orchestrator files its issue — no row enters this
+	// baseline without its number.
+	"typos (auxiliary)|auxiliary:typos": {
+		verdict: "over-budget",
+		issue: "#6013 typos auxiliary holds warm edits to its 1500 ms deadline",
+	},
+	"lua-language-server|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6125 lua silentOnClean drift (silent server, full-budget wait)",
+		// Budget-burn in runs 49384701349, 49412838944 and 49424876577,
+		// passed in 49431583032 (1416 ms of 2000 ms): intermittent by the
+		// standing rule in the header above.
+		intermittent: true,
+	},
+	// Run 49394921505 triage (round 4): issues now exist for the shapes the
+	// r3 triage left as TBD placeholders. The RUNNER-MARGIN rows stay OUT
+	// until a completed run shows whether they repeat (TRIAGE.md).
+	"typescript-language-server (nested rootMarkers)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"clangd|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"docker-langserver|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"fallow-lsp (auxiliary)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"lua-language-server|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"tinymist|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"cmake-language-server|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6162 sweep loses a finding the edit path returned (widened population)",
+	},
+	"rust-analyzer (cargo check)|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"rust-analyzer (cargo check)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"rust-analyzer (cargo check)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer cargo-check push lands after the touchFile pull answer (fix PR #6174)",
+	},
+	"fallow-lsp (auxiliary)|auxiliary:fallow": {
+		verdict: "lost-path",
+		issue: "#6173 fallow auxiliary finding misses its budget on a judged touch",
+	},
+	// Run 49412838944 triage (round 5): the same servers waited out their
+	// budget in both completed runs (49384701349, 49412838944), so the
+	// RUNNER-MARGIN rows are settled under #6175 — every warm-clean cell
+	// that reads unconfirmed, plus docker-official / Expert / cmake, whose
+	// clean text never lands within the landing ceiling and whose edit,
+	// sweep and turn-end cells lose the seeded finding at the same deadline.
+	// Run 49424876577: css, csharp and deno passed after burning in run
+	// 49412838944, so they carry `intermittent: true` below; terraform,
+	// cue, gleam and tinymist burned in every completed run and stay strict.
+	"vscode-css-language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 css warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	"terraform-ls|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 terraform-ls warm clean edit waits out its budget",
+	},
+	"CUE Language Server (cue lsp serve)|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 cue warm clean edit waits out its budget",
+	},
+	"csharp-ls|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 csharp warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	"gleam lsp|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 gleam warm clean edit waits out its budget",
+	},
+	"tinymist|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 tinymist warm clean edit waits out its budget",
+	},
+	"deno (alternate of typescript)|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 deno warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	// php passed runs 49384701349 and 49412838944 and burned in
+	// 49424876577 and 49431583032. Dart failed runs 49384701349,
+	// 49412838944 and 49424876577, then passed in 49431583032
+	// (907 ms of 1500 ms). By the standing rule in the header above,
+	// both are intermittent; neither is patched per incident.
+	"intelephense|warm-clean": {
+		verdict: "budget-burn",
+		issue: "#6175 php warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	"dart language-server|warm-clean": {
+		verdict: "unconfirmed",
+		issue: "#6175 dart warm clean edit waits out its budget",
+		intermittent: true,
+	},
+	"docker-language-server (official)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6175 docker-official clean text never lands in its landing ceiling",
+	},
+	"docker-language-server (official)|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official edit loses the seeded finding at the same deadline",
+	},
+	"docker-language-server (official)|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official sweep loses the seeded finding at the same deadline",
+	},
+	"docker-language-server (official)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6175 docker-official turn-end loses the seeded finding at the same deadline",
+	},
+	"Expert (alternate of ElixirLS)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue: "#6175 Expert clean text never lands in its landing ceiling",
+	},
+	"Expert (alternate of ElixirLS)|edit": {
+		verdict: "lost-path",
+		issue: "#6175 Expert edit loses the seeded finding at the same deadline",
+	},
+	"Expert (alternate of ElixirLS)|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6175 Expert turn-end loses the seeded finding at the same deadline",
+	},
+	"cmake-language-server|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue: "#6175 cmake clean text never lands in its landing ceiling",
+	},
+	"cmake-language-server|edit": {
+		verdict: "lost-path",
+		issue: "#6175 cmake edit loses the seeded finding at the same deadline",
+	},
+	"cmake-language-server|turn-end": {
+		verdict: "lost-path",
+		issue: "#6175 cmake turn-end loses the seeded finding at the same deadline",
+	},
+	// Run 49412838944 triage (round 5): plain rust-analyzer loses the seeded
+	// finding exactly as the cargo-check row does — its edit answer is
+	// instant/lost at the same #6094 shape, so it joins rust-borrow here.
+	"rust-analyzer|edit": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
+	},
+	"rust-analyzer|sweep": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
+	},
+	"rust-analyzer|turn-end": {
+		verdict: "lost-path",
+		issue:
+			"#6094 rust-analyzer push lands after the touchFile pull answer (plain rust row)",
+	},
+	// Run 49424876577 triage (round 6): both rust rows' clean texts never
+	// confirm clean within the 20 s landing ceiling on CI (12 touches over
+	// ~21.2 s), recorded as `setup-failed` by the harness. That is the
+	// #6094 late/progress-answer shape (fix PR #6174), so the warm-clean
+	// cell admits it as a known setup outcome; until #6174 lands the
+	// warm-clean cell cannot judge rust.
+	"rust-analyzer|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6094 rust-analyzer clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+	},
+	"rust-analyzer (cargo check)|warm-clean": {
+		verdict: "landing-unconfirmed",
+		issue:
+			"#6094 rust-analyzer (cargo check) clean text never lands in its landing ceiling (warm-clean cell cannot judge rust until #6174 lands)",
+	},
+};
+
+export function applyBudgetBaseline(verdict, entry) {
+	if (!entry || verdict.state === "skip") return verdict;
+	if (verdict.state === "pass") {
+		if (entry.intermittent) {
+			return {
+				...verdict,
+				detail: `${verdict.detail} (intermittent known-red passed this run; entry kept: ${entry.issue})`,
+			};
+		}
+		return {
+			state: "fail",
+			verdict: "stale-known-red",
+			detail: `now passes, so the known-red baseline entry is stale: remove it (${entry.issue}): ${verdict.detail}`,
+		};
+	}
+	if (verdict.verdict === entry.verdict) {
+		return {
+			...verdict,
+			state: "known-defect",
+			detail: `${verdict.detail} (known: ${entry.issue})`,
+		};
+	}
+	return {
+		...verdict,
+		state: "fail",
+		detail: `${verdict.detail} (baseline for this cell admits ${entry.verdict} via ${entry.issue}; this verdict is new)`,
+	};
+}
+
+/**
+ * #6164 F5: extract the leading owning issue number (`#NNN`) from a
+ * `LSP_BUDGET_KNOWN_RED` entry's `issue` field (ignoring any parenthetical PR
+ * reference such as `(fix in PR #6169)`).
+ */
+export function budgetBaselineOwningIssue(entry) {
+	if (typeof entry?.issue !== "string") return null;
+	const match = /^#(\d+)\b/.exec(entry.issue.trim());
+	return match ? Number(match[1]) : null;
+}
+
+/** Sorted unique owning issue numbers cited across `LSP_BUDGET_KNOWN_RED`. */
+export function budgetBaselineCitedIssues(baseline = LSP_BUDGET_KNOWN_RED) {
+	const seen = new Set();
+	for (const entry of Object.values(baseline)) {
+		const num = budgetBaselineOwningIssue(entry);
+		if (num !== null) seen.add(num);
+	}
+	return [...seen].sort((a, b) => a - b);
+}
+
+/**
+ * #6164 F5: fail-closed check of `LSP_BUDGET_KNOWN_RED` entries against live
+ * GitHub issue states. Every entry (strict AND `intermittent: true`) must name
+ * a leading `#NNN` issue whose live state is `"OPEN"`. A `"CLOSED"`, missing,
+ * or unrecognized state reports a problem so fixed issues stop masking.
+ */
+export function budgetBaselineIssueProblems(
+	baseline = LSP_BUDGET_KNOWN_RED,
+	issueStates = new Map(),
+) {
+	const problems = [];
+	const readState = (num) =>
+		issueStates instanceof Map
+			? issueStates.get(num)
+			: issueStates?.[String(num)];
+	for (const [key, entry] of Object.entries(baseline)) {
+		const num = budgetBaselineOwningIssue(entry);
+		if (num === null) {
+			problems.push(
+				`${key}: missing leading #NNN owning issue in ${JSON.stringify(entry?.issue ?? "")}`,
+			);
+			continue;
+		}
+		const state = readState(num);
+		if (state === "OPEN") continue;
+		if (state === "CLOSED") {
+			problems.push(
+				`${key}: owning issue #${num} is CLOSED — remove stale baseline entry (${entry.issue})`,
+			);
+		} else {
+			problems.push(
+				`${key}: owning issue #${num} live state is ${JSON.stringify(state)} (expected OPEN)`,
+			);
+		}
+	}
+	return problems;
+}
+
+/** (c) Auxiliary server: seeded finding within the auxiliary budget, one touch. */
+export function classifyAuxiliaryPublish({
+	found,
+	elapsedMs,
+	budgetMs,
+	available,
+}) {
+	if (available === false) {
+		return row(
+			"skip",
+			"unavailable",
+			"auxiliary server unavailable (tool not installed; kept distinct from a lost finding)",
+		);
+	}
+	if (!found) {
+		return row(
+			"fail",
+			"lost-path",
+			`auxiliary seeded finding did not arrive within ${budgetMs}ms (after ${elapsedMs}ms) (lost-path)`,
+		);
+	}
+	if (!isValidTiming(elapsedMs, budgetMs)) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`auxiliary seeded finding received invalid timing (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		);
+	}
+	if (elapsedMs > budgetMs) {
+		return row(
+			"fail",
+			"over-budget",
+			`auxiliary seeded finding arrived after its budget: ${elapsedMs}ms of ${budgetMs}ms (over-budget)`,
+		);
+	}
+	return row(
+		"pass",
+		"in-budget",
+		`auxiliary seeded finding arrived in ${elapsedMs}ms of ${budgetMs}ms budget`,
+	);
+}

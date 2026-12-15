@@ -101,14 +101,34 @@ describe("#1253 — warm-attach serves the touch confirmation", () => {
 	it("carries confirmation:'confirmed' for a confirmed clean touch", async () => {
 		// The marksman shape: a clean file, nothing published, but the touch's
 		// silent-clean gate confirmed it.
-		touchFile.mockResolvedValue({ diags: [], confirmation: "confirmed" });
+		touchFile.mockResolvedValue({
+			diags: [],
+			confirmation: "confirmed",
+			primaryAnswered: true,
+		});
 
 		const result = await serve();
 
 		expect(result.confirmation).toBe("confirmed");
+		// #6083: the shared primary-answer verdict crosses beside it.
+		expect(result.primaryAnswered).toBe(true);
 		expect(result.diagnostics).toEqual([]);
 		expect(result.inconclusive).toBe(false);
 		expect(result.fresh).toBe(true);
+	});
+
+	it("carries primaryAnswered:false for an unpublished custom primary (#6083)", async () => {
+		touchFile.mockResolvedValue({
+			diags: [],
+			primaryAnswered: false,
+			diagnosticsUnsupportedServerIds: ["dexter"],
+		});
+
+		const result = await serve();
+
+		expect(result.primaryAnswered).toBe(false);
+		expect("confirmation" in result).toBe(false);
+		expect(result.inconclusive).toBe(false);
 	});
 
 	it("OMITS the key (not undefined) when the touch was not confirmed", async () => {

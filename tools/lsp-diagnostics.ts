@@ -76,7 +76,7 @@ import {
 	hashDiagnosticContent,
 	PRIMARY_UNAVAILABLE_CAUSE,
 	primaryUnavailableCause,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 	warmAnswerBinding,
 	type DiagnosticBinding,
@@ -935,8 +935,19 @@ type DiagnosticsCollectionResult = {
 	 * honest.
 	 */
 	unconfirmedServerIds: readonly string[];
-	/** Custom push-only servers that have not published (unconfirmed, #5128). */
-	diagnosticsUnsupportedServerIds: readonly string[];
+	/**
+	 * #6083: did the primary answer this read? The touch's own shared
+	 * verdict (`touchPrimaryAnswered`), carried here so no verdict below
+	 * re-reads `diagnosticsUnsupportedServerIds` or `confirmation`.
+	 */
+	primaryAnswered: boolean;
+	/**
+	 * A custom server with no pull provider has not published (unconfirmed,
+	 * #5128) — the CAUSE label for the one rendering sentence and the
+	 * verdict's `unanswered: false` distinction, derived once at collect
+	 * from the touch's ids. Verdicts read `primaryAnswered`.
+	 */
+	primaryDiagnosticsUnsupported: boolean;
 	/**
 	 * #4322: the file has a language server, but the touch acquired only
 	 * auxiliaries (`inconclusiveReason: "primary-unavailable"`). Whatever the
@@ -1038,7 +1049,8 @@ async function collectDiagnosticsForFile(
 				timedOut: false,
 				answer: "none",
 				unconfirmedServerIds: [],
-				diagnosticsUnsupportedServerIds: [],
+				primaryAnswered: false,
+				primaryDiagnosticsUnsupported: false,
 				content,
 				tooLargeReason: reason,
 			};
@@ -1093,14 +1105,17 @@ async function collectDiagnosticsForFile(
 					// judged silence, or on a lapsed wait its gate does not retire
 					// (#6026 owns that last path), so a confirmed kind is the
 					// incumbent's word, not proof of a publication.
-					answer: touchCompletedConfirmationPolicy(attached.response)
-						? "trusted"
-						: "none",
+					answer: touchPrimaryAnswered(attached.response) ? "trusted" : "none",
 					// #1470: the incumbent's narrowed verdict, carried as an explicit DTO
 					// field across the socket. An older incumbent omits it → empty → the
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
-					diagnosticsUnsupportedServerIds: [],
+					// #6083: the incumbent's verdict crosses the socket;
+					// ids never do, so the cause label derives from the
+					// verdict field as the local branch does (F3).
+					primaryAnswered: touchPrimaryAnswered(answer),
+					primaryDiagnosticsUnsupported:
+						answer.primaryAnswered === false && answer.inconclusive !== true,
 					...(answer.skipReason !== undefined && {
 						skipReason: answer.skipReason,
 					}),
@@ -1192,7 +1207,7 @@ async function collectDiagnosticsForFile(
 	// confirmation path (TypeScript's sync fallback included); an all-scope
 	// TypeScript touch can settle on the aggregate silent-clean gate without
 	// it, so its primary is checked again (`resolvePrimaryVerdict`).
-	const answer: PrimaryAnswer = !touchCompletedConfirmationPolicy(touched)
+	const answer: PrimaryAnswer = !touchPrimaryAnswered(touched)
 		? "none"
 		: serverScope === "primary" || primaryServerId(absPath) !== "typescript"
 			? "trusted"
@@ -1219,8 +1234,15 @@ async function collectDiagnosticsForFile(
 		// the getDiagnostics fallback never reports one, which is honest — that
 		// path claims no confirmation at all.
 		unconfirmedServerIds: touchCoverageGap(touched),
-		diagnosticsUnsupportedServerIds:
-			touched?.diagnosticsUnsupportedServerIds ?? [],
+		primaryAnswered: touchPrimaryAnswered(touched),
+		// #6083: the cause label. The producer's unsupported ids, or its
+		// explicit `primaryAnswered: false` on a completed (non-inconclusive)
+		// touch — the warm-shaped touch whose ids never crossed. A touch
+		// that merely carries no confirmation is no-cause: it stays the
+		// `unanswered` read below, whose rows write no footer row.
+		primaryDiagnosticsUnsupported:
+			(touched?.diagnosticsUnsupportedServerIds ?? []).length > 0 ||
+			(touched?.primaryAnswered === false && touched.inconclusive !== true),
 		content,
 		binding,
 	};
@@ -1372,7 +1394,7 @@ async function resolvePrimaryVerdict(
 		| "timedOut"
 		| "skipReason"
 		| "primaryUnavailable"
-		| "diagnosticsUnsupportedServerIds"
+		| "primaryDiagnosticsUnsupported"
 	>,
 	lspService: NonNullable<ReturnType<typeof getLSPService>>,
 ): Promise<{
@@ -1395,7 +1417,7 @@ async function resolvePrimaryVerdict(
 		unanswered,
 	});
 	if (
-		collected.diagnosticsUnsupportedServerIds.length > 0 ||
+		collected.primaryDiagnosticsUnsupported ||
 		collected.skipReason !== undefined ||
 		collected.primaryUnavailable !== undefined ||
 		// #570: a timed-out priming check is never a confirmed answer; its
@@ -1921,7 +1943,8 @@ async function collectFileDiagnosticResult(
 		timedOut,
 		serverNotReady,
 		unconfirmedServerIds,
-		diagnosticsUnsupportedServerIds,
+		primaryAnswered,
+		primaryDiagnosticsUnsupported,
 		content: collectedContent,
 		binding,
 		tooLargeReason,
@@ -2037,7 +2060,8 @@ async function collectFileDiagnosticResult(
 		cacheCtx &&
 		scopeKey !== undefined &&
 		confirmation !== "unconfirmed" &&
-		diagnosticsUnsupportedServerIds.length === 0 &&
+		primaryAnswered &&
+		!primaryDiagnosticsUnsupported &&
 		unconfirmedServerIds.length === 0
 	) {
 		// #3088: the entry records the INLINE-suppressed set, never the
@@ -2151,7 +2175,7 @@ async function runFileDiagnostics(
 		timedOut,
 		serverNotReady,
 		unconfirmedServerIds,
-		diagnosticsUnsupportedServerIds,
+		primaryDiagnosticsUnsupported,
 		content: collectedContent,
 		binding,
 		tooLargeReason,
@@ -2301,7 +2325,7 @@ async function runFileDiagnostics(
 		if (skipReason !== undefined) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — ${SKIP_REASON_PHRASE[skipReason]}. NOT the same as 0 diagnostics.`;
 		}
-		if (diagnosticsUnsupportedServerIds.length > 0) {
+		if (primaryDiagnosticsUnsupported) {
 			return `Primary LSP${primaryId ? ` (${primaryId})` : ""}: unconfirmed — a custom server with no pull provider has not published diagnostics yet. NOT the same as 0 diagnostics; it is checked again once the server publishes.`;
 		}
 		// #5487: the server said why it gave no verdict; it did not time out.

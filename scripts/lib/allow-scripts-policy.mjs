@@ -217,6 +217,89 @@ export function checkAllowScriptsPolicy(pkg, lock, { readPhases } = {}) {
 	return problems;
 }
 
+/**
+ * Bun counterpart of the policy (#6187). Bun never reads `allowScripts`: it
+ * runs a dependency's lifecycle script only when the install root lists the
+ * package name in `trustedDependencies`. A git install of pi-lens makes this
+ * package the root, so the two fields must name the same packages: exactly
+ * those with an approving (`true`) entry. The field must be present (`[]` when
+ * nothing is approved): without it Bun falls back to its default trusted list.
+ * A name approved for one version and skipped for another cannot be expressed
+ * by name, so it is reported instead of compared.
+ */
+export function checkBunTrustPolicy(pkg) {
+	const problems = [];
+	const add = (kind, subject, message, remediation) =>
+		problems.push({ kind, subject, message, remediation });
+
+	const trusted = pkg?.trustedDependencies;
+	if (
+		trusted !== undefined &&
+		!(Array.isArray(trusted) && trusted.every((n) => typeof n === "string"))
+	) {
+		add(
+			"invalid-policy",
+			"trustedDependencies",
+			"package.json trustedDependencies must be an array of package names",
+			'Rewrite it as ["name", ...], listing each package allowScripts approves.',
+		);
+		return problems;
+	}
+	const policy = isJsonObject(pkg?.allowScripts) ? pkg.allowScripts : {};
+	const namesWith = (decision) =>
+		new Set(
+			Object.entries(policy)
+				.filter(([, value]) => value === decision)
+				.map(([key]) => splitPolicyKey(key).name),
+		);
+	const skipped = namesWith(false);
+	const mixed = new Set([...namesWith(true)].filter((n) => skipped.has(n)));
+	const approved = new Set([...namesWith(true)].filter((n) => !mixed.has(n)));
+	if (trusted === undefined) {
+		const names = JSON.stringify([...approved].sort());
+		add(
+			"bun-trust-absent",
+			"trustedDependencies",
+			"package.json has no trustedDependencies, so Bun falls back to its default trusted list and can run scripts allowScripts never approved",
+			`Add "trustedDependencies": ${names} to package.json (an empty list when nothing is approved).`,
+		);
+	}
+	for (const name of [...mixed].sort()) {
+		const versions = Object.entries(policy)
+			.filter(([key]) => splitPolicyKey(key).name === name)
+			.map(([key, value]) => `${key}: ${value}`)
+			.sort()
+			.join(", ");
+		add(
+			"bun-trust-mixed",
+			name,
+			`allowScripts approves some versions of ${name} and skips others (${versions}); Bun trusts by name, so it cannot follow that`,
+			`Decide ${name} the same way for every version in allowScripts, then list it in trustedDependencies only if approved.`,
+		);
+	}
+	if (trusted === undefined) return problems;
+	const listed = new Set(trusted);
+	for (const name of [...approved].sort()) {
+		if (listed.has(name)) continue;
+		add(
+			"bun-trust-missing",
+			name,
+			`allowScripts approves ${name} but trustedDependencies does not list it, so Bun installs skip its script`,
+			`Add "${name}" to package.json trustedDependencies.`,
+		);
+	}
+	for (const name of [...listed].sort()) {
+		if (approved.has(name) || mixed.has(name)) continue;
+		add(
+			"bun-trust-unapproved",
+			name,
+			`trustedDependencies lists ${name}, which allowScripts does not approve, so Bun runs a script npm skips`,
+			`Remove "${name}" from trustedDependencies, or review its script and approve it in allowScripts.`,
+		);
+	}
+	return problems;
+}
+
 /** The report CI and `npm run check:allow-scripts` print on failure. */
 export function formatAllowScriptsProblems(problems) {
 	const lines = [

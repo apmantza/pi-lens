@@ -10,6 +10,7 @@ import {
 	hashDiagnosticContent,
 	primaryUnavailableCause,
 	PRIMARY_UNAVAILABLE_CAUSE,
+	touchPrimaryAnswered,
 } from "../../../clients/lsp/diagnostic-binding.js";
 
 const tmpDirs: string[] = [];
@@ -48,6 +49,31 @@ describe("#1095 diagnostic-binding — bindingStateLabel", () => {
 		expect(bindingStateLabel(true)).toBe("bound");
 		expect(bindingStateLabel(false)).toBe("mismatch");
 		expect(bindingStateLabel("unknown")).toBe("unknown");
+	});
+});
+
+describe("#6083 touchPrimaryAnswered — the one shared primary-answer verdict", () => {
+	it("the producer field wins over a confirmation a double also carries", () => {
+		expect(
+			touchPrimaryAnswered({
+				primaryAnswered: false,
+				confirmation: "confirmed",
+			}),
+		).toBe(false);
+		expect(touchPrimaryAnswered({ primaryAnswered: true })).toBe(true);
+	});
+
+	it("falls back to the confirmation policy for a result with no field (older incumbent, legacy double)", () => {
+		expect(touchPrimaryAnswered({ confirmation: "confirmed" })).toBe(true);
+		expect(touchPrimaryAnswered({ confirmation: "partial" })).toBe(true);
+	});
+
+	it("reads no answer from a result that says neither", () => {
+		expect(touchPrimaryAnswered({})).toBe(false);
+		expect(touchPrimaryAnswered(undefined)).toBe(false);
+		expect(
+			touchPrimaryAnswered({ diagnosticsUnsupportedServerIds: ["dexter"] }),
+		).toBe(false);
 	});
 });
 
