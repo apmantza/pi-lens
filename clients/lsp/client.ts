@@ -6834,7 +6834,15 @@ async function sendDocumentChange(
 			coalescedCount,
 			contentHash,
 		);
-	if (saved && changeSent)
+	// #6173: a `rescansOnSave` server publishes its answer to a didChange only
+	// when a didSave follows it (fallow-lsp 3.37.0 measured: didChange silent,
+	// didSave publishes at the current version). pi-lens only ever sends bytes
+	// read from disk, so the save after a landed change states nothing false;
+	// `sendDidSave` still gates on negotiated save options, so a trait row
+	// whose server declared none (zizmor's dynamic registration) stays inert.
+	const rescansOnSave =
+		getStrategy(state.serverId, state.launchVariant).rescansOnSave === true;
+	if ((saved || rescansOnSave) && changeSent)
 		await sendDidSave(state, normalizedPath, uri, content);
 	return changeSent;
 }
@@ -9080,6 +9088,12 @@ export async function createLSPClient(options: {
 	);
 	state.saveOptions = negotiateSaveOptions(
 		(initResult as { capabilities?: unknown })?.capabilities,
+		{
+			// #6173: a measured `rescansOnSave` row (fallow) declares its save
+			// through the strategy trait when its bare-number sync shape cannot.
+			rescansOnSave:
+				getStrategy(state.serverId, state.launchVariant).rescansOnSave === true,
+		},
 	);
 	state.rawCapabilityKeys = Object.keys(
 		(initResult as { capabilities?: Record<string, unknown> })?.capabilities ??

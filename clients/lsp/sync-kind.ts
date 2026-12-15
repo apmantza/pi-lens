@@ -71,12 +71,29 @@ export interface TextDocumentSaveOptions {
 	includeText: boolean;
 }
 
+export interface NegotiateSaveOptionsTraits {
+	/**
+	 * #6173: the server's wait-strategy row says a `didSave` makes it scan
+	 * and publish again (`rescansOnSave`, clients/lsp/wait-policy/
+	 * strategies.ts), measured against the real binary. Only the legacy
+	 * bare-number shape gets the override: that shape cannot express save
+	 * options at all, so the measured trait is the server's only way to
+	 * declare one. The object shape CAN express it, so an omitted or
+	 * refused `save` there still fails closed.
+	 */
+	readonly rescansOnSave?: boolean | undefined;
+}
+
 export function negotiateSaveOptions(
 	serverCapabilities: unknown,
+	traits?: NegotiateSaveOptionsTraits,
 ): TextDocumentSaveOptions | undefined {
 	const sync = (
 		serverCapabilities as { textDocumentSync?: unknown } | null | undefined
 	)?.textDocumentSync;
+	if (isSyncKind(sync)) {
+		return traits?.rescansOnSave === true ? { includeText: false } : undefined;
+	}
 	if (!sync || typeof sync !== "object") return undefined;
 	const save = (sync as { save?: unknown }).save;
 	if (save === true) return { includeText: false };

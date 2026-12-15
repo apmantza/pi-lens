@@ -110,6 +110,35 @@ describe("negotiateSaveOptions — the `save` half of textDocumentSync (#3405)",
 		).toBeUndefined();
 	});
 
+	// #6173: fallow-lsp advertises the bare number `1` yet rescans only on
+	// didSave (measured: didChange never publishes, didSave publishes at the
+	// current version in 577-600 ms). The strategy trait is the measured
+	// evidence that this shape's server does take a save, so negotiation
+	// honours it for that shape only; every other shape keeps upstream's rule.
+	it("honours the rescansOnSave trait for the bare-number sync shape (#6173)", () => {
+		expect(
+			negotiateSaveOptions({ textDocumentSync: 1 }, { rescansOnSave: true }),
+		).toEqual({ includeText: false });
+		expect(negotiateSaveOptions({ textDocumentSync: 1 })).toBeUndefined();
+		expect(
+			negotiateSaveOptions({ textDocumentSync: 1 }, { rescansOnSave: false }),
+		).toBeUndefined();
+		// An explicit refusal still refuses, trait or not.
+		expect(
+			negotiateSaveOptions(
+				{ textDocumentSync: { save: false } },
+				{ rescansOnSave: true },
+			),
+		).toBeUndefined();
+		// The object shape can express save and omitted it: no override.
+		expect(
+			negotiateSaveOptions(
+				{ textDocumentSync: { openClose: true, change: 1 } },
+				{ rescansOnSave: true },
+			),
+		).toBeUndefined();
+	});
+
 	it("treats the legacy numeric textDocumentSync shape as declaring no save", () => {
 		// Pre-3.0 servers answer with the bare change kind; it carries no save
 		// field, so per upstream the notification must not be sent.
@@ -717,6 +746,114 @@ describe("didSave through the real createLSPClient init path (#3405)", () => {
 			await recorder.until("textDocument/didOpen");
 			// A reply issued after the notify proves the server drained it, so the
 			// absent publish below is evidence, not a race.
+			await client.pingLiveness?.(5000);
+			expect(recorder.methods).not.toContain("textDocument/didSave");
+			expect(client.getDiagnostics(filePath)).toEqual([]);
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 15_000);
+
+	// #6173: the fallow shape end to end — bare-number sync (no save options
+	// expressible), publishes only from its didSave branch, and the touching
+	// caller declares no save (the dispatch runner's auxiliary touch does
+	// not set `saved`). The `rescansOnSave` strategy trait on the `fallow`
+	// row is what makes the client send the save after the didChange, so the
+	// changed-bytes touch reads the finding instead of timing out partial.
+	it("reads the bare-number save-only server's diagnostics after a changed touch (#6173)", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_SYNC_BARE_NUMBER: "1",
+				FAKE_LSP_PUBLISH_ON_SAVE: "1",
+				FAKE_LSP_ECHO_DID_SAVE: "1",
+				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "fallow",
+			process: proc,
+			root: process.cwd(),
+		});
+		try {
+			const recorder = notifyRecorder(client);
+			const filePath = path.join(os.tmpdir(), "pi-lens-did-save-6173.ts");
+			expect(client.getSaveOptions?.()).toEqual({ includeText: false });
+			// Warm touch, not a save: the fixture publishes nothing yet.
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await recorder.until("textDocument/didOpen");
+			expect(recorder.saves).toEqual([]);
+			// The judged touch: changed bytes, still no `saved` declaration.
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await recorder.untilSave();
+			await client.waitForDiagnostics(filePath, 5000);
+			expect(client.getDiagnostics(filePath).map((d) => d.code)).toEqual([
+				"P3405",
+			]);
+			expect(recorder.methods).toContain("textDocument/didChange");
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 15_000);
+
+	// The trait gate's other direction: the same bare-number shape under an
+	// unmarked server id receives no save and reads no save-only finding.
+	it("sends no didSave to the bare-number shape under an unmarked server id (#6173)", async () => {
+		const proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: {
+				...process.env,
+				FAKE_LSP_SYNC_BARE_NUMBER: "1",
+				FAKE_LSP_PUBLISH_ON_SAVE: "1",
+				FAKE_LSP_ECHO_DID_SAVE: "1",
+				FAKE_LSP_ECHO_NOTIFY_METHODS: "1",
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			},
+		});
+		const client = await createLSPClient({
+			serverId: "fake-bare-6173",
+			process: proc,
+			root: process.cwd(),
+		});
+		try {
+			const recorder = notifyRecorder(client);
+			const filePath = path.join(os.tmpdir(), "pi-lens-did-save-6173-none.ts");
+			expect(client.getSaveOptions?.()).toBeUndefined();
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await client.notify.open(
+				filePath,
+				"const x = 1;\n\n",
+				"typescript",
+				undefined,
+				true,
+				false,
+			);
+			await recorder.until("textDocument/didChange");
 			await client.pingLiveness?.(5000);
 			expect(recorder.methods).not.toContain("textDocument/didSave");
 			expect(client.getDiagnostics(filePath)).toEqual([]);

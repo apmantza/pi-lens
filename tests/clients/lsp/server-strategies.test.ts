@@ -95,6 +95,19 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 	// records a publish. (fsharp left this list in #6050: its reason was a
 	// missing initialization option, #5916, and with it the publish lands at
 	// about 2 s, see below.)
+	// #6173: fallow-lsp publishes only on open and on didSave, never on
+	// didChange (raw probe: didChange silent 3 s, didSave publishes at the
+	// current version in 577-600 ms). Its row moves exactly one field off
+	// the default: `rescansOnSave`, which both honours save negotiation for
+	// its bare-number sync shape and sends the save after a didChange.
+	it("marks fallow rescansOnSave and no other field (#6173)", () => {
+		expect(getStrategy("fallow")).toEqual({
+			...defaults,
+			seedFirstPush: true,
+			rescansOnSave: true,
+		});
+	});
+
 	it("gives expert/vue no strategy entry at all", () => {
 		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);

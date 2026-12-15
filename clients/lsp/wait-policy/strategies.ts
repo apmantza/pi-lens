@@ -484,6 +484,27 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// `did_close` always publishes an empty, version-less set.
 			publishesOnClose: true,
 		},
+		// fallow (dead-code scanner, auxiliary LSP #6173). Push-only. Measured
+		// against fallow-lsp 3.37.0 over raw stdio and through the production
+		// touch seam: it publishes on first open and on `didSave` only, never
+		// on `didChange` (identical, newline-only and semantic changes all
+		// silent for 3 s; close+reopen silent 3.5 s), and a `didSave` publishes
+		// at the current version 577-600 ms later. It advertises the bare-
+		// number sync shape (`textDocumentSync: 1`), which carries no save
+		// options, so `negotiateSaveOptions` honours this trait for that shape
+		// (sync-kind.ts) and the client sends the save after a didChange.
+		// seedFirstPush: the open publish already carries the complete set
+		// (one `unused-export` finding, version 1, in the raw probe).
+		// aggregateWaitMs stays at the 1500 default: the measured save-to-
+		// publish latency fits inside it with margin.
+		fallow: {
+			seedFirstPush: true,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			rescansOnSave: true,
+		},
 		// marksman (Markdown LSP, #274). Push-based; native binary so the per-file
 		// parse is fast, but its value is CROSS-file (broken intra-repo links,
 		// missing anchors/heading refs) which needs the workspace index — so the

@@ -268,6 +268,7 @@ export const DEFAULT_REPLY_ORDERING: LspReplyOrdering = "unmeasured";
  * behaviour a probe re-measures.
  */
 export const STRATEGY_TABLE_TRAITS = [
+	"rescansOnSave",
 	"silentOnClean",
 	"emptyFirstPublish",
 	"diagnosticsFence",
