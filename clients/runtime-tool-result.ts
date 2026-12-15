@@ -1669,6 +1669,8 @@ function publishInlineVerdict(args: {
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
 								readAtMs: result.analysisReadAtMs,
+								observed: result.reobservedBlockerDiagnostics,
+								anchor: result.analysisAnchor,
 							},
 						),
 					) ?? false,

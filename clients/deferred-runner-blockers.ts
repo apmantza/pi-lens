@@ -230,8 +230,7 @@ export function recordDeferredRunnerBlockers(
 		// #4943: the producing write's session, stamped by the dispatch.
 		pending.sessionId,
 	);
-	// Same recompute every recording seam does: the latch re-derives from the map.
-	if (recorded > 0) runtime.updateGitGuardStatus(false, "");
+	// The gate reads the store when it asks (#5999), so it sees this record.
 	return recorded;
 }
 
@@ -391,7 +390,6 @@ export function retireSettledRunnerBlockers(
 			unconfirmedServerIds: obs.unconfirmedServerIds,
 		}),
 	});
-	if (retired > 0) runtime.updateGitGuardStatus(false, "");
 	return retired;
 }
 

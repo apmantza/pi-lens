@@ -804,8 +804,10 @@ export type DegradationKind =
 	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
 	 * kept as a blocker because pi-lens could not tell whether its file changed:
 	 * a stat failed with something other than a missing path (EACCES), or the
-	 * record carries no read stamp. Subject is the file's map key; once per file
-	 * per session, since every read of the store asks again.
+	 * record carries no read stamp. #5967 N4: the footer's rows for the file
+	 * are kept on the same stat failure (`reconcileStaleWidgetFiles`) and leave
+	 * the same record. Subject is the file's map key; once per file per
+	 * session, since every read of the store asks again.
 	 */
 	| "inline-blocker-freshness-unknown"
 	/**

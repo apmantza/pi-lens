@@ -4814,10 +4814,16 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		return s;
 	};
 
-	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate", async () => {
+	// D1 of #5999 (S4): the first commit after the outside edit is refused once
+	// and names the re-check; the next one retires the record and commits.
+	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate after one refusal", async () => {
 		const s = await heldAfterInconclusiveRecheck("s1g", "src/s1-gate.ts");
 		expect(await s.commitBlocked()).toBe(true);
 		editOutside(s.target, V_FIXED);
+		expect(await s.commitReason()).toContain(
+			"changed outside pi-lens after pi-lens recorded a blocker in it",
+		);
+		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(0);
 		expect(await s.commitReason()).toBe("");
 		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(1);
 		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);

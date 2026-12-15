@@ -893,7 +893,7 @@ export function createLensDiagnosticsTool(
 			if (sessionRuntime) {
 				for (const retired of sessionRuntime.retireInlineBlockersChangedOnDisk({
 					sessionId: ctx.sessionManager?.getSessionId?.(),
-				})) {
+				}).retired) {
 					// The write that recorded the blocker persisted it in the
 					// project root's guard record (`turnStateCwd`), which this read's
 					// cwd need not be (PR #5948 review CR3).

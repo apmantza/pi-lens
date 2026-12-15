@@ -18,7 +18,8 @@ import { WriteOrderingGuard } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
 import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
-import { freshnessFromMtime } from "./freshness.js";
+import { freshnessFromMtime, statFindingPath } from "./freshness.js";
+import { recordBlockerFreshnessUnknown } from "./blocker-ledger.js";
 import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
@@ -2137,7 +2138,17 @@ export async function reconcileStaleWidgetFiles(
 			try {
 				mtimeMs = (await stat(rec.filePath)).mtimeMs;
 			} catch {
-				return { mapKey, action: "missing" as const }; // deleted / unreadable → drop
+				// none: a gone path is the drop itself, not a failure; every other
+				// stat failure leaves the once-per-file record below.
+				// #5967 N4: only a path that is gone drops. A stat that fails
+				// otherwise (EACCES) cannot tell gone from present, so the rows
+				// stay, as the inline record and the commit gate keep theirs
+				// (`statFindingPath` owns the classification), with the same
+				// once-per-file record.
+				if (statFindingPath(rec.filePath).state === "missing")
+					return { mapKey, action: "missing" as const };
+				recordBlockerFreshnessUnknown(rec.filePath);
+				return { mapKey, action: "keep" as const };
 			}
 			// A clean record (no findings) has no per-entry stamps to consult —
 			// gate it on the record's own `touchedAt` exactly as before, so a ✓

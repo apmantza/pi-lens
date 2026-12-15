@@ -461,6 +461,7 @@ owner to call and extend even where its concern also appears under
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
 | Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`) | A local "was the scope checked" decision beside the producer. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
+| Inline-blocker record rules (BlockerLedger; the records live on `RuntimeCoordinator`) | `clients/blocker-ledger.ts` (`gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or an own-file changed-on-disk judge outside `outsideChangeOf`. |
 
 ### LSP
 
@@ -526,7 +527,7 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
 - Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
 - Disk-change and writer-route fan-out: competing recorders; routes still record through their own chain or not at all (audit-seams, audit-writer-route).
-- Commit-gate verdict: two competing answers; the record-memo verdict and the staged read (compensating-audit; record-memo side is an open spike).
+- Commit-gate verdict: the staged read does not cover the record (a commit that does not carry the blocked file, an error at an unchanged line, a line equal to HEAD's), so both stay; the inline records' view is the BlockerLedger's, and what is still open is the store move, session identity and scanner entries (compensating-audit).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
 - Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).
 - Read-guard staleness and authorship: three competing verdicts for one question, and the authorship policy itself is an open maintainer decision (compensating-audit).

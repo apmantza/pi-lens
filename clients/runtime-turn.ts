@@ -30,7 +30,6 @@ import {
 	logCarriedDrops,
 	mergeGitGuardTestFailure,
 	readTurnEndGuardRecord,
-	resyncGitGuardAfterInlinePolicy,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
 	type BlockerPartition,
@@ -1167,7 +1166,7 @@ function formatWriteOrdinal(n: number): string {
  * #4698: the commit-gate latch's own re-judge on a turn that wrote no file.
  *
  * The latch is reconciled with the turn-end disposition policy
- * (`resyncGitGuardAfterInlinePolicy`) at the point a file's post-policy
+ * (`applyInlineBlockerPolicyVerdicts`) at the point a file's post-policy
  * survivor set is final, and that point sits strictly BELOW the
  * `files.length === 0` early return: a `lens_diagnostic_mark` made on a turn
  * that wrote nothing took effect — the PULL surfaces that honour a mark
@@ -1242,9 +1241,9 @@ function resyncCommitGateForReadOnlyTurn(args: {
 	// reconciled away is not this pass's to move, and there is nothing to report.
 	if (inlinePolicyEntries.length === 0) return;
 	const guardLatchBefore = args.runtime.gitGuardHasBlockers;
-	resyncGitGuardAfterInlinePolicy({
-		runtime: args.runtime,
-		suppressedFilePaths: policySuppressedPaths,
+	// The gate reads the store when it asks (#5999), so the verdicts are all
+	// it needs.
+	args.runtime.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
 		sessionId: args.sessionId,
 	});
 	// The SAME per-turn record the edit turn's pass writes, through the same
@@ -2193,15 +2192,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	// #5020: a row of a record that names a file since deleted has nothing left
-	// to fix and no dispatch will re-take it. The commit gate's latch is a memo
-	// of the map, so a retire re-derives it (the persisted record is rewritten
-	// by the composer below from the survivors, as for every other retire).
-	// Only this turn session's records: the composer persists this session's
-	// survivors into this cwd, so another session's row is its own turn end's
-	// to retire, against its own cwd (#4921; PR #5033 round 3 F1).
-	if (runtime.retireForeignRowsOfMissingFiles({ sessionId }).length > 0) {
-		runtime.updateGitGuardStatus(false, "");
-	}
+	// to fix and no dispatch will re-take it. The gate reads the store, and the
+	// persisted record is rewritten by the composer below from the survivors,
+	// as for every other retire. Only this turn session's records: the composer
+	// persists this session's survivors into this cwd, so another session's row
+	// is its own turn end's to retire, against its own cwd (#4921; PR #5033
+	// round 3 F1).
+	runtime.retireForeignRowsOfMissingFiles({ sessionId });
 
 	// #1641: past-EOF gate. Runs BEFORE the dependency-drift sweep below — a
 	// cheap statSync per cited file is worth paying first so the pricier
@@ -2242,9 +2239,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		(bPath: string, deadLines: readonly number[], displayPath: string) =>
 		(): void => {
 			if (!runtime.retireDemotedPastEofBlocker(bPath, deadLines)) return;
-			// The retire left the commit-gate latch counting a record that is
-			// gone, as `retireInlineBlockerAndResyncGuard` does for a clean verdict.
-			runtime.updateGitGuardStatus(false, "");
 			demotedFindingsRetired += 1;
 			// Bounded by the ledger's own per-kind/subject tally, and the subject
 			// keeps the discriminating identity (which store, which file).
@@ -2272,7 +2266,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			)
 				return;
 			if (!runtime.retireDemotedDriftBlocker(bPath, reason)) return;
-			runtime.updateGitGuardStatus(false, "");
 			demotedFindingsRetired += 1;
 			incrementDegradationCount({
 				kind: "demoted-finding-retired",
@@ -2446,17 +2439,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 	// #3248: the post-policy survivor set per file is FINAL here. The commit
-	// gate reads a latch (`gitGuardHasBlockers`) before it ever reads the
-	// persisted record, and the policy wrote neither — so a file whose every
-	// blocker was just suppressed kept blocking `git commit` while the banner
-	// above said nothing about it. Recompute the latch from this set; the
-	// persisted record is rewritten or cleared further down by the writer that
-	// already owns it (`:4287` / `:4379`), from the same survivor set, and that
-	// clear is gated on the latch recomputed here.
+	// gate counts a record only while the policy has not suppressed it whole,
+	// so a file whose every blocker was just suppressed must carry that verdict
+	// before the gate next asks. The persisted record is rewritten or cleared
+	// further down by the writer that already owns it, from the same survivor
+	// set, and that clear reads the gate's view as it stands after this.
 	const guardLatchBefore = runtime.gitGuardHasBlockers;
-	resyncGitGuardAfterInlinePolicy({
-		runtime,
-		suppressedFilePaths: policySuppressedPaths,
+	runtime.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
 		sessionId,
 	});
 	if (inlinePolicyEntries.length > 0) {

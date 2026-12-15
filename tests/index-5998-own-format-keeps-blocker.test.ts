@@ -275,8 +275,9 @@ describe.skipIf(process.platform === "win32")(
 
 		it("does not vouch for bytes somebody else wrote before the format", async () => {
 			// The outside edit keeps its own rule (#5932): the record ends at the
-			// gate. A format that stamped whatever it found would hold the commit
-			// over a blocker the outside edit removed.
+			// gate, after the one refusal that asks for a re-check (D1 of #5999).
+			// A format that stamped whatever it found would hold the commit over a
+			// blocker the outside edit removed, at every attempt.
 			const { proj, target } = project("outside", SPACING);
 			const [read, write] = raise(target, RAGGED);
 			const handle = await open(proj, [
@@ -287,12 +288,17 @@ describe.skipIf(process.platform === "win32")(
 					return endTurn("turn 1 done") as Record<string, unknown>;
 				},
 				...COMMIT,
+				...COMMIT,
 			]);
 			await handle.prompt("write the file");
 			const formatted = fs.readFileSync(target, "utf8");
 			expect(formatted).toContain("const a = 1;");
 			expect(formatted).not.toContain("debugger");
 			await handle.prompt("commit it");
+			expect(lastCommit(handle)?.text).toContain(
+				"changed outside pi-lens after pi-lens recorded a blocker in it",
+			);
+			await handle.prompt("commit it again");
 			expectRan(lastCommit(handle));
 			expect(handle.errors).toEqual([]);
 		});

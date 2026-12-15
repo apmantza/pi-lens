@@ -1335,10 +1335,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :115, :245
 	"clients/widget-state.ts": {
-		silent: 3,
-		identities: "0627f400a0b73f7f",
+		silent: 2,
+		identities: "60b3e7c89cbb46ff",
 		reason: PRE_RULE,
-	}, // :1503, :1655, :1898
+	}, // #5999 S4: the stale-file reconcile's stat catch records or declares none.
 	"clients/word-index.ts": {
 		silent: 5,
 		identities: "7d9f55557f569789",

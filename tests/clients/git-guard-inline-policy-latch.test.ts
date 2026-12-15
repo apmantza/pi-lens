@@ -152,7 +152,7 @@ function editDispatch(
 	} else {
 		runtime.clearInlineBlockers(filePath);
 	}
-	runtime.updateGitGuardStatus(diagnostics.length > 0, summary);
+	runtime.updateGitGuardStatus(diagnostics.length > 0, summary, filePath);
 	syncGitGuardRecord(runtime, cacheManager, cwd, filePath);
 }
 
@@ -948,7 +948,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				undefined,
 				[diagnostic],
 			);
-			runtime.updateGitGuardStatus(true, "blocker");
+			runtime.updateGitGuardStatus(true, "blocker", filePath);
 			syncGitGuardRecord(runtime, cacheManager, cwd, filePath);
 			markFalsePositive(cwd, diagnostic);
 

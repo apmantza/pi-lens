@@ -256,7 +256,7 @@ describe("#4990 gap 2 — the demoted channel honours stored dispositions", () =
 			// report states (13:42:58Z, after the 13:42:31Z rewrite).
 			for (const diagnostic of diagnostics) markFalsePositive(cwd, diagnostic);
 			// The record was a real blocker at the time it was recorded.
-			runtime.updateGitGuardStatus(true, "blockers");
+			runtime.updateGitGuardStatus(true, "blockers", filePath);
 			expect(runtime.gitGuardHasBlockers).toBe(true);
 
 			await driveTurn(runtime, cacheManager, filePath, cwd, 1);
@@ -351,7 +351,7 @@ describe("#4990 gap 2b — a file-less turn's mark reaches the demoted arm", () 
 			const cacheManager = new CacheManager(false);
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			recordBlockers(runtime, filePath, [diagnostic]);
-			runtime.updateGitGuardStatus(true, "blockers");
+			runtime.updateGitGuardStatus(true, "blockers", filePath);
 
 			// Turn 1: the rewrite demotes the record through the real sweep.
 			fs.writeFileSync(filePath, "alphaFixed();\n");
@@ -397,7 +397,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 				"incomplete assertion",
 			);
 			recordBlockers(runtime, filePath, [diagnostic]);
-			runtime.updateGitGuardStatus(true, "blockers");
+			runtime.updateGitGuardStatus(true, "blockers", filePath);
 
 			// The rewrite the agent made while fixing the code the finding named.
 			// The bytes never come back, which is the shape #2982's "it re-arms"
@@ -479,7 +479,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 			recordBlockers(runtime, filePath, [
 				blockingDiagnostic(filePath, 1, "incomplete assertion"),
 			]);
-			runtime.updateGitGuardStatus(true, "blockers");
+			runtime.updateGitGuardStatus(true, "blockers", filePath);
 
 			// Episode 1: the agent rewrites the file to fix the named code.
 			fs.writeFileSync(filePath, "export const fixedA = true;\n");
