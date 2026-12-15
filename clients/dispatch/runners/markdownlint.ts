@@ -12,7 +12,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
@@ -21,6 +21,7 @@ import {
 	OTHER_FILE_LINE,
 	parseToolRun,
 	readReportLines,
+	type ReportAnswer,
 	REPORT_LINE,
 	type ReportSink,
 } from "./utils/tool-failure.js";
@@ -94,7 +95,7 @@ function parseMarkdownlintOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const absTarget = path.resolve(cwd, filePath);
 	return readReportLines<Diagnostic>(raw, sink, (line) => {
 		if (line.startsWith("Summary: ")) return REPORT_LINE;
@@ -134,7 +135,7 @@ const markdownlintRunner: RunnerDefinition = {
 	priority: PRIORITY.DOC_QUALITY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "markdownlint");
 		const cmd = await resolveToolCommandWithInstallFallback(
 			cwd,

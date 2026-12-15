@@ -13,6 +13,7 @@ import {
 	capThenTimedOutSpawnResult,
 } from "../../../support/spawn-shapes.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { asRunner } from "../../../support/runner-double.js";
 
 // All hoisted: importing `spawn-shapes.js` above reaches the mocked safe-spawn
 // module, so every mock factory below now runs during the import phase — a
@@ -843,15 +844,17 @@ describe("oxlint runner", () => {
 				},
 			});
 			registry.register({ ...oxlintRunner, priority: 2 });
-			registry.register({
-				id: "biome-check-json",
-				appliesTo: ["jsts"],
-				priority: 3,
-				async run() {
-					biomeCalls.push(Date.now());
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "biome-check-json",
+					appliesTo: ["jsts"],
+					priority: 3,
+					async run() {
+						biomeCalls.push(Date.now());
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const groups: RunnerGroup[] = [
 				{

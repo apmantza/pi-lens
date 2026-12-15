@@ -26,6 +26,7 @@ import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { useConfigPath } from "../../support/global-config.js";
+import { asRunner } from "../../support/runner-double.js";
 const setConfigPath = useConfigPath();
 
 function makeContext(cwd: string, facts: FactStore): DispatchContext {
@@ -39,7 +40,7 @@ function makeContext(cwd: string, facts: FactStore): DispatchContext {
 }
 
 function mockRunner(id: string, diagnostics: Diagnostic[]): RunnerDefinition {
-	return {
+	return asRunner({
 		id,
 		appliesTo: ["jsts"],
 		priority: 10,
@@ -50,7 +51,7 @@ function mockRunner(id: string, diagnostics: Diagnostic[]): RunnerDefinition {
 				semantic: "warning",
 			};
 		},
-	};
+	});
 }
 
 let tmpDir: string;

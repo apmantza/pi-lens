@@ -116,10 +116,20 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultResult, faultSkip, findingsResult } from "../types.js";
-import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import {
+	cleanResult,
+	faultResult,
+	faultSkip,
+	findingsResult,
+	hasEntries,
+} from "../types.js";
+import {
+	faultIfCutShort,
+	finishParsedRun,
+	readReport,
+} from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 
 interface CueVetLocation {
@@ -359,7 +369,7 @@ const cueVetRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	timeoutMs: 30_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "cue-vet");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "cue");
@@ -436,7 +446,18 @@ const cueVetRunner: RunnerDefinition = {
 		// the skip above. An exit 0 that printed something is no `cue vet` answer
 		// (#5258): `finishParsedRun` withholds the clean verdict from it.
 		if (result.status === 0) {
-			return finishParsedRun({ tool: "cue-vet", ctx, result, diagnostics: [] });
+			const read = readReport(
+				`${result.stdout ?? ""}${result.stderr ?? ""}`,
+				() => null,
+				{ silentWhenClean: true },
+			);
+			return finishParsedRun({
+				tool: "cue-vet",
+				ctx,
+				result,
+				diagnostics: [],
+				report: read.report,
+			});
 		}
 
 		const raw = `${result.stdout || ""}\n${result.stderr || ""}`.trim();
@@ -472,10 +493,10 @@ const cueVetRunner: RunnerDefinition = {
 			);
 		}
 
-		if (filtered.length === 0) {
+		if (!hasEntries(filtered)) {
 			// The package has real errors, but none of them implicate the touched
 			// file — a sibling's problem, not this file's (the F1 tradeoff).
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return cleanResult();
 		}
 
 		return findingsResult(filtered, { status: "failed", semantic: "blocking" });

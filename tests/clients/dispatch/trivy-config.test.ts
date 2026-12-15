@@ -12,6 +12,7 @@ import {
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { makeRunnerCtx } from "../../support/runner-ctx.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
+import { reportEntries } from "../../support/runner-double.js";
 
 // ── appliesTo — Terraform is in scope, Terragrunt is deliberately excluded ────
 
@@ -457,7 +458,8 @@ describe("parseTrivyConfigOutput", () => {
 				},
 			],
 		});
-		const diags = parseTrivyConfigOutput(report, "Dockerfile") ?? [];
+		const diags =
+			reportEntries(parseTrivyConfigOutput(report, "Dockerfile")) ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0]).toMatchObject({
 			rule: "DS026",
@@ -488,22 +490,27 @@ describe("parseTrivyConfigOutput", () => {
 				},
 			],
 		});
-		const diags = parseTrivyConfigOutput(report, "deploy.yaml") ?? [];
+		const diags =
+			reportEntries(parseTrivyConfigOutput(report, "deploy.yaml")) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0]).toMatchObject({ rule: "KSV001", line: 1 });
 	});
 
 	// #5258: `[]` is a report that was read and holds nothing; `null` is output
 	// that is no trivy report (a clean run still prints its `SchemaVersion`).
-	it("answers [] for an empty run and null for output that is no report", () => {
-		expect(parseTrivyConfigOutput("", "f")).toEqual([]);
+	it("answers [] for an empty report and null for blank or foreign output", () => {
+		expect(reportEntries(parseTrivyConfigOutput("", "f"))).toBeNull();
 		expect(
-			parseTrivyConfigOutput(JSON.stringify({ SchemaVersion: 2 }), "f"),
+			reportEntries(
+				parseTrivyConfigOutput(JSON.stringify({ SchemaVersion: 2 }), "f"),
+			),
 		).toEqual([]);
-		expect(parseTrivyConfigOutput("not json", "f")).toBeNull();
-		expect(parseTrivyConfigOutput("{}", "f")).toBeNull();
+		expect(reportEntries(parseTrivyConfigOutput("not json", "f"))).toBeNull();
+		expect(reportEntries(parseTrivyConfigOutput("{}", "f"))).toBeNull();
 		expect(
-			parseTrivyConfigOutput(JSON.stringify({ Results: null }), "f"),
+			reportEntries(
+				parseTrivyConfigOutput(JSON.stringify({ Results: null }), "f"),
+			),
 		).toBeNull();
 	});
 });

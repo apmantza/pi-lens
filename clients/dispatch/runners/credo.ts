@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -8,11 +8,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { markUnanchored, withOverlayFile } from "./utils/ignore-anchor.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 
 const CREDO_PROBE_BUDGET_MS = 10_000;
@@ -54,8 +59,8 @@ export function parseCredoJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: CredoOutput = JSON.parse(raw);
 		// A credo report is an object whose `issues` is an array.
@@ -65,7 +70,7 @@ export function parseCredoJson(
 			!Array.isArray(output.issues)
 		)
 			return null;
-		return (output.issues ?? []).map((issue) => ({
+		const diagnostics = output.issues.map((issue) => ({
 			id: `credo:${issue.check}:${issue.line_no}`,
 			message: `[${issue.check}] ${issue.message}`,
 			filePath:
@@ -84,6 +89,8 @@ export function parseCredoJson(
 			rule: issue.check,
 			fixable: false,
 		}));
+		// An object whose `issues` is an array: credo's report, holding nothing.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -252,7 +259,7 @@ const credoRunner: RunnerDefinition = {
 	// mix never walks up, so the seam answers for `cwd` alone.
 	requiresConfig: (cwd) => hasToolConfig("mix", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "credo");
 
 		if (!credoRunner.requiresConfig?.(cwd)) {
@@ -286,7 +293,7 @@ const credoRunner: RunnerDefinition = {
 		);
 		const refusal = CREDO_UNANCHORED_REFUSAL.exec(anchoredRun.stderr ?? "");
 		const result = refusal ? await spawnCredo([]) : anchoredRun;
-		const finish = (verdict: RunnerResult): RunnerResult =>
+		const finish = (verdict: RunnerVerdict): RunnerVerdict =>
 			refusal
 				? markUnanchored("credo", refusal[1] ?? "no reason given", verdict)
 				: verdict;

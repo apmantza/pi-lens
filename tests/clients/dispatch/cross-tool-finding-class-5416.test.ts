@@ -60,6 +60,7 @@ import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { pinFixtureHome, setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const FIXTURES = path.join(__dirname, "../../fixtures");
 
@@ -93,7 +94,7 @@ function answering(
 	runner: RunnerDefinition,
 	diagnostics: Diagnostic[],
 ): RunnerDefinition {
-	return {
+	return asRunner({
 		...runner,
 		run: async (): Promise<RunnerResult> => ({
 			status: "succeeded",
@@ -102,19 +103,19 @@ function answering(
 				? "blocking"
 				: "warning",
 		}),
-	};
+	});
 }
 
 /** The tool is not installed: the runner skips, as every runner does. */
 function absent(runner: RunnerDefinition): RunnerDefinition {
-	return {
+	return asRunner({
 		...runner,
 		run: async (): Promise<RunnerResult> => ({
 			status: "skipped",
 			diagnostics: [],
 			semantic: "none",
 		}),
-	};
+	});
 }
 
 async function dispatch(

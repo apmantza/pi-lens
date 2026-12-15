@@ -173,6 +173,7 @@ import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
 import {
 	findingsResult,
+	hasEntries,
 	hasUsableResult,
 	SKIP_FAULT_PHRASE,
 	SKIP_REASON_PHRASE,
@@ -2133,7 +2134,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		if (advisoryKept.length === 0) continue;
+		if (!hasEntries(advisoryKept)) continue;
 		const lines = advisoryKept.map(
 			(finding) =>
 				`  ${displayPath}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,

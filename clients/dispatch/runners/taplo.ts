@@ -14,7 +14,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	coveringLaneAvailable,
@@ -23,11 +23,13 @@ import {
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 // Verified against taplo 0.10.0: 0 = clean, 1 = the file is invalid (lint
 // findings, or a schema it could not load), 2 = clap rejected the invocation.
@@ -84,12 +86,12 @@ export function parseTaploOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A located codespan for ANY file is a taplo report; a header with no
 	// location (clap's own failures, #1937 round 2) is not.
 	let located = 0;
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 	const lines = stripAnsi(raw ?? "").split(/\r?\n/);
 
@@ -144,7 +146,9 @@ export function parseTaploOutput(
 		});
 	}
 
-	return located > 0 ? diagnostics : null;
+	if (located === 0) return null;
+	// Located codespans were read, every one about another file.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const taploRunner: RunnerDefinition = {
@@ -153,7 +157,7 @@ const taploRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "taplo");
 
 		// #233, generalized (#3968): the `toml` LSP server IS `taplo lsp` (same

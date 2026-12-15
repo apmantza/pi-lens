@@ -123,13 +123,16 @@ const ROOT = path.join(REPO, "clients", "dispatch");
 
 /**
  * The named remainder of #5258, by `stableOccurrenceKey` (`~n` is the nth
- * occurrence of an identical line under one symbol). 40 keys: 34 bare
+ * occurrence of an identical line under one symbol). 41 keys: 34 bare
  * `RunnerResult` skip returns (the remainder), 4 tree-sitter log rows
- * (`TS_LOG`) and the 2 constructors (`CTOR`), which are not skips. Each group stays bare for
+ * (`TS_LOG`), the 2 constructors (`CTOR`) and the verdict copy (`COPY`), which
+ * are not skips. Each group stays bare for
  * one reason: the reason it needs is a verdict decision of its own
  * (`reachedNoVerdict`: a bare skip reads no verdict, and a stated reason can
  * flip that), not a tool-absent or config-absent cause.
  */
+const COPY =
+	"withVerdictFields copies a verdict's own status, findings and semantic beside added fields (#6205); it never states a new status";
 const DROPPED =
 	"collect-later run dropped by a session reset: no tool was missing; its reason is a session-lifecycle decision";
 const COOLDOWN =
@@ -182,9 +185,9 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e~9":
 		ASTGREP,
 	"clients/dispatch/runners/dotnet-build.ts#dotnetBuildRunner:564bfb9e": DOTNET,
-	"clients/dispatch/runners/helm-lint.ts#MAX_HELM_LINT_OUTPUT_BYTES:ebaa0dd5":
+	"clients/dispatch/runners/helm-lint.ts#MAX_HELM_LINT_OUTPUT_BYTES:5b8f1505":
 		SHARED,
-	"clients/dispatch/runners/helm-render.ts#MAX_RENDER_OUTPUT_BYTES:ebaa0dd5":
+	"clients/dispatch/runners/helm-render.ts#MAX_RENDER_OUTPUT_BYTES:5b8f1505":
 		SHARED,
 	"clients/dispatch/runners/javac.ts#javacRunner:564bfb9e": JAVAC,
 	"clients/dispatch/runners/lsp.ts#lspRunner:564bfb9e": LSP,
@@ -194,7 +197,7 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~4": LSP,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~5": LSP,
+	"clients/dispatch/runners/lsp.ts#lspRunner:78dee09f": LSP,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:564bfb9e":
 		PS,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e": CLIPPY,
@@ -213,6 +216,7 @@ const EXEMPT: Record<string, string> = {
 		TRIVY,
 	"clients/dispatch/types.ts#faultSkip:9a01c98c": CTOR,
 	"clients/dispatch/types.ts#skipped:9a01c98c": CTOR,
+	"clients/dispatch/types.ts#withVerdictFields:9a01c98c": COPY,
 };
 
 function liveHits(): Array<{ key: string; detail: string }> {

@@ -106,6 +106,48 @@ describe("biome-check runner", () => {
 		}
 	});
 
+	// #6205 F22: JSON that is no biome report (`{}`, `[]`, `123`) is a parse
+	// error, and it returned before the owner's record, so the monitor saw
+	// nothing for a run that reached no verdict.
+	it.each(["{}", "[]", "123"])(
+		"reads %s at exit 0 as a parse error and records it once",
+		async (stdout) => {
+			const env = setupTestEnvironment("pi-lens-biome-shape-");
+			try {
+				const filePath = path.join(env.tmpDir, "sample.ts");
+				fs.writeFileSync(filePath, "const x = 1\n");
+				existsSync.mockReturnValue(false);
+				safeSpawnAsync.mockImplementation(
+					async (_cmd: string, args: string[]) =>
+						args.includes("--version")
+							? { error: null, status: 0, stdout: "1.9.4", stderr: "" }
+							: { error: null, status: 0, stdout, stderr: "" },
+				);
+				const { getDegradationSummary, resetDegradationLedger } =
+					await import("../../../../clients/degradation-ledger.js");
+				resetDegradationLedger();
+				const runner = (
+					await import("../../../../clients/dispatch/runners/biome-check.js")
+				).default;
+
+				const result = await runner.run(
+					createCtx(filePath, env.tmpDir) as never,
+				);
+
+				expect(result.status).toBe("failed");
+				expect(result.failureKind).toBe("parser_error");
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "runner-parsed-nothing",
+				);
+				expect(group?.latestReasons.map((row) => row.subject)).toEqual([
+					"biome",
+				]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	// RECURRENCE THIS PREVENTS: #4907. biome-check imported resolveRunnerCwd from
 	// a second copy in runner-helpers.ts, so a change to the owner in tool-cwd.ts
 	// reached 44 runners and not this one, and no cell here read the spawn cwd.

@@ -16,13 +16,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { parseRuffOutput } from "./utils/diagnostic-parsers.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 /** `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding nothing. */
 export function parseRuffJson(
@@ -85,7 +89,7 @@ const ruffRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "ruff");
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ruff");
 		if (!cmd) {
@@ -133,13 +137,13 @@ const ruffRunner: RunnerDefinition = {
 				// beside a valid JSON document (#5411).
 				const output = stripAnsi(rawOutput);
 				const json = parseRuffJson(output, ctx.filePath);
-				if (json !== null && json.length > 0) return json;
+				if (json !== null && hasEntries(json)) return json;
 				const text = parseRuffOutput(output, ctx.filePath, cwd);
-				if (text.length > 0) return text;
+				if (hasEntries(text)) return text;
 				// #5258: a JSON array holding nothing is clean; output that is neither
 				// a report nor a finding line is no ruff report. Blank output never
 				// reaches here: the owner reads it as no report (#6205 F11).
-				return json !== null ? [] : null;
+				return json !== null ? EMPTY_REPORT : null;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);

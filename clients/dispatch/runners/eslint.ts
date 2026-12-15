@@ -8,7 +8,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -20,13 +20,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createCwdCachedProbe,
 	resolveToolCommand,
 } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
 	type ReportSink,
@@ -91,7 +92,12 @@ function parseEslintJson(
 	sink?: ReportSink,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
-		const results: EslintFileResult[] = JSON.parse(raw);
+		const parsed = JSON.parse(raw) as unknown;
+		// #6205 F28: eslint's JSON report is an array of file results; a string,
+		// a number or an object is no report, never an empty one.
+		if (!Array.isArray(parsed))
+			return { diagnostics: [], parseError: "no results array" };
+		const results = parsed as EslintFileResult[];
 		const autofix = getAutofixCapability("eslint");
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -145,7 +151,7 @@ const eslintRunner: RunnerDefinition = {
 	requiresConfig: (cwd) => hasToolConfig("eslint", cwd),
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
 		// package the file lives in still answers the install lookup. The gate
 		// stays at `cwd`: an anchor is an ESLint config, so it cannot disagree
@@ -208,7 +214,9 @@ const eslintRunner: RunnerDefinition = {
 				const read = parseEslintJson(rawOutput, ctx.filePath, cwd, sink);
 				// #5258: a report that did not parse (or is no results array) is no
 				// report, not an empty one.
-				return read.parseError === undefined ? read.diagnostics : null;
+				if (read.parseError !== undefined) return null;
+				// A results array whose entries name nothing for this file.
+				return hasEntries(read.diagnostics) ? read.diagnostics : EMPTY_REPORT;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);

@@ -42,6 +42,7 @@ import {
 import { removeTempDirSync } from "../test-utils.js";
 import { uncheckedReason } from "../../support/dispatch-verdict.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const GROUP: RunnerGroup[] = [
 	{
@@ -93,14 +94,14 @@ async function dispatchMarkdown(
 		["spellcheck", spellcheck],
 		["vale", vale],
 	] as const) {
-		const runner: RunnerDefinition = {
+		const runner: RunnerDefinition = asRunner({
 			id,
 			appliesTo: ["markdown"],
 			priority: 10,
 			async run() {
 				return result;
 			},
-		};
+		});
 		registry.register(runner);
 	}
 	const file = path.join(tmpDir, name);

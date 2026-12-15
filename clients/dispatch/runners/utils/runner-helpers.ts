@@ -81,7 +81,7 @@ import {
 	skipped,
 	type DispatchContext,
 	type RunnerClaimSource,
-	type RunnerResult,
+	type RunnerVerdict,
 } from "../../types.js";
 import { isInSpawnTimeoutCooldown } from "../../../spawn-timeout-cooldown.js";
 import { createAvailabilityProbeFlight } from "../../../availability-probe-flight.js";
@@ -185,7 +185,7 @@ export interface ToolSkipSource {
 export function toolAbsentSkip(
 	cwd: string,
 	tool: ToolSkipSource = {},
-): RunnerResult {
+): RunnerVerdict {
 	const ownVerdict = "verdict" in tool;
 	const checker = ownVerdict
 		? undefined

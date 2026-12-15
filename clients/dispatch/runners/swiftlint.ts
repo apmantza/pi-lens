@@ -8,15 +8,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 /**
  * SwiftLint JSON output is a flat array of violation objects:
@@ -118,9 +120,9 @@ function parseSwiftLintOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 
 	try {
@@ -176,7 +178,8 @@ function parseSwiftLintOutput(
 		return null;
 	}
 
-	return diagnostics;
+	// A JSON array of swiftlint violations (checked above), none here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const swiftlintRunner: RunnerDefinition = {
@@ -185,7 +188,7 @@ const swiftlintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "swiftlint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "swiftlint");

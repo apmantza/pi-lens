@@ -8,12 +8,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface HadolintResult {
 	line: number;
@@ -24,14 +29,14 @@ interface HadolintResult {
 	level: "error" | "warning" | "info" | "style";
 }
 
-/** `null` is "no hadolint report" (#5258); `[]` is a report holding nothing. */
+/** `null` is "no hadolint report" (#5258); `EMPTY_REPORT` is one holding nothing for this file. */
 function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as HadolintResult[];
 		// An array of records none of which is a hadolint finding is no report.
@@ -47,7 +52,7 @@ function parseHadolintOutput(
 			return null;
 
 		const absTarget = path.resolve(cwd, filePath);
-		return parsed.flatMap((item) => {
+		const diagnostics = parsed.flatMap((item): Diagnostic[] => {
 			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
 			// own `file`.
 			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
@@ -70,6 +75,8 @@ function parseHadolintOutput(
 				},
 			];
 		});
+		// An array of hadolint records: a report, every finding in it elsewhere.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -81,7 +88,7 @@ const hadolintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "hadolint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "hadolint");

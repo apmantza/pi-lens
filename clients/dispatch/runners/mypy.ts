@@ -9,13 +9,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
 	parseToolRun,
 	readReportLines,
+	type ReportAnswer,
 	REPORT_LINE,
 	type ReportSink,
 } from "./utils/tool-failure.js";
@@ -53,7 +54,7 @@ export function parseMypyOutput(
 	fallbackPath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	return readReportLines<Diagnostic>(raw, sink, (line) => {
 		const match = line.match(
 			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/,
@@ -109,7 +110,7 @@ const mypyRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("mypy", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// #6086: mypy runs where its config lives (the seam's config anchor), and
 		// the package the file lives in still owns which mypy is found: its venv.
 		const resolution = resolveRunnerCwdWithReason(ctx, "mypy");
@@ -128,7 +129,15 @@ const mypyRunner: RunnerDefinition = {
 		const env = searchPathEnv(cwd, packageDir);
 		const result = await safeSpawnAsync(
 			cmd,
-			["--no-error-summary", "--show-column-numbers", ctx.filePath],
+			// #6205 F23: `--no-pretty` beats a config's `pretty = True`, whose
+			// indented source excerpt can hold a finding-shaped line that makes
+			// the line grammar refuse the whole report.
+			[
+				"--no-error-summary",
+				"--no-pretty",
+				"--show-column-numbers",
+				ctx.filePath,
+			],
 			{ timeout: 30000, cwd, ...(env && { env }) },
 		);
 

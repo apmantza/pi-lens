@@ -8,13 +8,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createAvailabilityChecker,
 	resolveAdoptedRootCommand,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 
 // PHP's `-l` exit contract, declared HERE rather than in the shared classifier
 // (#3291 r3): an admission is a property of this tool. The manual documents
@@ -73,7 +77,7 @@ const phpLintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "php-lint");
 		const cmd =
 			ctx.analysisRootMode === "adopted"
@@ -99,7 +103,7 @@ const phpLintRunner: RunnerDefinition = {
 				output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
 				exitCodes: PHP_LINT_EXIT_CODES,
 			},
-			(output) => parsePhpLintOutput(output, ctx.filePath, cwd),
+			(output) => entriesOnly(parsePhpLintOutput(output, ctx.filePath, cwd)),
 		);
 		if (run.skipped) return run.skipped;
 		return finishParsedRun({

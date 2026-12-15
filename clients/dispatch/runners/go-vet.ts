@@ -13,6 +13,7 @@ import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	readReport,
 	skipUnlessToolRan,
@@ -21,9 +22,10 @@ import { GO_VET_LINE, parseGoVetOutput } from "./utils/diagnostic-parsers.js";
 import type {
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
+import { hasEntries } from "../types.js";
 
 const goVetRunner: RunnerDefinition = {
 	id: "go-vet",
@@ -31,7 +33,7 @@ const goVetRunner: RunnerDefinition = {
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	timeoutMs: 40_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Resolve go path using platform-aware lookup (handles system install paths on Windows)
 		const goExe = await goClient.findGoPathAsync();
 		if (!goExe) {
@@ -122,7 +124,13 @@ const goVetRunner: RunnerDefinition = {
 					else sink.otherFile();
 				}
 				if (vetLines === 0) return null;
-				return parseGoVetOutput(relevant.join("\n"), ctx.filePath, cwd);
+				const diagnostics = parseGoVetOutput(
+					relevant.join("\n"),
+					ctx.filePath,
+					cwd,
+				);
+				// Vet lines were read, every one about a sibling file.
+				return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 			},
 			{ silentWhenClean: true },
 		);

@@ -143,7 +143,10 @@ async function dispatchOutcome(
 			[{ mode: "all", runnerIds: [tool] }],
 			registry,
 			(_id, value) => {
-				observed = { status: value.status, diagnostics: value.diagnostics };
+				observed = {
+					status: value.status,
+					diagnostics: [...value.diagnostics],
+				};
 			},
 		);
 		return {

@@ -8,7 +8,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
@@ -25,13 +25,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
 	type ReportSink,
@@ -139,7 +140,7 @@ const oxlintRunner: RunnerDefinition = {
 		);
 	},
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
 		// package the file lives in still answers every package-scoped question
 		// below, so a root config moves the spawn and nothing else.
@@ -217,17 +218,17 @@ const oxlintRunner: RunnerDefinition = {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
 				const json = parseOxlintJson(stdout, ctx.filePath, cwd, sink);
-				if (json !== null && json.length > 0) return json;
+				if (json !== null && hasEntries(json)) return json;
 				const unix =
 					stdout.length > 0
 						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd, sink)
 						: [];
-				if (unix.length > 0) return unix;
+				if (hasEntries(unix)) return unix;
 				// #5258: a JSON report holding nothing is clean; output that is
 				// neither a report nor a unix finding line is no oxlint report.
 				// Blank output never reaches here: the owner reads it as no
 				// report (#6205 F11).
-				return json !== null ? [] : null;
+				return json !== null ? EMPTY_REPORT : null;
 			},
 			{ parseOutput: parsedOutput },
 		);
@@ -267,10 +268,11 @@ const oxlintRunner: RunnerDefinition = {
 				},
 			);
 		}
-		const diagnostics = parsedRun.diagnostics.filter(
-			(diagnostic): diagnostic is Diagnostic =>
-				diagnostic !== OXLINT_NO_FILES &&
-				diagnostic !== OXLINT_NO_FILES_UNCONFIRMED,
+		const diagnostics = parsedRun.diagnostics.flatMap((diagnostic) =>
+			diagnostic === OXLINT_NO_FILES ||
+			diagnostic === OXLINT_NO_FILES_UNCONFIRMED
+				? []
+				: [diagnostic],
 		);
 
 		// A warning-only result on exit 0 is oxlint's normal outcome, not a

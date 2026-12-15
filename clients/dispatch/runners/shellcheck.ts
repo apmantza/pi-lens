@@ -34,7 +34,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	coveringLaneAvailable,
@@ -44,11 +44,13 @@ import {
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 // EXIT TABLE (ShellCheck v0.11.0 documents these codes, pinned at
 // https://github.com/koalaman/shellcheck/blob/b12c2a6a0834a5b8c12b1c0eb36704f698de5bac/shellcheck.1.md#return-values):
@@ -81,12 +83,12 @@ function parseShellcheckOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 
 	if (!raw.trim()) {
-		return diagnostics;
+		return null;
 	}
 
 	try {
@@ -154,7 +156,8 @@ function parseShellcheckOutput(
 		return null;
 	}
 
-	return diagnostics;
+	// A JSON array of shellcheck comments (checked above), none for this file.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const shellcheckRunner: RunnerDefinition = {
@@ -163,7 +166,7 @@ const shellcheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false, // Shell scripts in test directories should still be checked
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "shellcheck");
 
 		// #233, generalized (#3968): when the file's selected primary LSP

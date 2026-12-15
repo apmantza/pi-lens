@@ -22,16 +22,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
-import { faultResult, faultSkip, skipped } from "../types.js";
+import { faultResult, faultSkip, hasEntries, skipped } from "../types.js";
 
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	readReport,
+	recordParsedNothing,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -108,13 +110,13 @@ export function parseBiomeJson(
 	sink?: ReportSink,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
-		const result = JSON.parse(raw);
+		const result = JSON.parse(raw) as { diagnostics?: unknown } | null;
 		// #6205 F3: every biome report carries its `diagnostics` array (fixture
 		// biome-check-json/real, clean run); other JSON (`{}`, `[]`, `123`) is
 		// no biome report, never an empty one.
 		if (!Array.isArray(result?.diagnostics))
 			return { diagnostics: [], parseError: "no `diagnostics` array" };
-		const diagnostics: BiomeDiagnostic[] = result.diagnostics;
+		const diagnostics = result.diagnostics as BiomeDiagnostic[];
 		const autofix = getAutofixCapability("biome");
 		const absTarget = path.resolve(cwd, filePath);
 
@@ -308,7 +310,7 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			ctx.configuredLint?.tools,
 		),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "biome");
 		const policySkip = biomePolicySkip(cwd, ctx.configuredLint?.tools);
 		if (policySkip) return skipped(policySkip);
@@ -351,10 +353,10 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			// the parseError diagnostic as before.
 			let categories: (string | undefined)[] = [];
 			try {
-				const preParsed = JSON.parse(checkResult.stdout || "{}");
-				categories = (preParsed.diagnostics || []).map(
-					(d: { category?: string }) => d.category,
-				);
+				const preParsed = JSON.parse(checkResult.stdout || "{}") as {
+					diagnostics?: Array<{ category?: string }>;
+				} | null;
+				categories = (preParsed?.diagnostics || []).map((d) => d.category);
 			} catch {
 				categories = [];
 			}
@@ -377,12 +379,25 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 					sink,
 				);
 				parseError = parsed.parseError;
-				return parseError === undefined ? parsed.diagnostics : null;
+				if (parseError !== undefined) return null;
+				// A JSON object carrying biome's `diagnostics` array (the F3 shape
+				// check in parseBiomeJson) that names nothing for this file.
+				return hasEntries(parsed.diagnostics)
+					? parsed.diagnostics
+					: EMPTY_REPORT;
 			},
 		);
 
 		if (parseError) {
 			const raw = checkResult.stdout || checkResult.stderr || "";
+			// #6205 F22: a report biome did not write leaves the owner's one record.
+			recordParsedNothing({
+				tool: "biome",
+				status: checkResult.status ?? null,
+				output: raw,
+				parsedCount: 0,
+				unreadable: true,
+			});
 			const preview = raw.replace(/\s+/g, " ").slice(0, 160);
 			const message =
 				"Biome JSON parse failed: " +

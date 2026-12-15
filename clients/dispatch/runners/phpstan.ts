@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import {
@@ -14,7 +14,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createAvailabilityChecker,
@@ -29,7 +29,11 @@ import {
 	readConfigText,
 	withOverlayFile,
 } from "./utils/ignore-anchor.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
 // EXIT TABLE (PHPStan 1.12 docs https://phpstan.org/user-guide/command-line-usage): 0 = no errors, 1 = errors found, 2 = a
@@ -77,8 +81,8 @@ export function parsePhpstanJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: PhpstanOutput = JSON.parse(raw);
 		// A phpstan report is an object with `totals`, `files` or `errors`.
@@ -143,7 +147,8 @@ export function parsePhpstanJson(
 			});
 		}
 
-		return diagnostics;
+		// An object with `totals`, `files` or `errors`: phpstan's report, empty.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -335,7 +340,10 @@ export function anchorPhpstanConfig(
 	}
 	let parameters: { excludePaths?: unknown; ignoreErrors?: unknown } | null;
 	try {
-		parameters = JSON.parse(dump.stdout ?? "") as typeof parameters;
+		parameters = JSON.parse(dump.stdout ?? "") as {
+			excludePaths?: unknown;
+			ignoreErrors?: unknown;
+		} | null;
 	} catch {
 		// none: the failure is returned as `unapplied`, and the runner's `markUnanchored` records it and withholds the clean verdict.
 		return {
@@ -423,7 +431,7 @@ const phpstanRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("phpstan", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "phpstan");
 
 		// Only run if phpstan config present — avoids noisy defaults on unconfigured projects

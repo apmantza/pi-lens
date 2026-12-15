@@ -11,7 +11,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -26,9 +26,9 @@ import {
 	REPORT_LINE,
 	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { findingsResult, hasEntries, semanticFor } from "../types.js";
 
-const inFlightByChartRoot = new PathKeyedMap<Promise<RunnerResult>>(
+const inFlightByChartRoot = new PathKeyedMap<Promise<RunnerVerdict>>(
 	normalizeMapKey,
 );
 const HELM_LINT_TIMEOUT_MS = 30_000;
@@ -38,7 +38,7 @@ const HELM_LINT_TIMEOUT_MS = 30_000;
 // runner at all (#2100). Same value as the sibling report caps.
 const MAX_HELM_LINT_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-const SKIPPED: RunnerResult = {
+const SKIPPED: RunnerVerdict = {
 	status: "skipped",
 	diagnostics: [],
 	semantic: "none",
@@ -114,7 +114,7 @@ ${line.trim()}`;
 	return withMessageIds(diagnostics);
 }
 
-function failedResult(kind: string, message: string): RunnerResult {
+function failedResult(kind: string, message: string): RunnerVerdict {
 	return {
 		status: "failed",
 		diagnostics: [],
@@ -127,7 +127,7 @@ function failedResult(kind: string, message: string): RunnerResult {
 async function lintChart(
 	chartRoot: string,
 	cwd: string,
-): Promise<RunnerResult> {
+): Promise<RunnerVerdict> {
 	const cmd = await resolveToolCommandWithInstallFallback(cwd, "helm");
 	if (!cmd) {
 		const outcome: AvailabilityOutcome | null = toolBinaryVerdict(
@@ -201,7 +201,7 @@ async function lintChart(
 	// Exit 0 with nothing found is clean only when helm said so: every run ends
 	// with its `N chart(s) linted, M chart(s) failed` summary (fixture
 	// helm-lint/real, clean run), so output without it is no helm report (#5258).
-	if (diagnostics.length === 0) {
+	if (!hasEntries(diagnostics)) {
 		const read = readReport(output, (out, sink) =>
 			readReportLines(out, sink, (line) =>
 				/chart\(s\) linted/.test(line) ? REPORT_LINE : undefined,
@@ -215,15 +215,10 @@ async function lintChart(
 			report: read.report,
 		});
 	}
-	return {
+	return findingsResult(diagnostics, {
 		status: "succeeded",
-		diagnostics,
-		semantic: diagnostics.some((item) => item.severity === "error")
-			? "blocking"
-			: diagnostics.length > 0
-				? "warning"
-				: "none",
-	};
+		semantic: hasErrorDiagnostic ? "blocking" : "warning",
+	});
 }
 
 const helmLintRunner: RunnerDefinition = {
@@ -233,7 +228,7 @@ const helmLintRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	timeoutMs: 35_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "helm");
 		const workspaceRoot = path.resolve(ctx.projectRoot ?? ctx.cwd);
 		const startDir = path.dirname(path.resolve(ctx.filePath));

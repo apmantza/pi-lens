@@ -10,7 +10,7 @@
  * that haven't opted in.
  */
 
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -21,15 +21,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -108,8 +110,8 @@ function parseGolangciJson(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: GolangciOutput = JSON.parse(raw);
 		// A golangci-lint report always carries an `Issues` key (`null` or an
@@ -121,7 +123,7 @@ function parseGolangciJson(
 			!("Issues" in output)
 		)
 			return null;
-		if (!output.Issues) return [];
+		if (!output.Issues) return EMPTY_REPORT;
 
 		const absFile = path.resolve(cwd, filePath);
 
@@ -133,7 +135,7 @@ function parseGolangciJson(
 		// `path_relativity.go:43`), so the spelling is relative to the child's
 		// base path — the `cwd` we spawned it in — and `path.resolve` with no
 		// base resolved it against the EXTENSION's cwd instead.
-		return output.Issues.filter((issue) => {
+		const diagnostics = output.Issues.filter((issue) => {
 			if (pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile))
 				return true;
 			sink?.otherFile();
@@ -161,6 +163,7 @@ function parseGolangciJson(
 				fixSuggestion,
 			} satisfies Diagnostic;
 		});
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -176,7 +179,7 @@ const golangciRunner: RunnerDefinition = {
 	timeoutMs: 90_000,
 	requiresConfig: (cwd) => hasToolConfig("golangci-lint", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "golangci-lint");
 
 		// Only run if project has opted in via config file

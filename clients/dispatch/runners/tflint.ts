@@ -8,15 +8,20 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface TflintIssue {
 	rule: { name: string; severity: string };
@@ -42,8 +47,8 @@ function parseTflintOutput(
 	filePath: string,
 	toolCwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as TflintOutput;
 		// A tflint report is an object with `issues` or `errors`; any other JSON
@@ -63,7 +68,7 @@ function parseTflintOutput(
 		// the directory it ran in (`toolCwd`, which is the file's dir, not the
 		// runner cwd).
 		const absTarget = path.resolve(toolCwd, filePath);
-		return issues.flatMap((issue) => {
+		const diagnostics = issues.flatMap((issue): Diagnostic[] => {
 			if (
 				issue.range?.filename &&
 				!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
@@ -87,6 +92,8 @@ function parseTflintOutput(
 				},
 			];
 		});
+		// A tflint report object (checked above) naming nothing for this file.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -98,7 +105,7 @@ const tflintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "tflint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "tflint");

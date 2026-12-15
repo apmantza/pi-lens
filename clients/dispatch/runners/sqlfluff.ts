@@ -9,12 +9,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 // sqlfluff exit codes (its CLI docs): 0 = clean, 1 = violations found, 2 = a
 // user error that stopped the lint (unknown dialect, unreadable config).
@@ -101,8 +107,8 @@ function parseSqlfluffOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as SqlfluffJson;
 		// An array of records none of which is a sqlfluff file entry is no report.
@@ -150,7 +156,8 @@ function parseSqlfluffOutput(
 				});
 			}
 		}
-		return diagnostics;
+		// An array of sqlfluff file records (checked above), empty here.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -165,7 +172,7 @@ const sqlfluffRunner: RunnerDefinition = {
 	priority: PRIORITY.SQL_LINT,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "sqlfluff");
 		const hasConfig = hasToolConfig("sqlfluff", cwd);
 		if (!hasConfig) {

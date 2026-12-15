@@ -16,6 +16,7 @@ import {
 	recordDiagnostics,
 } from "../../../clients/widget-state.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({
 	safeSpawnAsync: vi.fn(),
@@ -183,18 +184,20 @@ function createJavaRegistry(
 	lspReady: () => boolean = () => false,
 ): RunnerRegistry {
 	const registry = new RunnerRegistry();
-	registry.register({
-		id: "lsp",
-		appliesTo: ["java"],
-		priority: 4,
-		async run() {
-			return {
-				status: lspReady() ? "succeeded" : "skipped",
-				diagnostics: [],
-				semantic: "none",
-			};
-		},
-	});
+	registry.register(
+		asRunner({
+			id: "lsp",
+			appliesTo: ["java"],
+			priority: 4,
+			async run() {
+				return {
+					status: lspReady() ? "succeeded" : "skipped",
+					diagnostics: [],
+					semantic: "none",
+				};
+			},
+		}),
+	);
 	registry.register(javacRunner);
 	return registry;
 }

@@ -159,8 +159,11 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 			{ cmd: mypy, cwd: root },
 		]);
 		// The flags that make the output parseable ride the moved spawn too.
+		// `--no-pretty` (#6205 F23): a project's `pretty = True` printed source
+		// excerpts the line grammar refused, turning a blocking finding into a
+		// parse error.
 		expect(mypyRuns().map(({ args }) => args)).toEqual([
-			["--no-error-summary", "--show-column-numbers", file],
+			["--no-error-summary", "--no-pretty", "--show-column-numbers", file],
 		]);
 	});
 

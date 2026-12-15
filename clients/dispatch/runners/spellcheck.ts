@@ -27,7 +27,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -36,10 +36,13 @@ import {
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -66,7 +69,7 @@ function parseTyposOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A line that parsed as a JSON object is a typos record, whatever file it
 	// names; none at all means the output was not typos JSONL.
@@ -74,7 +77,7 @@ function parseTyposOutput(
 	const absTarget = path.resolve(cwd, filePath);
 
 	if (!raw.trim()) {
-		return diagnostics;
+		return null;
 	}
 
 	const lines = raw
@@ -134,7 +137,9 @@ function parseTyposOutput(
 		}
 	}
 
-	return diagnostics.length > 0 || readRecords > 0 ? diagnostics : null;
+	if (hasEntries(diagnostics)) return diagnostics;
+	// typos JSONL records were read, every one about another file.
+	return readRecords > 0 ? EMPTY_REPORT : null;
 }
 
 const spellcheckRunner: RunnerDefinition = {
@@ -143,7 +148,7 @@ const spellcheckRunner: RunnerDefinition = {
 	priority: PRIORITY.DOC_QUALITY,
 	skipTestFiles: false, // Check docs in test files too
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "spellcheck/typos");
 		// Skip if typos-cli is not installed
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "typos");

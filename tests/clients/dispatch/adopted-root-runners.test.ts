@@ -54,13 +54,13 @@ import {
 	getLatencyLogPath,
 } from "../../../clients/latency-logger.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
-import type { RunnerDefinition } from "../../../clients/dispatch/types.js";
 import { isExcludedTestTarget } from "../../../clients/test-runner-client.js";
 import {
 	setProjectTrustState,
 	resetProjectTrust,
 } from "../../../clients/project-trust.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 // The external child process is the only double: a "binary" that writes a
 // marker when it runs is still the real runner's spawn call, so a marker's
@@ -836,12 +836,14 @@ describe("#4242 adopted-root runner allowlist", () => {
 			});
 			// `appliesTo` includes the file kind, so the ONLY reason this runner does
 			// not run is the adopted-root allowlist (not a kind mismatch).
-			registry.register({
-				id: "eslint",
-				appliesTo: ["php"],
-				priority: 1,
-				run: eslintRun,
-			});
+			registry.register(
+				asRunner({
+					id: "eslint",
+					appliesTo: ["php"],
+					priority: 1,
+					run: eslintRun,
+				}),
+			);
 			// The real allowlisted runner, loaded after the safe-spawn mock.
 			const { default: phpLintRunner } =
 				await import("../../../clients/dispatch/runners/php-lint.js");
@@ -992,12 +994,14 @@ describe("#4242 adopted-root runner allowlist", () => {
 				diagnostics: [],
 				semantic: "none" as const,
 			}));
-			registry.register({
-				id: "tflint",
-				appliesTo: ["php"],
-				priority: 1,
-				run,
-			} as RunnerDefinition);
+			registry.register(
+				asRunner({
+					id: "tflint",
+					appliesTo: ["php"],
+					priority: 1,
+					run,
+				}),
+			);
 			const ctx = makeCtx(fixture.file, fixture.sessionRoot);
 			const result = await dispatchForFile(
 				ctx,

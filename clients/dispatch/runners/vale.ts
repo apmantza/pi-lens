@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -11,12 +11,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -74,10 +76,10 @@ export function parseValeOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 
 	try {
@@ -130,7 +132,8 @@ export function parseValeOutput(
 		return null;
 	}
 
-	return diagnostics;
+	// A vale object of alert arrays (checked above): `{}` is its clean report.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const valeRunner: RunnerDefinition = {
@@ -140,7 +143,7 @@ const valeRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("vale", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "vale");
 
 		// Config-gated: skip unless a .vale.ini is found

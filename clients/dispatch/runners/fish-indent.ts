@@ -9,17 +9,20 @@ import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
+	NonEmptyDiagnostics,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { findingsResult } from "../types.js";
+import { findingsResult, hasEntries } from "../types.js";
 import {
 	createAvailabilityChecker,
 	resolveAdoptedRootCommand,
 } from "./utils/runner-helpers.js";
 import {
+	entriesOnly,
 	finishParsedRun,
 	parseToolRun,
+	readReport,
 	skipUnlessToolRan,
 } from "./utils/tool-failure.js";
 
@@ -95,7 +98,7 @@ const fishIndentRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "fish-indent");
 		// #6130 R3: ONE wall deadline for the serial fish_indent-then-fish
 		// search, drawn once and passed down (the dart-analyze seam): each
@@ -136,9 +139,9 @@ const fishIndentRunner: RunnerDefinition = {
 					output: syntax.stderr ?? "",
 					exitCodes: FISH_SYNTAX_EXIT_CODES,
 				},
-				(output) => parseSyntaxErrors(output, ctx.filePath, cwd),
+				(output) => entriesOnly(parseSyntaxErrors(output, ctx.filePath, cwd)),
 			);
-			if (parsed.diagnostics.length > 0) {
+			if (hasEntries(parsed.diagnostics)) {
 				return findingsResult(parsed.diagnostics, BLOCKING_VERDICT);
 			}
 		} else {
@@ -160,11 +163,17 @@ const fishIndentRunner: RunnerDefinition = {
 		// something is no fish_indent answer (#5258): `finishParsedRun` withholds
 		// the clean verdict from it.
 		if (result.status === 0) {
+			const read = readReport(
+				(result.stdout ?? "") + (result.stderr ?? ""),
+				() => null,
+				{ silentWhenClean: true },
+			);
 			return finishParsedRun({
 				tool: "fish_indent",
 				ctx,
 				result,
 				diagnostics: [],
+				report: read.report,
 			});
 		}
 
@@ -195,7 +204,7 @@ const fishIndentRunner: RunnerDefinition = {
 			// if present.
 			const lineMatch = stderrLine.match(/\(line\s+(\d+)\)/);
 			const line = lineMatch ? Number(lineMatch[1]) : 1;
-			const diagnostics: Diagnostic[] = [
+			const diagnostics: NonEmptyDiagnostics = [
 				{
 					id: `fish-indent-parse-${ctx.filePath}`,
 					message: `fish_indent: ${stderrLine.trim()}`,
@@ -212,7 +221,7 @@ const fishIndentRunner: RunnerDefinition = {
 		}
 
 		// Clean stderr — file just needs formatting
-		const diagnostics: Diagnostic[] = [
+		const diagnostics: NonEmptyDiagnostics = [
 			{
 				id: `fish-indent-format-${ctx.filePath}`,
 				message: "Fish script is not formatted — run `fish_indent -w` to fix",
@@ -228,7 +237,10 @@ const fishIndentRunner: RunnerDefinition = {
 				fixKind: "manual",
 			},
 		];
-		return { status: "succeeded", diagnostics, semantic: "warning" };
+		return findingsResult(diagnostics, {
+			status: "succeeded",
+			semantic: "warning",
+		});
 	},
 };
 

@@ -4,17 +4,21 @@ import { hasToolConfig } from "../../tool-config-presence.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
-	Diagnostic,
 	DispatchContext,
+	NonEmptyDiagnostics,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { findingsResult } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	readReport,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 
 // shfmt's only config source is .editorconfig. We treat its presence as the
 // opt-in for the (non-error) format-diff warning, so out of the box shfmt only
@@ -31,7 +35,7 @@ const shfmtRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "shfmt");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "shfmt");
@@ -58,13 +62,24 @@ const shfmtRunner: RunnerDefinition = {
 		// printed something is no shfmt answer (#5258): `finishParsedRun` withholds
 		// the clean verdict from it.
 		if (result.status === 0) {
-			return finishParsedRun({ tool: "shfmt", ctx, result, diagnostics: [] });
+			const read = readReport(
+				(result.stdout ?? "") + (result.stderr ?? ""),
+				() => null,
+				{ silentWhenClean: true },
+			);
+			return finishParsedRun({
+				tool: "shfmt",
+				ctx,
+				result,
+				diagnostics: [],
+				report: read.report,
+			});
 		}
 
 		if ((result.status ?? 2) > 1) {
 			// Parse error — report on line 1
 			const errMsg = (result.stderr ?? "").split("\n")[0].trim();
-			const diagnostics: Diagnostic[] = [
+			const diagnostics: NonEmptyDiagnostics = [
 				{
 					id: `shfmt-parse-${ctx.filePath}`,
 					message: errMsg
@@ -101,7 +116,7 @@ const shfmtRunner: RunnerDefinition = {
 		const lineMatch = diffOutput.match(/^@@\s+-(\d+)/m);
 		if (lineMatch) line = Number(lineMatch[1]);
 
-		const diagnostics: Diagnostic[] = [
+		const diagnostics: NonEmptyDiagnostics = [
 			{
 				id: `shfmt-format-${ctx.filePath}`,
 				message: "Shell script is not formatted — run `shfmt -w` to fix",
@@ -117,7 +132,10 @@ const shfmtRunner: RunnerDefinition = {
 				fixKind: "manual",
 			},
 		];
-		return { status: "succeeded", diagnostics, semantic: "warning" };
+		return findingsResult(diagnostics, {
+			status: "succeeded",
+			semantic: "warning",
+		});
 	},
 };
 

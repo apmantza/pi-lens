@@ -7,18 +7,20 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip } from "../types.js";
+import { faultSkip, hasEntries } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { spawnFailedWithNoOutput } from "./utils/spawn-outcome.js";
 import {
+	EMPTY_REPORT,
 	faultIfCutShort,
 	finishParsedRun,
 	readReport,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -75,11 +77,11 @@ export function parseTerragruntOutput(
 	filePath: string,
 	absPath: string = path.resolve(filePath),
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = JSON.parse(raw) as unknown;
 	} catch {
 		return null;
 	}
@@ -126,7 +128,8 @@ export function parseTerragruntOutput(
 			fixable: false,
 		});
 	}
-	return diagnostics;
+	// A JSON array or `invalid_files` object (checked above), empty here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 /**
@@ -167,7 +170,7 @@ const terragruntRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "terragrunt");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "terragrunt");

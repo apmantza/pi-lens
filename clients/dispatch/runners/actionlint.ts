@@ -8,14 +8,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 type ActionlintIssue = {
 	message?: string;
@@ -59,17 +62,17 @@ function toDiagnostic(issue: ActionlintIssue, filePath: string): Diagnostic {
 }
 
 /**
- * `null` is "this output is no actionlint report" (#5258); `[]` is a report
- * that was read and holds nothing for this file.
+ * `null` is "this output is no actionlint report" (#5258); `EMPTY_REPORT` is a
+ * JSON issue list that was read and holds nothing for this file.
  */
 export function parseActionlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const trimmed = raw.trim();
-	if (!trimmed) return [];
+	if (!trimmed) return null;
 	// #3295: actionlint resolves reusable-workflow and composite-action refs, so
 	// its `filepath` is not always the workflow we asked about.
 	const absTarget = path.resolve(cwd, filePath);
@@ -80,11 +83,12 @@ export function parseActionlintJson(
 		const parsed = JSON.parse(trimmed) as ActionlintIssue[] | ActionlintIssue;
 		if (typeof parsed !== "object" || parsed === null) return null;
 		const issues = Array.isArray(parsed) ? parsed : [parsed];
-		return issues.flatMap((issue) => {
+		const diagnostics = issues.flatMap((issue) => {
 			if (isTarget(issue)) return [toDiagnostic(issue, filePath)];
 			sink?.otherFile();
 			return [];
 		});
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		// Some actionlint versions or wrappers may emit one JSON object per line.
 		const diagnostics: Diagnostic[] = [];
@@ -106,7 +110,8 @@ export function parseActionlintJson(
 			}
 		}
 		// No line was an issue object either: this is no actionlint report.
-		return readLines > 0 ? diagnostics : null;
+		if (readLines === 0) return null;
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	}
 }
 
@@ -120,7 +125,7 @@ const actionlintRunner: RunnerDefinition = {
 		return isGitHubWorkflowFile(ctx.filePath);
 	},
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "actionlint");
 		let cmd: string | null = null;
 

@@ -2,6 +2,10 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../../clients/degradation-ledger.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../../test-utils.js";
 
 const { safeSpawnAsync, runtime } = vi.hoisted(() => ({
@@ -123,30 +127,44 @@ describe("spotbugs runner — cache + skip (#133)", () => {
 	// truncated write, a stack trace in its place) parsed to zero bugs, read as a
 	// clean tree, and was cached against the class tree so every later dispatch
 	// answered clean without running SpotBugs again.
-	it("reads an output file that is no BugCollection document as unreadable, and caches nothing", async () => {
-		try {
-			safeSpawnAsync.mockImplementation(
-				async (_cmd: string, args: string[]) => {
-					const outIdx = args.indexOf("-output");
-					if (outIdx >= 0)
-						fs.writeFileSync(args[outIdx + 1], "Exception in thread main\n");
-					return { error: null, status: 0, stdout: "", stderr: "" };
-				},
-			);
-			const mod =
-				await import("../../../../clients/dispatch/runners/spotbugs.js");
-			mod._resetSpotbugsCacheForTests();
-			const runner = mod.default;
-			const first = await runner.run(ctx(env.tmpDir) as never);
-			expect(first.status).toBe("skipped");
-			expect(first.skipFault).toBe("report-unreadable");
-			await runner.run(ctx(env.tmpDir) as never);
-			// Not cached: the second dispatch ran SpotBugs again.
-			expect(safeSpawnAsync).toHaveBeenCalledTimes(2);
-		} finally {
-			env.cleanup();
-		}
-	});
+	// #6205 F21/F31: the guard read the opening tag only, so a header-only or
+	// mid-bug truncated file parsed to zero bugs, read clean and was cached.
+	it.each([
+		["a stack trace", "Exception in thread main\n"],
+		[
+			"a header-only document",
+			'<?xml version="1.0"?>\n<BugCollection version="4.8.6">\n',
+		],
+		[
+			"a document cut mid-bug",
+			ONE_BUG_XML.slice(0, ONE_BUG_XML.indexOf("<SourceLine")),
+		],
+	])(
+		"reads an output file holding %s as unreadable, and caches nothing",
+		async (_name, body) => {
+			try {
+				safeSpawnAsync.mockImplementation(
+					async (_cmd: string, args: string[]) => {
+						const outIdx = args.indexOf("-output");
+						if (outIdx >= 0) fs.writeFileSync(args[outIdx + 1], body);
+						return { error: null, status: 0, stdout: "", stderr: "" };
+					},
+				);
+				const mod =
+					await import("../../../../clients/dispatch/runners/spotbugs.js");
+				mod._resetSpotbugsCacheForTests();
+				const runner = mod.default;
+				const first = await runner.run(ctx(env.tmpDir) as never);
+				expect(first.status).toBe("skipped");
+				expect(first.skipFault).toBe("report-unreadable");
+				await runner.run(ctx(env.tmpDir) as never);
+				// Not cached: the second dispatch ran SpotBugs again.
+				expect(safeSpawnAsync).toHaveBeenCalledTimes(2);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
 
 	// #6205 F6: SpotBugs writes its `-output` file on every run that analysed
 	// the tree, an empty BugCollection when clean. A run that left no file at
@@ -161,14 +179,44 @@ describe("spotbugs runner — cache + skip (#133)", () => {
 					stdout: "",
 					stderr: "",
 				}));
+				resetDegradationLedger();
 				const res = await run(env.tmpDir);
 				expect(res.status).toBe("skipped");
 				expect(res.skipFault).toBe("report-missing");
+				// #6205 F25: the missing report leaves its bounded record, as an
+				// unreadable one does.
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "runner-parsed-nothing",
+				);
+				expect(group?.latestReasons.map((row) => row.subject)).toContain(
+					"spotbugs",
+				);
 			} finally {
 				env.cleanup();
 			}
 		},
 	);
+
+	it("reads a complete empty BugCollection as a clean tree", async () => {
+		try {
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[]) => {
+					const outIdx = args.indexOf("-output");
+					if (outIdx >= 0)
+						fs.writeFileSync(
+							args[outIdx + 1],
+							'<?xml version="1.0"?>\n<BugCollection version="4.8.6"></BugCollection>\n',
+						);
+					return { error: null, status: 0, stdout: "", stderr: "" };
+				},
+			);
+			const res = await run(env.tmpDir);
+			expect(res.status).toBe("succeeded");
+			expect(res.diagnostics).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
 
 	it("returns cached diagnostics without re-invoking SpotBugs when .class tree is unchanged", async () => {
 		try {

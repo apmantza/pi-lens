@@ -4,74 +4,61 @@
  * Recurrence prevented: 37 CLI runners parsed their tool's report, got nothing
  * back (a crash banner, an HTML error page, a truncated or foreign document),
  * and returned "no findings" because the exit status was 0. A garbled report
- * rendered as a clean file. `finishParsedRun`
- * (clients/dispatch/runners/utils/tool-failure.ts) is the one producer of that
- * verdict: it reads the owner's reading of the report (`report`, computed by
- * `parseToolRun` or `readReport`) and refuses clean to a report it did not
- * read (`report-unreadable` at exit 0, a parse error at a nonzero exit), and
- * lets a runner whose exit status IS its
- * verdict say so (`statusIsVerdict`, the rows of
- * tests/helpers/status-verdict-runners.ts). This census admits a short list of
- * known-good source forms under clients/dispatch/runners/ and refuses the rest,
- * so a runner added later cannot reintroduce the shape by a spelling nobody
- * planned for. The behavioural net is tests/clients/dispatch/tool-state-matrix
- * (`malformed report (exit 0)`, every captured runner) and
- * clean-exit-dispatch.test.ts (a real shim binary through `dispatchForFile`);
- * this file guards the source spelling.
+ * rendered as a clean file. Two census rounds then enumerated bad spellings of
+ * a clean claim and each review found the next one (#6205 F18, F29, F30: 13
+ * spellings passed the second census).
  *
- * STATE TABLE (written before the detector). Over the AST of each runner
- * source (comments and string contents are separate node kinds, never code):
+ * The claim is now a type. `RunnerDefinition.run` answers a `RunnerVerdict`,
+ * whose `succeeded` arm carries a brand only `clients/dispatch/types.ts`
+ * builds (`cleanResult`, `findingsResult` with a non-empty list), and a parser
+ * answers a `ReportAnswer` (`clients/dispatch/runners/utils/tool-failure.ts`):
+ * its entries as a non-empty list, `EMPTY_REPORT` for a report it read that
+ * holds nothing here, or `null`. A literal, a spread copy, an empty list in any
+ * spelling and a hand-built reading fail `tsc`
+ * (tests/clients/dispatch/verdict-brand.typecheck.ts pins each).
  *
- * RULE A, an empty report in a value position (a `return` argument, an arrow
- * body, either arm of a ternary there, through `as`/`satisfies`/parentheses):
+ * This census covers what `tsc` cannot see. Over the AST of each runner
+ * source, every rule admits known-good forms and counts the rest as a hit:
  *
- * | form                                                                 | read as  |
- * | -------------------------------------------------------------------- | -------- |
- * | in the branch taken only on empty input: the raw output (`raw`,     | admitted |
- * |   `output`, `trimmed`, ...) negated or compared to "" in the `then`  |          |
- * |   arm, or tested non-empty in the `else` arm (#6205 F14)             |          |
- * | in the branch taken on NON-empty input (polarity reversed)           | HIT      |
- * | in a `catch` clause: `null`, an object, a call (a failed result)     | admitted |
- * | in a `catch` clause: `[]`, a binding, `new X()` (an alias of empty)  | HIT      |
- * | `[]` under any other guard, or none                                  | HIT      |
+ * | rule  | admitted                                       | hit                    |
+ * | ----- | ---------------------------------------------- | ---------------------- |
+ * | CLAIM | a registered site of a claim token (below)     | any other site         |
+ * | TYPE  | an `as`, `<T>`, type predicate or overload     | any other type there:  |
+ * |       |   whose type is built only from the vocabulary |   an owner type, an    |
+ * |       |   (primitives but `any`/`never`, literals,     |   alias of one, a type |
+ * |       |   object and tuple shapes, Record/Array/...,   |   parameter, `typeof`, |
+ * |       |   listed globals, local types that pass)       |   an unlisted import   |
+ * | ANY   | none                                           | the `any` keyword      |
+ * | TSDIR | none                                           | a `@ts-` comment       |
+ * | DECL  | none                                           | a `declare` statement  |
+ * | JSON  | `JSON.parse`, `Object.create` under `as      | any other position     |
+ * |       |   <vocab>` or a declarator annotated with one  |                        |
+ * | OBJ   | `Object.create/getPrototypeOf/prototype/keys/  | any other `Object.` or |
+ * |       |   values/entries/fromEntries/hasOwn/freeze/    |   `Reflect.` member    |
+ * |       |   isFrozen` (reads, or `create` under JSON)    |                        |
+ * | IMP   | a plain named import of an owner module        | a namespace, default,  |
+ * |       |                                                |   renamed, dynamic or  |
+ * |       |                                                |   re-exported one; an  |
+ * |       |                                                |   owner name imported  |
+ * |       |                                                |   from another module  |
+ * | FIN   | `finishParsedRun({ ... })`, an object literal  | a spread, a binding,   |
+ * |       |   whose `statusIsVerdict` is the literal true  |   any other value      |
+ * | EXT   | a `.ts` source (a `.js` only as a `.ts` twin)  | any other extension    |
  *
- * RULE B, a clean result: an object literal with a `status` and a `diagnostics`
- * that is `[]` is
+ * Claim tokens: `cleanResult` (the one clean verdict), `EMPTY_REPORT`,
+ * `REPORT_LINE`, `OTHER_FILE_LINE` (a report read that holds nothing),
+ * `silentWhenClean` (blank output is a clean run) and `statusIsVerdict` (exit
+ * 0 is clean whatever was printed). Each use is a judgement about one tool,
+ * so each site is registered with its reason; a site the scan no longer
+ * finds is stale and reds. Outside the runners, the owner names appear in no
+ * module under clients/ but the two owners (OUT).
  *
- * | form                                               | read as  |
- * | -------------------------------------------------- | -------- |
- * | status literal other than "succeeded"              | admitted |
- * | status "succeeded" (or a ternary arm of it)        | HIT      |
- * | status that is not a literal (alias, concatenation | HIT      |
- * |   or another binding, an escaped string, #6205 F17)|          |
- * | `findingsResult([] , ...)`: the builder, no finding| HIT      |
- *
- * RULE C, `finishParsedRun`: a call must state how its report was read, in an
- * object literal with no spread. Known-good forms only (#6205 F2, F15: the
- * first census admitted any `unreadable` value, a constant and an alias
- * included):
- *
- * | form                                                  | read as  |
- * | ----------------------------------------------------- | -------- |
- * | `report: <run>.report`, `<run>` the one `const` bound | admitted |
- * |   to a plain `parseToolRun(...)` or `readReport(...)` |          |
- * |   call (through `await`) in the same function         |          |
- * | `statusIsVerdict: true` (a row of the shared table)   | admitted |
- * | any other `report` value: a literal, `undefined`, a   | HIT      |
- * |   constant, a ternary, a `let`, a parameter, an       |          |
- * |   object literal's field, another call's result       |          |
- * | `statusIsVerdict` of anything but the literal `true`  | HIT      |
- * | neither key; a spread; an argument that is not an     | HIT      |
- * |   object literal                                      |          |
- * | an owner name (`finishParsedRun`, `parseToolRun`,     | HIT      |
- * |   `readReport`) anywhere but a call's callee or an    |          |
- * |   import; imported renamed, through a namespace, or   |          |
- * |   from a module other than the owner                  |          |
- *
- * Every HIT is an exemption below with its reason; an exemption the scan no
- * longer flags is stale and reds, so the list only shrinks. Set-equality with
- * the status-verdict table is checked both ways.
+ * Residuals (stated, not covered): a name imported from a module outside the
+ * runners is trusted by its declared type, so a helper elsewhere that returns
+ * `any` reaches a parser unseen; the brand is a compile-time fact, so a
+ * runtime caller that bypasses `tsc` is unchecked.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it } from "vitest";
@@ -80,7 +67,6 @@ import {
 	auditRegistry,
 	entriesOf,
 	listSourceFiles,
-	literalOf,
 	readWalkedFile,
 	relativePosix,
 	stableOccurrenceKey,
@@ -88,566 +74,734 @@ import {
 import { STATUS_VERDICT_RUNNERS } from "../../helpers/status-verdict-runners.js";
 
 const REPO = path.resolve(import.meta.dirname, "../../..");
-const ROOT = path.join(REPO, "clients", "dispatch", "runners");
+const CLIENTS = path.join(REPO, "clients");
+const ROOT = path.join(CLIENTS, "dispatch", "runners");
+const OWNERS = new Set([
+	path.join(CLIENTS, "dispatch", "types.ts"),
+	path.join(ROOT, "utils", "tool-failure.ts"),
+]);
 
-interface Hit {
+/** Names exported by the owners that state or forge a verdict. */
+const OWNER_NAMES = new Set([
+	"RunnerVerdict",
+	"OwnedVerdict",
+	"NonEmptyDiagnostics",
+	"VerdictFields",
+	"cleanResult",
+	"findingsResult",
+	"withVerdictFields",
+	"EMPTY_REPORT",
+	"REPORT_LINE",
+	"OTHER_FILE_LINE",
+	"ReportAnswer",
+	"ReportReading",
+	"ReportParser",
+	"readReport",
+	"readReportLines",
+	"parseToolRun",
+	"finishParsedRun",
+	"entriesOnly",
+]);
+const CLAIM_IDS = new Set([
+	"cleanResult",
+	"EMPTY_REPORT",
+	"REPORT_LINE",
+	"OTHER_FILE_LINE",
+]);
+const CLAIM_KEYS = new Set(["silentWhenClean", "statusIsVerdict"]);
+
+/** Generic types whose arguments are judged like any other type. */
+const GENERICS = new Set([
+	"Array",
+	"ReadonlyArray",
+	"Record",
+	"Partial",
+	"Readonly",
+	"Pick",
+	"Omit",
+	"Map",
+	"ReadonlyMap",
+	"Set",
+	"ReadonlySet",
+]);
+/** Global names an assertion may use: none states a verdict. */
+const GLOBALS = new Set([
+	"Error",
+	"NodeJS.ErrnoException",
+	"RegExpMatchArray",
+	"RegExpExecArray",
+]);
+/** Structural type kinds: a type is admitted when every leaf under them is. */
+const STRUCTURAL = new Set([
+	"union_type",
+	"intersection_type",
+	"array_type",
+	"tuple_type",
+	"readonly_type",
+	"parenthesized_type",
+	"object_type",
+	"property_signature",
+	"index_signature",
+	"method_signature",
+	"call_signature",
+	"optional_type",
+	"rest_type",
+	"function_type",
+	"type_annotation",
+	"optional_type_annotation",
+	"formal_parameters",
+	"required_parameter",
+	"optional_parameter",
+	"type_arguments",
+	"literal_type",
+	"template_literal_type",
+	"template_type",
+	"property_identifier",
+	"identifier",
+	"string",
+	"string_fragment",
+	"escape_sequence",
+	"number",
+	"true",
+	"false",
+	"null",
+	"undefined",
+	"unary_expression",
+	"comment",
+	"extends_type_clause",
+	"interface_body",
+]);
+const OBJECT_MEMBERS = new Set([
+	// `create` answers `any`: the JSON rule asks for its stated type.
+	"create",
+	"getPrototypeOf",
+	"prototype",
+	"keys",
+	"values",
+	"entries",
+	"fromEntries",
+	"hasOwn",
+	"freeze",
+	"isFrozen",
+]);
+
+export interface Hit {
 	/** 0-based line of the offending node. */
 	lineIndex: number;
-	rule: "A" | "B" | "C";
+	rule: string;
 	why: string;
 }
 
-const FUNCTION_KINDS = new Set([
-	"arrow_function",
-	"function_declaration",
-	"function_expression",
-	"function",
-	"method_definition",
-	"generator_function_declaration",
-	"generator_function",
-]);
+/** The type declarations of one file, judged once each. */
+class Vocabulary {
+	private readonly declared = new Map<string, SgNode[]>();
+	private readonly verdicts = new Map<string, boolean>();
 
-/** Peels `as`, `satisfies`, `!` and parentheses; the node a value really is. */
-function unwrap(node: SgNode | null): SgNode | null {
-	let current = node;
-	while (
-		current &&
-		[
-			"as_expression",
-			"satisfies_expression",
-			"non_null_expression",
-			"parenthesized_expression",
-		].includes(String(current.kind()))
-	) {
-		const inner = current.children().find((c) => c.isNamed());
-		if (!inner || inner.id() === current.id()) break;
-		current = inner;
+	constructor(root: SgNode) {
+		for (const decl of root.findAll({
+			rule: {
+				any: [
+					{ kind: "type_alias_declaration" },
+					{ kind: "interface_declaration" },
+				],
+			},
+		})) {
+			const name = decl.field("name")?.text();
+			if (!name) continue;
+			// A generic local type judges a type parameter, which is no vocabulary.
+			const parts = decl.field("type_parameters")
+				? [decl]
+				: [decl.field("value"), decl.field("body")].filter(
+						(n): n is SgNode => n !== null,
+					);
+			const heritage = decl
+				.children()
+				.filter((c) => c.kind() === "extends_type_clause");
+			this.declared.set(name, [...parts, ...heritage]);
+		}
 	}
+
+	private local(name: string): boolean {
+		const known = this.verdicts.get(name);
+		if (known !== undefined) return known;
+		const parts = this.declared.get(name);
+		if (!parts) return false;
+		// A cycle (an interface naming itself) judges the rest of its body.
+		this.verdicts.set(name, true);
+		const ok = parts.every((part) =>
+			part.kind() === "type_alias_declaration" ||
+			part.kind() === "interface_declaration"
+				? false
+				: this.admits(part),
+		);
+		this.verdicts.set(name, ok);
+		return ok;
+	}
+
+	/**
+	 * Whether every node of a type is in the vocabulary. `never` is admitted
+	 * only as a parameter type, where it narrows what a call accepts; anywhere
+	 * else a `never` value is assignable to every type, a verdict included.
+	 */
+	admits(node: SgNode, inParameter = false): boolean {
+		const kind = String(node.kind());
+		if (!node.isNamed()) return true;
+		if (kind === "predefined_type")
+			return node.text() !== "any" && (node.text() !== "never" || inParameter);
+		if (kind === "type_identifier")
+			return GLOBALS.has(node.text()) || this.local(node.text());
+		if (kind === "nested_type_identifier") return GLOBALS.has(node.text());
+		if (kind === "generic_type") {
+			const name = node.field("name");
+			if (!name || !GENERICS.has(name.text())) return false;
+			const args = node.field("type_arguments");
+			return args !== null && this.admits(args);
+		}
+		if (!STRUCTURAL.has(kind)) return false;
+		// A signature's return is no parameter position, whatever encloses it.
+		const signature =
+			kind === "function_type" ||
+			kind === "method_signature" ||
+			kind === "call_signature";
+		return node
+			.children()
+			.every((c) =>
+				this.admits(
+					c,
+					c.kind() === "formal_parameters" || (inParameter && !signature),
+				),
+			);
+	}
+}
+
+/** Peels parentheses; the node a value really is. */
+function unparen(node: SgNode | null): SgNode | null {
+	let current = node;
+	while (current?.kind() === "parenthesized_expression")
+		current = current.children().find((c) => c.isNamed()) ?? null;
 	return current;
 }
 
-function isEmptyArray(node: SgNode | null): boolean {
-	const value = unwrap(node);
-	return (
-		value?.kind() === "array" &&
-		value.children().every((c) => !c.isNamed() || c.kind() === "comment")
-	);
+/** The type an `as`, `satisfies` or `<T>` names (last named child, or `const`). */
+function assertedType(node: SgNode): SgNode | null {
+	const named = node.children().filter((c) => c.isNamed());
+	if (node.kind() === "type_assertion") return named[0] ?? null;
+	return named.length >= 2 ? (named[named.length - 1] ?? null) : null;
 }
 
-/**
- * The raw output tested alone: the form a silent-on-clean tool answers with
- * nothing to parse. Anything that tests a PARSED value, a field, or a regex
- * over the output is not this form.
- */
-const RAW =
-	"(?:raw|output|trimmed|rawOutput|stdout|text|out|input)(?:\\.trim\\(\\))?";
-/** The raw output tested EMPTY: `!raw`, `!raw.trim()`, `raw === ""`. */
-const EMPTY_INPUT = new RegExp(`^(?:!\\s*${RAW}|${RAW}\\s*===?\\s*"")$`);
-/** The raw output tested NON-EMPTY: `raw`, `raw.trim()`, `raw !== ""`. */
-const NONEMPTY_INPUT = new RegExp(`^(?:${RAW}|${RAW}\\s*!==?\\s*"")$`);
-
-/**
- * Whether the branch an empty report sits in is reached only on empty input
- * (#6205 F14: the polarity was ignored, so `if (raw.trim()) return []` passed).
- */
-function guardIsEmptyInput(guard: Guard | null): boolean {
-	if (!guard) return false;
-	let text = guard.condition.text().replace(/\s+/g, " ").trim();
-	while (text.startsWith("(") && text.endsWith(")"))
-		text = text.slice(1, -1).trim();
-	return (guard.arm === "then" ? EMPTY_INPUT : NONEMPTY_INPUT).test(text);
+function isAsConst(node: SgNode): boolean {
+	const last = node.children()[node.children().length - 1];
+	return node.kind() === "as_expression" && last?.text() === "const";
 }
 
-/** A condition, and which of its branches a value sits in. */
-interface Guard {
-	condition: SgNode;
-	arm: "then" | "else";
+function resolvesToOwner(file: string, specifier: string): boolean {
+	if (!specifier.startsWith(".")) return false;
+	const target = path
+		.resolve(path.dirname(file), specifier)
+		.replace(/\.js$/, ".ts");
+	return OWNERS.has(target) || OWNERS.has(`${target}.ts`);
 }
 
-interface Empty {
-	node: SgNode;
-	/** The nearest condition the value sits under (a ternary's, else an `if`'s). */
-	guard: Guard | null;
-}
-
-/** The empty arrays an expression can evaluate to, through ternary arms. */
-function emptiesOf(expr: SgNode | null, guard: Guard | null): Empty[] {
-	const value = unwrap(expr);
-	if (!value) return [];
-	if (value.kind() === "ternary_expression") {
-		const condition = value.field("condition");
-		if (!condition) return [];
-		return [
-			...emptiesOf(value.field("consequence"), { condition, arm: "then" }),
-			...emptiesOf(value.field("alternative"), { condition, arm: "else" }),
-		];
-	}
-	return isEmptyArray(value) ? [{ node: value, guard }] : [];
-}
-
-function enclosingFunction(node: SgNode): SgNode | null {
-	for (const ancestor of node.ancestors())
-		if (FUNCTION_KINDS.has(String(ancestor.kind()))) return ancestor;
-	return null;
-}
-
-/**
- * A `flatMap` callback: its `[]` says "this element yields nothing" (a finding
- * about another file, say), not "the report held nothing".
- */
-function isFlatMapCallback(fn: SgNode | null): boolean {
-	const args = fn?.parent();
-	const call = args?.parent();
-	return (
-		args?.kind() === "arguments" &&
-		call?.kind() === "call_expression" &&
-		(call.field("function")?.text() ?? "").endsWith(".flatMap")
-	);
-}
-
-/** The nearest `catch` clause in the same function as `node`, if any. */
-function enclosingCatch(node: SgNode): SgNode | null {
-	for (const ancestor of node.ancestors()) {
-		if (FUNCTION_KINDS.has(String(ancestor.kind()))) return null;
-		if (ancestor.kind() === "catch_clause") return ancestor;
-	}
-	return null;
-}
-
-/** The `if` a statement sits under in the same function, and which branch. */
-function enclosingIfCondition(node: SgNode): Guard | null {
-	for (const ancestor of node.ancestors()) {
-		if (FUNCTION_KINDS.has(String(ancestor.kind()))) return null;
-		if (ancestor.kind() !== "if_statement") continue;
-		const condition = ancestor.field("condition");
-		if (!condition) return null;
-		const otherwise = ancestor.field("alternative");
-		const inElse =
-			otherwise !== null &&
-			node.range().start.index >= otherwise.range().start.index &&
-			node.range().end.index <= otherwise.range().end.index;
-		return { condition, arm: inElse ? "else" : "then" };
-	}
-	return null;
-}
-
-function ruleA(root: SgNode): Hit[] {
+function importHits(root: SgNode, file: string): Hit[] {
 	const hits: Hit[] = [];
-	const judge = (empties: Empty[], where: SgNode, via: string) => {
-		for (const empty of empties) {
-			if (guardIsEmptyInput(empty.guard)) continue;
-			hits.push({
-				lineIndex: empty.node.range().start.line,
-				rule: "A",
-				why: `an empty report ${via} that no empty-input test guards (a report that was not read must be \`null\`, not \`[]\`)`,
-			});
-		}
-		void where;
-	};
-	for (const ret of root.findAll({ rule: { kind: "return_statement" } })) {
-		if (isFlatMapCallback(enclosingFunction(ret))) continue;
-		const value =
-			ret.children().find((c) => c.isNamed() && c.kind() !== "comment") ?? null;
-		if (!value) continue;
-		const inCatch = enclosingCatch(ret) !== null;
-		const ifGuard = enclosingIfCondition(ret);
-		judge(
-			emptiesOf(value, ifGuard),
-			ret,
-			inCatch ? "returned from a catch" : "returned",
-		);
-		if (inCatch) {
-			const bare = unwrap(value);
-			if (
-				bare &&
-				["identifier", "new_expression"].includes(String(bare.kind()))
-			)
-				hits.push({
-					lineIndex: ret.range().start.line,
-					rule: "A",
-					why: `a catch returns ${bare.kind() === "identifier" ? "a binding" : "a constructed value"} the census cannot read as not-a-report`,
-				});
-		}
-	}
-	for (const arrow of root.findAll({ rule: { kind: "arrow_function" } })) {
-		const body = arrow.field("body");
-		if (!body || body.kind() === "statement_block") continue;
-		if (isFlatMapCallback(arrow)) continue;
-		judge(emptiesOf(body, null), arrow, "as an arrow body");
-	}
-	return hits;
-}
-
-function ruleB(root: SgNode): Hit[] {
-	const hits: Hit[] = [];
-	for (const obj of root.findAll({ rule: { kind: "object" } })) {
-		const entries = entriesOf(obj);
-		const status = entries.values.get("status");
-		const diagnostics = entries.values.get("diagnostics");
-		if (status === undefined || !isEmptyArray(diagnostics ?? null)) continue;
-		const arms = statusLiterals(status);
-		if (arms !== undefined && !arms.includes("succeeded")) continue;
-		hits.push({
-			lineIndex: obj.range().start.line,
-			rule: "B",
-			why:
-				arms === undefined
-					? "a clean-shaped result whose status is not a literal"
-					: "a local clean result",
-		});
-	}
-	// The findings builder with no finding is a clean result by another name.
-	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
-		if (call.field("function")?.text() !== "findingsResult") continue;
-		const first =
-			call
-				.field("arguments")
-				?.children()
-				.find((c) => c.isNamed()) ?? null;
-		if (isEmptyArray(first))
-			hits.push({
-				lineIndex: call.range().start.line,
-				rule: "B",
-				why: "findingsResult with no finding is a local clean result",
-			});
-	}
-	return hits;
-}
-
-function statusLiterals(node: SgNode | null): string[] | undefined {
-	const value = unwrap(node);
-	if (!value) return undefined;
-	if (value.kind() === "ternary_expression") {
-		const arms = [value.field("consequence"), value.field("alternative")].map(
-			(arm) => statusLiterals(arm),
-		);
-		return arms.every((arm) => arm !== undefined)
-			? arms.flatMap((arm) => arm ?? [])
-			: undefined;
-	}
-	const literal = literalOf(value);
-	return literal === undefined ? undefined : [literal];
-}
-
-/** The owner's producer and the two functions that build its reading. */
-const READERS = new Set(["parseToolRun", "readReport"]);
-const OWNER_NAMES = new Set(["finishParsedRun", ...READERS]);
-/** The owner module, as a runner imports it. */
-const OWNER_MODULE = /(?:^|\/)tool-failure(?:\.js)?$/;
-
-/**
- * Whether `name` is bound, everywhere in the function enclosing `from`, only
- * by `const name = [await] parseToolRun(...)` or `readReport(...)`: the one
- * binding whose `.report` the owner computed. A parameter, a `let`, a
- * destructuring, or any other initializer is not.
- */
-function boundToReader(name: string, from: SgNode): boolean {
-	const scope = enclosingFunction(from);
-	if (!scope) return false;
-	let bindings = 0;
-	for (const id of scope.findAll({ rule: { kind: "identifier" } })) {
-		if (id.text() !== name) continue;
-		const parent = id.parent();
-		if (!parent) continue;
-		const kind = String(parent.kind());
-		if (kind === "variable_declarator") {
-			if (parent.field("name")?.id() !== id.id()) continue;
-			bindings += 1;
-			const declaration = parent.parent();
-			const isConst =
-				declaration?.kind() === "lexical_declaration" &&
-				declaration.children()[0]?.text() === "const";
-			let value = unwrap(parent.field("value"));
-			if (value?.kind() === "await_expression")
-				value = unwrap(value.children().find((c) => c.isNamed()) ?? null);
-			const callee =
-				value?.kind() === "call_expression" ? value.field("function") : null;
-			if (
-				!isConst ||
-				callee?.kind() !== "identifier" ||
-				!READERS.has(callee.text())
-			)
-				return false;
-		} else if (
-			kind === "required_parameter" ||
-			kind === "optional_parameter" ||
-			kind === "shorthand_property_identifier_pattern" ||
-			kind === "pair_pattern" ||
-			kind === "array_pattern" ||
-			kind === "assignment_expression"
-		)
-			return false;
-	}
-	return bindings === 1;
-}
-
-/** The owner's names, imported anywhere but plainly from the owner module. */
-function importHits(root: SgNode): Hit[] {
-	const hits: Hit[] = [];
+	const at = (node: SgNode, why: string) =>
+		hits.push({ lineIndex: node.range().start.line, rule: "IMP", why });
 	for (const statement of root.findAll({
 		rule: { kind: "import_statement" },
 	})) {
-		const source = literalOf(statement.field("source"));
-		const fromOwner = source !== undefined && OWNER_MODULE.test(source);
-		const line = statement.range().start.line;
-		if (
-			fromOwner &&
-			statement.findAll({ rule: { kind: "namespace_import" } }).length > 0
-		)
-			hits.push({
-				lineIndex: line,
-				rule: "C",
-				why: "a namespace import of the owner (`* as x`): the census reads only a plain call of its exported names",
-			});
+		const source = statement.field("source");
+		const spec = source?.text().slice(1, -1) ?? "";
+		const owner = resolvesToOwner(file, spec);
+		const clause = statement
+			.children()
+			.find((c) => c.kind() === "import_clause");
+		if (owner) {
+			if (clause?.find({ rule: { kind: "namespace_import" } }))
+				at(statement, "a namespace import of an owner module");
+			if (clause?.children().some((c) => c.kind() === "identifier"))
+				at(statement, "a default import of an owner module");
+		}
 		for (const specifier of statement.findAll({
 			rule: { kind: "import_specifier" },
 		})) {
 			const imported = specifier.field("name")?.text() ?? "";
-			const local = specifier.field("alias")?.text();
-			if (!OWNER_NAMES.has(imported) && !OWNER_NAMES.has(local ?? "")) continue;
-			if (!fromOwner)
-				hits.push({
-					lineIndex: line,
-					rule: "C",
-					why: `\`${imported}\` imported from a module other than the owner`,
-				});
-			else if (local !== undefined && local !== imported)
-				hits.push({
-					lineIndex: line,
-					rule: "C",
-					why: `\`${imported}\` imported under another name (\`${local}\`)`,
-				});
+			const alias = specifier.field("alias")?.text();
+			if (owner && alias !== undefined && alias !== imported)
+				at(
+					specifier,
+					`\`${imported}\` imported from an owner under another name`,
+				);
+			if (!owner && (OWNER_NAMES.has(imported) || OWNER_NAMES.has(alias ?? "")))
+				at(
+					specifier,
+					`\`${imported}\` imported from a module that is not its owner`,
+				);
 		}
+	}
+	for (const statement of root.findAll({
+		rule: { kind: "export_statement" },
+	})) {
+		const source = statement.field("source");
+		if (source && resolvesToOwner(file, source.text().slice(1, -1)))
+			at(statement, "a re-export of an owner module");
+		for (const specifier of statement.findAll({
+			rule: { kind: "export_specifier" },
+		}))
+			if (OWNER_NAMES.has(specifier.field("name")?.text() ?? ""))
+				at(specifier, "a re-export of an owner name");
+	}
+	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
+		if (call.field("function")?.kind() !== "import") continue;
+		const arg = call
+			.field("arguments")
+			?.children()
+			.find((c) => c.isNamed());
+		const literal =
+			arg?.kind() === "string" ? arg.text().slice(1, -1) : undefined;
+		if (literal === undefined || resolvesToOwner(file, literal))
+			at(call, "a dynamic import of an owner module, or of a computed one");
 	}
 	return hits;
 }
 
-/**
- * The `finishParsedRun` calls, plus the hits on every other spelling. Admitted:
- * a plain call of the owner's exported name with an object literal that states
- * `statusIsVerdict: true` and/or `report: <run>.report`, where `<run>` is the
- * one `const` bound to a plain `parseToolRun` or `readReport` call. Every other
- * form is a hit (#6205 F2, F15: a constant, a literal, `undefined`, a ternary,
- * an alias, a namespace import all read as admitted before).
- */
-function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
-	const hits: Hit[] = importHits(root);
-	let statusVerdict = false;
+/** The forge hits of one runner source (every rule but CLAIM). */
+function forgeHits(root: SgNode, file: string): Hit[] {
+	const hits: Hit[] = importHits(root, file);
+	const vocab = new Vocabulary(root);
+	const at = (node: SgNode, rule: string, why: string) =>
+		hits.push({ lineIndex: node.range().start.line, rule, why });
+
+	for (const node of root.findAll({
+		rule: {
+			any: [
+				{ kind: "as_expression" },
+				{ kind: "type_assertion" },
+				{ kind: "satisfies_expression" },
+			],
+		},
+	})) {
+		if (node.kind() === "satisfies_expression" || isAsConst(node)) continue;
+		const type = assertedType(node);
+		if (!type || !vocab.admits(type))
+			at(
+				node,
+				"TYPE",
+				`an assertion to \`${type?.text() ?? "?"}\`, outside the vocabulary`,
+			);
+	}
+	for (const node of root.findAll({ rule: { kind: "type_predicate" } })) {
+		const type = node.children().filter((c) => c.isNamed())[1] ?? null;
+		if (!type || !vocab.admits(type))
+			at(
+				node,
+				"TYPE",
+				`a type predicate to \`${type?.text() ?? "?"}\`, outside the vocabulary`,
+			);
+	}
+	for (const node of root.findAll({ rule: { kind: "function_signature" } }))
+		if (
+			!node
+				.children()
+				.every((c) => vocab.admits(c) || c.kind() === "identifier")
+		)
+			at(
+				node,
+				"TYPE",
+				"an overload signature with a type outside the vocabulary",
+			);
+	for (const node of root.findAll({ rule: { kind: "predefined_type" } }))
+		if (node.text() === "any") at(node, "ANY", "the `any` type");
+	for (const node of root.findAll({ rule: { kind: "comment" } }))
+		if (/@ts-/.test(node.text()))
+			at(node, "TSDIR", "a `@ts-` directive switches the type check off");
+	for (const node of root.findAll({ rule: { kind: "ambient_declaration" } }))
+		at(node, "DECL", "a `declare` statement states a value no code builds");
+	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
+		const callee = call.field("function");
+		const name = callee?.text().replace(/\s+/g, "");
+		if (name !== "JSON.parse" && name !== "Object.create") continue;
+		let parent = call.parent();
+		while (parent?.kind() === "parenthesized_expression")
+			parent = parent.parent();
+		const asserted = parent?.kind() === "as_expression" && !isAsConst(parent);
+		const annotated =
+			parent?.kind() === "variable_declarator" &&
+			parent.field("value") !== null &&
+			unparen(parent.field("value"))?.id() === call.id() &&
+			parent.field("type") !== null;
+		if (asserted) continue;
+		if (annotated) {
+			const type = parent?.field("type");
+			if (type && vocab.admits(type)) continue;
+		}
+		at(
+			call,
+			"JSON",
+			`\`${name}\` answers \`any\`; state its type with \`as\` or an annotation`,
+		);
+	}
+	for (const member of root.findAll({ rule: { kind: "member_expression" } })) {
+		const object = member.field("object")?.text();
+		const property = member.field("property")?.text() ?? "";
+		if (
+			object === "Reflect" ||
+			(object === "Object" && !OBJECT_MEMBERS.has(property))
+		)
+			at(
+				member,
+				"OBJ",
+				`\`${object}.${property}\` can rewrite or mint an object past its type`,
+			);
+	}
 	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
 		const callee = call.field("function");
 		if (callee?.kind() !== "identifier" || callee.text() !== "finishParsedRun")
 			continue;
-		const args = call.field("arguments");
-		const first = args?.children().find((c) => c.isNamed()) ?? null;
-		const line = call.range().start.line;
+		const first = call
+			.field("arguments")
+			?.children()
+			.find((c) => c.isNamed());
 		if (first?.kind() !== "object") {
-			hits.push({
-				lineIndex: line,
-				rule: "C",
-				why: "finishParsedRun takes an argument that is not an object literal",
-			});
+			at(
+				call,
+				"FIN",
+				"finishParsedRun takes an argument that is not an object literal",
+			);
 			continue;
 		}
-		const entries = entriesOf(first);
-		if (entries.spreads > 0 || entries.unresolvedKeys > 0) {
-			hits.push({
-				lineIndex: line,
-				rule: "C",
-				why: "finishParsedRun takes an object with a spread or a computed key",
-			});
-			continue;
-		}
-		const verdictKey = entries.values.has("statusIsVerdict");
-		if (verdictKey) {
-			const literal = unwrap(entries.values.get("statusIsVerdict") ?? null);
-			if (literal?.kind() === "true") statusVerdict = true;
-			else
-				hits.push({
-					lineIndex: line,
-					rule: "C",
-					why: "statusIsVerdict is not the literal true",
-				});
-		}
-		if (entries.values.has("report")) {
-			const value = entries.values.get("report") ?? null;
-			const object =
-				value?.kind() === "member_expression" &&
-				value.field("property")?.text() === "report"
-					? value.field("object")
-					: null;
-			if (
-				object?.kind() !== "identifier" ||
-				!boundToReader(object.text(), call)
-			)
-				hits.push({
-					lineIndex: line,
-					rule: "C",
-					why: "`report` is not `<run>.report` of the one const bound to a plain parseToolRun or readReport call",
-				});
-		} else if (!verdictKey)
-			hits.push({
-				lineIndex: line,
-				rule: "C",
-				why: "finishParsedRun states neither `report` nor `statusIsVerdict`: the reading falls back to the bytes",
-			});
+		if (entriesOf(first).spreads > 0)
+			at(call, "FIN", "finishParsedRun takes an object with a spread");
 	}
-	for (const id of root.findAll({ rule: { kind: "identifier" } })) {
-		if (!OWNER_NAMES.has(id.text())) continue;
-		const parent = id.parent();
-		if (!parent) continue;
-		if (
-			["import_specifier", "function_declaration"].includes(
-				String(parent.kind()),
-			)
-		)
-			continue;
-		if (
-			parent.kind() === "call_expression" &&
-			parent.field("function")?.id() === id.id()
-		)
-			continue;
-		hits.push({
-			lineIndex: id.range().start.line,
-			rule: "C",
-			why: `${id.text()} is named where the census cannot see its call (an alias)`,
-		});
+	for (const pair of root.findAll({ rule: { kind: "pair" } })) {
+		if (pair.field("key")?.text() !== "statusIsVerdict") continue;
+		if (unparen(pair.field("value"))?.kind() !== "true")
+			at(pair, "FIN", "statusIsVerdict is not the literal true");
 	}
-	return { hits, statusVerdict };
+	return hits;
 }
 
-/** The unadmitted forms of one source text, and whether it sets `statusIsVerdict: true`. */
-export function cleanExitHits(source: string): {
-	hits: Hit[];
-	statusVerdict: boolean;
-} {
+/** The claim-token sites of one runner source. */
+function claimSites(root: SgNode): Hit[] {
+	const sites: Hit[] = [];
+	for (const id of root.findAll({ rule: { kind: "identifier" } })) {
+		if (!CLAIM_IDS.has(id.text())) continue;
+		if (id.parent()?.kind() === "import_specifier") continue;
+		sites.push({
+			lineIndex: id.range().start.line,
+			rule: "CLAIM",
+			why: `\`${id.text()}\``,
+		});
+	}
+	for (const key of root.findAll({
+		rule: {
+			any: [
+				{ kind: "property_identifier" },
+				{ kind: "shorthand_property_identifier" },
+			],
+		},
+	})) {
+		if (!CLAIM_KEYS.has(key.text())) continue;
+		const parent = key.parent();
+		if (key.kind() === "property_identifier" && parent?.kind() !== "pair")
+			continue;
+		sites.push({
+			lineIndex: key.range().start.line,
+			rule: "CLAIM",
+			why: `\`${key.text()}\``,
+		});
+	}
+	return sites;
+}
+
+/** Whether a source sets `statusIsVerdict: true`. */
+function setsStatusVerdict(root: SgNode): boolean {
+	return root
+		.findAll({ rule: { kind: "pair" } })
+		.some(
+			(pair) =>
+				pair.field("key")?.text() === "statusIsVerdict" &&
+				unparen(pair.field("value"))?.kind() === "true",
+		);
+}
+
+/** Every rule over one runner source, as a planted file at `file` would be judged. */
+export function cleanExitHits(
+	source: string,
+	file = path.join(ROOT, "planted.ts"),
+): { hits: Hit[]; claims: Hit[]; statusVerdict: boolean } {
 	const root = parse(Lang.TypeScript, source).root();
-	const c = ruleC(root);
 	return {
-		hits: [...ruleA(root), ...ruleB(root), ...c.hits],
-		statusVerdict: c.statusVerdict,
+		hits: forgeHits(root, file),
+		claims: claimSites(root),
+		statusVerdict: setsStatusVerdict(root),
 	};
 }
 
-// ── The named remainder ─────────────────────────────────────────────────────
-// Keys are `stableOccurrenceKey`s (`~n` is the nth occurrence of an identical
-// line under one symbol).
+/**
+ * OUT: an owner name in a module under clients/ that is neither owner nor
+ * runner. `findingsResult` is admitted: it takes a non-empty list, so it
+ * states findings anywhere and never a clean file.
+ */
+export function outsideHits(source: string): Hit[] {
+	const hits: Hit[] = [];
+	for (const id of parse(Lang.TypeScript, source)
+		.root()
+		.findAll({
+			rule: { any: [{ kind: "identifier" }, { kind: "type_identifier" }] },
+		}))
+		if (OWNER_NAMES.has(id.text()) && id.text() !== "findingsResult")
+			hits.push({
+				lineIndex: id.range().start.line,
+				rule: "OUT",
+				why: `\`${id.text()}\` outside the owners and the runners`,
+			});
+	return hits;
+}
 
-const PRODUCER =
-	"the producer itself: the one local clean result, reached only for exit 0 with a read report or an exit status that is the verdict (the seam owner, #5258)";
-const NOT_CLI =
-	"not a CLI runner: it spawns no tool and reads no exit status or report, so there is no exit-0 report to misread";
-const NOT_A_REPORT =
-	"not a tool report: the empty list is a candidate set or a path, read before any run";
-const SILENT =
-	"silent on clean, per the fixture (tests/fixtures/runner-output/<runner>/real clean run: empty stdout and stderr at exit 0): the producer's default reading, where any output at exit 0 is unreadable";
-const ONLY_NONZERO =
-	"reached only at a nonzero exit (the exit-0 run returned above through finishParsedRun), where the verdict is the findings";
-const READ_JSON =
-	"an empty list from a report that WAS read (a JSON array or object the parser recognised, holding nothing); anything else in the same expression answers null, and blank output never reaches the parser (readReport reads it as no report)";
-const EXIT0_PARSE_ERROR =
-	"php -l prints `Parse error:` only for a broken file and its clean run prints a banner (fixture php-lint/real); the runner is a statusIsVerdict row, so output without the pattern at exit 0 is clean by its contract";
+// ── The registered claim sites ──────────────────────────────────────────────
+// Keys are `stableOccurrenceKey`s (`~n` is the nth occurrence of an identical
+// line under one symbol). Each reason names the tool's own evidence.
+
+const READ_REPORT =
+	"EMPTY_REPORT for a document of the tool's own report shape, checked above it in the parser, that names nothing for this file; any other text answers null, and blank output never reaches the parser (readReport reads it as no report)";
+const OTHER_FILES_ONLY =
+	"EMPTY_REPORT only after the tool's own record grammar read at least one record, every one about another file (#3295); no record read answers null";
+const LINE_GRAMMAR =
+	"a line the tool's own grammar names as its report (a summary, a note, a finding about another file); readReportLines refuses the whole output when a finding-shaped line fails the grammar";
+const GOLANGCI =
+	"a golangci-lint report always carries `Issues`; the key present and null is a clean run, its absence answers null";
+const TRIVY =
+	"trivy leaves `Results` out when it found nothing and prints `SchemaVersion` either way: the key present is the report, its absence answers null";
 const PS_EMPTY =
-	"PSScriptAnalyzer prints the empty JSON array `[]` for a clean file; the exact literal is the read report, any other text is parsed or refused";
+	"the runner's own PowerShell script prints the literal `[]` when Invoke-ScriptAnalyzer returns nothing (`if ($results.Count -eq 0) { Write-Output '[]' }`); every other text must be a ConvertTo-Json object or array whose items carry string RuleName and Severity, or it answers null (#6205 F19)";
 const PS_CLEAN =
-	"reached only after the exit-0 empty-stdout and unreadable-stdout checks above, with a report that parsed to nothing";
+	"the runner's tail: EMPTY_REPORT from parsePSAnalyzerOutput (the script's `[]`) is the one clean answer, reached after the empty-stdout and unreadable-stdout checks above";
+const STATUS =
+	"statusIsVerdict: a row of tests/helpers/status-verdict-runners.ts with its fixture or documented contract; the set-equality test below keeps the two in step";
+const SILENT =
+	"silentWhenClean: the tool prints nothing on a clean run (fixture tests/fixtures/runner-output/<runner>/real.captured.json, `clean`: exit 0, empty stdout and stderr)";
+const GO_VET_SILENT =
+	"silentWhenClean: `go vet` prints nothing when it finds nothing (documented: it reports only suspicious constructs); no captured fixture";
+const NOT_CLI =
+	"not a CLI runner: it spawns no tool and reads no exit status or report; its clean verdict is its own in-process evaluation (rules, LSP answers, queries)";
 const SIBLING =
 	"cue vet reported real errors, none in the touched file: a verdict about this file read from a report that WAS parsed (the F1 tradeoff)";
-const GOLANGCI =
-	"a golangci-lint report always carries `Issues`; the key present and null/empty is a clean run (the parser answers null when the key is absent)";
-const TRIVY =
-	"trivy leaves `Results` out when it found nothing, and prints `SchemaVersion` either way: the key present is the report, its absence answers null";
+const PARSED_RUN =
+	"clean only after the runner read its tool's report above (an unreadable or missing one returned its fault first) and found no finding for this file";
 
-const EXEMPT: Record<string, string> = {
-	"clients/dispatch/runners/cpp-check.ts#getGccLikeCandidates:6f248448":
-		NOT_A_REPORT,
-	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:b6ef8b0b": SIBLING,
-	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:3780a02b": SILENT,
-	"clients/dispatch/runners/fact-rules.ts#factRulesRunner:b6ef8b0b": NOT_CLI,
-	"clients/dispatch/runners/fish-indent.ts#fishIndentRunner:c44ea2b3": SILENT,
-	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:702a5150":
+const CLAIMS: Record<string, string> = {
+	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce~2":
+		READ_REPORT,
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:a1ec5876":
+		READ_REPORT,
+	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/eslint.ts#eslintRunner:c8e87952": READ_REPORT,
+	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/hadolint.ts#parseHadolintOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/ktlint.ts#parseKtlintOutput:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/oxlint.ts#oxlintRunner:a0a86f48": READ_REPORT,
+	"clients/dispatch/runners/phpstan.ts#parsePhpstanJson:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/pyright.ts#pyrightRunner:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/rubocop.ts#parseRubocopJson:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/ruff.ts#ruffRunner:a0a86f48": READ_REPORT,
+	"clients/dispatch/runners/shellcheck.ts#parseShellcheckOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/sqlfluff.ts#parseSqlfluffOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/stylelint.ts#parseStylelintJson:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/swiftlint.ts#parseSwiftLintOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/terragrunt.ts#parseTerragruntOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/tflint.ts#parseTflintOutput:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/vale.ts#parseValeOutput:a465bcce": READ_REPORT,
+	"clients/dispatch/runners/psscriptanalyzer.ts#parsePSAnalyzerOutput:a465bcce":
+		READ_REPORT,
+	"clients/dispatch/runners/go-vet.ts#goVetRunner:a465bcce": OTHER_FILES_ONLY,
+	"clients/dispatch/runners/spellcheck.ts#parseTyposOutput:d2a791de":
+		OTHER_FILES_ONLY,
+	"clients/dispatch/runners/taplo.ts#parseTaploOutput:a465bcce":
+		OTHER_FILES_ONLY,
+	"clients/dispatch/runners/helm-lint.ts#lintChart:f2a7b250": LINE_GRAMMAR,
+	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:811fa57d":
+		LINE_GRAMMAR,
+	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:5c7971f2":
+		LINE_GRAMMAR,
+	"clients/dispatch/runners/mypy.ts#parseMypyOutput:2ffec87b": LINE_GRAMMAR,
+	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:5c7971f2":
+		LINE_GRAMMAR,
+	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:c202e4ec":
 		GOLANGCI,
-	"clients/dispatch/runners/helm-render.ts#canonicalChartRoot:c3d054fe":
-		NOT_A_REPORT,
-	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:c44ea2b3": SILENT,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": NOT_CLI,
-	"clients/dispatch/runners/oxlint.ts#oxlintRunner:5107cf7c": READ_JSON,
-	"clients/dispatch/runners/php-lint.ts#parsePhpLintOutput:126728ae":
-		EXIT0_PARSE_ERROR,
-	"clients/dispatch/runners/php-lint.ts#parsePhpLintOutput:6f248448":
-		EXIT0_PARSE_ERROR,
-	"clients/dispatch/runners/prisma-validate.ts#prismaValidateRunner:c44ea2b3":
-		ONLY_NONZERO,
-	"clients/dispatch/runners/psscriptanalyzer.ts#parsePSAnalyzerOutput:e1df7963":
-		PS_EMPTY,
-	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:b6ef8b0b":
-		PS_CLEAN,
-	"clients/dispatch/runners/ruff.ts#ruffRunner:5107cf7c": READ_JSON,
-	"clients/dispatch/runners/shfmt.ts#shfmtRunner:5ca645ec": SILENT,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:b6ef8b0b": NOT_CLI,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:b6ef8b0b~2":
-		NOT_CLI,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:9a01c98c": NOT_CLI,
-	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:b87e9518":
+	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:dbe2bb94":
 		TRIVY,
-	"clients/dispatch/runners/utils/tool-failure.ts#finishParsedRun:b6ef8b0b":
-		PRODUCER,
-	"clients/dispatch/runners/yaml-rule-parser.ts#findYamlRuleFiles:6f248448":
-		NOT_A_REPORT,
-	"clients/dispatch/runners/yaml-rule-parser.ts#getCachedRules:6f248448":
-		NOT_A_REPORT,
+	"clients/dispatch/runners/psscriptanalyzer.ts#parsePSAnalyzerOutput:3d4fd363":
+		PS_EMPTY,
+	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4":
+		PS_CLEAN,
+	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4~2":
+		PS_CLEAN,
+	"clients/dispatch/runners/cpp-check.ts#cppCheckRunner:4075614e": STATUS,
+	"clients/dispatch/runners/dart-analyze.ts#dartAnalyzeRunner:4075614e": STATUS,
+	"clients/dispatch/runners/detekt.ts#detektRunner:4075614e": STATUS,
+	"clients/dispatch/runners/dotnet-build.ts#dotnetBuildRunner:4075614e": STATUS,
+	"clients/dispatch/runners/elixir-check.ts#elixirCheckRunner:4075614e": STATUS,
+	"clients/dispatch/runners/gleam-check.ts#gleamCheckRunner:4075614e": STATUS,
+	"clients/dispatch/runners/javac.ts#javacRunner:4075614e": STATUS,
+	"clients/dispatch/runners/php-lint.ts#phpLintRunner:4075614e": STATUS,
+	"clients/dispatch/runners/prisma-validate.ts#prismaValidateRunner:4075614e":
+		STATUS,
+	"clients/dispatch/runners/prisma-validate.ts#prismaValidateRunner:4075614e~2":
+		STATUS,
+	"clients/dispatch/runners/taplo.ts#taploRunner:4075614e": STATUS,
+	"clients/dispatch/runners/zig-check.ts#zigCheckRunner:4075614e": STATUS,
+	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/fish-indent.ts#fishIndentRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/htmlhint.ts#htmlhintRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/mypy.ts#mypyRunner:62a0819d": SILENT,
+	"clients/dispatch/runners/shfmt.ts#shfmtRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/spellcheck.ts#spellcheckRunner:317fa71b": SILENT,
+	"clients/dispatch/runners/terragrunt.ts#terragruntRunner:38eb8f9f": SILENT,
+	"clients/dispatch/runners/yamllint.ts#yamllintRunner:62a0819d": SILENT,
+	"clients/dispatch/runners/go-vet.ts#goVetRunner:38eb8f9f": GO_VET_SILENT,
+	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:308621c4":
+		NOT_CLI,
+	"clients/dispatch/runners/fact-rules.ts#factRulesRunner:677076b5": NOT_CLI,
+	"clients/dispatch/runners/lsp.ts#lspRunner:ebc0d5a6": NOT_CLI,
+	"clients/dispatch/runners/lsp.ts#lspRunner:ebc0d5a6~2": NOT_CLI,
+	"clients/dispatch/runners/lsp.ts#lspRunner:9d63b19c": NOT_CLI,
+	"clients/dispatch/runners/lsp.ts#lspRunner:17a0d94a": NOT_CLI,
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:e22f70cb": NOT_CLI,
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:e22f70cb~2":
+		NOT_CLI,
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:1bd4b9b8": NOT_CLI,
+	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:e22f70cb": SIBLING,
+	"clients/dispatch/runners/helm-render.ts#summarize:677076b5": PARSED_RUN,
+	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:677076b5":
+		PARSED_RUN,
+	"clients/dispatch/runners/spotbugs.ts#verdictOf:677076b5": PARSED_RUN,
 };
 
-function relevantFiles(): string[] {
-	return listSourceFiles(ROOT, { skipTests: true });
+/** Forge hits a source cannot avoid, each with its reason. */
+const EXEMPT: Record<string, string> = {
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:56da3e04":
+		"a cached query row cast to TreeSitterQuery (pre-existing): a query record, never a verdict or a reading",
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:614b9d34":
+		"a query file's `defect_class` string passed as the finding's label (pre-existing): it sets a label, never a status or a reading",
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:614b9d34~2":
+		"the same `defect_class` label cast, counted by the ANY rule",
+	"clients/dispatch/runners/utils/runner-helpers.ts#createCwdCachedProbe:79431ad5":
+		"an availability probe function given its methods before it is returned (CwdCachedProbe): no verdict or reading passes through it",
+};
+
+function keyed(
+	relPath: string,
+	lines: string[],
+	hits: Hit[],
+): Array<{ key: string; detail: string }> {
+	const seen = new Map<string, number>();
+	return hits.map((hit) => {
+		const base = stableOccurrenceKey(relPath, lines, hit.lineIndex);
+		const ordinal = (seen.get(base) ?? 0) + 1;
+		seen.set(base, ordinal);
+		return {
+			key: ordinal === 1 ? base : `${base}~${ordinal}`,
+			detail: `${relPath}:${hit.lineIndex + 1} [${hit.rule}] ${hit.why}`,
+		};
+	});
 }
 
 function scan(): {
-	flagged: Array<{ key: string; detail: string }>;
+	forged: Array<{ key: string; detail: string }>;
+	claimed: Array<{ key: string; detail: string }>;
 	statusVerdictRunners: string[];
 	scanned: number;
 } {
-	const flagged: Array<{ key: string; detail: string }> = [];
+	const forged: Array<{ key: string; detail: string }> = [];
+	const claimed: Array<{ key: string; detail: string }> = [];
 	const statusVerdictRunners: string[] = [];
-	const files = relevantFiles();
+	const all = listSourceFiles(ROOT, {
+		skipTests: true,
+		extensions: [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"],
+		skipDeclarations: false,
+	});
+	const files = all.filter(
+		(file) => file.endsWith(".ts") && !file.endsWith(".d.ts"),
+	);
+	for (const file of all) {
+		if (files.includes(file)) continue;
+		// A `.js` is the build's twin of a `.ts`; anything else escapes `tsc`.
+		const twin =
+			file.endsWith(".js") && fs.existsSync(file.replace(/\.js$/, ".ts"));
+		if (!twin)
+			forged.push({
+				key: relativePosix(REPO, file),
+				detail: `${relativePosix(REPO, file)} [EXT] a runner source \`tsc\` does not check`,
+			});
+	}
 	for (const file of files) {
+		if (OWNERS.has(file)) continue;
 		const source = readWalkedFile(file);
 		if (source === undefined) continue;
 		const lines = source.split("\n");
 		const relPath = relativePosix(REPO, file);
-		const seen = new Map<string, number>();
-		const result = cleanExitHits(source);
+		const result = cleanExitHits(source, file);
 		if (result.statusVerdict)
 			statusVerdictRunners.push(path.basename(file, ".ts"));
-		for (const hit of result.hits) {
-			const base = stableOccurrenceKey(relPath, lines, hit.lineIndex);
-			const ordinal = (seen.get(base) ?? 0) + 1;
-			seen.set(base, ordinal);
-			flagged.push({
-				key: ordinal === 1 ? base : `${base}~${ordinal}`,
-				detail: `${relPath}:${hit.lineIndex + 1} [${hit.rule}] ${hit.why}`,
-			});
-		}
+		forged.push(...keyed(relPath, lines, result.hits));
+		claimed.push(...keyed(relPath, lines, result.claims));
 	}
-	return { flagged, statusVerdictRunners, scanned: files.length };
+	for (const file of listSourceFiles(CLIENTS, { skipTests: true })) {
+		if (OWNERS.has(file) || file.startsWith(`${ROOT}${path.sep}`)) continue;
+		const source = readWalkedFile(file);
+		if (source === undefined) continue;
+		if (![...OWNER_NAMES].some((name) => source.includes(name))) continue;
+		const relPath = relativePosix(REPO, file);
+		forged.push(...keyed(relPath, source.split("\n"), outsideHits(source)));
+	}
+	return { forged, claimed, statusVerdictRunners, scanned: files.length };
 }
 
 describe("a runner never reads an exit-0 run it could not read as clean (#5258)", () => {
 	it(
-		"admits only stated readings under clients/dispatch/runners, except the named remainder",
+		"admits no forge of a verdict or a reading under clients/dispatch/runners",
 		() => {
-			const { flagged, scanned } = scan();
+			const { forged, scanned } = scan();
 			const audit = auditRegistry({
-				sweepName: "clean-exit census",
-				flagged,
+				sweepName: "clean-exit census (forge)",
+				flagged: forged,
 				registered: [],
 				exemptions: EXEMPT,
 				minFlagged: 0,
 				scannedCount: scanned,
 				minScanned: 60,
 				remediation:
-					"end the runner in `finishParsedRun` with `report: run.report`, where `run` is the const bound to `parseToolRun` or `readReport` (a parser returns `null` for output that is no report, `[]` only for a report that holds nothing), or `statusIsVerdict: true` plus a row in tests/helpers/status-verdict-runners.ts when its exit status is its verdict; an empty report returned for empty input must be guarded by a test of the raw output alone",
+					"build a verdict only through clients/dispatch/types.ts (`cleanResult`, `findingsResult`) and a reading only through `parseToolRun`/`readReport`; state a parsed document's type with `as` a vocabulary type (`unknown`, a local shape, `Record<string, unknown>`), never `any`, an owner type or a `@ts-` directive",
+			});
+			expect(audit.problems).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"registers every claim site with its reason",
+		() => {
+			const { claimed } = scan();
+			const audit = auditRegistry({
+				sweepName: "clean-exit census (claims)",
+				flagged: claimed,
+				registered: [],
+				exemptions: CLAIMS,
+				minFlagged: 20,
+				remediation:
+					"a clean claim is a judgement about one tool: add the site to CLAIMS with the fixture or documented contract that shows the tool's clean output, or answer `null` (no report) instead",
 			});
 			expect(audit.problems).toEqual([]);
 		},
@@ -672,200 +826,127 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 		TREE_WALK_TIMEOUT_MS,
 	);
 
+	// Plants for what `tsc` cannot see. The spellings `tsc` refuses (a literal,
+	// a spread copy, every empty list, a hand-built reading) are pinned in
+	// tests/clients/dispatch/verdict-brand.typecheck.ts.
 	describe("plants (spellings the census author did not design for)", () => {
 		const hitsOf = (source: string) => cleanExitHits(source).hits;
-		const wrapFn = (body: string) =>
-			`export function parse(raw: string) {\n${body}\n}\n`;
-		const finish = (arg: string) =>
-			`import { finishParsedRun } from "./utils/tool-failure.js";\nexport const r = (x) => finishParsedRun(${arg});\n`;
-		/** A runner body: `bind` declares `run`, then the call states `report`. */
-		const runner = (bind: string, report: string, imports = "") =>
-			`import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";\n${imports}export async function go(x) {\n${bind}\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: ${report} });\n}\n`;
-		const plain = `const run = parseToolRun("x", { result: x }, () => null);`;
+		const owner = `import { cleanResult, type RunnerVerdict } from "../types.js";\nimport { finishParsedRun, readReport, EMPTY_REPORT } from "./utils/tool-failure.js";\n`;
 
 		it.each([
+			// #6205 F18 P7, P26: Object.assign rewrites a verdict or a reading.
 			[
-				"a catch returning []",
-				wrapFn(`try { return JSON.parse(raw); } catch { return []; }`),
+				"P7 Object.assign over a verdict",
+				`${owner}export const r = Object.assign(cleanResult(), { diagnostics: d });`,
 			],
 			[
-				"a catch returning [] cast",
-				wrapFn(
-					`try { return JSON.parse(raw); } catch { return [] as Diagnostic[]; }`,
-				),
+				"P26 Object.assign over a reading",
+				`${owner}export function go(run) { Object.assign(run, { report: x }); }`,
 			],
 			[
-				"a catch returning a parenthesized []",
-				wrapFn(`try { return JSON.parse(raw); } catch { return ([]); }`),
+				"Reflect.set",
+				`export function go(v) { Reflect.set(v, "status", "succeeded"); }`,
+			],
+			["Object.create", `export const v = Object.create(null);`],
+			[
+				"Object.setPrototypeOf",
+				`export const v = Object.setPrototypeOf(x, y);`,
+			],
+			// The cast `tsc` admits once it widens through `unknown`.
+			[
+				"a double cast to the verdict",
+				`${owner}export const r = ({ status: "succeeded", diagnostics: [], semantic: "none" }) as unknown as RunnerVerdict;`,
 			],
 			[
-				"a catch returning an alias of empty",
-				`const EMPTY = [];\n` +
-					wrapFn(`try { return JSON.parse(raw); } catch { return EMPTY; }`),
+				"a cast to a local alias of the verdict",
+				`${owner}type V = RunnerVerdict;\nexport const r = x as unknown as V;`,
 			],
 			[
-				"a catch returning a constructed array",
-				wrapFn(`try { return JSON.parse(raw); } catch { return new Array(); }`),
+				"a cast to a local shape holding the verdict",
+				`${owner}interface W { v: RunnerVerdict }\nexport const r = (x as unknown as W).v;`,
+			],
+			["a cast to any", `export const r = x as any;`],
+			["a cast to never", `export const r = x as never;`],
+			["an angle-bracket cast", `export const r = <any>x;`],
+			[
+				"a cast to a type parameter",
+				`export function f<D>(x: unknown) { return x as D; }`,
+			],
+			["a cast through typeof", `export const r = x as typeof y;`],
+			[
+				"a cast to an unlisted import",
+				`import type { Foo } from "./elsewhere.js";\nexport const r = x as unknown as Foo;`,
+			],
+			["an any annotation", `export function f(data: any) { return data; }`],
+			[
+				"a type predicate to the verdict",
+				`${owner}export function isV(x: unknown): x is RunnerVerdict { return true; }`,
 			],
 			[
-				"a shape guard returning []",
-				wrapFn(`const p = JSON.parse(raw);\nif (!Array.isArray(p)) return [];`),
+				"an overload that promises the verdict",
+				`${owner}export function f(): RunnerVerdict;\nexport function f() { return { status: "succeeded" }; }`,
+			],
+			["a declare statement", `declare function forge(): unknown;`],
+			[
+				"a ts-ignore directive",
+				`export function f() {\n// @ts-ignore\nreturn 1;\n}`,
 			],
 			[
-				"a field guard returning []",
-				wrapFn(`const p = JSON.parse(raw);\nif (!p.issues) return [];`),
+				"a ts-expect-error directive",
+				`export function f() {\n/* @ts-expect-error */\nreturn 1;\n}`,
+			],
+			// #6205 F18 P24: `JSON.parse` answers `any`, so its value passes any
+			// parser signature unseen.
+			[
+				"P24 JSON.parse returned bare",
+				`export function p(raw: string) { return JSON.parse(raw); }`,
 			],
 			[
-				"an empty-input look-alike over a parsed value",
-				wrapFn(
-					`const output = JSON.parse(raw);\nif (!output.issues) return [];`,
-				),
+				"JSON.parse read through a field",
+				`export function p(raw: string) { return JSON.parse(raw).issues; }`,
 			],
 			[
-				"an empty-input test beside another test",
-				wrapFn(`if (!raw || raw === "x") return [];`),
-			],
-			["an unguarded [] return", wrapFn(`return [];`)],
-			[
-				"a ternary arm of [] under a parsed test",
-				wrapFn(`const p = JSON.parse(raw);\nreturn p.ok ? p.items : [];`),
-			],
-			["an arrow body of []", `export const parse = (raw: string) => [];\n`],
-			[
-				"an arrow body ternary of [] under a parsed test",
-				`export const parse = (raw: string) => JSON.parse(raw).ok ? 1 : [];\n`,
-			],
-		])("refuses %s", (_name, source) => {
-			expect(hitsOf(source).length).toBeGreaterThan(0);
-		});
-
-		it.each([
-			[
-				"a local clean result",
-				`export const r = { status: "succeeded", diagnostics: [], semantic: "none" };`,
+				"JSON.parse bound with no annotation",
+				`export function p(raw: string) { const output = JSON.parse(raw); return output; }`,
 			],
 			[
-				"a single-quoted clean result",
-				`export const r = { status: 'succeeded', diagnostics: [], semantic: 'none' };`,
+				"JSON.parse under an any annotation",
+				`export function p(raw: string) { const o: any = JSON.parse(raw); return o; }`,
+			],
+			// Imports: the census reads an owner name only through a plain import.
+			[
+				"a namespace import of an owner",
+				`import * as tf from "./utils/tool-failure.js";\nexport const r = tf.finishParsedRun({ tool: "x" });`,
 			],
 			[
-				"a cast empty list",
-				`export const r = { status: "succeeded", diagnostics: [] as Diagnostic[] };`,
+				"a renamed owner import",
+				`import { cleanResult as ok } from "../types.js";\nexport const r = ok();`,
 			],
 			[
-				"a clean arm of a ternary status",
-				`export const r = { status: ok ? "succeeded" : "failed", diagnostics: [] };`,
+				"an owner name from another module",
+				`import { cleanResult } from "./elsewhere.js";\nexport const r = cleanResult();`,
 			],
 			[
-				"a status through an alias",
-				`const S = "succeeded";\nexport const r = { status: S, diagnostics: [], semantic: "none" };`,
+				"a dynamic import of an owner",
+				`export async function f() { return (await import("../types.js")).cleanResult(); }`,
 			],
 			[
-				"a status through another binding",
-				`export const r = { status: prior.status, diagnostics: [], semantic: "none" };`,
+				"a computed dynamic import",
+				`export async function f(m: string) { return import(m); }`,
+			],
+			["a re-export of an owner", `export { cleanResult } from "../types.js";`],
+			// FIN: the census reads `statusIsVerdict` only as a literal.
+			[
+				"finishParsedRun on a binding",
+				`${owner}export const r = (x) => finishParsedRun(x);`,
 			],
 			[
-				"a quoted status key",
-				`export const r = { "status": "succeeded", diagnostics: [] };`,
+				"finishParsedRun on a spread",
+				`${owner}export const r = (x) => finishParsedRun({ ...x });`,
 			],
-		])("refuses %s", (_name, source) => {
-			expect(hitsOf(source).length).toBeGreaterThan(0);
-		});
-
-		it.each([
-			[
-				"a call stating neither reading",
-				finish(`{ tool: "x", ctx: x, result: x, diagnostics: [] }`),
-			],
-			["a spread", finish(`{ ...input, tool: "x" }`)],
-			["a computed key", finish(`{ [k]: 1, tool: "x" }`)],
-			["an argument that is a binding", finish(`input`)],
 			[
 				"statusIsVerdict set to a variable",
-				finish(`{ tool: "x", statusIsVerdict: flag }`),
-			],
-			[
-				"statusIsVerdict set to false",
-				finish(`{ tool: "x", statusIsVerdict: false }`),
-			],
-			[
-				"an alias of the producer",
-				`import { finishParsedRun } from "./utils/tool-failure.js";\nconst done = finishParsedRun;\nexport const r = (x) => done({ tool: "x" });`,
-			],
-			// #6205 F2/F15: each spelling below was admitted, and each is a clean
-			// verdict on a report nobody read.
-			["a report of false", runner(plain, "false")],
-			["a report of undefined", runner(plain, "undefined")],
-			["a report through a constant", runner(`const U = undefined;`, "U")],
-			[
-				"a report under a ternary",
-				runner(plain, "ok ? run.report : undefined"),
-			],
-			[
-				"a report of an object literal",
-				runner(`const fake = { report: { kind: "nothing" } };`, "fake.report"),
-			],
-			[
-				"a report of a let binding",
-				runner(
-					`let run = parseToolRun("x", { result: x }, () => null);`,
-					"run.report",
-				),
-			],
-			[
-				"a report of a rebound const",
-				runner(`const run = other(x);`, "run.report"),
-			],
-			[
-				"a report of a destructured binding",
-				runner(`const { run } = wrap(x);`, "run.report"),
-			],
-			[
-				"a report of a parameter",
-				`import { finishParsedRun } from "./utils/tool-failure.js";\nexport function go(x, run) {\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: run.report });\n}\n`,
-			],
-			[
-				"a renamed producer import",
-				`import { finishParsedRun as done } from "./utils/tool-failure.js";\nexport const r = (x) => done({ tool: "x" });`,
-			],
-			[
-				"a namespace import of the owner",
-				`import * as tf from "./utils/tool-failure.js";\nexport const r = (x) => tf.finishParsedRun({ tool: "x" });`,
-			],
-			[
-				"a renamed reader import",
-				`import { finishParsedRun, parseToolRun as p } from "./utils/tool-failure.js";\nexport async function go(x) {\nconst run = p("x", { result: x }, () => []);\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: run.report });\n}\n`,
-			],
-			[
-				"the producer from another module",
-				`import { finishParsedRun } from "./elsewhere.js";\nexport const r = (x) => finishParsedRun({ tool: "x", statusIsVerdict: true });`,
-			],
-		])("refuses %s", (_name, source) => {
-			expect(hitsOf(source).length).toBeGreaterThan(0);
-		});
-
-		// #6205 F14/F17 and the findings builder: three spellings the first
-		// census admitted.
-		it.each([
-			[
-				"an empty report on NON-empty input",
-				wrapFn(`if (raw.trim()) return [];\nreturn null;`),
-			],
-			[
-				"an empty ternary arm on NON-empty input",
-				`export const parse = (raw: string) => !raw.trim() ? null : [];\n`,
-			],
-			[
-				"an else branch of an empty-input test",
-				wrapFn(`if (!raw) { return null; } else { return []; }`),
-			],
-			[
-				"an escaped clean status",
-				`export const r = { status: "succ\\u0065eded", diagnostics: [], semantic: "none" };`,
-			],
-			[
-				"the findings builder with no finding",
-				`export const r = findingsResult([], { semantic: "none" });`,
+				`${owner}export const r = (x) => finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], statusIsVerdict: flag });`,
 			],
 		])("refuses %s", (_name, source) => {
 			expect(hitsOf(source).length).toBeGreaterThan(0);
@@ -873,66 +954,89 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 
 		it.each([
 			[
-				"an empty-input guard on the raw output",
-				wrapFn(`if (!raw.trim()) return [];\nreturn JSON.parse(raw);`),
-			],
-			["a bare negated raw guard", wrapFn(`if (!raw) return [];`)],
-			[
-				"a parenthesized trim comparison",
-				wrapFn(`if ((raw.trim() === "")) return [];`),
+				"a namespace import from a real path",
+				path.join(ROOT, "x.ts"),
+				`import * as tf from "./utils/tool-failure.js";`,
 			],
 			[
-				"a ternary on the trimmed output",
-				`export const parse = (output: string) => output.trim() ? JSON.parse(output) : [];\n`,
+				"a default import of types",
+				path.join(ROOT, "x.ts"),
+				`import types from "../types.js";`,
 			],
 			[
-				"a catch returning null",
-				wrapFn(`try { return JSON.parse(raw); } catch { return null; }`),
+				"a nested-dir owner import, renamed",
+				path.join(ROOT, "utils", "x.ts"),
+				`import { readReport as r } from "./tool-failure.js";`,
+			],
+		])("resolves the owner by path: refuses %s", (_name, file, source) => {
+			expect(cleanExitHits(source, file).hits.length).toBeGreaterThan(0);
+		});
+
+		it.each([
+			[
+				"the cleanResult call",
+				`${owner}export const r = cleanResult();`,
+				"cleanResult",
 			],
 			[
-				"a catch returning a failed result",
-				wrapFn(
-					`try { return JSON.parse(raw); } catch { return { status: "failed", diagnostics: [], semantic: "blocking" }; }`,
-				),
+				"an EMPTY_REPORT answer",
+				`${owner}export const p = () => EMPTY_REPORT;`,
+				"EMPTY_REPORT",
 			],
 			[
-				"a skipped result",
-				`export const r = { status: "skipped", diagnostics: [], semantic: "none" };`,
+				"a silentWhenClean option",
+				`${owner}export const r = readReport(o, p, { silentWhenClean: true });`,
+				"silentWhenClean",
 			],
 			[
-				"a succeeded result with findings",
-				`export const r = { status: "succeeded", diagnostics, semantic: "warning" };`,
+				"a statusIsVerdict flag",
+				`${owner}export const r = (x) => finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], statusIsVerdict: true });`,
+				"statusIsVerdict",
 			],
-			["the owner's reading of a parseToolRun", runner(plain, "run.report")],
+		])("finds %s as a claim site to register", (_name, source, token) => {
+			expect(cleanExitHits(source).claims.map((c) => c.why)).toContain(
+				`\`${token}\``,
+			);
+		});
+
+		it.each([
+			["a cast to unknown", `export const r = x as unknown;`],
+			["a cast to a record", `export const r = x as Record<string, unknown>;`],
 			[
-				"the owner's reading through await",
-				runner(
-					`const run = await parseToolRun("x", { result: x }, () => null);`,
-					"run.report",
-				),
-			],
-			[
-				"the owner's reading of a readReport",
-				runner(
-					`const read = readReport(x, () => null);`,
-					"read.report",
-					'import { readReport } from "./utils/tool-failure.js";\n',
-				),
+				"a cast to a tool shape",
+				`export const r = x as { Results?: unknown; n: 1 | 2 }[];`,
 			],
 			[
-				"an empty report in the else branch of a NON-empty test",
-				wrapFn(
-					`if (raw.trim()) { return JSON.parse(raw); } else { return []; }`,
-				),
+				"a cast to a local tool interface",
+				`interface Item { RuleName: string; extra?: Array<{ a: number }> }\nexport const r = x as Item[];`,
+			],
+			["as const", `export const r = ["a"] as const;`],
+			["an errno cast", `export const r = e as NodeJS.ErrnoException;`],
+			["a satisfies check", `export const r = x satisfies unknown;`],
+			[
+				"JSON.parse cast to unknown",
+				`export const p = (raw: string) => JSON.parse(raw) as unknown;`,
 			],
 			[
-				"a stated exit-status verdict",
-				finish(
-					`{ tool: "x", ctx: x, result: x, diagnostics: d, statusIsVerdict: true }`,
-				),
+				"JSON.parse under a vocabulary annotation",
+				`interface R { files: unknown[] }\nexport function p(raw: string) { const o: R = JSON.parse(raw); return o; }`,
+			],
+			["Object.keys", `export const k = Object.keys(x);`],
+			[
+				"plain owner imports and a finishParsedRun literal",
+				`${owner}export const r = (x) => finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], statusIsVerdict: true });`,
 			],
 		])("admits %s", (_name, source) => {
 			expect(hitsOf(source)).toEqual([]);
+		});
+
+		it("finds an owner name outside the owners and the runners", () => {
+			expect(
+				outsideHits(
+					`import type { RunnerVerdict } from "./dispatch/types.js";\nexport const v = x as unknown as RunnerVerdict;`,
+				).length,
+			).toBeGreaterThan(0);
+			expect(outsideHits(`export const v = 1;`)).toEqual([]);
 		});
 	});
 });

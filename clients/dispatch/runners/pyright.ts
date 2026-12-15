@@ -25,10 +25,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, semanticFor } from "../types.js";
-import { finishParsedRun, readReport } from "./utils/tool-failure.js";
+import { faultSkip, hasEntries, semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	readReport,
+} from "./utils/tool-failure.js";
 
 const pyrightRunner: RunnerDefinition = {
 	id: "pyright",
@@ -36,7 +40,7 @@ const pyrightRunner: RunnerDefinition = {
 	priority: PRIORITY.LSP_FALLBACK,
 	timeoutMs: 75_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Always allow pyright CLI fallback even when LSP is enabled.
 		// LSP can be present but still fail transiently for a file; in that case,
 		// pyright provides a resilient second signal path.
@@ -78,7 +82,9 @@ const pyrightRunner: RunnerDefinition = {
 		const read = readReport(result.stdout || "", (out) => {
 			let data: { generalDiagnostics?: unknown } | null;
 			try {
-				data = JSON.parse(out.trim());
+				data = JSON.parse(out.trim()) as {
+					generalDiagnostics?: unknown;
+				} | null;
 			} catch {
 				logExtension({
 					subsystem: "runner:pyright",
@@ -88,7 +94,9 @@ const pyrightRunner: RunnerDefinition = {
 				return null;
 			}
 			if (!Array.isArray(data?.generalDiagnostics)) return null;
-			return parsePyrightOutput(data, ctx.filePath);
+			const diagnostics = parsePyrightOutput(data, ctx.filePath);
+			// A pyright document with its `generalDiagnostics` array, empty here.
+			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 		});
 
 		return finishParsedRun({
@@ -153,11 +161,16 @@ export function normalizePyrightSeverity(
 	}
 }
 
-export function parsePyrightOutput(data: any, _filePath: string): Diagnostic[] {
+export function parsePyrightOutput(
+	data: { generalDiagnostics?: unknown },
+	_filePath: string,
+): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 
 	// Pyright JSON output has generalDiagnostics array
-	const generalDiags: PyrightDiagnostic[] = data.generalDiagnostics || [];
+	const generalDiags = (
+		Array.isArray(data.generalDiagnostics) ? data.generalDiagnostics : []
+	) as PyrightDiagnostic[];
 
 	for (const diag of generalDiags) {
 		// Skip if not for this file (pyright may output diagnostics for imports)

@@ -9,13 +9,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
 	OTHER_FILE_LINE,
 	parseToolRun,
 	readReportLines,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
@@ -32,7 +33,7 @@ function parseYamllintParsable(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const absTarget = path.resolve(cwd, filePath);
 	return readReportLines<Diagnostic>(raw, sink, (line) => {
 		const match = line.match(
@@ -62,7 +63,7 @@ const yamllintRunner: RunnerDefinition = {
 	priority: PRIORITY.YAML_LINT,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "yamllint");
 		const hasConfig = hasToolConfig("yamllint", cwd);
 		if (!hasConfig) {

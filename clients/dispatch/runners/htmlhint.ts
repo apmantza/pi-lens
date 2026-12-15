@@ -8,10 +8,10 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import { entriesOnly, parseToolRun } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -69,7 +69,7 @@ const htmlhintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "htmlhint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "htmlhint");
@@ -112,7 +112,9 @@ const htmlhintRunner: RunnerDefinition = {
 				// EXIT TABLE (HTMLHint 1.1 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseHtmlhintOutput(out, ctx.filePath, cwd),
+			(out) => entriesOnly(parseHtmlhintOutput(out, ctx.filePath, cwd)),
+			// `--format unix` prints nothing for a clean file (fixture htmlhint/real).
+			{ silentWhenClean: true },
 		);
 		if (run.skipped) return run.skipped;
 
@@ -122,6 +124,7 @@ const htmlhintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

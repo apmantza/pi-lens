@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -13,13 +13,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 
@@ -66,7 +68,7 @@ function normalizeKtlintResults(parsed: unknown): KtlintResult[] | null {
 
 function parseResults(text: string): KtlintResult[] | null {
 	try {
-		return normalizeKtlintResults(JSON.parse(text));
+		return normalizeKtlintResults(JSON.parse(text) as unknown);
 	} catch {
 		return null;
 	}
@@ -98,7 +100,7 @@ function parseKtlintOutput(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	try {
 		const parsed = parseReporterDocument(raw);
 		if (!parsed) return null;
@@ -133,7 +135,8 @@ function parseKtlintOutput(
 				});
 			}
 		}
-		return diagnostics;
+		// A reporter document (an array of file results) naming nothing here.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -164,7 +167,7 @@ const ktlintRunner: RunnerDefinition = {
 			ctx.configuredLint?.tools,
 		),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "ktlint");
 		const policySkip = ktlintPolicySkip(
 			ctx.filePath,

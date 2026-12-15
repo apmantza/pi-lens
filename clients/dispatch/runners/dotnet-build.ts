@@ -13,10 +13,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const dotnet = createAvailabilityChecker("dotnet", ".exe");
@@ -164,7 +168,7 @@ const dotnetBuildRunner: RunnerDefinition = {
 	timeoutMs: 90_000,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "dotnet-build");
 		if (!(await dotnet.isAvailableAsync(cwd))) {
 			return toolAbsentSkip(cwd, { checker: dotnet });
@@ -198,7 +202,8 @@ const dotnetBuildRunner: RunnerDefinition = {
 				// EXIT TABLE (.NET SDK 8 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) => parseDotnetBuildOutput(output, ctx.filePath, cwd),
+			(output) =>
+				entriesOnly(parseDotnetBuildOutput(output, ctx.filePath, cwd)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({

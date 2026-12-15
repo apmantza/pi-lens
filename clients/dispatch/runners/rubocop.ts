@@ -22,14 +22,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
+	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportAnswer,
 	type ReportSink,
 } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface RubocopOffense {
 	severity: string;
@@ -65,10 +67,12 @@ function parseRubocopJson(
 	filePath: string,
 	cwd: string,
 	sink?: ReportSink,
-): Diagnostic[] | null {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: RubocopOutput = JSON.parse(raw);
+		// A rubocop report is an object whose `files` is an array.
+		if (!Array.isArray(output?.files)) return null;
 		const autofix = getAutofixCapability("rubocop");
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -103,7 +107,7 @@ function parseRubocopJson(
 			}
 		}
 
-		return diagnostics;
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -114,7 +118,7 @@ const rubocopRunner: RunnerDefinition = {
 	appliesTo: ["ruby"],
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "rubocop");
 		const resolved = await resolveRubocopCommand(getRubocopCommand(cwd), cwd);
 		if (!resolved) return toolAbsentSkip(cwd, { id: "rubocop" });

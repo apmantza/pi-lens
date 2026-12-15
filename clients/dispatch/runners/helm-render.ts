@@ -98,9 +98,9 @@ import type {
 	DispatchContext,
 	PolicySkipReason,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { skipped } from "../types.js";
+import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { describeUnavailability } from "./utils/availability-policy.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
 import { skipUnlessToolRan } from "./utils/tool-failure.js";
@@ -109,7 +109,7 @@ import {
 	toolBinaryVerdict,
 } from "./utils/runner-helpers.js";
 
-const inFlightByChartRoot = new PathKeyedMap<Promise<RunnerResult>>(
+const inFlightByChartRoot = new PathKeyedMap<Promise<RunnerVerdict>>(
 	normalizeMapKey,
 );
 
@@ -137,7 +137,7 @@ const MAX_REPORT_BYTES = 8 * 1024 * 1024;
  */
 const MAX_RENDER_OUTPUT_BYTES = 8 * 1024 * 1024;
 
-const SKIPPED: RunnerResult = {
+const SKIPPED: RunnerVerdict = {
 	status: "skipped",
 	diagnostics: [],
 	semantic: "none",
@@ -478,7 +478,7 @@ export function parseRenderedTrivyOutput(
 	}
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = JSON.parse(raw) as unknown;
 	} catch {
 		return {
 			understood: false,
@@ -552,7 +552,7 @@ export function parseRenderedTrivyOutput(
  * absent trivy leaves the render findings standing and is reported as a pass
  * gap instead, so there is no second arm to generalize for.
  */
-function helmUnavailableResult(cwd: string): RunnerResult {
+function helmUnavailableResult(cwd: string): RunnerVerdict {
 	const verdict = toolBinaryVerdict("helm", cwd);
 	return {
 		status: "failed",
@@ -576,7 +576,7 @@ function helmUnavailableResult(cwd: string): RunnerResult {
 	};
 }
 
-function failedResult(kind: string, message: string): RunnerResult {
+function failedResult(kind: string, message: string): RunnerVerdict {
 	return {
 		status: "failed",
 		diagnostics: [],
@@ -591,7 +591,10 @@ function failedResult(kind: string, message: string): RunnerResult {
  * the budget ending the run, the same `did-not-run` skip (and ledger row) every
  * seam runner reports (#5411); the other kinds stay typed failures.
  */
-function startupFailureResult(kind: string, render: SpawnResult): RunnerResult {
+function startupFailureResult(
+	kind: string,
+	render: SpawnResult,
+): RunnerVerdict {
 	const timedOut =
 		kind === "timeout"
 			? skipUnlessToolRan("helm-render", { result: render })
@@ -691,14 +694,14 @@ function collectRenderedFiles(root: string): {
 	};
 }
 
-function summarize(diagnostics: Diagnostic[]): RunnerResult {
-	let semantic: RunnerResult["semantic"] = "none";
-	if (diagnostics.some((item) => item.severity === "error")) {
-		semantic = "blocking";
-	} else if (diagnostics.length > 0) {
-		semantic = "warning";
-	}
-	return { status: "succeeded", diagnostics, semantic };
+function summarize(diagnostics: Diagnostic[]): RunnerVerdict {
+	if (!hasEntries(diagnostics)) return cleanResult();
+	return findingsResult(diagnostics, {
+		status: "succeeded",
+		semantic: diagnostics.some((item) => item.severity === "error")
+			? "blocking"
+			: "warning",
+	});
 }
 
 /** One rendered manifest, paired with the template it came from. */
@@ -971,7 +974,7 @@ async function renderAndValidate(
 	chartRoot: string,
 	cwd: string,
 	filePath: string,
-): Promise<RunnerResult> {
+): Promise<RunnerVerdict> {
 	const startedAt = Date.now();
 	const helmCmd = await resolveToolCommandWithInstallFallback(cwd, "helm");
 	if (!helmCmd) return helmUnavailableResult(cwd);
@@ -1165,7 +1168,7 @@ const helmRenderRunner: RunnerDefinition = {
 			helmWorkspaceRoot(ctx, resolveRunnerCwd(ctx, "helm-render")),
 		),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "helm-render");
 		const workspaceRoot = helmWorkspaceRoot(ctx, cwd);
 

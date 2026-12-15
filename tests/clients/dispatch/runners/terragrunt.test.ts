@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { reportEntries } from "../../../support/runner-double.js";
 
 const safeSpawnAsync = vi.fn();
 const ensureTool = vi.fn();
@@ -642,7 +643,7 @@ describe("parseTerragruntOutput", () => {
 	) {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
-		return parseTerragruntOutput(raw, filePath, undefined, sink);
+		return reportEntries(parseTerragruntOutput(raw, filePath, undefined, sink));
 	}
 
 	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
@@ -651,9 +652,9 @@ describe("parseTerragruntOutput", () => {
 
 	// #6205 F16: through `parseOrNull`, so a parser answering `null` here is
 	// seen; `parse` coalesced it to [] and the assertion could not fail.
-	it("returns [] for empty or whitespace-only output", async () => {
-		expect(await parseOrNull("")).toEqual([]);
-		expect(await parseOrNull("  \n\t")).toEqual([]);
+	it("reads empty or whitespace-only output as no report (#6205)", async () => {
+		expect(await parseOrNull("")).toBeNull();
+		expect(await parseOrNull("  \n\t")).toBeNull();
 	});
 
 	// #5258: JSON that is neither a diagnostics array nor the `invalid_files`
