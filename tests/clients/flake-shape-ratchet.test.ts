@@ -455,6 +455,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the launcher is the child-process boundary; the loader, registry compile and the server's own spawn are real and the asserted effect is the program and argv handed to it",
 		},
+	// 2026-12-15 (#5410): the direct-command negative cache reads only the
+	// launcher's typed outcome (a process, or tool-not-found); the server row,
+	// the cache, the availability latch and the trust seam are real.
+	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/launch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the launcher is the child-process boundary: the stub answers a process or tool-not-found per root and trust, and the real interactive and toml server rows, the negative cache and the availability latch read that answer",
+		},
 	// 2026-10-27 (#4914): the effect-tsgo selection cells drive the real
 	// TypeScriptServer.spawn and the real project-trust gate; the installer is
 	// the host boundary and the launcher the child-process boundary, so nothing
