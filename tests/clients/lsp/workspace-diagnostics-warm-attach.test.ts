@@ -131,6 +131,67 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		).toBeUndefined();
 	});
 
+	// #6083 review F1: the sweep warm re-wrap is the one reader that carries
+	// an incumbent's verdict into the `timedOut` gate and record loop. An
+	// unanswered incumbent (field false, even beside a contradictory
+	// confirmation) must time out and stay out of the persisted cache, as
+	// the local-route cell in the per-server verdict suite asserts.
+	it("does not cache a warm incumbent whose primaryAnswered is false (#6083)", async () => {
+		fs.mkdirSync(path.join(tmp, ".pi-lens"));
+		const file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "const x = 1;\n");
+		tryWarmAttachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				binding: { boundToCurrentDisk: true },
+				diagnostics: [],
+				confirmation: "confirmed",
+				primaryAnswered: false,
+			},
+		});
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const [result] = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			files: [file],
+		});
+
+		expect(result?.timedOut).toBe(true);
+		expect(result?.unconfirmedReason).toBe("primary_no_diagnostics");
+		const { cacheKeyFor, loadWorkspaceDiagnosticsCache } =
+			await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+		expect(
+			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)],
+		).toBeUndefined();
+	});
+
+	// #6083 review F1: a legacy incumbent missing the verdict field (and
+	// carrying no confirmation either) fails closed on the warm sweep route.
+	it("does not cache a legacy warm incumbent missing primaryAnswered (#6083)", async () => {
+		fs.mkdirSync(path.join(tmp, ".pi-lens"));
+		const file = path.join(tmp, "a.ts");
+		fs.writeFileSync(file, "const x = 1;\n");
+		tryWarmAttachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				binding: { boundToCurrentDisk: true },
+				diagnostics: [],
+			},
+		});
+
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const [result] = await new LSPService().runWorkspaceDiagnostics(tmp, {
+			files: [file],
+		});
+
+		expect(result?.timedOut).toBe(true);
+		expect(result?.unconfirmedReason).toBe("primary_no_diagnostics");
+		const { cacheKeyFor, loadWorkspaceDiagnosticsCache } =
+			await import("../../../clients/lsp/workspace-diagnostics-cache.js");
+		expect(
+			loadWorkspaceDiagnosticsCache(tmp)?.entries[cacheKeyFor(file)],
+		).toBeUndefined();
+	});
+
 	// #2300 C1 (verify round): `runWorkspaceDiagnostics`'s own `record` call
 	// (`clients/lsp/index.ts`) wires `scannedSizeByFile.get(result.filePath)`
 	// as the `sizeBytes` argument. A unit test against the cache primitive
@@ -145,7 +206,14 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 		fs.writeFileSync(file, "const x = 1;\n");
 		tryWarmAttachedDiagnostics.mockResolvedValue({
 			available: true,
-			response: { diagnostics: [], binding: { boundToCurrentDisk: true } },
+			// #6083: a confirming incumbent carries its confirmation and the
+			// shared primary-answer verdict, as the real DTO does.
+			response: {
+				diagnostics: [],
+				binding: { boundToCurrentDisk: true },
+				confirmation: "confirmed",
+				primaryAnswered: true,
+			},
 		});
 
 		const { LSPService } = await import("../../../clients/lsp/index.js");
@@ -182,6 +250,9 @@ describe("runWorkspaceDiagnostics warm attach sweeps (#822)", () => {
 					},
 				],
 				projectIdentity: { projectKind: "inferred", association: "associated" },
+				// #6083: see the #2300 double above — an answering incumbent.
+				confirmation: "confirmed",
+				primaryAnswered: true,
 			},
 		});
 

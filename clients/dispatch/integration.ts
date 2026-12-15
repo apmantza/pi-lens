@@ -115,7 +115,7 @@ import {
 	type TouchFileResult,
 	bindingStateLabel,
 	readBoundToCurrentDisk,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 } from "../lsp/diagnostic-binding.js";
 import { getServersForFileWithConfig } from "../lsp/config.js";
@@ -809,7 +809,11 @@ function cascadeReconcilableLspErrors(
  * `.diags` a downstream `.filter()`/copy operates on without touching the flags.
  */
 function readInconclusive(rawDiags: TouchFileResult): boolean {
-	return !touchCompletedConfirmationPolicy(rawDiags);
+	// #6083: read the touch's own shared verdict, not the confirmation
+	// policy whose ABSENCE used to be the only signal. An unpublished
+	// custom primary (no confirmation, no inconclusive flag) is exactly
+	// the case this folds in: `primaryAnswered: false` on the touch.
+	return !touchPrimaryAnswered(rawDiags);
 }
 
 /**

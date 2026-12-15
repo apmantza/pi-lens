@@ -1075,6 +1075,15 @@ describe("runner status/semantic edge cases", () => {
 			undefined,
 		],
 		["says nothing about the primary", {}, undefined],
+		[
+			"the touch's own verdict says the primary did not answer",
+			{
+				primaryAnswered: false,
+				confirmation: "confirmed",
+				diagnosticsUnsupportedServerIds: ["dexter"],
+			},
+			undefined,
+		],
 	] as const)(
 		"reads no verdict from an empty touch that %s (#6105)",
 		async (_label, extra, skipReason) => {
