@@ -172,7 +172,12 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 
 		const result = await runMypy(file, pkg);
 
-		expect(result.status).toBe("skipped");
+		// The suite's install kill switch makes an absent opt-in tool read
+		// `install-disabled`; a probe that ran a null command reads otherwise.
+		expect(result).toMatchObject({
+			status: "skipped",
+			skipReason: "install-disabled",
+		});
 		expect(mypyRuns()).toEqual([]);
 	});
 });
