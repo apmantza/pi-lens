@@ -694,6 +694,17 @@ export type RunnerSkipFault =
 	| "rejected-invocation"
 	| "report-missing";
 
+/**
+ * The cause a notice states for a runner fault skip ({@link RunnerSkipFault}):
+ * the tool was invoked and broke, so the sentence names the break, never an
+ * install the user could perform.
+ */
+export const SKIP_FAULT_PHRASE: Record<RunnerSkipFault, string> = {
+	"did-not-run": "did not run",
+	"rejected-invocation": "rejected its invocation",
+	"report-missing": "wrote no report",
+};
+
 /** Runtime guard for untyped/plugin-provided runner results. */
 export function isRunnerSkipReason(value: unknown): value is RunnerSkipReason {
 	return RUNNER_SKIP_REASONS.some((reason) => reason === value);
