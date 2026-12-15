@@ -25,6 +25,7 @@ import {
 	noteAgentMutation,
 	runWithFixRestore,
 } from "../../clients/fix-run-restore.js";
+import { retargetReplacementIndentation } from "../../clients/indent-retarget.js";
 import { computeTrailingWhitespaceOldTextPatch } from "../../clients/oldtext-autopatch.js";
 import {
 	getTouchedLinesForGuard,
@@ -328,6 +329,38 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 				),
 			});
 			expect(patch?.oldText).toBe("const a = 1;\nconst b = 2;");
+		},
+	);
+
+	// The retarget anchors its template and comment masks to the file's own
+	// lines. A file the fold left as one line cannot hold the oldText's range,
+	// so the retarget falls back to the fragment alone and declines here.
+	it.each(ENDINGS)(
+		"the indent retarget anchors to a %s file and its corrected oldText",
+		(_name, eol) => {
+			const fileContent = [
+				"const A = `",
+				"  first",
+				"`;",
+				"function f() {",
+				"   go();",
+				"}",
+				"const B = `",
+				"  second",
+				"`;",
+				"",
+			].join(eol);
+			const retargeted = retargetReplacementIndentation(
+				["function g() {", "  a();", "      b();", "}"].join(eol),
+				["`;", "function f() {", "  go();", "}", "const B = `"].join(eol),
+				["`;", "function f() {", "   go();", "}", "const B = `"].join(eol),
+				{ content: fileContent, startLine: 3 },
+			);
+			// A CRLF newText is written back in CRLF; LF and lone CR give LF.
+			const newline = eol === "\r\n" ? "\r\n" : "\n";
+			expect(retargeted).toBe(
+				["function g() {", "   a();", "         b();", "}"].join(newline),
+			);
 		},
 	);
 
