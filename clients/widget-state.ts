@@ -2144,8 +2144,12 @@ export async function reconcileStaleWidgetFiles(
 				// otherwise (EACCES) cannot tell gone from present, so the rows
 				// stay, as the inline record and the commit gate keep theirs
 				// (`statFindingPath` owns the classification), with the same
-				// once-per-file record.
-				if (statFindingPath(rec.filePath).state === "missing")
+				// once-per-file record. A clean record has no rows to keep: it
+				// drops, so an unreadable file never reads as clean (#6200 CR4).
+				if (
+					rec.allDiagnostics.length === 0 ||
+					statFindingPath(rec.filePath).state === "missing"
+				)
 					return { mapKey, action: "missing" as const };
 				recordBlockerFreshnessUnknown(rec.filePath);
 				return { mapKey, action: "keep" as const };

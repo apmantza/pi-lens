@@ -461,7 +461,7 @@ owner to call and extend even where its concern also appears under
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
 | Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`) | A local "was the scope checked" decision beside the producer. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
-| Inline-blocker record rules (BlockerLedger; the records live on `RuntimeCoordinator`) | `clients/blocker-ledger.ts` (`gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or an own-file changed-on-disk judge outside `outsideChangeOf`. |
+| Inline-blocker record rules (BlockerLedger; the records live on `RuntimeCoordinator`) | `clients/blocker-ledger.ts` (`gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or a new own-file changed-on-disk judge outside `outsideChangeOf` (two remain for the store move to fold: `firstExpiredSuppressionVerdict` in `clients/git-guard.ts` and `detectSelfDrift` in `clients/blocker-freshness.ts`). |
 
 ### LSP
 

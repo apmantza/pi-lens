@@ -206,6 +206,28 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		});
 	});
 
+	// RECURRENCE GUARDED: PR #6200 review CR1. A look ordered only against the
+	// verdict's read re-armed the record at the bytes it read before pi-lens's
+	// own write, so the binding went back to bytes no longer on disk and the
+	// next commit gate retired a blocker the file still held.
+	it("keeps the write's binding against a look that read the bytes before it", () => {
+		const file = blocked("late-look.ts");
+		ownWrite(file, AFTER);
+		const [row] = record(file)?.diagnostics ?? [];
+		runtime.clearInlineBlockers(file, undefined, undefined, {
+			authored: false,
+			...baseline(BEFORE),
+			blocking: 1,
+			readAtMs: readAt + 1,
+			observed: row ? [{ ...row, line: 2 }] : [],
+		});
+		expect(record(file)).toMatchObject({
+			recordedHash: baseline(AFTER).sha256,
+			lines: [3],
+		});
+		expect(heldAtGate(file)).toBe(true);
+	});
+
 	it("gives the file back to the disk rule once every writer has ended", () => {
 		// A hold that outlives its writer would keep a blocker forever, and one
 		// that ends with the first of two would open the gate under the second.

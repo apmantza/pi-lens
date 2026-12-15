@@ -3311,12 +3311,11 @@ export function evaluateGitGuard(
 			.slice(0, 3)
 			.map((file) => shownLatchFile(file, cwd))
 			.join(", ");
-		const recheck = diagnosticsTool
-			? `write it again or run ${diagnosticsTool} source=lsp on it`
-			: "write it again";
+		// Only a write re-arms the record from what it finds: the LSP probe
+		// reaches the store on a confirmed clean alone (#6200 F2).
 		return {
 			block: true,
-			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} changed outside pi-lens after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, ${recheck}, then commit again. A commit without a re-check is not refused for this again.`,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} changed outside pi-lens after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
 		};
 	}
 	const held = runtime.gitGuardStatus(inScope);

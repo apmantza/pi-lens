@@ -4820,9 +4820,15 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		const s = await heldAfterInconclusiveRecheck("s1g", "src/s1-gate.ts");
 		expect(await s.commitBlocked()).toBe(true);
 		editOutside(s.target, V_FIXED);
-		expect(await s.commitReason()).toContain(
+		const refusal = await s.commitReason();
+		expect(refusal).toContain(
 			"changed outside pi-lens after pi-lens recorded a blocker in it",
 		);
+		// PR #6200 review F2: the LSP probe re-arms nothing (it reaches the store
+		// only on a confirmed clean), so advising it spent the one refusal and
+		// the next commit passed with the blocker in the file.
+		expect(refusal).toContain("To re-check it, write it again, then commit");
+		expect(refusal).not.toContain("source=lsp");
 		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(0);
 		expect(await s.commitReason()).toBe("");
 		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(1);

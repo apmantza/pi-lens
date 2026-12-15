@@ -702,6 +702,68 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 		}
 	});
 
+	// RECURRENCE GUARDED: PR #6200 review F1. A look without authorship that
+	// still found blockers re-armed the record at the bytes it read and kept the
+	// turn end's suppression verdict, which was about the old rows. The gate then
+	// trusted that verdict for the new bytes and passed a commit carrying a NEW
+	// unmarked blocker; before the re-arm it refused as inline_policy_stale.
+	it("drops the suppression verdict when a look re-arms the record at new bytes", () => {
+		const env = setupTestEnvironment("pi-lens-6200-rearm-suppressed-");
+		try {
+			const cwd = env.tmpDir;
+			const filePath = path.join(cwd, "own.ts");
+			const marked = "debugger; // marked false positive\n";
+			const added = `${marked}debugger; // new, unmarked\n`;
+			const stamp = (text: string) => ({
+				size: Buffer.byteLength(text),
+				sha256: createHash("sha256").update(text).digest("hex"),
+			});
+			const row = (line: number): Diagnostic => ({
+				...blockingDiagnostic(filePath, line, "debugger"),
+				runnerId: "ast-grep",
+			});
+			const t0 = Date.now() - 60_000;
+			fs.writeFileSync(filePath, marked);
+			fs.utimesSync(filePath, (t0 - 1_000) / 1000, (t0 - 1_000) / 1000);
+
+			const runtime = newRuntime();
+			runtime.projectRoot = cwd;
+			const cacheManager = new CacheManager(false);
+			runtime.recordInlineBlockers(
+				filePath,
+				"🔴 STOP L1",
+				1,
+				["ast-grep"],
+				[1],
+				stamp(marked),
+				[row(1)],
+				undefined,
+				t0,
+			);
+			runtime.applyInlineBlockerPolicyVerdicts([filePath]);
+			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(false);
+
+			fs.writeFileSync(filePath, added);
+			fs.utimesSync(filePath, (t0 + 2_000) / 1000, (t0 + 2_000) / 1000);
+			expect(
+				runtime.clearInlineBlockers(filePath, 2, undefined, {
+					authored: false,
+					...stamp(added),
+					blocking: 2,
+					readAtMs: t0 + 3_000,
+					observed: [row(1), row(2)],
+				}),
+			).toBe(false);
+
+			const record = runtime.getInlineBlockersSnapshot()[0];
+			expect(record?.recordedHash).toBe(stamp(added).sha256);
+			expect(record?.policySuppressed).not.toBe(true);
+			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("still allows the commit after an unjudged turn end that changed nothing", async () => {
 		// The other direction of the same rule, so the fix cannot become "any
 		// turn end without a policy population re-blocks". A read-only turn takes

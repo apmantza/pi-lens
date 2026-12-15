@@ -74,10 +74,14 @@ function editedCopy(projRoot: string): string {
 	return copy;
 }
 
+/** One shell word holding `text` exactly, whatever quotes it carries. */
+const shellWord = (text: string): string =>
+	`'${text.replaceAll("'", `'\\''`)}'`;
+
 /** A bash command whose write no prescan names: node copies `from` over `to`. */
 function opaqueCopy(from: string, to: string): string {
 	const script = `require("fs").copyFileSync(${JSON.stringify(from)}, ${JSON.stringify(to)})`;
-	return `${JSON.stringify(process.execPath)} -e '${script}'`;
+	return `${shellWord(process.execPath)} -e ${shellWord(script)}`;
 }
 
 /** Where a renamed `src/target.ts` lands: beside it. */

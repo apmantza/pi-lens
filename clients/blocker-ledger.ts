@@ -145,13 +145,15 @@ export function outsideChangeOf(
  * recorded rows it carried for a runner that gave no answer), and the one
  * binding moves to the bytes it read, so every judge (the commit gate, the
  * session read, the turn-end sweep) agrees the record is about the current
- * file. The owner, the write order and the policy verdict stay the record's;
- * a stale demotion, its delivery count and the outside-change refusal end with
- * the old binding, and the analysis anchor becomes the run's (about the bytes
- * it read), so a later write aligns the rows from those bytes.
+ * file. The owner and the write order stay the record's; the policy verdict
+ * (about the old rows), a stale demotion, its delivery count and the
+ * outside-change refusal end with the old binding, and the analysis anchor
+ * becomes the run's (about the bytes it read), so a later write aligns the
+ * rows from those bytes.
  *
  * Returns undefined when nothing moves: no rows, a read with no bounded
- * baseline, the bytes the record already holds, or a read no newer than it.
+ * baseline, the bytes the record already holds, or a read no newer than its
+ * binding (the verdict's read, or pi-lens's own write after it).
  */
 export function rearmOnReobservation(
 	existing: InlineBlockerRecord,
@@ -170,10 +172,15 @@ export function rearmOnReobservation(
 		seen.size === undefined ||
 		seen.sha256 === undefined ||
 		seen.sha256 === existing.recordedHash ||
-		seen.readAtMs <= (existing.recordedAtMs ?? 0)
+		// A look read before pi-lens's own write is about bytes the write
+		// replaced: order it as `retireUnobservedRunnerBlockers` does (CR1).
+		seen.readAtMs <= (existing.rewrittenAtMs ?? existing.recordedAtMs ?? 0)
 	)
 		return undefined;
 	const {
+		// The turn end's suppression verdict was about the old rows, as in
+		// `recordDeferredInlineBlockers`; the next turn end re-derives it (F1).
+		policySuppressed: _policySuppressed,
 		staleReason: _staleReason,
 		staleDeliveryCount: _staleDeliveryCount,
 		rewrittenAtMs: _rewrittenAtMs,
