@@ -169,7 +169,12 @@ describe("runWorkspaceDiagnostics — batch-open restores #271 coalescing for a 
 		// key no longer carries the client scope, so the warm-up's "primary"
 		// push covers the sweep's "all" touch). One warm-up per GROUP (one
 		// server here), not one per file.
-		expect(client.notify.open).toHaveBeenCalledTimes(fileNames.length * 2);
+		// #6162: since the pre-open skip, the pass does not re-send f0.ts —
+		// the warm-up already pushed those bytes, so `shouldSkipNotify`
+		// covers it exactly as it covers f0's per-file touch. 23, not 24:
+		// one pre-open open per file, one per-file touch open per file,
+		// minus the warm-up-held f0 pre-open.
+		expect(client.notify.open).toHaveBeenCalledTimes(fileNames.length * 2 - 1);
 		// The watched-files queue coalesces each CHUNK's first-opens into its
 		// own single flush — 12 files at the default chunk width of 8 is 2
 		// chunks (8+4), so 2 flushes from the #608 pre-open pass itself. The
