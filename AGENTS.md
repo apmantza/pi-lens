@@ -525,7 +525,7 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Tool-binary resolution for LSP launch: two competing ladders; the runner resolver and the LSP launch ladder with its own negative cache (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
 - Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
-- Disk-change and writer-route fan-out: competing recorders; routes still record through their own chain or not at all (audit-seams, audit-writer-route).
+- Disk-change and writer-route fan-out: competing recorders; the classified chain's record of a call's own write (nine tool-result routes) stays apart from the writer recorder pending a maintainer verdict on its ranges, and spawned writers have no census (audit-seams, audit-writer-route).
 - Commit-gate verdict: two competing answers; the record-memo verdict and the staged read (compensating-audit; record-memo side is an open spike).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
 - Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).

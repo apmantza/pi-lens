@@ -46,9 +46,8 @@ import { queueAgentAdvisory } from "./agent-nudge.js";
 import { holdFileMutationQueue } from "./file-mutation-queue.js";
 import { renderFixRunLoss } from "./fix-run-restore.js";
 import { getAmbientAbortSignal } from "./safe-spawn.js";
-import { recordMutationOutcome } from "./mutation-bridge.js";
+import { recordPiLensWrite } from "./mutation-bridge.js";
 import { noteCascadeWrite } from "./cascade-format.js";
-import { readFileContent } from "./dispatch/runners/utils.js";
 import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { boundModifiedFiles } from "./post-autofix-notice.js";
@@ -169,50 +168,22 @@ function recordDrainWrite(args: {
 	// earlier write's answer no longer speaks for the file's pending cascade
 	// errors at the next turn end.
 	noteCascadeWrite(filePath, []);
-	// An unreadable file is still recorded: it counts one line, as the other
-	// scans do, and it reports no import change.
-	const content = readFileContent(filePath);
-	recordMutationOutcome(
-		{
-			filePath,
-			kind: "write",
-			importsChanged: content !== undefined && /^import\s/m.test(content),
-			consumer: `deferred-${args.source}`,
-			lineage: args.session,
-			readGuardBranchEpoch: args.branchEpoch,
-			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
-		},
-		{
-			// No `deferMutation`: the drain is the deferred pass and queues none.
-			getRuntime: () => ({
-				turnIndex: runtime.turnIndex,
-				telemetrySessionId: runtime.telemetrySessionId,
-				// Read only once the seam found the session live: a replaced
-				// session's guard must not be created for it (#3528).
-				get readGuard() {
-					return runtime.readGuardFor(args.sessionId);
-				},
-				recordProjectMutation: (mutation) =>
-					(runtime as Partial<RuntimeCoordinator>).recordProjectMutation?.call(
-						runtime,
-						mutation,
-					),
-			}),
-			getCacheManager: () => args.cacheManager,
-			getProjectRoot: () => args.turnStateCwd,
-			getDispatchCwd: () => args.turnStateCwd,
-			countFileLines: () =>
-				content === undefined ? 1 : content.split("\n").length,
-			// The drain's queue holds only files a recorded write put there.
-			isRecordable: () => true,
-			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
-			dbg: args.dbg,
-		},
-		{
-			writer: "drain",
-			source: args.source,
-		},
-	);
+	// The drain's queue holds only files a recorded write put there, and the
+	// drain is the deferred pass, so it queues none.
+	recordPiLensWrite({
+		writer: "drain",
+		runtime,
+		cacheManager: args.cacheManager,
+		session: args.session,
+		filePath,
+		turnStateCwd: args.turnStateCwd,
+		source: args.source,
+		consumer: `deferred-${args.source}`,
+		sessionId: args.sessionId,
+		branchEpoch: args.branchEpoch,
+		getFlag: args.getFlag,
+		dbg: args.dbg,
+	});
 	return args.session.isCurrent();
 }
 
