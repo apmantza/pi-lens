@@ -76,6 +76,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { collectFacts, judge } from "./git-install-smoke.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { McpStdioClient } from "./lib/mcp-stdio-client.mjs";
@@ -133,6 +134,20 @@ export const PUBLISH_TOOLCHAIN_ROW_ID = "publish-toolchain-pinned";
  * Reachable only on a pi that ships codemode (0.99.0 and later).
  */
 export const CODEMODE_NESTED_ROW_ID = "codemode-nested-guard";
+
+/**
+ * The baseline rows that run a `git:` install of the candidate commit under
+ * Bun and pnpm (#6193, #6194), the way pi does: clone, then the package
+ * manager with pi's own arguments inside the clone, root `prepare` included.
+ * Both broke at 4.6.2 while every release row installed the packed tarball,
+ * where `prepare` never runs. npm's git install is `ci.yml`'s
+ * `prod-install-build` job on every pull request, and `git-install-loads`
+ * with `--git-ref`.
+ */
+export const GIT_INSTALL_PM_ROW_IDS = {
+	bun: "git-install-bun",
+	pnpm: "git-install-pnpm",
+};
 
 /**
  * Short, schema-stable marker for the baseline's matrix table. Deliberately the
@@ -903,6 +918,55 @@ export function classifyPublishToolchain(observed) {
 	}
 	const shows = `npx -y "npm@${pin}" reported ${pin} and its publish --dry-run exited 0`;
 	return { status: "pass", detail: shows, shows };
+}
+
+/**
+ * Run `scripts/git-install-smoke.mjs`'s clone, install and probes for `pm`
+ * against the exported candidate commit, and read its five outcomes. A host
+ * without `pm` on PATH cannot measure the row: SKIPPED with that reason, never
+ * PASS. Any other failed outcome is FAIL.
+ *
+ * @param {"bun" | "pnpm"} pm
+ * @param {{ exportedCommit?: string, scratchRoot: string }} ctx
+ * @param {{ collect?: typeof collectFacts, repo?: string }} [deps]
+ */
+export function runGitInstallPmProbe(
+	pm,
+	ctx,
+	{ collect = collectFacts, repo = REPO_ROOT } = {},
+) {
+	if (!ctx.exportedCommit) {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail:
+				"no candidate commit was exported (--from npm:…): a git install " +
+				"clones a commit, so this row needs the checkout's HEAD",
+		};
+	}
+	const work = path.join(ctx.scratchRoot, `git-install-${pm}`);
+	fs.mkdirSync(work, { recursive: true });
+	const facts = collect({ pm, repo, ref: ctx.exportedCommit, work });
+	if (facts.install?.error?.code === "ENOENT") {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail: `${pm} is not on PATH, so the ${pm} git install was not measured`,
+		};
+	}
+	const results = judge(pm, facts);
+	const shows = results
+		.map((r) => `[${r.ok ? "PASS" : "FAIL"}] ${r.name}: ${r.detail}`)
+		.join("; ");
+	return {
+		status: results.every((r) => r.ok) ? "pass" : "fail",
+		detail: shows,
+		shows,
+		witness: {
+			ext: "txt",
+			content: `${facts.install?.stdout ?? ""}${facts.install?.stderr ?? ""}\n${shows}\n`,
+		},
+	};
 }
 
 /**
@@ -2943,6 +3007,12 @@ const ROW_PROBES = {
 	[CODEMODE_NESTED_ROW_ID]: async (ctx) => {
 		return runCodemodeNestedProbe(ctx);
 	},
+
+	// #6193, #6194: a `git:` install under Bun and under pnpm, root `prepare`
+	// included, against the exported candidate commit.
+	[GIT_INSTALL_PM_ROW_IDS.bun]: async (ctx) => runGitInstallPmProbe("bun", ctx),
+	[GIT_INSTALL_PM_ROW_IDS.pnpm]: async (ctx) =>
+		runGitInstallPmProbe("pnpm", ctx),
 };
 
 /** Row ids this runner can execute. Exported for the drift guard. */

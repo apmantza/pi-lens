@@ -6,7 +6,7 @@ export declare function resolveLocalTsc(args: {
 export declare function planTscInvocation(args: {
 	localTscBin: string | null;
 	root: string;
-	npmCli: string;
+	runnerCli: string | undefined;
 	execPrefix?: string;
 	tsconfigProject: string;
 }): {

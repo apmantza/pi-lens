@@ -18,11 +18,11 @@
  * Clones `--repo` into `--work`, checks out `--ref`, runs pi's own install
  * arguments for the package manager (`getGitDependencyInstallArgs` in
  * `@earendil-works/pi-coding-agent` 1.10.0, `dist/core/package-manager.js`),
- * then judges four outcomes. Every outcome must read PASS; an outcome that was
+ * then judges five outcomes. Every outcome must read PASS; an outcome that was
  * not reached, or whose evidence is not in a known-good form, reads FAIL:
  *
  *   checkout         the clone and the checkout both exited 0
- *   install          the install exited 0 (one admitted residual, below)
+ *   install          the install exited 0; no non-zero exit is admitted
  *   blocked-scripts  the package manager's own report lists no blocked script
  *                    (`bun pm untrusted`, `pnpm ignored-builds`), in its exact
  *                    known-good form
@@ -30,6 +30,10 @@
  *                    exactly `ast-grep <pinned version>` and nothing on stderr
  *                    (the placeholder a blocked postinstall leaves prints a
  *                    `postinstall script did not run` warning there)
+ *   extension-entry  package.json `pi.extensions` lists at least one entry and
+ *                    each is a file in the clone: the root `prepare` built
+ *                    dist/. pnpm 12 skips `prepare` under `--prod` and still
+ *                    exits 0, so the install exit alone does not show this.
  *
  * USAGE
  *   node scripts/git-install-smoke.mjs --pm bun|pnpm --repo <dir> --ref <sha> --work <empty dir>
@@ -41,7 +45,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
-import { stripAnsi } from "./lib/vitest-summary.mjs";
 
 /** pi's install arguments for a git: source (pi 1.10.0 `getGitDependencyInstallArgs`). */
 export const GIT_INSTALL_ARGS = {
@@ -55,41 +58,11 @@ export const GIT_INSTALL_ARGS = {
 	],
 };
 
-/**
- * pnpm 10 and later refuse a package whose `packageManager` names another
- * manager ("This project is configured to use npm"), and pi passes nothing to
- * relax that, so a pnpm git install of pi-lens fails before any script is
- * considered. That is its own defect (#6194); the cell lifts it so it can judge
- * the scripts, and says so in its output.
- */
-export const PM_ENV = {
-	bun: {},
-	pnpm: { pnpm_config_pm_on_fail: "ignore" },
-};
-
 /** The package manager's own report of the scripts it blocked. */
 export const BLOCKED_REPORT_ARGS = {
 	bun: ["pm", "untrusted"],
 	pnpm: ["ignored-builds"],
 };
-
-/**
- * Bun runs the root `prepare` of a git install with `npm_execpath` set to bun,
- * which `scripts/build-dist-tsc.mjs` refuses, so `bun install` exits 1 after
- * every dependency script has run (#6193). This is the only non-zero install
- * admitted, and the admission removes with #6193: Bun, exit status 1, the
- * cause line below, and an error section of exactly these two lines.
- */
-export const BUN_PREPARE_RESIDUAL = [
-	'error: script "build:dist" exited with code 1',
-	'error: prepare script from "pi-lens" exited with 1',
-];
-
-/** The line `scripts/build-dist-tsc.mjs` prints before it exits 1 under Bun. */
-export const BUN_PREPARE_CAUSE = "[build-dist-tsc] npm_execpath is not npm";
-
-/** Bun's own words for a crash or a failed package install (no `error` prefix). */
-const BUN_TROUBLE = /panic|segmentation fault|has crashed|failed to install/i;
 
 const outcome = (name, ok, detail) => ({ name, ok, detail });
 const excerpt = (text) => {
@@ -121,30 +94,6 @@ export function reportsNoBlockedScripts(pm, output) {
 }
 
 /**
- * Is a non-zero install exactly the admitted Bun `prepare` failure (#6193)?
- * The admitted form is a known-good list, not a list of bad spellings: exit
- * status 1 (a signal, 2, 137 leave `status` null or other), the cause line, an
- * error section of exactly `BUN_PREPARE_RESIDUAL` in order, and none of Bun's
- * crash words. Colour is stripped first, so a coloured third error line is
- * still a third error line. Anything else, including a reworded line, is
- * refused: the cell reds and the maintainer reads it.
- */
-export function isAdmittedPrepareFailure(pm, status, output) {
-	if (pm !== "bun" || status !== 1) return false;
-	const lines = stripAnsi(String(output ?? ""))
-		.split(/\r?\n/)
-		.map((l) => l.trim())
-		.filter(Boolean);
-	const errors = lines.filter((l) => /^error\b/i.test(l));
-	return (
-		errors.length === BUN_PREPARE_RESIDUAL.length &&
-		errors.every((l, i) => l === BUN_PREPARE_RESIDUAL[i]) &&
-		lines.some((l) => l.startsWith(BUN_PREPARE_CAUSE)) &&
-		!lines.some((l) => BUN_TROUBLE.test(l))
-	);
-}
-
-/**
  * Judge the facts `collectFacts` gathered. Pure. Every field a verdict needs
  * is read from `facts`; a missing one is a FAIL, never a pass.
  */
@@ -170,16 +119,6 @@ export function judge(pm, facts) {
 		out.push(outcome("install", false, `${pm} did not run: ${failed(inst)}`));
 	} else if (inst.status === 0) {
 		out.push(outcome("install", true, "exit 0"));
-	} else if (
-		isAdmittedPrepareFailure(pm, inst.status, `${inst.stdout}\n${inst.stderr}`)
-	) {
-		out.push(
-			outcome(
-				"install",
-				true,
-				`exit ${inst.status}: admitted residual, the root prepare script fails under bun (#6193)`,
-			),
-		);
 	} else {
 		out.push(
 			outcome(
@@ -255,6 +194,32 @@ export function judge(pm, facts) {
 	} else {
 		out.push(outcome("ast-grep-binary", true, `ast-grep ${bin.pinned}`));
 	}
+
+	const entries = facts?.entries;
+	if (!reached("entries")) {
+		out.push(notReached("extension-entry", "the entry probe"));
+	} else if (!Array.isArray(entries) || entries.length === 0) {
+		out.push(
+			outcome(
+				"extension-entry",
+				false,
+				"package.json lists no pi.extensions entry to look for",
+			),
+		);
+	} else if (entries.some((e) => e?.present !== true)) {
+		const missing = entries.filter((e) => e?.present !== true);
+		out.push(
+			outcome(
+				"extension-entry",
+				false,
+				`${missing.map((e) => e?.rel).join(", ")} not built: the root prepare did not run or did not finish`,
+			),
+		);
+	} else {
+		out.push(
+			outcome("extension-entry", true, entries.map((e) => e.rel).join(", ")),
+		);
+	}
 	return out;
 }
 
@@ -271,11 +236,15 @@ function defaultRun(command, args, { cwd, env } = {}) {
 /** Run the clone, the install and the probes, and return what they showed. */
 export function collectFacts({ pm, repo, ref, work, run = defaultRun }) {
 	const facts = {};
-	const dir = path.join(work, "pi-lens");
+	// Absolute first: the install, the report and the binary run with their cwd
+	// inside the clone, where a relative `dir` or `home` would resolve a second
+	// time and repeat the prefix (#6197 review).
+	const root = path.resolve(work);
+	const dir = path.join(root, "pi-lens");
 	// One scratch home for every child (shape 82): the package manager, git and
 	// ast-grep would otherwise write ~/.bun, the pnpm store and ~/.npm of the
 	// machine the cell runs on.
-	const home = path.join(work, "home");
+	const home = path.join(root, "home");
 	fs.mkdirSync(home, { recursive: true });
 	const homeEnv = scratchHomeEnv(home);
 	const clone = run("git", ["clone", repo, dir], { env: homeEnv });
@@ -290,27 +259,38 @@ export function collectFacts({ pm, repo, ref, work, run = defaultRun }) {
 	facts.checkout = { ...checkout, step: "git checkout" };
 	if (checkout.error || checkout.status !== 0) return facts;
 
-	const env = { ...homeEnv, ...PM_ENV[pm] };
-	facts.install = run(pm, GIT_INSTALL_ARGS[pm], { cwd: dir, env });
-	facts.report = run(pm, BLOCKED_REPORT_ARGS[pm], { cwd: dir, env });
+	facts.install = run(pm, GIT_INSTALL_ARGS[pm], { cwd: dir, env: homeEnv });
+	facts.report = run(pm, BLOCKED_REPORT_ARGS[pm], {
+		cwd: dir,
+		env: homeEnv,
+	});
 
 	const bin = path.join(dir, "node_modules", ".bin", "ast-grep");
-	let pinned;
+	let manifest;
 	try {
-		pinned = JSON.parse(fs.readFileSync(path.join(dir, "package.json"), "utf8"))
-			?.dependencies?.["@ast-grep/cli"];
+		manifest = JSON.parse(
+			fs.readFileSync(path.join(dir, "package.json"), "utf8"),
+		);
 	} catch {
-		pinned = undefined;
+		manifest = undefined;
 	}
 	const present = fs.existsSync(bin);
 	facts.binary = {
 		path: bin,
 		present,
-		pinned,
+		pinned: manifest?.dependencies?.["@ast-grep/cli"],
 		run: present
 			? run(bin, ["--version"], { cwd: dir, env: homeEnv })
 			: undefined,
 	};
+	const listed = manifest?.pi?.extensions;
+	facts.entries = (Array.isArray(listed) ? listed : []).map((rel) => ({
+		rel: String(rel),
+		present:
+			typeof rel === "string" &&
+			fs.statSync(path.join(dir, rel), { throwIfNoEntry: false })?.isFile() ===
+				true,
+	}));
 	return facts;
 }
 

@@ -131,6 +131,34 @@ on:
       - "scripts/git-install-smoke.mjs"
       - "pnpm-workspace.yaml"
       - ".github/workflows/install-smoke.yml"
+      # #6193: the rest of INSTALL_PATHS (scripts/ci-changed-files.mjs). A Bun
+      # git install died in the root `prepare` (build-dist-tsc.mjs refused Bun)
+      # while no PR touching that chain started this workflow, so the cells that
+      # judge it never ran before merge. Every install surface but ci.yml, which
+      # holds `Install test` and runs on every PR anyway; tests/config/
+      # pr-smoke-paths.test.ts pins the difference. About 2 of 313 merges in the
+      # 30 days to 2026-12-15 touched only these.
+      - "bin/**"
+      - "tsconfig.build.json"
+      - "tsconfig.dist.json"
+      - "scripts/build-dist-tsc.mjs"
+      - "scripts/lib/exec-isolation.mjs"
+      - "scripts/lib/process-scan.mjs"
+      - "scripts/grammars.lock.json"
+      - "scripts/setup-git-hooks.mjs"
+      - "scripts/stamp-package-lock.mjs"
+      - "scripts/warm-loader-cache.mjs"
+      - "scripts/lib/warm-loader-cache.mjs"
+      - "scripts/strip-dev-deps-for-pack.mjs"
+      - "scripts/analyze-pi-lens-logs.mjs"
+      - "scripts/lib/is-main-module.mjs"
+      - "scripts/lib/scratch-home-env.mjs"
+      - "scripts/lib/skills-predicate.mjs"
+      - "scripts/check-extensions.mjs"
+      - "scripts/check-prod-install-shape.mjs"
+      - "scripts/supply-host-provided-deps.mjs"
+      - "scripts/lib/host-provided-deps.mjs"
+      - "scripts/assert-evaluated.mjs"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
   # mise-repro -- because the lane a change edits must be a lane some
@@ -364,8 +392,9 @@ jobs:
   # clones the repo and runs the package manager inside the clone, so the
   # checkout is the root. This job does exactly that to the checked-out head
   # (`scripts/git-install-smoke.mjs`, with pi's own install arguments) and
-  # fails unless the package manager reports no blocked script and the ast-grep
-  # binary is the real one. No `--allow-soft`, no `continue-on-error`, no step
+  # fails unless the package manager reports no blocked script, the ast-grep
+  # binary is the real one and the root prepare built the `pi.extensions` entry
+  # (#6193). No `--allow-soft`, no `continue-on-error`, no step
   # `if`: the one script step is the whole verdict, and it fails closed on any
   # outcome it does not recognise. This file is a gate file.
   git-install:
@@ -377,10 +406,10 @@ jobs:
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
     # master history to measure yet; local probe of the same sequence (clone,
-    # install with the root prepare, probes) on a warm cache: 23 s under pnpm
-    # and 1 s under bun, where the root prepare fails early (#6193). The 10 min
-    # floor is the repo minimum, and the script's own install timeout (8 min)
-    # sits below it.
+    # install with the root prepare, probes) on a warm cache: 25 s under pnpm
+    # 11.21.0 and 14 s under bun 1.4.4, both through the whole root prepare
+    # since #6193 (2026-12-15). The 10 min floor is the repo minimum, and the
+    # script's own install timeout (8 min) sits below it.
     timeout-minutes: 10
     permissions:
       contents: read

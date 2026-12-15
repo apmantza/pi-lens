@@ -88,13 +88,10 @@ import { isMainModule } from "./lib/is-main-module.mjs";
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const TSC_VERSION = readLockedToolVersion({ root, packageName: "typescript" });
 
-// npm's own CLI, set by npm when it runs this via `npm run build:dist` — see
-// scripts/bundle-dist.mjs's identical check for the full rationale. Only
-// needed on the fallback (no-local-binary) path.
-const npmCli = process.env.npm_execpath;
-const isNpmCli = npmCli
-	? /npm-cli\.js$|(^|[\\/])npm(\.js)?$/.test(npmCli)
-	: false;
+// The runner that ran `build:dist`: npm's CLI, or Bun's binary when Bun ran
+// the install (#6193, `execRunnerOf` in scripts/lib/exec-isolation.mjs). Only
+// the fallback (no matching local binary) path uses it.
+const runnerCli = process.env.npm_execpath;
 
 /**
  * Resolve the local pinned `typescript` devDependency's `tsc` binary, when
@@ -158,13 +155,13 @@ export function resolveLocalTsc({ root: rootDir, version }) {
  * `node node_modules/typescript/bin/tsc --version` prints the pinned
  * version on every platform this runs on today.
  *
- * @param {{ localTscBin: string | null, root: string, npmCli: string, execPrefix?: string, tsconfigProject: string }} args
+ * @param {{ localTscBin: string | null, root: string, runnerCli: string | undefined, execPrefix?: string, tsconfigProject: string }} args
  * @returns {{ command: string, argv: string[], options: { cwd: string, stdio: "inherit" } }}
  */
 export function planTscInvocation({
 	localTscBin,
 	root: rootDir,
-	npmCli: npmCliPath,
+	runnerCli: runnerCliPath,
 	execPrefix,
 	tsconfigProject,
 }) {
@@ -176,7 +173,7 @@ export function planTscInvocation({
 		};
 	}
 	return buildIsolatedExecInvocation({
-		npmCli: npmCliPath,
+		runnerCli: runnerCliPath,
 		execPrefix,
 		cwd: rootDir,
 		packageSpec: `typescript@${TSC_VERSION}`,
@@ -195,23 +192,6 @@ export function main() {
 
 	const localTscBin = resolveLocalTsc({ root, version: TSC_VERSION });
 
-	// npm is only needed on the fallback (no matching local binary) path.
-	if (!localTscBin) {
-		if (!npmCli) {
-			console.error(
-				"[build-dist-tsc] npm_execpath unset — run via `npm run build:dist`.",
-			);
-			process.exit(1);
-		}
-		if (!isNpmCli) {
-			console.error(
-				`[build-dist-tsc] npm_execpath is not npm (${npmCli}) — this step ` +
-					"uses npm's `exec --package` syntax. Run `npm run build:dist` with npm.",
-			);
-			process.exit(1);
-		}
-	}
-
 	// mkdtempSync runs inside the try so a TMPDIR failure surfaces through the
 	// existing "[build-dist-tsc] tsc failed: …" message rather than an
 	// uncaught stack trace, mirroring scripts/bundle-dist.mjs (#2594 review
@@ -227,7 +207,7 @@ export function main() {
 		const { command, argv, options } = planTscInvocation({
 			localTscBin,
 			root,
-			npmCli,
+			runnerCli,
 			execPrefix,
 			tsconfigProject,
 		});

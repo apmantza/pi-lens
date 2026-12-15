@@ -10,3 +10,12 @@ allowBuilds:
   "@ast-grep/cli": true
   esbuild: true
   protobufjs: true
+
+# #6194: package.json `packageManager` pins npm for contributors and corepack,
+# and pnpm 10 and later refuse to install a root that names another manager.
+# pi runs pnpm inside the clone of a `git:` install and passes nothing to relax
+# that, so the install stopped before any dependency. pnpm 11 and 12 read
+# `pmOnFail`; pnpm 10 reads `packageManagerStrict` (pnpm 12 warns that it does
+# not know it). Both stay until pnpm 10 is out of support.
+pmOnFail: ignore
+packageManagerStrict: false

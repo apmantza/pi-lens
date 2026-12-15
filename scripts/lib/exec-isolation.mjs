@@ -90,13 +90,38 @@ export function createIsolatedExecPrefix() {
 }
 
 /**
- * Build the argv + spawn options for an isolated `npm exec --package`
- * invocation. Pure and side-effect-free (takes the prefix directory as an
- * input rather than creating one) so a test can pin the exact production
- * shape without spawning anything.
+ * #6193: which package manager's runner `npm_execpath` names. npm sets it to
+ * its own CLI. Bun rewrites `npm run` inside a lifecycle script to `bun run`
+ * and sets it to the Bun binary, so the `prepare` of a Bun `git:` install
+ * reaches the build with Bun as the one runner it can count on. pnpm runs the
+ * real `npm` for `npm run`, so it arrives here as npm. Known-good forms only:
+ * anything else, unset included, is `null` and the build refuses it.
+ *
+ * @param {string | undefined} runnerCli
+ * @returns {"npm" | "bun" | null}
+ */
+export function execRunnerOf(runnerCli) {
+	if (typeof runnerCli !== "string") return null;
+	if (/npm-cli\.js$|(^|[\\/])npm(\.js)?$/.test(runnerCli)) return "npm";
+	if (/(^|[\\/])bun(\.exe)?$/i.test(runnerCli)) return "bun";
+	return null;
+}
+
+/**
+ * Build the argv + spawn options that run `execArgv` from the exact
+ * `packageSpec`, through the runner `runnerCli` names (`execRunnerOf`). Pure
+ * and side-effect-free (takes the prefix directory as an input rather than
+ * creating one) so a test can pin the exact production shape without
+ * spawning anything.
+ *
+ * npm: `npm exec --package`, isolated with `--prefix` (the header says why).
+ * Bun: `bun x --package`, which installs the exact spec into Bun's own cache
+ * even when the project holds another version of it (Bun 1.4.4: a local
+ * esbuild 0.28.1 and `bun x -p esbuild@0.28.2 esbuild --version` print
+ * 0.28.2), so it needs no prefix. Any other runner throws.
  *
  * @param {{
- *   npmCli: string,
+ *   runnerCli: string | undefined,
  *   execPrefix: string,
  *   cwd: string,
  *   packageSpec: string,
@@ -105,16 +130,29 @@ export function createIsolatedExecPrefix() {
  * @returns {{ command: string, argv: string[], options: { cwd: string, stdio: "inherit" } }}
  */
 export function buildIsolatedExecInvocation({
-	npmCli,
+	runnerCli,
 	execPrefix,
 	cwd,
 	packageSpec,
 	execArgv,
 }) {
+	const runner = execRunnerOf(runnerCli);
+	if (runner === "bun") {
+		return {
+			command: runnerCli,
+			argv: ["x", "--package", packageSpec, ...execArgv],
+			options: { cwd, stdio: "inherit" },
+		};
+	}
+	if (runner !== "npm") {
+		throw new Error(
+			`npm_execpath (${runnerCli ?? "unset"}) names neither npm nor bun; run the build with npm`,
+		);
+	}
 	return {
 		command: process.execPath,
 		argv: [
-			npmCli,
+			runnerCli,
 			"exec",
 			"--prefix",
 			execPrefix,
