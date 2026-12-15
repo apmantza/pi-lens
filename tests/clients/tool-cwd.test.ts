@@ -125,6 +125,36 @@ describe("resolveToolCwd (#2777)", () => {
 		).toBe(project);
 	});
 
+	// #6086: a formatter with no row reads its language table, so a row that
+	// names a tool's own config must still outrank that table, and a kind with
+	// no table must keep the `.gitignore` stop it always had.
+	it("lets a formatter's own row outrank the language table (#6086)", () => {
+		const workspace = path.join(home, "repo");
+		const crate = path.join(workspace, "crates", "a");
+		const file = path.join(crate, "src", "lib.rs");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(workspace, "Cargo.toml"), "[workspace]\n");
+		fs.writeFileSync(path.join(crate, "rustfmt.toml"), "\n");
+
+		expect(
+			toolCwd.resolveToolCwd("formatter", "rustfmt", file, { cwd: workspace })
+				.cwd,
+		).toBe(crate);
+	});
+
+	it("keeps the .gitignore stop for a formatter whose kind has no table (#6086)", () => {
+		const workspace = path.join(home, "repo");
+		const sub = path.join(workspace, "docs");
+		const file = path.join(sub, "deep", "notes.unknownext");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(sub, ".gitignore"), "out\n");
+
+		expect(
+			toolCwd.resolveToolCwd("formatter", "unknown", file, { cwd: workspace })
+				.cwd,
+		).toBe(sub);
+	});
+
 	it("uses the dispatch root for a markerless custom LSP", () => {
 		const project = path.join(home, "repo");
 		const file = path.join(project, "packages", "app", "src", "main.ts");

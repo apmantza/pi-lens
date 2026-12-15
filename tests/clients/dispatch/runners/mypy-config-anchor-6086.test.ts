@@ -101,9 +101,12 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 			}) as never,
 		);
 	};
+	/** Runs of a mypy binary; its `--version` probes and other children are not runs. */
 	const mypyRuns = () =>
 		spawnCalls.filter(
-			(call) => !(call.args.length === 1 && call.args[0] === "--version"),
+			(call) =>
+				/(^|[\\/])mypy(\.exe)?$/.test(call.cmd) &&
+				!(call.args.length === 1 && call.args[0] === "--version"),
 		);
 
 	beforeEach(() => {
@@ -158,5 +161,18 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 		expect(mypyRuns().map(({ cmd, cwd }) => ({ cmd, cwd }))).toEqual([
 			{ cmd: mypy, cwd: pkg },
 		]);
+	});
+
+	it("skips as absent, without a run, when neither the package nor PATH holds mypy", async () => {
+		const root = workspace.tmpDir;
+		write(path.join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
+		const pkg = path.join(root, "services", "api");
+		write(path.join(pkg, "requirements.txt"));
+		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
+
+		const result = await runMypy(file, pkg);
+
+		expect(result.status).toBe("skipped");
+		expect(mypyRuns()).toEqual([]);
 	});
 });
