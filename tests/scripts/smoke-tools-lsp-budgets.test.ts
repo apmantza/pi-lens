@@ -272,15 +272,17 @@ describe("runLspBudgets with stubbed touches", () => {
 			};
 		}
 		const text = logs.join("\n");
-		// (a) marksman burn and (b) marksman sweep lost-path had declared
-		// known-red rows (#6161/#6162) until run 49611490718 passed both. With
-		// no row left, each is a new red: the gating step fails, and neither
-		// reads as known.
-		expect(failures).toBe(2);
+		// (a) marksman burn had a known-red row (#6161) until #6169 fixed its
+		// warm-clean path and run 49611490718 passed it. With no row left, the
+		// burn is a new red and fails the gate. (b) marksman sweep lost-path
+		// keeps its #6162 row as intermittent (red in four runs, one pass), so
+		// it reads as known.
+		expect(failures).toBe(1);
 		expect(text).toContain("budget-burn");
 		expect(text).toMatch(/sweep/);
 		expect(text).toContain("lost-path");
-		expect(text).not.toContain("(known:");
+		expect(text).toContain("(known: #6162");
+		expect(text).not.toContain("(known: #6161");
 	});
 });
 
@@ -315,12 +317,15 @@ describe("seededDiagnosticFound", () => {
 });
 
 describe("applyBudgetBaseline", () => {
-	it("admits the #6162 sweep-loss rows that are still red", () => {
-		// clangd, docker-langserver, lua-language-server and tinymist passed
-		// their sweep in run 49611490718 and left the baseline as stale rows.
+	it("admits the sweep-loss row for every server in the #6162 widened population", () => {
 		for (const hint of [
 			"typescript-language-server (nested rootMarkers)",
+			"marksman",
+			"clangd",
+			"docker-langserver",
 			"fallow-lsp (auxiliary)",
+			"lua-language-server",
+			"tinymist",
 			"cmake-language-server",
 		]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|sweep`];
@@ -346,6 +351,7 @@ describe("applyBudgetBaseline", () => {
 		for (const hint of [
 			"vscode-css-language-server",
 			"terraform-ls",
+			"CUE Language Server (cue lsp serve)",
 			"csharp-ls",
 			"gleam lsp",
 			"tinymist",
@@ -391,8 +397,7 @@ describe("applyBudgetBaseline", () => {
 		// and run 4 (run 4 as stale-known-red under the then-strict
 		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
 		// failing every earlier run. terraform, gleam and tinymist burned in
-		// every run through 49431583032, so they stay strict. cue also burned
-		// there and passed run 49611490718: its row is gone.
+		// every run through 49431583032, so they stay strict.
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
@@ -405,11 +410,26 @@ describe("applyBudgetBaseline", () => {
 				hint,
 			).toBe(true);
 		}
+		// Review r1 F1: these six rows were red in every completed run but one,
+		// and run 49611490718 passed each once. No merged fix explains the pass
+		// (#6169 covers only marksman warm-clean), so the standing rule keeps
+		// them intermittent instead of stale.
+		for (const key of [
+			"marksman|sweep",
+			"clangd|sweep",
+			"docker-langserver|sweep",
+			"lua-language-server|sweep",
+			"tinymist|sweep",
+			"CUE Language Server (cue lsp serve)|warm-clean",
+		]) {
+			expect(LSP_BUDGET_KNOWN_RED[key]?.intermittent, key).toBe(true);
+		}
+		// Review r1 F6: an absent row reads `undefined` too, so the flag check
+		// needs the row to exist first.
 		for (const hint of ["terraform-ls", "gleam lsp", "tinymist"]) {
-			expect(
-				LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`]?.intermittent,
-				hint,
-			).toBeUndefined();
+			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
+			expect(entry, hint).toBeDefined();
+			expect(entry?.intermittent, hint).toBeUndefined();
 		}
 	});
 
@@ -453,17 +473,25 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the six run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the twelve run-disagreeing rows", () => {
+		// Review r1 F1 added six rows to the set: five sweep rows and CUE
+		// warm-clean were red in the earlier runs and passed once in 49611490718.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
 			.sort();
 		expect(intermittentKeys).toEqual([
+			"CUE Language Server (cue lsp serve)|warm-clean",
+			"clangd|sweep",
 			"csharp-ls|warm-clean",
 			"dart language-server|warm-clean",
 			"deno (alternate of typescript)|warm-clean",
+			"docker-langserver|sweep",
 			"intelephense|warm-clean",
+			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
+			"marksman|sweep",
+			"tinymist|sweep",
 			"vscode-css-language-server|warm-clean",
 		]);
 	});
@@ -714,8 +742,9 @@ describe("budget baseline gating through runLspBudgets", () => {
 	});
 
 	it("a baseline cell that turns green reports stale and fails", async () => {
-		// The live table holds no marksman row (run 49611490718 passed it), so
-		// the stale path is pinned on an injected strict row through the same
+		// The live table holds no marksman warm-clean row (#6169 fixed it; run
+		// 49611490718 passed it), so the stale path is pinned on an injected
+		// strict row through the same
 		// deps seam the no-baseline test above uses.
 		const { failures, text } = await runStubbedBudgets({
 			fx: MARKS_FX,
@@ -1147,7 +1176,7 @@ describe("tool-smoke workflow budget step", () => {
 describe("budget baseline closed-issue expiry (F5)", () => {
 	it("extracts leading owning issue numbers only (ignores parenthetical PR numbers)", () => {
 		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
-		// #6161 left the set with its marksman row (run 49611490718 passed it).
+		// #6161 left the set with its marksman warm-clean row (fixed by #6169).
 		expect(cited).toEqual([6013, 6094, 6125, 6162, 6173, 6175]);
 	});
 
@@ -1155,11 +1184,12 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(6);
+		expect(Object.keys(intermittentOnly).length).toBe(12);
 
 		// All open -> 0 problems
 		const openStates = new Map([
 			[6125, "OPEN"],
+			[6162, "OPEN"],
 			[6175, "OPEN"],
 		]);
 		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
@@ -1171,6 +1201,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 			intermittentOnly,
 			new Map([
 				[6125, "CLOSED"],
+				[6162, "OPEN"],
 				[6175, "OPEN"],
 			]),
 		);
@@ -1189,7 +1220,8 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			expect(closedCount).toBe(5);
+			// Six intermittent rows cite #6175: css, csharp, deno, dart, php and cue.
+			expect(closedCount).toBe(6);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;
