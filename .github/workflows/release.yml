@@ -209,9 +209,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          # #6209: without --target gh tags the default branch's tip, not the
+          # commit the install cells judged. This job runs only when
+          # should_release is true, where publish_ref is this run's own sha.
+          PUBLISH_REF: ${{ needs.prepare.outputs.publish_ref }}
         run: >
           gh release create "$TAG" --title "$TAG"
           --notes-file "$RUNNER_TEMP/release-notes.md"
+          --target "$PUBLISH_REF"
 
       - name: Append contributor thanks
         env:

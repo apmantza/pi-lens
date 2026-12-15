@@ -16,7 +16,8 @@ type Job = {
 	uses?: string;
 	with?: Record<string, unknown>;
 	"continue-on-error"?: unknown;
-	steps?: Array<{ name?: string; run?: string }>;
+	strategy?: unknown;
+	steps?: Array<{ name?: string; run?: string; env?: Record<string, string> }>;
 };
 const load = (file: string) =>
 	yaml.load(
@@ -64,21 +65,59 @@ describe("release.yml runs the install cells before it tags (#6193)", () => {
 		}
 	});
 
+	// Recurrence (#6209 verify r2, F15): `matrix: { exclude: [{ pm: bun }] }`
+	// dropped the Bun cell from the gate while the pm list still read
+	// `[npm, bun, pnpm]` and every test passed; a skipped matrix cell is not a
+	// red job. The whole strategy is pinned, so an `exclude`, an `include`, a
+	// `max-parallel` or any other key refuses.
+	it("pins the git-install strategy exactly, with no exclude or include", () => {
+		const wf = load("install-cells.yml");
+		expect(wf.jobs["git-install"].strategy).toEqual({
+			"fail-fast": false,
+			matrix: { pm: ["npm", "bun", "pnpm"] },
+		});
+		expect(wf.jobs["npm-strict"].strategy).toBeUndefined();
+	});
+
 	// A red, cancelled or skipped cell must leave no tag: the tag job needs the
-	// cells, its `if` requires their success, and it carries no status function
-	// (`always()`, `!cancelled()`, `failure()`) that would run it past a red.
+	// cells and its whole `if` is pinned. Recurrence (#6209 verify r2, F14): the
+	// check was a substring plus a ban on `always()`, `cancelled()` and
+	// `failure()`, so `(cells == 'success' || cells == 'failure') && ...` kept
+	// the substring, avoided the banned calls and tagged on a red cell with 917
+	// tests green. A gate admits one known-good form and refuses every other.
 	it("creates the tag and the GitHub release only after the cells pass", () => {
 		const tag = release.release;
 		expect(needsOf(tag)).toEqual(
 			expect.arrayContaining(["prepare", "install-cells"]),
 		);
-		expect(flat(tag.if)).toContain("needs.install-cells.result == 'success'");
-		expect(flat(tag.if)).not.toMatch(/always\(\)|cancelled\(\)|failure\(\)/);
+		expect(flat(tag.if)).toBe(
+			"needs.prepare.outputs.should_release == 'true' && needs.install-cells.result == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')",
+		);
+		expect(tag["continue-on-error"]).toBeUndefined();
 		expect(
 			(tag.steps ?? []).some((s) =>
 				String(s.run ?? "").includes("gh release create"),
 			),
 		).toBe(true);
+	});
+
+	// Recurrence (#6209 verify r2, F16): `gh release create` with no --target
+	// tags the default branch tip, not the commit the cells judged. The cells
+	// take a few minutes (more on a re-run), and a merge to master in that
+	// window would tag a commit no cell tested. The tag job runs only when
+	// should_release is true, where publish_ref is the run's own sha.
+	it("tags the commit the cells tested, never the branch tip", () => {
+		const steps = release.release.steps ?? [];
+		const creating = steps.filter((s) =>
+			/gh release|git tag|git push/.test(String(s.run ?? "")),
+		);
+		expect(creating.map((s) => s.name)).toEqual(["Create GitHub release"]);
+		expect(creating[0].env?.PUBLISH_REF).toBe(
+			"${{ needs.prepare.outputs.publish_ref }}",
+		);
+		expect(flat(creating[0].run)).toBe(
+			'gh release create "$TAG" --title "$TAG" --notes-file "$RUNNER_TEMP/release-notes.md" --target "$PUBLISH_REF"',
+		);
 	});
 
 	// publish-npm's own condition is evaluated in release-publish-gate.test.ts.
