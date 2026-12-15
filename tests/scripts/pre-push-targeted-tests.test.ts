@@ -1285,6 +1285,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/pr-smoke-paths.test.ts",
 			"tests/tools/diagnostics-route-switch-matrix.test.ts",
 			"tests/config/kernel-registry-sweep.test.ts",
+			// #6167: walks the production trees for every CR literal outside the owner.
+			"tests/config/line-ending-owner-census.test.ts",
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",

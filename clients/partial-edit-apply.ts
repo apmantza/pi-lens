@@ -1,6 +1,7 @@
 import type { EditToolInput } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { hashFileBytes } from "./content-stamp.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import { normalizeMapKey } from "./path-utils.js";
 import type { ReadGuardEditBatchSummary } from "./read-guard-logger.js";
@@ -92,8 +93,7 @@ export const MAX_APPLIED_RECORD_FILES = 64;
  * payload-dependent axis that survives to the retry).
  */
 export function stripOldTextTrailingWhitespace(value: string): string {
-	const lines = value
-		.replace(/\r\n/g, "\n")
+	const lines = normalizeToLF(value)
 		.split("\n")
 		.map((l) => l.trimEnd());
 	while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();

@@ -98,7 +98,7 @@ function findFirstLineOfOldText(
 	content: string,
 	oldText: string,
 ): number | undefined {
-	const firstLine = oldText.replace(/\r\n/g, "\n").split("\n")[0].trim();
+	const firstLine = normalizeToLF(oldText).split("\n")[0].trim();
 	if (firstLine.length < 5) return undefined;
 	const lines = content.split("\n");
 	for (let i = 0; i < lines.length; i++) {
@@ -335,7 +335,7 @@ function exactOldTextForApply(
 	oldText: string,
 	candidate: string,
 ): { text: string; start: number; end: number } | undefined {
-	const oldTextLf = oldText.replace(/\r\n/g, "\n");
+	const oldTextLf = normalizeToLF(oldText);
 	if (countRawOccurrences(rawContentLf, oldTextLf) === 1) {
 		const start = rawContentLf.indexOf(oldTextLf);
 		return { text: oldTextLf, start, end: start + oldTextLf.length };
@@ -615,7 +615,7 @@ function resolveOldTextEdits(
 			if (!errorMsg.includes("quote style")) {
 				const similarLines = findSimilarLines(
 					content,
-					oldText.replace(/\r\n/g, "\n").split("\n")[0],
+					normalizeToLF(oldText).split("\n")[0],
 					{ nearLine: findFirstLineOfOldText(content, oldText) },
 				);
 				if (similarLines.length > 0) {
@@ -986,7 +986,7 @@ export function tryCorrectIndentationMismatchFromContent(
 	oldText: string,
 	content: string,
 ): string | undefined {
-	const normalized = oldText.replace(/\r\n/g, "\n");
+	const normalized = normalizeToLF(oldText);
 	if (content.includes(normalized)) return undefined;
 
 	const conversions = [
@@ -1051,7 +1051,7 @@ export function tryCorrectIndentationMismatch(
 	try {
 		return tryCorrectIndentationMismatchFromContent(
 			oldText,
-			nodeFs.readFileSync(filePath, "utf-8").replace(/\r\n/g, "\n"),
+			normalizeToLF(nodeFs.readFileSync(filePath, "utf-8")),
 		);
 	} catch {
 		return undefined;
