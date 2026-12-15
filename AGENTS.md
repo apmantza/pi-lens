@@ -434,7 +434,7 @@ owner to call and extend even where its concern also appears under
 | Tool install and binary resolution | `clients/installer/index.ts` (`TOOLS`); `clients/dispatch/runners/utils/runner-helpers.ts` (`resolveToolCommandWithInstallFallback`, `resolveInstalledToolCommand`, `resolveAvailableOrInstall`) | A PATH probe, download, or managed-binary path beside the installer. |
 | Tool availability policy and latch | `clients/dispatch/runners/utils/availability-policy.ts` (`createAvailabilityLatch`, `isLatchingOutcome`) | A second "can this tool run" latch, map, or cache (shape 52). |
 | Subprocess spawn and owned-child process-group lifetime | `clients/safe-spawn.ts` (`safeSpawnAsync`, `releaseOwnChildPid`); `clients/pid-liveness.ts` (`realIsProcessGroupGone`) | A direct child-process spawn outside the safe-spawn seam, or a leader-only liveness or kill judgement for a child tree. |
-| Tool working directory | `clients/tool-cwd.ts` (`resolveToolCwd`) | A per-runner cwd choice (shape 40). |
+| Tool working directory and a runner's or formatter's project root | `clients/tool-cwd.ts` (`resolveToolCwd`: one marker table and config anchor per tool) | A per-runner cwd choice (shape 40), or a nearest-marker climb outside the owner (the `project-root` kernel row). |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
 
 ### Stores, caches and records
@@ -518,7 +518,7 @@ Sources: checked against `docs/fable.md`, `docs/audit1.md`,
 
 One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
 
-- Project-root rule per tool and server: missing owner; ten nearest-marker finders over seven marker vocabularies, and `resolveToolCwd` forwards the LSP root (audit-seams).
+- Project-root rule per LSP server: competing owners; runners and formatters resolve in `resolveToolCwd`, while each server's root rule stays in `clients/lsp` and `resolveToolCwd` forwards it (audit-seams).
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
