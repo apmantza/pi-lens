@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { load as loadYaml } from "js-yaml";
+import yaml from "../../clients/deps/js-yaml.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	BLOCKED_REPORT_ARGS,
@@ -352,7 +352,7 @@ describe("git-install smoke collection (#6189)", () => {
 // selftest with `--allow-soft`. The git-install job must run this script for
 // both managers with nothing that can turn a red or a skip green.
 describe("install-smoke git-install job is strict (#6189)", () => {
-	const workflow = loadYaml(
+	const workflow = yaml.load(
 		fs.readFileSync(
 			path.join(REPO_ROOT, ".github/workflows/install-smoke.yml"),
 			"utf8",
