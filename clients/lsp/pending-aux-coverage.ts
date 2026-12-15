@@ -54,6 +54,7 @@
  */
 
 import { BoundedFifoMap } from "../bounded-cache.js";
+import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
@@ -75,12 +76,10 @@ export const MAX_LATE_AUX_REARMS = 8;
  * or negative values fall back to {@link DEFAULT_LATE_AUX_REARM_TTL_MS}.
  */
 export function readLateAuxRearmTtlMs(): number {
-	const raw = process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
-	if (raw === undefined) return DEFAULT_LATE_AUX_REARM_TTL_MS;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed < 0)
-		return DEFAULT_LATE_AUX_REARM_TTL_MS;
-	return parsed;
+	return nonNegativeIntEnv(
+		"PI_LENS_LATE_AUX_REARM_TTL_MS",
+		DEFAULT_LATE_AUX_REARM_TTL_MS,
+	);
 }
 
 export interface PendingAuxCoverageEntry {

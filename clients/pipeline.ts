@@ -106,7 +106,7 @@ import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
-import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	boundModifiedFiles,
@@ -173,10 +173,7 @@ const AUTOFIX_CHANGED_FILE_SCAN_LIMIT = 5000;
  * proceeds; the dispatch LSP runner, which has its own 30s cap, still tries).
  */
 function lspSyncBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_SYNC_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 3000;
+	return positiveIntEnv("PI_LENS_LSP_SYNC_BUDGET_MS", 3000, MAX_TIMER_DELAY_MS);
 }
 
 type FileSnapshot = Map<string, { mtimeMs: number; size: number }>;

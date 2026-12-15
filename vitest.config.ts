@@ -613,6 +613,9 @@ export const wallClockBudgetInclude = [
 	// #4522: the git-ignored census reads git's own tracked-versus-ignored
 	// answer through a real `git ls-files` child (flake-shape admission).
 	"tests/clients/dispatch/smoke-fixture-coverage.test.ts",
+	// #6166: a 64000-space refused value read through the numeric knob rule; the
+	// defect was regex backtracking, so only the real synchronous cost shows it.
+	"tests/clients/env-knob-text-nonbacktracking-6166.test.ts",
 	// #4321: the real Biome binary's 80-column wrapping is the subject (flake-shape admission).
 	"tests/clients/format-service-tab-width-real-biome.test.ts",
 	// #5549: the real formatter shim must remain alive while concurrent calls

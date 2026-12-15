@@ -29,10 +29,12 @@
  *   - lifecycle and wait: clients/lsp/auxiliary-lifecycle.ts
  *   - diagnostics (re-tag, suppression, blocking): clients/dispatch/auxiliary-lsp.ts
  *
- * This module imports nothing: `clients/lsp/server.ts` declares the trait
- * fields on `LSPServerInfo`, so a dependency in the other direction would be a
- * cycle.
+ * This module imports only `env-utils.ts`, itself a dependency leaf:
+ * `clients/lsp/server.ts` declares the trait fields on `LSPServerInfo`, so a
+ * dependency in the other direction would be a cycle.
  */
+
+import { positiveIntEnv } from "../env-utils.js";
 
 /**
  * The role an LSP server plays in a file's diagnostic collection (#1488).
@@ -302,13 +304,12 @@ export function serverTraits(
 			resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
 		};
 	}
-	const envLimit = Number(process.env.PI_LENS_LSP_AUX_NOTIFY_INFLIGHT);
 	return {
 		role: declaration.role,
-		notifyInflightLimit:
-			Number.isFinite(envLimit) && envLimit > 0
-				? Math.floor(envLimit)
-				: DEFAULT_NOTIFY_INFLIGHT_LIMIT,
+		notifyInflightLimit: positiveIntEnv(
+			"PI_LENS_LSP_AUX_NOTIFY_INFLIGHT",
+			DEFAULT_NOTIFY_INFLIGHT_LIMIT,
+		),
 		replyOrdering: declaration.replyOrdering ?? DEFAULT_REPLY_ORDERING,
 		resendRecheck: declaration.resendRecheck ?? DEFAULT_RESEND_RECHECK,
 	};

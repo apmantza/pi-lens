@@ -729,10 +729,13 @@ describe("readLimitFromEnv", () => {
 
 	it.each([
 		[undefined, 7, undefined],
+		// #6166 (maintainer decision 2026-12-15): a set blank reads as unset, the
+		// default with nothing reported, as it did before the one numeric rule.
 		["", 7, undefined],
 		["  ", 7, undefined],
 		["30", 30, undefined],
 		[" 30 ", 30, undefined],
+		["30ms", 30, undefined],
 		["0", Number.POSITIVE_INFINITY, undefined],
 		// Every spelling the integer pattern reads as zero is "no limit", never a
 		// literal zero (#5772 review F1: `000` deleted a 40-day-old spill log at
@@ -745,6 +748,7 @@ describe("readLimitFromEnv", () => {
 		["1.5", 7, `${NAME}=1.5`],
 		["7d", 7, `${NAME}=7d`],
 		["abc", 7, `${NAME}=abc`],
+		["2e5", 7, `${NAME}=2e5`],
 	])("reads %j as %s", (raw, value, invalid) => {
 		if (raw === undefined) vi.stubEnv(NAME, undefined);
 		else vi.stubEnv(NAME, raw);

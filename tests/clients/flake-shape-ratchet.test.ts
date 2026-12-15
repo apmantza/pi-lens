@@ -225,6 +225,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is wall-clock only (super-linear ast-grep rule YAML language extraction); a fake clock measures nothing",
 	},
+	// 2026-12-15 (#6166, CodeRabbit on #6202): the numeric knob rule's quadratic
+	// backtracking on a 64000-space value; the answer was always right and only
+	// the time was wrong.
+	"elapsed-time-assertion:clients/env-knob-text-nonbacktracking-6166.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"the defect is wall-clock only (quadratic backtracking in the numeric knob text rule); a fake clock measures nothing",
+	},
 	"elapsed-time-assertion:clients/instance-registry-quit.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
