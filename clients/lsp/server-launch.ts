@@ -627,7 +627,8 @@ export async function resolveAndLaunch(
 		// #5410: refusing installs is discovery-only, not no-discovery (#241).
 		// A copy already in pi-lens's own store starts, as the covering-lane
 		// gate (`toolLaunchable`) reads it; it is not project code, so no trust
-		// is needed. Nothing on PATH is probed and nothing is installed.
+		// is needed. Nothing on PATH is probed and nothing is installed; the
+		// read spawns no store shim, so `launchLSP` and its trimmed PATH run it.
 		const stored = spec.managedToolId
 			? await getToolPath(spec.managedToolId, { storeOnly: true })
 			: undefined;

@@ -12,9 +12,8 @@
  * `tool-not-found` where the command cannot be found and a process where it
  * can, which is the only fact the cache reads. The shuck server row (built by
  * the interactive-server factory), the cache, the latch and the trust seam
- * are the real ones. The bash cells at the end also double the installer's
- * version probe of a planted store shim (a child process); the installer's
- * store read, the gate and the bash server row are real.
+ * are the real ones. In the bash cells at the end the installer's store read
+ * (presence only, #5410 V1), the gate and the bash server row are real.
  *
  * Recurrence pinned: a second store answering "can this command run" beside
  * the availability policy (shape 52), keyed by the bare name.
@@ -22,30 +21,13 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { launchLSP, managedVersionProbe } = vi.hoisted(() => ({
+const { launchLSP } = vi.hoisted(() => ({
 	launchLSP: vi.fn(),
-	managedVersionProbe: { binDir: "" },
 }));
 vi.mock("../../../clients/lsp/launch.js", async (importOriginal) => ({
 	...(await importOriginal<typeof import("../../../clients/lsp/launch.js")>()),
 	launchLSP,
 }));
-// The installer's version probe of a managed shim is the child-process
-// boundary: it answers for a file planted in the managed npm bin dir and
-// passes every other spawn through.
-vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => {
-	const actual =
-		await importOriginal<typeof import("../../../clients/safe-spawn.js")>();
-	return {
-		...actual,
-		safeSpawnAsync: async (...args: Parameters<typeof actual.safeSpawnAsync>) =>
-			managedVersionProbe.binDir !== "" &&
-			String(args[0]).startsWith(managedVersionProbe.binDir)
-				? { error: null, status: 0, stdout: "5.4.0\n", stderr: "" }
-				: actual.safeSpawnAsync(...args),
-	};
-});
-
 import {
 	_markDirectLspCommandUnavailableForTests,
 	isDirectLspCommandTemporarilyUnavailable,
@@ -244,7 +226,6 @@ describe("a managed bash server starts wherever the gate says it can (#5410)", (
 			fs.writeFileSync(file, "#!/bin/sh\n");
 			fs.chmodSync(file, 0o755);
 		}
-		managedVersionProbe.binDir = binDir;
 		launchLSP.mockImplementation(async (command: string) => {
 			if (spellings.includes(command)) return fakeProc;
 			throw toolNotFound();
@@ -253,7 +234,6 @@ describe("a managed bash server starts wherever the gate says it can (#5410)", (
 
 	afterEach(() => {
 		for (const file of spellings) fs.rmSync(file, { force: true });
-		managedVersionProbe.binDir = "";
 		if (savedDisable === undefined)
 			delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
 		else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedDisable;

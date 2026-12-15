@@ -85,6 +85,7 @@ vi.mock("../../../clients/lsp/launch.js", async (importOriginal) => {
 
 import { withLspProjectCodePermission } from "../../../clients/lsp/launch.js";
 import {
+	BashServer,
 	PythonJediServer,
 	PythonServer,
 	TypeScriptServer,
@@ -959,6 +960,60 @@ describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
 		expect(decisionRows("project-local-binary")).toHaveLength(1);
 	});
 });
+
+/**
+ * #5410 V1: the store reads behind an install refusal and behind
+ * `lookupManagedTool`'s store-only repair verified an npm shim by running its
+ * `--version` under this process's PATH. The shim is `#!/usr/bin/env node`,
+ * so a PATH entry that reaches a root not admitted for project code ran the
+ * root's own `node`; only the launch drops those entries. Recurrence pinned:
+ * a project-planted `node` ran in a session that refused the project's code
+ * (nine npm servers: bash, yaml, fish, svelte, css, html, json, dockerfile,
+ * ast-grep). The launch of a store binary is the doubled boundary.
+ */
+describe.skipIf(process.platform === "win32")(
+	"a store npm shim is read, never run, before its launch (#5410 V1)",
+	() => {
+		const savedDisable = process.env.PI_LENS_DISABLE_LSP_INSTALL;
+		afterEach(() => {
+			if (savedDisable === undefined)
+				delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedDisable;
+		});
+
+		it.each([
+			["unknown trust, installs refused", "unknown", false, false],
+			["untrusted, installs refused", "untrusted", false, false],
+			["PI_LENS_DISABLE_LSP_INSTALL=1", "trusted", true, true],
+			["installs allowed, root not admitted", "trusted", true, false],
+		] as const)(
+			"never runs the root's node through the store shim with %s",
+			async (_label, trust, allowInstall, disableInstall) => {
+				setProjectTrustState(trust);
+				if (disableInstall) process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+				fs.mkdirSync(storeBin(), { recursive: true });
+				const shim = path.join(storeBin(), "bash-language-server");
+				fs.writeFileSync(shim, "#!/usr/bin/env node\n", { mode: 0o755 });
+				const { spec, bin, marker } = makeProject("node", false, "bin");
+				plantRecorder(path.join(bin, "node"), marker);
+				process.env.PATH = [bin, outsideBin].join(path.delimiter);
+
+				const result = await withLspProjectCodePermission(false, () =>
+					BashServer.spawn(spec.cwd, { allowInstall }),
+				);
+
+				expect(fs.existsSync(marker)).toBe(false);
+				expect(result?.source).toBe("managed");
+				expect(managedLaunch).toHaveBeenCalledWith(
+					shim,
+					["start"],
+					expect.anything(),
+				);
+				expect(getInstallAttempt("bash-language-server")).toBeUndefined();
+			},
+		);
+	},
+);
 
 describe("commandSearchReachesProject (#4515)", () => {
 	it("counts a project-local bin dir of an ancestor of the root", () => {

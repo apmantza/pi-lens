@@ -3464,7 +3464,10 @@ export function wasLastResolveTransient(toolId: string): boolean {
 export async function getToolPath(
 	toolId: string,
 	opts?: {
-		/** #4515: read only pi-lens's own store; spawn nothing found on PATH. */
+		/**
+		 * #4515: read only pi-lens's own store; spawn nothing found on PATH.
+		 * #5410: an npm shim there is read by presence, never run.
+		 */
 		storeOnly?: boolean;
 	},
 ): Promise<string | undefined> {
@@ -3523,21 +3526,28 @@ async function getToolPathResolved(
 		".bin",
 		tool.binaryName || tool.id,
 	);
-	if (installerPlatform() === "win32") {
-		// Prefer .cmd over extensionless — Node.js can't execute POSIX shell scripts on Windows
-		const cmdPath = `${localBase}.cmd`;
-		try {
-			await fs.access(cmdPath);
-			if (
-				await verifyToolBinary(
-					cmdPath,
+	// #5410 V1: a store-only read spawns nothing. An npm shim starts `node`
+	// through a PATH lookup (`#!/usr/bin/env node`, or the `.cmd` shim's
+	// fallback), and this process's PATH can reach a root not admitted for
+	// project code; the launcher's own spawn drops those entries. So the store
+	// read answers by presence and the launch is the only spawn.
+	const verifyLocal = (candidate: string): Promise<boolean> =>
+		storeOnly
+			? Promise.resolve(true)
+			: verifyToolBinary(
+					candidate,
 					recordVersion,
 					onTransient,
 					getToolVerificationTimeout(tool),
 					tool.checkArgs,
 					packageEntryVerification(tool),
-				)
-			) {
+				);
+	if (installerPlatform() === "win32") {
+		// Prefer .cmd over extensionless — Node.js can't execute POSIX shell scripts on Windows
+		const cmdPath = `${localBase}.cmd`;
+		try {
+			await fs.access(cmdPath);
+			if (await verifyLocal(cmdPath)) {
 				return cmdPath;
 			}
 			logSessionStart(
@@ -3551,16 +3561,7 @@ async function getToolPathResolved(
 		const exePath = `${localBase}.exe`;
 		try {
 			await fs.access(exePath);
-			if (
-				await verifyToolBinary(
-					exePath,
-					recordVersion,
-					onTransient,
-					getToolVerificationTimeout(tool),
-					tool.checkArgs,
-					packageEntryVerification(tool),
-				)
-			) {
+			if (await verifyLocal(exePath)) {
 				return exePath;
 			}
 			logSessionStart(
@@ -3573,16 +3574,7 @@ async function getToolPathResolved(
 	if (installerPlatform() !== "win32") {
 		try {
 			await fs.access(localBase);
-			if (
-				await verifyToolBinary(
-					localBase,
-					recordVersion,
-					onTransient,
-					getToolVerificationTimeout(tool),
-					tool.checkArgs,
-					packageEntryVerification(tool),
-				)
-			) {
+			if (await verifyLocal(localBase)) {
 				return localBase;
 			}
 			logSessionStart(
