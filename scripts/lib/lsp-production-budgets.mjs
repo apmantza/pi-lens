@@ -463,6 +463,65 @@ export function applyBudgetBaseline(verdict, entry) {
 	};
 }
 
+/**
+ * #6164 F5: extract the leading owning issue number (`#NNN`) from a
+ * `LSP_BUDGET_KNOWN_RED` entry's `issue` field (ignoring any parenthetical PR
+ * reference such as `(fix in PR #6169)`).
+ */
+export function budgetBaselineOwningIssue(entry) {
+	if (typeof entry?.issue !== "string") return null;
+	const match = /^#(\d+)\b/.exec(entry.issue.trim());
+	return match ? Number(match[1]) : null;
+}
+
+/** Sorted unique owning issue numbers cited across `LSP_BUDGET_KNOWN_RED`. */
+export function budgetBaselineCitedIssues(baseline = LSP_BUDGET_KNOWN_RED) {
+	const seen = new Set();
+	for (const entry of Object.values(baseline)) {
+		const num = budgetBaselineOwningIssue(entry);
+		if (num !== null) seen.add(num);
+	}
+	return [...seen].sort((a, b) => a - b);
+}
+
+/**
+ * #6164 F5: fail-closed check of `LSP_BUDGET_KNOWN_RED` entries against live
+ * GitHub issue states. Every entry (strict AND `intermittent: true`) must name
+ * a leading `#NNN` issue whose live state is `"OPEN"`. A `"CLOSED"`, missing,
+ * or unrecognized state reports a problem so fixed issues stop masking.
+ */
+export function budgetBaselineIssueProblems(
+	baseline = LSP_BUDGET_KNOWN_RED,
+	issueStates = new Map(),
+) {
+	const problems = [];
+	const readState = (num) =>
+		issueStates instanceof Map
+			? issueStates.get(num)
+			: issueStates?.[String(num)];
+	for (const [key, entry] of Object.entries(baseline)) {
+		const num = budgetBaselineOwningIssue(entry);
+		if (num === null) {
+			problems.push(
+				`${key}: missing leading #NNN owning issue in ${JSON.stringify(entry?.issue ?? "")}`,
+			);
+			continue;
+		}
+		const state = readState(num);
+		if (state === "OPEN") continue;
+		if (state === "CLOSED") {
+			problems.push(
+				`${key}: owning issue #${num} is CLOSED — remove stale baseline entry (${entry.issue})`,
+			);
+		} else {
+			problems.push(
+				`${key}: owning issue #${num} live state is ${JSON.stringify(state)} (expected OPEN)`,
+			);
+		}
+	}
+	return problems;
+}
+
 /** (c) Auxiliary server: seeded finding within the auxiliary budget, one touch. */
 export function classifyAuxiliaryPublish({
 	found,

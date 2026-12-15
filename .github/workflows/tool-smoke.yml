@@ -926,22 +926,26 @@ jobs:
           set -o pipefail
           node scripts/assert-evaluated.mjs --records "$PI_LENS_EVALUATED_DIR" --docs 2>&1 | tee "$RUNNER_TEMP/tool-smoke-evaluated-floor.log"
 
-      # Production-budget layer (#6163): the handshake proves a server
-      # answered under a generous budget (spawn telemetry only — it no
-      # longer gates); this judges it at the budgets users run with — a
-      # warm clean edit that waits out its budget, a seeded finding on the
-      # edit path, the mode=full sweep and turn end, and an auxiliary
-      # seeded finding in one touch. It GATES: no continue-on-error, so a
-      # BUDGET-BURN or LOST-PATH row reds the night, except the declared
-      # known-red baseline (scripts/lib/lsp-production-budgets.mjs:
-      # marksman warm-clean burn #6161, marksman sweep lost-path #6162),
-      # whose stale pass reds as stale. It runs AFTER the evaluated floor
-      # so its worst-case runtime cannot consume the job's 55 minutes
-      # before the floor runs, and before the tool-tree save below, whose
-      # claim is that every --install layer has run. HOME/XDG and the
-      # child caches (npm for the fixture installs) are pinned to a
-      # step-private scratch home; PI_LENS_HOME/PILENS_DATA_DIR stay on the
-      # job-level shared tool tree above, never moved by this step.
+      # Production-budget layer (#6163): `lsp_handshake` above remains gating
+      # as the install/spawn/initialize floor (`--min-pass=40`), while this
+      # layer is added on top of it based on the #6161/#6162/opengrep fire data
+      # (where generous-budget handshakes passed while warm clean edits burned
+      # their full budget and sweeps lost findings). It judges each server at
+      # the budgets users run with — a warm clean edit that waits out its
+      # budget, a seeded finding on the edit path, the mode=full sweep and turn
+      # end, and an auxiliary seeded finding in one touch. It GATES: no
+      # continue-on-error, so a BUDGET-BURN or LOST-PATH row reds the night,
+      # except the declared known-red baseline
+      # (scripts/lib/lsp-production-budgets.mjs), whose stale pass reds as
+      # stale and whose cited issues (including `intermittent: true` rows) are
+      # checked live before the run (`--budget-issues=check`, #6164 F5) so a
+      # closed issue stops masking. It runs AFTER the evaluated floor so its
+      # worst-case runtime cannot consume the job's 55 minutes before the floor
+      # runs, and before the tool-tree save below, whose claim is that every
+      # --install layer succeeded. HOME/XDG, TMPDIR, and the child caches (npm
+      # for the fixture installs) are pinned to a step-private scratch home;
+      # PI_LENS_HOME/PILENS_DATA_DIR stay on the job-level shared tool tree
+      # above, never moved by this step.
       - name: LSP production budgets (warm clean, path parity, auxiliary)
         id: lsp_budgets
         if: ${{ !cancelled() }}
@@ -956,7 +960,10 @@ jobs:
         run: |
           set -o pipefail
           mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
-          node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log"
+          status=0
+          node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          exit "$status"
 
       # #4358 / #6164 F1: save the tool tree only when EVERY `--install` step
       # above succeeded. The key is first-wins for the week, so a tree saved

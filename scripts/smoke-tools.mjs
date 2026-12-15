@@ -96,6 +96,8 @@ import {
 import { touchAnsweredDiagnostics } from "./lib/touch-result.mjs";
 import {
 	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
 	classifyAuxiliaryPublish,
 	classifyLandingUnconfirmed,
 	classifySeededPath,
@@ -2712,6 +2714,7 @@ function parseArgs(argv) {
 	let installRegistry = false;
 	let installerRoot = null;
 	let gridIssues = null;
+	let budgetIssues = null;
 	for (let i = 0; i < argv.length; i++) {
 		const arg = argv[i];
 		if (arg === "--step2") step2 = true;
@@ -2736,6 +2739,8 @@ function parseArgs(argv) {
 		else if (arg === "--autofix") autofix = true;
 		else if (arg.startsWith("--grid-issues="))
 			gridIssues = arg.slice("--grid-issues=".length);
+		else if (arg.startsWith("--budget-issues="))
+			budgetIssues = arg.slice("--budget-issues=".length);
 		else langs.push(arg);
 	}
 	return {
@@ -2758,6 +2763,7 @@ function parseArgs(argv) {
 		installRegistry,
 		installerRoot,
 		gridIssues,
+		budgetIssues,
 	};
 }
 
@@ -7111,6 +7117,51 @@ export async function runGridIssues(
 	return problems.length;
 }
 
+/**
+ * #6164 F5: live closed-issue check for `LSP_BUDGET_KNOWN_RED` (mirroring
+ * `runGridIssues`). Every baseline entry — including `intermittent: true`
+ * rows that never trigger `stale-known-red` on a single pass — must cite an
+ * OPEN issue; a CLOSED or unreadable issue exits nonzero so a fixed issue
+ * stops masking future regressions.
+ */
+export async function runBudgetIssues(
+	mode,
+	{ baseline = LSP_BUDGET_KNOWN_RED, fetchState = githubIssueState } = {},
+) {
+	if (mode !== "check") {
+		console.error(`--budget-issues takes check, not ${mode}`);
+		return 1;
+	}
+	const live = new Map();
+	const fetchProblems = [];
+	const cited = budgetBaselineCitedIssues(baseline);
+	for (const n of cited) {
+		let state;
+		try {
+			state = await fetchState(n);
+		} catch (err) {
+			state = undefined;
+			fetchProblems.push(
+				`#${n}: live state unreadable (${err?.message ?? err})`,
+			);
+		}
+		if (state === "OPEN" || state === "CLOSED") live.set(n, state);
+		else if (state !== undefined)
+			fetchProblems.push(
+				`#${n}: live state ${JSON.stringify(state)} is not OPEN or CLOSED`,
+			);
+	}
+	const problems = [
+		...fetchProblems,
+		...budgetBaselineIssueProblems(baseline, live),
+	];
+	for (const problem of problems) console.error(`budget baseline: ${problem}`);
+	console.log(
+		`LSP budget-baseline issues (${mode}): ${cited.length} cited, ${live.size} read live, ${problems.length} problem${problems.length === 1 ? "" : "s"}`,
+	);
+	return problems.length;
+}
+
 async function main() {
 	// #2670/#2506-shape: pin PI_LENS_HOME/PILENS_DATA_DIR to a scratch temp
 	// dir BEFORE the first dist/ import any lane below performs —
@@ -7139,12 +7190,16 @@ async function main() {
 		installRegistry,
 		installerRoot,
 		gridIssues,
+		budgetIssues,
 	} = parseArgs(process.argv.slice(2));
 
 	// `!== null`: an empty `--grid-issues=` must reach the mode check and be
 	// refused, not fall through to the default smoke (review 5966 R8).
 	if (gridIssues !== null) {
 		process.exit((await runGridIssues(gridIssues)) > 0 ? 1 : 0);
+	}
+	if (budgetIssues !== null) {
+		process.exit((await runBudgetIssues(budgetIssues)) > 0 ? 1 : 0);
 	}
 
 	// Clean leftovers from prior runs (their file locks are released now).

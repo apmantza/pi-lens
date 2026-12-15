@@ -12,6 +12,8 @@ import { makeLspServiceDouble } from "../support/lsp-service-double.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import {
 	applyBudgetBaseline,
+	budgetBaselineCitedIssues,
+	budgetBaselineIssueProblems,
 	classifyAuxiliaryPublish,
 	classifyLandingUnconfirmed,
 	classifySeededPath,
@@ -24,6 +26,7 @@ import {
 } from "../../scripts/lib/lsp-production-budgets.mjs";
 import {
 	loadProductionBudgets,
+	runBudgetIssues,
 	runLspBudgets,
 } from "../../scripts/smoke-tools.mjs";
 
@@ -1107,11 +1110,97 @@ describe("tool-smoke workflow budget step", () => {
 			"${{ runner.temp }}/pi-lens-budgets-home/tmp",
 		);
 		expect(budgetStep.run).toContain('"$TMPDIR"');
+		// #6164 F5: live closed-issue check runs before --lsp-budgets and records
+		// its exit status so a closed issue on an intermittent baseline entry
+		// reds the step without skipping the budget table.
+		expect(budgetStep.run).toContain(
+			'node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1',
+		);
+		expect(budgetStep.run).toContain(
+			'node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1',
+		);
+		expect(budgetStep.run).toContain('exit "$status"');
+		// #6164 F4: workflow comment must not falsely claim lsp_handshake no
+		// longer gates while lsp_handshake still runs without continue-on-error.
+		const rawWorkflow = fs.readFileSync(
+			path.join(process.cwd(), ".github/workflows/tool-smoke.yml"),
+			"utf8",
+		);
+		expect(rawWorkflow).not.toContain("it no longer gates");
 		// No npm_* env key: workflow env may not set npm config (#5420); the
 		// HOME pin above is what moves npm's cache (~/.npm) into the scratch.
 		expect(budgetStep.env?.npm_config_cache).toBeUndefined();
 		expect(budgetStep.env?.PI_LENS_HOME).toBeUndefined();
 		expect(budgetStep.env?.PILENS_DATA_DIR).toBeUndefined();
 		expect(job.env?.PI_LENS_HOME).toBe("/tmp/pi-lens-home");
+	});
+});
+
+describe("budget baseline closed-issue expiry (F5)", () => {
+	it("extracts leading owning issue numbers only (ignores parenthetical PR numbers)", () => {
+		const cited = budgetBaselineCitedIssues(LSP_BUDGET_KNOWN_RED);
+		expect(cited).toEqual([6013, 6094, 6125, 6161, 6162, 6173, 6175]);
+	});
+
+	it("reds when an intermittent baseline entry's owning issue is CLOSED or unreadable", async () => {
+		const intermittentOnly = Object.fromEntries(
+			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
+		);
+		expect(Object.keys(intermittentOnly).length).toBe(6);
+
+		// All open -> 0 problems
+		const openStates = new Map([
+			[6125, "OPEN"],
+			[6175, "OPEN"],
+		]);
+		expect(budgetBaselineIssueProblems(intermittentOnly, openStates)).toEqual(
+			[],
+		);
+
+		// #6125 closes -> lua-language-server|warm-clean expires and reds
+		const closedProblems = budgetBaselineIssueProblems(
+			intermittentOnly,
+			new Map([
+				[6125, "CLOSED"],
+				[6175, "OPEN"],
+			]),
+		);
+		expect(closedProblems).toHaveLength(1);
+		expect(closedProblems[0]).toContain("lua-language-server|warm-clean");
+		expect(closedProblems[0]).toContain("#6125 is CLOSED");
+
+		// Unreadable/unknown state fails closed through runBudgetIssues
+		const origLog = console.log;
+		const origErr = console.error;
+		const errs: string[] = [];
+		console.log = () => {};
+		console.error = (...args: unknown[]) => errs.push(args.join(" "));
+		try {
+			const closedCount = await runBudgetIssues("check", {
+				baseline: intermittentOnly,
+				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
+			});
+			expect(closedCount).toBe(5);
+			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
+
+			errs.length = 0;
+			const errCount = await runBudgetIssues("check", {
+				baseline: intermittentOnly,
+				fetchState: async () => {
+					throw new Error("HTTP 500");
+				},
+			});
+			expect(errCount).toBeGreaterThan(0);
+			expect(errs.some((l) => l.includes("live state unreadable"))).toBe(true);
+
+			const badMode = await runBudgetIssues("invalid", {
+				baseline: intermittentOnly,
+				fetchState: async () => "OPEN",
+			});
+			expect(badMode).toBe(1);
+		} finally {
+			console.log = origLog;
+			console.error = origErr;
+		}
 	});
 });

@@ -2,6 +2,8 @@
 
 export const BUDGET_BURN_SLACK_MS: number;
 
+export function isValidTiming(elapsedMs: number, budgetMs: number): boolean;
+
 export function isBudgetBurn(elapsedMs: number, budgetMs: number): boolean;
 
 export function productionBudgetMs(
@@ -40,6 +42,19 @@ export function applyBudgetBaseline(
 	verdict: BudgetRowVerdict,
 	entry: BudgetKnownRedEntry | undefined,
 ): BudgetRowVerdict;
+
+export function budgetBaselineOwningIssue(
+	entry: BudgetKnownRedEntry | undefined,
+): number | null;
+
+export function budgetBaselineCitedIssues(
+	baseline?: Record<string, BudgetKnownRedEntry>,
+): number[];
+
+export function budgetBaselineIssueProblems(
+	baseline?: Record<string, BudgetKnownRedEntry>,
+	issueStates?: Map<number, string> | Record<string, string>,
+): string[];
 
 export function classifyLandingUnconfirmed(obs: {
 	elapsedMs: number;

@@ -7,6 +7,8 @@ export interface SmokeFixture {
 	cwd?: string;
 	targets?: string[];
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	expectDiagnostic?: boolean;
 	expectDiagnosticCount?: number;
 	expectRule?: string;
@@ -45,6 +47,8 @@ export interface LspFixture {
 	expectedReason?: string;
 	expectedTool?: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	/**
 	 * The registry server id this fixture's file routes to, when it is not the
 	 * fixture's own `lang` (`typst` → `tinymist`, `jedi` → `python-jedi`). Set
@@ -174,6 +178,8 @@ export interface FormatFixture {
 	file: string;
 	formatter: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	/**
 	 * "reformat" (default) — the formatter must rewrite the mis-formatted file.
 	 * "preserve" — #1144's style-preserving refusal: the formatter is selected
@@ -209,6 +215,8 @@ export interface AutofixFixture {
 	file: string;
 	tool: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 }
 /** One LSP diagnostic, as far as the harness's verdicts are concerned. */
 export interface SmokeDiagnostic {
@@ -623,3 +631,13 @@ export function assertCwdResolutionLog(
 		getExtensionLogPath(): string;
 	},
 ): Promise<void>;
+export function runBudgetIssues(
+	mode: string,
+	options?: {
+		baseline?: Record<
+			string,
+			{ verdict: string; issue: string; intermittent?: boolean }
+		>;
+		fetchState?: (issueNumber: number) => Promise<string>;
+	},
+): Promise<number>;
