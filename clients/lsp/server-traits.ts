@@ -269,6 +269,7 @@ export const DEFAULT_REPLY_ORDERING: LspReplyOrdering = "unmeasured";
  */
 export const STRATEGY_TABLE_TRAITS = [
 	"silentOnClean",
+	"silentQuietWindowMs",
 	"emptyFirstPublish",
 	"diagnosticsFence",
 	"workspaceIndexing",
