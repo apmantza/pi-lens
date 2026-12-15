@@ -385,19 +385,51 @@ describe("trustedDependencies mirrors the approvals for Bun (#6187)", () => {
 		).toEqual([]);
 	});
 
-	it("needs nothing when nothing is approved", () => {
-		expect(trust({})).toEqual([]);
-		expect(trust({ allowScripts: { "dep-c@4.0.0": false } })).toEqual([]);
+	it("accepts an empty list when nothing is approved", () => {
+		expect(trust({ trustedDependencies: [] })).toEqual([]);
+		expect(
+			trust({
+				allowScripts: { "dep-c@4.0.0": false },
+				trustedDependencies: [],
+			}),
+		).toEqual([]);
+	});
+
+	// Without the field Bun falls back to its default trusted list
+	// (`bun pm default-trusted`, which includes esbuild), so it can run a
+	// script allowScripts never approved: the gate fails closed instead.
+	it("fails when trustedDependencies is absent, even with nothing approved", () => {
+		expect(trust({})).toEqual(["bun-trust-absent:trustedDependencies"]);
+		expect(trust({ allowScripts: { "dep-c@4.0.0": false } })).toEqual([
+			"bun-trust-absent:trustedDependencies",
+		]);
+		expect(trust({ allowScripts: approvals })).toEqual([
+			"bun-trust-absent:trustedDependencies",
+		]);
 	});
 
 	it("fails an approved script Bun would block", () => {
 		expect(
 			trust({ allowScripts: approvals, trustedDependencies: ["dep-a"] }),
 		).toEqual(["bun-trust-missing:@scope/dep-b"]);
-		expect(trust({ allowScripts: approvals })).toEqual([
-			"bun-trust-missing:@scope/dep-b",
-			"bun-trust-missing:dep-a",
+	});
+
+	// Bun trusts by name: listing `x` runs every version's script, including the
+	// one allowScripts skips, and leaving it out blocks the approved one.
+	it("fails a name allowScripts approves for one version and skips for another", () => {
+		const mixed = { "x@1.0.0": true, "x@2.0.0": false };
+		expect(trust({ allowScripts: mixed, trustedDependencies: ["x"] })).toEqual([
+			"bun-trust-mixed:x",
 		]);
+		expect(trust({ allowScripts: mixed, trustedDependencies: [] })).toEqual([
+			"bun-trust-mixed:x",
+		]);
+		expect(
+			trust({
+				allowScripts: { ...approvals, ...mixed },
+				trustedDependencies: ["@scope/dep-b", "dep-a", "x"],
+			}),
+		).toEqual(["bun-trust-mixed:x"]);
 	});
 
 	it("fails a trusted name that allowScripts skips or does not approve", () => {
@@ -423,9 +455,15 @@ describe("trustedDependencies mirrors the approvals for Bun (#6187)", () => {
 
 	it("the CLI reports the drift and fails", () => {
 		const lock = lockWith({ "node_modules/dep-a": script("1.2.3") });
-		const result = runChecker({ allowScripts: { "dep-a@1.2.3": true } }, lock);
+		const result = runChecker(
+			{ allowScripts: { "dep-a@1.2.3": true }, trustedDependencies: [] },
+			lock,
+		);
 		expect(result.out).toContain("[bun-trust-missing]");
 		expect(result.status).toBe(1);
+		const absent = runChecker({ allowScripts: { "dep-a@1.2.3": true } }, lock);
+		expect(absent.out).toContain("[bun-trust-absent]");
+		expect(absent.status).toBe(1);
 		const ok = runChecker(
 			{ allowScripts: { "dep-a@1.2.3": true }, trustedDependencies: ["dep-a"] },
 			lock,

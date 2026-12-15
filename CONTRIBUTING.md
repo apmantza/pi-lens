@@ -177,6 +177,11 @@ for each of these:
   (`@ast-grep/cli` is pinned exactly for this reason).
 - **bun-trust-missing** / **bun-trust-unapproved**: `trustedDependencies`
   does not list exactly the package names `allowScripts` approves (#6187).
+- **bun-trust-absent**: `package.json` has no `trustedDependencies`. Without
+  it Bun runs its default trusted list (`bun pm default-trusted`), so the field
+  is required, as `[]` when nothing is approved.
+- **bun-trust-mixed**: a package is approved for one version and skipped for
+  another. Bun trusts by name, so decide every version of it the same way.
 
 To review a change: read the package's script (`npm view <name>@<version> scripts`),
 then write `"name@x.y.z": true` to let it run or `false` to skip it. Skip only
