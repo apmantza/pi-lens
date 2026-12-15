@@ -75,6 +75,25 @@ describe("classifyWarmClean", () => {
 		expect(row.state).toBe("fail");
 		expect(row.verdict).toBe("unconfirmed");
 	});
+
+	it("fails closed on non-finite or non-positive timing instead of passing (F7)", () => {
+		for (const bad of [
+			{ elapsedMs: Number.NaN, budgetMs: 1500 },
+			{ elapsedMs: undefined as unknown as number, budgetMs: 1500 },
+			{ elapsedMs: -1, budgetMs: 1500 },
+			{ elapsedMs: 320, budgetMs: Number.NaN },
+			{ elapsedMs: 320, budgetMs: undefined as unknown as number },
+			{ elapsedMs: 320, budgetMs: 0 },
+		]) {
+			const row = classifyWarmClean({
+				...bad,
+				confirmed: true,
+				diagCount: 0,
+			});
+			expect(row.state, JSON.stringify(bad)).toBe("fail");
+			expect(row.verdict, JSON.stringify(bad)).toBe("invalid-timing");
+		}
+	});
 });
 
 describe("classifySeededPath", () => {
@@ -159,6 +178,24 @@ describe("classifyAuxiliaryPublish", () => {
 		});
 		expect(row.state).toBe("fail");
 		expect(row.verdict).toBe("lost-path");
+	});
+
+	it("fails closed on non-finite or non-positive timing instead of passing (F7)", () => {
+		for (const bad of [
+			{ elapsedMs: Number.NaN, budgetMs: 3500 },
+			{ elapsedMs: undefined as unknown as number, budgetMs: 3500 },
+			{ elapsedMs: -1, budgetMs: 3500 },
+			{ elapsedMs: 100, budgetMs: Number.NaN },
+			{ elapsedMs: 100, budgetMs: undefined as unknown as number },
+			{ elapsedMs: 100, budgetMs: 0 },
+		]) {
+			const row = classifyAuxiliaryPublish({
+				found: true,
+				...bad,
+			});
+			expect(row.state, JSON.stringify(bad)).toBe("fail");
+			expect(row.verdict, JSON.stringify(bad)).toBe("invalid-timing");
+		}
 	});
 });
 
@@ -552,6 +589,7 @@ interface StubOpts {
 	cached?: Map<string, { diags: unknown[]; publishedAt?: number }>;
 	landingCeilingMs?: number;
 	serverCeilingMs?: number;
+	hasHostBinary?: (cmd: string) => boolean;
 }
 
 async function runStubbedBudgets(opts: StubOpts) {
@@ -574,6 +612,7 @@ async function runStubbedBudgets(opts: StubOpts) {
 				budgetKnownRed: opts.budgetKnownRed,
 				landingCeilingMs: opts.landingCeilingMs,
 				serverCeilingMs: opts.serverCeilingMs,
+				hasHostBinary: opts.hasHostBinary,
 				initLSPConfig: vi.fn(async () => undefined),
 				CacheManager: class {},
 				bootstrapFixtureWorkspace: vi.fn(async () => {
@@ -854,7 +893,7 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		expect(touchTexts).toHaveLength(1);
 	});
 
-	it("skips a no-managed-tool fixture whose host binary is absent (ENV, not a failure)", async () => {
+	it("skips a no-managed-tool fixture only when its optional host binary is verified absent (F2)", async () => {
 		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
 		const { failures, text } = await runStubbedBudgets({
 			fx: {
@@ -863,8 +902,10 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 				dir: "tests/fixtures/tool-smoke/shuck",
 				file: "bad.zsh",
 				tools: [],
+				optionalHostBinary: "shuck",
 				kit: { cleanText: 'echo "hello"\n' },
 			},
+			hasHostBinary: () => false,
 			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
 				diags: unknown[];
 				confirmation: string;
@@ -874,6 +915,51 @@ describe("harness setup and instant-unconfirmed touches (#6164 triage)", () => {
 		expect(text).toContain("unavailable");
 		expect(text).toContain("host binary absent");
 		expect(text).not.toContain("no client ready under generous");
+	});
+
+	it("fails closed when a tools: [] fixture crashes or times out during warm-up (F2)", async () => {
+		const unanswered = { diags: undefined, confirmation: "unconfirmed" };
+		// Case 1: tools: [] with no optionalHostBinary (typescript7, effect-tsgo, dockerfile-official, custom)
+		const r1 = await runStubbedBudgets({
+			fx: {
+				lang: "typescript7",
+				serverHint: "typescript native (tsc --lsp --stdio, TS7+)",
+				dir: "tests/fixtures/tool-smoke/typescript7",
+				file: "bad.ts",
+				tools: [],
+				expectLaunchVariant: "native",
+				kit: { cleanText: "export const count: number = 1;\n" },
+			},
+			hasHostBinary: () => false,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(r1.failures).toBe(1);
+		expect(r1.text).toContain("no client ready under generous warm-up budgets");
+		expect(r1.text).not.toContain("host binary absent");
+
+		// Case 2: tools: [] with optionalHostBinary whose binary IS present on PATH
+		const r2 = await runStubbedBudgets({
+			fx: {
+				lang: "shuck",
+				serverHint: "shuck",
+				dir: "tests/fixtures/tool-smoke/shuck",
+				file: "bad.zsh",
+				tools: [],
+				optionalHostBinary: "shuck",
+				kit: { cleanText: 'echo "hello"\n' },
+			},
+			hasHostBinary: () => true,
+			touches: [unanswered, unanswered, unanswered] as unknown as Array<{
+				diags: unknown[];
+				confirmation: string;
+			}>,
+		});
+		expect(r2.failures).toBe(1);
+		expect(r2.text).toContain("no client ready under generous warm-up budgets");
+		expect(r2.text).not.toContain("host binary absent");
 	});
 });
 

@@ -1090,6 +1090,7 @@ const LSP_FIXTURES = [
 		file: "bad.zsh",
 		serverHint: "shuck",
 		tools: [],
+		optionalHostBinary: "shuck",
 	},
 	{
 		lang: "css",
@@ -1644,6 +1645,7 @@ const LSP_FIXTURES = [
 		file: "Main.lean",
 		serverHint: "lake serve (Lean 4)",
 		tools: [],
+		optionalHostBinary: "lake",
 	},
 	{
 		lang: "swift",
@@ -5320,6 +5322,13 @@ export async function runLspBudgets({
 	verbose,
 	deps,
 } = {}) {
+	await loadCommandPathModule();
+	const hasHostBinary =
+		deps?.hasHostBinary ??
+		((cmd) => {
+			if (!commandPathModule?.findCommandOnPath) return true;
+			return Boolean(commandPathModule.findCommandOnPath(cmd));
+		});
 	let lsp = deps?.lsp;
 	let initLSPConfig = deps?.initLSPConfig;
 	let createLensDiagnosticsTool = deps?.createLensDiagnosticsTool;
@@ -5553,17 +5562,27 @@ export async function runLspBudgets({
 			}
 			if (!warmDiags) {
 				const toolList = fx.tools ?? [];
-				// ENV (#6164 triage): a fixture with no managed install (shuck,
-				// lean — `tools: []`) only ever runs when the host binary exists;
-				// its absence is the existing unavailable skip, not a failure.
-				// The same holds when every managed tool stayed unavailable.
-				// (`every` on an empty tool list is true, so the no-managed-tool
-				// fixtures take this skip without a second condition.)
-				const unavailable = toolList.every((t) => unavailableTools.has(t));
-				const unavailableWhy =
-					toolList.length === 0
-						? "no managed install; host binary absent"
-						: "no client ready; pass --install";
+				// #6164 F2: an empty `tools` list means "nothing to install", never
+				// "nothing to judge". `[].every(...)` is vacuously true, which
+				// turned crashing/timing-out `tools: []` servers (typescript7,
+				// effect-tsgo, dockerfile-official) into silent skips. Admit skip
+				// only when (a) every declared managed tool is unavailable
+				// (`toolList.length > 0`), or (b) the fixture explicitly opts in as
+				// an optional host-only binary (no setup, no expectLaunchVariant)
+				// and that binary is verified absent on PATH.
+				const managedUnavailable =
+					toolList.length > 0 && toolList.every((t) => unavailableTools.has(t));
+				const optionalHostAbsent =
+					toolList.length === 0 &&
+					!fx.setup &&
+					!fx.expectLaunchVariant &&
+					typeof fx.optionalHostBinary === "string" &&
+					fx.optionalHostBinary.length > 0 &&
+					!hasHostBinary(fx.optionalHostBinary);
+				const unavailable = managedUnavailable || optionalHostAbsent;
+				const unavailableWhy = optionalHostAbsent
+					? `no managed install; host binary absent (${fx.optionalHostBinary})`
+					: "no client ready; pass --install";
 				rows.push({
 					lang: fx.lang,
 					runner: fx.serverHint,

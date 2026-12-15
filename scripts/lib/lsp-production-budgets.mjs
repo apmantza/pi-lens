@@ -12,8 +12,19 @@
 // came: the wall time equals the budget within a small slack for timer jitter.
 export const BUDGET_BURN_SLACK_MS = 50;
 
+export function isValidTiming(elapsedMs, budgetMs) {
+	return (
+		typeof elapsedMs === "number" &&
+		Number.isFinite(elapsedMs) &&
+		elapsedMs >= 0 &&
+		typeof budgetMs === "number" &&
+		Number.isFinite(budgetMs) &&
+		budgetMs > 0
+	);
+}
+
 export function isBudgetBurn(elapsedMs, budgetMs) {
-	if (!Number.isFinite(elapsedMs) || !Number.isFinite(budgetMs)) return false;
+	if (!isValidTiming(elapsedMs, budgetMs)) return false;
 	return elapsedMs >= budgetMs - BUDGET_BURN_SLACK_MS;
 }
 
@@ -42,6 +53,24 @@ export function classifyWarmClean({
 	confirmed,
 	diagCount,
 }) {
+	if (!isValidTiming(elapsedMs, budgetMs)) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`warm clean edit received invalid timing (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
+		);
+	}
+	if (
+		typeof diagCount !== "number" ||
+		!Number.isFinite(diagCount) ||
+		diagCount < 0
+	) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`warm clean edit received invalid diagCount (${diagCount}) (invalid-timing)`,
+		);
+	}
 	if (!confirmed) {
 		return row(
 			"fail",
@@ -453,6 +482,13 @@ export function classifyAuxiliaryPublish({
 			"fail",
 			"lost-path",
 			`auxiliary seeded finding did not arrive within ${budgetMs}ms (after ${elapsedMs}ms) (lost-path)`,
+		);
+	}
+	if (!isValidTiming(elapsedMs, budgetMs)) {
+		return row(
+			"fail",
+			"invalid-timing",
+			`auxiliary seeded finding received invalid timing (elapsed=${elapsedMs}ms, budget=${budgetMs}ms) (invalid-timing)`,
 		);
 	}
 	if (elapsedMs > budgetMs) {
