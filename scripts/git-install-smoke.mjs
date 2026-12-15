@@ -40,6 +40,8 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
+import { stripAnsi } from "./lib/vitest-summary.mjs";
 
 /** pi's install arguments for a git: source (pi 1.10.0 `getGitDependencyInstallArgs`). */
 export const GIT_INSTALL_ARGS = {
@@ -75,12 +77,19 @@ export const BLOCKED_REPORT_ARGS = {
  * Bun runs the root `prepare` of a git install with `npm_execpath` set to bun,
  * which `scripts/build-dist-tsc.mjs` refuses, so `bun install` exits 1 after
  * every dependency script has run (#6193). This is the only non-zero install
- * admitted: Bun, and an error section made of exactly these lines.
+ * admitted, and the admission removes with #6193: Bun, exit status 1, the
+ * cause line below, and an error section of exactly these two lines.
  */
 export const BUN_PREPARE_RESIDUAL = [
 	'error: script "build:dist" exited with code 1',
 	'error: prepare script from "pi-lens" exited with 1',
 ];
+
+/** The line `scripts/build-dist-tsc.mjs` prints before it exits 1 under Bun. */
+export const BUN_PREPARE_CAUSE = "[build-dist-tsc] npm_execpath is not npm";
+
+/** Bun's own words for a crash or a failed package install (no `error` prefix). */
+const BUN_TROUBLE = /panic|segmentation fault|has crashed|failed to install/i;
 
 const outcome = (name, ok, detail) => ({ name, ok, detail });
 const excerpt = (text) => {
@@ -111,15 +120,27 @@ export function reportsNoBlockedScripts(pm, output) {
 	);
 }
 
-/** Is a non-zero install exactly the admitted Bun `prepare` failure? */
-export function isAdmittedPrepareFailure(pm, output) {
-	if (pm !== "bun") return false;
-	const errors = String(output ?? "")
+/**
+ * Is a non-zero install exactly the admitted Bun `prepare` failure (#6193)?
+ * The admitted form is a known-good list, not a list of bad spellings: exit
+ * status 1 (a signal, 2, 137 leave `status` null or other), the cause line, an
+ * error section of exactly `BUN_PREPARE_RESIDUAL` in order, and none of Bun's
+ * crash words. Colour is stripped first, so a coloured third error line is
+ * still a third error line. Anything else, including a reworded line, is
+ * refused: the cell reds and the maintainer reads it.
+ */
+export function isAdmittedPrepareFailure(pm, status, output) {
+	if (pm !== "bun" || status !== 1) return false;
+	const lines = stripAnsi(String(output ?? ""))
 		.split(/\r?\n/)
 		.map((l) => l.trim())
-		.filter((l) => /^error\b/i.test(l));
+		.filter(Boolean);
+	const errors = lines.filter((l) => /^error\b/i.test(l));
 	return (
-		errors.length > 0 && errors.every((l) => BUN_PREPARE_RESIDUAL.includes(l))
+		errors.length === BUN_PREPARE_RESIDUAL.length &&
+		errors.every((l, i) => l === BUN_PREPARE_RESIDUAL[i]) &&
+		lines.some((l) => l.startsWith(BUN_PREPARE_CAUSE)) &&
+		!lines.some((l) => BUN_TROUBLE.test(l))
 	);
 }
 
@@ -149,7 +170,9 @@ export function judge(pm, facts) {
 		out.push(outcome("install", false, `${pm} did not run: ${failed(inst)}`));
 	} else if (inst.status === 0) {
 		out.push(outcome("install", true, "exit 0"));
-	} else if (isAdmittedPrepareFailure(pm, `${inst.stdout}\n${inst.stderr}`)) {
+	} else if (
+		isAdmittedPrepareFailure(pm, inst.status, `${inst.stdout}\n${inst.stderr}`)
+	) {
 		out.push(
 			outcome(
 				"install",
@@ -249,16 +272,25 @@ function defaultRun(command, args, { cwd, env } = {}) {
 export function collectFacts({ pm, repo, ref, work, run = defaultRun }) {
 	const facts = {};
 	const dir = path.join(work, "pi-lens");
-	const clone = run("git", ["clone", repo, dir]);
+	// One scratch home for every child (shape 82): the package manager, git and
+	// ast-grep would otherwise write ~/.bun, the pnpm store and ~/.npm of the
+	// machine the cell runs on.
+	const home = path.join(work, "home");
+	fs.mkdirSync(home, { recursive: true });
+	const homeEnv = scratchHomeEnv(home);
+	const clone = run("git", ["clone", repo, dir], { env: homeEnv });
 	if (clone.error || clone.status !== 0) {
 		facts.checkout = { ...clone, step: "git clone" };
 		return facts;
 	}
-	const checkout = run("git", ["checkout", ref], { cwd: dir });
+	const checkout = run("git", ["checkout", ref], {
+		cwd: dir,
+		env: homeEnv,
+	});
 	facts.checkout = { ...checkout, step: "git checkout" };
 	if (checkout.error || checkout.status !== 0) return facts;
 
-	const env = PM_ENV[pm];
+	const env = { ...homeEnv, ...PM_ENV[pm] };
 	facts.install = run(pm, GIT_INSTALL_ARGS[pm], { cwd: dir, env });
 	facts.report = run(pm, BLOCKED_REPORT_ARGS[pm], { cwd: dir, env });
 
@@ -275,7 +307,9 @@ export function collectFacts({ pm, repo, ref, work, run = defaultRun }) {
 		path: bin,
 		present,
 		pinned,
-		run: present ? run(bin, ["--version"], { cwd: dir }) : undefined,
+		run: present
+			? run(bin, ["--version"], { cwd: dir, env: homeEnv })
+			: undefined,
 	};
 	return facts;
 }

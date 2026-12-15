@@ -125,6 +125,11 @@ on:
       # Review F3: invoked directly as its own step now (T2 restructure),
       # not just transitively through the `prepare` lifecycle script.
       - "scripts/download-grammars.js"
+      # #6189: the git-install cells. The verdict script and the file pnpm 11
+      # reads its approved builds from decide whether they pass, so an edit to
+      # either must run them before merge, not only on master.
+      - "scripts/git-install-smoke.mjs"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/install-smoke.yml"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and

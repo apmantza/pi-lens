@@ -7,6 +7,7 @@ import yaml from "../../clients/deps/js-yaml.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	BLOCKED_REPORT_ARGS,
+	BUN_PREPARE_CAUSE,
 	collectFacts,
 	GIT_INSTALL_ARGS,
 	isAdmittedPrepareFailure,
@@ -184,7 +185,7 @@ describe("git-install smoke verdicts (#6189)", () => {
 	});
 
 	it("fails an install error, and admits only Bun's own prepare failure", () => {
-		const exit = (status: number, stderr: string) =>
+		const exit = (status: number | null, stderr: string) =>
 			facts({ install: { status, stdout: "", stderr } });
 		expect(verdict("bun", exit(0, ""))["install"]).toBe(true);
 		expect(verdict("bun", exit(1, BUN_PREPARE_LOG))["install"]).toBe(true);
@@ -216,7 +217,84 @@ describe("git-install smoke verdicts (#6189)", () => {
 				facts({ install: { status: null, error: new Error("ETIMEDOUT") } }),
 			)["install"],
 		).toBe(false);
-		expect(isAdmittedPrepareFailure("bun", "")).toBe(false);
+		expect(isAdmittedPrepareFailure("bun", 1, "")).toBe(false);
+	});
+
+	// Recurrence (#6197 review F2): the admission read only lines starting with
+	// `error` and took any non-zero status, so exit 2, exit 137, a SIGKILL, a
+	// `panic:`, a segfault, a Bun crash, `Failed to install` and an
+	// ANSI-coloured error line beside the two #6193 lines all read as the admitted
+	// residual. The admitted form is exit 1, the cause line, and an error section
+	// of exactly the two #6193 lines; everything else is refused. Each row is
+	// refused alone, so removing any one guard leaves its row green.
+	describe("the Bun prepare admission is exact (#6193)", () => {
+		const L1 = 'error: script "build:dist" exited with code 1';
+		const L2 = 'error: prepare script from "pi-lens" exited with 1';
+		const CAUSE =
+			"[build-dist-tsc] npm_execpath is not npm (/x/bun.exe) - this step uses npm's `exec --package` syntax.";
+		const log = (...lines: string[]) => `${lines.join("\n")}\n`;
+		const installOk = (status: number | null, text: string) =>
+			verdict("bun", facts({ install: { status, stdout: "", stderr: text } }))[
+				"install"
+			];
+
+		it("admits exit 1 with the cause and exactly the two lines, coloured or not", () => {
+			expect(installOk(1, log("bun install v1.4.5", CAUSE, L1, L2))).toBe(true);
+			// Bun colours the `error` word when it owns a TTY; the text is the same.
+			expect(
+				installOk(
+					1,
+					log(
+						CAUSE,
+						`\u001b[31merror\u001b[0m: ${L1.slice(7)}`,
+						`\u001b[31merror\u001b[0m: ${L2.slice(7)}`,
+					),
+				),
+			).toBe(true);
+		});
+
+		it.each([
+			["exit 2", 2, log(CAUSE, L1, L2)],
+			["exit 137", 137, log(CAUSE, L1, L2)],
+			["killed by a signal", null, log(CAUSE, L1, L2)],
+			["only the first #6193 line", 1, log(CAUSE, L1)],
+			["only the second #6193 line", 1, log(CAUSE, L2)],
+			["no error line at all", 1, log(CAUSE)],
+			["no cause line", 1, log(L1, L2)],
+			["a reworded cause line", 1, log("[build-dist-tsc] something", L1, L2)],
+			["a third error line", 1, log(CAUSE, L1, L2, "error: boom")],
+			["a capitalised error line", 1, log(CAUSE, L1, L2, "Error: boom")],
+			[
+				"an ANSI-coloured third error line",
+				1,
+				log(CAUSE, L1, L2, "\u001b[31merror\u001b[0m: boom"),
+			],
+			["a panic", 1, log(CAUSE, L1, L2, "panic: reached unreachable code")],
+			["a segfault", 1, log(CAUSE, L1, L2, "Segmentation fault (core dumped)")],
+			[
+				"a Bun crash",
+				1,
+				log(CAUSE, L1, L2, "bun has crashed. This indicates a bug in bun"),
+			],
+			[
+				"a failed package install",
+				1,
+				log(CAUSE, L1, L2, "Failed to install @ast-grep/cli: ENOSPC"),
+			],
+		])("refuses %s", (_label, status, text) => {
+			expect(installOk(status, text)).toBe(false);
+		});
+
+		// Recurrence: a cause line this script only quotes. The admitted text
+		// must stay the text scripts/build-dist-tsc.mjs prints.
+		it("keeps the cause line the build script prints", () => {
+			expect(
+				fs.readFileSync(
+					path.join(REPO_ROOT, "scripts/build-dist-tsc.mjs"),
+					"utf8",
+				),
+			).toContain(BUN_PREPARE_CAUSE);
+		});
 	});
 
 	// An outcome that never ran is a failure: a clone or checkout error, an
@@ -294,6 +372,7 @@ describe("git-install smoke collection (#6189)", () => {
 		};
 		return {
 			calls,
+			work,
 			results: judge(
 				pm,
 				collectFacts({ pm, repo: "/r", ref: "abc123", work, run }),
@@ -318,7 +397,27 @@ describe("git-install smoke collection (#6189)", () => {
 			);
 			expect(install?.args).toEqual(GIT_INSTALL_ARGS[pm]);
 			expect(install?.cwd).toBe(calls[1].cwd);
-			expect(install?.env).toEqual(PM_ENV[pm]);
+			expect(install?.env).toMatchObject(PM_ENV[pm]);
+		}
+	});
+
+	// Recurrence (#6197 review F7, shape 82): the cell's children ran with the
+	// caller's real HOME, so a local run wrote ~/.bun, the pnpm store and ~/.npm.
+	// Every spawn (git, the package manager, its report, ast-grep) gets the one
+	// scratch home under --work; the real home stays out of every child env.
+	it("pins the scratch home for every child it spawns", () => {
+		for (const pm of ["bun", "pnpm"] as const) {
+			const { calls, work } = drive(pm);
+			expect(calls.length).toBeGreaterThanOrEqual(5);
+			for (const c of calls) {
+				const home = path.join(work, "home");
+				expect(c.env, `${c.command} ${c.args[0]}`).toMatchObject({
+					HOME: home,
+					USERPROFILE: home,
+					XDG_CACHE_HOME: path.join(home, ".cache"),
+				});
+				expect(c.env?.HOME).not.toBe(process.env.HOME);
+			}
 		}
 	});
 
@@ -382,5 +481,28 @@ describe("install-smoke git-install job is strict (#6189)", () => {
 		expect(String(smoke[0].run)).toContain("--pm ${{ matrix.pm }}");
 		expect(JSON.stringify(job)).not.toContain("allow-soft");
 		for (const s of job.steps) expect(s["continue-on-error"]).toBeUndefined();
+	});
+
+	// Recurrence (#6197 review F3): the pin above read the step's keys, not its
+	// shell and not the job's own `if`. `... || true` after the node command and
+	// `if: false` on the job both survived 33 workflow-reading test files, so a
+	// green cell could mean "the script never ran or its status was dropped".
+	// Both are pinned as exact text: the job runs on a pull request that touches
+	// an install path and on every other event, and the script step is exactly
+	// the three lines below, so nothing can follow the node command.
+	it("pins the job's own `if` and the script step's exact shell", () => {
+		expect((job as { needs?: unknown }).needs).toBe("scope");
+		expect((job as { if?: unknown }).if).toBe(
+			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
+		);
+		const smoke = job.steps.find((s) =>
+			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
+		);
+		expect(String(smoke?.run).trim().split("\n")).toEqual([
+			"set -euxo pipefail",
+			'mkdir -p "$RUNNER_TEMP/git-install"',
+			'node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install"',
+		]);
+		expect(smoke?.shell).toBe("bash");
 	});
 });
