@@ -673,13 +673,32 @@ export function admissionProblem(
 }
 
 /**
+ * What the grammar allows between two tokens: whitespace, a block comment and a
+ * line comment. Each alternative has one way to match (a block comment stops
+ * at its first `*\/`, a line comment at its newline), so the repetition never
+ * backtracks over a split.
+ */
+const GAP = String.raw`(?:\s|/\*(?:[^*]|\*(?!/))*\*/|//[^\n]*\n)*`;
+
+/**
+ * The scan's environment sources ({@link isProcessEnvBag}) as raw text: the
+ * token `process`, then `.env`, `?.env`, `[` or `?.[`, with only {@link GAP}
+ * between the tokens. A string cannot sit there, so no lexer is needed.
+ */
+const ENV_SOURCE = new RegExp(
+	String.raw`\bprocess${GAP}(?:(?:\?\.|\.)${GAP}env\b|(?:\?\.${GAP})?\[)`,
+);
+
+/**
  * Whether a file can read the environment at all, so the scan skips one that
- * cannot. A word test on `process`, not the spelling `process.env`: a comment
- * between the two (`process /* c *\/ .env`) is still a read, and a file the
- * filter wrongly keeps costs only parse time.
+ * cannot. It keeps every file the scan can flag: a comment between `process`
+ * and `.env` (`process /* c *\/ .env`) is still a read (F18). A file it keeps
+ * needlessly (a `process.env` inside a string or a comment) costs parse time
+ * only. The word test `\bprocess\b` kept 299 of 579 files and the scan ran 29 s
+ * of its 30 s budget on CI (PR #6202 F19).
  */
 export function mentionsEnvironment(source: string): boolean {
-	return /\bprocess\b/.test(source);
+	return ENV_SOURCE.test(source);
 }
 
 /**
@@ -714,8 +733,8 @@ describe("env knob parse census (#6166)", () => {
 		"no runtime source outside the owner turns environment text into a number",
 		async () => {
 			const files = runtimeFiles();
-			// Floors, half of the population measured on 2026-12-16 (579 files, 299
-			// of them naming `process`): a mistyped root or a broken pre-filter
+			// Floors, half of the population measured on 2026-12-16 (579 files, 64
+			// of them reading the environment): a mistyped root or a broken pre-filter
 			// would otherwise read as a clean tree (AGENTS.md shape 10).
 			assertNonEmptyScan("env knob census files", files.length, 290);
 			const found = new Map<string, { hits: Hit[]; source: string }>();
@@ -730,14 +749,14 @@ describe("env knob parse census (#6166)", () => {
 					found.set(relativePosix(ROOT, file), { hits, source });
 				// #6202 F19: turn the loop so `@ast-grep/napi` frees this file's
 				// tree before the next parse (#3565, #4736). A synchronous pass
-				// over the ~300 files the word filter keeps held every tree at
-				// once and peaked at 2787 MB of the 2048 MB per-worker budget.
+				// held every tree at once: 2787 MB of the 2048 MB per-worker
+				// budget over the 299 files a word filter kept.
 				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			assertNonEmptyScan(
 				"env knob census files naming the environment",
 				envFiles,
-				150,
+				32,
 			);
 			const problems: string[] = [];
 			for (const [file, { hits, source }] of found) {
@@ -1014,6 +1033,15 @@ describe("env knob parse census (#6166)", () => {
 				"a computed read",
 				'const a = Number(process /* c */ ["env"].PI_LENS_X);',
 			],
+			["an optional chain", "const a = Number(process?.env.PI_LENS_X);"],
+			[
+				"an optional computed read",
+				'const a = Number(process?.["env"].PI_LENS_X);',
+			],
+			[
+				"two comments, one holding a star",
+				"const a = Number(process /* a * b */ /* c */ .env.PI_LENS_X);",
+			],
 		])("%s", (_label, source) => {
 			expect(scanEnvCoercions(source).length).toBeGreaterThan(0);
 			expect(mentionsEnvironment(source)).toBe(true);
@@ -1024,5 +1052,23 @@ describe("env knob parse census (#6166)", () => {
 				false,
 			);
 		});
+
+		// The word filter kept every file that names `process` at all (299 of
+		// 579), and the scan ran 29 s of its 30 s budget on CI (F19).
+		it.each([
+			["process.argv", "const a = Number(process.argv[2]);"],
+			["process.pid", "const a = process.pid + 1;"],
+			["a property named env elsewhere", "const a = Number(options.env.X);"],
+			[
+				"an identifier ending in process",
+				"const a = Number(subprocess.env.X);",
+			],
+		])(
+			"skips a file that reads %s but not the environment",
+			(_label, source) => {
+				expect(scanEnvCoercions(source)).toEqual([]);
+				expect(mentionsEnvironment(source)).toBe(false);
+			},
+		);
 	});
 });
