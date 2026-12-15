@@ -6177,29 +6177,22 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 * True when it landed: a dropped one is the stale-write row's, never a
 	 * `rearmed` count (#4168 F2).
 	 */
-	const rearmLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
+	// One subject for the store (#4168 F3): the row's count carries how many.
+	const guardedStoreWrite = (write: () => void): boolean =>
 		isSecondarySession
-			? (rearmPendingAuxiliaryCoverage(pair), true)
-			: holdScope.guardedWrite(
-					// One subject for the store (#4168 F3): the row's count carries how many.
-					"turn-end:late-aux-rearm",
-					() => {
-						rearmPendingAuxiliaryCoverage(pair);
-						return true;
-					},
-				) === true;
+			? (write(), true)
+			: holdScope.guardedWrite("turn-end:late-aux-rearm", () => {
+					write();
+					return true;
+				}) === true;
+	const rearmLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
+		guardedStoreWrite(() => rearmPendingAuxiliaryCoverage(pair));
 	/**
 	 * #6094 r4 (EHS3S): a foreign pair is restored verbatim — the producing
 	 * session's re-arm budget and TTL anchor are not this turn's to spend.
-	 * Same guarded-write subject as the re-arm above (one store, one row).
 	 */
 	const restoreLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
-		isSecondarySession
-			? (restorePendingAuxiliaryPair(pair), true)
-			: holdScope.guardedWrite("turn-end:late-aux-rearm", () => {
-					restorePendingAuxiliaryPair(pair);
-					return true;
-				}) === true;
+		guardedStoreWrite(() => restorePendingAuxiliaryPair(pair));
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
