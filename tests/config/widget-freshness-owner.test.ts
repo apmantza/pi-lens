@@ -21,7 +21,9 @@ import { stripCommentsAndStrings } from "../support/session-state-scan.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const GUARDED_FILES = ["clients/runtime-turn.ts", "clients/widget-state.ts"];
-const DIRECT_CALL = /\bfindingPathFreshness\s*\(/;
+// F11: the bare identifier is the population — an alias import or a
+// value binding must red as surely as a direct call (shape 69 plants).
+const DIRECT_CALL = /\bfindingPathFreshness\b/;
 
 function directCalls(source: string): boolean {
 	return DIRECT_CALL.test(stripCommentsAndStrings(source));
@@ -40,6 +42,18 @@ describe("widget freshness reads its owner (#6146 r6)", () => {
 
 	it("the detector finds a planted direct call and ignores one in a comment", () => {
 		expect(directCalls("const v = findingPathFreshness(p, t);")).toBe(true);
+		// F11 plants: an alias import and a value binding must red too —
+		// the bare identifier is the population, not the call spelling.
+		expect(
+			directCalls(
+				"import { findingPathFreshness as __fpf } from './freshness.js';\n__fpf('', 0);",
+			),
+		).toBe(true);
+		expect(
+			directCalls(
+				"const __plantBinding = findingPathFreshness; __plantBinding('', 0);",
+			),
+		).toBe(true);
 		expect(directCalls("// findingPathFreshness(p, t)\nconst v = 1;")).toBe(
 			false,
 		);
