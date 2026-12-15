@@ -206,6 +206,21 @@ export interface DiagnosticStrategy {
 	 */
 	silentQuietWindowMs?: number;
 	/**
+	 * #6172: the MEASURED bound (ms) on the racing tsserver sync confirm when
+	 * THIS touch spawned the `silentOnClean` primary itself (`cold-spawn`, not
+	 * a joined or warm client). The sync's answer needs the project's program
+	 * built, and a cold build does not fit the push budget (`aggregateWaitMs`),
+	 * so `touchFile` lets the race run to this bound while the push wait still
+	 * lapses at its own budget. Measured through the production `touchFile`
+	 * path on the catalog classic server (tests/fixtures/lsp-wait-measurements/
+	 * typescript-6172.json: cold-spawn sync answers over a copy of this
+	 * repository's sources, idle and under bounded CPU load); the bound is the
+	 * loaded p99 x 1.5, rounded up. Absent is the fail-safe default: the race
+	 * keeps the push budget. Residual: a build slower than the bound times the
+	 * race out and the end-of-wait retry confirms, as before #6172.
+	 */
+	coldSpawnSyncConfirmMs?: number | undefined;
+	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
 	 *
@@ -377,6 +392,11 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// classifier checks the live snapshot's launchVariant, so neither
 			// applies this flag to a native-ts7 instance.
 			silentOnClean: true,
+			// #6172: loaded p99 8,772 ms x 1.5, rounded up to 100 ms (60 cold
+			// touches, idle host contention included); the 120-sample table is
+			// tests/fixtures/lsp-wait-measurements/typescript-6172.json, pinned by
+			// tests/clients/lsp/server-strategies.test.ts.
+			coldSpawnSyncConfirmMs: 13_200,
 		},
 		// rust (rust-analyzer) has NO row on purpose (#5485). The row that stood
 		// here was keyed `rust-analyzer`, the display name, not the registry id, so
@@ -848,6 +868,9 @@ const NATIVE_TS7_DIAGNOSTIC_STRATEGY: DiagnosticStrategy = {
 	// also its) are pull servers, so the marker is not read for them today (see
 	// `silentOnClean`).
 	silentOnClean: false,
+	// #6172: the cold sync bound was measured on the classic server only; the
+	// shared server id must not carry it to a typescript-go launch (#5348 shape).
+	coldSpawnSyncConfirmMs: undefined,
 };
 
 /** Fallback for unknown servers. Conservative defaults. */
@@ -951,6 +974,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	silentQuietWindowMs: {
 		keep: "reset",
 		why: "Shortens a silent server's wait on a warm latency measured on the catalog binary; an override binary pays the full aggregate.",
+	},
+	coldSpawnSyncConfirmMs: {
+		keep: "reset",
+		why: "Lengthens a cold-spawn confirm on a bound measured on the catalog binary; an override binary keeps the push budget.",
 	},
 	workspaceIndexing: {
 		keep: "reset",
