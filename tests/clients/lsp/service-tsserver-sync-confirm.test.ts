@@ -155,6 +155,7 @@ function makeClient(overrides: Record<string, unknown> = {}) {
 		diagnosticsVersion: 0,
 		notify: {
 			open: vi.fn().mockResolvedValue(undefined),
+			announceCreated: vi.fn(),
 		},
 		// waitForDiagnostics resolves after a delay to simulate the timeout path.
 		// Default: resolves immediately (no diagnostics will land anyway).
@@ -1981,9 +1982,12 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 		});
 
 		// #6015 r2: a request bounded by a budget that has already passed is
-		// never sent. A grace longer than the primary's budget leaves the race
-		// nothing to ask; only the end-of-wait fallback asks.
-		it("a grace longer than the primary's budget sends no racing request", async () => {
+		// never sent. #6172 rewrites the bound for a cold-spawn touch: the
+		// grace outlasts the 100 ms push budget, but the race's bound is the
+		// 2,500 ms cold backstop, so the request still goes out (2,400 ms
+		// remaining after the phase settles at 100 ms) and only a grace past
+		// the backstop would send nothing.
+		it("a grace longer than the push budget still sends the racing request, bounded by the cold-spawn backstop (#6172)", async () => {
 			process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "500";
 			process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS = "100";
 			const ends: string[] = [];
@@ -1998,8 +2002,12 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				"test-6015-r2-grace-past-budget",
 			);
 
-			// The three end-of-wait requests, on the read-only ceiling (no hook).
+			// The three racing requests cut at the cold backstop, then the
+			// three end-of-wait requests, on the read-only ceiling (no hook).
 			expect(ends).toEqual([
+				"timeout:2400",
+				"timeout:2400",
+				"timeout:2400",
 				"timeout:default",
 				"timeout:default",
 				"timeout:default",
@@ -2039,17 +2047,18 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 			await vi.advanceTimersByTimeAsync(20_000);
 			await touch;
 
-			// Three requests cut at the primary's remaining budget (100 ms less the
-			// grace), then three end-of-wait ones cut at the hook's 10 s deadline.
+			// #6172: this touch spawns the primary cold, so the three racing
+			// requests cut at the 2,500 ms cold-spawn backstop less the grace,
+			// then three end-of-wait ones cut at the hook's 10 s deadline.
 			expect(ends.slice(0, 3)).toEqual([
-				"timeout:75",
-				"timeout:75",
-				"timeout:75",
+				"timeout:2475",
+				"timeout:2475",
+				"timeout:2475",
 			]);
 			expect(ends.slice(3)).toEqual([
-				"timeout:9900",
-				"timeout:9900",
-				"timeout:9900",
+				"timeout:7500",
+				"timeout:7500",
+				"timeout:7500",
 			]);
 		});
 
@@ -2092,15 +2101,17 @@ describe("#707 per-edit tsserver sync clean-confirm in touchFile", () => {
 				await vi.advanceTimersByTimeAsync(20_000);
 				await touch;
 
-				// The race's three end at the primary's budget, the earlier one;
-				// the end-of-wait three at the reply deadline, 100 ms later.
+				// #6172: the race's three end at the cold-spawn backstop
+				// (2,500 ms less the grace), the earlier bound; the end-of-wait
+				// three at the reply deadline. The reply deadline still bounds
+				// both attempts: past it, no request is sent.
 				expect(ends).toEqual([
-					"timeout:75",
-					"timeout:75",
-					"timeout:75",
-					"timeout:2900",
-					"timeout:2900",
-					"timeout:2900",
+					"timeout:2475",
+					"timeout:2475",
+					"timeout:2475",
+					"timeout:500",
+					"timeout:500",
+					"timeout:500",
 				]);
 			},
 		);
@@ -5488,5 +5499,156 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(lastAuxOutcome).toBe("answered");
 		expect(auxMessages).toEqual([]);
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
+	}, 15_000);
+});
+
+describe("#6172 cold-spawn racing tsserver sync deadline", () => {
+	beforeEach(async () => {
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		createLSPClient.mockReset();
+		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "10";
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+	});
+	afterEach(() => {
+		delete process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
+		delete process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
+		vi.unstubAllEnvs();
+	});
+
+	function recordingClient(bounds: Array<number | undefined>) {
+		const push = gatedPromise<undefined>();
+		return makeClient({
+			executeReadOnlyCommand: vi.fn(
+				async (
+					_command: string,
+					_args: unknown[],
+					bound?: { timeoutMs?: number },
+				) => {
+					bounds.push(bound?.timeoutMs);
+					return {
+						executed: true,
+						result: { success: true, body: [] },
+					};
+				},
+			),
+			waitForDiagnostics: vi.fn(() => push.promise),
+		});
+	}
+
+	it("a touch that spawned the typescript client lets the racing sync run past the 1000 ms push budget to the 2500 ms backstop, and its lsp_touch_file row names the server (#6172)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS = "10";
+		const bounds: Array<number | undefined> = [];
+		createLSPClient.mockResolvedValue(recordingClient(bounds));
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+		const latency = await import("../../../clients/latency-logger.js");
+		await latency.flushLatencyLog();
+		const { readNdjsonRows } = await import("../../support/ndjson-rows.js");
+		const initial = readNdjsonRows(latency.getLatencyLogPath()).rows.length;
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const result = await new LSPService().touchFile(FILE, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: 5000,
+			source: "test-6172-cold-spawn",
+		});
+		expect(result?.inconclusive).toBeFalsy();
+		expect(bounds.length).toBeGreaterThan(0);
+		// First sync sub-command bound: push budget is 1000 ms; the cold-spawn
+		// race extends toward the 2500 ms probe backstop (minus the grace).
+		expect(bounds[0]).toBeGreaterThan(1500);
+		await latency.flushLatencyLog();
+		const rows = readNdjsonRows(latency.getLatencyLogPath()).rows.slice(
+			initial,
+		);
+		const touchRows = rows.filter(
+			(row) =>
+				(row as { phase?: string }).phase === "lsp_touch_file" &&
+				(row as { metadata?: { source?: string } }).metadata?.source ===
+					"test-6172-cold-spawn",
+		);
+		expect(touchRows.length).toBeGreaterThan(0);
+		const last = touchRows[touchRows.length - 1] as {
+			metadata?: { serverIds?: string[] };
+		};
+		expect(last.metadata?.serverIds).toEqual(["typescript"]);
+	}, 15_000);
+
+	it("a warm touch keeps the racing sync inside the 1000 ms push budget (#6172)", async () => {
+		const bounds: Array<number | undefined> = [];
+		createLSPClient.mockResolvedValue(recordingClient(bounds));
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		await service.touchFile(FILE, "const x = 1;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: 5000,
+			source: "test-6172-warm-first",
+		});
+		bounds.length = 0;
+		const result = await service.touchFile(FILE, "const x = 2;\n", {
+			clientScope: "primary",
+			diagnostics: "document",
+			collectDiagnostics: true,
+			maxDiagnosticsWaitMs: 5000,
+			source: "test-6172-warm-second",
+		});
+		expect(result?.inconclusive).toBeFalsy();
+		expect(bounds.length).toBeGreaterThan(0);
+		expect(bounds[0]).toBeLessThanOrEqual(1000);
+		expect(bounds[0]).toBeGreaterThan(0);
+	}, 15_000);
+
+	it("a touch that joined an earlier touch's spawn keeps the racing sync inside the 1000 ms push budget (#6172)", async () => {
+		const bounds: Array<number | undefined> = [];
+		const client = recordingClient(bounds);
+		let spawnCalls = 0;
+		let releaseSpawn!: () => void;
+		const spawnGate = new Promise<void>((resolve) => {
+			releaseSpawn = resolve;
+		});
+		createLSPClient.mockImplementation(async () => {
+			spawnCalls += 1;
+			await spawnGate;
+			return client;
+		});
+		getServersForFileWithConfig.mockReturnValue([makeServer("typescript")]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+		const starter = service.touchFile(FILE, "const x = 1;\n", {
+			diagnostics: "none",
+			clientScope: "primary",
+			maxClientWaitMs: 50,
+			source: "test-6172-starter",
+		});
+		await waitFor(
+			() => spawnCalls,
+			(n) => n >= 1,
+		);
+		const edit = service.touchFile(FILE, "const x = 2;\n", {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			maxClientWaitMs: 5000,
+			maxDiagnosticsWaitMs: 5000,
+			source: "test-6172-joined",
+		});
+		// The starter's own 50 ms client-wait bound settling proves the edit
+		// touch had its run at the single-flight acquisition (and joined it)
+		// before the spawn is released.
+		await starter;
+		releaseSpawn();
+		const result = await edit;
+		expect(result?.inconclusive).toBeFalsy();
+		expect(bounds.length).toBeGreaterThan(0);
+		expect(bounds[0]).toBeLessThanOrEqual(1000);
+		expect(bounds[0]).toBeGreaterThan(0);
 	}, 15_000);
 });

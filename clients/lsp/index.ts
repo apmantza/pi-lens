@@ -543,6 +543,15 @@ function readTsserverSyncGraceMs(): number {
 	if (!Number.isFinite(parsed) || parsed < 0) return 300;
 	return Math.min(parsed, MAX_TIMER_DELAY_MS);
 }
+/**
+ * #6172: the racing tsserver sync confirm's deadline when THIS touch spawned
+ * the primary client. Matches the read-only probe backstop's default
+ * (`PROBE_COMMAND_TIMEOUT_MS`, clients/lsp/client.ts) that already bounds
+ * each sync command on the end-of-wait path, so a cold spawn's race gets the
+ * same reach the retry already had, instead of the 1,000 ms push budget a
+ * cold tsserver program build cannot meet.
+ */
+const COLD_SPAWN_TSSERVER_SYNC_DEADLINE_MS = 2_500;
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
 export const DIAGNOSTICS_SEMANTIC_SETTLE_THRESHOLD_MS = nonNegativeIntEnv(
@@ -3057,6 +3066,15 @@ export class LSPService {
 		 * registry's own outcome for the attempt this call just made.
 		 */
 		trustRefusedServerIds?: Set<string>,
+		/**
+		 * #6172: receives the served client's acquisition outcome, so a touch
+		 * that spawned its primary (`cold-spawn`) can tell that apart from one
+		 * that joined an earlier touch's spawn (`cold-spawn-joined`).
+		 */
+		onAcquisitionOutcome?: (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		) => void,
 	): Promise<SpawnedServer | undefined> {
 		if (this.checkDestroyed()) return undefined;
 		// Primary selection considers language servers only — auxiliary servers
@@ -3212,6 +3230,7 @@ export class LSPService {
 					rootMemo,
 				);
 				if (spawned) {
+					onAcquisitionOutcome?.(server.id, acquisition.outcome);
 					logLatency({
 						type: "phase",
 						phase: "lsp_client_selected",
@@ -4679,6 +4698,18 @@ export class LSPService {
 				coldAuxiliaryServerIds.add(serverId);
 			}
 		};
+		// #6172: primaries THIS touch spawned itself (`cold-spawn`), as opposed
+		// to a spawn an earlier touch started and this one merely joined
+		// (`cold-spawn-joined`). Only the former gets the racing tsserver sync
+		// confirm's extended cold-start deadline below; a joined or warm client
+		// keeps the push budget, per #6169's acquisition-outcome notion.
+		const spawnedByThisTouchServerIds = new Set<string>();
+		const noteSpawnedByThisTouch = (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		): void => {
+			if (outcome === "cold-spawn") spawnedByThisTouchServerIds.add(serverId);
+		};
 		let spawned: SpawnedServer[];
 		let serverCountAttempted: number;
 		if (useAllClients) {
@@ -4704,6 +4735,7 @@ export class LSPService {
 					resolvedPrimaryRoots,
 					waitSkipReasons,
 					trustRefusedServerIds,
+					noteSpawnedByThisTouch,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4740,6 +4772,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				waitSkipReasons,
 				trustRefusedServerIds,
+				noteSpawnedByThisTouch,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -4878,6 +4911,10 @@ export class LSPService {
 					durationMs: Date.now() - startedAt,
 					metadata: {
 						serverCountReady: spawned.length,
+						// #6172: name the servers this touch waited on, as the
+						// `lsp_diagnostics_timeout` row does, so per-server touch
+						// latency is readable from the field log.
+						serverIds: spawned.map((e) => e.info.id),
 						clientScope,
 						diagnosticsMode,
 						source,
@@ -6310,10 +6347,23 @@ export class LSPService {
 								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
 								// longer than it would have waited) and the hook's or the
-								// caller's reply deadline.
+								// caller's reply deadline. #6172: when THIS touch spawned the
+								// primary, a cold tsserver program build cannot answer inside
+								// that push budget (field: 1,000 ms timeout, then the
+								// end-of-wait retry confirmed at 1.6-3.7 s), so the race runs
+								// to the 2,500 ms probe backstop instead; the push wait still
+								// lapses at its own budget. Warm and joined touches keep the
+								// budget-to-budget bound above.
+								const primaryBudgetMs =
+									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
 								const primaryDeadlineAt =
 									waitArmedAt +
-									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
+									(spawnedByThisTouchServerIds.has(primaryClient.serverId)
+										? Math.max(
+												primaryBudgetMs,
+												COLD_SPAWN_TSSERVER_SYNC_DEADLINE_MS,
+											)
+										: primaryBudgetMs);
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -7909,6 +7959,10 @@ export class LSPService {
 				durationMs: Date.now() - startedAt,
 				metadata: {
 					serverCountReady: spawned.length,
+					// #6172: name the servers this touch waited on, as the
+					// `lsp_diagnostics_timeout` row does, so per-server touch
+					// latency is readable from the field log.
+					serverIds: spawned.map((e) => e.info.id),
 					clientScope,
 					diagnosticsMode,
 					source,
