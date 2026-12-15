@@ -322,7 +322,7 @@ const credoRunner: RunnerDefinition = {
 				ctx,
 				result,
 				diagnostics: parsed.diagnostics,
-				unreadable: parsed.unreadable,
+				report: parsed.report,
 			}),
 		);
 	},

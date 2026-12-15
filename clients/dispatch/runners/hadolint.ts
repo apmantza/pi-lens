@@ -11,7 +11,7 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -29,6 +29,7 @@ function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
@@ -49,8 +50,10 @@ function parseHadolintOutput(
 		return parsed.flatMap((item) => {
 			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
 			// own `file`.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+				sink?.otherFile();
 				return [];
+			}
 			const severity = item.level === "error" ? "error" : "warning";
 			return [
 				{
@@ -103,7 +106,7 @@ const hadolintRunner: RunnerDefinition = {
 				// EXIT TABLE (Hadolint 2.12 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseHadolintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseHadolintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -113,7 +116,7 @@ const hadolintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

@@ -14,7 +14,11 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
@@ -69,6 +73,7 @@ export function parseValeOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 
@@ -90,8 +95,10 @@ export function parseValeOutput(
 		// the dispatched one.
 		for (const [reported, alerts] of Object.entries(parsed)) {
 			if (!Array.isArray(alerts)) continue;
-			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget))
+			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget)) {
+				if (alerts.length) sink?.otherFile();
 				continue;
+			}
 
 			for (const alert of alerts) {
 				if (!alert.Message) continue;
@@ -175,7 +182,7 @@ const valeRunner: RunnerDefinition = {
 				// error, never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw) => parseValeOutput(raw, ctx.filePath, cwd),
+			(raw, sink) => parseValeOutput(raw, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -184,7 +191,7 @@ const valeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

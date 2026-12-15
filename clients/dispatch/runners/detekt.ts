@@ -15,7 +15,11 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 import yaml from "../../deps/js-yaml.js";
 import {
@@ -109,6 +113,7 @@ function parseDetektOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	if (!raw.trim()) return diagnostics;
@@ -121,7 +126,10 @@ function parseDetektOutput(
 		const [, file, lineStr, colStr, level, message, rule] = match;
 		located += 1;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) continue;
+		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) {
+			sink?.otherFile();
+			continue;
+		}
 
 		const severity = level === "error" ? "error" : "warning";
 		const lineNum = Number.parseInt(lineStr, 10);
@@ -346,7 +354,7 @@ const detektRunner: RunnerDefinition = {
 				// exit is rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseDetektOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseDetektOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -357,7 +365,7 @@ const detektRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

@@ -41,7 +41,11 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { processCutShort } from "./utils/spawn-outcome.js";
-import { finishParsedRun, formatToolFailure } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	formatToolFailure,
+	readReport,
+} from "./utils/tool-failure.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -290,17 +294,15 @@ const trivyConfigRunner: RunnerDefinition = {
 
 		// Exit 0 from here on: `finishParsedRun` owns the verdict, so a stdout
 		// that is no trivy report reads as not checked, never clean (#5258).
-		const report = parseTrivyConfigOutput(
-			result.stdout || "",
-			ctx.filePath,
-			cwd,
+		const read = readReport(result.stdout || "", (out) =>
+			parseTrivyConfigOutput(out, ctx.filePath, cwd),
 		);
 		return finishParsedRun({
 			tool: "trivy config",
 			ctx,
 			result,
-			diagnostics: report ?? [],
-			unreadable: report === null,
+			diagnostics: read.diagnostics,
+			report: read.report,
 		});
 	},
 };

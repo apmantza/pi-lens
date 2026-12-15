@@ -211,14 +211,19 @@ describe("runner-parsed-nothing (#1948)", () => {
 		}
 	});
 
-	it("records NOTHING when vale exits 0 with no output at all", async () => {
+	// #6205 F11/F13: vale prints a JSON document for a clean file (fixture
+	// vale/real, clean run: `{}`), so a run that printed nothing wrote no
+	// report. It was read as a clean file; it reaches no verdict and leaves its
+	// one record.
+	it("reads vale exit 0 with no output at all as not checked, with its record", async () => {
 		const env = setupTestEnvironment("pi-lens-1948-vale-silent-");
 		try {
 			const summary = await ledger();
 			const result = await runVale(env, { status: 0, stdout: "" });
 
-			expect(result.status).toBe("succeeded");
-			expect(parsedNothingRow(summary, "vale").group).toBeUndefined();
+			expect(result.status).toBe("skipped");
+			expect(result.skipFault).toBe("report-unreadable");
+			expect(parsedNothingRow(summary, "vale").group?.count).toBe(1);
 		} finally {
 			env.cleanup();
 		}
@@ -756,7 +761,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 			status: number | null;
 			stdout?: string;
 			stderr?: string;
-			unreadable?: boolean;
+			report?: "not-a-report" | "nothing" | "entries";
 			statusIsVerdict?: true;
 		},
 		tool = "sometool",
@@ -773,7 +778,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 				stderr: input.stderr,
 			},
 			diagnostics: [],
-			...(input.unreadable !== undefined && { unreadable: input.unreadable }),
+			...(input.report !== undefined && { report: { kind: input.report } }),
 			...(input.statusIsVerdict && { statusIsVerdict: true }),
 		});
 		return { result, summary };
@@ -790,7 +795,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 		const { result, summary } = await finish({
 			status: 0,
 			stdout: "<html>502 Bad Gateway</html>",
-			unreadable: true,
+			report: "not-a-report",
 		});
 		expect(result.status).toBe("skipped");
 		expect(result.skipFault).toBe("report-unreadable");
@@ -804,7 +809,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 		const { result, summary } = await finish({
 			status: 0,
 			stdout: "[]",
-			unreadable: false,
+			report: "nothing",
 		});
 		expect(result.status).toBe("succeeded");
 		expect(summary.getDegradationSummary()).toEqual([]);
@@ -824,23 +829,50 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 		const { result, summary } = await finish({
 			status: 0,
 			stdout: "Compiling 1 file (.ex)\n",
-			unreadable: true,
+			report: "not-a-report",
 			statusIsVerdict: true,
 		});
 		expect(result.status).toBe("succeeded");
 		expect(summary.getDegradationSummary()).toEqual([]);
 	});
 
-	it("row 6: the nonzero arms are unchanged (#5411): a read report is clean, an unread one is a parse error", async () => {
-		const read = await finish({ status: 1, stdout: "{}", unreadable: false });
-		expect(read.result.status).toBe("succeeded");
+	// #6205 F1/F4: a nonzero exit is clean only when the report named some entry
+	// (for another file, #3295). A report with no entry at all (cli2's
+	// `Summary:` line alone, an empty JSON array) explains nothing about the
+	// failure; it was read as clean.
+	it("row 6: at a nonzero exit only a report of other files is clean; an empty or unread one is a parse error", async () => {
+		const others = await finish({
+			status: 1,
+			stdout: "[...]",
+			report: "entries",
+		});
+		expect(others.result.status).toBe("succeeded");
+		const empty = await finish({ status: 1, stdout: "[]", report: "nothing" });
+		expect(empty.result.status).toBe("failed");
+		expect(empty.result.failureKind).toBe("parser_error");
+		expect(empty.result.failureMessage).toBe(
+			"sometool exited 1 but its report named no finding",
+		);
 		const unread = await finish({
 			status: 1,
 			stdout: "not a report",
-			unreadable: true,
+			report: "not-a-report",
 		});
 		expect(unread.result.status).toBe("failed");
 		expect(unread.result.failureKind).toBe("parser_error");
+	});
+
+	// #6205 F13: a tool that always prints a report and printed nothing reached
+	// no verdict, and that verdict leaves its record like any other.
+	it("row 7: blank output that is no report at exit 0 reaches no verdict and records it", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			report: "not-a-report",
+		});
+		expect(result.skipFault).toBe("report-unreadable");
+		const { group, row } = parsedNothingRow(summary, "sometool");
+		expect(group?.count).toBe(1);
+		expect(row?.reason).toContain("with 0 chars of output");
 	});
 
 	it("keeps one bounded row per tool across repeated unreadable exit-0 runs", async () => {
@@ -853,7 +885,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 				ctx: { filePath: `f${i}.txt` },
 				result: { status: 0, stdout: `banner ${i}`, stderr: "" },
 				diagnostics: [],
-				unreadable: true,
+				report: { kind: "not-a-report" },
 			});
 		const rows = summary
 			.getDegradationSummary()
@@ -897,5 +929,98 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 				unreadable: true,
 			}),
 		).toBe(true);
+	});
+});
+
+/**
+ * #6205: the reading `finishParsedRun` judges, built by the owner alone.
+ *
+ * Recurrences prevented: markdownlint read a cli2 run that failed on a custom
+ * rule as clean because its `Summary:` line alone marked the report read (F1),
+ * a report with no entry at a nonzero exit read clean (F4), and 14 runners whose
+ * tool always prints a report read empty output as clean (F11).
+ */
+describe("readReport and readReportLines (#6205)", () => {
+	async function owner() {
+		return await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+	}
+
+	it("reads blank output as a report only from a tool that is silent on clean, and never calls the parser for it", async () => {
+		const { readReport } = await owner();
+		const parse = vi.fn(() => ["x"]);
+		expect(readReport("  \n", parse).report.kind).toBe("not-a-report");
+		expect(readReport("", parse, { silentWhenClean: true }).report.kind).toBe(
+			"nothing",
+		);
+		expect(parse).not.toHaveBeenCalled();
+	});
+
+	it("tells a report of other files from an empty one and from no report", async () => {
+		const { readReport } = await owner();
+		expect(readReport("x", () => null).report.kind).toBe("not-a-report");
+		expect(readReport("x", () => []).report.kind).toBe("nothing");
+		expect(readReport("x", () => ["finding"]).report.kind).toBe("entries");
+		const others = readReport("x", (_out, sink) => {
+			sink.otherFile();
+			return [];
+		});
+		expect(others).toEqual({ diagnostics: [], report: { kind: "entries" } });
+	});
+
+	it("refuses a finding-shaped line its grammar cannot read, wherever it sits", async () => {
+		const { readReportLines, OTHER_FILE_LINE, REPORT_LINE } = await owner();
+		const readLine = (line: string) =>
+			line.startsWith("Summary:")
+				? REPORT_LINE
+				: line.startsWith("other.md:")
+					? OTHER_FILE_LINE
+					: line.startsWith("a.md:1 MD001")
+						? "finding"
+						: undefined;
+		expect(
+			readReportLines(
+				"other.md:1 MD001 x\na.md:3 error\n",
+				undefined,
+				readLine,
+			),
+		).toBeNull();
+		expect(
+			readReportLines(
+				"C:\\w\\a.md:3:1 custom\nSummary: 1\n",
+				undefined,
+				readLine,
+			),
+		).toBeNull();
+		// Banner and progress lines are no finding and are skipped.
+		expect(
+			readReportLines(
+				"markdownlint-cli2 v0.24.2\nLinting: 1 file\na.md:1 MD001 x\nSummary: 1\n",
+				undefined,
+				readLine,
+			),
+		).toEqual(["finding"]);
+	});
+
+	it("reads output with no line the grammar read as no report, and counts other-file lines", async () => {
+		const { readReportLines, OTHER_FILE_LINE, REPORT_LINE } = await owner();
+		expect(
+			readReportLines(
+				"Traceback (most recent call last):\n",
+				undefined,
+				() => undefined,
+			),
+		).toBeNull();
+		expect(
+			readReportLines("Summary: 0 issues\n", undefined, () => REPORT_LINE),
+		).toEqual([]);
+		let others = 0;
+		expect(
+			readReportLines(
+				"o.md:1 x\no.md:2 y\n",
+				{ otherFile: () => (others += 1) },
+				() => OTHER_FILE_LINE,
+			),
+		).toEqual([]);
+		expect(others).toBe(2);
 	});
 });

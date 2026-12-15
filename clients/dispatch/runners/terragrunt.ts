@@ -15,7 +15,12 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { spawnFailedWithNoOutput } from "./utils/spawn-outcome.js";
-import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import {
+	faultIfCutShort,
+	finishParsedRun,
+	readReport,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 interface TerragruntDiagnostic {
@@ -69,6 +74,7 @@ export function parseTerragruntOutput(
 	raw: string,
 	filePath: string,
 	absPath: string = path.resolve(filePath),
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	let parsed: unknown;
@@ -95,8 +101,10 @@ export function parseTerragruntOutput(
 	for (const d of toRawDiagnostics(parsed)) {
 		if (!d || typeof d !== "object") continue;
 		const diagFile = d.range?.filename;
-		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath))
+		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath)) {
+			sink?.otherFile();
 			continue;
+		}
 		const line = d.range?.start?.line ?? 1;
 		const column = d.range?.start?.column ?? 1;
 		const severity = normalizeSeverity(d.severity);
@@ -175,12 +183,13 @@ const terragruntRunner: RunnerDefinition = {
 
 		if (spawnFailedWithNoOutput(result)) return faultSkip("did-not-run");
 
-		const report = parseTerragruntOutput(
+		// A clean unit prints nothing (fixture terragrunt/real, clean run).
+		const read = readReport(
 			result.stdout || "",
-			ctx.filePath,
-			absPath,
+			(out, sink) => parseTerragruntOutput(out, ctx.filePath, absPath, sink),
+			{ silentWhenClean: true },
 		);
-		const diagnostics = report ?? [];
+		const diagnostics = read.diagnostics;
 		// #4130: a validate cut short is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -189,7 +198,7 @@ const terragruntRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: report === null,
+			report: read.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

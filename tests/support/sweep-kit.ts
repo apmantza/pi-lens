@@ -2217,14 +2217,21 @@ export function assertSortedRegistry(
 
 // ── AST literal helpers (shared by the AST censuses) ───────────────────────
 
-/** The string a literal node spells, or undefined when it is not a plain one. */
+/**
+ * The string a literal node spells, or undefined when it is not a plain one. A
+ * literal with a backslash escape is not plain (#6205 F17): its source text is
+ * not its value (`"succeeded"` is `succeeded`), and a census that read the
+ * source spelling admitted it as some other string. Unresolved, it is a hit.
+ */
 export function literalOf(node: SgNode | null): string | undefined {
 	if (!node) return undefined;
 	switch (node.kind()) {
 		case "string":
-			return node.text().slice(1, -1);
+			return node.text().includes("\\") ? undefined : node.text().slice(1, -1);
 		case "template_string":
-			return node.text().includes("${") ? undefined : node.text().slice(1, -1);
+			return node.text().includes("${") || node.text().includes("\\")
+				? undefined
+				: node.text().slice(1, -1);
 		case "as_expression":
 		case "parenthesized_expression":
 		case "satisfies_expression":

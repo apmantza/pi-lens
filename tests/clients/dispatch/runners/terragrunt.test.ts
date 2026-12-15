@@ -635,19 +635,25 @@ describe("terragrunt runner", () => {
 
 describe("parseTerragruntOutput", () => {
 	/** `null` is output that is no `hcl validate` report (#5258). */
-	async function parseOrNull(raw: string, filePath = "/repo/terragrunt.hcl") {
+	async function parseOrNull(
+		raw: string,
+		filePath = "/repo/terragrunt.hcl",
+		sink?: { otherFile(): void },
+	) {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
-		return parseTerragruntOutput(raw, filePath);
+		return parseTerragruntOutput(raw, filePath, undefined, sink);
 	}
 
 	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
 		return (await parseOrNull(raw, filePath)) ?? [];
 	}
 
+	// #6205 F16: through `parseOrNull`, so a parser answering `null` here is
+	// seen; `parse` coalesced it to [] and the assertion could not fail.
 	it("returns [] for empty or whitespace-only output", async () => {
-		expect(await parse("")).toEqual([]);
-		expect(await parse("  \n\t")).toEqual([]);
+		expect(await parseOrNull("")).toEqual([]);
+		expect(await parseOrNull("  \n\t")).toEqual([]);
 	});
 
 	// #5258: JSON that is neither a diagnostics array nor the `invalid_files`
@@ -699,8 +705,12 @@ describe("parseTerragruntOutput", () => {
 	// A unit's `include "root" { path = find_in_parent_folders() }` makes the
 	// parent's terragrunt.hcl a real source of diagnostics, and its basename
 	// matches the edited file's while its line numbers belong to another file.
+	// #6205 F16: the dropped finding is a read report naming another file
+	// (`[]` plus one other-file entry, which keeps a nonzero exit clean), not
+	// an unread one (`null`, which `parse` hid as []).
 	it("drops a same-basename diagnostic from the parent unit", async () => {
-		const diagnostics = await parse(
+		let otherFiles = 0;
+		const diagnostics = await parseOrNull(
 			JSON.stringify([
 				{
 					severity: 1,
@@ -712,8 +722,10 @@ describe("parseTerragruntOutput", () => {
 				},
 			]),
 			"/repo/infra/stack/terragrunt.hcl",
+			{ otherFile: () => (otherFiles += 1) },
 		);
 		expect(diagnostics).toEqual([]);
+		expect(otherFiles).toBe(1);
 	});
 
 	it("keeps a diagnostic reported by absolute path for the edited file", async () => {

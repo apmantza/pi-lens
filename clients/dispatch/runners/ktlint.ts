@@ -17,7 +17,11 @@ import type {
 	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 
 // KtLint's exit contract, declared HERE rather than in the shared classifier:
 // an admission is a property of this tool, and #3291 round 2 shipped it through
@@ -93,6 +97,7 @@ function parseKtlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	try {
 		const parsed = parseReporterDocument(raw);
@@ -104,8 +109,13 @@ function parseKtlintOutput(
 		for (const result of parsed) {
 			// #3295: ktlint's JSON reporter is an array of FILES; `.editorconfig`
 			// globs put more than the argv in it.
-			if (result.file && !pathsEqual(path.resolve(cwd, result.file), absTarget))
+			if (
+				result.file &&
+				!pathsEqual(path.resolve(cwd, result.file), absTarget)
+			) {
+				if (result.errors?.length) sink?.otherFile();
 				continue;
+			}
 			for (const err of result.errors ?? []) {
 				diagnostics.push({
 					id: `ktlint-${err.rule}-${err.line}-${err.column}`,
@@ -181,9 +191,9 @@ const ktlintRunner: RunnerDefinition = {
 		const run = parseToolRun<Diagnostic>(
 			"ktlint",
 			{ result, exitCodes: KTLINT_EXIT_CODES },
-			(output) =>
+			(output, sink) =>
 				// #5258: text that is no reporter document is `null`, not `[]`.
-				output.trim() ? parseKtlintOutput(output, ctx.filePath, cwd) : [],
+				parseKtlintOutput(output, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;
@@ -192,7 +202,7 @@ const ktlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

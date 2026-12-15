@@ -19,6 +19,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
+import { recordParsedNothing } from "./utils/tool-failure.js";
 
 // SpotBugs is a JVM tool installed via the archive strategy (#133); java gates
 // it (no JRE → skip). It analyzes the *bytecode tree*, not the edited source.
@@ -281,7 +282,10 @@ const spotbugsRunner: RunnerDefinition = {
 					rawOutput: (result.stderr || "").slice(0, 500),
 				};
 			}
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #6205 F6: SpotBugs writes its `-output` file on every run that got as
+			// far as analysis, a clean one included (an empty BugCollection). No
+			// file at exit 0 or 1 is no report, never a clean class tree.
+			return faultSkip("report-missing");
 		} finally {
 			try {
 				fs.rmSync(tmpXml, { force: true });
@@ -291,7 +295,17 @@ const spotbugsRunner: RunnerDefinition = {
 		// #5258: SpotBugs' report is an XML document rooted at `BugCollection`; a
 		// file that is no such document is an unreadable report. It is neither
 		// clean nor worth caching against this class tree.
-		if (!/<BugCollection[\s>]/.test(xml)) return faultSkip("report-unreadable");
+		if (!/<BugCollection[\s>]/.test(xml)) {
+			// #6205 F12: the withheld verdict leaves the owner's one record.
+			recordParsedNothing({
+				tool: "spotbugs",
+				status: result.status ?? null,
+				output: xml,
+				parsedCount: 0,
+				unreadable: true,
+			});
+			return faultSkip("report-unreadable");
+		}
 
 		const diagnostics = parseSpotbugsXml(xml);
 		scanCache.set(classesDir, { signature, diagnostics });

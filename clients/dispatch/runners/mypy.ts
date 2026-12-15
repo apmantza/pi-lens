@@ -13,7 +13,12 @@ import type {
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	parseToolRun,
+	readReportLines,
+	REPORT_LINE,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -38,24 +43,25 @@ const MYPY_EXIT_CODES: ToolExitCodes = { ran: [1, 2] };
 // cross-file regression is mis-located onto the edited file (#265 A2). We do NOT
 // filter to the edited file: surfacing the cross-file impact is the point.
 /**
- * `null` is "this output is no mypy report" (#5258): non-empty and not one line
- * of it is a `file:line: severity: text` report line (a `note` line is one: mypy
- * prints them on exit 0). `[]` is a report that holds nothing.
+ * `null` is "this output is no mypy report" (#5258, #6205): not one line of it
+ * is a `file:line: severity: text` report line (a `note` line is one: mypy
+ * prints them on exit 0), or a `path:line` line does not read as one
+ * (`readReportLines`). `[]` is a report that holds nothing.
  */
 export function parseMypyOutput(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
-	const diagnostics: Diagnostic[] = [];
-	let reportLines = 0;
-	const linePattern =
-		/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/gm;
-	for (const match of raw.matchAll(linePattern)) {
+	return readReportLines<Diagnostic>(raw, sink, (line) => {
+		const match = line.match(
+			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/,
+		);
+		if (!match) return undefined;
 		const [, file, lineNum, col, level, message, errorCode] = match;
-		if (!lineNum || !level || !message) continue;
-		reportLines += 1;
-		if (level === "note") continue; // skip contextual notes
+		if (!lineNum || !level || !message) return undefined;
+		if (level === "note") return REPORT_LINE; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
 		const filePath =
@@ -64,7 +70,7 @@ export function parseMypyOutput(
 					? file
 					: path.resolve(cwd, file)
 				: fallbackPath;
-		diagnostics.push({
+		return {
 			id: `mypy-${lineNum}-${rule}`,
 			message: errorCode ? `[${errorCode}] ${message}` : message,
 			filePath,
@@ -75,9 +81,8 @@ export function parseMypyOutput(
 			tool: "mypy",
 			rule,
 			defectClass: "correctness",
-		});
-	}
-	return reportLines > 0 || !raw.trim() ? diagnostics : null;
+		};
+	});
 }
 
 const mypyRunner: RunnerDefinition = {
@@ -117,8 +122,9 @@ const mypyRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"mypy",
 			{ result, output: result.stdout, exitCodes: MYPY_EXIT_CODES },
-			(out) => parseMypyOutput(out, ctx.filePath, cwd),
-			{ parseOutput: raw },
+			(out, sink) => parseMypyOutput(out, ctx.filePath, cwd, sink),
+			// mypy prints nothing for a clean file (fixture mypy/real, clean run).
+			{ parseOutput: raw, silentWhenClean: true },
 		);
 		if (run.skipped) return run.skipped;
 
@@ -128,7 +134,7 @@ const mypyRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

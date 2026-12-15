@@ -31,7 +31,11 @@ import type {
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // One file's JSON report. Nothing legitimate approaches 8 MiB here, so this is
@@ -202,7 +206,7 @@ const oxlintRunner: RunnerDefinition = {
 				// EXIT TABLE (oxlint 0.8 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			() => {
+			(_output, sink) => {
 				if (noFilesDecision.kind === "expected-no-files") {
 					return [OXLINT_NO_FILES];
 				}
@@ -212,16 +216,18 @@ const oxlintRunner: RunnerDefinition = {
 				) {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
-				const json = parseOxlintJson(stdout, ctx.filePath, cwd);
+				const json = parseOxlintJson(stdout, ctx.filePath, cwd, sink);
 				if (json !== null && json.length > 0) return json;
 				const unix =
 					stdout.length > 0
-						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd)
+						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd, sink)
 						: [];
 				if (unix.length > 0) return unix;
 				// #5258: a JSON report holding nothing is clean; output that is
 				// neither a report nor a unix finding line is no oxlint report.
-				return json !== null || !parsedOutput.trim() ? [] : null;
+				// Blank output never reaches here: the owner reads it as no
+				// report (#6205 F11).
+				return json !== null ? [] : null;
 			},
 			{ parseOutput: parsedOutput },
 		);
@@ -284,10 +290,10 @@ const oxlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			// Exit 0 states it; a nonzero exit keeps the byte-based judgement, since
-			// a well-formed report is no proof there (a `number_of_files: 0` report
-			// beside an error exit).
-			unreadable: result.status === 0 ? parsedRun.unreadable : undefined,
+			// A well-formed report with no entry beside an error exit (a
+			// `number_of_files: 0` report) is no proof of a clean file: the owner
+			// reads that `nothing` at a nonzero exit as a parse error (#6205).
+			report: parsedRun.report,
 			classify: (diagnostics) => {
 				const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 				return {
@@ -486,6 +492,7 @@ export function parseOxlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const trimmed = raw.trim();
 	if (!trimmed.startsWith("{")) return null;
@@ -500,6 +507,7 @@ export function parseOxlintJson(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {
 		if (!d.filename || !pathsEqual(path.resolve(cwd, d.filename!), absTarget)) {
+			sink?.otherFile();
 			continue;
 		}
 		const rule = extractOxlintRule(d.code);
@@ -532,6 +540,7 @@ function parseOxlintUnix(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -541,7 +550,10 @@ function parseOxlintUnix(
 		if (match) {
 			const [, reportedPath, lineStr, _col, message, rule] = match;
 			if (!reportedPath || !lineStr || !message || !rule) continue;
-			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) continue;
+			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) {
+				sink?.otherFile();
+				continue;
+			}
 			diagnostics.push({
 				id: `oxlint-${rule}-${lineStr}`,
 				message: `${message} (${rule})`,

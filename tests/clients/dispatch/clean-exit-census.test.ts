@@ -6,8 +6,10 @@
  * and returned "no findings" because the exit status was 0. A garbled report
  * rendered as a clean file. `finishParsedRun`
  * (clients/dispatch/runners/utils/tool-failure.ts) is the one producer of that
- * verdict: it reads "the parser answered `null`" (`unreadable`) at exit 0 as
- * not checked (`report-unreadable`), and lets a runner whose exit status IS its
+ * verdict: it reads the owner's reading of the report (`report`, computed by
+ * `parseToolRun` or `readReport`) and refuses clean to a report it did not
+ * read (`report-unreadable` at exit 0, a parse error at a nonzero exit), and
+ * lets a runner whose exit status IS its
  * verdict say so (`statusIsVerdict`, the rows of
  * tests/helpers/status-verdict-runners.ts). This census admits a short list of
  * known-good source forms under clients/dispatch/runners/ and refuses the rest,
@@ -25,8 +27,10 @@
  *
  * | form                                                                 | read as  |
  * | -------------------------------------------------------------------- | -------- |
- * | guarded by an empty-input test: the raw output (`raw`, `output`,    | admitted |
- * |   `trimmed`, ...) alone, negated, or `.trim()`ed, or compared to ""  |          |
+ * | in the branch taken only on empty input: the raw output (`raw`,     | admitted |
+ * |   `output`, `trimmed`, ...) negated or compared to "" in the `then`  |          |
+ * |   arm, or tested non-empty in the `else` arm (#6205 F14)             |          |
+ * | in the branch taken on NON-empty input (polarity reversed)           | HIT      |
  * | in a `catch` clause: `null`, an object, a call (a failed result)     | admitted |
  * | in a `catch` clause: `[]`, a binding, `new X()` (an alias of empty)  | HIT      |
  * | `[]` under any other guard, or none                                  | HIT      |
@@ -39,21 +43,30 @@
  * | status literal other than "succeeded"              | admitted |
  * | status "succeeded" (or a ternary arm of it)        | HIT      |
  * | status that is not a literal (alias, concatenation | HIT      |
- * |   or another binding)                              |          |
+ * |   or another binding, an escaped string, #6205 F17)|          |
+ * | `findingsResult([] , ...)`: the builder, no finding| HIT      |
  *
- * RULE C, `finishParsedRun`: a call must state how exit 0 plus nothing read is
- * judged, in an object literal with no spread:
+ * RULE C, `finishParsedRun`: a call must state how its report was read, in an
+ * object literal with no spread. Known-good forms only (#6205 F2, F15: the
+ * first census admitted any `unreadable` value, a constant and an alias
+ * included):
  *
  * | form                                                  | read as  |
  * | ----------------------------------------------------- | -------- |
- * | an `unreadable` key (the parser's own answer, or the  | admitted |
- * |   runner's judgement of its report)                   |          |
+ * | `report: <run>.report`, `<run>` the one `const` bound | admitted |
+ * |   to a plain `parseToolRun(...)` or `readReport(...)` |          |
+ * |   call (through `await`) in the same function         |          |
  * | `statusIsVerdict: true` (a row of the shared table)   | admitted |
+ * | any other `report` value: a literal, `undefined`, a   | HIT      |
+ * |   constant, a ternary, a `let`, a parameter, an       |          |
+ * |   object literal's field, another call's result       |          |
  * | `statusIsVerdict` of anything but the literal `true`  | HIT      |
  * | neither key; a spread; an argument that is not an     | HIT      |
  * |   object literal                                      |          |
- * | `finishParsedRun` named anywhere but a call's callee  | HIT      |
- * |   or an import (an alias the census cannot follow)    |          |
+ * | an owner name (`finishParsedRun`, `parseToolRun`,     | HIT      |
+ * |   `readReport`) anywhere but a call's callee or an    |          |
+ * |   import; imported renamed, through a namespace, or   |          |
+ * |   from a module other than the owner                  |          |
  *
  * Every HIT is an exemption below with its reason; an exemption the scan no
  * longer flags is stale and reds, so the list only shrinks. Set-equality with
@@ -126,32 +139,47 @@ function isEmptyArray(node: SgNode | null): boolean {
  * nothing to parse. Anything that tests a PARSED value, a field, or a regex
  * over the output is not this form.
  */
-const EMPTY_INPUT =
-	/^!?\s*(?:raw|output|trimmed|rawOutput|stdout|text|out|input)(?:\.trim\(\))?(?:\s*===?\s*"")?$/;
+const RAW =
+	"(?:raw|output|trimmed|rawOutput|stdout|text|out|input)(?:\\.trim\\(\\))?";
+/** The raw output tested EMPTY: `!raw`, `!raw.trim()`, `raw === ""`. */
+const EMPTY_INPUT = new RegExp(`^(?:!\\s*${RAW}|${RAW}\\s*===?\\s*"")$`);
+/** The raw output tested NON-EMPTY: `raw`, `raw.trim()`, `raw !== ""`. */
+const NONEMPTY_INPUT = new RegExp(`^(?:${RAW}|${RAW}\\s*!==?\\s*"")$`);
 
-function guardIsEmptyInput(condition: SgNode | null): boolean {
-	if (!condition) return false;
-	let text = condition.text().replace(/\s+/g, " ").trim();
+/**
+ * Whether the branch an empty report sits in is reached only on empty input
+ * (#6205 F14: the polarity was ignored, so `if (raw.trim()) return []` passed).
+ */
+function guardIsEmptyInput(guard: Guard | null): boolean {
+	if (!guard) return false;
+	let text = guard.condition.text().replace(/\s+/g, " ").trim();
 	while (text.startsWith("(") && text.endsWith(")"))
 		text = text.slice(1, -1).trim();
-	return EMPTY_INPUT.test(text);
+	return (guard.arm === "then" ? EMPTY_INPUT : NONEMPTY_INPUT).test(text);
+}
+
+/** A condition, and which of its branches a value sits in. */
+interface Guard {
+	condition: SgNode;
+	arm: "then" | "else";
 }
 
 interface Empty {
 	node: SgNode;
 	/** The nearest condition the value sits under (a ternary's, else an `if`'s). */
-	guard: SgNode | null;
+	guard: Guard | null;
 }
 
 /** The empty arrays an expression can evaluate to, through ternary arms. */
-function emptiesOf(expr: SgNode | null, guard: SgNode | null): Empty[] {
+function emptiesOf(expr: SgNode | null, guard: Guard | null): Empty[] {
 	const value = unwrap(expr);
 	if (!value) return [];
 	if (value.kind() === "ternary_expression") {
 		const condition = value.field("condition");
+		if (!condition) return [];
 		return [
-			...emptiesOf(value.field("consequence"), condition),
-			...emptiesOf(value.field("alternative"), condition),
+			...emptiesOf(value.field("consequence"), { condition, arm: "then" }),
+			...emptiesOf(value.field("alternative"), { condition, arm: "else" }),
 		];
 	}
 	return isEmptyArray(value) ? [{ node: value, guard }] : [];
@@ -186,11 +214,19 @@ function enclosingCatch(node: SgNode): SgNode | null {
 	return null;
 }
 
-/** The `if` condition a statement sits under in the same function, if any. */
-function enclosingIfCondition(node: SgNode): SgNode | null {
+/** The `if` a statement sits under in the same function, and which branch. */
+function enclosingIfCondition(node: SgNode): Guard | null {
 	for (const ancestor of node.ancestors()) {
 		if (FUNCTION_KINDS.has(String(ancestor.kind()))) return null;
-		if (ancestor.kind() === "if_statement") return ancestor.field("condition");
+		if (ancestor.kind() !== "if_statement") continue;
+		const condition = ancestor.field("condition");
+		if (!condition) return null;
+		const otherwise = ancestor.field("alternative");
+		const inElse =
+			otherwise !== null &&
+			node.range().start.index >= otherwise.range().start.index &&
+			node.range().end.index <= otherwise.range().end.index;
+		return { condition, arm: inElse ? "else" : "then" };
 	}
 	return null;
 }
@@ -260,6 +296,21 @@ function ruleB(root: SgNode): Hit[] {
 					: "a local clean result",
 		});
 	}
+	// The findings builder with no finding is a clean result by another name.
+	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
+		if (call.field("function")?.text() !== "findingsResult") continue;
+		const first =
+			call
+				.field("arguments")
+				?.children()
+				.find((c) => c.isNamed()) ?? null;
+		if (isEmptyArray(first))
+			hits.push({
+				lineIndex: call.range().start.line,
+				rule: "B",
+				why: "findingsResult with no finding is a local clean result",
+			});
+	}
 	return hits;
 }
 
@@ -278,12 +329,114 @@ function statusLiterals(node: SgNode | null): string[] | undefined {
 	return literal === undefined ? undefined : [literal];
 }
 
-/** The `finishParsedRun` argument objects, plus the hits on the call forms. */
-function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
+/** The owner's producer and the two functions that build its reading. */
+const READERS = new Set(["parseToolRun", "readReport"]);
+const OWNER_NAMES = new Set(["finishParsedRun", ...READERS]);
+/** The owner module, as a runner imports it. */
+const OWNER_MODULE = /(?:^|\/)tool-failure(?:\.js)?$/;
+
+/**
+ * Whether `name` is bound, everywhere in the function enclosing `from`, only
+ * by `const name = [await] parseToolRun(...)` or `readReport(...)`: the one
+ * binding whose `.report` the owner computed. A parameter, a `let`, a
+ * destructuring, or any other initializer is not.
+ */
+function boundToReader(name: string, from: SgNode): boolean {
+	const scope = enclosingFunction(from);
+	if (!scope) return false;
+	let bindings = 0;
+	for (const id of scope.findAll({ rule: { kind: "identifier" } })) {
+		if (id.text() !== name) continue;
+		const parent = id.parent();
+		if (!parent) continue;
+		const kind = String(parent.kind());
+		if (kind === "variable_declarator") {
+			if (parent.field("name")?.id() !== id.id()) continue;
+			bindings += 1;
+			const declaration = parent.parent();
+			const isConst =
+				declaration?.kind() === "lexical_declaration" &&
+				declaration.children()[0]?.text() === "const";
+			let value = unwrap(parent.field("value"));
+			if (value?.kind() === "await_expression")
+				value = unwrap(value.children().find((c) => c.isNamed()) ?? null);
+			const callee =
+				value?.kind() === "call_expression" ? value.field("function") : null;
+			if (
+				!isConst ||
+				callee?.kind() !== "identifier" ||
+				!READERS.has(callee.text())
+			)
+				return false;
+		} else if (
+			kind === "required_parameter" ||
+			kind === "optional_parameter" ||
+			kind === "shorthand_property_identifier_pattern" ||
+			kind === "pair_pattern" ||
+			kind === "array_pattern" ||
+			kind === "assignment_expression"
+		)
+			return false;
+	}
+	return bindings === 1;
+}
+
+/** The owner's names, imported anywhere but plainly from the owner module. */
+function importHits(root: SgNode): Hit[] {
 	const hits: Hit[] = [];
+	for (const statement of root.findAll({
+		rule: { kind: "import_statement" },
+	})) {
+		const source = literalOf(statement.field("source"));
+		const fromOwner = source !== undefined && OWNER_MODULE.test(source);
+		const line = statement.range().start.line;
+		if (
+			fromOwner &&
+			statement.findAll({ rule: { kind: "namespace_import" } }).length > 0
+		)
+			hits.push({
+				lineIndex: line,
+				rule: "C",
+				why: "a namespace import of the owner (`* as x`): the census reads only a plain call of its exported names",
+			});
+		for (const specifier of statement.findAll({
+			rule: { kind: "import_specifier" },
+		})) {
+			const imported = specifier.field("name")?.text() ?? "";
+			const local = specifier.field("alias")?.text();
+			if (!OWNER_NAMES.has(imported) && !OWNER_NAMES.has(local ?? "")) continue;
+			if (!fromOwner)
+				hits.push({
+					lineIndex: line,
+					rule: "C",
+					why: `\`${imported}\` imported from a module other than the owner`,
+				});
+			else if (local !== undefined && local !== imported)
+				hits.push({
+					lineIndex: line,
+					rule: "C",
+					why: `\`${imported}\` imported under another name (\`${local}\`)`,
+				});
+		}
+	}
+	return hits;
+}
+
+/**
+ * The `finishParsedRun` calls, plus the hits on every other spelling. Admitted:
+ * a plain call of the owner's exported name with an object literal that states
+ * `statusIsVerdict: true` and/or `report: <run>.report`, where `<run>` is the
+ * one `const` bound to a plain `parseToolRun` or `readReport` call. Every other
+ * form is a hit (#6205 F2, F15: a constant, a literal, `undefined`, a ternary,
+ * an alias, a namespace import all read as admitted before).
+ */
+function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
+	const hits: Hit[] = importHits(root);
 	let statusVerdict = false;
 	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
-		if (call.field("function")?.text() !== "finishParsedRun") continue;
+		const callee = call.field("function");
+		if (callee?.kind() !== "identifier" || callee.text() !== "finishParsedRun")
+			continue;
 		const args = call.field("arguments");
 		const first = args?.children().find((c) => c.isNamed()) ?? null;
 		const line = call.range().start.line;
@@ -304,7 +457,8 @@ function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
 			});
 			continue;
 		}
-		if (entries.values.has("statusIsVerdict")) {
+		const verdictKey = entries.values.has("statusIsVerdict");
+		if (verdictKey) {
 			const literal = unwrap(entries.values.get("statusIsVerdict") ?? null);
 			if (literal?.kind() === "true") statusVerdict = true;
 			else
@@ -313,17 +467,32 @@ function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
 					rule: "C",
 					why: "statusIsVerdict is not the literal true",
 				});
-			continue;
 		}
-		if (!entries.values.has("unreadable"))
+		if (entries.values.has("report")) {
+			const value = entries.values.get("report") ?? null;
+			const object =
+				value?.kind() === "member_expression" &&
+				value.field("property")?.text() === "report"
+					? value.field("object")
+					: null;
+			if (
+				object?.kind() !== "identifier" ||
+				!boundToReader(object.text(), call)
+			)
+				hits.push({
+					lineIndex: line,
+					rule: "C",
+					why: "`report` is not `<run>.report` of the one const bound to a plain parseToolRun or readReport call",
+				});
+		} else if (!verdictKey)
 			hits.push({
 				lineIndex: line,
 				rule: "C",
-				why: "finishParsedRun states neither `unreadable` nor `statusIsVerdict`: exit 0 plus an unread report reads clean",
+				why: "finishParsedRun states neither `report` nor `statusIsVerdict`: the reading falls back to the bytes",
 			});
 	}
 	for (const id of root.findAll({ rule: { kind: "identifier" } })) {
-		if (id.text() !== "finishParsedRun") continue;
+		if (!OWNER_NAMES.has(id.text())) continue;
 		const parent = id.parent();
 		if (!parent) continue;
 		if (
@@ -340,7 +509,7 @@ function ruleC(root: SgNode): { hits: Hit[]; statusVerdict: boolean } {
 		hits.push({
 			lineIndex: id.range().start.line,
 			rule: "C",
-			why: "finishParsedRun is named where the census cannot see its call (an alias)",
+			why: `${id.text()} is named where the census cannot see its call (an alias)`,
 		});
 	}
 	return { hits, statusVerdict };
@@ -374,7 +543,7 @@ const SILENT =
 const ONLY_NONZERO =
 	"reached only at a nonzero exit (the exit-0 run returned above through finishParsedRun), where the verdict is the findings";
 const READ_JSON =
-	"an empty list from a report that WAS read (a JSON array or object the parser recognised, holding nothing) or from output that is empty; anything else in the same expression answers null";
+	"an empty list from a report that WAS read (a JSON array or object the parser recognised, holding nothing); anything else in the same expression answers null, and blank output never reaches the parser (readReport reads it as no report)";
 const EXIT0_PARSE_ERROR =
 	"php -l prints `Parse error:` only for a broken file and its clean run prints a banner (fixture php-lint/real); the runner is a statusIsVerdict row, so output without the pattern at exit 0 is clean by its contract";
 const PS_EMPTY =
@@ -383,19 +552,10 @@ const PS_CLEAN =
 	"reached only after the exit-0 empty-stdout and unreadable-stdout checks above, with a report that parsed to nothing";
 const SIBLING =
 	"cue vet reported real errors, none in the touched file: a verdict about this file read from a report that WAS parsed (the F1 tradeoff)";
-const CLIPPY_SILENT =
-	"cargo clippy -q prints nothing on a clean run; exit 0 with no output on either stream is the silent-on-clean form, and any output goes on to the parser";
-const SPOT_NO_FILE =
-	"no XML file after a run that exited 0 or 1: spotbugs writes the file whenever it ran, and an absent report after a clean exit is read as nothing to report (pinned by classifyRunOutcome `reportMissing`, run-outcome.test.ts); a present file that is no BugCollection document is report-unreadable";
 const GOLANGCI =
 	"a golangci-lint report always carries `Issues`; the key present and null/empty is a clean run (the parser answers null when the key is absent)";
 const TRIVY =
 	"trivy leaves `Results` out when it found nothing, and prints `SchemaVersion` either way: the key present is the report, its absence answers null";
-const STYLE_TERN =
-	"an exit-0 run whose output is neither a JSON report nor empty answers null; the empty arm is empty output only";
-
-const PYRIGHT_EMPTY =
-	"the empty-stdout branch only: pyright's clean run prints a JSON document (fixture pyright/real) and takes the parsed path, so an empty stdout at exit 0 is the silent form, and stderr chatter beside it is unreadable";
 
 const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/cpp-check.ts#getGccLikeCandidates:6f248448":
@@ -412,7 +572,7 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c": NOT_CLI,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": NOT_CLI,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": NOT_CLI,
-	"clients/dispatch/runners/oxlint.ts#oxlintRunner:d7f09c44": READ_JSON,
+	"clients/dispatch/runners/oxlint.ts#oxlintRunner:5107cf7c": READ_JSON,
 	"clients/dispatch/runners/php-lint.ts#parsePhpLintOutput:126728ae":
 		EXIT0_PARSE_ERROR,
 	"clients/dispatch/runners/php-lint.ts#parsePhpLintOutput:6f248448":
@@ -423,13 +583,8 @@ const EXEMPT: Record<string, string> = {
 		PS_EMPTY,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:b6ef8b0b":
 		PS_CLEAN,
-	"clients/dispatch/runners/pyright.ts#pyrightRunner:c44ea2b3": PYRIGHT_EMPTY,
-	"clients/dispatch/runners/ruff.ts#ruffRunner:357c319d": READ_JSON,
-	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:b6ef8b0b":
-		CLIPPY_SILENT,
+	"clients/dispatch/runners/ruff.ts#ruffRunner:5107cf7c": READ_JSON,
 	"clients/dispatch/runners/shfmt.ts#shfmtRunner:5ca645ec": SILENT,
-	"clients/dispatch/runners/spotbugs.ts#spotbugsRunner:b6ef8b0b": SPOT_NO_FILE,
-	"clients/dispatch/runners/stylelint.ts#stylelintRunner:d4f25173": STYLE_TERN,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:b6ef8b0b": NOT_CLI,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:b6ef8b0b~2":
 		NOT_CLI,
@@ -492,7 +647,7 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				scannedCount: scanned,
 				minScanned: 60,
 				remediation:
-					"end the runner in `finishParsedRun` with the parser's `unreadable` answer (a parser returns `null` for output that is no report, `[]` only for a report that holds nothing), or `statusIsVerdict: true` plus a row in tests/helpers/status-verdict-runners.ts when its exit status is its verdict; an empty report returned for empty input must be guarded by a test of the raw output alone",
+					"end the runner in `finishParsedRun` with `report: run.report`, where `run` is the const bound to `parseToolRun` or `readReport` (a parser returns `null` for output that is no report, `[]` only for a report that holds nothing), or `statusIsVerdict: true` plus a row in tests/helpers/status-verdict-runners.ts when its exit status is its verdict; an empty report returned for empty input must be guarded by a test of the raw output alone",
 			});
 			expect(audit.problems).toEqual([]);
 		},
@@ -523,6 +678,10 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			`export function parse(raw: string) {\n${body}\n}\n`;
 		const finish = (arg: string) =>
 			`import { finishParsedRun } from "./utils/tool-failure.js";\nexport const r = (x) => finishParsedRun(${arg});\n`;
+		/** A runner body: `bind` declares `run`, then the call states `report`. */
+		const runner = (bind: string, report: string, imports = "") =>
+			`import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";\n${imports}export async function go(x) {\n${bind}\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: ${report} });\n}\n`;
+		const plain = `const run = parseToolRun("x", { result: x }, () => null);`;
 
 		it.each([
 			[
@@ -633,6 +792,81 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				"an alias of the producer",
 				`import { finishParsedRun } from "./utils/tool-failure.js";\nconst done = finishParsedRun;\nexport const r = (x) => done({ tool: "x" });`,
 			],
+			// #6205 F2/F15: each spelling below was admitted, and each is a clean
+			// verdict on a report nobody read.
+			["a report of false", runner(plain, "false")],
+			["a report of undefined", runner(plain, "undefined")],
+			["a report through a constant", runner(`const U = undefined;`, "U")],
+			[
+				"a report under a ternary",
+				runner(plain, "ok ? run.report : undefined"),
+			],
+			[
+				"a report of an object literal",
+				runner(`const fake = { report: { kind: "nothing" } };`, "fake.report"),
+			],
+			[
+				"a report of a let binding",
+				runner(
+					`let run = parseToolRun("x", { result: x }, () => null);`,
+					"run.report",
+				),
+			],
+			[
+				"a report of a rebound const",
+				runner(`const run = other(x);`, "run.report"),
+			],
+			[
+				"a report of a destructured binding",
+				runner(`const { run } = wrap(x);`, "run.report"),
+			],
+			[
+				"a report of a parameter",
+				`import { finishParsedRun } from "./utils/tool-failure.js";\nexport function go(x, run) {\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: run.report });\n}\n`,
+			],
+			[
+				"a renamed producer import",
+				`import { finishParsedRun as done } from "./utils/tool-failure.js";\nexport const r = (x) => done({ tool: "x" });`,
+			],
+			[
+				"a namespace import of the owner",
+				`import * as tf from "./utils/tool-failure.js";\nexport const r = (x) => tf.finishParsedRun({ tool: "x" });`,
+			],
+			[
+				"a renamed reader import",
+				`import { finishParsedRun, parseToolRun as p } from "./utils/tool-failure.js";\nexport async function go(x) {\nconst run = p("x", { result: x }, () => []);\nreturn finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], report: run.report });\n}\n`,
+			],
+			[
+				"the producer from another module",
+				`import { finishParsedRun } from "./elsewhere.js";\nexport const r = (x) => finishParsedRun({ tool: "x", statusIsVerdict: true });`,
+			],
+		])("refuses %s", (_name, source) => {
+			expect(hitsOf(source).length).toBeGreaterThan(0);
+		});
+
+		// #6205 F14/F17 and the findings builder: three spellings the first
+		// census admitted.
+		it.each([
+			[
+				"an empty report on NON-empty input",
+				wrapFn(`if (raw.trim()) return [];\nreturn null;`),
+			],
+			[
+				"an empty ternary arm on NON-empty input",
+				`export const parse = (raw: string) => !raw.trim() ? null : [];\n`,
+			],
+			[
+				"an else branch of an empty-input test",
+				wrapFn(`if (!raw) { return null; } else { return []; }`),
+			],
+			[
+				"an escaped clean status",
+				`export const r = { status: "succ\\u0065eded", diagnostics: [], semantic: "none" };`,
+			],
+			[
+				"the findings builder with no finding",
+				`export const r = findingsResult([], { semantic: "none" });`,
+			],
 		])("refuses %s", (_name, source) => {
 			expect(hitsOf(source).length).toBeGreaterThan(0);
 		});
@@ -669,10 +903,26 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				"a succeeded result with findings",
 				`export const r = { status: "succeeded", diagnostics, semantic: "warning" };`,
 			],
+			["the owner's reading of a parseToolRun", runner(plain, "run.report")],
 			[
-				"the parser's own unreadable answer",
-				finish(
-					`{ tool: "x", ctx: x, result: x, diagnostics: d, unreadable: run.unreadable }`,
+				"the owner's reading through await",
+				runner(
+					`const run = await parseToolRun("x", { result: x }, () => null);`,
+					"run.report",
+				),
+			],
+			[
+				"the owner's reading of a readReport",
+				runner(
+					`const read = readReport(x, () => null);`,
+					"read.report",
+					'import { readReport } from "./utils/tool-failure.js";\n',
+				),
+			],
+			[
+				"an empty report in the else branch of a NON-empty test",
+				wrapFn(
+					`if (raw.trim()) { return JSON.parse(raw); } else { return []; }`,
 				),
 			],
 			[

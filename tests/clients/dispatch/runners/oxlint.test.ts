@@ -908,11 +908,13 @@ describe("oxlint runner", () => {
 				JSON.stringify({ devDependencies: { "vite-plus": "^0.1.0" } }),
 			);
 
-			// vp is not installed (the ladder answers null): oxlint runs, clean.
+			// vp is not installed (the ladder answers null): oxlint runs, clean
+			// (its clean report, fixture oxlint/real; an empty stdout is no
+			// report, #6205 F11).
 			safeSpawnAsync.mockResolvedValueOnce({
 				error: null,
 				status: 0,
-				stdout: "",
+				stdout: '{ "diagnostics": [], "number_of_files": 1 }',
 				stderr: "",
 			});
 
@@ -1012,11 +1014,12 @@ describe("oxlint runner", () => {
 			process.env.HOME = fakeHome;
 			process.env.USERPROFILE = fakeHome;
 
-			// The ladder answers null for vp, then oxlint runs (clean).
+			// The ladder answers null for vp, then oxlint runs (its clean report,
+			// fixture oxlint/real).
 			safeSpawnAsync.mockResolvedValueOnce({
 				error: null,
 				status: 0,
-				stdout: "",
+				stdout: '{ "diagnostics": [], "number_of_files": 1 }',
 				stderr: "",
 			});
 
@@ -1210,7 +1213,9 @@ describe("oxlint runner", () => {
 
 			expect(result.status).toBe("failed");
 			expect(result.skipReason).toBeUndefined();
-			expect(result.diagnostics[0]?.message).toContain("could not be parsed");
+			// #6205: a well-formed report with no entry beside an error exit is the
+			// owner's `nothing` reading, a parse error at a nonzero exit.
+			expect(result.diagnostics[0]?.message).toContain("named no finding");
 			expect(logLatency).toHaveBeenCalledWith(
 				expect.objectContaining({
 					phase: "degradation_ledger",

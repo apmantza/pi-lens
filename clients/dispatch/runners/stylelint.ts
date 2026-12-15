@@ -13,7 +13,7 @@ import type {
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -114,6 +114,7 @@ function parseStylelintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	try {
 		const results: StylelintResult[] = JSON.parse(raw);
@@ -126,8 +127,10 @@ function parseStylelintJson(
 			if (
 				result.source &&
 				!pathsEqual(path.resolve(cwd, result.source), absTarget)
-			)
+			) {
+				if (result.warnings?.length) sink?.otherFile();
 				continue;
+			}
 			for (const w of result.warnings) {
 				const severity = w.severity === "error" ? "error" : "warning";
 				const fixable = STYLELINT_FIXABLE_RULES.has(w.rule);
@@ -193,15 +196,10 @@ const stylelintRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"stylelint",
 			{ result, output: raw, exitCodes: STYLELINT_EXIT_CODES },
-			// `stylelintReport` is empty when neither stream opens a JSON array. A
-			// nonzero exit with nothing else was skipped above; an exit-0 run that
-			// printed something else is no report (#5258), not a clean one.
-			(out) =>
-				out
-					? parseStylelintJson(out, ctx.filePath, cwd)
-					: (result.stdout ?? "").concat(result.stderr ?? "").trim()
-						? null
-						: [],
+			// `stylelintReport` is empty when neither stream opens a JSON array:
+			// stylelint prints a report on every run (fixture stylelint/real, clean
+			// run on stderr), so that is no report (#5258, #6205), never a clean one.
+			(out, sink) => parseStylelintJson(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -211,7 +209,7 @@ const stylelintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

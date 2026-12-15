@@ -272,13 +272,19 @@ describe("actionlintRunner.run", () => {
 		expect(result.diagnostics[0].line).toBe(1);
 	});
 
-	it("returns succeeded on empty output with zero exit", async () => {
+	// #6205 F11: actionlint prints `[]` for a clean workflow (fixture
+	// actionlint/real, clean run), so a run that printed nothing wrote no report.
+	// It read as a clean file.
+	it("reads empty output with zero exit as not checked, and its empty report as clean", async () => {
 		safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
 		const runner = (
 			await import("../../../../clients/dispatch/runners/actionlint.js")
 		).default;
 		const ctx = makeCtx("/repo/.github/workflows/ci.yml");
 		const result = await runner.run(ctx as never);
-		expect(result.status).toBe("succeeded");
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
+		safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "[]\n", stderr: "" });
+		expect((await runner.run(ctx as never)).status).toBe("succeeded");
 	});
 });

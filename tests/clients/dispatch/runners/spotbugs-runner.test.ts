@@ -148,6 +148,28 @@ describe("spotbugs runner — cache + skip (#133)", () => {
 		}
 	});
 
+	// #6205 F6: SpotBugs writes its `-output` file on every run that analysed
+	// the tree, an empty BugCollection when clean. A run that left no file at
+	// exit 0 or 1 wrote no report; it was answered clean.
+	it.each([0, 1])(
+		"reads no output file at exit %i as report-missing, not clean",
+		async (status) => {
+			try {
+				safeSpawnAsync.mockImplementation(async () => ({
+					error: null,
+					status,
+					stdout: "",
+					stderr: "",
+				}));
+				const res = await run(env.tmpDir);
+				expect(res.status).toBe("skipped");
+				expect(res.skipFault).toBe("report-missing");
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
 	it("returns cached diagnostics without re-invoking SpotBugs when .class tree is unchanged", async () => {
 		try {
 			const mod =

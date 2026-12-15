@@ -397,6 +397,32 @@ const CELLS: Cell[] = [
 		},
 	},
 	{
+		// #6205 F11: a tool that prints a report on every run (eslint's
+		// document, ruff's `[]`, biome's JSON) and printed nothing wrote no
+		// report. Six JSON runners read it as a clean file.
+		name: "no output (exit 0)",
+		expect: "no-verdict",
+		async answer(call, cmd, args, ctx) {
+			return call === "probe"
+				? probeOk(ctx, cmd, args)
+				: { error: null, status: 0, stdout: "", stderr: "" };
+		},
+	},
+	{
+		// #6205 F1/F4: the tool's clean report at the exit code it gives for a
+		// finding. The report names nothing, so it does not explain the failure;
+		// it was read as clean (markdownlint-cli2's `Summary:` line, `[]`).
+		name: "empty report (nonzero exit)",
+		expect: "not-clean",
+		async answer(call, cmd, args, ctx) {
+			if (call === "probe") return probeOk(ctx, cmd, args);
+			return {
+				...cleanRun(ctx.fixture, ctx.workspace),
+				status: ctx.fixture.exitCode,
+			};
+		},
+	},
+	{
 		name: "unanswered (run exhausts its budget)",
 		expect: "no-verdict",
 		async answer(call, cmd, args, ctx) {
@@ -495,10 +521,37 @@ const NOT_APPLICABLE: Readonly<Record<string, string>> = {
 			.filter(([id]) =>
 				listCapturedOutputs().some((c) => c.provenance.runner === id),
 			)
-			.map(([id, reason]) => [
-				`${id}/malformed report (exit 0)`,
-				`exit status is the verdict: ${reason}`,
+			.flatMap(([id, reason]) => [
+				[
+					`${id}/malformed report (exit 0)`,
+					`exit status is the verdict: ${reason}`,
+				],
+				[`${id}/no output (exit 0)`, `exit status is the verdict: ${reason}`],
 			]),
+	),
+	// #6205: derived from each runner's own captured clean run (the fixture
+	// the cells replay), never listed.
+	...Object.fromEntries(
+		[...new Set(listCapturedOutputs().map((c) => c.provenance.runner))]
+			.filter((id) => !(id in STATUS_VERDICT_RUNNERS))
+			.flatMap((id) => {
+				const all = listCapturedOutputs().filter(
+					(c) => c.provenance.runner === id,
+				);
+				const c = all.find((o) => o.caseName === "real") ?? all[0];
+				const rows: [string, string][] = [];
+				if (c?.clean && !c.clean.stdout.trim() && !c.clean.stderr.trim())
+					rows.push([
+						`${id}/no output (exit 0)`,
+						"silent on clean, per its captured clean run (empty stdout and stderr at exit 0): no output IS its clean report",
+					]);
+				if (c && !c.exitCode)
+					rows.push([
+						`${id}/empty report (nonzero exit)`,
+						"its captured finding run exits 0, so there is no nonzero exit to replay the clean report at",
+					]);
+				return rows;
+			}),
 	),
 };
 

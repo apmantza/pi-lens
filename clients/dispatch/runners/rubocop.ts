@@ -24,7 +24,11 @@ import type {
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 interface RubocopOffense {
@@ -60,6 +64,7 @@ function parseRubocopJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
@@ -71,8 +76,10 @@ function parseRubocopJson(
 		for (const file of output.files) {
 			// #3295: `.rubocop.yml` `Include:`/`inherit_from` can widen the run past
 			// the argv, and each result carries its own `path`.
-			if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget))
+			if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget)) {
+				if (file.offenses?.length) sink?.otherFile();
 				continue;
+			}
 			for (const offense of file.offenses) {
 				const severity = SEVERITY_MAP[offense.severity] ?? "warning";
 				diagnostics.push({
@@ -126,7 +133,7 @@ const rubocopRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"rubocop",
 			{ result, exitCodes: { ran: [1, 2] } },
-			(output) => parseRubocopJson(output, ctx.filePath, cwd),
+			(output, sink) => parseRubocopJson(output, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;
@@ -135,7 +142,7 @@ const rubocopRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

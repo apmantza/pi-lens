@@ -137,8 +137,9 @@ const ruffRunner: RunnerDefinition = {
 				const text = parseRuffOutput(output, ctx.filePath, cwd);
 				if (text.length > 0) return text;
 				// #5258: a JSON array holding nothing is clean; output that is neither
-				// a report nor a finding line is no ruff report.
-				return json !== null || !output.trim() ? [] : null;
+				// a report nor a finding line is no ruff report. Blank output never
+				// reaches here: the owner reads it as no report (#6205 F11).
+				return json !== null ? [] : null;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
@@ -148,7 +149,7 @@ const ruffRunner: RunnerDefinition = {
 			ctx,
 			result: checkResult,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

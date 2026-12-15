@@ -28,7 +28,7 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { faultSkip, semanticFor } from "../types.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
+import { finishParsedRun, readReport } from "./utils/tool-failure.js";
 
 const pyrightRunner: RunnerDefinition = {
 	id: "pyright",
@@ -69,55 +69,42 @@ const pyrightRunner: RunnerDefinition = {
 			return faultSkip("did-not-run");
 		}
 
-		const output = (result.stdout || "").trim();
-		if (!output) {
-			// Empty stdout with a nonzero exit and stderr chatter is an unreadable
-			// report of problems, never clean (#1839). The helper turns that into
-			// failed + parse-error. Exit 0 with nothing on either stream stays clean;
-			// exit 0 with only stderr chatter is no JSON report (#5258) and reads as
-			// not checked.
-			return finishParsedRun({
-				tool: "pyright",
-				ctx,
-				result,
-				diagnostics: [],
-			});
-		}
+		// Only a pyright report (an object with its `generalDiagnostics` array)
+		// is read; other JSON, text that is no JSON, and an empty stdout are no
+		// report (#1839, #5258, #6205 F10/F11): pyright prints its JSON document
+		// on every run (fixture pyright/real, clean run), so `finishParsedRun`
+		// reads each of them as a parse error at a nonzero exit and as not
+		// checked (with its record) at exit 0.
+		const read = readReport(result.stdout || "", (out) => {
+			let data: { generalDiagnostics?: unknown } | null;
+			try {
+				data = JSON.parse(out.trim());
+			} catch {
+				logExtension({
+					subsystem: "runner:pyright",
+					message: `JSON parse failed for ${ctx.filePath} — raw output: ${out.trim().slice(0, 200)}`,
+					metadata: { filePath: ctx.filePath },
+				});
+				return null;
+			}
+			if (!Array.isArray(data?.generalDiagnostics)) return null;
+			return parsePyrightOutput(data, ctx.filePath);
+		});
 
-		try {
-			const data = JSON.parse(output);
-			const diagnostics = parsePyrightOutput(data, ctx.filePath);
-
-			return finishParsedRun({
-				tool: "pyright",
-				ctx,
-				result,
-				diagnostics,
-				// Only a pyright report (an object with its `generalDiagnostics`
-				// array) was read; other JSON is no report (#5258).
-				unreadable: !Array.isArray(data?.generalDiagnostics),
-				classify: (diagnostics) => {
-					const hasErrors = diagnostics.some((d) => d.severity === "error");
-					return {
-						status: hasErrors ? "failed" : "succeeded",
-						semantic: hasErrors ? "blocking" : "warning",
-					};
-				},
-			});
-			// pi-lens-ignore: missing-error-propagation
-		} catch {
-			logExtension({
-				subsystem: "runner:pyright",
-				message: `JSON parse failed for ${ctx.filePath} — raw output: ${output.slice(0, 200)}`,
-				metadata: { filePath: ctx.filePath },
-			});
-			return {
-				status: "failed",
-				diagnostics: [],
-				semantic: "none",
-				rawOutput: output.slice(0, 500),
-			};
-		}
+		return finishParsedRun({
+			tool: "pyright",
+			ctx,
+			result,
+			diagnostics: read.diagnostics,
+			report: read.report,
+			classify: (diagnostics) => {
+				const hasErrors = diagnostics.some((d) => d.severity === "error");
+				return {
+					status: hasErrors ? "failed" : "succeeded",
+					semantic: hasErrors ? "blocking" : "warning",
+				};
+			},
+		});
 	},
 };
 

@@ -706,7 +706,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/ast-grep-literal-anchors.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 2,
 		"clients/dispatch/runners/cue-vet.ts": 2,
-		"clients/dispatch/runners/go-vet.ts": 2,
+		"clients/dispatch/runners/go-vet.ts": 1,
 		"clients/dispatch/runners/golangci-lint.ts": 1,
 		"clients/dispatch/runners/helm-lint.ts": 1,
 		"clients/dispatch/runners/helm-render.ts": 3,
@@ -2076,7 +2076,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/pending-runner-findings.ts": 1,
 		"clients/dispatch/runners/actionlint.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 11,
-		"clients/dispatch/runners/biome-check.ts": 7,
+		"clients/dispatch/runners/biome-check.ts": 6,
 		"clients/dispatch/runners/cpp-check.ts": 2,
 		"clients/dispatch/runners/cue-vet.ts": 4,
 		// 6 -> 5 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
@@ -2102,7 +2102,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/lsp.ts": 11,
 		// 4 -> 3 (#5413): the local cooldown skip moved to the dispatcher.
 		"clients/dispatch/runners/markdownlint.ts": 1,
-		"clients/dispatch/runners/oxlint.ts": 9,
+		"clients/dispatch/runners/oxlint.ts": 8,
 		"clients/dispatch/runners/php-lint.ts": 1,
 		// 1 -> 4 (#5594): the `dump-parameters` spawn's exit `status`, read three
 		// ways before the overlay is built; the spawn-result field, the same sense
@@ -2111,15 +2111,15 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 4 -> 3 (#5411): the plain skip leaves; `finishParsedRun` owns that verdict.
 		"clients/dispatch/runners/prisma-validate.ts": 2,
 		"clients/dispatch/runners/psscriptanalyzer.ts": 9,
-		"clients/dispatch/runners/pyright.ts": 2,
-		"clients/dispatch/runners/rust-clippy.ts": 8,
+		"clients/dispatch/runners/pyright.ts": 1,
+		"clients/dispatch/runners/rust-clippy.ts": 6,
 		// 4 -> 5 (#3968): one more skip branch (`covered-by-primary`) beside the
 		// existing skipped/no-cmd returns — the same `status:` member sense.
 		"clients/dispatch/runners/shellcheck.ts": 2,
 		"clients/dispatch/runners/shfmt.ts": 4,
 		// 3 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/spellcheck.ts": 1,
-		"clients/dispatch/runners/spotbugs.ts": 6,
+		"clients/dispatch/runners/spotbugs.ts": 7,
 		"clients/dispatch/runners/sqlfluff.ts": 1,
 		// 3 -> 1 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		// 5 -> 4 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
@@ -2142,7 +2142,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.
-		"clients/dispatch/runners/utils/tool-failure.ts": 22,
+		"clients/dispatch/runners/utils/tool-failure.ts": 23,
 		// 4 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/zig-check.ts": 1,
 		// 5 -> 6 (#4484 r2): `reachedNoVerdict` reads the runner result's status.

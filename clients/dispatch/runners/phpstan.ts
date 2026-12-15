@@ -505,7 +505,7 @@ const phpstanRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 		return anchored.kind === "unapplied"

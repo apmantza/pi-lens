@@ -27,7 +27,11 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /** Every `golangci-lint run` output format except json (2.14.0 `run --help`). */
@@ -103,6 +107,7 @@ function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
@@ -128,9 +133,12 @@ function parseGolangciJson(
 		// `path_relativity.go:43`), so the spelling is relative to the child's
 		// base path — the `cwd` we spawned it in — and `path.resolve` with no
 		// base resolved it against the EXTENSION's cwd instead.
-		return output.Issues.filter((issue) =>
-			pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
-		).map((issue) => {
+		return output.Issues.filter((issue) => {
+			if (pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile))
+				return true;
+			sink?.otherFile();
+			return false;
+		}).map((issue) => {
 			const severity = issue.Severity === "error" ? "error" : "warning";
 			// golangci-lint's JSON output emits a Replacement object per
 			// issue when `golangci-lint run --fix` would deterministically
@@ -219,7 +227,7 @@ const golangciRunner: RunnerDefinition = {
 				// EXIT TABLE (golangci-lint v2 docs https://golangci-lint.run/docs/welcome/quick-start/; 2.14.0 exits 1 on findings and 3 on an unknown flag): 0 clean; 1 findings; 2 error; 3 error; 4 error; 5 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2, 3, 4, 5] },
 			},
-			(raw) => parseGolangciJson(raw, ctx.filePath, cwd),
+			(raw, sink) => parseGolangciJson(raw, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -228,7 +236,7 @@ const golangciRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
-			unreadable: parsed.unreadable,
+			report: parsed.report,
 		});
 	},
 };

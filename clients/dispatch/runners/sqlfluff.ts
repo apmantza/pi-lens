@@ -13,7 +13,7 @@ import type {
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
 // sqlfluff exit codes (its CLI docs): 0 = clean, 1 = violations found, 2 = a
@@ -100,6 +100,7 @@ function parseSqlfluffOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
@@ -124,8 +125,10 @@ function parseSqlfluffOutput(
 			if (
 				item.filepath &&
 				!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
-			)
+			) {
+				if (item.violations?.length) sink?.otherFile();
 				continue;
+			}
 			for (const v of item.violations ?? []) {
 				if (!v.description) continue;
 				const code = v.code ?? "SQL";
@@ -205,7 +208,7 @@ const sqlfluffRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"sqlfluff",
 			{ result, exitCodes: SQLFLUFF_EXIT_CODES },
-			(out) => parseSqlfluffOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseSqlfluffOutput(out, ctx.filePath, cwd, sink),
 			{ parseOutput: result.stdout ?? "" },
 		);
 		if (run.skipped) return run.skipped;
@@ -216,7 +219,7 @@ const sqlfluffRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

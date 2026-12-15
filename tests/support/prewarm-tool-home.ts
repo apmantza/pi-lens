@@ -19,7 +19,9 @@ export default function prewarmToolHome(): void {
 	} catch {
 		// keyless template still works; it just never invalidates on dep bumps
 	}
-	const template = path.join(os.tmpdir(), `pi-lens-test-tools-${lockKey}`);
+	// `v2` (#6205): the shim's bytes changed, and a template built before that
+	// must not be handed out for its remaining TTL.
+	const template = path.join(os.tmpdir(), `pi-lens-test-tools-v2-${lockKey}`);
 	const probeCache = path.join(template, "probe-cache.json");
 
 	try {
@@ -37,11 +39,15 @@ export default function prewarmToolHome(): void {
 		"bin",
 		process.platform === "win32" ? "oxlint.cmd" : "oxlint",
 	);
+	// The shim answers what a clean oxlint run prints, its JSON report (fixture
+	// oxlint/real, clean run). Empty output is no oxlint report (#6205 F11), so
+	// a silent shim would read as an unchecked file in every test that meets it.
+	const cleanReport = '{ "diagnostics": [], "number_of_files": 1 }';
 	fs.writeFileSync(
 		shim,
 		process.platform === "win32"
-			? "@echo off\r\nexit /b 0\r\n"
-			: "#!/bin/sh\nexit 0\n",
+			? `@echo off\r\necho ${cleanReport}\r\nexit /b 0\r\n`
+			: `#!/bin/sh\necho '${cleanReport}'\nexit 0\n`,
 		{ mode: 0o750 },
 	);
 	const stat = fs.statSync(shim);

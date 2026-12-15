@@ -11,7 +11,11 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
@@ -113,6 +117,7 @@ function parseSwiftLintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	if (!raw.trim()) return diagnostics;
@@ -135,8 +140,10 @@ function parseSwiftLintOutput(
 		for (const item of parsed) {
 			if (!item.reason) continue;
 			// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+				sink?.otherFile();
 				continue;
+			}
 
 			const severityMap: Record<string, "error" | "warning" | "info"> = {
 				error: "error",
@@ -207,7 +214,7 @@ const swiftlintRunner: RunnerDefinition = {
 				// error (failed/parser_error), never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseSwiftLintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseSwiftLintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -216,7 +223,7 @@ const swiftlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

@@ -35,7 +35,11 @@ import {
 } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -61,6 +65,7 @@ function parseTyposOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	// A line that parsed as a JSON object is a typos record, whatever file it
@@ -98,8 +103,13 @@ function parseTyposOutput(
 			if (!parsed.typo || !parsed.line_num) continue;
 			// #3295: every typos JSONL record names its own `path`; a `typos.toml`
 			// `files.extend-exclude` or a directory argv makes that a second file.
-			if (parsed.path && !pathsEqual(path.resolve(cwd, parsed.path), absTarget))
+			if (
+				parsed.path &&
+				!pathsEqual(path.resolve(cwd, parsed.path), absTarget)
+			) {
+				sink?.otherFile();
 				continue;
+			}
 
 			const corrections = parsed.corrections?.join(", ") || "no suggestions";
 			const message = `Typo: "${parsed.typo}" → ${corrections}`;
@@ -161,8 +171,13 @@ const spellcheckRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"spellcheck",
 			{ result, exitCodes: TYPOS_EXIT_CODES },
-			(out) => parseTyposOutput(out, ctx.filePath, cwd),
-			{ parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}` },
+			(out, sink) => parseTyposOutput(out, ctx.filePath, cwd, sink),
+			// typos prints nothing for a clean file (fixture spellcheck/real,
+			// clean run).
+			{
+				parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+				silentWhenClean: true,
+			},
 		);
 		if (run.skipped) return run.skipped;
 
@@ -171,7 +186,7 @@ const spellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

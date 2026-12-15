@@ -188,10 +188,17 @@ describe("JSON/text runner outcome seam (#1816)", () => {
 		);
 	});
 
+	// ktlint's own clean report is an empty JSON array (fixture ktlint/real,
+	// clean run), so an empty stdout is no clean run (#6205 F11); php-lint's
+	// exit status is its verdict, so its clean run is whatever it printed.
+	const CLEAN_REPORT = { ktlint: "[\n]\n", "php-lint": "" };
 	for (const tool of ["ktlint", "php-lint"] as const) {
 		it.each([
-			["status 0 clean", { status: 0, stdout: "", stderr: "" }],
-			["status 0 stderr noise", { status: 0, stdout: "", stderr: "banner" }],
+			["status 0 clean", { status: 0, stdout: CLEAN_REPORT[tool], stderr: "" }],
+			[
+				"status 0 stderr noise",
+				{ status: 0, stdout: CLEAN_REPORT[tool], stderr: "banner" },
+			],
 		])(`${tool}: %s stays clean`, async (_name, result) => {
 			const observed = await dispatchOutcome(tool, { error: null, ...result });
 			expect(observed.status).toBe("succeeded");

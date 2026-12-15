@@ -400,16 +400,21 @@ describe("one run-outcome verdict (#5411)", () => {
 		});
 
 		// Recurrence (#5426 review F3): the stderr fallback is for a FAILING tool.
-		// A tool that exits 0 and prints its notes on stderr is clean; without the
-		// exit-0 guard in the stream choice, ruff's text fallback read a stderr
-		// line as a finding on a clean file.
-		it("ruff exit 0 with empty stdout stays clean beside stderr text", async () => {
+		// Without the exit-0 guard in the stream choice, ruff's text fallback read
+		// a stderr line as a finding on an exit-0 run. ruff prints `[]` for a
+		// clean file (fixture ruff-lint/real), so an empty stdout is no report
+		// either (#6205 F11): not checked, and still no finding from stderr.
+		it("ruff exit 0 with empty stdout reads no finding from stderr text", async () => {
 			const result = await runTool("ruff", {
 				status: 0,
 				stdout: "",
 				stderr: "sample.py:1:8: F401 `os` imported but unused\n",
 			});
-			expect(result).toMatchObject({ status: "succeeded", diagnostics: [] });
+			expect(result).toMatchObject({
+				status: "skipped",
+				skipFault: "report-unreadable",
+				diagnostics: [],
+			});
 		});
 	});
 });

@@ -43,7 +43,11 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // EXIT TABLE (ShellCheck v0.11.0 documents these codes, pinned at
@@ -76,6 +80,7 @@ function parseShellcheckOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -114,8 +119,10 @@ function parseShellcheckOutput(
 
 		for (const item of parsed) {
 			if (!item.message || !item.line) continue;
-			if (!item.file || !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (!item.file || !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+				sink?.otherFile();
 				continue;
+			}
 
 			// Map shellcheck levels to our severity
 			const severityMap: Record<string, "error" | "warning" | "info"> = {
@@ -245,7 +252,7 @@ const shellcheckRunner: RunnerDefinition = {
 		const parsed = parseToolRun(
 			"shellcheck",
 			{ result, exitCodes: SHELLCHECK_EXIT_CODES },
-			(output) => parseShellcheckOutput(output, ctx.filePath, cwd),
+			(output, sink) => parseShellcheckOutput(output, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -255,7 +262,7 @@ const shellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
-			unreadable: parsed.unreadable,
+			report: parsed.report,
 		});
 	},
 };

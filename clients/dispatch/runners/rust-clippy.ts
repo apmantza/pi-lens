@@ -114,11 +114,12 @@ const rustClippyRunner: RunnerDefinition = {
 			},
 		);
 
+		// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
+		// print its JSON stream on every run, a clean one included (`compiler-
+		// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
+		// exit 0 with nothing printed is no report and goes to the unparsable arm
+		// below. It was read as a clean file.
 		const raw = stripAnsi(result.stdout + result.stderr);
-
-		if (result.status === 0 && !raw.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
 
 		// Parse JSON output. span.file is relative to the package root, so pass
 		// the cargo dir to resolve diagnostics to absolute paths for filtering.

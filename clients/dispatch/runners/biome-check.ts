@@ -29,7 +29,11 @@ import { faultResult, faultSkip, skipped } from "../types.js";
 
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	readReport,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 interface BiomeDiagnostic {
@@ -101,10 +105,16 @@ export function parseBiomeJson(
 	filePath: string,
 	cwd: string,
 	fixKindByRule?: ReadonlyMap<string, BiomeFixKind>,
+	sink?: ReportSink,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
 		const result = JSON.parse(raw);
-		const diagnostics: BiomeDiagnostic[] = result.diagnostics || [];
+		// #6205 F3: every biome report carries its `diagnostics` array (fixture
+		// biome-check-json/real, clean run); other JSON (`{}`, `[]`, `123`) is
+		// no biome report, never an empty one.
+		if (!Array.isArray(result?.diagnostics))
+			return { diagnostics: [], parseError: "no `diagnostics` array" };
+		const diagnostics: BiomeDiagnostic[] = result.diagnostics;
 		const autofix = getAutofixCapability("biome");
 		const absTarget = path.resolve(cwd, filePath);
 
@@ -116,8 +126,10 @@ export function parseBiomeJson(
 				if (
 					d.location?.path &&
 					!pathsEqual(path.resolve(cwd, d.location.path), absTarget)
-				)
+				) {
+					sink?.otherFile();
 					return [];
+				}
 				{
 					const ruleName = biomeRuleNameFromCategory(d.category);
 					const fixKind = ruleName ? fixKindByRule?.get(ruleName) : undefined;
@@ -349,22 +361,32 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			fixKindByRule = await resolveBiomeFixKinds(cmd, cwd, categories);
 		}
 
-		const parsed =
+		// Exit 0 and 1 carry biome's JSON report; any other status has none to
+		// read, which the owner judges from the empty reading (#6205).
+		let parseError: string | undefined;
+		const read = readReport(
 			checkResult.status === 0 || checkResult.status === 1
-				? parseBiomeJson(
-						checkResult.stdout || "",
-						ctx.filePath,
-						cwd,
-						fixKindByRule,
-					)
-				: { diagnostics: [] as Diagnostic[] };
+				? checkResult.stdout || ""
+				: "",
+			(out, sink) => {
+				const parsed = parseBiomeJson(
+					out,
+					ctx.filePath,
+					cwd,
+					fixKindByRule,
+					sink,
+				);
+				parseError = parsed.parseError;
+				return parseError === undefined ? parsed.diagnostics : null;
+			},
+		);
 
-		if (parsed.parseError) {
+		if (parseError) {
 			const raw = checkResult.stdout || checkResult.stderr || "";
 			const preview = raw.replace(/\s+/g, " ").slice(0, 160);
 			const message =
 				"Biome JSON parse failed: " +
-				parsed.parseError +
+				parseError +
 				(preview ? " (output preview: " + preview + ")" : "");
 			return faultResult(
 				{ kind: "parser_error", failureMessage: message },
@@ -383,11 +405,11 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			tool: "biome",
 			ctx,
 			result: checkResult,
-			diagnostics: parsed.diagnostics,
-			// Exit 0 parsed the JSON document above (a parse failure returned
-			// `parseError`), so it was read, whatever else biome printed beside it
-			// (#5258). Any other status keeps the byte-based judgement.
-			unreadable: checkResult.status === 0 ? false : undefined,
+			diagnostics: read.diagnostics,
+			// A report that failed to parse returned above, so the reading is the
+			// owner's verdict on what biome printed (#5258, #6205): an empty
+			// stdout at exit 0 is no report, as biome prints one on every run.
+			report: read.report,
 		});
 	},
 };

@@ -22,7 +22,11 @@ import {
 	resolveToolCommandWithInstallFallback,
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // Verified against taplo 0.10.0: 0 = clean, 1 = the file is invalid (lint
@@ -79,6 +83,7 @@ export function parseTaploOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	// A located codespan for ANY file is a taplo report; a header with no
@@ -114,8 +119,10 @@ export function parseTaploOutput(
 			const location = LOCATION_PATTERN.exec(lines[j].trimEnd());
 			if (!location) continue;
 			located += 1;
-			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget))
+			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget)) {
+				sink?.otherFile();
 				continue;
+			}
 			line = Number.parseInt(location[2]!, 10) || 1;
 			column = Number.parseInt(location[3]!, 10) || 1;
 			break;
@@ -221,7 +228,7 @@ const taploRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"taplo",
 			{ result, output: raw, exitCodes: TAPLO_EXIT_CODES },
-			(out) => parseTaploOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseTaploOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -232,7 +239,7 @@ const taploRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

@@ -48,7 +48,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	// Spawning runners that already consult the spawn outcome with their own
 	// per-tool check. Correct today, not yet unified. #1737.
 	"psscriptanalyzer.ts": "reads its own exit status; #1737 strangler",
-	"spotbugs.ts": "reads its own exit status; #1737 strangler",
 };
 
 function runnerFiles(): string[] {

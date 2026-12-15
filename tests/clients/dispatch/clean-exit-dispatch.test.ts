@@ -82,15 +82,36 @@ let env: ReturnType<typeof setupTestEnvironment>;
 let shimDir: string;
 const saved: Record<string, string | undefined> = {};
 
-/** An executable named `name` that answers `--version`, then prints `body` and exits 0. */
-function plantShim(name: string, body: string): void {
+/**
+ * An executable named `name` that answers `--version`, then prints `body` on
+ * stdout (and `stderr` on stderr when given) and exits `exit` (0 by default).
+ * An empty `body` prints nothing at all. With `onlyFor`, only an argv that
+ * names that file gets the answer; any other call (an availability probe such
+ * as cli2's `--no-globs -`) exits 0 with nothing.
+ */
+function plantShim(
+	name: string,
+	body: string,
+	options: { exit?: number; stderr?: string; onlyFor?: string } = {},
+): void {
+	const probeGuard = options.onlyFor
+		? [`case "$*" in *${options.onlyFor}*) ;; *) exit 0;; esac`]
+		: [];
+	const heredoc = (text: string, redirect: string) =>
+		text
+			? [
+					`cat ${redirect}<<'__SHIM_BODY__'`,
+					text.replace(/\n$/, ""),
+					"__SHIM_BODY__",
+				]
+			: [];
 	const script = [
 		"#!/bin/sh",
 		'case "$1" in --version|-v|version) echo "shim 1.0.0"; exit 0;; esac',
-		`cat <<'__SHIM_BODY__'`,
-		body.replace(/\n$/, ""),
-		"__SHIM_BODY__",
-		"exit 0",
+		...probeGuard,
+		...heredoc(body, ""),
+		...heredoc(options.stderr ?? "", ">&2 "),
+		`exit ${options.exit ?? 0}`,
 		"",
 	].join("\n");
 	const file = path.join(shimDir, name);
@@ -224,5 +245,142 @@ describe("a real tool that exits 0 and prints no report reads as not checked (#5
 		);
 		expect(outcome?.status).toBe("succeeded");
 		expect(outcome?.diagnostics).toEqual([]);
+	});
+});
+
+/** The verdict a reader acts on: clean, findings, or no verdict at all. */
+function verdictOf(
+	outcome: RunnerResult | undefined,
+	inconclusive: readonly string[],
+	runner: string,
+): "clean" | "findings" | "no-verdict" {
+	if (!outcome || reachedNoVerdict(outcome) || inconclusive.includes(runner))
+		return "no-verdict";
+	return outcome.diagnostics.length > 0 ? "findings" : "clean";
+}
+
+// #6205 r1 (F1, F4, F11, F3): the owner reads a report as read only when every
+// finding-shaped line in it parsed, a nonzero exit as clean only when the report
+// named some entry (for another file), and empty output as a report only from a
+// tool whose captured clean run prints nothing. Recurrence: markdownlint read a
+// real cli2 run that failed on a custom rule as a clean file, because its
+// `Summary:` line alone marked the report read (real cli2 0.24.2 probe).
+describe("a run reads clean only when the owner read its report (#6205)", () => {
+	const MD_BANNER =
+		"markdownlint-cli2 v0.24.2 (markdownlint v0.42.2)\nFinding: a.md\nLinting: 1 file\nSummary: 1 issue in 1 file\n";
+
+	it("reads a markdownlint custom-rule finding at exit 1 as a finding, never clean", async () => {
+		// The bytes real cli2 0.24.2 prints for a custom rule named
+		// `no-todo`/`CUSTOM001` (findings on stderr, the banner on stdout).
+		plantShim("markdownlint-cli2", MD_BANNER, {
+			exit: 1,
+			stderr: "a.md:3 error no-todo/CUSTOM001 no TODO [found]\n",
+			onlyFor: "a.md",
+		});
+		const { outcome, inconclusive } = await dispatchRunner(
+			"markdownlint",
+			"a.md",
+			"# t\n\nTODO fix\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "markdownlint")).toBe("findings");
+		expect(outcome?.diagnostics.map((d) => [d.line, d.rule])).toEqual([
+			[3, "no-todo"],
+		]);
+	});
+
+	it("reads a markdownlint Summary with no finding line at exit 1 as no verdict", async () => {
+		plantShim("markdownlint-cli2", MD_BANNER, { exit: 1, onlyFor: "a.md" });
+		const { outcome, inconclusive } = await dispatchRunner(
+			"markdownlint",
+			"a.md",
+			"# t\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "markdownlint")).toBe("no-verdict");
+		expect(outcome?.failureKind).toBe("parser_error");
+	});
+
+	it("reads a finding-shaped line the grammar cannot read as no verdict, even beside another file's finding", async () => {
+		plantShim("markdownlint-cli2", MD_BANNER, {
+			exit: 1,
+			stderr: "other.md:1 error MD001/heading-increment x\na.md:3 error\n",
+			onlyFor: "a.md",
+		});
+		const { outcome, inconclusive } = await dispatchRunner(
+			"markdownlint",
+			"a.md",
+			"# t\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "markdownlint")).toBe("no-verdict");
+	});
+
+	it("reads a yamllint report that names only another file at exit 1 as clean (F4 pin)", async () => {
+		plantShim(
+			"yamllint",
+			"other.yaml:1:4: [error] too many spaces after colon (colons)\n",
+			{ exit: 1 },
+		);
+		const { outcome, inconclusive } = await dispatchRunner(
+			"yamllint",
+			"a.yaml",
+			"key: value\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "yamllint")).toBe("clean");
+	});
+
+	it("reads an empty shellcheck report at exit 1 as no verdict (F4: no entry explains the exit)", async () => {
+		plantShim("shellcheck", "[]\n", { exit: 1 });
+		const { outcome, inconclusive } = await dispatchRunner(
+			"shellcheck",
+			"a.sh",
+			"#!/bin/sh\necho ok\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "shellcheck")).toBe("no-verdict");
+	});
+
+	it("reads ruff exit 0 with no bytes at all as not checked (F11)", async () => {
+		// ruff prints `[]` for a clean file (fixture ruff-lint/real), so a run
+		// that printed nothing on either stream wrote no report.
+		plantShim("ruff", "");
+		const { outcome, inconclusive } = await dispatchRunner(
+			"ruff-lint",
+			"a.py",
+			"x = 1\n",
+		);
+		expect(verdictOf(outcome, inconclusive, "ruff-lint")).toBe("no-verdict");
+		expect(outcome?.skipFault).toBe("report-unreadable");
+		// The not-checked verdict leaves its one bounded record (F13).
+		expect(
+			getDegradationSummary()
+				.filter((row) => row.kind === "runner-parsed-nothing")
+				.map((row) => row.latestReasons[0]?.subject),
+		).toEqual(["ruff"]);
+	});
+
+	it("reads eslint exit 0 with no bytes at all as not checked (F11)", async () => {
+		plantShim("eslint", "");
+		const { outcome, inconclusive } = await dispatchRunner(
+			"eslint",
+			"a.js",
+			"export const a = 1;\n",
+			{ "eslint.config.js": "export default [];\n" },
+		);
+		expect(verdictOf(outcome, inconclusive, "eslint")).toBe("no-verdict");
+	});
+
+	it("reads JSON that is no biome report at exit 0 as not checked (F3)", async () => {
+		for (const body of ["{}", "[]", '{"x":1}', "123"]) {
+			plantShim("biome", body);
+			resetDegradationLedger();
+			const { outcome, inconclusive } = await dispatchRunner(
+				"biome-check-json",
+				"a.ts",
+				"export const a = 1;\n",
+				{ "biome.json": "{}" },
+			);
+			expect([
+				body,
+				verdictOf(outcome, inconclusive, "biome-check-json"),
+			]).toEqual([body, "no-verdict"]);
+		}
 	});
 });

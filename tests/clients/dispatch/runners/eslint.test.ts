@@ -230,15 +230,16 @@ describe("eslint runner", () => {
 			const filePath = path.join(env.tmpDir, "sample.ts");
 			fs.writeFileSync(filePath, "export const ok = 1;\n");
 
-			// Exit 0 with empty stdout and deprecation-style chatter on stderr.
-			// The old `stdout || stderr` fallback would feed that prose to the
-			// JSON parser and fabricate a parse-error finding on a clean save;
-			// stderr only feeds the parser when a FAILING run's stdout went
-			// missing. Pins clients/dispatch/runners/eslint.ts:157-160.
+			// Exit 0 with eslint's clean report (`[]`) and deprecation-style
+			// chatter on stderr. The old `stdout || stderr` fallback would feed
+			// that prose to the JSON parser and fabricate a parse-error finding on
+			// a clean save; stderr only feeds the parser when a FAILING run's
+			// stdout went missing. (An empty stdout is no eslint report at all,
+			// #6205 F11.)
 			safeSpawnAsync.mockResolvedValue({
 				error: null,
 				status: 0,
-				stdout: "",
+				stdout: "[]",
 				stderr: "Warning: You are using an unsupported version of Node.js\n",
 			});
 

@@ -12,7 +12,11 @@ import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
-import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	readReport,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 import { GO_VET_LINE, parseGoVetOutput } from "./utils/diagnostic-parsers.js";
 import type {
 	DispatchContext,
@@ -98,28 +102,37 @@ const goVetRunner: RunnerDefinition = {
 		// case-folding POSIX mount. It does NOT resolve symlinks on POSIX
 		// (`clients/path-utils.ts:181`); nothing here relies on that.
 		const absTarget = resolve(ctx.filePath);
-		const relevant = raw
-			.split("\n")
-			.filter((line) => {
-				const m = line.match(GO_VET_LINE);
-				return m != null && pathsEqual(resolve(cwd, m[1].trim()), absTarget);
-			})
-			.join("\n");
+		// A vet that printed something with no diagnostic line in it is no vet
+		// report (#5258), not a clean package; a sibling-file line is an entry of
+		// the report (the sink), so a nonzero run naming only siblings reads
+		// clean: a sibling-file error no longer flags the edited file's turn (it
+		// surfaces when that file is itself edited). `finishParsedRun` owns both
+		// verdicts. vet prints nothing for a clean package (fixture go-vet/real).
+		const read = readReport(
+			raw,
+			(out, sink) => {
+				const relevant: string[] = [];
+				let vetLines = 0;
+				for (const line of out.split("\n")) {
+					const m = line.match(GO_VET_LINE);
+					if (!m) continue;
+					vetLines += 1;
+					if (pathsEqual(resolve(cwd, m[1].trim()), absTarget))
+						relevant.push(line);
+					else sink.otherFile();
+				}
+				if (vetLines === 0) return null;
+				return parseGoVetOutput(relevant.join("\n"), ctx.filePath, cwd);
+			},
+			{ silentWhenClean: true },
+		);
 
-		const diagnostics = parseGoVetOutput(relevant, ctx.filePath, cwd);
-
-		// Edited file clean → succeeded: a sibling-file error no longer flags
-		// the edited file's turn (it surfaces when that file is itself edited).
-		// A vet that exited 0 and printed something with no diagnostic line in it
-		// is no vet report (#5258), not a clean package; `finishParsedRun` owns that
-		// verdict. A nonzero run reaching here printed a diagnostic line (the gate
-		// above), so its report was read.
 		return finishParsedRun({
 			tool: "go-vet",
 			ctx,
 			result,
-			diagnostics,
-			unreadable: parsableLines === "" && raw.trim() !== "",
+			diagnostics: read.diagnostics,
+			report: read.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

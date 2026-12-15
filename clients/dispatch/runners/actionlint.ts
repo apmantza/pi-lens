@@ -11,7 +11,11 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 
 type ActionlintIssue = {
 	message?: string;
@@ -62,6 +66,7 @@ export function parseActionlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return [];
@@ -75,9 +80,11 @@ export function parseActionlintJson(
 		const parsed = JSON.parse(trimmed) as ActionlintIssue[] | ActionlintIssue;
 		if (typeof parsed !== "object" || parsed === null) return null;
 		const issues = Array.isArray(parsed) ? parsed : [parsed];
-		return issues.flatMap((issue) =>
-			isTarget(issue) ? [toDiagnostic(issue, filePath)] : [],
-		);
+		return issues.flatMap((issue) => {
+			if (isTarget(issue)) return [toDiagnostic(issue, filePath)];
+			sink?.otherFile();
+			return [];
+		});
 	} catch {
 		// Some actionlint versions or wrappers may emit one JSON object per line.
 		const diagnostics: Diagnostic[] = [];
@@ -88,7 +95,10 @@ export function parseActionlintJson(
 				const parsed = JSON.parse(line) as ActionlintIssue;
 				if (typeof parsed !== "object" || parsed === null) continue;
 				readLines += 1;
-				if (!isTarget(parsed)) continue;
+				if (!isTarget(parsed)) {
+					sink?.otherFile();
+					continue;
+				}
 				diagnostics.push(toDiagnostic(parsed, filePath));
 			} catch {
 				// Ignore non-JSON chatter; the caller will synthesize a generic diagnostic
@@ -138,7 +148,7 @@ const actionlintRunner: RunnerDefinition = {
 				// EXIT TABLE (actionlint 1.7.7 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw) => parseActionlintJson(raw, ctx.filePath, cwd),
+			(raw, sink) => parseActionlintJson(raw, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -147,7 +157,7 @@ const actionlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
-			unreadable: parsed.unreadable,
+			report: parsed.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

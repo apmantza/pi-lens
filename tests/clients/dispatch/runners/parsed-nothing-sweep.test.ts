@@ -216,11 +216,12 @@ describe("parsed-nothing sweep (#1948)", () => {
 		);
 		// 12 -> 11 (#4130 r2): gleam-check left NOT_YET_ON_PRIMITIVE when it
 		// took the shared cut-short rule. 11 -> 8 (#5411): helm-lint, helm-render
-		// and rust-clippy took the primitive's timeout verdict.
+		// and rust-clippy took the primitive's timeout verdict. 8 -> 7 (#6205):
+		// spotbugs reads its missing report through the owner.
 		expect(
 			ratchetDeclared.size,
 			"the ratchet registry scraper matched nothing",
-		).toBeGreaterThanOrEqual(8);
+		).toBeGreaterThanOrEqual(7);
 
 		const doubleDeclared = Object.keys(EXEMPT).filter((name) =>
 			ratchetDeclared.has(name),

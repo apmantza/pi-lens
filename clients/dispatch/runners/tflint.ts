@@ -14,7 +14,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import { parseToolRun, type ReportSink } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -41,6 +41,7 @@ function parseTflintOutput(
 	raw: string,
 	filePath: string,
 	toolCwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
@@ -66,8 +67,10 @@ function parseTflintOutput(
 			if (
 				issue.range?.filename &&
 				!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
-			)
+			) {
+				sink?.otherFile();
 				return [];
+			}
 			const severity = issue.rule.severity === "error" ? "error" : "warning";
 			return [
 				{
@@ -136,7 +139,7 @@ const tflintRunner: RunnerDefinition = {
 				// EXIT TABLE (TFLint 0.52 measured fixture): 0 clean; 1 error; 2 findings; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseTflintOutput(out, absPath, fileDir),
+			(out, sink) => parseTflintOutput(out, absPath, fileDir, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -146,7 +149,7 @@ const tflintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

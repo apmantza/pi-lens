@@ -12,34 +12,37 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	OTHER_FILE_LINE,
+	parseToolRun,
+	readReportLines,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
- * `null` is "this output is no yamllint report" (#5258): non-empty and not one
- * line of it a `file:line:col: [level] text (rule)` line, whichever file it
- * names. `[]` is a report that holds nothing for this file.
+ * `null` is "this output is no yamllint report" (#5258, #6205): no line of it
+ * is a `file:line:col: [level] text (rule)` line, whichever file it names, or a
+ * `path:line` line does not read as one (`readReportLines`). `[]` is a report
+ * that holds nothing for this file.
  */
 function parseYamllintParsable(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink?: ReportSink,
 ): Diagnostic[] | null {
-	const diagnostics: Diagnostic[] = [];
-	let reportLines = 0;
 	const absTarget = path.resolve(cwd, filePath);
-	for (const line of raw.split(/\r?\n/)) {
-		if (!line.trim()) continue;
+	return readReportLines<Diagnostic>(raw, sink, (line) => {
 		const match = line.match(
 			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i,
 		);
-		if (!match) continue;
-		reportLines += 1;
-		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget)) continue;
-
+		if (!match) return undefined;
+		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget))
+			return OTHER_FILE_LINE;
 		const severity = match[4]!.toLowerCase() === "error" ? "error" : "warning";
-		diagnostics.push({
+		return {
 			id: `yamllint-${match[2]}-${match[3]}-${match[6]}`,
 			message: `[${match[6]}] ${match[5]}`,
 			filePath,
@@ -49,9 +52,8 @@ function parseYamllintParsable(
 			semantic: semanticFor(severity),
 			tool: "yamllint",
 			rule: match[6],
-		});
-	}
-	return reportLines > 0 || !raw.trim() ? diagnostics : null;
+		};
+	});
 }
 
 const yamllintRunner: RunnerDefinition = {
@@ -125,8 +127,10 @@ const yamllintRunner: RunnerDefinition = {
 			},
 			// ADR 0009: the finding is attributed to the dispatched path; the parser
 			// resolves the tool's project-relative report against the spawn cwd.
-			(out) => parseYamllintParsable(out, ctx.filePath, cwd),
-			{ parseOutput: raw },
+			(out, sink) => parseYamllintParsable(out, ctx.filePath, cwd, sink),
+			// yamllint's parsable format prints nothing for a clean file (fixture
+			// yamllint/real, clean run).
+			{ parseOutput: raw, silentWhenClean: true },
 		);
 		if (run.skipped) return run.skipped;
 
@@ -136,7 +140,7 @@ const yamllintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };
