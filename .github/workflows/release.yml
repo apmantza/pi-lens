@@ -210,11 +210,20 @@ jobs:
     # #4053: only master (or a schedule) may publish, so a `republish`
     # dispatched from a TAG ref (`--ref vX.Y.Z`) is now skipped. Dispatch it
     # from master: `publish_ref` still checks out the existing tag's tree.
+    # #6184: fail closed. `!cancelled()` suppresses the implicit success()
+    # over needs, and prepare's outputs survive a late failure, so require
+    # prepare's result explicitly; admit a skipped release only on the
+    # republish dispatch, never on a push (run 49504466749 published v4.6.2
+    # after prepare failed, with no tag and no GitHub release).
     if: >-
       ${{ !cancelled()
+          && needs.prepare.result == 'success'
           && needs.prepare.outputs.should_publish == 'true'
           && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
-          && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+          && (needs.release.result == 'success'
+              || (needs.release.result == 'skipped'
+                  && github.event_name == 'workflow_dispatch'
+                  && github.event.inputs.republish == 'true')) }}
     permissions:
       contents: read
       # Required for OIDC trusted publishing: npm exchanges this job's GitHub
