@@ -60,6 +60,9 @@ export function logConcurrentSessionBind(args: {
 	sameRoot?: boolean;
 	/** #2129: the registered primary's normalized root at decision time. */
 	primaryRoot?: string;
+	/** #6192: this start bound the root of a module instance no start had
+	 *  bound; `false` when another start already held it. */
+	boundRoot?: boolean;
 }): void {
 	bindRollupCounts()[bindRollupKey(args.classification)] += 1;
 	logLatency({

@@ -779,6 +779,8 @@ export const wallClockBudgetInclude = [
 	// real host, real cmd.exe and libuv job, so it runs serialized.
 	"tests/clients/lsp/windows-server-containment-5694.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
+	// #6162: the no-republish double's wait never settles and the touch budget ends it (flake-shape admission).
+	"tests/clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts",
 	// #5119: the no-fix wrapper child is killed, crashed and re-imported for real (flake-shape admission).
 	"tests/clients/markdownlint-api.test.ts",
 	// #5119: a lint pass's bytes are measured through the real markdownlint-cli2 module (flake-shape admission).

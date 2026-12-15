@@ -307,7 +307,8 @@
   only when the server declared `textDocumentSync.save` and the caller declared
   the touch a save — the post-write sync, the explicit `lsp_diagnostics` query
   and the MCP analysis's first touch (`analyzeFile`, the MCP hosts' post-write
-  route), never a sweep warm-up, cascade or sweep touch. The touch debounce
+  route) and the dispatch runner's judged edit touch
+  (`clients/dispatch/runners/lsp.ts`), never a sweep warm-up, cascade or sweep touch. The touch debounce
   reads one rule: skip only when the bytes the server will hold once the path's
   notify queue drains are this touch's content. The evidence is the client's
   own sent-content record (`getSentContent`) AND `hasNotifyInFlight`, because

@@ -621,7 +621,10 @@ function newTurnWarningsCell(): TurnWarningsCell {
 }
 
 export class RuntimeCoordinator {
+	// #6192: `process.cwd()` is a placeholder until a session start binds the
+	// root; `_projectRootBound` says whether one has.
 	private _projectRoot = normalizeMapKey(process.cwd());
+	private _projectRootBound = false;
 	// #3611: the session generation is this scope's ticket, drawn from one
 	// process counter, so two coordinators (two entry evaluations) never hold
 	// the same number (N4). The construction scope's ticket is the
@@ -1736,6 +1739,21 @@ export class RuntimeCoordinator {
 
 	set projectRoot(value: string) {
 		this._projectRoot = normalizeMapKey(value);
+		this._projectRootBound = true;
+	}
+
+	/**
+	 * #6192: bind the root of a session that start declined, when no session
+	 * start has bound this coordinator yet. pi re-evaluates the extension for a
+	 * load its factory cache does not serve, so a declined session can be the
+	 * only session on its coordinator; skipping `handleSessionStart` (#473) left
+	 * that coordinator on the host's cwd. A root a start already bound belongs to
+	 * that session and stays. Returns whether this call bound it.
+	 */
+	bindProjectRootIfUnbound(root: string): boolean {
+		if (this._projectRootBound) return false;
+		this.projectRoot = root;
+		return true;
 	}
 
 	get errorDebtBaseline(): ErrorDebtBaseline | null {
