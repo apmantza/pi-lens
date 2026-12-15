@@ -1111,9 +1111,11 @@ async function collectDiagnosticsForFile(
 					// pre-#1470 handling, unchanged.
 					unconfirmedServerIds: answer.unconfirmedServerIds ?? [],
 					// #6083: the incumbent's verdict crosses the socket;
-					// ids never do, so the cause label stays unset here.
+					// ids never do, so the cause label derives from the
+					// verdict field as the local branch does (F3).
 					primaryAnswered: touchPrimaryAnswered(answer),
-					primaryDiagnosticsUnsupported: false,
+					primaryDiagnosticsUnsupported:
+						answer.primaryAnswered === false && answer.inconclusive !== true,
 					...(answer.skipReason !== undefined && {
 						skipReason: answer.skipReason,
 					}),

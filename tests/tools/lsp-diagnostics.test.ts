@@ -2224,6 +2224,40 @@ describe("lsp_diagnostics tool", () => {
 			}
 		});
 
+		// #6083 review F3: the warm route derives the unpublished-primary
+		// cause sentence from the DTO verdict, as the local branch does.
+		it("a warm-attached unpublished primary renders the cause sentence", async () => {
+			mocked.cascadeTier = "tier3-silent";
+			mocked.warmAttached = true;
+			mocked.attachedDiagnostics.mockResolvedValue({
+				available: true,
+				response: {
+					diagnostics: [],
+					primaryAnswered: false,
+					inconclusive: false,
+					binding: { boundToCurrentDisk: true },
+				},
+			});
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-warm-unpublished-cause-"),
+			);
+			const file = path.join(tmpDir, "README.md");
+			fs.writeFileSync(file, "# Example\n");
+
+			try {
+				const result = await runMarkdown(
+					{ path: file, severity: "all", serverScope: "primary" },
+					[file],
+				);
+				expect(result.details?.unconfirmed).toBe(true);
+				expect(String(result.content[0]?.text)).toContain(
+					"a custom server with no pull provider has not published",
+				);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+
 		it("a real Marksman diagnostic remains a finding", async () => {
 			mocked.cascadeTier = "tier3-silent";
 			(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
