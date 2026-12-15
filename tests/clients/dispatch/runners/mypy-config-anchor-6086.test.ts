@@ -158,6 +158,10 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 		expect(mypyRuns().map(({ cmd, cwd }) => ({ cmd, cwd }))).toEqual([
 			{ cmd: mypy, cwd: root },
 		]);
+		// The flags that make the output parseable ride the moved spawn too.
+		expect(mypyRuns().map(({ args }) => args)).toEqual([
+			["--no-error-summary", "--show-column-numbers", file],
+		]);
 	});
 
 	it("stays in the package when the package holds its own mypy config", async () => {
