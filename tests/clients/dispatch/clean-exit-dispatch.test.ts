@@ -381,6 +381,12 @@ describe("a run reads clean only when the owner read its report (#6205)", () => 
 				body,
 				verdictOf(outcome, inconclusive, "biome-check-json"),
 			]).toEqual([body, "no-verdict"]);
+			// The user reads what was wrong with the report, not a TypeError
+			// from walking a missing array.
+			expect([body, outcome?.failureMessage]).toEqual([
+				body,
+				expect.stringContaining("no `diagnostics` array"),
+			]);
 		}
 	});
 });
