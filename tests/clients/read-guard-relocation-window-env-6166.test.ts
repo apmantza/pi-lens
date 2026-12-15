@@ -20,24 +20,6 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { setupTestEnvironment } from "./test-utils.js";
 
-vi.mock("../../clients/read-guard-logger.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../clients/read-guard-logger.js")
-	>()),
-	logReadGuardEvent: vi.fn(),
-	getReadGuardLogPath: vi.fn(() => "/dev/null"),
-}));
-
-vi.mock("../../clients/file-time.js", () => ({
-	createFileTime: (_sessionId: string) => ({
-		read: vi.fn(),
-		hasChanged: vi.fn(() => false),
-		assert: vi.fn(),
-		get: vi.fn(),
-	}),
-	FileTimeError: class FileTimeError extends Error {},
-}));
-
 afterEach(() => {
 	vi.unstubAllEnvs();
 	vi.resetModules();
@@ -49,11 +31,13 @@ async function relocationAfterThreeEdits(
 	vi.stubEnv("PI_LENS_READ_GUARD_RELOCATION_WINDOW_PER_EDIT", raw);
 	vi.resetModules();
 	const { createReadGuard } = await import("../../clients/read-guard.js");
+	const { createFileTime } = await import("../../clients/file-time.js");
 	const env = setupTestEnvironment("read-guard-window-env-");
 	try {
 		const filePath = path.join(env.tmpDir, "api.ts");
 		fs.writeFileSync(filePath, "alpha\nbeta\nneedleOne\nneedleTwo\ngamma\n");
-		const guard = createReadGuard("window-env-session");
+		const sessionId = "window-env-session";
+		const guard = createReadGuard(sessionId);
 		guard.recordRead({
 			filePath,
 			requestedOffset: 1,
@@ -74,6 +58,9 @@ async function relocationAfterThreeEdits(
 			filePath,
 			`${pad(49, "pad")}\nalpha\nbeta\nneedleOne\nneedleTwo\ngamma\n${pad(150, "far")}\nneedleOne\nneedleTwo\n`,
 		);
+		// Re-stamp the real FileTime so the staleness gate passes and the range
+		// snapshot (which the agent's old read no longer matches) decides.
+		createFileTime(sessionId).read(filePath);
 		const verdict = guard.checkEdit(filePath, [3, 4]);
 		expect(verdict.action).toBe("block");
 		return verdict.relocation;
