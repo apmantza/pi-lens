@@ -205,7 +205,7 @@ export interface DiagnosticStrategy {
 	 * keeps the push budget. Residual: a build slower than the bound times the
 	 * race out and the end-of-wait retry confirms, as before #6172.
 	 */
-	coldSpawnSyncConfirmMs?: number;
+	coldSpawnSyncConfirmMs?: number | undefined;
 	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
