@@ -182,6 +182,7 @@ import {
 	classifyServerWaitTier,
 	getStrategy,
 	judgeSilence,
+	measuredQuietWindowMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
@@ -5442,10 +5443,12 @@ export class LSPService {
 					clientsInheritedByTouch.has(entry.client) ||
 					options.collectDiagnostics !== true ||
 					(joinedSpawnServerIds.has(entry.info.id) &&
-						getStrategy(
-							entry.client.serverId,
-							entry.client.getLaunchVariant?.(),
-						).silentQuietWindowMs !== undefined),
+						measuredQuietWindowMs(
+							getStrategy(
+								entry.client.serverId,
+								entry.client.getLaunchVariant?.(),
+							),
+						) !== undefined),
 				// #5775 review F8: with no probeable method the probe answers from
 				// process state alone (#1969), which is not proof.
 				probeable:
@@ -5659,25 +5662,20 @@ export class LSPService {
 					// ends a warm touch's wait at that window instead of the
 					// full aggregate: on an inherited client (or one whose
 					// spawn this touch joined, bullet 2) a publish that exists
-					// lands inside the window — measured marksman max 423 ms
-					// against a 750 ms window — and silence past it is read by
+					// lands inside the window for the measured population
+					// (MEASUREMENT.md) — and silence past it is read by
 					// `judgeSilence` rather than paid for at full budget. A
 					// client this touch started itself keeps the full
 					// aggregate: its silence is not yet evidence.
-					if (
-						strategy.silentOnClean === true &&
-						strategy.silentQuietWindowMs !== undefined
-					) {
+					const quietWindowMs = measuredQuietWindowMs(strategy);
+					if (quietWindowMs !== undefined) {
 						const entry = spawned.find((e) => e.client.serverId === serverId);
 						if (
 							entry !== undefined &&
 							(clientsInheritedByTouch.has(entry.client) ||
 								joinedSpawnServerIds.has(serverId))
 						) {
-							strategyWait = Math.min(
-								strategyWait,
-								strategy.silentQuietWindowMs,
-							);
+							strategyWait = Math.min(strategyWait, quietWindowMs);
 						}
 					}
 					if (callerCap !== undefined) {

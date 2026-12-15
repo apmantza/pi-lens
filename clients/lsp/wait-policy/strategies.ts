@@ -175,17 +175,20 @@ export interface DiagnosticStrategy {
 	/**
 	 * #6161: the MEASURED warm publish latency bound (ms) for a `silentOnClean`
 	 * server whose client was running before the touch (or whose spawn a
-	 * previous touch started and this touch joined). A warm server that has
-	 * not published within this window has published everything it will:
-	 * marksman on a 210-file project published 24/24 warm changes in
-	 * 337..423 ms (p50 348, p95 395; raw stdio probe, 2026-12-14), so 750 ms
-	 * clears the observed max with margin while halving the 1500 ms aggregate
-	 * every clean Markdown edit used to burn. `touchFile` caps that server's
-	 * wait at this window and lets `judgeSilence` confirm the silence; a
-	 * publish inside the window still answers inline. Absent is the fail-safe
-	 * default: the full `aggregateWaitMs` runs, however the server is marked.
-	 * Measured per server, never inferred from `silentOnClean` alone: lua is
+	 * previous touch started and this touch joined). Bounded to the measured
+	 * population (MEASUREMENT.md: warm dirty edits of 1 and ~200 findings on a
+	 * 210-file project, through the production `touchFile` path, idle and
+	 * under bounded CPU load): within that population a warm server that has
+	 * not published within this window has published everything it will.
+	 * `touchFile` caps that server's wait at this window and lets
+	 * `judgeSilence` confirm the silence; a publish inside the window still
+	 * answers inline. Absent is the fail-safe default: the full
+	 * `aggregateWaitMs` runs, however the server is marked. Measured per
+	 * server, never inferred from `silentOnClean` alone: lua is
 	 * silent-on-clean with no measured warm latency and keeps its full wait.
+	 * Residual (#6161 F2, the #5960 late-publish shape at this threshold): a
+	 * very large finding set that publishes past the window reads clean until
+	 * the next touch surfaces it; the findings are not lost.
 	 */
 	silentQuietWindowMs?: number;
 	/**
@@ -531,13 +534,15 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// (evidence: agents.md timed out at 20009ms/20014ms on both the
 			// warm-up attempt and its retry, with zero diagnostics either time).
 			silentOnClean: true,
-			// #6161: warm publish after didChange on a 210-file copy of this
-			// repo's Markdown (24 samples, alternating clean<->broken on one
-			// open document): p50 348 ms, p95 395 ms, max 423 ms; initialize
-			// (folder load inside it) 1585 ms. 750 ms bounds that max with
-			// margin and halves every warm clean edit's wait. Raw numbers:
+			// #6161 F2: warm DIRTY publish latency through the production
+			// touch path on a 210-file copy of this repo's Markdown, 30 samples
+			// each for 1-finding and ~200-finding edits, idle and under bounded
+			// CPU load (MEASUREMENT.md): loaded p99 856 ms across the realistic
+			// cells. 1300 ms = that p99 x 1.5, rounded up. Residual: a very
+			// large finding set publishing past 1300 ms reads clean until the
+			// next touch (findings surface then; not lost). Raw numbers:
 			// tests/fixtures/lsp-wait-measurements/marksman-6161.json.
-			silentQuietWindowMs: 750,
+			silentQuietWindowMs: 1300,
 		},
 		// cue lsp serve (#1522, #1519, #1520). Measured directly against the real
 		// v0.17.1 binary (`getWorkspaceDiagnosticsSupport` reports
@@ -940,6 +945,21 @@ function overrideStrategy(serverId: string): DiagnosticStrategy {
 		}
 	}
 	return strategy;
+}
+
+/**
+ * #6161 F3: the ONE read of the measured quiet window a row grants. Both
+ * readers of a `silentQuietWindowMs` row — the warm-touch wait cap and the
+ * joined-spawn `heldBeforeTouch` clause in `touchFile` — ask here, so the
+ * two-field condition (`silentOnClean === true` AND a defined window) cannot
+ * diverge between the cap and the held bonus.
+ */
+export function measuredQuietWindowMs(
+	strategy: DiagnosticStrategy,
+): number | undefined {
+	return strategy.silentOnClean === true
+		? strategy.silentQuietWindowMs
+		: undefined;
 }
 
 export function getStrategy(

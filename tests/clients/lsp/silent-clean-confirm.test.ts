@@ -116,14 +116,19 @@ function makeSilentPushOnlyClient(serverId: string, root: string) {
 			getSentContent: (filePath: string) => sent.get(filePath),
 			hasNotifyInFlight: () => false,
 			notify: { open },
-			waitForDiagnostics: vi.fn(async (filePath: string, ms: number) => {
-				waitCalls.push({ filePath, ms });
-				await new Promise<void>((resolve) => {
-					const t = setTimeout(resolve, ms);
-					t.unref?.();
-				});
-				return undefined;
-			}),
+			waitForDiagnostics: vi.fn(
+				async (
+					filePath: string,
+					ms: number,
+				): Promise<void | "deadline-expired" | "answered"> => {
+					waitCalls.push({ filePath, ms });
+					await new Promise<void>((resolve) => {
+						const t = setTimeout(resolve, ms);
+						t.unref?.();
+					});
+					return undefined;
+				},
+			),
 			getDiagnostics: vi.fn(() => []),
 			// #814: never-publishes means nothing lands in the per-file cache
 			// either — the aggregate gate's "still outstanding" check reads this
@@ -637,10 +642,10 @@ describe("touchFile capability-aware AGGREGATE wait (#814)", () => {
 				(result as { inconclusive?: boolean }).inconclusive,
 			).toBeUndefined();
 			expect(result?.confirmation).toBe("confirmed");
-			// #6161: marksman's warm wait now ends at its measured 750 ms quiet
-			// window, so the SLOWER remaining budget is typescript's 1000 ms —
-			// the touch still waits the max of the (new) per-server budgets,
-			// and no longer burns marksman's old full 1500 ms.
+			// #6161: marksman's warm wait now ends at its measured 1300 ms quiet
+			// window (MEASUREMENT.md) — the touch waits the max of the per-server
+			// budgets (marksman 1300 over typescript 1000) and no longer burns
+			// marksman's old full 1500 ms.
 			expect(elapsedMs).toBeGreaterThanOrEqual(990);
 			expect(elapsedMs).toBeLessThan(1490);
 		},
@@ -825,14 +830,19 @@ describe("touchFile silent quiet window (#6161)", () => {
 			fp.endsWith(".md") ? [marksman] : [],
 		);
 		const { client, waitCalls } = makeSilentPushOnlyClient("marksman", tmp);
-		// Resolve at once: the requested budget is the seam under test, not a
-		// real 750 ms sleep.
+		// #6161 F1: deadline-faithful — resolve the typed outcome the real
+		// client returns when its wait lapses with no publish, so the verdict
+		// flows through the lapse fold and `judgeSilence`. An immediate
+		// `undefined` would read confirmed from the answered path and never
+		// reach the gate (shape 92: the double's shape is the producer's).
 		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
 			waitCalls.push({ filePath: fp, ms });
-			return undefined;
+			return "deadline-expired" as const;
 		});
 		createLSPClient.mockResolvedValue(client);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getRecentLoggedPhases } =
+			await import("../../../clients/latency-logger.js");
 		const service = new LSPService();
 		await startClients(service, filePath, "# hi\n", "primary");
 		const result = await service.touchFile(filePath, "# hi\n", {
@@ -844,9 +854,15 @@ describe("touchFile silent quiet window (#6161)", () => {
 		expect(result?.confirmation).toBe("confirmed");
 		expect(result?.diags).toEqual([]);
 		expect(waitCalls).toHaveLength(1);
-		// 750 ms: measured warm publish p95 395 ms / max 423 ms on a 210-file
-		// project (24 samples), plus margin; the full aggregate is 1500 ms.
-		expect(waitCalls[0]!.ms).toBe(750);
+		// The measured window (MEASUREMENT.md, #6161 F2); full aggregate is 1500 ms.
+		expect(waitCalls[0]!.ms).toBe(1300);
+		expect(
+			getRecentLoggedPhases().filter(
+				(row) =>
+					row.phase === "lsp_silent_clean_confirm" &&
+					row.metadata?.source === "test-6161-warm",
+			).length,
+		).toBeGreaterThan(0);
 	});
 
 	it("a warm marksman finding published inside the quiet window still delivers inline (#6161 bullet 1)", async () => {
@@ -871,7 +887,7 @@ describe("touchFile silent quiet window (#6161)", () => {
 			waitCalls.push({ filePath: fp, ms });
 			await new Promise((resolve) => setTimeout(resolve, 30));
 			published = true;
-			return undefined;
+			return "answered" as const;
 		});
 		client.getDiagnostics = vi.fn(() =>
 			published ? [diag] : [],
@@ -893,7 +909,7 @@ describe("touchFile silent quiet window (#6161)", () => {
 			clientScope: "primary",
 			source: "test-6161-broken",
 		});
-		expect(waitCalls[0]!.ms).toBe(750);
+		expect(waitCalls[0]!.ms).toBe(1300);
 		expect(result?.diags).toHaveLength(1);
 		expect(JSON.stringify(result?.diags)).toContain("missing.md");
 	});
@@ -906,9 +922,11 @@ describe("touchFile silent quiet window (#6161)", () => {
 			fp.endsWith(".md") ? [marksman] : [],
 		);
 		const { client, waitCalls } = makeSilentPushOnlyClient("marksman", tmp);
+		// #6161 F1: deadline-faithful (see the warm case) so `judgeSilence`
+		// decides this verdict through the joined-spawn held clause.
 		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
 			waitCalls.push({ filePath: fp, ms });
-			return undefined;
+			return "deadline-expired" as const;
 		});
 		let releaseSpawn!: () => void;
 		const spawnGate = new Promise<void>((resolve) => {
@@ -919,6 +937,8 @@ describe("touchFile silent quiet window (#6161)", () => {
 			return client;
 		});
 		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const { getRecentLoggedPhases } =
+			await import("../../../clients/latency-logger.js");
 		const service = new LSPService();
 		// The tool_call-style touch starts the spawn and stops waiting for it.
 		const starter = service.touchFile(filePath, "# hi\n", {
@@ -942,7 +962,14 @@ describe("touchFile silent quiet window (#6161)", () => {
 		expect(result?.confirmation).toBe("confirmed");
 		expect(result?.diags).toEqual([]);
 		expect(waitCalls.length).toBeGreaterThan(0);
-		expect(waitCalls[waitCalls.length - 1]!.ms).toBe(750);
+		expect(waitCalls[waitCalls.length - 1]!.ms).toBe(1300);
+		expect(
+			getRecentLoggedPhases().filter(
+				(row) =>
+					row.phase === "lsp_silent_clean_confirm" &&
+					row.metadata?.source === "test-6161-edit",
+			).length,
+		).toBeGreaterThan(0);
 	});
 
 	it("lua keeps its full aggregate wait: the quiet window is measured per server, not inherited from silentOnClean (#6161 bullet 3)", async () => {
@@ -953,9 +980,11 @@ describe("touchFile silent quiet window (#6161)", () => {
 			fp.endsWith(".lua") ? [lua] : [],
 		);
 		const { client, waitCalls } = makeSilentPushOnlyClient("lua", tmp);
+		// #6161 F1 sweep: deadline-faithful here too, so lua's confirmed
+		// verdict also flows through `judgeSilence`, not the answered path.
 		client.waitForDiagnostics = vi.fn(async (fp: string, ms: number) => {
 			waitCalls.push({ filePath: fp, ms });
-			return undefined;
+			return "deadline-expired" as const;
 		});
 		createLSPClient.mockResolvedValue(client);
 		const { LSPService } = await import("../../../clients/lsp/index.js");
