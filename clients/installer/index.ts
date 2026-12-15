@@ -70,6 +70,7 @@ import {
 	isToolInstallDisabled,
 	MAX_TIMER_DELAY_MS,
 	positiveIntEnv,
+	testNpmScriptOverride,
 } from "../env-utils.js";
 import {
 	isFullyQualified,
@@ -6078,10 +6079,7 @@ async function installNpmTool(
 		// Resolve the package manager for the tools dir and build install args.
 		const isWindows = installerPlatform() === "win32";
 		const pm = await resolveNodePackageManager(TOOLS_DIR);
-		const testNpmScript =
-			process.env.PI_LENS_TEST_MODE === "1"
-				? process.env.PI_LENS_TEST_NPM_SCRIPT
-				: undefined;
+		const testNpmScript = testNpmScriptOverride();
 		const pmCommand = testNpmScript ? process.execPath : pmBinary(pm);
 		// Use --ignore-scripts unless the package explicitly needs postinstall
 		// (e.g. biome downloads a platform-specific native binary via postinstall).

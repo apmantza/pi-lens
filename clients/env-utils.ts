@@ -26,6 +26,24 @@ export function isTestMode(): boolean {
 }
 
 /**
+ * The test npm script the installer runs instead of the package manager, or
+ * `undefined` (#6166). The ONE read behind both `installer/index.ts` and
+ * `installer/managed-tool-refresh.ts`.
+ *
+ * Deliberately NARROWER than `isTestMode()`: only an explicit
+ * `PI_LENS_TEST_MODE=1` may swap the package-manager binary for `node <script>`.
+ * A bare `VITEST` (what `isTestMode()` also accepts) must not, because a test
+ * that merely runs under vitest, with a stray `PI_LENS_TEST_NPM_SCRIPT` in its
+ * environment, would then run a script instead of a real install and read as a
+ * pass. Read per call, never memoised.
+ */
+export function testNpmScriptOverride(): string | undefined {
+	return process.env.PI_LENS_TEST_MODE === "1"
+		? process.env.PI_LENS_TEST_NPM_SCRIPT
+		: undefined;
+}
+
+/**
  * The ONE read of the tool-install kill switch (#5231). Every path that can
  * download or run an installer (the managed installer, govulncheck's
  * `go install`) asks here and answers "unavailable" without

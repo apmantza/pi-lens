@@ -29,6 +29,7 @@ import {
 	isAgentNudgeEnabled,
 	nonNegativeIntEnv,
 	positiveIntEnv,
+	testNpmScriptOverride,
 } from "../../clients/env-utils.js";
 import { refreshTimeoutMs } from "../../clients/installer/managed-tool-refresh.js";
 import { readEnvAuxGraceMs } from "../../clients/lsp/auxiliary-lifecycle.js";
@@ -226,5 +227,26 @@ describe("PI_LENS_AGENT_NUDGE is one memoized switch (#6166)", () => {
 		expect(isAgentNudgeEnabled()).toBe(false);
 		_resetAgentNudgeForTests();
 		expect(isAgentNudgeEnabled()).toBe(true);
+	});
+});
+
+describe("the installer's test npm script is one narrow switch (#6166)", () => {
+	// Recurrence: `installer/index.ts` and `managed-tool-refresh.ts` each spelled
+	// the `PI_LENS_TEST_MODE === "1"` gate, so a copy loosened to `isTestMode()`
+	// (which a bare VITEST satisfies) would run a script in place of the package
+	// manager under every vitest run. This file runs under VITEST.
+	it("substitutes only for an explicit PI_LENS_TEST_MODE=1", () => {
+		vi.stubEnv("PI_LENS_TEST_NPM_SCRIPT", "/tmp/fake-npm.js");
+		expect(process.env.VITEST).toBeTruthy();
+		vi.stubEnv("PI_LENS_TEST_MODE", undefined);
+		expect(testNpmScriptOverride()).toBeUndefined();
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		expect(testNpmScriptOverride()).toBeUndefined();
+		vi.stubEnv("PI_LENS_TEST_MODE", "true");
+		expect(testNpmScriptOverride()).toBeUndefined();
+		vi.stubEnv("PI_LENS_TEST_MODE", "1");
+		expect(testNpmScriptOverride()).toBe("/tmp/fake-npm.js");
+		vi.stubEnv("PI_LENS_TEST_NPM_SCRIPT", undefined);
+		expect(testNpmScriptOverride()).toBeUndefined();
 	});
 });

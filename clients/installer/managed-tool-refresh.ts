@@ -57,6 +57,7 @@ import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
 	positiveIntEnv,
+	testNpmScriptOverride,
 } from "../env-utils.js";
 import {
 	pmBinary,
@@ -726,10 +727,7 @@ async function performNpmRefresh(
 	const toolsDir = getManagedToolsDir();
 	const previousVersion = await readInstalledVersion(packageName);
 	const pm = await resolveNodePackageManager(toolsDir);
-	const testNpmScript =
-		process.env.PI_LENS_TEST_MODE === "1"
-			? process.env.PI_LENS_TEST_NPM_SCRIPT
-			: undefined;
+	const testNpmScript = testNpmScriptOverride();
 	const command = testNpmScript ? process.execPath : pmBinary(pm);
 	const args = [
 		...(testNpmScript ? [testNpmScript] : []),

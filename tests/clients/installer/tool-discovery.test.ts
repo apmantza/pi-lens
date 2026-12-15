@@ -596,16 +596,15 @@ describe("managed npm executable paths", () => {
 		}
 	});
 
-	// ATCkO, #4907 round 7: a non-finite knob reading passes through unchanged,
-	// exactly as master handed it to `safeSpawnAsync`, whose own parse rejects a
-	// non-finite timeout and applies its 30 s fallback (`safe-spawn.ts`
-	// `configuredTimeout`). Clamping it to the timer ceiling would arm a
-	// 24.8-day install instead of master's fallback.
-	it("hands the package-manager install a non-finite knob reading unchanged", async () => {
+	// #6166: `Infinity` is not a whole number, so the install timeout knob reads
+	// it as it reads any text with no leading integer: the 120 s default applies.
+	// (#4907 round 7 handed it unchanged to `safeSpawnAsync`, which then fell
+	// back to its own 30 s.)
+	it("runs the package-manager install on the default for a non-finite knob reading", async () => {
 		process.env.PI_LENS_TEST_PLATFORM = "win32";
 		process.env.PI_LENS_TEST_MODE = "1";
 		process.env.PI_LENS_TEST_NPM_SCRIPT = "install";
-		// `Number("1e309")` is Infinity, so one row covers both spellings.
+		// `1e309` would read as 1 (the leading integer), `Infinity` as no number.
 		const restoreEnv = withEnv({ PI_LENS_INSTALL_TIMEOUT_MS: "Infinity" });
 		try {
 			await withEmptyPath(async () => {
@@ -623,9 +622,7 @@ describe("managed npm executable paths", () => {
 				const installTimeouts = spawnCalls
 					.filter(({ cmd }) => cmd === process.execPath)
 					.map(({ timeout }) => timeout);
-				expect([...new Set(installTimeouts)]).toEqual([
-					Number.POSITIVE_INFINITY,
-				]);
+				expect([...new Set(installTimeouts)]).toEqual([120_000]);
 			});
 		} finally {
 			restoreEnv();
