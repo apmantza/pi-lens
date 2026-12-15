@@ -114,7 +114,7 @@ describe("parseActionlintJson", () => {
 				kind: "expression",
 			},
 		]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result = parseActionlintJson(raw, filePath, ".") ?? [];
 		expect(result).toHaveLength(2);
 		expect(result[0].message).toBe("unknown workflow key");
 		expect(result[0].line).toBe(5);
@@ -135,7 +135,7 @@ describe("parseActionlintJson", () => {
 			column: 1,
 			kind: "id",
 		});
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result = parseActionlintJson(raw, filePath, ".") ?? [];
 		expect(result).toHaveLength(1);
 		expect(result[0].message).toBe("bad step id");
 	});
@@ -155,7 +155,8 @@ describe("parseActionlintJson", () => {
 			column: 1,
 			kind: "syntax",
 		});
-		const result = parseActionlintJson(`${line1}\n${line2}`, filePath, ".");
+		const result =
+			parseActionlintJson(`${line1}\n${line2}`, filePath, ".") ?? [];
 		expect(result).toHaveLength(2);
 		expect(result[0].message).toBe("err one");
 		expect(result[1].message).toBe("err two");
@@ -171,7 +172,7 @@ describe("parseActionlintJson", () => {
 			kind: "syntax",
 		});
 		const raw = `actionlint: some preamble text\n${validLine}\nanother stray line`;
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result = parseActionlintJson(raw, filePath, ".") ?? [];
 		expect(result).toHaveLength(1);
 		expect(result[0].message).toBe("real error");
 	});
@@ -180,7 +181,7 @@ describe("parseActionlintJson", () => {
 		const { parseActionlintJson } =
 			await import("../../../../clients/dispatch/runners/actionlint.js");
 		const raw = JSON.stringify([{ message: "" }]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result = parseActionlintJson(raw, filePath, ".") ?? [];
 		expect(result[0].line).toBe(1);
 		expect(result[0].column).toBe(1);
 		expect(result[0].rule).toBe("actionlint");
@@ -193,7 +194,7 @@ describe("parseActionlintJson", () => {
 		const raw = JSON.stringify([
 			{ message: "bad key", line: 1, column: 1, snippet: "on: push" },
 		]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result = parseActionlintJson(raw, filePath, ".") ?? [];
 		expect(result[0].matchedText).toBe("on: push");
 	});
 });

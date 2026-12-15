@@ -24,7 +24,11 @@ import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { semanticFor } from "../types.js";
 
-export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
+/** `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding nothing. */
+export function parseRuffJson(
+	raw: string,
+	filePath: string,
+): Diagnostic[] | null {
 	try {
 		const parsed = JSON.parse(raw) as Array<{
 			code?: string;
@@ -34,7 +38,17 @@ export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
 			severity?: string;
 			fix?: unknown;
 		}>;
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a ruff violation is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.code === "string" || typeof item.filename === "string"),
+			)
+		)
+			return null;
 
 		const autofix = getAutofixCapability("ruff");
 		return parsed.map((item, index) => {
@@ -61,7 +75,7 @@ export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
 			};
 		});
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -118,10 +132,13 @@ const ruffRunner: RunnerDefinition = {
 				// The report is stdout: ruff prints deprecation notices on stderr
 				// beside a valid JSON document (#5411).
 				const output = stripAnsi(rawOutput);
-				const diagnostics = parseRuffJson(output, ctx.filePath);
-				return diagnostics.length > 0
-					? diagnostics
-					: parseRuffOutput(output, ctx.filePath, cwd);
+				const json = parseRuffJson(output, ctx.filePath);
+				if (json !== null && json.length > 0) return json;
+				const text = parseRuffOutput(output, ctx.filePath, cwd);
+				if (text.length > 0) return text;
+				// #5258: a JSON array holding nothing is clean; output that is neither
+				// a report nor a finding line is no ruff report.
+				return json !== null || !output.trim() ? [] : null;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
@@ -131,6 +148,7 @@ const ruffRunner: RunnerDefinition = {
 			ctx,
 			result: checkResult,
 			diagnostics: run.diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

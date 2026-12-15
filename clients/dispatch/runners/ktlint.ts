@@ -173,18 +173,18 @@ const ktlintRunner: RunnerDefinition = {
 			timeout: 30000,
 		});
 
-		// `output` is what the classifier judges AND what the parser reads: ktlint
-		// writes its reporter payload to stdout and its errors to stderr, so both
-		// are one wire here. The exit table rides in this same per-runner input,
-		// never in a shared option (#3291 r3).
+		// ktlint writes its reporter payload to stdout and its errors to stderr.
+		// The report is stdout; stderr stands in only for a failing run with no
+		// stdout, so stderr chatter beside an exit-0 run is not read as a report
+		// that failed to parse (#5258). The exit table rides in this same
+		// per-runner input, never in a shared option (#3291 r3).
 		const run = parseToolRun<Diagnostic>(
 			"ktlint",
-			{
-				result,
-				output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
-				exitCodes: KTLINT_EXIT_CODES,
-			},
-			(output) => parseKtlintOutput(output, ctx.filePath, cwd) ?? [],
+			{ result, exitCodes: KTLINT_EXIT_CODES },
+			(output) =>
+				// #5258: text that is no reporter document is `null`, not `[]`.
+				output.trim() ? parseKtlintOutput(output, ctx.filePath, cwd) : [],
+			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;
 		return finishParsedRun({
@@ -192,6 +192,7 @@ const ktlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

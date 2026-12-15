@@ -71,11 +71,12 @@ const SHELLCHECK_EXIT_CODES: ToolExitCodes = { ran: [1] };
  *
  * Levels: "error", "warning", "info", "style"
  */
+/** `null` is "no shellcheck report" (#5258); `[]` is a report holding nothing. */
 function parseShellcheckOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 
@@ -96,8 +97,19 @@ function parseShellcheckOutput(
 			fix?: unknown;
 		}>;
 
-		if (!Array.isArray(parsed)) {
-			return diagnostics;
+		// An array of records none of which is a shellcheck comment is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.level === "string" ||
+						typeof item.code === "number" ||
+						typeof item.message === "string"),
+			)
+		) {
+			return null;
 		}
 
 		for (const item of parsed) {
@@ -132,8 +144,7 @@ function parseShellcheckOutput(
 			});
 		}
 	} catch {
-		// JSON parse failed, return empty
-		return diagnostics;
+		return null;
 	}
 
 	return diagnostics;
@@ -228,10 +239,6 @@ const shellcheckRunner: RunnerDefinition = {
 		const result = await safeSpawnAsync(cmd, args, { cwd, timeout: 15000 });
 
 		// shellcheck exits with code 1 if issues found, 0 if clean
-		if (result.status === 0 && !result.stdout?.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
 		// A shellcheck that was killed, timed out, or exited without a word did
 		// not analyse the file; `finishParsedRun` alone reads that as clean
 		// (#4522: the tool-state matrix's crashed and unanswered cells).
@@ -248,6 +255,7 @@ const shellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			unreadable: parsed.unreadable,
 		});
 	},
 };

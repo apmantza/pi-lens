@@ -80,6 +80,7 @@ function parseTyposOutput(
 	for (const line of lines) {
 		try {
 			const parsed = JSON.parse(line) as {
+				type?: string;
 				path?: string;
 				line_num?: number;
 				byte_offset?: number;
@@ -87,7 +88,13 @@ function parseTyposOutput(
 				corrections?: string[];
 			};
 
-			if (parsed && typeof parsed === "object") readRecords += 1;
+			// Only a typos record (it names its `type`) is a report line.
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				typeof parsed.type === "string"
+			)
+				readRecords += 1;
 			if (!parsed.typo || !parsed.line_num) continue;
 			// #3295: every typos JSONL record names its own `path`; a `typos.toml`
 			// `files.extend-exclude` or a directory argv makes that a second file.

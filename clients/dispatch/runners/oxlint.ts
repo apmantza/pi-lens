@@ -212,11 +212,16 @@ const oxlintRunner: RunnerDefinition = {
 				) {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
-				let parsed = parseOxlintJson(stdout, ctx.filePath, cwd);
-				if (parsed.length === 0 && stdout.length > 0) {
-					parsed = parseOxlintUnix(parsedOutput, ctx.filePath, cwd);
-				}
-				return parsed;
+				const json = parseOxlintJson(stdout, ctx.filePath, cwd);
+				if (json !== null && json.length > 0) return json;
+				const unix =
+					stdout.length > 0
+						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd)
+						: [];
+				if (unix.length > 0) return unix;
+				// #5258: a JSON report holding nothing is clean; output that is
+				// neither a report nor a unix finding line is no oxlint report.
+				return json !== null || !parsedOutput.trim() ? [] : null;
 			},
 			{ parseOutput: parsedOutput },
 		);
@@ -279,6 +284,10 @@ const oxlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			// Exit 0 states it; a nonzero exit keeps the byte-based judgement, since
+			// a well-formed report is no proof there (a `number_of_files: 0` report
+			// beside an error exit).
+			unreadable: result.status === 0 ? parsedRun.unreadable : undefined,
 			classify: (diagnostics) => {
 				const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 				return {
@@ -472,20 +481,21 @@ function extractOxlintRule(code: string | undefined): string {
 	return code.slice(open + 1, close);
 }
 
+/** `null` is "this is no oxlint JSON report" (#5258); `[]` is a report holding nothing. */
 export function parseOxlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const trimmed = raw.trim();
-	if (!trimmed.startsWith("{")) return [];
+	if (!trimmed.startsWith("{")) return null;
 	let parsed: OxlintJsonReport;
 	try {
 		parsed = JSON.parse(trimmed) as OxlintJsonReport;
 	} catch {
-		return [];
+		return null;
 	}
-	if (!Array.isArray(parsed.diagnostics)) return [];
+	if (!Array.isArray(parsed.diagnostics)) return null;
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {

@@ -47,7 +47,7 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 				Inline: { StartCol: 5, Length: 3, NewString: "fmt.Println" },
 			},
 		});
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0]).toMatchObject({
 			tool: "golangci-lint",
@@ -69,7 +69,7 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 				NewLines: ["package main", "", 'import "fmt"'],
 			},
 		});
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(true);
 		expect(diags[0].fixSuggestion).toBe(
@@ -86,7 +86,7 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 			column: 5,
 			replacement: { NeedOnlyDelete: true },
 		});
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(true);
 		expect(diags[0].fixSuggestion).toBe("Delete this code");
@@ -100,7 +100,7 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 			line: 12,
 			column: 3,
 		});
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(false);
 		expect(diags[0].fixSuggestion).toBeUndefined();
@@ -113,7 +113,7 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 			file: "main.go",
 			replacement: null,
 		});
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags[0].fixable).toBe(false);
 		expect(diags[0].fixSuggestion).toBeUndefined();
 	});
@@ -132,14 +132,20 @@ describe("parseGolangciJson — fixable propagation (#112 slice)", () => {
 				file: "main.go",
 			},
 		);
-		const diags = parseGolangciJson(raw, "main.go", process.cwd());
+		const diags = parseGolangciJson(raw, "main.go", process.cwd()) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].rule).toBe("errcheck");
 	});
 
-	it("handles empty / malformed output gracefully", () => {
+	// #5258: `[]` is a report that was read and holds nothing; `null` is output
+	// that is no golangci-lint report. Reading `null` as `[]` made an exit-0 run
+	// of garbage a clean file.
+	it("answers [] for an empty run and null for output that is no report", () => {
 		expect(parseGolangciJson("", "main.go", process.cwd())).toEqual([]);
-		expect(parseGolangciJson("not json", "main.go", process.cwd())).toEqual([]);
+		expect(parseGolangciJson("not json", "main.go", process.cwd())).toBeNull();
+		expect(
+			parseGolangciJson('{"total":3,"ok":true}', "main.go", process.cwd()),
+		).toBeNull();
 		expect(
 			parseGolangciJson(
 				JSON.stringify({ Issues: null }),

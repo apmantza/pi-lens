@@ -1205,7 +1205,7 @@ describe("Dispatch Flow", () => {
 					.join("\n"),
 				"test.ts",
 				"/project",
-			);
+			) ?? [];
 		const clippy = (...found: Array<[line: number, expected: string]>) =>
 			parseClippyOutput(
 				found
@@ -1257,7 +1257,7 @@ describe("Dispatch Flow", () => {
 				}),
 				"test.ts",
 				"/project",
-			);
+			) ?? [];
 		const elsewhere = (tool: string): Diagnostic => ({
 			...byMessage("zulu", tool),
 			line: 9,

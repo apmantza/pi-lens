@@ -17,7 +17,11 @@ import {
 	createAvailabilityChecker,
 	resolveAdoptedRootCommand,
 } from "./utils/runner-helpers.js";
-import { parseToolRun, skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	finishParsedRun,
+	parseToolRun,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 
 // fish_indent ships with fish — not separately installable, no managed fallback
 const fishIndent = createAvailabilityChecker("fish_indent");
@@ -152,8 +156,16 @@ const fishIndentRunner: RunnerDefinition = {
 			cwd,
 		});
 
+		// `--check` prints nothing on a formatted file, so an exit 0 that printed
+		// something is no fish_indent answer (#5258): `finishParsedRun` withholds
+		// the clean verdict from it.
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return finishParsedRun({
+				tool: "fish_indent",
+				ctx,
+				result,
+				diagnostics: [],
+			});
 		}
 
 		// A fish_indent that was killed or timed out reported no exit status and

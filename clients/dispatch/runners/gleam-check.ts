@@ -13,7 +13,7 @@ import type {
 } from "../types.js";
 import { faultResult, findingsResult } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { faultIfCutShort } from "./utils/tool-failure.js";
+import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const gleam = createAvailabilityChecker("gleam", ".exe");
@@ -182,7 +182,15 @@ const gleamCheckRunner: RunnerDefinition = {
 					},
 				);
 			}
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean
+			// run prints `Compiling...` lines on stderr (fixture gleam-check/real).
+			return finishParsedRun({
+				tool: "gleam",
+				ctx,
+				result,
+				diagnostics,
+				statusIsVerdict: true,
+			});
 		}
 
 		return findingsResult(diagnostics, {

@@ -2214,3 +2214,65 @@ export function assertSortedRegistry(
 		);
 	}
 }
+
+// ── AST literal helpers (shared by the AST censuses) ───────────────────────
+
+/** The string a literal node spells, or undefined when it is not a plain one. */
+export function literalOf(node: SgNode | null): string | undefined {
+	if (!node) return undefined;
+	switch (node.kind()) {
+		case "string":
+			return node.text().slice(1, -1);
+		case "template_string":
+			return node.text().includes("${") ? undefined : node.text().slice(1, -1);
+		case "as_expression":
+		case "parenthesized_expression":
+		case "satisfies_expression":
+			return literalOf(
+				node.children()[node.kind() === "parenthesized_expression" ? 1 : 0] ??
+					null,
+			);
+		default:
+			return undefined;
+	}
+}
+
+export interface Entries {
+	values: Map<string, SgNode | null>;
+	unresolvedKeys: number;
+	spreads: number;
+}
+
+export function entriesOf(obj: SgNode): Entries {
+	const entries: Entries = {
+		values: new Map(),
+		unresolvedKeys: 0,
+		spreads: 0,
+	};
+	for (const child of obj.children()) {
+		switch (child.kind()) {
+			case "spread_element":
+				entries.spreads += 1;
+				break;
+			case "shorthand_property_identifier":
+				entries.values.set(child.text(), null);
+				break;
+			case "pair": {
+				const key = child.field("key");
+				const name = key
+					? key.kind() === "computed_property_name"
+						? literalOf(key.children()[1] ?? null)
+						: key.kind() === "string"
+							? literalOf(key)
+							: key.text()
+					: undefined;
+				if (name === undefined) entries.unresolvedKeys += 1;
+				else entries.values.set(name, child.field("value"));
+				break;
+			}
+			default:
+				break;
+		}
+	}
+	return entries;
+}

@@ -19,7 +19,7 @@ import {
 	type AvailabilityOutcome,
 } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
-import { skipUnlessToolRan } from "./utils/tool-failure.js";
+import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const inFlightByChartRoot = new PathKeyedMap<Promise<RunnerResult>>(
@@ -191,6 +191,18 @@ async function lintChart(
 			output.trim() ? "parser_error" : "server_error",
 			output.trim() || "helm lint exited without an error diagnostic",
 		);
+	}
+	// Exit 0 with nothing found is clean only when helm said so: every run ends
+	// with its `N chart(s) linted, M chart(s) failed` summary (fixture
+	// helm-lint/real, clean run), so output without it is no helm report (#5258).
+	if (diagnostics.length === 0) {
+		return finishParsedRun({
+			tool: "helm-lint",
+			ctx: { filePath: chartRoot },
+			result,
+			diagnostics,
+			unreadable: !/chart\(s\) linted/.test(output),
+		});
 	}
 	return {
 		status: "succeeded",

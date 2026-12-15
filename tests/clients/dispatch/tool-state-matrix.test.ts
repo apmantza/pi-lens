@@ -75,6 +75,7 @@ import {
 	probeCommandNames,
 	WORKSPACE_TOKEN,
 } from "../../helpers/captured-runner-output.js";
+import { STATUS_VERDICT_RUNNERS } from "../../helpers/status-verdict-runners.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -382,6 +383,20 @@ const CELLS: Cell[] = [
 		answer: async () => usageError,
 	},
 	{
+		name: "malformed report (exit 0)",
+		expect: "no-verdict",
+		async answer(call, cmd, args, ctx) {
+			return call === "probe"
+				? probeOk(ctx, cmd, args)
+				: {
+						error: null,
+						status: 0,
+						stdout: "\u0000 {{{ not a report\n",
+						stderr: "",
+					};
+		},
+	},
+	{
 		name: "unanswered (run exhausts its budget)",
 		expect: "no-verdict",
 		async answer(call, cmd, args, ctx) {
@@ -471,6 +486,20 @@ function verdictOf(
 const NOT_APPLICABLE: Readonly<Record<string, string>> = {
 	"cpp-check/wrong version (probe rejected)":
 		"MSVC `cl` has no version flag, so the runner probes it with no arguments and accepts any exit status as presence; a rejected-flag answer to an argument-less call is not an answer cl gives",
+	// #5258: a runner whose exit status is its verdict reads exit 0 as clean
+	// whatever it printed; the reason each is allowed is one table, shared with
+	// the clean-exit census.
+	...Object.fromEntries(
+		Object.entries(STATUS_VERDICT_RUNNERS)
+			// A runner with no captured fixture has no cell here (prisma-validate).
+			.filter(([id]) =>
+				listCapturedOutputs().some((c) => c.provenance.runner === id),
+			)
+			.map(([id, reason]) => [
+				`${id}/malformed report (exit 0)`,
+				`exit status is the verdict: ${reason}`,
+			]),
+	),
 };
 
 const CAPTURES = listCapturedOutputs();

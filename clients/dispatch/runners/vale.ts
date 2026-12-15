@@ -79,6 +79,10 @@ export function parseValeOutput(
 		const parsed = JSON.parse(raw) as ValeOutput;
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
 			return null;
+		// A vale report maps each linted path to an array of alerts; a value that is
+		// not an array makes it some other JSON.
+		if (!Object.entries(parsed).every(([, alerts]) => Array.isArray(alerts)))
+			return null;
 
 		// #3295: vale's top level is keyed BY the linted file's path — the only
 		// place the reported path appears. `Object.values` dropped it, so a

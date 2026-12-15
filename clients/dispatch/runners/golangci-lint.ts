@@ -95,13 +95,27 @@ function describeReplacement(
 	return "Apply golangci-lint suggested fix";
 }
 
+/**
+ * `null` is "this output is no golangci-lint report" (#5258); `[]` is a report
+ * that was read and holds nothing for this file. An empty string is the second.
+ */
 function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const output: GolangciOutput = JSON.parse(raw);
+		// A golangci-lint report always carries an `Issues` key (`null` or an
+		// array when clean); anything else is no report.
+		if (
+			typeof output !== "object" ||
+			output === null ||
+			Array.isArray(output) ||
+			!("Issues" in output)
+		)
+			return null;
 		if (!output.Issues) return [];
 
 		const absFile = path.resolve(cwd, filePath);
@@ -140,7 +154,7 @@ function parseGolangciJson(
 			} satisfies Diagnostic;
 		});
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -214,6 +228,7 @@ const golangciRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			unreadable: parsed.unreadable,
 		});
 	},
 };

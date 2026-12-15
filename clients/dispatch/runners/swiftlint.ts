@@ -120,7 +120,17 @@ function parseSwiftLintOutput(
 
 	try {
 		const parsed = JSON.parse(raw) as SwiftLintViolation[];
-		if (!Array.isArray(parsed)) return null;
+		// An array of records none of which is a SwiftLint violation is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.reason === "string" || typeof item.rule_id === "string"),
+			)
+		)
+			return null;
 
 		for (const item of parsed) {
 			if (!item.reason) continue;

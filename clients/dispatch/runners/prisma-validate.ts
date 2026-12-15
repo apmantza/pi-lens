@@ -99,7 +99,16 @@ const prismaValidateRunner: RunnerDefinition = {
 		);
 
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #5258 known-good form: `prisma validate` exit 0 is "the schema is
+			// valid"; it prints that sentence, not a report. Its clean run has no
+			// captured fixture (documented behaviour only).
+			return finishParsedRun({
+				tool: "prisma-validate",
+				ctx,
+				result,
+				diagnostics: [],
+				statusIsVerdict: true,
+			});
 		}
 
 		const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;

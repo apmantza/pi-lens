@@ -71,15 +71,22 @@ const MARKDOWNLINT_FIXABLE_RULES = new Set<string>([
 //   2. some rules carry MULTIPLE slash-separated names (e.g.
 //      `MD041/first-line-heading/first-line-h1`).
 // The severity token is optional so older/relative-path output still parses.
+//
+// `null` is "this output is no markdownlint report" (#5258): cli2 closes every
+// run with a `Summary:` line (fixture markdownlint/real, clean run), and a
+// finding line is a report too. `[]` is a report that holds nothing for this
+// file; empty output is the older `markdownlint-cli`'s clean run.
 function parseMarkdownlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
+	let recognized = !raw.trim();
 	for (const line of raw.split(/\r?\n/)) {
 		if (!line.trim()) continue;
+		if (line.startsWith("Summary: ")) recognized = true;
 		// Rule code is MD### followed by one or more slash-joined names. Use a
 		// single char class (`[\w/-]+`) rather than a nested quantifier
 		// (`(?:/[\w-]+)+`) so there's no super-linear backtracking (S5852).
@@ -87,6 +94,7 @@ function parseMarkdownlintOutput(
 			/^(.*?):(\d+)(?::(\d+))?\s+(?:error|warning)?\s*(MD\d+\/[\w/-]+)\s+(.+)$/,
 		);
 		if (!match) continue;
+		recognized = true;
 		const [, reported, lineNum, col, ruleCode, message] = match;
 		// #3295: the leading `.*?` this parser discarded IS markdownlint-cli2's
 		// reported path, and its config globs can widen the run past the argv.
@@ -110,7 +118,7 @@ function parseMarkdownlintOutput(
 				: undefined,
 		});
 	}
-	return diagnostics;
+	return recognized ? diagnostics : null;
 }
 
 const markdownlintRunner: RunnerDefinition = {
@@ -180,6 +188,7 @@ const markdownlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 			classify: () => ({ status: "succeeded", semantic: "warning" }),
 		});
 	},

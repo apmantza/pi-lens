@@ -55,11 +55,13 @@ const SEVERITY_MAP: Record<string, "error" | "warning" | "info"> = {
 	refactor: "info",
 };
 
+/** `null` is "no rubocop report" (#5258); `[]` is a report holding nothing. */
 function parseRubocopJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const output: RubocopOutput = JSON.parse(raw);
 		const autofix = getAutofixCapability("rubocop");
@@ -96,7 +98,7 @@ function parseRubocopJson(
 
 		return diagnostics;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -133,6 +135,7 @@ const rubocopRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

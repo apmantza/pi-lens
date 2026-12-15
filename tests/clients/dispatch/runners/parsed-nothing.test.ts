@@ -733,3 +733,157 @@ describe("detekt findings printed before exit 1 (#4522 F2)", () => {
 		}
 	});
 });
+
+/**
+ * #5258: the one producer of the exit-0 verdict. Each row is a different
+ * answer to "the parser found nothing": a read report holding nothing, a run
+ * that printed nothing, bytes that are no report, and a tool whose exit status
+ * is its verdict.
+ *
+ * Recurrence prevented: 37 runners read exit 0 plus bytes no parser could read
+ * as `succeeded` with no findings (a crash banner rendered as a clean file).
+ * Deleting the exit-0 arm in `finishParsedRun` reds rows 2 and 4; deleting the
+ * `statusIsVerdict` exception reds row 5; deleting the `recordParsedNothing`
+ * exit-0 exception leaves rows 2 and 4 skipped but with no ledger row.
+ */
+describe("finishParsedRun reads exit 0 plus an unread report as not checked (#5258)", () => {
+	beforeEach(() => {
+		vi.resetModules();
+	});
+
+	async function finish(
+		input: {
+			status: number | null;
+			stdout?: string;
+			stderr?: string;
+			unreadable?: boolean;
+			statusIsVerdict?: true;
+		},
+		tool = "sometool",
+	) {
+		const summary = await ledger();
+		const { finishParsedRun } =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		const result = finishParsedRun({
+			tool,
+			ctx: { filePath: "a.txt" },
+			result: {
+				status: input.status,
+				stdout: input.stdout,
+				stderr: input.stderr,
+			},
+			diagnostics: [],
+			...(input.unreadable !== undefined && { unreadable: input.unreadable }),
+			...(input.statusIsVerdict && { statusIsVerdict: true }),
+		});
+		return { result, summary };
+	}
+
+	it("row 1: a run that printed nothing is clean", async () => {
+		const { result, summary } = await finish({ status: 0 });
+		expect(result.status).toBe("succeeded");
+		expect(result.diagnostics).toEqual([]);
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	it("row 2: bytes the parser could not read at exit 0 reach no verdict, and the record says so", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "<html>502 Bad Gateway</html>",
+			unreadable: true,
+		});
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
+		const { group, row } = parsedNothingRow(summary, "sometool");
+		expect(group?.count).toBe(1);
+		expect(row?.reason).toContain("exited 0");
+		expect(row?.reason).toContain("502 Bad Gateway");
+	});
+
+	it("row 3: a report that was read and holds nothing is clean, with no record", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "[]",
+			unreadable: false,
+		});
+		expect(result.status).toBe("succeeded");
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	it("row 4: a runner that says nothing about its report is judged on the bytes, fail closed", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stderr: "WARNING: something happened\n",
+		});
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
+		expect(parsedNothingRow(summary, "sometool").row).toBeDefined();
+	});
+
+	it("row 5: a tool whose exit status is its verdict stays clean whatever it printed", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "Compiling 1 file (.ex)\n",
+			unreadable: true,
+			statusIsVerdict: true,
+		});
+		expect(result.status).toBe("succeeded");
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	it("row 6: the nonzero arms are unchanged (#5411): a read report is clean, an unread one is a parse error", async () => {
+		const read = await finish({ status: 1, stdout: "{}", unreadable: false });
+		expect(read.result.status).toBe("succeeded");
+		const unread = await finish({
+			status: 1,
+			stdout: "not a report",
+			unreadable: true,
+		});
+		expect(unread.result.status).toBe("failed");
+		expect(unread.result.failureKind).toBe("parser_error");
+	});
+
+	it("keeps one bounded row per tool across repeated unreadable exit-0 runs", async () => {
+		const summary = await ledger();
+		const { finishParsedRun } =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		for (let i = 0; i < 25; i++)
+			finishParsedRun({
+				tool: "sometool",
+				ctx: { filePath: `f${i}.txt` },
+				result: { status: 0, stdout: `banner ${i}`, stderr: "" },
+				diagnostics: [],
+				unreadable: true,
+			});
+		const rows = summary
+			.getDegradationSummary()
+			.filter((entry) => entry.kind === "runner-parsed-nothing");
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.count).toBe(25);
+		expect(rows[0]?.latestReasons.length).toBeLessThanOrEqual(5);
+	});
+
+	it("recordParsedNothing records exit 0 only when the caller says the output is unreadable", async () => {
+		const summary = await ledger();
+		const { recordParsedNothing } =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: 0,
+				output: "a clean run's banner",
+				parsedCount: 0,
+			}),
+		).toBe(false);
+		expect(summary.getDegradationSummary()).toEqual([]);
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: 0,
+				output: "garbage",
+				parsedCount: 0,
+				unreadable: true,
+			}),
+		).toBe(true);
+	});
+});

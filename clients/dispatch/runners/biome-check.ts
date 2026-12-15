@@ -384,6 +384,10 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			ctx,
 			result: checkResult,
 			diagnostics: parsed.diagnostics,
+			// Exit 0 parsed the JSON document above (a parse failure returned
+			// `parseError`), so it was read, whatever else biome printed beside it
+			// (#5258). Any other status keeps the byte-based judgement.
+			unreadable: checkResult.status === 0 ? false : undefined,
 		});
 	},
 };

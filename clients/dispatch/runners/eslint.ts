@@ -197,7 +197,13 @@ const eslintRunner: RunnerDefinition = {
 				// EXIT TABLE (ESLint 9.10 docs https://eslint.org/docs/latest/use/command-line-interface): 0 clean; 1 findings; 2 fatal findings/error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(rawOutput) => parseEslintJson(rawOutput, ctx.filePath, cwd).diagnostics,
+			(rawOutput) => {
+				if (!rawOutput.trim()) return [];
+				const read = parseEslintJson(rawOutput, ctx.filePath, cwd);
+				// #5258: a report that did not parse (or is no results array) is no
+				// report, not an empty one.
+				return read.parseError === undefined ? read.diagnostics : null;
+			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -206,6 +212,7 @@ const eslintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			unreadable: parsed.unreadable,
 		});
 	},
 };

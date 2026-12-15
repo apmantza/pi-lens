@@ -706,7 +706,10 @@ describe("cue-vet run() — real binary output shapes, mocked spawn", () => {
 			await import("../../../clients/dispatch/runners/cue-vet.js")
 		).default;
 		const result = await cueVetRunner.run(createCtx(cueFile, cueCwd));
-		expect(result.status).toBe("succeeded");
+		// #5258: this output is no `cue vet` answer, so the run reads as not
+		// checked rather than clean; the point of the test is the single spawn.
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
 		expect(result.diagnostics).toEqual([]);
 		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
 	});

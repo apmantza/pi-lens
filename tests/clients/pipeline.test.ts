@@ -522,11 +522,12 @@ describe("Pipeline", () => {
 			"other.py",
 			"def f() -> int: ...\ntype Alias = int\n",
 		);
-		const [blocker] = parseMypyOutput(
-			"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
-			filePath,
-			tmpDir,
-		);
+		const [blocker] =
+			parseMypyOutput(
+				"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
+				filePath,
+				tmpDir,
+			) ?? [];
 		expect(blocker?.filePath).toBe(otherPath);
 		vi.mocked(dispatchLintWithResult).mockResolvedValue({
 			diagnostics: [blocker as Diagnostic],

@@ -203,6 +203,8 @@ const dotnetBuildRunner: RunnerDefinition = {
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "dotnet-build",
+			// #5258 known-good form: a build: exit 0 is "it built"; its clean run prints the MSBuild log (fixture dotnet-build/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

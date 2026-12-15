@@ -121,13 +121,7 @@ const DIRECT_LEDGER_WRITERS: Record<string, string> = {
  * `parseToolRun` adopters that do not end in `finishParsedRun`, with the reason
  * their tail is not a findings verdict.
  */
-const NO_FINISH_TAIL: Record<string, string> = {
-	"fish-indent.ts":
-		"only its fish --no-execute syntax step reads through parseToolRun, and " +
-		"an unreadable syntax run deliberately falls through to the --check " +
-		"format step (the gap leaves a bounded ledger row). The runner's verdict " +
-		"is the --check step's exit-status protocol, not a parsed report.",
-};
+const NO_FINISH_TAIL: Record<string, string> = {};
 
 function runnerSources(): string[] {
 	return fs

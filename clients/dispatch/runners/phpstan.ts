@@ -62,6 +62,7 @@ interface PhpstanFileErrors {
 }
 
 interface PhpstanOutput {
+	totals?: unknown;
 	files: Record<string, PhpstanFileErrors>;
 	errors: string[];
 }
@@ -71,13 +72,25 @@ interface PhpstanOutput {
 // (resolved against cwd) rather than blanket-stamping ctx.filePath — otherwise a
 // cross-file regression is mis-located onto the edited file (#265 A3). We do NOT
 // filter to the edited file: surfacing the cross-file impact is the point.
+/** `null` is "no phpstan report" (#5258); `[]` is a report holding nothing. */
 export function parsePhpstanJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const output: PhpstanOutput = JSON.parse(raw);
+		// A phpstan report is an object with `totals`, `files` or `errors`.
+		if (
+			typeof output !== "object" ||
+			output === null ||
+			Array.isArray(output) ||
+			(output.totals === undefined &&
+				output.files === undefined &&
+				output.errors === undefined)
+		)
+			return null;
 		const diagnostics: Diagnostic[] = [];
 
 		for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
@@ -132,7 +145,7 @@ export function parsePhpstanJson(
 
 		return diagnostics;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -492,6 +505,7 @@ const phpstanRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 		return anchored.kind === "unapplied"

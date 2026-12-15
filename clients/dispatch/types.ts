@@ -687,12 +687,15 @@ export function isNotApplicableSkipReason(
 /**
  * #4130: why an invoked tool produced no result. The non-`ran` kinds of
  * `classifyRunOutcome` (`runners/utils/spawn-outcome.ts`), so a new outcome
- * kind fails to compile at `skipUnlessToolRan` until it is named here.
+ * kind fails to compile at `skipUnlessToolRan` until it is named here, and
+ * `report-unreadable` (#5258): the tool exited 0 and printed something that is
+ * no report of its own, which `finishParsedRun` refuses to read as clean.
  */
 export type RunnerSkipFault =
 	| "did-not-run"
 	| "rejected-invocation"
-	| "report-missing";
+	| "report-missing"
+	| "report-unreadable";
 
 /**
  * The cause a notice states for a runner fault skip ({@link RunnerSkipFault}):
@@ -703,6 +706,7 @@ export const SKIP_FAULT_PHRASE: Record<RunnerSkipFault, string> = {
 	"did-not-run": "did not run",
 	"rejected-invocation": "rejected its invocation",
 	"report-missing": "wrote no report",
+	"report-unreadable": "wrote a report the runner could not read",
 };
 
 /** Runtime guard for untyped/plugin-provided runner results. */

@@ -24,14 +24,26 @@ interface HadolintResult {
 	level: "error" | "warning" | "info" | "style";
 }
 
+/** `null` is "no hadolint report" (#5258); `[]` is a report holding nothing. */
 function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const parsed = JSON.parse(raw) as HadolintResult[];
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a hadolint finding is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.code === "string" || typeof item.level === "string"),
+			)
+		)
+			return null;
 
 		const absTarget = path.resolve(cwd, filePath);
 		return parsed.flatMap((item) => {
@@ -56,7 +68,7 @@ function parseHadolintOutput(
 			];
 		});
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -101,6 +113,7 @@ const hadolintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

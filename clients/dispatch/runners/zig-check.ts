@@ -92,6 +92,8 @@ const zigCheckRunner: RunnerDefinition = {
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "zig-check",
+			// #5258 known-good form: a compiler: exit 0 is "it compiled"; notes at exit 0 are free-form.
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

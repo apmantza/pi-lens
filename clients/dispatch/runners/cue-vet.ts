@@ -119,7 +119,7 @@ import type {
 	RunnerResult,
 } from "../types.js";
 import { faultResult, faultSkip, findingsResult } from "../types.js";
-import { faultIfCutShort } from "./utils/tool-failure.js";
+import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 
 interface CueVetLocation {
@@ -433,9 +433,10 @@ const cueVetRunner: RunnerDefinition = {
 		// `cue vet` is silent on success (empty stdout, exit 0) — that IS the
 		// clean signal, not an unavailable/errored one, so status 0 with no
 		// output reports succeeded/no-findings rather than falling through to
-		// the skip above.
+		// the skip above. An exit 0 that printed something is no `cue vet` answer
+		// (#5258): `finishParsedRun` withholds the clean verdict from it.
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return finishParsedRun({ tool: "cue-vet", ctx, result, diagnostics: [] });
 		}
 
 		const raw = `${result.stdout || ""}\n${result.stderr || ""}`.trim();

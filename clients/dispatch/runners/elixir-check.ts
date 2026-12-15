@@ -223,6 +223,8 @@ const elixirCheckRunner: RunnerDefinition = {
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "elixir-check",
+			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean run prints `Compiling...` lines (fixture elixir-check/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

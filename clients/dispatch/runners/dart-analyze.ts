@@ -211,6 +211,10 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			// #5258 known-good form: dart's exit status is its severity verdict (0
+			// none, 1 infos, 2 warnings, 3 errors); a clean run's stderr banner is
+			// free-form (pinned by secondary-language-runners.test.ts).
+			statusIsVerdict: true,
 		});
 	},
 };

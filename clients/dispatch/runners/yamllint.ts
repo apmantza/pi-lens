@@ -16,12 +16,18 @@ import { parseToolRun } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
+/**
+ * `null` is "this output is no yamllint report" (#5258): non-empty and not one
+ * line of it a `file:line:col: [level] text (rule)` line, whichever file it
+ * names. `[]` is a report that holds nothing for this file.
+ */
 function parseYamllintParsable(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
+	let reportLines = 0;
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		if (!line.trim()) continue;
@@ -29,6 +35,7 @@ function parseYamllintParsable(
 			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i,
 		);
 		if (!match) continue;
+		reportLines += 1;
 		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget)) continue;
 
 		const severity = match[4]!.toLowerCase() === "error" ? "error" : "warning";
@@ -44,7 +51,7 @@ function parseYamllintParsable(
 			rule: match[6],
 		});
 	}
-	return diagnostics;
+	return reportLines > 0 || !raw.trim() ? diagnostics : null;
 }
 
 const yamllintRunner: RunnerDefinition = {
@@ -129,6 +136,7 @@ const yamllintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

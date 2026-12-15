@@ -457,7 +457,7 @@ describe("parseTrivyConfigOutput", () => {
 				},
 			],
 		});
-		const diags = parseTrivyConfigOutput(report, "Dockerfile");
+		const diags = parseTrivyConfigOutput(report, "Dockerfile") ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0]).toMatchObject({
 			rule: "DS026",
@@ -488,18 +488,23 @@ describe("parseTrivyConfigOutput", () => {
 				},
 			],
 		});
-		const diags = parseTrivyConfigOutput(report, "deploy.yaml");
+		const diags = parseTrivyConfigOutput(report, "deploy.yaml") ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0]).toMatchObject({ rule: "KSV001", line: 1 });
 	});
 
-	it("is defensive against malformed / empty input", () => {
+	// #5258: `[]` is a report that was read and holds nothing; `null` is output
+	// that is no trivy report (a clean run still prints its `SchemaVersion`).
+	it("answers [] for an empty run and null for output that is no report", () => {
 		expect(parseTrivyConfigOutput("", "f")).toEqual([]);
-		expect(parseTrivyConfigOutput("not json", "f")).toEqual([]);
-		expect(parseTrivyConfigOutput("{}", "f")).toEqual([]);
+		expect(
+			parseTrivyConfigOutput(JSON.stringify({ SchemaVersion: 2 }), "f"),
+		).toEqual([]);
+		expect(parseTrivyConfigOutput("not json", "f")).toBeNull();
+		expect(parseTrivyConfigOutput("{}", "f")).toBeNull();
 		expect(
 			parseTrivyConfigOutput(JSON.stringify({ Results: null }), "f"),
-		).toEqual([]);
+		).toBeNull();
 	});
 });
 

@@ -14,7 +14,7 @@ import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { skipUnlessToolRan } from "./utils/tool-failure.js";
+import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
 
 // shfmt's only config source is .editorconfig. We treat its presence as the
 // opt-in for the (non-error) format-diff warning, so out of the box shfmt only
@@ -54,8 +54,11 @@ const shfmtRunner: RunnerDefinition = {
 		if (didNotRun) return didNotRun;
 
 		// exit 0 = already formatted, exit 1 = needs formatting, exit >1 = parse error
+		// `--diff` prints nothing when the file is formatted, so an exit 0 that
+		// printed something is no shfmt answer (#5258): `finishParsedRun` withholds
+		// the clean verdict from it.
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return finishParsedRun({ tool: "shfmt", ctx, result, diagnostics: [] });
 		}
 
 		if ((result.status ?? 2) > 1) {

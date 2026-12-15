@@ -41,7 +41,7 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { processCutShort } from "./utils/spawn-outcome.js";
-import { formatToolFailure } from "./utils/tool-failure.js";
+import { finishParsedRun, formatToolFailure } from "./utils/tool-failure.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -61,7 +61,7 @@ import type {
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
-import { faultSkip, findingsResult, skipped } from "../types.js";
+import { faultSkip, skipped } from "../types.js";
 /**
  * Heuristic: does this YAML look like a Kubernetes manifest (vs a CI workflow,
  * a Compose file, etc.)? A k8s object always declares a top-level `apiVersion:`
@@ -105,22 +105,31 @@ function normalizeSeverity(raw: unknown): TrivySeverity {
  * Map Trivy's `config --format json` report to diagnostics. The report is
  * `{ Results: [{ Target, Misconfigurations: [{ ID, Title, Severity,
  * CauseMetadata: { StartLine } }] }] }`. CRITICAL → blocking, the rest advisory.
- * Defensive: malformed input returns `[]`. Exported for unit tests.
+ * Defensive: output that is no trivy report (not JSON, or a document with
+ * neither `SchemaVersion` nor `Results`) returns `null` (#5258), which is not a
+ * clean report's `[]`. Exported for unit tests.
  */
 export function parseTrivyConfigOutput(
 	raw: string,
 	filePath: string,
 	cwd = process.cwd(),
-): Diagnostic[] {
+): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		return [];
+		return null;
 	}
-	const results = (parsed as { Results?: unknown })?.Results;
-	if (!Array.isArray(results)) return [];
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+		return null;
+	const report = parsed as { Results?: unknown; SchemaVersion?: unknown };
+	if (report.Results === undefined) {
+		// trivy leaves `Results` out when it found nothing to report on.
+		return report.SchemaVersion === undefined ? null : [];
+	}
+	const results = report.Results;
+	if (!Array.isArray(results)) return null;
 
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -279,19 +288,19 @@ const trivyConfigRunner: RunnerDefinition = {
 			);
 		}
 
-		const diagnostics = parseTrivyConfigOutput(
+		// Exit 0 from here on: `finishParsedRun` owns the verdict, so a stdout
+		// that is no trivy report reads as not checked, never clean (#5258).
+		const report = parseTrivyConfigOutput(
 			result.stdout || "",
 			ctx.filePath,
 			cwd,
 		);
-		if (diagnostics.length === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
-		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		return findingsResult(diagnostics, {
-			status: hasBlocking ? "failed" : "succeeded",
-			semantic: hasBlocking ? "blocking" : "warning",
+		return finishParsedRun({
+			tool: "trivy config",
+			ctx,
+			result,
+			diagnostics: report ?? [],
+			unreadable: report === null,
 		});
 	},
 };

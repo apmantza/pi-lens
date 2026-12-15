@@ -95,15 +95,26 @@ const SQLFLUFF_FIXABLE_RULES = new Set<string>([
 	"ST02",
 ]);
 
+/** `null` is "no sqlfluff report" (#5258); `[]` is a report holding nothing. */
 function parseSqlfluffOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	try {
 		const parsed = JSON.parse(raw) as SqlfluffJson;
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a sqlfluff file entry is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.filepath === "string" || Array.isArray(item.violations)),
+			)
+		)
+			return null;
 
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -138,7 +149,7 @@ function parseSqlfluffOutput(
 		}
 		return diagnostics;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -205,6 +216,7 @@ const sqlfluffRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

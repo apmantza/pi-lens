@@ -72,25 +72,27 @@ describe("tool-smoke runner verdicts (#4130)", () => {
 	// RECURRENCE THIS PREVENTS: #4130 item 3. A timeout, a signal death and a
 	// rejected invocation reached the classifier as a bare skipped result and
 	// rendered "unavailable (not a failure)". The skip now names the fault.
-	it.each(["did-not-run", "rejected-invocation", "report-missing"])(
-		"fails a skip that names the fault %s",
-		(skipFault) => {
-			expect(
-				classify({
-					result: {
-						status: "skipped",
-						skipFault,
-						diagnostics: [],
-						semantic: "none",
-					},
-				}),
-			).toEqual({
-				state: "fail",
-				detail: `${skipFault}: tool was invoked and produced no result`,
-				diags: 0,
-			});
-		},
-	);
+	it.each([
+		"did-not-run",
+		"rejected-invocation",
+		"report-missing",
+		"report-unreadable",
+	])("fails a skip that names the fault %s", (skipFault) => {
+		expect(
+			classify({
+				result: {
+					status: "skipped",
+					skipFault,
+					diagnostics: [],
+					semantic: "none",
+				},
+			}),
+		).toEqual({
+			state: "fail",
+			detail: `${skipFault}: tool was invoked and produced no result`,
+			diags: 0,
+		});
+	});
 
 	it("keeps a filtered runner visible as not executed", () => {
 		expect(classify(undefined)).toEqual({

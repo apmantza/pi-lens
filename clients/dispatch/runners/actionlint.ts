@@ -54,11 +54,15 @@ function toDiagnostic(issue: ActionlintIssue, filePath: string): Diagnostic {
 	};
 }
 
+/**
+ * `null` is "this output is no actionlint report" (#5258); `[]` is a report
+ * that was read and holds nothing for this file.
+ */
 export function parseActionlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const trimmed = raw.trim();
 	if (!trimmed) return [];
 	// #3295: actionlint resolves reusable-workflow and composite-action refs, so
@@ -69,6 +73,7 @@ export function parseActionlintJson(
 
 	try {
 		const parsed = JSON.parse(trimmed) as ActionlintIssue[] | ActionlintIssue;
+		if (typeof parsed !== "object" || parsed === null) return null;
 		const issues = Array.isArray(parsed) ? parsed : [parsed];
 		return issues.flatMap((issue) =>
 			isTarget(issue) ? [toDiagnostic(issue, filePath)] : [],
@@ -76,10 +81,13 @@ export function parseActionlintJson(
 	} catch {
 		// Some actionlint versions or wrappers may emit one JSON object per line.
 		const diagnostics: Diagnostic[] = [];
+		let readLines = 0;
 		for (const line of trimmed.split(/\r?\n/)) {
 			if (!line.trim()) continue;
 			try {
 				const parsed = JSON.parse(line) as ActionlintIssue;
+				if (typeof parsed !== "object" || parsed === null) continue;
+				readLines += 1;
 				if (!isTarget(parsed)) continue;
 				diagnostics.push(toDiagnostic(parsed, filePath));
 			} catch {
@@ -87,7 +95,8 @@ export function parseActionlintJson(
 				// if actionlint failed and no structured diagnostics were parsed.
 			}
 		}
-		return diagnostics;
+		// No line was an issue object either: this is no actionlint report.
+		return readLines > 0 ? diagnostics : null;
 	}
 }
 
@@ -119,16 +128,18 @@ const actionlintRunner: RunnerDefinition = {
 			},
 		);
 
-		const output = `${result.stdout ?? ""}${result.stderr ?? ""}`;
+		// The report is stdout; stderr stands in only for a failing run with no
+		// stdout, so stderr chatter beside an exit-0 run cannot read as a report
+		// that failed to parse (#5258).
 		const parsed = parseToolRun(
 			"actionlint",
 			{
 				result,
-				output,
 				// EXIT TABLE (actionlint 1.7.7 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
 			(raw) => parseActionlintJson(raw, ctx.filePath, cwd),
+			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
@@ -136,6 +147,7 @@ const actionlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			unreadable: parsed.unreadable,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

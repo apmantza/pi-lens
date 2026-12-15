@@ -634,10 +634,15 @@ describe("terragrunt runner", () => {
 });
 
 describe("parseTerragruntOutput", () => {
-	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+	/** `null` is output that is no `hcl validate` report (#5258). */
+	async function parseOrNull(raw: string, filePath = "/repo/terragrunt.hcl") {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
 		return parseTerragruntOutput(raw, filePath);
+	}
+
+	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+		return (await parseOrNull(raw, filePath)) ?? [];
 	}
 
 	it("returns [] for empty or whitespace-only output", async () => {
@@ -645,15 +650,20 @@ describe("parseTerragruntOutput", () => {
 		expect(await parse("  \n\t")).toEqual([]);
 	});
 
-	it("returns [] when invalid_files is present but not an array", async () => {
-		expect(await parse(JSON.stringify({ invalid_files: {} }))).toEqual([]);
-		expect(await parse(JSON.stringify({ invalid_files: "oops" }))).toEqual([]);
+	// #5258: JSON that is neither a diagnostics array nor the `invalid_files`
+	// wrapper is no `hcl validate` report: `null`, which the runner reads as not
+	// checked, where `[]` is a clean unit.
+	it("returns null when invalid_files is present but not an array", async () => {
+		expect(await parseOrNull(JSON.stringify({ invalid_files: {} }))).toBeNull();
+		expect(
+			await parseOrNull(JSON.stringify({ invalid_files: "oops" })),
+		).toBeNull();
 	});
 
-	it("returns [] for JSON scalar payloads", async () => {
-		expect(await parse("null")).toEqual([]);
-		expect(await parse("42")).toEqual([]);
-		expect(await parse('"error"')).toEqual([]);
+	it("returns null for JSON scalar payloads", async () => {
+		expect(await parseOrNull("null")).toBeNull();
+		expect(await parseOrNull("42")).toBeNull();
+		expect(await parseOrNull('"error"')).toBeNull();
 	});
 
 	it("skips null and non-object entries in a flat array, keeping valid ones", async () => {

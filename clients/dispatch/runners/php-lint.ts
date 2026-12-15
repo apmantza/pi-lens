@@ -104,6 +104,8 @@ const phpLintRunner: RunnerDefinition = {
 		if (run.skipped) return run.skipped;
 		return finishParsedRun({
 			tool: "php-lint",
+			// #5258 known-good form: `php -l` exit 0 is "no syntax errors"; its clean run prints that banner (fixture php-lint/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: run.diagnostics,

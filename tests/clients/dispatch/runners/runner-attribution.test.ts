@@ -23,7 +23,7 @@ describe("mypy attribution (#265 A2)", () => {
 			"edited.py:10: error: Incompatible types [assignment]",
 			"sibling/other.py:3:5: error: Name 'x' is not defined [name-defined]",
 		].join("\n");
-		const diags = parseMypyOutput(raw, editedAbs, cwd);
+		const diags = parseMypyOutput(raw, editedAbs, cwd) ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0].filePath).toBe(path.resolve(cwd, "edited.py"));
 		expect(diags[1].filePath).toBe(path.resolve(cwd, "sibling/other.py"));
@@ -32,7 +32,7 @@ describe("mypy attribution (#265 A2)", () => {
 	it("resolves absolute paths as-is and falls back when no file captured", () => {
 		const abs = path.resolve(cwd, "abs.py");
 		const raw = `${abs}:1: error: boom`;
-		const diags = parseMypyOutput(raw, editedAbs, cwd);
+		const diags = parseMypyOutput(raw, editedAbs, cwd) ?? [];
 		expect(diags[0].filePath).toBe(abs);
 	});
 });
@@ -61,7 +61,7 @@ describe("phpstan attribution (#265 A3)", () => {
 		const editedPhp = path.resolve(cwd, "src/Edited.php");
 		const diags = parsePhpstanJson(raw, editedPhp, cwd);
 		expect(diags).toHaveLength(2);
-		expect(diags.map((d) => d.filePath).sort()).toEqual(
+		expect(diags?.map((d) => d.filePath).sort()).toEqual(
 			[
 				path.resolve(cwd, "src/Dep.php"),
 				path.resolve(cwd, "src/Edited.php"),
@@ -87,7 +87,7 @@ describe("credo attribution (#265 A4)", () => {
 		});
 		const edited = path.resolve(cwd, "lib/edited.ex");
 		const diags = parseCredoJson(raw, edited, cwd);
-		expect(diags[0].filePath).toBe(path.resolve(cwd, "lib/other.ex"));
+		expect(diags?.[0].filePath).toBe(path.resolve(cwd, "lib/other.ex"));
 	});
 });
 

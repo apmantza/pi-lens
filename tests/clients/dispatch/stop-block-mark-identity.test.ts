@@ -96,7 +96,7 @@ function writeTarget(): string {
 }
 
 function mypyDiagnostics(fileAbs: string): Diagnostic[] {
-	return parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot);
+	return parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot) ?? [];
 }
 
 async function dispatchMypy(

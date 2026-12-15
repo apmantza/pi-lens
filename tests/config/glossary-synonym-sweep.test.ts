@@ -2076,9 +2076,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/pending-runner-findings.ts": 1,
 		"clients/dispatch/runners/actionlint.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 11,
-		"clients/dispatch/runners/biome-check.ts": 6,
+		"clients/dispatch/runners/biome-check.ts": 7,
 		"clients/dispatch/runners/cpp-check.ts": 2,
-		"clients/dispatch/runners/cue-vet.ts": 5,
+		"clients/dispatch/runners/cue-vet.ts": 4,
 		// 6 -> 5 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/detekt.ts": 2,
 		"clients/dispatch/runners/dotnet-build.ts": 2,
@@ -2087,9 +2087,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/fact-rules.ts": 2,
 		// #4309: folded unavailable/absent-command exits remove one status use.
 		// 5 -> 6 (#4522): the exitless-run guard reads the exit status once.
-		"clients/dispatch/runners/fish-indent.ts": 5,
-		"clients/dispatch/runners/gleam-check.ts": 4,
-		"clients/dispatch/runners/go-vet.ts": 4,
+		"clients/dispatch/runners/fish-indent.ts": 4,
+		"clients/dispatch/runners/gleam-check.ts": 3,
+		"clients/dispatch/runners/go-vet.ts": 1,
 		// 4 -> 3 (#5411): `parseStreams` replaces the stdout-else-stderr status test.
 		"clients/dispatch/runners/hadolint.ts": 1,
 		"clients/dispatch/runners/helm-lint.ts": 5,
@@ -2102,21 +2102,21 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/lsp.ts": 11,
 		// 4 -> 3 (#5413): the local cooldown skip moved to the dispatcher.
 		"clients/dispatch/runners/markdownlint.ts": 1,
-		"clients/dispatch/runners/oxlint.ts": 8,
+		"clients/dispatch/runners/oxlint.ts": 9,
 		"clients/dispatch/runners/php-lint.ts": 1,
 		// 1 -> 4 (#5594): the `dump-parameters` spawn's exit `status`, read three
 		// ways before the overlay is built; the spawn-result field, the same sense
 		// as the file's analyse run.
 		"clients/dispatch/runners/phpstan.ts": 4,
 		// 4 -> 3 (#5411): the plain skip leaves; `finishParsedRun` owns that verdict.
-		"clients/dispatch/runners/prisma-validate.ts": 3,
+		"clients/dispatch/runners/prisma-validate.ts": 2,
 		"clients/dispatch/runners/psscriptanalyzer.ts": 9,
 		"clients/dispatch/runners/pyright.ts": 2,
 		"clients/dispatch/runners/rust-clippy.ts": 8,
 		// 4 -> 5 (#3968): one more skip branch (`covered-by-primary`) beside the
 		// existing skipped/no-cmd returns — the same `status:` member sense.
-		"clients/dispatch/runners/shellcheck.ts": 4,
-		"clients/dispatch/runners/shfmt.ts": 5,
+		"clients/dispatch/runners/shellcheck.ts": 2,
+		"clients/dispatch/runners/shfmt.ts": 4,
 		// 3 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/spellcheck.ts": 1,
 		"clients/dispatch/runners/spotbugs.ts": 6,
@@ -2130,7 +2130,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// status field while disclosing a fully path-excluded query set.
 		"clients/dispatch/runners/tree-sitter.ts": 15,
 		// 10 -> 9 (#4130 r2): the shared classifier replaces a status test.
-		"clients/dispatch/runners/trivy-config.ts": 7,
+		"clients/dispatch/runners/trivy-config.ts": 5,
 		"clients/dispatch/runners/utils/availability-policy.ts": 5,
 		"clients/dispatch/runners/utils/candidate-probe.ts": 1,
 		// #5594: the `status` of the `RunnerResult` `markUnanchored` withholds a
@@ -2142,7 +2142,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.
-		"clients/dispatch/runners/utils/tool-failure.ts": 20,
+		"clients/dispatch/runners/utils/tool-failure.ts": 23,
 		// 4 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/zig-check.ts": 1,
 		// 5 -> 6 (#4484 r2): `reachedNoVerdict` reads the runner result's status.

@@ -38,11 +38,10 @@ function normalizeSeverity(raw: unknown): "error" | "warning" {
 	return "warning";
 }
 
+/** `parsed` is a diagnostics array or an `invalid_files` wrapper: the caller refuses the rest. */
 function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
 	if (Array.isArray(parsed)) return parsed as TerragruntDiagnostic[];
-	if (!parsed || typeof parsed !== "object") return [];
-	const invalidFiles = (parsed as { invalid_files?: unknown }).invalid_files;
-	if (!Array.isArray(invalidFiles)) return [];
+	const invalidFiles = (parsed as { invalid_files: unknown }).invalid_files;
 	return (invalidFiles as TerragruntInvalidFile[]).flatMap((f) =>
 		Array.isArray(f?.diagnostics) ? f.diagnostics : [],
 	);
@@ -63,20 +62,30 @@ function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
  * — not `[]`. The nested `{invalid_files:[{diagnostics:[...]}]}` wrapper and the
  * numeric (1=error/2=warning) severity encoding were NOT observed on v1.1.2 and
  * are retained only as a tolerant fallback for other/older shapes.
- * Malformed/unparseable input returns [].
+ * Malformed/unparseable input returns `null` (#5258): it is no report of this
+ * tool, which is not the same answer as a clean unit's empty output (`[]`).
  */
 export function parseTerragruntOutput(
 	raw: string,
 	filePath: string,
 	absPath: string = path.resolve(filePath),
-): Diagnostic[] {
+): Diagnostic[] | null {
 	if (!raw.trim()) return [];
 	let parsed: unknown;
 	try {
 		parsed = JSON.parse(raw);
 	} catch {
-		return [];
+		return null;
 	}
+	// `hcl validate --json` prints an array of diagnostics (or the older
+	// `invalid_files` wrapper); any other JSON is no report.
+	if (
+		typeof parsed !== "object" ||
+		parsed === null ||
+		(!Array.isArray(parsed) &&
+			!Array.isArray((parsed as { invalid_files?: unknown }).invalid_files))
+	)
+		return null;
 
 	// Resolved against the unit dir, not compared by basename: a unit that
 	// includes its parent via find_in_parent_folders() gets diagnostics from a
@@ -166,11 +175,12 @@ const terragruntRunner: RunnerDefinition = {
 
 		if (spawnFailedWithNoOutput(result)) return faultSkip("did-not-run");
 
-		const diagnostics = parseTerragruntOutput(
+		const report = parseTerragruntOutput(
 			result.stdout || "",
 			ctx.filePath,
 			absPath,
 		);
+		const diagnostics = report ?? [];
 		// #4130: a validate cut short is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -179,6 +189,7 @@ const terragruntRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: report === null,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

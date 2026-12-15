@@ -73,7 +73,9 @@ const pyrightRunner: RunnerDefinition = {
 		if (!output) {
 			// Empty stdout with a nonzero exit and stderr chatter is an unreadable
 			// report of problems, never clean (#1839). The helper turns that into
-			// failed + parse-error; exit 0 stays clean.
+			// failed + parse-error. Exit 0 with nothing on either stream stays clean;
+			// exit 0 with only stderr chatter is no JSON report (#5258) and reads as
+			// not checked.
 			return finishParsedRun({
 				tool: "pyright",
 				ctx,
@@ -91,6 +93,9 @@ const pyrightRunner: RunnerDefinition = {
 				ctx,
 				result,
 				diagnostics,
+				// Only a pyright report (an object with its `generalDiagnostics`
+				// array) was read; other JSON is no report (#5258).
+				unreadable: !Array.isArray(data?.generalDiagnostics),
 				classify: (diagnostics) => {
 					const hasErrors = diagnostics.some((d) => d.severity === "error");
 					return {

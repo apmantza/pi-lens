@@ -193,7 +193,11 @@ export function faultIfCutShort(
  * Exit 0 with zero parsed is deliberately NOT recorded, even with non-empty
  * output: that is the overwhelmingly common clean save. Linters print summary
  * banners, empty JSON arrays, and progress noise on a clean run, so a row per
- * clean save would drown the ledger and bury the real signal.
+ * clean save would drown the ledger and bury the real signal. The one
+ * exception is output the runner itself calls no report of the tool
+ * (`unreadable`, #5258): `finishParsedRun` records it beside the unchecked
+ * verdict it returns, and a runner whose tool prints a banner on a clean run
+ * declares the form that admits it, so a clean save still records nothing.
  *
  * FALSE NEGATIVES this rule accepts, stated plainly:
  *   - A tool that reports findings under exit 0. `swiftlint` is the live
@@ -236,6 +240,11 @@ export function recordParsedNothing(input: {
 	output: string;
 	/** How many diagnostics the parser extracted from `output`. */
 	parsedCount: number;
+	/**
+	 * The exit-0 case (#5258): the output is no report of this tool, so the
+	 * clean verdict is withheld (`finishParsedRun`). The one status-0 row.
+	 */
+	unreadable?: true;
 	fields?: ToolFailureInput["fields"];
 }): boolean {
 	const { tool, status, output, parsedCount } = input;
@@ -246,7 +255,7 @@ export function recordParsedNothing(input: {
 	// `output` keeps "the tool said nothing at all" with `runner-empty-result`
 	// rather than double-recording it here.
 	if (parsedCount > 0) return false;
-	if (!status) return false;
+	if (!status && !(status === 0 && input.unreadable)) return false;
 	const text = output ?? "";
 	if (!text.trim()) return false;
 
@@ -389,7 +398,15 @@ function stdoutElseStderr(result: SpawnResult): string {
  *                             `succeeded`/`warning`). A `failed` verdict
  *                             carries `failureKind: "blocking_diagnostics"`
  *                             (`findingsResult` in types.ts, #3781).
- * - no findings, exit 0     → clean: `succeeded`/`none`.
+ * - no findings, exit 0,
+ *   report read or silent   → clean: `succeeded`/`none`.
+ * - no findings, exit 0,
+ *   bytes that are no
+ *   report of this tool     → NOT checked: `faultSkip("report-unreadable")`
+ *                             (#5258), never clean. `unreadable` says it; a
+ *                             runner that omits it is judged on the bytes (any
+ *                             output is unreadable), the fail-closed default.
+ *                             `statusIsVerdict` is the one admitted exception.
  * - no findings, nonzero exit,
  *   report read, nothing
  *   for this file           → clean: `succeeded`/`none` (`unreadable: false`,
@@ -421,7 +438,19 @@ export interface FinishParsedRunInput {
 	 * returns `null` when it cannot read the output supplies the real answer, so
 	 * a valid report naming only other files reads clean instead of a parse error.
 	 */
-	unreadable?: boolean;
+	unreadable?: boolean | undefined;
+	/**
+	 * The one known-good form for an exit-0 run (#5258): the tool's exit status
+	 * IS its clean answer and what it prints beside it is free-form (a
+	 * compiler's notes, a build banner, a metrics summary), so zero findings at
+	 * exit 0 is clean whatever the bytes. Only a tool whose captured clean run
+	 * (`tests/fixtures/runner-output/<runner>/*.captured.json`) prints such
+	 * text may pass it; `tests/helpers/status-verdict-runners.ts` lists each user
+	 * and the fixture line that justifies it, and
+	 * `tests/clients/dispatch/clean-exit-census.test.ts` keeps the two in step. A nonzero exit is
+	 * unaffected: that arm still judges `unreadable`.
+	 */
+	statusIsVerdict?: true;
 	/**
 	 * Override the default findings mapping when the runner's convention
 	 * differs (e.g. phpstan always reports `failed`/`blocking`). Receives the
@@ -451,6 +480,18 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerResult {
 					tool: input.tool,
 				},
 			);
+		}
+		// #5258: exit 0 is a clean answer only for output the runner can read or a
+		// tool whose status alone is the answer. Anything else reached no verdict.
+		if (status === 0 && unreadable && !input.statusIsVerdict) {
+			recordParsedNothing({
+				tool: input.tool,
+				status,
+				output: raw,
+				parsedCount: 0,
+				unreadable: true,
+			});
+			return faultSkip("report-unreadable");
 		}
 		return { status: "succeeded", diagnostics: [], semantic: "none" };
 	}

@@ -37,17 +37,24 @@ const MYPY_EXIT_CODES: ToolExitCodes = { ran: [1, 2] };
 // resolved against cwd) rather than blanket-stamping ctx.filePath — otherwise a
 // cross-file regression is mis-located onto the edited file (#265 A2). We do NOT
 // filter to the edited file: surfacing the cross-file impact is the point.
+/**
+ * `null` is "this output is no mypy report" (#5258): non-empty and not one line
+ * of it is a `file:line: severity: text` report line (a `note` line is one: mypy
+ * prints them on exit 0). `[]` is a report that holds nothing.
+ */
 export function parseMypyOutput(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const diagnostics: Diagnostic[] = [];
+	let reportLines = 0;
 	const linePattern =
 		/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/gm;
 	for (const match of raw.matchAll(linePattern)) {
 		const [, file, lineNum, col, level, message, errorCode] = match;
 		if (!lineNum || !level || !message) continue;
+		reportLines += 1;
 		if (level === "note") continue; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
@@ -70,7 +77,7 @@ export function parseMypyOutput(
 			defectClass: "correctness",
 		});
 	}
-	return diagnostics;
+	return reportLines > 0 || !raw.trim() ? diagnostics : null;
 }
 
 const mypyRunner: RunnerDefinition = {
@@ -121,6 +128,7 @@ const mypyRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

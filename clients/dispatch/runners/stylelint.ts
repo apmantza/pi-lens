@@ -109,13 +109,15 @@ const STYLELINT_FIXABLE_RULES = new Set<string>([
 	"value-no-vendor-prefix",
 ]);
 
+/** `null` is "no stylelint report" (#5258); `[]` is a report holding nothing. */
 function parseStylelintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	try {
 		const results: StylelintResult[] = JSON.parse(raw);
+		if (!Array.isArray(results)) return null;
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
 		for (const result of results) {
@@ -148,7 +150,7 @@ function parseStylelintJson(
 		}
 		return diagnostics;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -191,7 +193,15 @@ const stylelintRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"stylelint",
 			{ result, output: raw, exitCodes: STYLELINT_EXIT_CODES },
-			(out) => parseStylelintJson(out, ctx.filePath, cwd),
+			// `stylelintReport` is empty when neither stream opens a JSON array. A
+			// nonzero exit with nothing else was skipped above; an exit-0 run that
+			// printed something else is no report (#5258), not a clean one.
+			(out) =>
+				out
+					? parseStylelintJson(out, ctx.filePath, cwd)
+					: (result.stdout ?? "").concat(result.stderr ?? "").trim()
+						? null
+						: [],
 		);
 		if (run.skipped) return run.skipped;
 
@@ -201,6 +211,7 @@ const stylelintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 		});
 	},
 };

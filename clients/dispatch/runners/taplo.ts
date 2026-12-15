@@ -227,6 +227,8 @@ const taploRunner: RunnerDefinition = {
 
 		return finishParsedRun({
 			tool: "taplo",
+			// #5258 known-good form: its clean run prints tracing `INFO` lines on stderr (fixture taplo/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: run.diagnostics,

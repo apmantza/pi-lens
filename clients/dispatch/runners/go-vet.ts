@@ -12,14 +12,13 @@ import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
-import { skipUnlessToolRan } from "./utils/tool-failure.js";
+import { finishParsedRun, skipUnlessToolRan } from "./utils/tool-failure.js";
 import { GO_VET_LINE, parseGoVetOutput } from "./utils/diagnostic-parsers.js";
 import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
 } from "../types.js";
-import { findingsResult } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 
 const goVetRunner: RunnerDefinition = {
@@ -79,10 +78,6 @@ const goVetRunner: RunnerDefinition = {
 		});
 		if (skipped) return skipped;
 
-		if (result.status === 0 && !raw.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
 		// createLineParser ignores the output filename and attributes every
 		// diagnostic to ctx.filePath, so keep only this file's lines — package
 		// vetting reports siblings too. Resolve each output path against the vet
@@ -115,9 +110,18 @@ const goVetRunner: RunnerDefinition = {
 
 		// Edited file clean → succeeded: a sibling-file error no longer flags
 		// the edited file's turn (it surfaces when that file is itself edited).
-		return diagnostics.length > 0
-			? findingsResult(diagnostics, { status: "failed", semantic: "warning" })
-			: { status: "succeeded", diagnostics: [], semantic: "none" };
+		// A vet that exited 0 and printed something with no diagnostic line in it
+		// is no vet report (#5258), not a clean package; `finishParsedRun` owns that
+		// verdict. A nonzero run reaching here printed a diagnostic line (the gate
+		// above), so its report was read.
+		return finishParsedRun({
+			tool: "go-vet",
+			ctx,
+			result,
+			diagnostics,
+			unreadable: parsableLines === "" && raw.trim() !== "",
+			classify: () => ({ status: "failed", semantic: "warning" }),
+		});
 	},
 };
 

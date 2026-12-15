@@ -32,14 +32,30 @@ interface TflintOutput {
 	errors: Array<{ message: string }>;
 }
 
+/**
+ * `null` is "no tflint report" (#5258), and so is a report that holds only
+ * tool errors (a plugin that did not load): neither says the file is clean.
+ * `[]` is a report that was read and holds nothing for this file.
+ */
 function parseTflintOutput(
 	raw: string,
 	filePath: string,
 	toolCwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const parsed = JSON.parse(raw) as TflintOutput;
+		// A tflint report is an object with `issues` or `errors`; any other JSON
+		// (an array, a record of something else) is no report.
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			Array.isArray(parsed) ||
+			(parsed.issues === undefined && parsed.errors === undefined)
+		)
+			return null;
 		const issues = parsed.issues ?? [];
+		if (issues.length === 0 && (parsed.errors?.length ?? 0) > 0) return null;
 
 		// #3295: tflint loads EVERY `*.tf` in its working directory — `--filter` is
 		// best-effort — and names each issue's own `range.filename`, relative to
@@ -69,7 +85,7 @@ function parseTflintOutput(
 			];
 		});
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -130,6 +146,7 @@ const tflintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			unreadable: run.unreadable,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

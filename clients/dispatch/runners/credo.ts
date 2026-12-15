@@ -49,13 +49,22 @@ interface CredoOutput {
 // `mix credo <file>` is single-file-scoped today, so blanket attribution would
 // be correct — but map issue.filename (resolved against cwd) for robustness so
 // this stays correct if the invocation ever widens to a directory (#265 A4).
+/** `null` is "no credo report" (#5258); `[]` is a report holding nothing. */
 export function parseCredoJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
+	if (!raw.trim()) return [];
 	try {
 		const output: CredoOutput = JSON.parse(raw);
+		// A credo report is an object whose `issues` is an array.
+		if (
+			typeof output !== "object" ||
+			output === null ||
+			!Array.isArray(output.issues)
+		)
+			return null;
 		return (output.issues ?? []).map((issue) => ({
 			id: `credo:${issue.check}:${issue.line_no}`,
 			message: `[${issue.check}] ${issue.message}`,
@@ -76,7 +85,7 @@ export function parseCredoJson(
 			fixable: false,
 		}));
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -313,6 +322,7 @@ const credoRunner: RunnerDefinition = {
 				ctx,
 				result,
 				diagnostics: parsed.diagnostics,
+				unreadable: parsed.unreadable,
 			}),
 		);
 	},

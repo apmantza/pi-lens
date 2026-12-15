@@ -352,6 +352,8 @@ const detektRunner: RunnerDefinition = {
 
 		const verdict = finishParsedRun({
 			tool: "detekt",
+			// #5258 known-good form: its clean run prints a metrics report, not a findings report (fixture detekt/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: run.diagnostics,

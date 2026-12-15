@@ -119,6 +119,35 @@ describe("spotbugs runner — cache + skip (#133)", () => {
 		}
 	});
 
+	// Recurrence (#5258): a report file that held no `BugCollection` document (a
+	// truncated write, a stack trace in its place) parsed to zero bugs, read as a
+	// clean tree, and was cached against the class tree so every later dispatch
+	// answered clean without running SpotBugs again.
+	it("reads an output file that is no BugCollection document as unreadable, and caches nothing", async () => {
+		try {
+			safeSpawnAsync.mockImplementation(
+				async (_cmd: string, args: string[]) => {
+					const outIdx = args.indexOf("-output");
+					if (outIdx >= 0)
+						fs.writeFileSync(args[outIdx + 1], "Exception in thread main\n");
+					return { error: null, status: 0, stdout: "", stderr: "" };
+				},
+			);
+			const mod =
+				await import("../../../../clients/dispatch/runners/spotbugs.js");
+			mod._resetSpotbugsCacheForTests();
+			const runner = mod.default;
+			const first = await runner.run(ctx(env.tmpDir) as never);
+			expect(first.status).toBe("skipped");
+			expect(first.skipFault).toBe("report-unreadable");
+			await runner.run(ctx(env.tmpDir) as never);
+			// Not cached: the second dispatch ran SpotBugs again.
+			expect(safeSpawnAsync).toHaveBeenCalledTimes(2);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("returns cached diagnostics without re-invoking SpotBugs when .class tree is unchanged", async () => {
 		try {
 			const mod =

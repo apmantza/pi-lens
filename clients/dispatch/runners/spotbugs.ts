@@ -7,12 +7,13 @@ import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findCompiledClassesDir } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
-import type {
-	DefectClass,
-	Diagnostic,
-	DispatchContext,
-	RunnerDefinition,
-	RunnerResult,
+import {
+	type DefectClass,
+	type Diagnostic,
+	type DispatchContext,
+	faultSkip,
+	type RunnerDefinition,
+	type RunnerResult,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -286,6 +287,11 @@ const spotbugsRunner: RunnerDefinition = {
 				fs.rmSync(tmpXml, { force: true });
 			} catch {}
 		}
+
+		// #5258: SpotBugs' report is an XML document rooted at `BugCollection`; a
+		// file that is no such document is an unreadable report. It is neither
+		// clean nor worth caching against this class tree.
+		if (!/<BugCollection[\s>]/.test(xml)) return faultSkip("report-unreadable");
 
 		const diagnostics = parseSpotbugsXml(xml);
 		scanCache.set(classesDir, { signature, diagnostics });
