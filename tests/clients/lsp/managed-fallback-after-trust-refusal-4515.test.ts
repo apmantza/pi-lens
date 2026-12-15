@@ -981,14 +981,16 @@ describe.skipIf(process.platform === "win32")(
 			else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedDisable;
 		});
 
+		// Rows: unknown and untrusted (installs refused), install-off, and a
+		// trusted session whose root lacks project-code permission.
 		it.each([
-			["unknown trust, installs refused", "unknown", false, false],
-			["untrusted, installs refused", "untrusted", false, false],
-			["PI_LENS_DISABLE_LSP_INSTALL=1", "trusted", true, true],
-			["installs allowed, root not admitted", "trusted", true, false],
+			["unknown", false, false],
+			["untrusted", false, false],
+			["trusted", true, true],
+			["trusted", true, false],
 		] as const)(
-			"never runs the root's node through the store shim with %s",
-			async (_label, trust, allowInstall, disableInstall) => {
+			"never runs the root's node through the store shim (trust=%s allowInstall=%s install-off=%s)",
+			async (trust, allowInstall, disableInstall) => {
 				setProjectTrustState(trust);
 				if (disableInstall) process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
 				fs.mkdirSync(storeBin(), { recursive: true });
