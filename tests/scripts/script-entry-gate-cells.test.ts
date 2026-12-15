@@ -94,6 +94,7 @@ const CELLS: Record<string, Cell> = {
 	"extract-vitest-failures.mjs": {},
 	"gen-test-shard-weights.mjs": {},
 	"gen-tla-model-costs.mjs": {},
+	"git-install-smoke.mjs": {},
 	"guard-bash-probe.mjs": {},
 	// The PreToolUse hook reads its verdict from stdin: a `git stash` write is
 	// refused with exit 2, so a hook that never ran allows it with exit 0.

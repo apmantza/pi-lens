@@ -103,6 +103,7 @@ import {
 	pendingObservationPaths,
 	settleObservedMutation,
 } from "./observed-mutation.js";
+import { recordPiLensWrite } from "./mutation-bridge.js";
 import {
 	replayThroughMutationBridge,
 	storedLineHashesFor,
@@ -5207,51 +5208,46 @@ export async function handleToolResult(
 		invalidateFormatterCacheForPath(resolvedChanged);
 		invalidateLanguagePolicyCacheForPath(resolvedChanged);
 		if (!nodeFs.existsSync(resolvedChanged)) continue;
-		recordProjectChange({
-			runtime,
-			cwd: turnStateCwd,
-			analysisRootMode,
-			filePath: resolvedChanged,
-			source: "autofix",
-			dbg,
-			sessionId: deps.sessionId,
-		});
-		if (!resultLive) continue;
 		// Workspace-edit paths come from fileURLToPath and are normally absolute,
 		// so the turn-state cwd is inert for those values. Keep it in the resolve
 		// call because the producer's contract is cwd-relative URI resolution, and
 		// let pathsEqual ask the filesystem-aware path identity question (#3294).
+		// The dispatched file already holds the agent's own turn-state ranges and
+		// handled mark, so the pipeline's rewrite of it adds only its row.
 		if (
 			pathsEqual(
 				path.resolve(turnStateCwd, changedFile),
 				path.resolve(filePath),
 			)
-		)
-			continue;
-		// #5812 F2: no dispatch of its own follows this side-effect write.
-		noteCascadeWrite(resolvedChanged, []);
-		try {
-			const content = nodeFs.readFileSync(resolvedChanged, "utf-8");
-			const lineCount = content.split("\n").length;
-			const hasImports = /^import\s/m.test(content);
-			cacheManager.addModifiedRange(
-				resolvedChanged,
-				{ start: 1, end: lineCount },
-				hasImports,
-				turnStateCwd,
-				deps.sessionId ?? runtime.telemetrySessionId,
-				"pi",
-				undefined,
+		) {
+			recordProjectChange({
+				runtime,
+				cwd: turnStateCwd,
 				analysisRootMode,
-			);
-			dbg(
-				`tool_result: tracking pi-lens side-effect change for ${resolvedChanged}`,
-			);
-		} catch (err) {
-			dbg(
-				`tool_result: side-effect tracking failed for ${resolvedChanged}: ${err}`,
-			);
+				filePath: resolvedChanged,
+				source: "autofix",
+				dbg,
+				sessionId: deps.sessionId,
+			});
+			continue;
 		}
+		// #5551: a side-effect file records through the one writer body: its
+		// row and handled mark whatever the session, its whole-file turn-state
+		// range only while the session lives.
+		recordPiLensWrite({
+			writer: "pipeline",
+			runtime,
+			cacheManager,
+			session: writeSession,
+			filePath: resolvedChanged,
+			turnStateCwd,
+			source: "autofix",
+			sessionId: deps.sessionId,
+			getFlag,
+			dbg,
+		});
+		// #5812 F2: no dispatch of its own follows this side-effect write.
+		if (resultLive) noteCascadeWrite(resolvedChanged, []);
 	}
 
 	if (result.cascadePromise) {

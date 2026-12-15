@@ -30,6 +30,7 @@ import {
 	SCAN_ROOTS,
 	type ScannedFile,
 } from "../support/kernel-registry.js";
+import { CLIMB_NAMES } from "../support/project-root-scan.js";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
@@ -92,6 +93,7 @@ function withRows(
 
 const PATH_IDENTITY = withRows(kernel("path-identity"), {});
 const JSON_READ = withRows(kernel("project-json-read"), {});
+const PROJECT_ROOT = withRows(kernel("project-root"), {});
 const REASON = "a planted row's reason, long enough to count as one";
 
 /** The problems one planted file raises against a kernel with no rows. */
@@ -261,6 +263,157 @@ describe("kernel registry sweep: planted bypasses", () => {
 		expect(
 			await auditKernel(PATH_IDENTITY, [{ rel: "clients/other.ts", source }]),
 		).not.toEqual([]);
+	});
+});
+
+// #6086: a new nearest-marker climb outside clients/tool-cwd.ts is a new
+// answer to "which directory is this file's project" that the agreement grid
+// never sees. The three plants are the spellings the matcher was not written
+// around (STATE_TABLE in the PR body); each reds at the name it had to spell.
+describe("kernel registry sweep: project-root plants (#6086)", () => {
+	const climb = /clients\/planted\.ts#root-climb \S+@\d+ \(pinned nothing\)/;
+
+	it("reds a direct climb and an aliased import of the walk", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import { findNearestMarkerRoot } from "./path-utils.js";',
+					'export const root = (d: string) => findNearestMarkerRoot(d, ["x.toml"]);',
+				)
+			).join("\n"),
+		).toMatch(climb);
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import { walkUpDirs as up } from "./path-utils.js";',
+					"export function root(d: string) {",
+					"\tfor (const dir of up(d)) return dir;",
+					"}",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	it("reds an indirect call and a value reached through a namespace binding", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					"const pick = [pu.findNearestContaining][0];",
+					'export const root = (d: string) => pick(d, ["go.mod"]);',
+				)
+			).join("\n"),
+		).toMatch(climb);
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					'const walk = pu["walkUpDirs"];',
+					"export const first = (d: string) => [...walk(d)][0];",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	// Recurrence (review r1, CodeRabbit on project-root-scan.ts): a string with
+	// an identity escape (`"\walkUpDirs"` is `walkUpDirs` in sloppy mode) cooked
+	// to nothing and was dropped, though the header said the path-identity row
+	// counted it (its lenient reading decodes it, so it never did).
+	it("reds a climb spelled with an identity or a legacy octal escape", async () => {
+		for (const spelled of ['"\\walkUpDirs"', '"\\167alkUpDirs"'])
+			expect(
+				(
+					await plant(
+						PROJECT_ROOT,
+						'import * as pu from "./path-utils.js";',
+						"const walk = pu[" + spelled + "];",
+						"export const first = (d: string) => [...walk(d)][0];",
+					)
+				).join("\n"),
+			).toMatch(climb);
+	});
+
+	// `\400` is a legacy octal escape neither reading decodes: fail closed.
+	it("reds a string it cannot cook rather than reading it as no climb", async () => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					'import * as pu from "./path-utils.js";',
+					'const walk = pu["\\400walkUpDirs"];',
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	// Recurrence (review r1 F2): the live census lets a fifth of the pins
+	// vanish, so dropping a name from CLIMB_NAMES left the tree green. Each
+	// name is witnessed here from a list this file owns, so a drop reds the
+	// name's own case and an addition reds the equality below.
+	const WITNESSED_CLIMB_NAMES = [
+		"walkUpDirs",
+		"findNearestContaining",
+		"findNearestMarkerRoot",
+		"findNearestMarkerRootDetailed",
+		"findNearestDirWithMarker",
+		"findNearestDirWithAnyBasename",
+		"NearestRoot",
+		"createRootDetector",
+		"PriorityRoot",
+		"WorkspacePriorityRoot",
+		"findAncestorFile",
+		"findAncestorFileAmong",
+		"findUp",
+		"nearestProjectRoot",
+		"findNearestProjectRoot",
+		"findRepoRoot",
+	];
+
+	it.each(WITNESSED_CLIMB_NAMES)("reds a climb through %s", async (name) => {
+		expect(
+			(
+				await plant(
+					PROJECT_ROOT,
+					"export const root = (d: string) => " + name + "(d);",
+				)
+			).join("\n"),
+		).toMatch(climb);
+	});
+
+	it("matches exactly the climb names it witnesses", () => {
+		expect([...CLIMB_NAMES].sort()).toEqual([...WITNESSED_CLIMB_NAMES].sort());
+	});
+
+	// Without the sloppy-mode reading eleven live strings (`tool\.ruff` in a
+	// template) would count as uncookable sites; the reading keeps them clean.
+	it("passes a string whose unknown escape holds no climb name", async () => {
+		expect(
+			await plant(PROJECT_ROOT, "export const header = `tool\\.ruff`;"),
+		).toEqual([]);
+	});
+
+	it("passes a climb named only in a comment or in a string's prose", async () => {
+		expect(
+			await plant(
+				PROJECT_ROOT,
+				"// walkUpDirs(dir) would climb past the owner",
+				'export const note = "ask resolveToolCwd, never findNearestMarkerRoot";',
+			),
+		).toEqual([]);
+	});
+
+	it("passes the owner's own climb", async () => {
+		const source = [
+			'import { walkUpDirs } from "./path-utils.js";',
+			"export const first = (d: string) => [...walkUpDirs(d)][0];",
+		].join("\n");
+		expect(
+			await auditKernel(PROJECT_ROOT, [{ rel: PROJECT_ROOT.owner, source }]),
+		).toEqual([]);
 	});
 });
 
