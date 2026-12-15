@@ -16,6 +16,88 @@ All notable changes to pi-lens will be documented in this file.
 
 ### Security
 
+## [4.6.2] - 2026-12-15
+
+### Changed
+
+#### Configuration and flags
+
+- **Context-injection retention now defaults on once your model server reuses a cached prompt.** A model served by your own engine behind a public name — a Qwen or llama.cpp server reached at `https://…` — read as remote to every default, so each pi-lens notice vanished from the next request and the server re-processed the whole conversation after it. Once a session's provider reports a cache read (or, for a provider that reports only cache writes, a write), pi-lens now retains later injections and re-sends each retained one unchanged in later requests, as it already does for anthropic-messages, claude-bridge and locally served models, up to the session's 64-entry and 256 KiB caps; `contextInjection.retain=false` opts out. (refs #6109)
+
+### Fixed
+
+#### Language servers
+
+- **Untrusted projects now say why their checks are off.** When pi has not trusted a project, the edit result, `lens_diagnostics` (per file and in the full sweep) and the coverage notice name the refusal instead of "could not be started", and you and the model are told once per session to run `/trust` or start a headless run with `--approve`. (refs #6098)
+
+- **The first check of an F# project file now waits for its result.** The F#
+  language server needs two to four seconds for the first file of a project, and
+  pi-lens stopped waiting after one and a half. A check through
+  `lens_diagnostics` with `source=lsp` now waits up to five seconds by default,
+  so the first one can return the errors instead of an unconfirmed result. The
+  automatic check after an edit still waits two and a half seconds by default,
+  so on a slow machine the first one can still end unconfirmed. For an F#
+  script, an empty answer counts only after the server says it checked that
+  document version; if that notice does not come before the wait ends, the
+  check reads unconfirmed. Thanks to rtmigo for the report and the
+  measurements. (refs #6050)
+
+- **An unanswered diagnostic pull no longer confirms clean from a partial empty push.** The check reports inconclusive and names the server, while pushed findings and servers known to publish complete answers still count. (refs #6110)
+
+- **The first Python check now finishes when the server confirms a clean file.** With an explicit server command, a refresh during startup could leave the check waiting another 20 seconds. Confirmed pull answers also keep their acceptance date when a diagnostic source retires. Confirmed findings remain usable across readiness changes, and retained pull answers honor the caller’s freshness baseline. Completed retry holds no longer report an exhausted pull. (refs #6114)
+
+- **Concurrent checks reuse the same language server after an eviction.** A queued check could start a second server for the same project and evict another idle server. (refs #6120)
+
+#### Blockers and sessions
+
+- **A deferred runner that settled skipped now names its cause at turn end.** The edit result promises pending runners are reported at turn end, but a run that later settled without a verdict said nothing, so the agent never learned why the check produced no answer. The turn-end report now renders one line per runner naming it and the cause its result already states: a skip reason, a server that could not start, or an exhausted wait budget. (refs #6105)
+
+- **The duplicate-export STOP no longer fires for test files.** Two test files that each define a local helper of the same name are not a redefinition, so a write to a test file is not checked, and a name owned only by a test file no longer blocks a write elsewhere.
+
+#### Runners and scanners
+
+- **A cold first tool probe now gets a first-use budget instead of skipping the tool.** On a cold host the first version probe or toolchain scan can outlast the warm budget, so an installed tool such as helm or go-vet was skipped on the first edit of a session. The first probe of each tool now runs under a stated budget the edit wall can wait for, and a runner that probes several checkers in series (cpp-check's compiler search, fish-indent, elixir-check, psscriptanalyzer's PowerShell search) shares one wall deadline across them instead of restarting the budget per probe, so the first edit keeps its findings or skip reason. Warm checks, missing tools and explicit timeouts are unchanged. (refs #6118)
+
+- **Windows process-tree samples start one PowerShell process instead of two.** Spawn usage and LSP liveness reads collect parent PIDs, CPU time, and memory in the same snapshot. (refs #6142)
+
+#### Tools and reports
+
+- **A rejected config key no longer reports a filesystem fault.** One rejected key inside a project config file is recorded against the file itself, so `pilens_health` stops counting a path identity fallback that never happened, and the key stays in the row's metadata. (refs #6005)
+
+#### Hosts and integrations
+
+- **Pi quit now joins pending registry writes.** The exit listener removes the host row after server cleanup, using the remaining quit budget without spawning a process. (refs #6081)
+
+- **The expanded footer now hints that a click collapses it.** The widget ends an expanded frame with a dim hint, matching the collapsed frame's expand hint, and that hint row is a click target in both states. (refs #6147)
+
+- **Linux process sampling now reads `/proc` directly instead of calling `pidusage`.** On Linux, `pidusage` could leave a `/proc/<pid>/stat` file descriptor open when a short-lived child exited mid-read, leaking descriptors over long host sessions. Reading `/proc/<pid>/stat` directly with `fs.promises.readFile` avoids descriptor leaks and extra subprocesses, while macOS stays on `pidusage` and Windows keeps its guarded CIM path. (refs #6139)
+
+- **Probe logs no longer appear as untracked files in Git checkouts.**
+  The probe home creates its own ignore file when possible.
+
+### Internal
+
+<details>
+<summary>8 internal changes: tests, CI, tooling, and refactors</summary>
+
+- `CI gate` checks the blocking jobs in `ci.yml`, including lint and hot-path latency. The verdict tool no longer queries the unused merge queue. (refs #5505)
+
+- Pull requests no longer list skipped cache deletion, nightly host checks, or fork label cleanup. Skipped TLA+ shards have a literal check name. (refs #5505)
+
+- The pi host development packages now resolve to 1.10.0 in the lockfile. The development ranges and peer ranges are unchanged.
+
+- The `AGENTS.md` seam-owner table now names the owning module and exported symbol for each centralized concern, and a governance test keeps those rows from rotting. (refs #6149)
+
+- The turn-count-wait governance detector now reports a pure count flush (a counter loop whose every await is a syntactic yield) with no exit besides the count, the pre-#5889 flushAsyncWork shape in #5885. (refs #5885)
+
+- **The nightly tool smoke times a first clean LSP check.** A new `python-explicit-command` row launches Pyright through an explicit `lsp.serverOverrides` command beside the auto-discovered Python row, and its confirmed-clean cell reds over a stated multiple of its committed baseline (or "no baseline" when none is recorded), so a verdict that stays right but regresses in time reads red. Report and capability runs keep going when that row's command is unavailable, and every fixture importer finds the managed Pyright. (refs #6117)
+
+- The #6050 analyzed-marker wait fixture now derives its file path and file-URI spellings from the host's own root and the repo's one file-URI producer, so the Windows lane no longer keys the analyzed marker under the raw URI string and miss every wait. (refs #6122)
+
+- **Two test expectations now compare through the display-path functions production renders with.** The #5999 blocker-line expectation builds its path with `toRunnerDisplayPath` (the turn-end composer's own seam) instead of `path.join`, and the did-save ledger subject expectation goes through `normalizeMapKey` (the tool's `absPath` seam) instead of `path.join`; both hard-coded a native separator where the value is portable on every host, which reddened them on the Windows nightly only. (refs #6122)
+
+</details>
+
 ## [4.6.1] - 2026-12-11
 
 ### Added
