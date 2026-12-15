@@ -2,32 +2,28 @@
 	"provenance": {
 		"runner": "ktlint",
 		"tool": "ktlint",
-		"version": "1.8.0",
+		"version": "2.0.0",
 		"command": "ktlint --reporter=json Bad.kt",
 		"argv": [
 			"--reporter=json",
 			"Bad.kt"
 		],
-		"workspace": "tests/fixtures/tool-smoke/kotlin",
-		"platform": "linux-x64",
-		"capturedAt": "2026-10-14",
 		"versionArgv": [
 			"--version"
-		]
+		],
+		"workspace": "tests/fixtures/tool-smoke/kotlin",
+		"platform": "linux-x64",
+		"capturedAt": "2026-12-15"
 	},
-	"file": "Bad.kt",
-	"exitCode": 1,
-	"stdout": "00:55:35.632 [main] WARN com.pinterest.ktlint.cli.internal.KtlintCommandLine -- Lint has found errors than can be autocorrected using 'ktlint --format'\n[\n    {\n        \"file\": \"__WORKSPACE__/Bad.kt\",\n        \"errors\": [\n            {\n                \"line\": 3,\n                \"column\": 17,\n                \"message\": \"Missing spacing around \\\"=\\\"\",\n                \"rule\": \"standard:op-spacing\"\n            }\n        ]\n    }\n]\n",
-	"stderr": "",
 	"availability": [
 		{
 			"command": "ktlint",
 			"argv": [
 				"--version"
 			],
-			"version": "1.8.0",
+			"version": "2.0.0",
 			"exitCode": 0,
-			"stdout": "ktlint version 1.8.0\n",
+			"stdout": "ktlint version 2.0.0\n",
 			"stderr": ""
 		}
 	],
@@ -38,9 +34,13 @@
 			"--reporter=json",
 			"Bad.kt"
 		],
-		"version": "1.8.0",
+		"version": "2.0.0",
 		"exitCode": 0,
 		"stdout": "[\n]\n",
 		"stderr": ""
-	}
+	},
+	"file": "Bad.kt",
+	"exitCode": 1,
+	"stdout": "00:18:38.158 [main] WARN io.github.ktlint.core.cli.internal.KtlintCommandLine -- Lint has found errors than can be autocorrected using 'ktlint --format'\n[\n    {\n        \"file\": \"__WORKSPACE__/Bad.kt\",\n        \"errors\": [\n            {\n                \"line\": 3,\n                \"column\": 17,\n                \"message\": \"Missing spacing around '=' (can be auto-corrected)\",\n                \"rule\": \"standard:op-spacing\"\n            }\n        ]\n    }\n]\n",
+	"stderr": ""
 }

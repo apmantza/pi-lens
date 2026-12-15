@@ -263,6 +263,11 @@ async function serveRequest(
 			...(touched?.confirmation !== undefined && {
 				confirmation: touched.confirmation,
 			}),
+			// #6083: the shared primary-answer verdict crosses as its own
+			// enumerable DTO field, like `confirmation` above.
+			...(touched?.primaryAnswered !== undefined && {
+				primaryAnswered: touched.primaryAnswered,
+			}),
 			...(coverageGap.length > 0 && {
 				unconfirmedServerIds: [...coverageGap],
 			}),

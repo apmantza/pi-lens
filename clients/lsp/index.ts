@@ -106,6 +106,7 @@ import {
 	primaryUnavailableCause,
 	resolveTouchVerdict,
 	touchCoverageGap,
+	touchPrimaryAnswered,
 	type BoundToCurrentDisk,
 	type PrimaryUnavailableCause,
 	type DiagnosticBinding,
@@ -183,6 +184,7 @@ import {
 	classifyServerWaitTier,
 	getStrategy,
 	judgeSilence,
+	measuredQuietWindowMs,
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
@@ -967,7 +969,12 @@ export type LSPWorkspaceUnconfirmedReason =
 	| "primary_disabled"
 	// #4403 round 4: the operator disabled the primary and its `fallbackFor`
 	// alternate could not start, or was still starting. A retry may help.
-	| "primary_disabled_fallback";
+	| "primary_disabled_fallback"
+	// #6083: the touch completed without a deadline lapse, but the primary
+	// did not answer — a custom primary with no pull provider has published
+	// nothing for this file. Retrying after it publishes may help; until
+	// then the file is unconfirmed, never a confirmed clean.
+	| "primary_no_diagnostics";
 
 /** #4403: the sweep reason for a touch whose primaries did not answer. */
 const SWEEP_REASON_FOR_CAUSE: Record<
@@ -3077,6 +3084,15 @@ export class LSPService {
 		 * registry's own outcome for the attempt this call just made.
 		 */
 		trustRefusedServerIds?: Set<string>,
+		/**
+		 * #6161: receives the served client's acquisition outcome, so a touch
+		 * that JOINED a spawn an earlier touch started can tell that apart from
+		 * a spawn it started itself (`cold-spawn-joined` vs `cold-spawn`).
+		 */
+		onAcquisitionOutcome?: (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		) => void,
 	): Promise<SpawnedServer | undefined> {
 		if (this.checkDestroyed()) return undefined;
 		// Primary selection considers language servers only — auxiliary servers
@@ -3232,6 +3248,7 @@ export class LSPService {
 					rootMemo,
 				);
 				if (spawned) {
+					onAcquisitionOutcome?.(server.id, acquisition.outcome);
 					logLatency({
 						type: "phase",
 						phase: "lsp_client_selected",
@@ -4705,6 +4722,19 @@ export class LSPService {
 				coldAuxiliaryServerIds.add(serverId);
 			}
 		};
+		// #6161 bullet 2: primaries whose spawn an earlier touch (the tool_call
+		// auto-touch) started and this touch merely joined. Their initialize
+		// predates this touch, so the wait clock — which starts after the
+		// notify, post-initialize — sees warm publish latency, and the cold
+		// start is not charged to this touch's silence verdict. A spawn this
+		// touch started itself (`cold-spawn`) is not in this set.
+		const joinedSpawnServerIds = new Set<string>();
+		const noteJoinedSpawn = (
+			serverId: string,
+			outcome: LSPClientAcquisitionOutcome,
+		): void => {
+			if (outcome === "cold-spawn-joined") joinedSpawnServerIds.add(serverId);
+		};
 		let spawned: SpawnedServer[];
 		let serverCountAttempted: number;
 		if (useAllClients) {
@@ -4730,6 +4760,7 @@ export class LSPService {
 					resolvedPrimaryRoots,
 					waitSkipReasons,
 					trustRefusedServerIds,
+					noteJoinedSpawn,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4766,6 +4797,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				waitSkipReasons,
 				trustRefusedServerIds,
+				noteJoinedSpawn,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -5435,9 +5467,20 @@ export class LSPService {
 				capabilities: LSPCapabilitySnapshot | undefined,
 			): SilentServer => ({
 				tier3Silent,
+				// #6161: a joined spawn (started by an earlier touch, joined by
+				// this one) also counts as held — but only on a strategy row with
+				// a MEASURED quiet window, whose post-initialize publish latency
+				// is the warm one. A spawn this touch started itself does not.
 				heldBeforeTouch:
 					clientsInheritedByTouch.has(entry.client) ||
-					options.collectDiagnostics !== true,
+					options.collectDiagnostics !== true ||
+					(joinedSpawnServerIds.has(entry.info.id) &&
+						measuredQuietWindowMs(
+							getStrategy(
+								entry.client.serverId,
+								entry.client.getLaunchVariant?.(),
+							),
+						) !== undefined),
 				// #5775 review F8: with no probeable method the probe answers from
 				// process state alone (#1969), which is not proof.
 				probeable:
@@ -5645,6 +5688,27 @@ export class LSPService {
 						strategyWait =
 							strategy.workspaceIndexingWarmWaitMs ??
 							Math.min(300, strategyWait);
+					}
+					// #6161 bullet 1: a silent-on-clean server with a MEASURED
+					// quiet window (`silentQuietWindowMs` in its strategy row)
+					// ends a warm touch's wait at that window instead of the
+					// full aggregate: on an inherited client (or one whose
+					// spawn this touch joined, bullet 2) a publish that exists
+					// lands inside the window for the measured population
+					// (MEASUREMENT.md) — and silence past it is read by
+					// `judgeSilence` rather than paid for at full budget. A
+					// client this touch started itself keeps the full
+					// aggregate: its silence is not yet evidence.
+					const quietWindowMs = measuredQuietWindowMs(strategy);
+					if (quietWindowMs !== undefined) {
+						const entry = spawned.find((e) => e.client.serverId === serverId);
+						if (
+							entry !== undefined &&
+							(clientsInheritedByTouch.has(entry.client) ||
+								joinedSpawnServerIds.has(serverId))
+						) {
+							strategyWait = Math.min(strategyWait, quietWindowMs);
+						}
 					}
 					if (callerCap !== undefined) {
 						if (options.explicitQuery) {
@@ -7914,6 +7978,15 @@ export class LSPService {
 				// that empty array later would discard the evidence that made it clean.
 				result.confirmation = "confirmed";
 			}
+			// #6083: the shared primary-answer verdict, set here where the
+			// producer knows all three disqualifiers (inconclusive verdict,
+			// unsupported primary, coverage narrowing). True exactly in the
+			// partial/confirmed branches above. Absent on a non-collecting
+			// touch, which claims no answer.
+			if (collected !== undefined) {
+				result.primaryAnswered =
+					!inconclusive && !primaryDiagnosticsUnsupported;
+			}
 
 			// #1095: attach the merged content binding so a consumer can ask whether
 			// these diagnostics were computed against current disk. Composed across every
@@ -8084,6 +8157,12 @@ export class LSPService {
 					// Absent for a non-collecting touch, which claims nothing either way.
 					...(result.confirmation !== undefined && {
 						confirmation: result.confirmation,
+					}),
+					// #6083: the shared primary-answer verdict, beside `confirmation`
+					// so a forensic sweep can tell an unpublished-primary touch
+					// (no confirmation, primaryAnswered:false) from a partial one.
+					...(result.primaryAnswered !== undefined && {
+						primaryAnswered: result.primaryAnswered,
 					}),
 					// R8 (#714): server ids of auxiliaries whose push wait was cut off by
 					// the aux grace window (primary settled clean + aux timed out in grace).
@@ -10404,6 +10483,7 @@ export class LSPService {
 					continue; // processFile's own read will surface the real error.
 				}
 				contentCache.set(filePath, content);
+				const contentHash = this.hashContent(content);
 				const languageId = lspLanguageIdForFile(filePath);
 				// #615: this pre-open pass had NO bound at all — unlike every other
 				// per-file step in this sweep (`processFile`'s `touchFile` call
@@ -10442,6 +10522,37 @@ export class LSPService {
 								if (auxKey && this.auxNotifyBacklogAtCeiling(auxKey, entry)) {
 									continue;
 								}
+							}
+							// #6162: a document this client already holds with exactly
+							// these bytes needs no burst — re-sending them clears the
+							// client's cached answer, and a server that does not
+							// republish unchanged text (marksman, clangd) then never
+							// re-answers, so the sweep touch below lapses inconclusive
+							// with the warm finding gone. `shouldSkipNotify` is the
+							// same rule `touchFile` debounces by; no client-level guard,
+							// because the client also serves intentional resends.
+							//
+							// Held bytes alone are not enough (round 2):
+							// `getAllDiagnostics`' prune can drop the cached answer
+							// while keeping the sent-content record, and the
+							// collecting touch debounces on that same record. A
+							// server that would republish on a resend then gets
+							// nothing, every sweep. Require a held answer too:
+							// `getDiagnosticsVersionForPath` reads 0 when no
+							// answer stands for the path (pruned or never
+							// published), which is the client's own cached-answer
+							// read. The touch's skip is unchanged: once this
+							// resend restores the answer, the touch collects it.
+							if (
+								this.shouldSkipNotify(
+									filePath,
+									contentHash,
+									entry.info.id,
+									entry.client,
+								) &&
+								(entry.client.getDiagnosticsVersionForPath?.(filePath) ?? 0) > 0
+							) {
+								continue;
 							}
 							try {
 								const sent = await entry.client.notify.open(
@@ -10572,6 +10683,10 @@ export class LSPService {
 							...(answer.skipReason !== undefined && {
 								skipReason: answer.skipReason,
 							}),
+							// #6083: the incumbent's shared primary-answer verdict
+							// crosses the socket as an explicit DTO field; an older
+							// incumbent's confirmation stands in for it.
+							primaryAnswered: touchPrimaryAnswered(answer),
 							// #5030: the incumbent's content binding, read below as a local
 							// touch's is. An incumbent that sends none reads as not current.
 							binding: warmAnswerBinding(answer),
@@ -10629,8 +10744,16 @@ export class LSPService {
 				// #1549: the sweep verdict is per answering lane. An auxiliary gap
 				// narrows coverage, but a primary answer remains usable; only absence of
 				// the touch result or a primary-scoped inconclusive verdict poisons it.
+				// #6083: an unpublished custom primary is a third poison — its
+				// touch is neither inconclusive nor coverage-gapped, so reading
+				// only those two persisted it as confirmed clean below. The
+				// touch's own verdict is the one shared answer.
+				const primaryAnswered = touchPrimaryAnswered(touchResult);
 				const timedOut =
-					touchResult === undefined || inconclusive || declinedOutsideRoot;
+					touchResult === undefined ||
+					inconclusive ||
+					declinedOutsideRoot ||
+					!primaryAnswered;
 				if (timedOut) timedOutFiles += 1;
 				// #1618: WHY, in priority order — the outer deadline (nothing came
 				// back at all) outranks an inner inconclusive signal, which outranks
@@ -10651,7 +10774,9 @@ export class LSPService {
 											touchResult.primaryUnavailableCause ?? "unstarted"
 										]
 									: "inconclusive"
-								: undefined;
+								: !primaryAnswered
+									? "primary_no_diagnostics"
+									: undefined;
 				// #1104 (shape 5 — AGENTS.md): the touch's content binding is an
 				// EXPLICIT enumerable field on the wrapper now (#1179), so it survives
 				// `applyAuxiliarySuppressions` below rebuilding `.diags` via `.filter()`

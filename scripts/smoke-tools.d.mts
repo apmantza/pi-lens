@@ -7,6 +7,8 @@ export interface SmokeFixture {
 	cwd?: string;
 	targets?: string[];
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	expectDiagnostic?: boolean;
 	expectDiagnosticCount?: number;
 	expectRule?: string;
@@ -45,6 +47,8 @@ export interface LspFixture {
 	expectedReason?: string;
 	expectedTool?: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	/**
 	 * The registry server id this fixture's file routes to, when it is not the
 	 * fixture's own `lang` (`typst` → `tinymist`, `jedi` → `python-jedi`). Set
@@ -174,6 +178,8 @@ export interface FormatFixture {
 	file: string;
 	formatter: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 	/**
 	 * "reformat" (default) — the formatter must rewrite the mis-formatted file.
 	 * "preserve" — #1144's style-preserving refusal: the formatter is selected
@@ -209,6 +215,8 @@ export interface AutofixFixture {
 	file: string;
 	tool: string;
 	tools?: string[];
+	/** Optional host-only binary name when `tools` is empty (`shuck`, `lake`). */
+	optionalHostBinary?: string;
 }
 /** One LSP diagnostic, as far as the harness's verdicts are concerned. */
 export interface SmokeDiagnostic {
@@ -364,6 +372,27 @@ export function classifyLensFullResult(
 	result: unknown,
 	fixture: Pick<LspFixture, "serverHint">,
 ): { state: "pass" | "fail"; detail: string; diags: number };
+/** #6163: fixtures the production-budget layer drives (kit or auxiliary). */
+export function productionBudgetPopulation(
+	fixtures?: LspFixture[],
+): LspFixture[];
+/** Production budgets read from the built wait policy + dispatch ceiling. */
+export function loadProductionBudgets(): Promise<{
+	ceilingMs: number;
+	spawnBudgetMs: number;
+	budgetForIdentity: (serverId: string, launchVariant?: string) => number;
+	budgetsFor: (fx: LspFixture) => {
+		primaryMs: number;
+		auxiliaries: Array<{ id: string; budgetMs: number }>;
+	};
+}>;
+/** Run the production-budget layer (#6163), optionally with test seams. */
+export function runLspBudgets(options?: {
+	langs?: string[];
+	install?: boolean;
+	verbose?: boolean;
+	deps?: unknown;
+}): Promise<number>;
 /** Run the nightly `lens_diagnostics mode=full` row, optionally with test seams. */
 export function runLensFull(options?: {
 	langs?: string[];
@@ -520,6 +549,8 @@ export const FIXTURES: SmokeFixture[];
 export const LSP_FIXTURES: LspFixture[];
 /** The `waitMs` the gate/handshake layers pass — a CEILING over each server's
  *  `aggregateWaitMs`, never a floor (#3402). */
+export const LANDING_CEILING_MS: number;
+export const SERVER_TOTAL_CEILING_MS: number;
 export const LSP_DIAGNOSTICS_WAIT_MS: number;
 export const FORMAT_FIXTURES: FormatFixture[];
 export const AUTOFIX_FIXTURES: AutofixFixture[];
@@ -600,3 +631,13 @@ export function assertCwdResolutionLog(
 		getExtensionLogPath(): string;
 	},
 ): Promise<void>;
+export function runBudgetIssues(
+	mode: string,
+	options?: {
+		baseline?: Record<
+			string,
+			{ verdict: string; issue: string; intermittent?: boolean }
+		>;
+		fetchState?: (issueNumber: number) => Promise<string>;
+	},
+): Promise<number>;

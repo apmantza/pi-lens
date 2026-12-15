@@ -120,7 +120,11 @@ export interface SilentServer {
 	 * the document (cold spawn then didOpen: p50 2.07 s, 8 of 8 over a 1500 ms
 	 * budget), so its silence may be a finding queued behind `initialize`. A
 	 * touch that collects nothing reads no file clean; its verdict proves only
-	 * that the server answers.
+	 * that the server answers. #6161: a client whose spawn an earlier touch
+	 * started and this touch joined also counts as held, but only on a
+	 * strategy row carrying a measured `silentQuietWindowMs` — its
+	 * post-initialize publish latency is the measured warm one, so the cold
+	 * start is not charged to this touch's silence.
 	 */
 	heldBeforeTouch: boolean;
 	/** Its capability snapshot offers a method the liveness probe can send. */

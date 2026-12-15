@@ -122,6 +122,21 @@ export interface TouchFileResult {
 	diags: import("./client.js").LSPDiagnostic[];
 	/** Primary/custom servers with no pull or observed push diagnostics. */
 	diagnosticsUnsupportedServerIds?: string[];
+	/**
+	 * #6083: the ONE shared answer to "did the primary answer this touch?",
+	 * set by the producer on every COLLECTING touch. True exactly when the
+	 * touch completed its confirmation policy (Partials included: the primary
+	 * answered, an auxiliary did not) and no primary is diagnostics-
+	 * unsupported; false when the touch was inconclusive, a primary was
+	 * unavailable, or a custom primary has published nothing. A file kind
+	 * with no primary keeps its behaviour: an aux-only touch that confirms
+	 * reads true (vacuously — there was no primary to answer). Absent on a
+	 * non-collecting touch. Consumers read it through
+	 * {@link touchPrimaryAnswered} and never re-derive it from
+	 * `diagnosticsUnsupportedServerIds` or `confirmation` themselves, so a
+	 * new consumer cannot forget the unsupported-primary case.
+	 */
+	primaryAnswered?: boolean;
 	/** The file was declined because its nearest root is outside the session. */
 	skipReason?: "outside-project-root";
 	confirmation?: "confirmed" | "partial";
@@ -529,6 +544,34 @@ export function touchCompletedConfirmationPolicy(
 	return (
 		result?.confirmation === "confirmed" || result?.confirmation === "partial"
 	);
+}
+
+/**
+ * #6083: did the PRIMARY answer this touch? The ONE reader behind every
+ * consumer's verdict (the mode=full sweep's timed-out/cache gate, the
+ * cascade's confirmed-touch predicate, the LSP runner's primary verdict,
+ * `lsp_diagnostics`' primary verdict, persistent reverify). Reads the
+ * producer's own `primaryAnswered` field; a result built before the field
+ * existed (an older warm incumbent's DTO, a legacy double) falls back to
+ * the confirmation policy — `confirmed`/`partial` both mean the primary
+ * answered — and anything else reads false, never as an answer. The
+ * unsupported-primary case needs no ids here: the producer already folded
+ * it into the field (and into suppressing `confirmation`).
+ */
+export function touchPrimaryAnswered(
+	result:
+		| {
+				readonly primaryAnswered?: boolean;
+				readonly confirmation?: string;
+				/** Accepted so a full `TouchFileResult` fits; the fallback below
+does not read it — the producer's field already folded it in. */
+				readonly diagnosticsUnsupportedServerIds?: readonly string[];
+		  }
+		| undefined,
+): boolean {
+	if (typeof result?.primaryAnswered === "boolean")
+		return result.primaryAnswered;
+	return touchCompletedConfirmationPolicy(result);
 }
 
 /**

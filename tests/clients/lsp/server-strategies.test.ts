@@ -95,6 +95,27 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 	// records a publish. (fsharp left this list in #6050: its reason was a
 	// missing initialization option, #5916, and with it the publish lands at
 	// about 2 s, see below.)
+	// #6173: fallow-lsp publishes only on open and on didSave, never on
+	// didChange (raw probe: didChange silent 3 s, didSave publishes at the
+	// current version in 577-600 ms). Round 2: its row moves exactly one
+	// field off the default, `changeAnsweredOnSave` (the save publish answers
+	// the change's own send; negotiation permission only). It must NOT carry
+	// `rescansOnSave`: that #3482 trait counts the save as an ADDITIONAL
+	// publication, which withholds fallow's answer behind a mark expecting 2.
+	it("marks fallow changeAnsweredOnSave, never rescansOnSave (#6173)", () => {
+		expect(getStrategy("fallow")).toEqual({
+			...defaults,
+			seedFirstPush: true,
+			changeAnsweredOnSave: true,
+		});
+	});
+
+	it("resets both save traits on a fallow command override (#6173)", () => {
+		const override = getStrategy("fallow", "override");
+		expect(override.changeAnsweredOnSave).toBeUndefined();
+		expect(override.rescansOnSave).toBeUndefined();
+	});
+
 	it("gives expert/vue no strategy entry at all", () => {
 		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);
@@ -255,6 +276,35 @@ describe("deno diagnostic strategy (#5464) — measured against the real deno 2.
 		expect(getStrategy("deno").aggregateWaitMs).toBeGreaterThan(
 			defaults.aggregateWaitMs,
 		);
+	});
+});
+
+describe("marksman silent quiet window (#6161) — measured warm publish latency", () => {
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/marksman-6161.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		samplesMs: number[];
+		derived: { n: number; p50: number; p95: number; max: number };
+		chosenWindowMs: number;
+	};
+
+	it("the window clears the slowest warm publish the artifact records, with the stated margin", () => {
+		const sorted = [...measured.samplesMs].sort((a, b) => a - b);
+		expect(sorted).toHaveLength(measured.derived.n);
+		expect(sorted[Math.floor(sorted.length / 2)]).toBe(measured.derived.p50);
+		expect(Math.max(...sorted)).toBe(measured.derived.max);
+		const window = getStrategy("marksman").silentQuietWindowMs;
+		expect(window).toBe(measured.chosenWindowMs);
+		expect(window!).toBeGreaterThanOrEqual(
+			Math.ceil(measured.derived.max * 1.5),
+		);
+		expect(window!).toBeLessThan(getStrategy("marksman").aggregateWaitMs);
 	});
 });
 

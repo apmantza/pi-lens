@@ -6907,6 +6907,15 @@ async function sendDocumentChange(
 			coalescedCount,
 			contentHash,
 		);
+	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
+	// its didChange answer arrives only via didSave) is reached through the
+	// ordinary `saved` gate above — its bare-number save options come from
+	// negotiation (`changeAnsweredOnSave`), and the judged/foreground
+	// callers that need the save declare `saved` (post-write sync, the
+	// dispatch runner's judged touch, the explicit diagnostics query, the
+	// MCP analysis's first touch). A blanket auto-save after every landed
+	// change also fired for sweep, cascade and warm-up touches, which the
+	// #3405 invariant forbids: never a sweep warm-up, cascade or sweep touch.
 	if (saved && changeSent)
 		await sendDidSave(state, normalizedPath, uri, content);
 	return changeSent;
@@ -9159,6 +9168,16 @@ export async function createLSPClient(options: {
 	);
 	state.saveOptions = negotiateSaveOptions(
 		(initResult as { capabilities?: unknown })?.capabilities,
+		{
+			// #6173: a measured `changeAnsweredOnSave` row (fallow) declares
+			// its save through the strategy trait when its bare-number sync
+			// shape cannot. Read through the launch variant, so a command
+			// override (trait reset) gets no exception — its own object-shaped
+			// declaration, if any, is still honored by negotiation itself.
+			changeAnsweredOnSave:
+				getStrategy(state.serverId, state.launchVariant)
+					.changeAnsweredOnSave === true,
+		},
 	);
 	state.rawCapabilityKeys = Object.keys(
 		(initResult as { capabilities?: Record<string, unknown> })?.capabilities ??

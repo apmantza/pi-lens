@@ -322,6 +322,48 @@ describe("loadWorkspaceDiagnosticsCache / saveWorkspaceDiagnosticsCache (#671)",
 		);
 		expect(group?.latestReasons[0]?.reason).toContain("v4");
 	});
+
+	// #6083 review F5: a v5 (master) writer recorded an empty-findings clean
+	// entry for a file whose custom primary never published; the shape is
+	// current, entries with findings===0 never age out, so only the version
+	// guard keeps that false clean from replaying after the upgrade.
+	it("rejects a v5 empty entry for an unpublished-primary file (#6083)", () => {
+		const filePath = path.join(tmp, "unpublished.ts");
+		fs.writeFileSync(filePath, "const value = 1;\n");
+		const stat = fs.statSync(filePath);
+		const key = cacheKeyFor(filePath);
+		const cachePath = path.join(
+			getProjectDataDir(tmp),
+			"cache",
+			"lsp-workspace-diagnostics.json",
+		);
+		fs.mkdirSync(path.dirname(cachePath), { recursive: true });
+		fs.writeFileSync(
+			cachePath,
+			JSON.stringify({
+				version: 5,
+				entries: {
+					[key]: {
+						diagnostics: [],
+						count: 0,
+						mtimeMs: stat.mtimeMs,
+						scannedAt: Date.now(),
+						scopeKey: "all|",
+						depIndexAtScan: false,
+						sizeBytes: stat.size,
+					},
+				},
+			}),
+		);
+		expect(loadWorkspaceDiagnosticsCache(tmp)).toBeUndefined();
+		expect(
+			createWorkspaceDiagnosticsCacheContext(tmp).lookup(filePath, "all|"),
+		).toBeUndefined();
+		const group = getDegradationSummary().find(
+			(entry) => entry.kind === "lsp-workspace-cache-migration",
+		);
+		expect(group?.latestReasons[0]?.reason).toContain("v5");
+	});
 });
 
 describe("isEntryFresh (#671)", () => {

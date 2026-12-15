@@ -65,6 +65,9 @@ describe("runWorkspaceDiagnostics sweep bracket on the real wire (#2332)", () =>
 	});
 
 	afterEach(async () => {
+		delete process.env.FAKE_LSP_SYNC_BARE_NUMBER;
+		delete process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER;
+		delete process.env.FAKE_LSP_PUBLISH_ON_CHANGE;
 		delete process.env.PI_LENS_LSP_WORKSPACE_PULL;
 		delete process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_ERROR;
 		delete process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS;
@@ -102,6 +105,56 @@ describe("runWorkspaceDiagnostics sweep bracket on the real wire (#2332)", () =>
 		expect(latency.getPhaseForWindow(startedAt, finishedAt)?.phase).toBe(
 			"lsp_workspace_diagnostics_touch",
 		);
+	}, 30_000);
+
+	// #6173 round 2 (thread 3): a workspace sweep is a background touch. Even
+	// against a save-only server (bare-number sync, fallow row) whose change
+	// answer arrives only via didSave, the sweep's landed didChange must NOT
+	// be followed by a didSave — the invariant names sweep touches explicitly.
+	// Round 1's client-side auto-save sent one here.
+	it("sends no didSave for a changed file in a workspace sweep (#6173)", async () => {
+		process.env.FAKE_LSP_SYNC_BARE_NUMBER = "1";
+		process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";
+		// Publish (empty) on open/change so the sweep settles on the push;
+		// the assertion is about the save, not about publish behaviour.
+		process.env.FAKE_LSP_PUBLISH_ON_CHANGE = "every";
+		getServersForFileWithConfig.mockReturnValue([
+			{
+				id: "fallow",
+				name: "fallow",
+				extensions: [".ts"],
+				idleEviction: "resident",
+				root: async () => root,
+				spawn: async () => ({
+					process: await spawnFakeLspServer({
+						cwd: root,
+						env: {
+							...process.env,
+							FAKE_LSP_TRACE_FILE: traceFile,
+							FAKE_LSP_SYNC_BARE_NUMBER: "1",
+							FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+							FAKE_LSP_PUBLISH_ON_CHANGE: "every",
+						},
+					}),
+					source: "test" as const,
+				}),
+			},
+		]);
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		service = new LSPService();
+
+		// Pre-open through a judged foreground touch, then change the bytes:
+		// the one sweep below lands a didChange for them (a prior sweep would
+		// leave a cache entry the second sweep replays instead of touching).
+		await service.touchFile(file, "export const subject = 1;\n", {
+			source: "test-preopen",
+		});
+		fs.writeFileSync(file, "export const subject = 22;\n");
+		await service.runWorkspaceDiagnostics(root, { files: [file] });
+
+		const trace = fs.readFileSync(traceFile, "utf8");
+		expect(trace).toContain("recv textDocument/didChange");
+		expect(trace).not.toContain("textDocument/didSave");
 	}, 30_000);
 
 	it("continues on the real document pull when the workspace pull rejects", async () => {

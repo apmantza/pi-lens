@@ -13,6 +13,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import {
 	checkAllowScriptsPolicy,
+	checkBunTrustPolicy,
 	formatAllowScriptsProblems,
 	installPhasesOf,
 } from "./lib/allow-scripts-policy.mjs";
@@ -39,7 +40,10 @@ const readPhases = (installPath) => {
 	}
 };
 
-const problems = checkAllowScriptsPolicy(pkg, lock, { readPhases });
+const problems = [
+	...checkAllowScriptsPolicy(pkg, lock, { readPhases }),
+	...checkBunTrustPolicy(pkg),
+];
 if (problems.length > 0) {
 	console.error(formatAllowScriptsProblems(problems));
 	process.exit(1);

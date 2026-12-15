@@ -18,7 +18,7 @@ import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
 import {
 	primaryUnavailableCause,
 	readBoundToCurrentDisk,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 	warmAnswerBinding,
 } from "../../lsp/diagnostic-binding.js";
@@ -313,6 +313,10 @@ const lspRunner: RunnerDefinition = {
 						...(answer.answeredServerIds !== undefined && {
 							answeredServerIds: answer.answeredServerIds,
 						}),
+						// #6083: the incumbent's shared primary-answer verdict
+						// crosses as a DTO field; an older incumbent's
+						// confirmation stands in for it.
+						primaryAnswered: touchPrimaryAnswered(answer),
 						...(answer.skipReason === "outside-project-root" && {
 							skipReason: "outside-project-root" as const,
 						}),
@@ -330,6 +334,16 @@ const lspRunner: RunnerDefinition = {
 						maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
 						maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 						source: "dispatch-lsp-runner",
+						// #6173 r2: this judged touch is a saved touch — one file,
+						// caller-initiated, bytes just written to disk and now
+						// judged — joining the #3405 invariant's enumerated saved
+						// callers. It is the only foreground path that reaches
+						// auxiliary servers (the pipeline's saved touch is
+						// primary-scoped), so a save-only auxiliary (fallow,
+						// whose change answer arrives via didSave) answers here
+						// and nowhere else. Background touches (sweep, cascade,
+						// warm-up) keep `saved` unset and send no save.
+						saved: true,
 						readStamp,
 						sessionId: ctx.sessionId,
 					});
@@ -370,8 +384,7 @@ const lspRunner: RunnerDefinition = {
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
 				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
-				primaryAnswered =
-					touchCompletedConfirmationPolicy(touched) && !primaryAnswerStale;
+				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
 					// bytes, so a row stays only with provenance that its server

@@ -2135,6 +2135,11 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 	primary_trust_mixed: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.eitherTrust})`,
 	primary_disabled: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabled})`,
 	primary_disabled_fallback: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabledFallback})`,
+	// #6083: the touch completed, but the primary published no diagnostics
+	// for this file — a custom server with no pull provider that has not
+	// published yet. Not a timeout, and not a clean result.
+	primary_no_diagnostics:
+		"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)",
 };
 
 // Short per-reason label used only when MORE than one reason is present, so
@@ -2156,6 +2161,7 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 	primary_trust_mixed: "primary refused (project not trusted) or not started",
 	primary_disabled: "primary disabled in config",
 	primary_disabled_fallback: "primary disabled, fallback did not answer",
+	primary_no_diagnostics: "primary published no diagnostics",
 };
 
 /**

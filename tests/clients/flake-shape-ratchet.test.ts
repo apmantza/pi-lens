@@ -550,6 +550,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"createLSPClient spawns a language-server process; the double it returns runs the real handleNotifyOpen and reads content identity through the real sentContentFor and hasNotifyInFlightFor, and a real server cannot be made to report whether it holds exactly the debounce gate's bytes on demand",
 		},
+	"in-process-mock:clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"createLSPClient spawns a language-server process; the sweep drives the real LSPService and only the client stands in, modelling its already-open cache clear plus a no-republish server, which no real binary reproduces on demand per cell (#6162)",
+		},
 	"in-process-mock:clients/opaque-mutation-index-key.test.ts::node:path": {
 		detector: "in-process-mock",
 		reason:
@@ -694,6 +700,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 
 	// #5258: the re-verify's code-action lookup never answers, so only the
 	// pass's own wall bound ends it; that unanswered lookup is the cell.
+	"never-settling-wait:clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts":
+		{
+			detector: "never-settling-wait",
+			reason:
+				"the no-republish server stays silent on identical bytes; touchFile's own budget ends the wait and a settled promise would fake the republish under test (#6162)",
+		},
 	"never-settling-wait:clients/persistent-reverify.test.ts": {
 		detector: "never-settling-wait",
 		reason:
@@ -2324,6 +2336,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a language-server client is a spawned process; the client it returns runs the real handleNotifyOpen, sentContentFor and hasNotifyInFlightFor over a real state, and only the alive-answers are scripted",
 	},
+	// 2026-12-15 (#6162): see the in-process-mock entry for this file.
+	"service-double:clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the double must model sent-content, publication stamps and the cache clear jointly, and no shared factory models a no-republish server (#6162)",
+		},
 	// 2026-10-15 (#4485): see the cascade entries above.
 	"service-double:clients/quiet-window-session-straddle.test.ts::LSPClientInfo":
 		{

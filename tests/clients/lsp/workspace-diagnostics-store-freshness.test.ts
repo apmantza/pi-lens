@@ -258,10 +258,16 @@ describe("formal/store-freshness workspace-cache replays (#3505)", () => {
 					: "WorkspaceOwnStatBefore no-drop (#3505): with no write, the next warm-attach sweep serves the file from cache",
 				async () => {
 					warm.attached = true;
+					// #6083 r2: a producer-shaped incumbent answer carries the shared
+					// primary-answer verdict; without it the sweep reads the available
+					// answer as unanswered and never caches it (fail-closed for a
+					// bare legacy shape), so the no-drop replay could not be observed.
 					warm.diagnostics.mockResolvedValue({
 						available: true,
 						response: {
 							diagnostics: [],
+							confirmation: "confirmed",
+							primaryAnswered: true,
 							binding: { boundToCurrentDisk: true },
 						},
 					});

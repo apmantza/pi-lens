@@ -108,8 +108,22 @@ export interface DiagnosticStrategy {
 	/** #3482: `textDocument/didSave` makes this server scan the document again
 	 *  and publish once more, an answer to no send (opengrep@1a5fd9d
 	 *  `Notification_handler.on_notification`: `DidSaveTextDocument` ->
-	 *  `Scan_helpers.scan_file`). The client expects that publication. */
+	 *  `Scan_helpers.scan_file`). The client expects that publication.
+	 *  Counting only: this trait never grants save negotiation, and a server
+	 *  whose save publish answers its own change must NOT set it (#6173 r2). */
 	rescansOnSave?: boolean;
+	/** #6173 r2: this server's answer to a `didChange` arrives only via a
+	 *  following `didSave`, as that send's OWN answer — not an additional
+	 *  publication. Negotiation permission only: the bare-number
+	 *  `textDocumentSync` shape cannot express save options, so this trait
+	 *  grants them for that shape on the measured (catalog) launch
+	 *  (sync-kind.ts); sending stays gated on the touch's `saved` purpose.
+	 *  Fallow-lsp 3.37.0 measured: didChange silent 3 s, didSave publishes
+	 *  at the current version in 577-600 ms. Disjoint from `rescansOnSave`:
+	 *  that trait counts a save publish as one MORE than the send's own;
+	 *  setting both (or the wrong one) makes a pending-aux mark expect two
+	 *  publications a fallow save answers with one. */
+	changeAnsweredOnSave?: boolean;
 	/** #4763: until this server sends `semgrep/rulesRefreshed`, an EMPTY publish
 	 *  is not an answer. Opengrep with `--config auto` loads its rules after
 	 *  `didOpen`; a scan before that logs "Rules not loaded yet, not scanning
@@ -197,6 +211,25 @@ export interface DiagnosticStrategy {
 	 * measured delay; the empty answer is settled at once.
 	 */
 	progressBeginGraceMs?: number;
+	/**
+	 * #6161: the MEASURED warm publish latency bound (ms) for a `silentOnClean`
+	 * server whose client was running before the touch (or whose spawn a
+	 * previous touch started and this touch joined). Bounded to the measured
+	 * population (MEASUREMENT.md: warm dirty edits of 1 and ~200 findings on a
+	 * 210-file project, through the production `touchFile` path, idle and
+	 * under bounded CPU load): within that population a warm server that has
+	 * not published within this window has published everything it will.
+	 * `touchFile` caps that server's wait at this window and lets
+	 * `judgeSilence` confirm the silence; a publish inside the window still
+	 * answers inline. Absent is the fail-safe default: the full
+	 * `aggregateWaitMs` runs, however the server is marked. Measured per
+	 * server, never inferred from `silentOnClean` alone: lua is
+	 * silent-on-clean with no measured warm latency and keeps its full wait.
+	 * Residual (#6161 F2, the #5960 late-publish shape at this threshold): a
+	 * very large finding set that publishes past the window reads clean until
+	 * the next touch surfaces it; the findings are not lost.
+	 */
+	silentQuietWindowMs?: number;
 	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
@@ -527,6 +560,31 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// `did_close` always publishes an empty, version-less set.
 			publishesOnClose: true,
 		},
+		// fallow (dead-code scanner, auxiliary LSP #6173). Push-only. Measured
+		// against fallow-lsp 3.37.0 over raw stdio and through the production
+		// touch seam: it publishes on first open and on `didSave` only, never
+		// on `didChange` (identical, newline-only and semantic changes all
+		// silent for 3 s; close+reopen silent 3.5 s), and a `didSave` publishes
+		// at the current version 577-600 ms later. It advertises the bare-
+		// number sync shape (`textDocumentSync: 1`), which carries no save
+		// options, so `negotiateSaveOptions` honours `changeAnsweredOnSave`
+		// for that shape (sync-kind.ts); a saved touch then sends the save
+		// through the ordinary #3405 path. NOT `rescansOnSave`: fallow's save
+		// publish answers the change's own send, so counting it as additional
+		// leaves a timed-out touch's mark expecting a second publication
+		// that never comes (#6173 r2).
+		// seedFirstPush: the open publish already carries the complete set
+		// (one `unused-export` finding, version 1, in the raw probe).
+		// aggregateWaitMs stays at the 1500 default: the measured save-to-
+		// publish latency fits inside it with margin.
+		fallow: {
+			seedFirstPush: true,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			changeAnsweredOnSave: true,
+		},
 		// marksman (Markdown LSP, #274). Push-based; native binary so the per-file
 		// parse is fast, but its value is CROSS-file (broken intra-repo links,
 		// missing anchors/heading refs) which needs the workspace index — so the
@@ -558,6 +616,15 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// (evidence: agents.md timed out at 20009ms/20014ms on both the
 			// warm-up attempt and its retry, with zero diagnostics either time).
 			silentOnClean: true,
+			// #6161 F2: warm DIRTY publish latency through the production
+			// touch path on a 210-file copy of this repo's Markdown, 30 samples
+			// each for 1-finding and ~200-finding edits, idle and under bounded
+			// CPU load (MEASUREMENT.md): loaded p99 856 ms across the realistic
+			// cells. 1300 ms = that p99 x 1.5, rounded up. Residual: a very
+			// large finding set publishing past 1300 ms reads clean until the
+			// next touch (findings surface then; not lost). Raw numbers:
+			// tests/fixtures/lsp-wait-measurements/marksman-6161.json.
+			silentQuietWindowMs: 1300,
 		},
 		// cue lsp serve (#1522, #1519, #1520). Measured directly against the real
 		// v0.17.1 binary (`getWorkspaceDiagnosticsSupport` reports
@@ -896,6 +963,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 		keep: "inherit",
 		why: "Expects the publish a save triggers; at worst the wait times out as unconfirmed.",
 	},
+	changeAnsweredOnSave: {
+		keep: "reset",
+		why: "Permission to send a save this binary never advertised, measured on the catalog binary only; the default grants no bare-number exception, and an object-shaped declaration from the override binary is still honored by negotiation itself.",
+	},
 	emptyUntilRulesRefreshed: {
 		keep: "inherit",
 		why: "Holds the empty publish before the rules load; dropping it reads that empty as clean.",
@@ -927,6 +998,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	progressBeginGraceMs: {
 		keep: "reset",
 		why: "Read only with workDoneProgress, so it resets with it; an override binary was never measured for its begin delay, so its empty answer keeps the default settled reading.",
+	},
+	silentQuietWindowMs: {
+		keep: "reset",
+		why: "Shortens a silent server's wait on a warm latency measured on the catalog binary; an override binary pays the full aggregate.",
 	},
 	workspaceIndexing: {
 		keep: "reset",
@@ -964,6 +1039,21 @@ function overrideStrategy(serverId: string): DiagnosticStrategy {
 		}
 	}
 	return strategy;
+}
+
+/**
+ * #6161 F3: the ONE read of the measured quiet window a row grants. Both
+ * readers of a `silentQuietWindowMs` row — the warm-touch wait cap and the
+ * joined-spawn `heldBeforeTouch` clause in `touchFile` — ask here, so the
+ * two-field condition (`silentOnClean === true` AND a defined window) cannot
+ * diverge between the cap and the held bonus.
+ */
+export function measuredQuietWindowMs(
+	strategy: DiagnosticStrategy,
+): number | undefined {
+	return strategy.silentOnClean === true
+		? strategy.silentQuietWindowMs
+		: undefined;
 }
 
 export function getStrategy(
