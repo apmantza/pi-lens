@@ -217,6 +217,59 @@ export function checkAllowScriptsPolicy(pkg, lock, { readPhases } = {}) {
 	return problems;
 }
 
+/**
+ * Bun counterpart of the policy (#6187). Bun never reads `allowScripts`: it
+ * runs a dependency's lifecycle script only when the install root lists the
+ * package name in `trustedDependencies`. A git install of pi-lens makes this
+ * package the root, so the two fields must name the same packages: exactly
+ * those with an approving (`true`) entry.
+ */
+export function checkBunTrustPolicy(pkg) {
+	const problems = [];
+	const add = (kind, subject, message, remediation) =>
+		problems.push({ kind, subject, message, remediation });
+
+	const trusted = pkg?.trustedDependencies;
+	if (
+		trusted !== undefined &&
+		!(Array.isArray(trusted) && trusted.every((n) => typeof n === "string"))
+	) {
+		add(
+			"invalid-policy",
+			"trustedDependencies",
+			"package.json trustedDependencies must be an array of package names",
+			'Rewrite it as ["name", ...], listing each package allowScripts approves.',
+		);
+		return problems;
+	}
+	const policy = isJsonObject(pkg?.allowScripts) ? pkg.allowScripts : {};
+	const approved = new Set(
+		Object.entries(policy)
+			.filter(([, value]) => value === true)
+			.map(([key]) => splitPolicyKey(key).name),
+	);
+	const listed = new Set(trusted ?? []);
+	for (const name of [...approved].sort()) {
+		if (listed.has(name)) continue;
+		add(
+			"bun-trust-missing",
+			name,
+			`allowScripts approves ${name} but trustedDependencies does not list it, so Bun installs skip its script`,
+			`Add "${name}" to package.json trustedDependencies.`,
+		);
+	}
+	for (const name of [...listed].sort()) {
+		if (approved.has(name)) continue;
+		add(
+			"bun-trust-unapproved",
+			name,
+			`trustedDependencies lists ${name}, which allowScripts does not approve, so Bun runs a script npm skips`,
+			`Remove "${name}" from trustedDependencies, or review its script and approve it in allowScripts.`,
+		);
+	}
+	return problems;
+}
+
 /** The report CI and `npm run check:allow-scripts` print on failure. */
 export function formatAllowScriptsProblems(problems) {
 	const lines = [

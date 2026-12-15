@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	checkAllowScriptsPolicy,
+	checkBunTrustPolicy,
 	collectLifecyclePackages,
 } from "../../scripts/lib/allow-scripts-policy.mjs";
 
@@ -359,5 +360,79 @@ describe("allowScripts policy failure list (#1185)", () => {
 		expect(kinds({ allowScripts: ["dep-a@1.2.3"] }, lock)).toEqual([
 			"invalid-policy:allowScripts",
 		]);
+	});
+});
+
+// #6187: a git install (`pi install git:…`) makes this checkout the install
+// root. npm reads the root's allowScripts; Bun reads only the root's
+// trustedDependencies, so the approved @ast-grep/cli postinstall was blocked.
+describe("trustedDependencies mirrors the approvals for Bun (#6187)", () => {
+	const trust = (pkg: Json) =>
+		checkBunTrustPolicy(pkg).map((p) => `${p.kind}:${p.subject}`);
+	const approvals = {
+		"dep-a@1.2.3": true,
+		"dep-a@1.3.0": true,
+		"@scope/dep-b@2.0.0": true,
+		"dep-c@4.0.0": false,
+	};
+
+	it("accepts exactly the approved names, once each, in any order", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: ["@scope/dep-b", "dep-a"],
+			}),
+		).toEqual([]);
+	});
+
+	it("needs nothing when nothing is approved", () => {
+		expect(trust({})).toEqual([]);
+		expect(trust({ allowScripts: { "dep-c@4.0.0": false } })).toEqual([]);
+	});
+
+	it("fails an approved script Bun would block", () => {
+		expect(
+			trust({ allowScripts: approvals, trustedDependencies: ["dep-a"] }),
+		).toEqual(["bun-trust-missing:@scope/dep-b"]);
+		expect(trust({ allowScripts: approvals })).toEqual([
+			"bun-trust-missing:@scope/dep-b",
+			"bun-trust-missing:dep-a",
+		]);
+	});
+
+	it("fails a trusted name that allowScripts skips or does not approve", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: ["@scope/dep-b", "dep-a", "dep-c", "dep-z"],
+			}),
+		).toEqual(["bun-trust-unapproved:dep-c", "bun-trust-unapproved:dep-z"]);
+	});
+
+	it("rejects a trustedDependencies that is not a list of names", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: { "dep-a": true },
+			}),
+		).toEqual(["invalid-policy:trustedDependencies"]);
+		expect(
+			trust({ allowScripts: approvals, trustedDependencies: ["dep-a", 1] }),
+		).toEqual(["invalid-policy:trustedDependencies"]);
+	});
+
+	it("the CLI reports the drift and fails", () => {
+		const lock = lockWith({ "node_modules/dep-a": script("1.2.3") });
+		const result = runChecker({ allowScripts: { "dep-a@1.2.3": true } }, lock);
+		expect(result.out).toContain("[bun-trust-missing]");
+		expect(result.status).toBe(1);
+		const ok = runChecker(
+			{ allowScripts: { "dep-a@1.2.3": true }, trustedDependencies: ["dep-a"] },
+			lock,
+		);
+		expect(ok.out).toContain(
+			"allowScripts policy matches the resolved lockfile",
+		);
+		expect(ok.status).toBe(0);
 	});
 });
