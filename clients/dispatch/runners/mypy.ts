@@ -3,7 +3,7 @@ import { skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
-import { resolveRunnerCwd } from "../../tool-cwd.js";
+import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
@@ -81,16 +81,20 @@ const mypyRunner: RunnerDefinition = {
 	requiresConfig: (cwd) => hasToolConfig("mypy", cwd),
 
 	async run(ctx: DispatchContext): Promise<RunnerResult> {
-		const cwd = resolveRunnerCwd(ctx, "mypy");
+		// #6086: mypy runs where its config lives (the seam's config anchor), and
+		// the package the file lives in still owns which mypy is found: its venv.
+		const resolution = resolveRunnerCwdWithReason(ctx, "mypy");
+		const cwd = resolution.cwd;
+		const packageDir = resolution.packageDir ?? cwd;
 
 		// Only run if mypy config exists — avoids false positives in untyped projects
 		if (!mypyRunner.requiresConfig?.(cwd)) {
 			return skipped("not-configured");
 		}
 
-		const cmd = await resolveToolCommandWithInstallFallback(cwd, "mypy");
+		const cmd = await resolveToolCommandWithInstallFallback(packageDir, "mypy");
 
-		if (!cmd) return toolAbsentSkip(cwd, { id: "mypy" });
+		if (!cmd) return toolAbsentSkip(packageDir, { id: "mypy" });
 
 		const result = await safeSpawnAsync(
 			cmd,
