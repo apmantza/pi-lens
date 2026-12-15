@@ -1,3 +1,6 @@
+// flake-shape: in-process-mock — the sweep drives the real LSPService and only the language-server client stands in, reproducing its already-open cache clear; no real server is faithful here without a binary per cell
+// flake-shape: never-settling-wait — the no-republish server must stay silent on identical bytes; only touchFile's own budget may end the wait, and a settled promise would fake the republish under test
+// flake-shape: service-double — the client double must model sent-content, publication stamps and the cache clear jointly; no shared factory models a no-republish server
 /**
  * #6162: a full sweep (`runWorkspaceDiagnostics`) over a warm, already-open
  * document must not lose the finding the server already published.
@@ -31,7 +34,10 @@ import { makeClientNotifyDouble } from "../../support/lsp-client-notify-double.j
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
-vi.mock("../../../clients/lsp/client.js", () => ({ createLSPClient }));
+vi.mock("../../../clients/lsp/client.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../../clients/lsp/client.js")>()),
+	createLSPClient,
+}));
 
 function makeServer(id: string, ext: string) {
 	return {
@@ -99,8 +105,10 @@ function makeNoRepublishClient(serverId: string) {
 						? (publications.get(filePath) ?? 0) > opts.minVersion
 						: cache.has(filePath);
 				if (answered) return "answered" as const;
-				await new Promise((resolve) => setTimeout(resolve, ms));
-				return undefined;
+				// Never settles: `touchFile` cuts the wait at its own server
+				// budget, exactly as a silent no-republish server lapses.
+				void ms;
+				return new Promise<never>(() => {});
 			},
 		),
 		getDiagnostics: vi.fn((filePath: string) => cache.get(filePath) ?? []),
