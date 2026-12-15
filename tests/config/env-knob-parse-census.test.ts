@@ -124,15 +124,19 @@ const UNARY = new Set(["+", "-", "~"]);
 
 /**
  * One admitted reader. The admission names the EXACT hit (its normalised text)
- * and the one declaration that binds its input, never only a file and a count:
- * a count admits any single coercion in the file, so `Number(parentPidRaw)`
+ * and the text of the declarator its input comes from, never only a file and a
+ * count: a count admits any single coercion in the file, so `Number(parentPidRaw)`
  * swapped for `Number(process.env.PI_LENS_TIMEOUT_MS)` kept the census green
  * (shape 36, a baseline that launders a new member in place of the old).
+ *
+ * The declarator check is textual: that text appears exactly once in the file.
+ * It does not resolve the hit's identifier through scope, so a same-named
+ * shadow inside the admitted file passes (accepted residual, PR #6202 F21).
  */
 interface Admission {
 	/** The whitespace-normalised text of each admitted hit, in source order. */
 	readonly hits: readonly string[];
-	/** The one declaration (`name = value`, normalised) that binds the input. */
+	/** The declarator text (`name = value`, normalised) that must appear once. */
 	readonly binding: string;
 	readonly reason: string;
 }
@@ -643,9 +647,9 @@ export function scanEnvCoercions(source: string): Hit[] {
 
 /**
  * Why `hits` in `source` are not what `admission` names, or `undefined` when
- * they are: the same hits as text, in order, and exactly one declaration
- * binding the input (read from the AST, so a comment quoting the binding
- * cannot satisfy it).
+ * they are: the same hits as text, in order, and exactly one declarator with
+ * the admitted text (read from the AST, so a comment quoting the binding
+ * cannot satisfy it; matched by text, not by scope, see F21 above).
  */
 export function admissionProblem(
 	admission: Admission,
@@ -708,10 +712,10 @@ function runtimeFiles(): string[] {
 describe("env knob parse census (#6166)", () => {
 	it(
 		"no runtime source outside the owner turns environment text into a number",
-		() => {
+		async () => {
 			const files = runtimeFiles();
-			// Floors, half of the population measured on 2026-12-15 (579 files, 69 of
-			// them naming the environment): a mistyped root or a broken pre-filter
+			// Floors, half of the population measured on 2026-12-16 (579 files, 299
+			// of them naming `process`): a mistyped root or a broken pre-filter
 			// would otherwise read as a clean tree (AGENTS.md shape 10).
 			assertNonEmptyScan("env knob census files", files.length, 290);
 			const found = new Map<string, { hits: Hit[]; source: string }>();
@@ -724,11 +728,16 @@ describe("env knob parse census (#6166)", () => {
 				const hits = scanEnvCoercions(source);
 				if (hits.length > 0)
 					found.set(relativePosix(ROOT, file), { hits, source });
+				// #6202 F19: turn the loop so `@ast-grep/napi` frees this file's
+				// tree before the next parse (#3565, #4736). A synchronous pass
+				// over the ~300 files the word filter keeps held every tree at
+				// once and peaked at 2787 MB of the 2048 MB per-worker budget.
+				await new Promise<void>((resolve) => setImmediate(resolve));
 			}
 			assertNonEmptyScan(
 				"env knob census files naming the environment",
 				envFiles,
-				35,
+				150,
 			);
 			const problems: string[] = [];
 			for (const [file, { hits, source }] of found) {

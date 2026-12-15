@@ -261,13 +261,16 @@ describe("install lock across versions (#3476)", () => {
 	});
 
 	// #6166: the waiter's bound is a positive knob (`positiveIntEnv`, never
-	// `nonNegativeIntEnv`) read through the one text rule. A zero would be "give
-	// up now" and `10s` was a 10 ms wait on the old leading-integer reader, so
-	// each is the 150 s default; the fake clock shows the waiter still waiting
-	// after ten seconds and giving up at the default.
+	// `nonNegativeIntEnv`) read through the one text rule, so each value below is
+	// the 150 s default; the fake clock shows the waiter still waiting after ten
+	// seconds and giving up at the default. Master read `Number(raw) || 150_000`:
+	// `1.5` was a 1.5 ms wait and `2e5` a 200 s one. A zero was the default
+	// there too; its row pins the positive reader, where `nonNegativeIntEnv`
+	// would read it as "give up now".
 	it.each([
-		["zero", "0"],
-		["seconds", "10s"],
+		["a fraction (was 1.5 ms)", "1.5"],
+		["an exponent (was 200 s)", "2e5"],
+		["zero (the default before and after)", "0"],
 	])(
 		"waits the 150 s default when the lock timeout is %s",
 		async (_label, raw) => {
