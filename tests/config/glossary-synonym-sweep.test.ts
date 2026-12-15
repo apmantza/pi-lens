@@ -2142,7 +2142,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.
-		"clients/dispatch/runners/utils/tool-failure.ts": 23,
+		"clients/dispatch/runners/utils/tool-failure.ts": 22,
 		// 4 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/zig-check.ts": 1,
 		// 5 -> 6 (#4484 r2): `reachedNoVerdict` reads the runner result's status.

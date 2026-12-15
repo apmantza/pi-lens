@@ -483,7 +483,8 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerResult {
 		}
 		// #5258: exit 0 is a clean answer only for output the runner can read or a
 		// tool whose status alone is the answer. Anything else reached no verdict.
-		if (status === 0 && unreadable && !input.statusIsVerdict) {
+		// A nonzero exit with unreadable output returned above, so this is exit 0.
+		if (unreadable && !input.statusIsVerdict) {
 			recordParsedNothing({
 				tool: input.tool,
 				status,
