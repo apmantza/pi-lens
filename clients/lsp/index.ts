@@ -868,13 +868,25 @@ export interface LSPTouchFileOptions {
 	 * strategyWait)`, capped at `RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs`.
 	 * A cap below the aggregate does not shorten it: a push-only `silentOnClean`
 	 * server (lua) that publishes after a short cap would otherwise read as
-	 * confirmed clean. `tools/lsp-diagnostics.ts` sets it on every route
-	 * (#6094 r4: the query asked for an answer inside its wait budget, so
-	 * the warm-window verdict waits the window out inside that budget
-	 * instead of timing the query out); per-edit and dispatch touches keep
-	 * their budgets and the no-inline-wait warm rule.
+	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s single-file route
+	 * sets it: per-edit, dispatch, batch and sweep touches keep their
+	 * budgets (#5306: a batch query's `waitMs` never widens its touch).
 	 */
 	explicitQuery?: boolean;
+	/**
+	 * #6094 r5: this touch is a diagnostic query that asked for an answer
+	 * now, so when an empty answer lands inside a trait primary's
+	 * progress-begin window the touch waits out the window remainder
+	 * (bounded by `maxClientWaitMs` when set) before the verdict is taken,
+	 * instead of reading the warm empty answer as timed out. Kept separate
+	 * from `explicitQuery`: that flag also floors the per-server wait at
+	 * the caller's `waitMs` (#5306), which only the single-file route may
+	 * do, while every route of `tools/lsp-diagnostics.ts` needs the window
+	 * wait-out. Per-edit and dispatch touches leave it unset and keep the
+	 * no-inline-wait warm rule. An `explicitQuery` touch waits the window
+	 * out too.
+	 */
+	waitOutProgressBeginWindow?: boolean;
 	/**
 	 * #799: which `warmupOverride` attempt this touch is (1 = the first
 	 * round trip against a cold server, 2 = `ensureWarmForSweep`'s single
@@ -7503,15 +7515,20 @@ export class LSPService {
 			// after this verdict (the measured #6094 order); the one drain
 			// and the commit-gate absorb retire it when the check's publish
 			// lands. A finding present means the answer speaks; no mark.
-			// #6094 r4: an explicit diagnostic query (`explicitQuery`) asked
-			// for an answer inside the caller's own wait budget, so it waits
-			// out the remainder of the begin window (bounded by that budget)
+			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
+			// `waitOutProgressBeginWindow` on a route that must not take the
+			// #5306 floor) asked for an answer inside the caller's own wait
+			// budget, so it waits out the remainder of the begin window
+			// (bounded by that budget)
 			// before the verdict inputs are read: a publish that lands in
 			// the window is then the answer, progress begun in the window
 			// reads inconclusive through the active-token arm below, and an
 			// expired window settles clean instead of timing the query out.
 			// The pipeline touch keeps the no-inline-wait rule above.
-			if (options.explicitQuery === true) {
+			if (
+				options.explicitQuery === true ||
+				options.waitOutProgressBeginWindow === true
+			) {
 				for (const entry of spawned) {
 					if (isAuxiliary(entry.info)) continue;
 					const strategy = getStrategy(

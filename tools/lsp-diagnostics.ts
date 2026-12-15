@@ -1119,11 +1119,12 @@ async function collectDiagnosticsForFile(
 			diagnostics: "document",
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
-			// #6094 r4: every route of this tool is an explicit query that
-			// asked for an answer inside its wait budget; the flag also lets
-			// touchFile wait out a trait server's progress-begin window
-			// inside that budget instead of timing the query out.
-			explicitQuery: true,
+			...(explicitQuery && { explicitQuery }),
+			// #6094 r5: every route waits out a trait primary's
+			// progress-begin window inside its wait budget (#6094 r4);
+			// the #5306 `explicitQuery` wait floor above stays
+			// single-file only, so a batch `waitMs` never widens its touch.
+			waitOutProgressBeginWindow: true,
 			source: "lsp_diagnostics",
 			clientScope: serverScope,
 			excludeServerIds,
