@@ -210,6 +210,8 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_pendingInlineBlockers: "reset",
 	_pipelineCrashCounts: "reset",
 	_projectRoot: "kept: the project, not the conversation (design A14)",
+	_projectRootBound:
+		"kept: whether a session start bound _projectRoot, which is kept (#6192)",
 	_projectRulesScan:
 		"kept: a project scan result with its own refresh (design A14)",
 	_projectSeq: "reset",

@@ -334,6 +334,16 @@ const lspRunner: RunnerDefinition = {
 						maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
 						maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 						source: "dispatch-lsp-runner",
+						// #6173 r2: this judged touch is a saved touch — one file,
+						// caller-initiated, bytes just written to disk and now
+						// judged — joining the #3405 invariant's enumerated saved
+						// callers. It is the only foreground path that reaches
+						// auxiliary servers (the pipeline's saved touch is
+						// primary-scoped), so a save-only auxiliary (fallow,
+						// whose change answer arrives via didSave) answers here
+						// and nowhere else. Background touches (sweep, cascade,
+						// warm-up) keep `saved` unset and send no save.
+						saved: true,
 						readStamp,
 					});
 			// #6105: the touch declined the file and asked no server, so its empty
