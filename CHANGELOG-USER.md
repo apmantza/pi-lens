@@ -2,7 +2,7 @@
 
 ## [4.6.2] - 2026-12-15
 
-14 fixes, 1 other change.
+15 fixes, 1 other change.
 
 Full notes: https://github.com/apmantza/pi-lens/releases/tag/v4.6.2
 
