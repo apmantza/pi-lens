@@ -1,7 +1,6 @@
 import type { EditToolInput } from "@earendil-works/pi-coding-agent";
 import { createHash } from "node:crypto";
 import { hashFileBytes } from "./content-stamp.js";
-import { normalizeToLF } from "./host-edit-normalize.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
 import { normalizeMapKey } from "./path-utils.js";
 import type { ReadGuardEditBatchSummary } from "./read-guard-logger.js";
@@ -83,22 +82,6 @@ export interface AppliedPartialEditRecord {
 const MAX_APPLIED_RECORDS_PER_FILE = 8;
 /** Exported for #2442's bounded-eviction test; not a public API. */
 export const MAX_APPLIED_RECORD_FILES = 64;
-
-/**
- * Canonical key for an applied edit: LF-normalized, per-line trailing
- * whitespace stripped, trailing empty lines dropped. Retry payloads go through
- * the same normalization, so an identical resubmission matches its record even
- * when the two passes' autopatch results diverged on trailing whitespace
- * (deterministic given identical payloads; the strip removes the only
- * payload-dependent axis that survives to the retry).
- */
-export function stripOldTextTrailingWhitespace(value: string): string {
-	const lines = normalizeToLF(value)
-		.split("\n")
-		.map((l) => l.trimEnd());
-	while (lines.length > 1 && lines[lines.length - 1] === "") lines.pop();
-	return lines.join("\n");
-}
 
 function editPairDigest(oldText: string, newText: string | undefined): string {
 	return createHash("sha256")

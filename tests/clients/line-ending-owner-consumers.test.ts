@@ -11,29 +11,44 @@
  * judged a host-applied edit "overwritten". Each case below runs the SAME
  * scenario under LF, CRLF and lone-CR endings and asserts one answer.
  *
- * Does not prove: the host read tool's own line numbering of a lone-CR file
- * (it stays LF-terminated by design, see the "Kept" reasons in
- * tests/config/line-ending-owner-census.test.ts).
+ * The read guard's last cell group covers acceptance 2: its recorded read, its
+ * line total and its touched lines count one line space, the owner's fold.
+ *
+ * Does not prove: the host read tool's own numbering of a lone-CR file (it
+ * shows the file as one line, so an offset or limit the agent passes for such
+ * a file is in that space), or any other HOST_LINES site in
+ * tests/config/line-ending-owner-census.test.ts.
  */
 import * as fs from "node:fs";
-import { createEditTool } from "@earendil-works/pi-coding-agent";
+import {
+	createEditTool,
+	createReadToolDefinition,
+} from "@earendil-works/pi-coding-agent";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
 import { readCargoWorkspaceMembers } from "../../clients/cargo-manifest.js";
 import {
 	expectationFromToolInput,
+	noteAgentCallEnd,
+	noteAgentCallStart,
 	noteAgentMutation,
 	runWithFixRestore,
 } from "../../clients/fix-run-restore.js";
 import { retargetReplacementIndentation } from "../../clients/indent-retarget.js";
 import { computeTrailingWhitespaceOldTextPatch } from "../../clients/oldtext-autopatch.js";
 import {
+	countFileLines,
 	getTouchedLinesForGuard,
-	stripOldTextTrailingWhitespace,
 	tryCorrectIndentationMismatch,
 } from "../../clients/read-guard-tool-lines.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import { deriveObservedEditRanges } from "../../clients/observed-mutation.js";
+import {
+	captureReadContentBinding,
+	scanFileLines,
+} from "../../clients/read-guard.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
+import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
@@ -364,17 +379,6 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 		},
 	);
 
-	// The canonical key a retry payload is matched under: one key per text,
-	// whichever line endings the two passes typed.
-	it.each(ENDINGS)(
-		"keys a %s-separated oldText like its LF text",
-		(_name, eol) => {
-			expect(
-				stripOldTextTrailingWhitespace(["a;  ", "b;  ", ""].join(eol)),
-			).toBe(stripOldTextTrailingWhitespace("a;  \nb;  \n"));
-		},
-	);
-
 	// TOML has no lone CR, but the manifest reader's own regexes and its
 	// per-line comment strip read one as a line end: a comment must end there.
 	it.each(ENDINGS)(
@@ -465,6 +469,363 @@ describe("a lone-CR file reaches the edit consumers like an LF file (#6167)", ()
 			} finally {
 				env.cleanup();
 			}
+		},
+	);
+});
+
+// #6167 acceptance 2: the read guard answers one line space. A whole read
+// records the file's lines, a touched-line answer names lines in the owner's
+// fold, and the line total counts them: all three must agree, or an edit on a
+// line past the first is judged "not read" after any mtime change.
+describe("the read guard counts one line space on a lone-CR file (#6167)", () => {
+	const lines = [
+		"const a = 1;",
+		"const b = 2;",
+		"const c = 3;",
+		"const d = 4;",
+	];
+
+	it.each(ENDINGS)(
+		"a whole read of a %s file counts the same lines as the edit's touched lines",
+		(_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-count-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"src/f.ts",
+					`${lines.join(eol)}${eol}`,
+				);
+				const touched = getTouchedLinesForGuard(
+					{
+						toolName: "edit",
+						input: {
+							path: filePath,
+							edits: [{ oldText: "const c = 3;", newText: "const c = 30;" }],
+						},
+					},
+					filePath,
+				).touchedLines;
+				// Four lines and the empty one after the last terminator.
+				expect(touched).toEqual([3, 3]);
+				expect(countFileLines(filePath)).toBe(lines.length + 1);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	it.each(ENDINGS)(
+		"an edit after a whole read and a no-op mtime bump is allowed on a %s file",
+		async (_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-guard-bump-");
+			try {
+				const content = `${lines.join(eol)}${eol}`;
+				const filePath = createTempFile(env.tmpDir, "src/f.ts", content);
+				const runtime = new RuntimeCoordinator();
+				runtime.projectRoot = env.tmpDir;
+				const call = (event: {
+					toolName: string;
+					toolCallId: string;
+					input: Record<string, unknown>;
+				}) =>
+					runHandlerExpectingNoThrow(() =>
+						handleToolCall(
+							baseDeps({ runtime, ctx: { cwd: env.tmpDir }, event }),
+						),
+					) as Promise<{ block?: boolean; reason?: string } | undefined>;
+				// A whole read through pi's own read tool: tool_call, delivery, tool_result.
+				const readInput = { path: filePath };
+				await call({
+					toolName: "read",
+					toolCallId: "read-1",
+					input: readInput,
+				});
+				const delivered = await createReadToolDefinition(env.tmpDir).execute(
+					"read-1",
+					readInput,
+					undefined,
+					undefined,
+					{ cwd: env.tmpDir } as never,
+				);
+				await handleToolResult({
+					event: {
+						toolName: "read",
+						toolCallId: "read-1",
+						input: readInput,
+						content: delivered.content,
+						details: delivered.details,
+					},
+					getFlag: () => false,
+					dbg: () => {},
+					runtime,
+					cacheManager: new CacheManager(false),
+					resetLSPService: () => {},
+					readGuard: runtime.readGuard,
+					agentBehaviorRecord: () => [],
+					formatBehaviorWarnings: () => "",
+				} as unknown as Parameters<typeof handleToolResult>[0]);
+				// The same bytes, a newer mtime: a formatter or a touch.
+				fs.writeFileSync(filePath, content);
+				const later = new Date(Date.now() + 60_000);
+				fs.utimesSync(filePath, later, later);
+				const verdict = await call({
+					toolName: "edit",
+					toolCallId: "edit-1",
+					// A ranged edit (pi-better-edit's wire shape): no oldText resolves
+					// it, so the read record alone must vouch for line 3.
+					input: {
+						file: filePath,
+						edits: [
+							{
+								anchor_from: "aB3d",
+								anchor_to: "aB3d",
+								text: "const c = 30;",
+								range: { from: 3, to: 3 },
+							},
+						],
+					},
+				});
+				expect(verdict?.reason).toBeUndefined();
+				expect(verdict?.block).toBeUndefined();
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// The content binding a read mints holds the line count and, past the
+	// hash bound, the hash of the requested lines. Both are the owner's fold, so
+	// the three endings bind the same lines.
+	it.each([
+		["a whole-file", 6],
+		["a ranged", 3500],
+	])(
+		"binds %s read of a lone-CR file to the lines its LF twin binds",
+		(_kind, lineCount) => {
+			const env = setupTestEnvironment("pi-lens-6167-binding-");
+			try {
+				const text = Array.from(
+					{ length: lineCount },
+					(_, i) => "const v" + i + " = " + i + ";",
+				);
+				const bindings = ENDINGS.map(([, eol]) => {
+					const filePath = createTempFile(
+						env.tmpDir,
+						"src/b" + lineCount + "-" + eol.charCodeAt(0) + eol.length + ".ts",
+						text.join(eol) + eol,
+					);
+					return captureReadContentBinding(filePath, 5, 3);
+				});
+				expect(bindings[0]).toBeDefined();
+				// A whole-file binding hashes the raw bytes, which differ by
+				// ending; the scope it names must not.
+				const scope = (b: (typeof bindings)[number]) => ({
+					fullFile: b?.fullFile,
+					offset: b?.offset,
+					limit: b?.limit,
+					...(b?.fullFile === false && { hash: b.hash }),
+				});
+				expect(scope(bindings[1])).toEqual(scope(bindings[0]));
+				expect(scope(bindings[2])).toEqual(scope(bindings[0]));
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+
+	// The observed-mutation net derives the edited lines by comparing the disk
+	// with the read record's hashes. A second line space there made every
+	// lone-CR file a line-count mismatch, which over-approximates to the whole
+	// file instead of naming the edit.
+	const edited = [
+		"const a = 1;",
+		"const B = 2;",
+		"const c = 3;",
+		"const d = 4;",
+	];
+	it.each(ENDINGS)(
+		"the observed edit ranges name the changed line of a %s file",
+		async (_name, eol) => {
+			const env = setupTestEnvironment("pi-lens-6167-observed-");
+			try {
+				const filePath = createTempFile(
+					env.tmpDir,
+					"src/f.ts",
+					`${lines.join(eol)}${eol}`,
+				);
+				const scan = scanFileLines(
+					filePath,
+					[{ offset: 1, limit: lines.length + 1 }],
+					{ count: true },
+				);
+				const before = scan?.hashes(1, lines.length + 1);
+				fs.writeFileSync(filePath, `${edited.join(eol)}${eol}`);
+				expect(await deriveObservedEditRanges(filePath, before)).toEqual([
+					[2, 2],
+				]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+});
+
+// Recurrence guarded (#6204 review F4): seven migrated folds in fix-run-restore
+// and oldtext-autopatch were reverted to the CRLF half with no test red. Each
+// cell below puts the file's own separators into the TEXT an edit states, so a
+// fold that keeps a lone CR sees a different string than its LF twin.
+describe("an own edit's stated text folds like the host's on a lone-CR file (#6167)", () => {
+	const block = (name: string, eol: string): string =>
+		[`fn ${name}() {`, "    work();", "}"].join(eol);
+
+	// A parallel batch: both edits land, then the results arrive. The
+	// scenarios differ in which stated text the covering call must name.
+	async function reportFor(
+		eol: string,
+		scenario: {
+			initial: string[];
+			edit1: { oldText: string; newText: string };
+			edit2: { oldText: string; newText: string };
+			afterEdit1: string[];
+			afterEdit2: string[];
+			resultOrder: "in order" | "reversed";
+		},
+	) {
+		const env = setupTestEnvironment("pi-lens-6167-frr-");
+		const sibling = createTempFile(
+			env.tmpDir,
+			"a.rs",
+			`${scenario.initial.join(eol)}${eol}`,
+		);
+		const stated1 = { edits: [scenario.edit1] };
+		const stated2 = { edits: [scenario.edit2] };
+		try {
+			const { restoring } = await runWithFixRestore(
+				{ tool: "rust-clippy", extension: ".rs", candidates: [sibling] },
+				async () => {
+					noteAgentCallStart("f4-1", sibling, stated1);
+					noteAgentCallStart("f4-2", sibling, stated2);
+					fs.writeFileSync(sibling, `${scenario.afterEdit1.join(eol)}${eol}`);
+					fs.writeFileSync(sibling, `${scenario.afterEdit2.join(eol)}${eol}`);
+					if (scenario.resultOrder === "in order") {
+						noteAgentCallEnd("f4-1");
+						noteAgentMutation(sibling, stated1);
+						noteAgentCallEnd("f4-2");
+						noteAgentMutation(sibling, stated2);
+					} else {
+						noteAgentCallEnd("f4-2");
+						noteAgentMutation(sibling, stated2);
+						noteAgentCallEnd("f4-1");
+						noteAgentMutation(sibling, stated1);
+					}
+				},
+				async () => {},
+			);
+			return { report: await restoring, sibling };
+		} finally {
+			for (const id of ["f4-1", "f4-2"]) noteAgentCallEnd(id);
+			env.cleanup();
+		}
+	}
+
+	const quiet = (sibling: string) => ({
+		restored: [],
+		lost: [],
+		possiblyLost: [],
+		agentEdited: [sibling],
+	});
+
+	// State table row 27: a later own edit replaced this edit's region, so the
+	// covering call names the missing text as its own `oldText`.
+	it.each(ENDINGS)(
+		"accounts for an edit a later own edit replaced, on a %s file",
+		async (_name, eol) => {
+			const { report, sibling } = await reportFor(eol, {
+				initial: [block("a", eol)],
+				edit1: { oldText: block("a", eol), newText: block("one", eol) },
+				edit2: { oldText: block("one", eol), newText: block("two", eol) },
+				afterEdit1: [block("one", eol)],
+				afterEdit2: [block("two", eol)],
+				resultOrder: "in order",
+			});
+			expect(report).toEqual(quiet(sibling));
+		},
+	);
+
+	// The covering call restored the text this edit removed: it names the text
+	// as its own `newText`.
+	it.each(ENDINGS)(
+		"accounts for an edit a later own edit undid, on a %s file",
+		async (_name, eol) => {
+			const { report, sibling } = await reportFor(eol, {
+				initial: [block("a", eol)],
+				edit1: { oldText: block("a", eol), newText: block("one", eol) },
+				// The extra line keeps the final bytes from equalling the pre-run
+				// bytes, which would drop the capture and say nothing.
+				edit2: {
+					oldText: block("one", eol),
+					newText: [block("a", eol), "// extra"].join(eol),
+				},
+				afterEdit1: [block("one", eol)],
+				afterEdit2: [block("a", eol), "// extra"],
+				resultOrder: "in order",
+			});
+			expect(report).toEqual(quiet(sibling));
+		},
+	);
+
+	// The stated text is on the disk next to the text it removed (a second edit
+	// wrote the removed block elsewhere). The disk text is what the covering
+	// call is judged against, so it folds too, in both result orders: a call
+	// still in flight (row 27) and a capture already taken (row 28).
+	it.each(
+		ENDINGS.flatMap(([name, eol]) =>
+			(["in order", "reversed"] as const).map(
+				(order) => [name, eol, order] as const,
+			),
+		),
+	)(
+		"accounts for an edit whose removed text an own edit wrote back, on a %s file, results %s",
+		async (_name, eol, resultOrder) => {
+			const { report, sibling } = await reportFor(eol, {
+				initial: [block("a", eol), "marker"],
+				edit1: { oldText: block("a", eol), newText: block("one", eol) },
+				edit2: { oldText: "marker", newText: block("a", eol) },
+				afterEdit1: [block("one", eol), "marker"],
+				afterEdit2: [block("one", eol), block("a", eol)],
+				resultOrder,
+			});
+			expect(report).toEqual(quiet(sibling));
+		},
+	);
+
+	// The patch builder compares and strips in the owner's fold. An oldText
+	// that needs no repair stays unpatched whatever separators it was typed
+	// with, and the trailing empty lines come off newText the same way.
+	it.each(ENDINGS)(
+		"leaves a clean oldText with %s separators unpatched",
+		(_name, eol) => {
+			const fileContent = ["a;", "b;", "c;", ""].join("\n");
+			expect(
+				computeTrailingWhitespaceOldTextPatch({
+					oldText: ["a;", "b;"].join(eol),
+					newText: ["A;", "B;"].join(eol),
+					fileContent,
+				}),
+			).toBeUndefined();
+		},
+	);
+
+	it.each(ENDINGS)(
+		"strips the equivalent trailing empty lines of a %s-separated newText",
+		(_name, eol) => {
+			const patch = computeTrailingWhitespaceOldTextPatch({
+				oldText: ["a;", "b;", "", ""].join(eol),
+				newText: ["A;", "B;", "", ""].join(eol),
+				fileContent: ["a;", "b;", "c;", ""].join("\n"),
+			});
+			expect(patch?.oldText).toBe("a;\nb;");
+			expect(patch?.newText).toBe("A;\nB;");
 		},
 	);
 });

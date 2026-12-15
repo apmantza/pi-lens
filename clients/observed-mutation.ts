@@ -121,7 +121,7 @@ import { normalizeMapKey } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { bounded } from "./deadline-utils.js";
 import type { LedgerHookKey } from "./hook-budgets.js";
-import { lineContentHash } from "./read-guard.js";
+import { lineContentHash, splitLines } from "./read-guard.js";
 import type { LineageHandle } from "./session-scope.js";
 
 /**
@@ -613,11 +613,6 @@ async function withBounds<T extends object>(
  * outside that probe.
  */
 export const _withBoundsForTests = withBounds;
-
-/** `splitLines` semantics from `read-guard.ts`, kept identical on purpose. */
-function splitLines(text: string): string[] {
-	return text.split(/\r?\n/);
-}
 
 /**
  * A cumulative byte allowance shared across a loop of line-hash reads.

@@ -20,7 +20,8 @@
  * - A site is a literal the parsed program holds, so a comment or a name in a
  *   title makes nothing. Four kinds, found on the AST and not by text:
  *   `regex`    a regex literal whose pattern states a CR (`\r`, `\x0d`,
- *              `\u000d`, `\u{d}`, `\cM`, or a raw CR);
+ *              `\u000d`, `\u{d}`, `\cM`, the legacy octal `\015` or `\15`, or
+ *              a raw CR);
  *   `string`   a string or template literal whose COOKED value holds a CR or
  *              states one to a RegExp (so `"\r\n"`, `'\x0d'`, `"\u000d"`
  *              and the RegExp-constructor spelling `new RegExp("\\r?\\n")`
@@ -74,6 +75,11 @@ function statesCarriageReturn(text: string): boolean {
 		const next = text[i + 1];
 		if (next === "r") return true;
 		if (next === "c" && /[mM]/.test(text[i + 2] ?? "")) return true;
+		// Legacy octal (`\015`, `\15`): up to three digits, the first 0-3. A bare
+		// `\15` also reads as a group-15 backreference, which counts as a hit:
+		// the gate refuses what it cannot rule out.
+		const octal = /^(?:[0-3][0-7]{0,2}|[4-7][0-7]?)/.exec(text.slice(i + 1));
+		if (octal && Number.parseInt(octal[0], 8) === 13) return true;
 		if (next === "x" && /^0[dD]/.test(text.slice(i + 2, i + 4))) return true;
 		if (
 			next === "u" &&
@@ -272,7 +278,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/lsp/servers/dotnet.ts regex x1": CONFIG,
 	"clients/middle-man-analysis.ts regex x1": ANALYSIS,
 	"clients/module-report.ts regex x4": HOST_LINES,
-	"clients/observed-mutation.ts regex x1": HOST_LINES,
 	"clients/opengrep-client.ts regex x1": CHAR_CLASS,
 	"clients/path-utils.ts regex x1": CONFIG,
 	"clients/path-utils.ts string x1": CHAR_CLASS,
@@ -281,8 +286,8 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/project-conventions.ts regex x1": ANALYSIS,
 	"clients/python-environment.ts regex x1": CONFIG,
 	"clients/read-expansion.ts regex x1": HOST_LINES,
-	"clients/read-guard.ts regex x1": HOST_LINES,
-	"clients/read-guard.ts string x1": HOST_LINES,
+	"clients/read-guard.ts number x1":
+		'the byte value the streaming line scan breaks at beside LF: the same terminator set as normalizeToLF (CRLF, lone CR, LF) over bytes, because the scan never builds the whole-file string; tests/clients/read-accounting-scan.test.ts holds it equal to `normalizeToLF(text).split("\\n")`',
 	"clients/review-graph/builder.ts regex x1": ANALYSIS,
 	"clients/review-graph/import-resolvers.ts regex x1": CHAR_CLASS,
 	"clients/review-graph/workspace-modules.ts regex x1": CONFIG,
@@ -369,6 +374,18 @@ describe("line-ending decisions have one owner (#6167)", () => {
 		["a regex hex escape", "x.split(/\\x0d/);", "regex"],
 		["a regex control-letter escape", "x.split(/\\cM/);", "regex"],
 		["a regex braced unicode escape", "x.split(/\\u{d}/u);", "regex"],
+		["a regex legacy octal escape", "x.split(/\\015\\n/);", "regex"],
+		["a regex short legacy octal escape", "x.split(/\\15/);", "regex"],
+		[
+			"the RegExp constructor with a legacy octal escape",
+			'new RegExp("\\\\015", "g");',
+			"string",
+		],
+		[
+			"String.raw with a short legacy octal escape",
+			"String.raw`\\15`;",
+			"string",
+		],
 		[
 			"a doubly escaped unicode escape",
 			'new RegExp("\\\\u000d", "g");',
@@ -380,6 +397,42 @@ describe("line-ending decisions have one owner (#6167)", () => {
 		["an octal character code", "if (code === 0o15) skip();", "number"],
 	] as const)("sees %s", (_name, source, kind) => {
 		expect(carriageReturnSites(source).map(([found]) => found)).toContain(kind);
+	});
+
+	// Recurrence guarded: the first cut listed the escapes its author knew and
+	// missed the legacy octal `\015` and `\15` (#6204 review F1). The regex
+	// engine is the oracle here, not a second list: every numeric spelling of a
+	// character the engine reads as CR must read as a site, and no other must.
+	it("agrees with the regex engine on every numeric escape of a CR", () => {
+		const disagreements: string[] = [];
+		let checked = 0;
+		const check = (token: string, flags = "") => {
+			checked += 1;
+			const engine = new RegExp(`^${token}$`, flags).test("\r");
+			if (engine !== statesCarriageReturn(token)) disagreements.push(token);
+		};
+		for (const one of "01234567") check(`\\${one}`);
+		for (const first of "01234567")
+			for (const second of "01234567") {
+				check(`\\${first}${second}`);
+				for (const third of "01234567") check(`\\${first}${second}${third}`);
+			}
+		for (let code = 0; code < 256; code++) {
+			const hex = code.toString(16).padStart(2, "0");
+			check(`\\x${hex}`);
+			check(`\\x${hex.toUpperCase()}`);
+		}
+		for (let code = 0; code < 0x10000; code++)
+			check(`\\u${code.toString(16).padStart(4, "0")}`);
+		for (const upper of ["000D", "000d", "000D"]) check(`\\u${upper}`);
+		for (const letter of "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
+			check(`\\c${letter}`);
+		for (const body of ["d", "D", "0d", "00000d", "00000D", "a", "0", "10ffff"])
+			check(`\\u{${body}}`, "u");
+		check("\\r");
+		expect(disagreements).toEqual([]);
+		// 584 octal, 512 hex, 65536 unicode, 52 control and 8 braced spellings.
+		expect(checked).toBeGreaterThan(66000);
 	});
 
 	// What must stay quiet, so the gate does not red on prose or on text that
@@ -394,6 +447,8 @@ describe("line-ending decisions have one owner (#6167)", () => {
 		["an escaped backslash then r", "const a = /\\\\r/;"],
 		["a path with a backslash", 'const a = "C:\\\\\\\\src";'],
 		["a number that is not 13", "const a = 12 + 31;"],
+		["a backreference", "x.replace(/(['\"])a\\1/g, '');"],
+		["a legacy octal that is not a CR", "x.split(/\\012|\\0/);"],
 	])("stays quiet on %s", (_name, source) => {
 		expect(carriageReturnSites(source)).toEqual([]);
 	});

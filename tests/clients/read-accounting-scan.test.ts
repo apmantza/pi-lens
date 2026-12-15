@@ -2,10 +2,13 @@
  * #1649: `scanFileLines` replaced every read-accounting `readFileSync(path,
  * "utf-8").split(/\r?\n/)` (`countFileLines`, the `recordRead` disk capture).
  * Its count and line hashes feed the read guard's coverage, staleness and
- * relocation verdicts, so they must equal what the released split gave on the
- * same bytes. The oracle below is that released derivation, written out once:
- * it is the behaviour being preserved, not the new code restated (the scan
- * works on bytes in 64 KiB chunks and never builds the string it splits).
+ * relocation verdicts, so they must equal what the whole-file derivation gives
+ * on the same bytes. #6167 moved that derivation to the owner's fold space
+ * (`normalizeToLF(text).split("\n")`: a line ends at LF, CRLF or a lone CR),
+ * the space the touched-line math already ran in. The oracle below is that
+ * derivation, written out once: it is the behaviour being preserved, not the
+ * new code restated (the scan works on bytes in 64 KiB chunks and never builds
+ * the string it splits).
  *
  * Recurrences prevented: a line that straddles a chunk boundary, a `\r\n`
  * split across two chunks, a lone `\r` at EOF, a BOM, or an invalid UTF-8
@@ -17,6 +20,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import fc from "fast-check";
 import { afterAll, describe, expect, it } from "vitest";
+import { normalizeToLF } from "../../clients/host-edit-normalize.js";
 import { lineContentHash, scanFileLines } from "../../clients/read-guard.js";
 import { countFileLines } from "../../clients/read-guard-tool-lines.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -27,13 +31,13 @@ afterAll(() => env.cleanup());
 const CHUNK = 64 * 1024;
 const READ_HASH_MAX_LINES = 3000;
 
-/** The released derivation: whole-file decode, then `split(/\r?\n/)`. */
+/** The whole-file derivation: decode, fold with the owner, split at LF. */
 function released(bytes: Buffer): {
 	count: number;
 	hashes: (offset: number, limit: number) => Record<number, string> | undefined;
 } {
 	const content = bytes.toString("utf8");
-	const lines = content.split(/\r?\n/);
+	const lines = normalizeToLF(content).split("\n");
 	return {
 		count: content.length === 0 ? 1 : lines.length,
 		hashes(offset, limit) {
@@ -131,9 +135,10 @@ describe("scanFileLines matches the released split (#1649)", () => {
 			Buffer.from("\r\nnext\r"),
 		]);
 		assertParity(bytes, [[1, 3]]);
+		// One CRLF, then the lone CR that ends "next": three lines, not four.
 		expect(
 			scanFileLines(fileWith(bytes), [], { count: true })?.totalLines,
-		).toBe(2);
+		).toBe(3);
 	});
 
 	// Recurrence prevented: wanted lines lost when their decode run is still

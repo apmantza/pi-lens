@@ -968,7 +968,6 @@ function resolveOldTextEdits(
 
 // Canonical applied-edit keying lives beside the partial-apply seam that both
 // writes and consumes it (partial-edit-apply.ts, #1053/#2402).
-export { stripOldTextTrailingWhitespace } from "./partial-edit-apply.js";
 
 /**
  * Normalises an oldText string for whitespace-only differences that editors routinely
