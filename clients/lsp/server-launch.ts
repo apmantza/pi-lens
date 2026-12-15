@@ -624,9 +624,37 @@ export async function resolveAndLaunch(
 				globalInstallDisabled: isLspInstallDisabled(),
 			},
 		});
-		// #5674: repairable candidates exhausted this stage, not the caller's
-		// later stages. Refusals retain their decision and candidate records.
-		return undefined;
+		// #5410: refusing installs is discovery-only, not no-discovery (#241).
+		// A copy already in pi-lens's own store starts, as the covering-lane
+		// gate (`toolLaunchable`) reads it; it is not project code, so no trust
+		// is needed. Nothing on PATH is probed and nothing is installed.
+		const stored = spec.managedToolId
+			? await getToolPath(spec.managedToolId, { storeOnly: true })
+			: undefined;
+		if (staleLaunch(generation, `${toolLabel}:storeOnly`) || !stored) {
+			// #5674: repairable candidates exhausted this stage, not the caller's
+			// later stages. Refusals retain their decision and candidate records.
+			return undefined;
+		}
+		try {
+			const proc = await launchLSP(stored, spec.args, {
+				cwd: spec.cwd,
+				env: spec.env,
+			});
+			if (staleLaunch(generation, `${toolLabel}:launchLSP:stored`, proc)) {
+				return undefined;
+			}
+			logSessionStart(
+				`lsp launch managed success tool=${spec.managedToolId} command=${stored} source=managed storeOnly=true`,
+			);
+			return { process: proc, source: "managed" };
+		} catch (err) {
+			// none: a failure from a retired generation; staleLaunch records it.
+			if (staleLaunch(generation, `${toolLabel}:launchLSP:stored`)) {
+				return undefined;
+			}
+			throw err;
+		}
 	}
 
 	// Step 3 — managed install via installer registry (#4515: store only after

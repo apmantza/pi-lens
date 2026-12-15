@@ -866,12 +866,35 @@ describe("resolveAndLaunch after a trust refusal, project bin dir on PATH (#4515
 });
 
 describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
-	it("keeps an untrusted project unexecuted with the registry's allowInstall=false", async () => {
-		// Review r1 F3: the registry passes allowInstall=false under untrusted
-		// (assertInstallAllowed), so the store is not consulted and nothing is
-		// installed, exactly as before #4515.
-		setProjectTrustState("untrusted");
-		seedStoreIntelephense();
+	// #5410: the registry passes allowInstall=false under untrusted and unknown
+	// trust (assertInstallAllowed). Refusing installs is discovery-only (#241),
+	// so a copy already in pi-lens's store starts, as the covering-lane gate
+	// reads it; the project's binary never runs and nothing is installed.
+	it.each(["untrusted", "unknown"] as const)(
+		"starts the store copy, never the project's, under %s trust with installs refused",
+		async (trust) => {
+			setProjectTrustState(trust);
+			const shim = seedStoreIntelephense();
+			const { spec, marker } = makeProject("intelephense", true);
+
+			expect(await resolveAndLaunch(spec, false)).toEqual({
+				process: fakeProc,
+				source: "managed",
+			});
+			expect(decisionRows("project-local-binary")).toHaveLength(1);
+
+			expect(managedLaunch).toHaveBeenCalledWith(
+				shim,
+				["--stdio"],
+				expect.anything(),
+			);
+			expect(getInstallAttempt("intelephense")).toBeUndefined();
+			expect(fs.existsSync(marker)).toBe(false);
+		},
+	);
+
+	it("returns no process and records the refusal when installs are blocked and the store is empty", async () => {
+		setProjectTrustState("unknown");
 		const { spec, marker } = makeProject("intelephense", true);
 
 		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
@@ -879,18 +902,6 @@ describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
 
 		expect(managedLaunch).not.toHaveBeenCalled();
 		expect(getInstallAttempt("intelephense")).toBeUndefined();
-		expect(fs.existsSync(marker)).toBe(false);
-	});
-
-	it("returns no process and records the refusal when installs are blocked", async () => {
-		setProjectTrustState("unknown");
-		seedStoreIntelephense();
-		const { spec, marker } = makeProject("intelephense", true);
-
-		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
-		expect(decisionRows("project-local-binary")).toHaveLength(1);
-
-		expect(managedLaunch).not.toHaveBeenCalled();
 		expect(fs.existsSync(marker)).toBe(false);
 	});
 

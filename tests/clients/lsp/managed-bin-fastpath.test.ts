@@ -52,6 +52,8 @@ vi.mock("../../../clients/installer/index.js", () => ({
 	getToolEnvironment: () => ({}),
 	findManagedToolBinary,
 	getInstallAttempt,
+	// The store-only read of a launch whose installs are refused (#5410).
+	getToolPath: vi.fn(async () => undefined),
 }));
 
 import {

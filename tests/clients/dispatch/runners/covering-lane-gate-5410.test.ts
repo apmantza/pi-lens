@@ -164,6 +164,30 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 		expect(out.skipReason).not.toBe("covered-by-primary");
 	});
 
+	// #5410 F3: the PATH rung, the most common install. Without it the runner
+	// stops deferring to a server on PATH and duplicates its findings again.
+	it("taplo defers to a toml server found only on PATH", async () => {
+		plant(pathDir, "taplo");
+		const out = await runTaplo();
+		expect(out.skipReason).toBe("covered-by-primary");
+	});
+
+	// A relative PATH entry resolves into the session's project, so trust
+	// scopes it out, at the gate as at the launch. The session root is the
+	// process cwd, so the cell starts its session in the fixture project.
+	it("taplo runs when its server sits only on a relative PATH entry of an untrusted project", async () => {
+		const cwd = vi.spyOn(process, "cwd").mockReturnValue(env.tmpDir);
+		try {
+			setProjectTrustState("untrusted");
+			plant(path.join(env.tmpDir, "bin"), "taplo");
+			process.env.PATH = [pathDir, "bin"].join(path.delimiter);
+			const out = await runTaplo();
+			expect(out.skipReason).not.toBe("covered-by-primary");
+		} finally {
+			cwd.mockRestore();
+		}
+	});
+
 	it("taplo runs when no toml server is reachable anywhere", async () => {
 		const out = await runTaplo();
 		expect(out.skipReason).not.toBe("covered-by-primary");
@@ -171,6 +195,13 @@ describe("covering-lane gate asks the launcher's question (#5410)", () => {
 
 	it("shellcheck defers to a bash server installed only in the managed dir", async () => {
 		plantManaged(managedNpmBin(), "bash-language-server");
+		plant(pathDir, "shellcheck");
+		const out = await runShellcheck();
+		expect(out.skipReason).toBe("covered-by-primary");
+	});
+
+	it("shellcheck defers to a bash server found only on PATH", async () => {
+		plant(pathDir, "bash-language-server");
 		plant(pathDir, "shellcheck");
 		const out = await runShellcheck();
 		expect(out.skipReason).toBe("covered-by-primary");

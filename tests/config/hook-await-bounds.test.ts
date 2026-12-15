@@ -2883,7 +2883,10 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// #277 step 2: 30 -> 31. `launchedServer` derives 28 definitions' spawn,
 	// whose one `await resolveAndLaunch` replaces the 28 hand-written ones in
 	// `clients/lsp/servers/*`; it is unbounded as each of them was.
-	"clients/lsp/server-launch.ts": 31,
+	// #5410: 31 -> 33. With installs refused, `resolveAndLaunch` reads the
+	// store (`getToolPath` store-only) and launches what it finds, the same
+	// two awaits its install-allowed managed step already makes unbounded.
+	"clients/lsp/server-launch.ts": 33,
 	"clients/lsp/server-roots.ts": 22,
 	"clients/map-with-concurrency.ts": 2,
 	"clients/observed-mutation.ts": 18,

@@ -462,7 +462,7 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		{
 			detector: "in-process-mock",
 			reason:
-				"the launcher is the child-process boundary: the stub answers a process or tool-not-found per root and trust, and the real interactive and toml server rows, the negative cache and the availability latch read that answer",
+				"the launcher is the child-process boundary: the stub answers a process or tool-not-found per root and trust, and the real interactive, toml and bash server rows, the installer's store read, the negative cache and the availability latch read that answer",
 		},
 	// 2026-10-27 (#4914): the effect-tsgo selection cells drive the real
 	// TypeScriptServer.spawn and the real project-trust gate; the installer is
