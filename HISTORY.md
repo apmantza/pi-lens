@@ -9,8 +9,9 @@ failed, with no tag or GitHub release (fixed by #6186). #6164: the nightly
 production-budget harness cached a tool tree after a failed install step
 (`!cancelled()` made `outcome != 'skipped'` always true), passed `tools: []`
 fixtures through `[].every(...)`, read `NaN` timings as in budget, and read
-install failures and thrown errors as skip or timeout; its round 9 decides
-every row through one classifier over a verdict table. #6188: the Bun trust
+install failures and thrown errors as skip or timeout; its round 9 routes
+primary and auxiliary unavailability through one classifier and fails closed
+on empty lists, `NaN` timings and thrown errors. #6188: the Bun trust
 check passed a name with mixed version approvals and an omitted
 `trustedDependencies` field. #6185 censuses the workflow `skipped`
 admissions; the release gate test is the partial enforcer.
