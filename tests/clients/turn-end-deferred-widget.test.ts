@@ -1561,6 +1561,20 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 			cwd,
 			SESSION_ID,
 		);
+		// F12: queue the re-check unresolved BEFORE seeding, so the stored
+		// row carries the flag from the queue owner's answer (the raw row
+		// carries no copy) and the strip under test happens at settle.
+		let settleRecheck!: (result: RunnerResult) => void;
+		deferRunnerFindings({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: "lsp",
+			markedAtMs: Date.now(),
+			promise: new Promise<RunnerResult>((resolve) => {
+				settleRecheck = resolve;
+			}),
+		});
 		recordDiagnostics(
 			filePath,
 			[
@@ -1574,14 +1588,14 @@ describe("round 5 (CodeRabbit F4 threads on the r4 head)", () => {
 					runnerId: "lsp",
 					serverId: "typescript",
 					unconfirmedBy: "typescript",
-					recheckRunning: true,
 				} as never,
 			],
 			undefined,
 			undefined,
 			{ reason: IN_FLIGHT_REASON },
 		);
-		deferSettled(filePath, "lsp", {
+		expect(summaryOf(filePath)?.diagnostics[0]?.recheckRunning).toBe(true);
+		settleRecheck({
 			status: "failed",
 			diagnostics: [],
 			semantic: "none",
@@ -1635,6 +1649,19 @@ describe("round 6 (Qwen verify F5-F10 on df842b1ef5)", () => {
 			cwd,
 			SESSION_ID,
 		);
+		// F12: same queue-first shape as D-r7b — the flag is present after
+		// seeding (stamped from the queue, no raw copy) and cleared at settle.
+		let settleRecheck!: (result: RunnerResult) => void;
+		deferRunnerFindings({
+			filePath,
+			cwd,
+			projectRoot: cwd,
+			runnerId: "lsp",
+			markedAtMs: Date.now(),
+			promise: new Promise<RunnerResult>((resolve) => {
+				settleRecheck = resolve;
+			}),
+		});
 		recordDiagnostics(
 			filePath,
 			[
@@ -1649,14 +1676,14 @@ describe("round 6 (Qwen verify F5-F10 on df842b1ef5)", () => {
 					runnerId: "lsp",
 					serverId: "typescript",
 					unconfirmedBy: "typescript",
-					recheckRunning: true,
 				} as never,
 			],
 			undefined,
 			undefined,
 			{ reason: IN_FLIGHT_REASON },
 		);
-		deferSettled(filePath, "lsp", {
+		expect(summaryOf(filePath)?.diagnostics[0]?.recheckRunning).toBe(true);
+		settleRecheck({
 			status: "succeeded",
 			diagnostics: [],
 			semantic: "none",
