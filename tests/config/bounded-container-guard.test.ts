@@ -497,7 +497,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/review-graph/builder.ts#recordPersistFailure:59b74176",
 		"clients/tree-sitter-post-filters.ts#TYPESCRIPT_SQL_KNOWN_PACKAGES:95dcb590",
 		"clients/widget-state.ts#wireWidgetDispositionSubscriber:d8f1770a",
-		"clients/widget-state.ts#isBlocking:a2265554",
+		"clients/widget-state.ts#classifyDeferredCoverage:a2265554",
 		"clients/agent-nudge.ts#MAX_NAMES_SHOWN:9593fa6b",
 		"clients/live-bus-emitter.ts#writer:f959fedf",
 		"clients/config-warn.ts#DEPRECATION_NOUN_BY_CODE:6b858980",
