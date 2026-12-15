@@ -1857,11 +1857,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
 			return group?.runnerIds.includes(pending.runnerId) ?? false;
 		})();
-		const establishesCoverage =
-			settledUsable &&
-			!incomplete &&
+		// F13: the settling runner owns the owed coverage — the same
+		// predicate establishesCoverage uses, minus its usability terms.
+		// An unrelated runner's no-verdict settle must not rename the
+		// reason the file is still waiting on.
+		const owedOwnership =
 			owed !== undefined &&
 			(owed === "in-flight" ? inPrimaryGroup : pending.runnerId === "lsp");
+		const establishesCoverage = settledUsable && !incomplete && owedOwnership;
 		// D-r6-: a verdict skip by the owed primary itself settles what the
 		// record was waiting for (it checked and matched nothing), so the
 		// reason names that cause instead of claiming the check still runs.
@@ -1912,7 +1915,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						: (result.status === "skipped" && !observation.reachedNoVerdict) ||
 							  settledUsable
 							? "keep"
-							: owed !== undefined
+							: owedOwnership
 								? { reason: noVerdictReason }
 								: "keep",
 			{

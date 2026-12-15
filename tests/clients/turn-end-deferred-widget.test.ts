@@ -678,6 +678,27 @@ describe("round 3 state table (F1/F2 and the D4r* threads)", () => {
 		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
 	});
 
+	it("F13: an unrelated runner's fault skip keeps the owed primary reason while the primary is still running", async () => {
+		const filePath = path.join(cwd, "fixture.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		seedAndRange(filePath, IN_FLIGHT_REASON);
+		// eslint is a fallback-group runner on a TS edit, not the owed
+		// primary: its no-verdict settle must not rename the reason the
+		// file is still waiting on.
+		deferSettled(filePath, "eslint", faultSkip("did-not-run"));
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBe(IN_FLIGHT_REASON);
+		deferSettled(filePath, "lsp", {
+			status: "succeeded",
+			diagnostics: [],
+			semantic: "none",
+		});
+		await settle();
+		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
+		expect(summaryOf(filePath)?.uncheckedReason).toBeUndefined();
+	});
+
 	it("deferred-servers reason: only the lsp runner's usable settle clears it", async () => {
 		const filePath = path.join(cwd, "fixture.ts");
 		fs.writeFileSync(filePath, "const x = 1;\n");
