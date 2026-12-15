@@ -6624,7 +6624,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								if (!runtime.getInlineBlockerDiagnostics?.(lateAuxPath)) {
 									for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
 										const part = blockerParts[i];
-										if (replayedBlockers.get(part)?.filePath === lateAuxPath) {
+										if (
+											part !== undefined &&
+											replayedBlockers.get(part)?.filePath === lateAuxPath
+										) {
 											blockerParts.splice(i, 1);
 											replayedBlockers.delete(part);
 											cappedBlockerText.delete(part);
