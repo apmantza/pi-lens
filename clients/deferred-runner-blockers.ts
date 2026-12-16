@@ -633,7 +633,7 @@ export async function absorbLatePrimaryBlockers(
 				filePath,
 				new Set(filePairs.map((p) => p.serverId)),
 			);
-		} catch (error) {
+		} catch (failure) {
 			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
 			// nothing), and the failure is recorded once per file and session,
 			// not per commit attempt. Without the row, a commit gate that could
@@ -644,7 +644,7 @@ export async function absorbLatePrimaryBlockers(
 				kind: "late-primary-probe-failed",
 				subject: `absorb:${toRunnerDisplayPath(cwd, filePath)}`,
 				reason: `the commit-gate absorb could not read the primary's cached diagnostics: ${
-					error instanceof Error ? error.message : String(error)
+					failure instanceof Error ? failure.message : String(failure)
 				}`,
 			});
 			continue;
