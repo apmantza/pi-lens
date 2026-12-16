@@ -48,11 +48,8 @@ import {
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
 import { logCascade } from "./cascade-logger.js";
 import { isUnderDir, normalizeMapKey, pathsEqual } from "./path-utils.js";
-import {
-	boundDeferredTargets,
-	mergeDeferredTargets,
-	TEST_RUNNER_MAX_PERSISTED_TARGETS,
-} from "./deferred-test-targets.js";
+import { TEST_RUNNER_MAX_PERSISTED_TARGETS } from "./deferred-test-targets.js";
+import { beginTurnDeferrals, commitTestRunRecord } from "./test-run-record.js";
 import { compareOrdinal } from "./string-utils.js";
 
 export { TEST_RUNNER_MAX_PERSISTED_TARGETS };
@@ -4788,114 +4785,39 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// stamps its own entries with below (`firedSessionId`), so this is a
 		// single comparison against one source of truth.
 		const turnSessionId = sessionId ?? runtime.telemetrySessionId;
-		const isThisSession = (entry: DeferredTestTarget): boolean =>
-			entry.sessionId === turnSessionId;
-		const entryPathKey = (entry: DeferredTestTarget): string =>
-			normalizeMapKey(path.resolve(cwd, entry.testFile));
 		/**
-		 * #2522 review round 3, F1: the retirement, carried forward.
+		 * #2522 review round 3, F1: the retirement, carried forward, and the rest
+		 * of what this turn settles about the persisted deferral lists. Round 2
+		 * announced a retirement and dropped it, so the candidate loop below
+		 * re-resolved the same file through `related`/`self` in the SAME turn and
+		 * ran it with a fresh attempt count. The retired set is persisted instead.
 		 *
-		 * Round 2 announced the retirement and dropped it on the floor, so the
-		 * candidate loop below re-resolved the very same file through
-		 * `related`/`self` in the SAME turn and ran it anyway with a fresh
-		 * (undefined) attempt count. Steady state was a 3-turn cycle that spawned
-		 * and cut the slow suite on every turn. The retired set is persisted on
-		 * the record instead.
+		 * Round 4, I1: this is a SELECTION filter and nothing more. A turn taken by
+		 * the other entry point into the same project (`clients/mcp/session.ts`
+		 * passes no `sessionId` and falls back to `telemetrySessionId`, while
+		 * `index.ts` passes pi's stable id) must not erase the other route's rows.
+		 * Which rows survive a write is the record owner's rule
+		 * (`commitTestRunRecord`, `clients/test-run-record.ts`, #6208); every
+		 * write below hands it this turn's settlement.
 		 *
-		 * Round 4, I1: this is a SELECTION filter and nothing more. Round 3 also
-		 * wrote the filtered list straight back, so a turn taken by the other
-		 * entry point into the same project — `clients/mcp/session.ts` passes no
-		 * `sessionId` and falls back to `telemetrySessionId`, while `index.ts`
-		 * passes pi's stable id — erased the entries belonging to the other
-		 * route. Both lists survive every write now; see `writeTestFindings`.
+		 * `resolvedDeferralKeys`: own rows this turn dispatched into `targets`,
+		 * retired at the cap, or dropped as unrunnable. `heldDeferred` (#2522 R4
+		 * I5): own rows that did not fit under `TEST_RUNNER_MAX_TARGETS`; they were
+		 * not run, so they keep their attempt count and stay on the list.
 		 */
-		const retiredCarry: DeferredTestTarget[] = (
-			priorTestCache?.retiredTargets ?? []
-		).filter(isThisSession);
-		const retiredKeys = new Set(retiredCarry.map(entryPathKey));
-		/**
-		 * Deferral entries of THIS session that this turn has settled: dispatched
-		 * into `targets`, retired at the cap, or dropped as unrunnable. Only
-		 * these may leave the persisted list, and only when this turn's own write
-		 * is not re-asserting them (a cut target comes straight back with
-		 * `attempts + 1`).
-		 */
-		const resolvedDeferralKeys = new Set<string>();
-		/**
-		 * #2522 review round 4, I5: entries this turn could not fit under
-		 * `TEST_RUNNER_MAX_TARGETS`. They were not run, so they keep their attempt
-		 * count and stay on the list — round 3 folded the over-cap case in with
-		 * "no longer resolves" and dropped them outright, so a carry larger than
-		 * the cap lost its tail every turn under a dbg line that said the files
-		 * were gone.
-		 */
-		const heldDeferred: DeferredTestTarget[] = [];
-		/**
-		 * The ONE writer of `test-runner-findings` in this block, so the rules
-		 * about what survives a write are stated once instead of at six call sites
-		 * that a seventh would silently not join (#2522 review round 3, F1; same
-		 * net-count rule as `retireTestFindings` in `runtime-context.ts`).
-		 *
-		 * Three rules, all of them round-4 invariants:
-		 *  - I1: the LIVE record is re-read here and merged into, never replaced.
-		 *    A row belonging to another session is untouchable — this turn may
-		 *    ignore it, never delete it.
-		 *  - I2: every write merges. A batch that publishes clean, a batch that
-		 *    publishes failures and a superseded batch all go through this, so
-		 *    none of them can overwrite a concurrent batch's cut set. Removal is
-		 *    narrow by construction: an entry leaves only if it is this session's,
-		 *    this turn settled it, and this write is not re-asserting it.
-		 *  - the persisted lists are bounded (`TEST_RUNNER_MAX_PERSISTED_TARGETS`)
-		 *    with this session's rows ordered LAST, so the bound sheds foreign
-		 *    rows first and can never evict what this turn just recorded.
-		 */
-		const boundPersisted = (
-			entries: DeferredTestTarget[],
-			label: string,
-		): DeferredTestTarget[] => {
-			const cappedTargets = boundDeferredTargets(
-				entries,
-				TEST_RUNNER_MAX_PERSISTED_TARGETS,
-				isThisSession,
-			);
-			if (cappedTargets.length !== entries.length) {
-				dbg(
-					`turn_end: ${label} test target list held ${entries.length} entries, bounded to the newest ${TEST_RUNNER_MAX_PERSISTED_TARGETS} (oldest foreign-session rows dropped)`,
-				);
-			}
-			return cappedTargets;
-		};
-		const writeTestFindings = (
-			record: TestRunnerFindingsCache,
-			ownDeferred: readonly DeferredTestTarget[],
-		): void => {
-			const live = cacheManager.readCache<TestRunnerFindingsCache>(
-				"test-runner-findings",
-				cwd,
-			)?.data;
-			const own = mergeDeferredTargets(heldDeferred, ownDeferred);
-			const ownKeys = new Set(own.map(entryPathKey));
-			const merged = mergeDeferredTargets(
-				live?.deferredTargets ?? [],
-				own,
-			).filter((entry) => {
-				if (!isThisSession(entry)) return true;
-				const key = entryPathKey(entry);
-				return !resolvedDeferralKeys.has(key) || ownKeys.has(key);
-			});
-			cacheManager.writeCache(
-				"test-runner-findings",
-				{
-					...record,
-					deferredTargets: boundPersisted(merged, "deferred"),
-					retiredTargets: boundPersisted(
-						mergeDeferredTargets(live?.retiredTargets ?? [], retiredCarry),
-						"retired",
-					),
-				},
-				cwd,
-			);
-		};
+		const turnDeferrals = beginTurnDeferrals({
+			cwd,
+			sessionId: turnSessionId,
+			prior: priorTestCache,
+			dbg,
+		});
+		const {
+			isOwn: isThisSession,
+			retired: retiredCarry,
+			resolvedKeys: resolvedDeferralKeys,
+			held: heldDeferred,
+		} = turnDeferrals;
+		const retiredKeys = new Set(retiredCarry.map(turnDeferrals.keyOf));
 		let deadDeferred = 0;
 		let heldOverCap = 0;
 		let foreignDeferred = 0;
@@ -4905,7 +4827,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
 			// I1: another session still owes this run. Skip it, leave it on the
-			// record — `writeTestFindings` never removes a row this turn does not
+			// record — the record owner never removes a row this turn does not
 			// own.
 			if (!isThisSession(carried)) {
 				foreignDeferred++;
@@ -5193,16 +5115,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				generation: testRunGeneration,
 				files: provenanceFiles,
 			});
-			writeTestFindings(
-				{
-					...(priorTestCache ?? { content: "" }),
-					testRunGeneration,
-				},
-				// Consumed above into `targets` (or retired, or dropped). Anything
-				// this turn HELD is re-asserted by the writer itself; the batch's own
-				// outcome adds the NEW cut set below.
-				[],
-			);
+			// The carried list was consumed above into `targets` (or retired, or
+			// dropped). Anything this turn HELD is re-asserted by the owner; the
+			// batch's own outcome adds the NEW cut set below.
+			commitTestRunRecord(cacheManager, cwd, {
+				kind: "launch",
+				turn: turnDeferrals,
+				generation: testRunGeneration,
+			});
 			runTestTargetsBounded({
 				targets,
 				concurrency: TEST_RUNNER_BATCH_CONCURRENCY,
@@ -5343,15 +5263,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							// with two overlapping batches the targets the older one was
 							// cut on were never deferred, never re-selected, and the suite
 							// they belong to simply never ran again. Hand them over
-							// instead. Round 4, I2: the merge is `writeTestFindings`'s own
-							// rule now, not a second copy of it here — every branch below
-							// merges the same way, so a NEWER batch publishing after this
-							// one no longer flattens what this hand-over just recorded.
+							// instead. Round 4, I2: the merge is the record owner's rule,
+							// not a second copy of it here — every branch below merges the
+							// same way, so a NEWER batch publishing after this one no
+							// longer flattens what this hand-over just recorded.
 							if (deferredTargets.length > 0) {
-								writeTestFindings(
-									{ ...(current ?? { content: "" }) },
-									deferredTargets,
-								);
+								commitTestRunRecord(cacheManager, cwd, {
+									kind: "hand-over",
+									turn: turnDeferrals,
+									cut: deferredTargets,
+								});
 								dbg(
 									`turn_end: ${label}carried ${deferredTargets.length} cut target(s) into the newer generation's deferral set`,
 								);
@@ -5514,8 +5435,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// "fix before continuing", since the agent introduced
 						// nothing here to fix.
 						const runnerErrorOnly = !hasRealFailure;
-						writeTestFindings(
-							{
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish",
+							turn: turnDeferrals,
+							cut: deferredTargets,
+							fields: {
 								content,
 								stale,
 								results: resultValues,
@@ -5527,8 +5451,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								superseded,
 								runnerErrorOnly,
 							},
-							deferredTargets,
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5635,8 +5558,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// exactly as it was, because nothing here proves anything
 						// passed that was not already proven.
 						if (supersededByNewerGeneration("deferred ")) return;
-						writeTestFindings(
-							{
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish",
+							turn: turnDeferrals,
+							cut: deferredTargets,
+							fields: {
 								content: deferralNote,
 								stale,
 								results: resultValues,
@@ -5651,8 +5577,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								// error. See `TestRunnerFindingsCache.runnerErrorOnly`.
 								runnerErrorOnly: true,
 							},
-							deferredTargets,
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5677,13 +5602,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const completedFiles = resultValues
 							.filter(isCompletedPassResult)
 							.map((value) => value.file);
-						writeTestFindings(
-							{
-								...(priorTestCache ?? { content: "" }),
-								content:
-									completedFiles.length > 0
-										? ""
-										: (priorTestCache?.content ?? ""),
+						// Nothing was cut. This turn's own settled entries drop out;
+						// I2 keeps every row this batch does not own — including a
+						// concurrent older batch's hand-over. With no completed pass
+						// the content stays the launch record's (#5257).
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish-clean",
+							turn: turnDeferrals,
+							over: priorTestCache,
+							fields: {
+								content: completedFiles.length > 0 ? "" : undefined,
 								stale: false,
 								results: resultValues,
 								testRunGeneration,
@@ -5692,11 +5620,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								provenance: publishedAgainst,
 								superseded,
 							},
-							// Nothing was cut. This turn's own settled entries drop out;
-							// I2 keeps every row this batch does not own — including a
-							// concurrent older batch's hand-over.
-							[],
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5740,12 +5664,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// Nothing fired, so no batch outcome will write the list back, but this
 			// turn still settled part of it (targets retired at the cap, or dropped
 			// because their file is gone). Persist that here rather than re-reading
-			// a set of dead paths on every future turn; `writeTestFindings` carries
-			// this turn's retirements alongside, which is what the deferral-cap
-			// branch above depends on when it retires the LAST carried target and
-			// fires nothing. Rows this turn only HELD (over the cap) or does not
-			// own (another session's) are re-asserted by the writer itself.
-			writeTestFindings({ ...(priorTestCache ?? { content: "" }) }, []);
+			// a set of dead paths on every future turn. The owner carries this
+			// turn's retirements alongside, which is what the deferral-cap branch
+			// above depends on when it retires the LAST carried target and fires
+			// nothing. Rows this turn only HELD (over the cap) or does not own
+			// (another session's) are re-asserted by the owner itself.
+			commitTestRunRecord(cacheManager, cwd, {
+				kind: "carry",
+				turn: turnDeferrals,
+			});
 		}
 	}
 

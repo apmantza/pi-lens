@@ -957,7 +957,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 34 -> 35 (#5257): the empty-batch clear list filters on `isCompletedPassResult`.
 		// 35 -> 36 (#6094 r3): the late-primary advisory bucket filters
 		// its blocking survivors with one `Array.prototype.filter`.
-		"clients/runtime-turn.ts": 36,
+		// 36 -> 34 (#6208): the two deferral-list filters moved to the record
+		// owner, clients/test-run-record.ts.
+		"clients/runtime-turn.ts": 34,
 		"clients/safe-spawn.ts": 5,
 		"clients/scratch-tree-policy.ts": 2,
 		"clients/session-repository.ts": 1,
@@ -969,6 +971,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// is not a retired term here).
 		"clients/staged-delta.ts": 6,
 		"clients/test-runner-client.ts": 8,
+		// #6208: the two `Array.prototype.filter` calls of the deferral-list
+		// rule, moved here verbatim from runtime-turn.ts (own session rows and
+		// the settled-row drop).
+		"clients/test-run-record.ts": 2,
 		"clients/tool-cwd.ts": 1,
 		"clients/tool-policy.ts": 2,
 		"clients/tool-render.ts": 1,
@@ -1760,7 +1766,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// identities.
 		// 19 -> 20 (#4954 r3): the turn-end stamp's entry type names its
 		// `path` field beside the role it carries.
-		"clients/runtime-turn.ts": 20,
+		// 20 -> 19 (#6208): the deferral-row key `path.resolve(cwd, testFile)`
+		// moved to the record owner, clients/test-run-record.ts.
+		"clients/runtime-turn.ts": 19,
 		"clients/rust-client.ts": 5,
 		// 26 -> 32 (#4530): the search-path scoping and lookup split PATH on
 		// `path.delimiter` and resolve each entry with `path` namespace calls.
@@ -1809,6 +1817,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 70 -> 72 (#5410 D2): the PATH pytest's spawn root on PYTHONPATH and
 		// its relative PATH entry anchored at the cwd the walk read.
 		"clients/test-runner-client.ts": 72,
+		// #6208: the `node:path` import and the deferral-row key
+		// `path.resolve(cwd, testFile)`, moved from runtime-turn.ts.
+		"clients/test-run-record.ts": 2,
 		"clients/todo-scanner.ts": 3,
 		// 4 -> 10 (#3655): the Node lockfile walk-up and supplier selection
 		// resolve pnpm/yarn evidence through `path.join`, `path.relative`,
@@ -1994,7 +2005,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 6 -> 8 (#3218): the resolved-blocker filter keys each current blocker
 		// record.
 		// 8 -> 9 (#4990): the demoted channel names the mark's demoted record.
-		"clients/runtime-turn.ts": 9,
+		// 9 -> 7 (#6208): the turn-end writer's `record` parameter moved to the
+		// record owner, clients/test-run-record.ts, as `base`.
+		"clients/runtime-turn.ts": 7,
 		"clients/search-read-registration.ts": 1,
 		"clients/test-runner-client.ts": 4,
 		// 15 -> 16 (#5259): the stage-time idle read writes its failure through
