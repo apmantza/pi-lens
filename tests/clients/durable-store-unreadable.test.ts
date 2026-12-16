@@ -20,7 +20,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	buildActionableWarningsReport,
 	recordFromDispatchDiagnostic,
@@ -37,6 +37,7 @@ import {
 	hasAnyDispositionMarks,
 } from "../../clients/diagnostic-dispositions.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
+import * as stores from "../../clients/durable-store.js";
 import {
 	commitDurableStore,
 	commitDurableStoreAsync,
@@ -70,6 +71,7 @@ beforeEach(async () => {
 });
 
 afterEach(() => {
+	vi.restoreAllMocks();
 	_setDispositionStatForTests(null);
 	if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 	else process.env.PILENS_DATA_DIR = previousDataDir;
@@ -457,6 +459,7 @@ describe("the refusal's surface (#5983)", () => {
 		await dispositions.seed();
 		const p = dispositions.storePath();
 		// Keep the real mode and read errors, but model a coarse filesystem clock.
+		const reads = vi.spyOn(stores, "readDurableStore");
 		const { ctimeMs } = fs.statSync(p);
 		_setDispositionStatForTests((file) =>
 			Object.assign(fs.statSync(file), { ctimeMs }),
@@ -467,7 +470,10 @@ describe("the refusal's surface (#5983)", () => {
 		expect(ledgerRows().count).toBe(1);
 		fs.chmodSync(p, 0o644);
 		expect(dispositions.applied()).toBe(SEEDED.length);
+		expect(dispositions.applied()).toBe(SEEDED.length);
 		expect(ledgerRows().count).toBe(1);
+		// Only the two mode changes should reload the store.
+		expect(reads.mock.calls.map(([file]) => file)).toEqual([p, p]);
 	});
 
 	it("returns an error naming the file when the mark is refused", async () => {

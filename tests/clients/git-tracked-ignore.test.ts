@@ -71,6 +71,7 @@ describe("Git directory exclusions", () => {
 				"dist/data/d.py",
 				"",
 				"build",
+				"distx",
 				"lib/data/dist",
 				"src/data/e.ts",
 			].join("\r\n"),
@@ -80,6 +81,7 @@ describe("Git directory exclusions", () => {
 			"a.ts",
 			"b.py",
 			"build",
+			"distx",
 			"dist",
 			"e.ts",
 		]);
