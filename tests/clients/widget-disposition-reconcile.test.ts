@@ -383,6 +383,29 @@ describe("a mark in the STOP block's form reaches the widget (#5967)", () => {
 		});
 	});
 
+	it("releases a flagged blocker once its STOP form is marked false-positive", () => {
+		// RECURRENCE GUARDED: PR #6271 thread (CodeRabbit). The round-1 lookup
+		// returned the first stored entry over all spellings, so an earlier weak
+		// `flagged` mark on the full identity shadowed the strict STOP-form
+		// false-positive and the row stayed blocking. The tag now comes from the
+		// mark that disposes the row.
+		recordBlockingFinding();
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, cwd: process.cwd(), filePath, content },
+			"flagged",
+		);
+		markDisposition(
+			process.cwd(),
+			{ ...stopForm, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+
+		expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
+			blocking: 0,
+		});
+	});
+
 	it("keeps a warning row the STOP-form mark does not name", () => {
 		// The STOP block shows blockers only, so only a blocker takes its
 		// spellings; a warning keeps its own identity (#5711 review r1 F1).
