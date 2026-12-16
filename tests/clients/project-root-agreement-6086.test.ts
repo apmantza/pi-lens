@@ -44,6 +44,7 @@ import {
 	LSP_SERVERS,
 	resolveLspServerCwd,
 } from "../../clients/lsp/server.js";
+import { serverRoot } from "../../clients/lsp/server-roots.js";
 import { toPosix } from "../../clients/path-utils.js";
 import {
 	findToolConfig,
@@ -1207,6 +1208,19 @@ describe("root resolver census (#6086)", () => {
 				.map((key) => key.slice("lsp:".length))
 				.filter((id) => !ids.includes(id)),
 		).toEqual([]);
+	});
+
+	// Recurrence (#6086 slice 2): a workspace row's hoist (#1671 Cargo and
+	// Maven, #5937 solutions) is code beside the row. Built without it, rust
+	// would climb to the nearest Cargo.toml and split one workspace into one
+	// client per crate; a hoist on a marker row would be code the row hides.
+	it("builds a workspace row only with its hoist, and a marker row only without", () => {
+		const hoist = () => async () => undefined;
+		expect(() => serverRoot("rust")).toThrow(/workspace row takes a hoist/);
+		expect(() => serverRoot("go", hoist)).toThrow(
+			/workspace row takes a hoist/,
+		);
+		expect(() => serverRoot("no-such-server")).toThrow(/no root rule/);
 	});
 
 	it("every formatter has a row of its own or reads the language table", () => {
