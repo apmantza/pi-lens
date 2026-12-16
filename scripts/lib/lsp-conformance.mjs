@@ -34,7 +34,7 @@ export const CELLS = [
 ];
 
 /** Bump when a classifier or a sequence changes, so a diff can tell. */
-export const MATRIX_SCHEMA = 4;
+export const MATRIX_SCHEMA = 6;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -52,14 +52,21 @@ export const MATRIX_SCHEMA = 4;
  * v3's silence into `no`. Without clean text the sequence is v1 seed and v2
  * seed + edit, and a silence on v2 stays `inconclusive`.
  *
+ * After the drain the driver sends the last text again, unchanged, as
+ * `resendVersion` (#6279, RESEND_IDENTICAL_ANSWERED): only the version
+ * moves. It follows the drain, so a late answer to the last change lands in
+ * that change's window, not in the re-send's.
+ *
  * @param {{ seed: string, clean?: string, edit: string }} texts
  */
 export function probeSequence({ seed, clean, edit }) {
-	if (clean === undefined) return { texts: [seed, `${seed}${edit}`] };
+	if (clean === undefined)
+		return { texts: [seed, `${seed}${edit}`], resendVersion: 3 };
 	return {
 		texts: [seed, clean, `${clean}${edit}`, `${seed}${edit}`],
 		cleanVersion: 2,
 		cleanAgainVersion: 3,
+		resendVersion: 5,
 	};
 }
 
@@ -374,6 +381,9 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
  * unless a confirmed silence reads `no`; only every change answered reads
  * `yes`.
  *
+ * The identical re-send (`resendVersion`) is RESEND_IDENTICAL_ANSWERED's
+ * question, so it is left out of the changes here.
+ *
  * `emptyOnClean` reads the answers to the send whose version is
  * `cleanVersion` (dirty to clean), and `cleanToClean` those to
  * `cleanAgainVersion` (clean to clean, the #6175 case; `probeSequence` names
@@ -381,12 +391,16 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
  */
 export function classifyRepublishOnChange(
 	rows,
-	{ uri, capabilities, cleanVersion, cleanAgainVersion },
+	{ uri, capabilities, cleanVersion, cleanAgainVersion, resendVersion },
 ) {
 	const windows = sendWindows(rows, uri);
 	const missing = pushPrerequisite(windows, rows, capabilities);
 	if (missing) return missing;
-	const changes = windows.filter((w) => w.method === "textDocument/didChange");
+	const changes = windows.filter(
+		(w) =>
+			w.method === "textDocument/didChange" &&
+			(resendVersion === undefined || w.version !== resendVersion),
+	);
 	if (changes.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
 	const publishes = windows.flatMap((w) => w.publishes);
@@ -444,6 +458,63 @@ export function classifyRepublishOnChange(
 }
 
 /**
+ * RESEND_IDENTICAL_ANSWERED (#6279): does a didChange that carries the bytes
+ * the server already holds, with only the version moved, get a publish? The
+ * `resendRecheck` trait decides whether the client re-sends a document and
+ * then waits for that answer, so a wrong `yes` is a false clean.
+ *
+ * The re-send is the change with version `resendVersion`; the change before
+ * it is the last real change, and the drain sits between the two.
+ *
+ * - On a server that stamps versions: `yes` when a publish carries the
+ *   re-send's version; `no` when none does and the last change was answered,
+ *   which shows the server was live and publishing.
+ * - On a server that stamps none: `yes` when the re-send's window holds a
+ *   publish and the last change's window did too, so the re-send's publish
+ *   is not that change's late answer; `no` when the last change's window
+ *   holds a publish and the re-send's none.
+ *
+ * Anything else is `inconclusive`. A server that answers the re-send with an
+ * older version stamp reads `no` here (the version it owes never came), and
+ * the stamp is counted under `staleInWindow`.
+ */
+export function classifyResendIdentical(
+	rows,
+	{ uri, capabilities, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	const at = windows.findIndex(
+		(w) =>
+			w.method === "textDocument/didChange" &&
+			resendVersion !== undefined &&
+			w.version === resendVersion,
+	);
+	if (at < 1)
+		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
+	const resend = windows[at];
+	const last = windows[at - 1];
+	const publishes = windows.flatMap((w) => w.publishes);
+	const stamps = publishes.some((p) => p.version !== null);
+	const answers = stamps ? answersTo(resend, publishes) : resend.publishes;
+	const lastAnswered = stamps
+		? answersTo(last, publishes).length > 0
+		: last.publishes.length > 0;
+	const raw = {
+		sent: resendVersion,
+		stamps,
+		answers: answers.length,
+		lastAnswered,
+		staleInWindow: resend.publishes.filter(
+			(p) => p.version !== null && p.version < resendVersion,
+		).length,
+	};
+	if (!lastAnswered) return { cell: "inconclusive", raw };
+	return { cell: answers.length > 0 ? "yes" : "no", raw };
+}
+
+/**
  * The rows the artifact keeps for one server: every row a probe reads (the
  * `initialize` pair, capability registrations, and every row on the probed
  * document), so the committed log re-classifies to the same cells, plus the
@@ -485,7 +556,89 @@ export const PROBES = {
 	"initialize-raw": (rows) => classifyInitializeRaw(rows),
 	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
 	"republish-on-change": (rows, ctx) => classifyRepublishOnChange(rows, ctx),
+	"resend-identical": (rows, ctx) => classifyResendIdentical(rows, ctx),
 };
+
+/** A server that takes didChange: a full or incremental sync kind. */
+const TAKES_CHANGES = {
+	path: "textDocumentSync.change",
+	read: (capabilities) => syncKind(capabilities),
+	promises: (kind) => kind === "full" || kind === "incremental",
+};
+
+/**
+ * #6279: per probed rule, the capability in the `initialize` reply that
+ * promises the behaviour (`path`, read by `read`, a promise when `promises`
+ * holds), and the fields of the probe's raw record that state what the server
+ * did. A rule absent here, or with no `path`, binds every server that
+ * reaches the probe: the 3.18 text gates it on no capability.
+ */
+export const DECLARED = {
+	INITIALIZE_RAW: { observe: (raw) => raw.textDocumentSync ?? null },
+	PUBLISH_VERSION: { observe: (raw) => raw.shape ?? null },
+	REPUBLISH_ON_CHANGE: {
+		...TAKES_CHANGES,
+		observe: (raw) => ({
+			silentAfter: raw.silentAfter ?? null,
+			cleanToClean: raw.cleanToClean ?? null,
+		}),
+	},
+	RESEND_IDENTICAL_ANSWERED: {
+		...TAKES_CHANGES,
+		observe: (raw) => ({ answers: raw.answers ?? null }),
+	},
+};
+
+/**
+ * #6279: one probed row's declared-versus-observed verdict.
+ *
+ * - `not-exercised`: the cell is not a `yes` or `no` (inconclusive,
+ *   unavailable, n/a), so there is no behaviour to compare.
+ * - `not-declared`: the rule is gated on a capability the server did not
+ *   declare (or the log holds no `initialize` reply to read it from), so the
+ *   behaviour is outside any promise.
+ * - `conforms` / `contradicts`: the server is bound by the rule, through its
+ *   declaration or through the 3.18 text, and the cell is `yes` / `no`.
+ *
+ * @param {string} ruleId
+ * @param {{ cell: string, raw?: Record<string, unknown> }} entry
+ * @param {Record<string, unknown> | undefined} capabilities
+ */
+export function judgeRow(ruleId, entry, capabilities) {
+	const spec = DECLARED[ruleId] ?? {};
+	const declared = spec.path
+		? { path: spec.path, value: capabilities ? spec.read(capabilities) : null }
+		: { path: null, value: "bound by 3.18" };
+	const observed =
+		entry.raw && spec.observe ? spec.observe(entry.raw) : entry.cell;
+	const verdict = (agreement) => ({ declared, observed, agreement });
+	if (entry.cell !== "yes" && entry.cell !== "no")
+		return verdict("not-exercised");
+	if (spec.path && !(capabilities && spec.promises(declared.value)))
+		return verdict("not-declared");
+	return verdict(entry.cell === "yes" ? "conforms" : "contradicts");
+}
+
+/**
+ * #6279: the client row. A rule marked `decidedBy: "client"` has the same
+ * outcome on every server (the client sends or answers it), so it is
+ * reported once here, not once per server. None has a nightly probe; the
+ * client's own tests cover them against the fake server.
+ *
+ * @param {ReadonlyArray<{ id: string, probe: string }>} rules
+ */
+export function clientRuleRows(rules) {
+	return Object.fromEntries(
+		rules.map((rule) => [
+			rule.id,
+			{
+				probe: rule.probe,
+				cell: "pending",
+				raw: { reason: "decided by the client, the same on every server" },
+			},
+		]),
+	);
+}
 
 /**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
@@ -506,13 +659,14 @@ export const PROBES = {
  */
 export function serverRuleRows(rules, input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
-	const { deviationFor } = input;
+	const { deviationFor, resendVersion } = input;
 	const init = rows ? classifyInitializeRaw(rows) : undefined;
 	const ctx = {
 		uri,
 		capabilities: init?.capabilities,
 		cleanVersion,
 		cleanAgainVersion,
+		resendVersion,
 	};
 	const out = {};
 	for (const rule of rules) {
@@ -538,9 +692,108 @@ export function serverRuleRows(rules, input) {
 				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
 			entry = { probe: rule.probe, cell, raw };
 		}
+		if (rule.probe !== "pending")
+			entry.verdict = judgeRow(rule.id, entry, ctx.capabilities);
 		out[rule.id] = declared ? { ...entry, declared } : entry;
 	}
 	return out;
+}
+
+/**
+ * #6279: every per-server flag the client reads (`server-traits.ts`, the
+ * `LSPServerInfo` fields and the wait-policy strategy rows), with the rule
+ * ids its behaviour rests on. A flag with no rule says why (`why`): pi-lens
+ * policy, a budget, a vendor signal with no rule yet, or dead code. The
+ * evidence table reads it, so a flag can go once its servers conform and
+ * becomes a measured deviation where one contradicts its own declaration.
+ */
+export const FLAG_RULES = [
+	{ flag: "resendRecheck", rules: ["RESEND_IDENTICAL_ANSWERED"] },
+	// The fence orders publishes that carry no version.
+	{ flag: "diagnosticsFence", rules: ["PUBLISH_VERSION"] },
+	{ flag: "silentOnClean", rules: ["REPUBLISH_ON_CHANGE"] },
+	{ flag: "silentQuietWindowMs", rules: ["REPUBLISH_ON_CHANGE"] },
+	// Follows from the spec when the server declares `change: none`.
+	{ flag: "reopenOnResync", rules: ["REPUBLISH_ON_CHANGE"] },
+	{ flag: "seedFirstPush", rules: ["FIRST_PUBLISH"] },
+	{ flag: "emptyFirstPublish", rules: ["FIRST_PUBLISH"] },
+	{ flag: "rescansOnSave", rules: ["SAVE_CHANGES_ANSWER"] },
+	{ flag: "changeAnsweredOnSave", rules: ["SAVE_CHANGES_ANSWER"] },
+	{ flag: "didSaveOvertakesChange", rules: ["SAVE_AFTER_CHANGE_ORDER"] },
+	{ flag: "emptyUntilRulesRefreshed", rules: ["RULES_REFRESHED"] },
+	{ flag: "emptyUntilAnalyzed", rules: ["DOCUMENT_ANALYZED"] },
+	{ flag: "workDoneProgress", rules: ["WORKDONE_PROGRESS_READY"] },
+	{ flag: "progressBeginGraceMs", rules: ["WORKDONE_PROGRESS_READY"] },
+	{ flag: "skipUnopenedCreatedWatch", rules: ["WATCHED_FILES_NOTICE"] },
+	{ flag: "echoesOwnNotice", rules: ["WATCHED_FILES_NOTICE"] },
+	{
+		flag: "publishesOnClose",
+		rules: [],
+		why: "no rule yet: 3.18 lets a server clear its diagnostics on close",
+	},
+	{
+		flag: "autoPropagateDiagnostics",
+		rules: [],
+		why: "no rule yet: `diagnosticProvider.interFileDependencies` is unread",
+	},
+	{ flag: "role", rules: [], why: "pi-lens policy" },
+	{ flag: "notifyInflightLimit", rules: [], why: "pi-lens pacing policy" },
+	{
+		flag: "replyOrdering",
+		rules: [],
+		why: "a property stronger than #messageOrdering that the barrier relies on",
+	},
+	{ flag: "idleEviction", rules: [], why: "lifecycle policy" },
+	{ flag: "workspaceIndexing", rules: [], why: "a sweep budget" },
+	{ flag: "workspaceIndexingWarmWaitMs", rules: [], why: "a sweep budget" },
+	{ flag: "coldSpawnSyncConfirmMs", rules: [], why: "a cold-start budget" },
+	{ flag: "pullRetryBudgetMs", rules: [], why: "a budget" },
+	{ flag: "debounceMs", rules: [], why: "a budget" },
+	{ flag: "aggregateWaitMs", rules: [], why: "a budget" },
+	{
+		flag: "expectSemanticSecondPush",
+		rules: [],
+		why: "dead: no strategy row sets it",
+	},
+];
+
+/**
+ * #6279: per flag and rule, which servers conform, which contradict (each
+ * with its row), and which the probes did not exercise. A server whose rule
+ * is gated on a capability it did not declare is listed under `notDeclared`.
+ * A rule whose probe is pending reads `pending`, with no server lists.
+ *
+ * @param {Record<string, { rows: Record<string, any> }>} servers
+ * @param {Record<string, { probe: string }>} ruleProbes
+ */
+export function flagEvidence(servers, ruleProbes) {
+	return FLAG_RULES.map(({ flag, rules, why }) => ({
+		flag,
+		...(why ? { why } : {}),
+		rules: Object.fromEntries(
+			rules.map((rule) => {
+				if ((ruleProbes[rule]?.probe ?? "pending") === "pending")
+					return [rule, "pending"];
+				const lists = {
+					conforms: [],
+					contradicts: [],
+					notDeclared: [],
+					notExercised: [],
+				};
+				for (const [id, server] of Object.entries(servers)) {
+					const row = server.rows?.[rule];
+					const agreement = row?.verdict?.agreement ?? "not-exercised";
+					if (agreement === "conforms")
+						lists.conforms.push({ server: id, observed: row.verdict.observed });
+					else if (agreement === "contradicts")
+						lists.contradicts.push({ server: id, row });
+					else if (agreement === "not-declared") lists.notDeclared.push(id);
+					else lists.notExercised.push(id);
+				}
+				return [rule, lists];
+			}),
+		),
+	}));
 }
 
 /** The cells that are a measurement, so the only ones that can reproduce. */
@@ -629,6 +882,25 @@ export function renderSummary(matrix) {
 		lines.push(
 			`| ${id} | ${server.status} | ${probed.map((rule) => server.rows[rule].cell).join(" | ")} |`,
 		);
+	}
+	const names = (list) => list.map((e) => e.server ?? e).join(", ") || "none";
+	lines.push(
+		"",
+		`Client row: ${Object.keys(matrix.client?.rows ?? {}).length} rule(s) decided by the client.`,
+		"",
+		"| flag | rule | conforms | contradicts | not declared | not exercised |",
+		"| --- | --- | --- | --- | --- | --- |",
+	);
+	for (const { flag, why, rules } of matrix.flags ?? []) {
+		const entries = Object.entries(rules);
+		if (entries.length === 0) lines.push(`| ${flag} | none: ${why} | | | | |`);
+		for (const [rule, lists] of entries) {
+			lines.push(
+				lists === "pending"
+					? `| ${flag} | ${rule} | pending | | | |`
+					: `| ${flag} | ${rule} | ${names(lists.conforms)} | ${names(lists.contradicts)} | ${names(lists.notDeclared)} | ${names(lists.notExercised)} |`,
+			);
+		}
 	}
 	return `${lines.join("\n")}\n`;
 }

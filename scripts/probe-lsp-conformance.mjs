@@ -23,9 +23,16 @@
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
- * the records into wire rows and owns every classifier and cell; this file
- * is the driver. A rule whose probe has not landed reads `pending`, so the
- * pending count is the visible coverage debt.
+ * the records into wire rows and owns every classifier, cell and
+ * declared-versus-observed verdict; this file is the driver. Rules the
+ * client decides (`decidedBy: "client"`) go in one client row, and the
+ * matrix ends with the per-flag evidence (`flagEvidence`). A rule whose
+ * probe has not landed reads `pending`, so the pending count is the visible
+ * coverage debt.
+ *
+ * #6279: between the drain and the didClose the last text goes once more,
+ * unchanged, as `resendVersion`, with one more wait: RESEND_IDENTICAL_ANSWERED
+ * asks whether a version-only change is answered.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
@@ -54,6 +61,8 @@ import {
 import {
 	artifactRows,
 	carryNights,
+	clientRuleRows,
+	flagEvidence,
 	MATRIX_SCHEMA,
 	probeSequence,
 	renderSummary,
@@ -154,7 +163,7 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
-const { RULE_IDS, SPEC_RULES, deviationFor, ruleProbeKey } = await imp(
+const { SPEC_RULES, deviationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
 );
 await adoptFixtureProjectTrust({ repoRoot });
@@ -165,7 +174,10 @@ setLspWireTap((client, record) => {
 	tapped.push({ client, record });
 });
 
-const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
+// #6279: a rule the client decides reads the same on every server, so it is
+// reported once, in the client row.
+const rules = SPEC_RULES.filter((rule) => rule.decidedBy !== "client");
+const clientRules = SPEC_RULES.filter((rule) => rule.decidedBy === "client");
 const lsp = getLSPService();
 
 /** Thrown inside a probe once its server's bound has passed. */
@@ -250,6 +262,7 @@ function writeMatrix(complete) {
 					since: rule.since,
 					kind: rule.kind,
 					probe: rule.probe,
+					...(rule.decidedBy ? { decidedBy: rule.decidedBy } : {}),
 				},
 			]),
 		),
@@ -265,8 +278,10 @@ function writeMatrix(complete) {
 			compared: carryNights(servers, previous.matrix),
 		},
 		servers,
+		client: { rows: clientRuleRows(clientRules) },
 	};
 	matrix.cells = tallyCells(servers);
+	matrix.flags = flagEvidence(servers, matrix.rules);
 	fs.writeFileSync(
 		path.join(outDir, "lsp-conformance-matrix.json"),
 		`${JSON.stringify(matrix, null, 2)}\n`,
@@ -397,6 +412,11 @@ async function probeFixture(fx, entry, bound) {
 			await bound.sleep(waitMs);
 		}
 		await bound.sleep(drainMs);
+		await connection.sendNotification("textDocument/didChange", {
+			textDocument: { uri, version: sequence.resendVersion },
+			contentChanges: [{ text: sequence.texts.at(-1) }],
+		});
+		await bound.sleep(waitMs);
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
@@ -422,6 +442,7 @@ async function probeFixture(fx, entry, bound) {
 			uri: relUri,
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
+			resendVersion: sequence.resendVersion,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;

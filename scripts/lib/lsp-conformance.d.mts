@@ -14,7 +14,12 @@ export function probeSequence(texts: {
 	seed: string;
 	clean?: string;
 	edit: string;
-}): { texts: string[]; cleanVersion?: number; cleanAgainVersion?: number };
+}): {
+	texts: string[];
+	cleanVersion?: number;
+	cleanAgainVersion?: number;
+	resendVersion: number;
+};
 
 export interface WireRow {
 	t: number;
@@ -42,6 +47,7 @@ export interface ProbeContext {
 	capabilities?: Record<string, unknown>;
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
+	resendVersion?: number;
 }
 
 export function relativizeUri(
@@ -82,6 +88,59 @@ export function classifyRepublishOnChange(
 	rows: WireRow[],
 	ctx: ProbeContext,
 ): CellResult;
+export function classifyResendIdentical(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+
+export type Agreement =
+	| "conforms"
+	| "contradicts"
+	| "not-declared"
+	| "not-exercised";
+export interface Verdict {
+	declared: { path: string | null; value: unknown };
+	observed: unknown;
+	agreement: Agreement;
+}
+export const DECLARED: Record<
+	string,
+	{
+		path?: string;
+		read?: (capabilities: Record<string, unknown>) => unknown;
+		promises?: (value: unknown) => boolean;
+		observe?: (raw: Record<string, unknown>) => unknown;
+	}
+>;
+export function judgeRow(
+	ruleId: string,
+	entry: { cell: Cell; raw?: Record<string, unknown> },
+	capabilities: Record<string, unknown> | undefined,
+): Verdict;
+export function clientRuleRows(
+	rules: ReadonlyArray<{ id: string; probe: string }>,
+): Record<string, RuleRow>;
+
+export interface FlagRules {
+	flag: string;
+	rules: string[];
+	why?: string;
+}
+export const FLAG_RULES: FlagRules[];
+export interface FlagRuleEvidence {
+	conforms: Array<{ server: string; observed: unknown }>;
+	contradicts: Array<{ server: string; row: RuleRow }>;
+	notDeclared: string[];
+	notExercised: string[];
+}
+export function flagEvidence(
+	servers: Record<string, MatrixServer>,
+	ruleProbes: Record<string, { probe: string }>,
+): Array<{
+	flag: string;
+	why?: string;
+	rules: Record<string, FlagRuleEvidence | "pending">;
+}>;
 
 export function artifactRows(
 	rows: WireRow[],
@@ -98,6 +157,8 @@ export interface RuleRow {
 	cell: Cell;
 	raw?: Record<string, unknown>;
 	declared?: unknown;
+	/** #6279: the declared-versus-observed verdict, on a probed rule. */
+	verdict?: Verdict;
 	/** Same cell as last night's matrix; null when none was comparable. */
 	reproduced?: boolean | null;
 	/** Consecutive nights this cell has read the same. */
@@ -113,6 +174,7 @@ export function serverRuleRows(
 		uri?: string;
 		cleanVersion?: number;
 		cleanAgainVersion?: number;
+		resendVersion?: number;
 		interrupted?: "timeout" | "crash";
 		deviationFor?: (ruleId: string) => unknown;
 	},

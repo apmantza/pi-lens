@@ -42,15 +42,25 @@ import {
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
+	classifyResendIdentical,
+	clientRuleRows,
+	FLAG_RULES,
+	flagEvidence,
 	probeSequence,
+	renderSummary,
 	serverRuleRows,
 } from "../../scripts/lib/lsp-conformance.mjs";
+import {
+	STRATEGY_TABLE_TRAITS,
+	serverTraits,
+} from "../../clients/lsp/server-traits.js";
 import {
 	RULE_IDS,
 	SPEC_RULES,
 	deviationFor,
 	ruleProbeKey,
 	type ServerDeviations,
+	type SpecRule,
 } from "../../clients/lsp/spec-contract.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -70,6 +80,12 @@ function opened(rows: WireRow[]): string {
 	expect(uri).toBeDefined();
 	return uri as string;
 }
+
+/** The driver's sequence for a fixture with clean text. */
+const withCleanSequence = () =>
+	probeSequence({ seed: "seed", clean: "clean", edit: "+" });
+
+const PUBLISH_METHOD = "textDocument/publishDiagnostics";
 
 /** The rule list as the driver builds it. */
 const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
@@ -360,6 +376,7 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		// Without clean text there is no clean-to-clean change to read.
 		expect(probeSequence({ seed: "seed", edit: "+" })).toEqual({
 			texts: ["seed", "seed+"],
+			resendVersion: 3,
 		});
 	});
 
@@ -713,5 +730,319 @@ describe("the probe's clean-plus-comment edit (#6247)", () => {
 		// Main.lean is a conformance fixture, and Lean 4 reads only `--` lines
 		// as comments.
 		expect(commentFor("tests/fixtures/tool-smoke/lean/Main.lean")).toBe("--");
+	});
+});
+
+/**
+ * #6279: the fixtures named `*-resend.jsonl` are
+ * `scripts/probe-lsp-conformance.mjs` runs on 2026-12-16 with the #6279
+ * sequence (an identical re-send as `resendVersion` after the drain), on the
+ * maintainer host: clangd 22.1.0 (pi-lens-managed), typescript-language-server
+ * 5.3.0 and tinymist 0.15.14, through the real spawn path and the wire tap.
+ */
+describe("RESEND_IDENTICAL_ANSWERED over real wire logs (#6279)", () => {
+	const resendCtx = (rows: WireRow[]) => ({
+		uri: opened(rows),
+		capabilities: classifyInitializeRaw(rows).capabilities,
+		resendVersion: probeSequence({ seed: "s", clean: "c", edit: "+" })
+			.resendVersion,
+	});
+
+	it("reads clangd's silence after an identical re-send as no: it answered the change before", () => {
+		// Recurrence: the clangd measurement the `resendRecheck` doc cites
+		// (no publish 2/2, #3405). A `yes` here would let a re-send wait for an
+		// answer that never comes, and the read ends inconclusive.
+		const rows = wire("clangd-22.1.0-resend");
+		const { cell, raw } = classifyResendIdentical(rows, resendCtx(rows));
+		expect(cell).toBe("no");
+		expect(raw).toMatchObject({ sent: 5, stamps: true, answers: 0 });
+		expect(raw?.lastAnswered).toBe(true);
+	});
+
+	it("reads typescript-language-server's publish after the re-send as an answer, though it stamps no version", () => {
+		const rows = wire("typescript-language-server-5.3.0-resend");
+		const { cell, raw } = classifyResendIdentical(rows, resendCtx(rows));
+		expect(cell).toBe("yes");
+		expect(raw).toMatchObject({ stamps: false, answers: 1 });
+	});
+
+	it("reads tinymist's silence after the re-send as no", () => {
+		const rows = wire("tinymist-0.15.14-resend");
+		expect(classifyResendIdentical(rows, resendCtx(rows)).cell).toBe("no");
+	});
+
+	it("reads a version-less publish after the re-send as inconclusive when the last change had none: it may be that change's late answer", () => {
+		// The real typescript log with the last change's publishes dropped:
+		// nothing then ties the re-send window's publish to the re-send.
+		const rows = wire("typescript-language-server-5.3.0-resend");
+		const lastChange = rows.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 4,
+		);
+		const resend = rows.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 5,
+		);
+		const cut = rows.filter(
+			(r, i) => !(i > lastChange && i < resend && r.method === PUBLISH_METHOD),
+		);
+		expect(cut.length).toBeLessThan(rows.length);
+		const { cell, raw } = classifyResendIdentical(cut, resendCtx(cut));
+		expect(cell).toBe("inconclusive");
+		expect(raw?.lastAnswered).toBe(false);
+		expect(raw?.answers).toBe(1);
+	});
+
+	it("reads a log with no identical re-send as inconclusive, never no", () => {
+		// The pre-#6279 sequence ended at v4: nothing was re-sent.
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const { cell, raw } = classifyResendIdentical(rows, resendCtx(rows));
+		expect(cell).toBe("inconclusive");
+		expect(raw?.reason).toBe("no identical re-send");
+	});
+
+	it("reads pyright's pull as n/a", () => {
+		const rows = wire("pyright-1.1.414");
+		expect(classifyResendIdentical(rows, resendCtx(rows)).cell).toBe("n/a");
+	});
+
+	it("keeps the re-send out of REPUBLISH_ON_CHANGE, so clangd's silence on it is not a silent change", () => {
+		const rows = wire("clangd-22.1.0-resend");
+		const ctx = { ...resendCtx(rows), cleanVersion: 2, cleanAgainVersion: 3 };
+		const kept = classifyRepublishOnChange(rows, ctx);
+		expect(kept.cell).toBe("yes");
+		expect(kept.raw?.changes).toBe(3);
+		// Counted as a change, the re-send has no later answered change, so
+		// the cell would fall to inconclusive.
+		const counted = classifyRepublishOnChange(rows, {
+			...ctx,
+			resendVersion: undefined,
+		});
+		expect(counted.cell).toBe("inconclusive");
+		expect(counted.raw?.unconfirmedSilent).toEqual([5]);
+	});
+
+	it("sends the re-send after the last text, for both sequences", () => {
+		expect(withCleanSequence().resendVersion).toBe(5);
+		expect(probeSequence({ seed: "seed", edit: "+" }).resendVersion).toBe(3);
+	});
+});
+
+describe("declared against observed (#6279)", () => {
+	/** One server's rows through the driver's own assembly. */
+	function rowsOf(name: string) {
+		const rows = wire(name);
+		return serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			cleanVersion: 2,
+			cleanAgainVersion: 3,
+			resendVersion: 5,
+		});
+	}
+
+	it("reads clangd's unanswered re-send as a contradiction of its declared incremental sync", () => {
+		const { verdict } = rowsOf(
+			"clangd-22.1.0-resend",
+		).RESEND_IDENTICAL_ANSWERED;
+		expect(verdict).toEqual({
+			declared: { path: "textDocumentSync.change", value: "incremental" },
+			observed: { answers: 0 },
+			agreement: "contradicts",
+		});
+	});
+
+	it("reads typescript-language-server's answered re-send as conforming", () => {
+		const row = rowsOf("typescript-language-server-5.3.0-resend");
+		expect(row.RESEND_IDENTICAL_ANSWERED.verdict?.agreement).toBe("conforms");
+		// Its clean-to-clean silence (#6175) contradicts REPUBLISH_ON_CHANGE.
+		expect(row.REPUBLISH_ON_CHANGE.verdict).toMatchObject({
+			observed: { silentAfter: [3], cleanToClean: "silent" },
+			agreement: "contradicts",
+		});
+	});
+
+	it("binds PUBLISH_VERSION on every server, and shows the publish shape it saw", () => {
+		const absent = rowsOf("typescript-language-server-5.3.0-resend")
+			.PUBLISH_VERSION.verdict;
+		expect(absent).toEqual({
+			declared: { path: null, value: "bound by 3.18" },
+			observed: "absent",
+			agreement: "conforms",
+		});
+		const lagging = rowsOf("fsautocomplete-0.87.0-A").PUBLISH_VERSION.verdict;
+		expect(lagging?.observed).toBe("lagging");
+		expect(lagging?.agreement).toBe("contradicts");
+	});
+
+	it("reads a gated rule as not-declared when the log holds no initialize reply to read the promise from", () => {
+		// The #6222 FSAC logs carry no initialize reply: the sync kind that
+		// promises an answer per change is unknown, so a `no` is no
+		// contradiction of anything the server declared.
+		const row = rowsOf("fsautocomplete-0.87.0-H");
+		expect(row.REPUBLISH_ON_CHANGE.cell).toBe("no");
+		expect(row.REPUBLISH_ON_CHANGE.verdict).toMatchObject({
+			declared: { path: "textDocumentSync.change", value: null },
+			agreement: "not-declared",
+		});
+	});
+
+	it("reads a gated rule as not-declared when the server declared no change sync", () => {
+		// The real clangd log with only its declared sync kind rewritten to
+		// none (0): the same `no`, outside any promise.
+		const rows = wire("clangd-22.1.0-resend").map((r) =>
+			r.result
+				? {
+						...r,
+						result: {
+							...r.result,
+							capabilities: {
+								...r.result.capabilities,
+								textDocumentSync: 0,
+							},
+						},
+					}
+				: r,
+		);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			resendVersion: 5,
+		});
+		expect(row.RESEND_IDENTICAL_ANSWERED.verdict).toMatchObject({
+			declared: { value: "none" },
+			agreement: "not-declared",
+		});
+	});
+
+	it("reads every cell that is not a yes or no as not-exercised", () => {
+		const pull = rowsOf("pyright-1.1.414");
+		for (const id of ["PUBLISH_VERSION", "RESEND_IDENTICAL_ANSWERED"]) {
+			expect(pull[id].cell, id).toBe("n/a");
+			expect(pull[id].verdict?.agreement, id).toBe("not-exercised");
+		}
+		for (const interrupted of ["timeout", "crash"] as const) {
+			const row = serverRuleRows(rules, { interrupted });
+			expect(row.RESEND_IDENTICAL_ANSWERED.verdict?.agreement).toBe(
+				"not-exercised",
+			);
+		}
+	});
+
+	it("puts a verdict on every probed rule and none on a pending one", () => {
+		const row = rowsOf("clangd-22.1.0-resend");
+		for (const rule of SPEC_RULES)
+			expect(row[rule.id].verdict !== undefined, rule.id).toBe(
+				rule.probe !== "pending",
+			);
+	});
+});
+
+describe("the client row (#6279)", () => {
+	const clientRules = (SPEC_RULES as readonly SpecRule[]).filter(
+		(r) => r.decidedBy === "client",
+	);
+
+	it("holds every rule the client decides, each once", () => {
+		const row = clientRuleRows(clientRules);
+		expect(Object.keys(row)).toEqual(clientRules.map((r) => r.id));
+		for (const entry of Object.values(row)) expect(entry.cell).toBe("pending");
+		expect(Object.keys(row)).toContain("INITIALIZED_ONCE");
+	});
+
+	it("never marks a probed rule as the client's: the driver would stop measuring it per server", () => {
+		// Recurrence this prevents: a rule with a server probe moved into the
+		// client row silently drops its probe from every server row.
+		expect(
+			clientRules
+				.filter((r) => (r.probe as string) !== "pending")
+				.map((r) => r.id),
+		).toEqual([]);
+	});
+});
+
+describe("per-flag evidence (#6279)", () => {
+	const matrixRules = Object.fromEntries(
+		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
+	);
+	function server(name: string): MatrixServer {
+		const rows = wire(name);
+		return {
+			status: "measured",
+			rows: serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				cleanVersion: 2,
+				cleanAgainVersion: 3,
+				resendVersion: 5,
+			}),
+		};
+	}
+	const servers = {
+		cpp: server("clangd-22.1.0-resend"),
+		typescript: server("typescript-language-server-5.3.0-resend"),
+		python: server("pyright-1.1.414"),
+	};
+	const evidence = flagEvidence(servers, matrixRules);
+	const of = (flag: string) => {
+		const found = evidence.find((e) => e.flag === flag);
+		expect(found, flag).toBeDefined();
+		return found as (typeof evidence)[number];
+	};
+
+	it("lists resendRecheck's conforming, contradicting and unexercised servers, the contradiction with its row", () => {
+		const lists = of("resendRecheck").rules.RESEND_IDENTICAL_ANSWERED;
+		if (lists === "pending")
+			throw new Error("RESEND_IDENTICAL_ANSWERED is probed");
+		expect(lists.conforms.map((e) => e.server)).toEqual(["typescript"]);
+		expect(lists.contradicts.map((e) => e.server)).toEqual(["cpp"]);
+		expect(lists.contradicts[0].row.cell).toBe("no");
+		expect(lists.notExercised).toEqual(["python"]);
+	});
+
+	it("names the publish shape each server conforms with, so the fence's servers are visible", () => {
+		const lists = of("diagnosticsFence").rules.PUBLISH_VERSION;
+		if (lists === "pending") throw new Error("PUBLISH_VERSION is probed");
+		expect(lists.conforms).toEqual([
+			{ server: "cpp", observed: "versioned" },
+			{ server: "typescript", observed: "absent" },
+		]);
+	});
+
+	it("reads a flag on an unprobed rule as pending, and a flag with no rule with its reason", () => {
+		expect(of("rescansOnSave").rules).toEqual({
+			SAVE_CHANGES_ANSWER: "pending",
+		});
+		expect(of("role").rules).toEqual({});
+		expect(of("role").why).toBe("pi-lens policy");
+	});
+
+	it("maps every flag the client reads, and only to rules that exist", () => {
+		// Recurrence this prevents: a flag added to the strategy table or the
+		// trait record with no row here leaves the migration evidence silent
+		// about it.
+		const mapped = new Set(FLAG_RULES.map((f) => f.flag));
+		const traits = Object.keys(serverTraits({ role: "language" }));
+		for (const flag of [...STRATEGY_TABLE_TRAITS, ...traits])
+			expect(mapped.has(flag), flag).toBe(true);
+		const ids = new Set<string>(RULE_IDS);
+		for (const { flag, rules: ruleIds, why } of FLAG_RULES) {
+			for (const id of ruleIds)
+				expect(ids.has(id), `${flag} -> ${id}`).toBe(true);
+			expect(ruleIds.length > 0 || (why ?? "").length > 0, flag).toBe(true);
+		}
+	});
+
+	it("prints the flag table in the run summary", () => {
+		const summary = renderSummary({
+			schema: MATRIX_SCHEMA,
+			rules: matrixRules,
+			servers,
+			evaluated: { measured: 3, expected: 3 },
+			client: { rows: {} },
+			flags: evidence,
+		});
+		expect(summary).toContain(
+			"| resendRecheck | RESEND_IDENTICAL_ANSWERED | typescript | cpp | none | python |",
+		);
+		expect(summary).toContain("| role | none: pi-lens policy | | | | |");
 	});
 });
