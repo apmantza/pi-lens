@@ -1172,9 +1172,30 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			expect(refusedAt()).toBe(0);
 		});
 
-		it("does not republish a target another detector queued and published", async () => {
-			// The queued path is the HEAD look's and the bash path's: their own
-			// publish already told every subscriber.
+		it("publishes nothing for a resync that never lands, however many passes retry it", async () => {
+			// Review r1 F1: a rewrite past the sync bound is never framed to the
+			// server, so the resync fails and the old record stays. Publishing on
+			// the read instead of the landing refused every dependent cache entry
+			// on each pass (3 passes, 3 publishes), though the server's view never
+			// changed.
+			const { service, client } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk("export const x = 1;\n".repeat(5_001));
+
+			for (let pass = 0; pass < 3; pass++) {
+				const result = await service.sweepDocumentDrift({ force: true });
+				expect(result?.failed).toBe(1);
+			}
+
+			expect(client.received).toEqual([ORIGINAL]);
+			expect(seen).toHaveLength(0);
+			expect(refusedAt()).toBe(0);
+		});
+
+		it("does not publish a target queued for resync", async () => {
+			// The queue's writers either published their change themselves (the
+			// HEAD look, the bash path) or are pi's own writes (the pipeline drain,
+			// the late formatter), so the heartbeat names none of them.
 			const { service, client } = await primeService();
 			const { seen } = await heartbeat();
 			const original = await fs.stat(file);

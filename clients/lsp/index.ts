@@ -4465,8 +4465,8 @@ export class LSPService {
 	}
 
 	/**
-	 * #4535 D5: the drift heartbeat's publish. A pass read these held documents
-	 * and found bytes no server was given, which is a change pi-lens did not
+	 * #4535 D5: the drift heartbeat's publish. A pass found these held
+	 * documents changed on disk and resynced them, a change pi-lens did not
 	 * author, so it goes out as one `drift-heartbeat` change per root of the
 	 * live clients holding it. The LSP consumer is not delivered this origin
 	 * (the pass IS the resync); the diagnostics cache is, and refuses the

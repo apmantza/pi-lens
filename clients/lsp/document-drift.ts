@@ -276,10 +276,13 @@ export interface DriftSweepDeps {
 	}): void;
 	/**
 	 * #4535 D5: called once per pass, inside the single flight, with the
-	 * documents the stat backstop read and found changed (`resynced` or
-	 * `failed`: the bytes moved either way). Never with a queued target: the
-	 * detector that queued it already published its change. Not called when
-	 * the pass found none. The pass awaits it before it settles, so every
+	 * documents the stat backstop found changed and resynced. A failed resync
+	 * is left out: its old record stays, so the next pass would find it again.
+	 * A target that only the queue resynced is left out too: its writer either
+	 * published the change itself (the HEAD look, the bash path) or is pi's own
+	 * write (the pipeline drain, the late formatter). A queued target whose
+	 * queued resync failed can still be found by the stat check and published.
+	 * Not called when the pass found none. The pass awaits it before it settles, so every
 	 * caller of the pass, joined ones included, sees its effect; it must not
 	 * reject.
 	 */
@@ -637,7 +640,7 @@ export class DocumentDriftTracker {
 		let unchanged = 0;
 		let deferred = 0;
 		const resyncedKeys = new Set<string>();
-		/** Stat-found documents whose bytes this pass read and found changed. */
+		/** Stat-found documents whose changed bytes this pass resynced. */
 		const changedOnDisk: string[] = [];
 		for (const key of queued) {
 			if (!this.pendingResync.has(key)) continue;
@@ -749,7 +752,6 @@ export class DocumentDriftTracker {
 			// a push that then threw, which is exactly the lie a bounded record
 			// exists to prevent.
 			const diskSize = Buffer.byteLength(content, "utf8");
-			changedOnDisk.push(key);
 			let landed = false;
 			try {
 				landed = await deps.resync(key, content, driftAgeMs, readStamp);
@@ -769,6 +771,9 @@ export class DocumentDriftTracker {
 				});
 				continue;
 			}
+			// Only a landed heal: a failed one keeps its old record, so every pass
+			// would read and publish it again (review r1 F1).
+			changedOnDisk.push(key);
 			resynced += 1;
 			// Stamp AUTHORITATIVELY, over whatever the sync path recorded. The sync
 			// path anchors on its own start time, which can sit BEHIND the disk mtime

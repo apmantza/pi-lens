@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **Cached diagnostics now refresh after an outside edit the drift check heals.** When pi-lens finds an open file rewritten outside pi and resyncs its server, cached diagnostics whose dependencies include that file are refused and recomputed. (refs #4535)
+- **Cached diagnostics now notice a healed outside edit beyond direct imports.** When pi-lens resyncs an open file rewritten outside pi, cached diagnostics are refused where that file sits in scope the import index cannot see: ambient files, unresolved names, unknown-scope findings and sessions with no index. (refs #4535)
