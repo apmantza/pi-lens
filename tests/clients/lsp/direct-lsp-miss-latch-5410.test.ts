@@ -261,6 +261,33 @@ describe("a stored server starts with installs off, as trust admits (#5410)", ()
 			trust === "untrusted" ? "trust-refused" : "cold-spawn",
 		);
 	});
+
+	// CR5: a store copy that cannot be found when launched (a store shim whose
+	// interpreter is gone answers tool-not-found) is the same policy outcome as
+	// no store copy with installs off: unavailable, a cooldown, and no count
+	// toward the permanent breaker. The r7 head rethrew it, so the registry
+	// counted a spawn failure (permanent after five).
+	it("a store copy that launches as tool-not-found is declined, not failed (CR5)", async () => {
+		for (const file of stored.bash) {
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, "#!/nonexistent/node\n");
+			fs.chmodSync(file, 0o755);
+		}
+		launchLSP.mockImplementation(async () => {
+			throw toolNotFound();
+		});
+		setProjectTrustState("trusted");
+		const file = path.join(env.tmpDir, "a.sh");
+		fs.writeFileSync(file, "a=1\n");
+		const acquired = await registryAcquire(file, env.tmpDir);
+		expect(
+			acquired.launched.some((command) => stored.bash.includes(command)),
+		).toBe(true);
+		expect(acquired.outcome).toBe("declined");
+		expect(acquired.broken).toEqual([
+			expect.objectContaining({ failures: 0, permanentlyBroken: false }),
+		]);
+	});
 });
 
 const noHooks: ClientGenerationHooks = {
@@ -274,12 +301,17 @@ const noHooks: ClientGenerationHooks = {
 
 /**
  * Ask a fresh real ClientRegistry for the file's primary server, and report
- * its acquisition outcome and every command the doubled launcher was handed.
+ * its acquisition outcome, every command the doubled launcher was handed,
+ * and the breaker state the attempt left.
  */
 async function registryAcquire(
 	file: string,
 	cwd: string,
-): Promise<{ outcome: string | undefined; launched: string[] }> {
+): Promise<{
+	outcome: string | undefined;
+	launched: string[];
+	broken: ReturnType<ClientRegistry["getBrokenStatus"]>;
+}> {
 	registerSessionRoot(cwd);
 	const row = getServersForFileWithConfig(file).find((s) => !isAuxiliary(s));
 	expect(row).toBeDefined();
@@ -312,6 +344,7 @@ async function registryAcquire(
 		return {
 			outcome,
 			launched: launchLSP.mock.calls.map((call) => String(call[0])),
+			broken: registry.getBrokenStatus(),
 		};
 	} finally {
 		await registry.shutdownClients({});

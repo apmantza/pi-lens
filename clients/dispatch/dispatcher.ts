@@ -1196,6 +1196,13 @@ interface GroupResult {
 	editScopedRunnerIds: string[];
 	/** #4484 round 7: runners that reached a verdict, and the lanes covered skips defer to. */
 	answeredRunnerIds: string[];
+	/**
+	 * #6201 r8: the subset of {@link answeredRunnerIds} whose verdict is an
+	 * answer: the runner read the file. A skip is never one, whatever its
+	 * reason (`no-files-matched` read nothing), so a covered runner never
+	 * defers to it.
+	 */
+	answerKindRunnerIds: string[];
 	/** #4509: `ran` marks a covered run (it read the bytes), not a covered skip. */
 	coveredRunners: {
 		runnerId: string;
@@ -1206,18 +1213,19 @@ interface GroupResult {
 
 /**
  * #4484 round 7: did the lane a covered skip defers to answer? Its runner
- * reached a verdict, and the server it names (when it names one) is not among
- * the servers that runner left unconfirmed or deferred. The one reading of a
- * lane's answer: `runGroup` asks it before a runner skips (#5410, #6201
- * decision B) and the dispatcher asks it of every covered skip after.
+ * returned an answer for the file (a verdict that is not a skip, #6201 r8),
+ * and the server it names (when it names one) is not among the servers that
+ * runner left unconfirmed or deferred. The one reading of a lane's answer:
+ * `runGroup` asks it before a runner skips (#5410, #6201 decision B) and the
+ * dispatcher asks it of every covered skip after.
  */
 function coveringLaneAnswered(
 	lane: RunnerLane,
-	answeredRunnerIds: ReadonlySet<string>,
+	answerKindRunnerIds: ReadonlySet<string>,
 	inconclusiveServerIds: ReadonlySet<string>,
 ): boolean {
 	return (
-		answeredRunnerIds.has(lane.runnerId) &&
+		answerKindRunnerIds.has(lane.runnerId) &&
 		(lane.serverId === undefined || !inconclusiveServerIds.has(lane.serverId))
 	);
 }
@@ -1305,6 +1313,7 @@ async function runGroup(
 	const collectLaterRunnerIds: string[] = [];
 	const editScopedRunnerIds: string[] = [];
 	const answeredRunnerIds: string[] = [];
+	const answerKindRunnerIds: string[] = [];
 	const coveredRunners: GroupResult["coveredRunners"] = [];
 	// #5410 (#6201 decision B): a runner that would defer to a lane reads what
 	// that lane did earlier in this group, never a forecast of it. The planner
@@ -1314,7 +1323,7 @@ async function runGroup(
 		coveringLaneAnswered: (lane) =>
 			coveringLaneAnswered(
 				lane,
-				new Set(answeredRunnerIds),
+				new Set(answerKindRunnerIds),
 				new Set(inconclusiveServerIds),
 			),
 	};
@@ -1718,6 +1727,7 @@ async function runGroup(
 				answeredServerIds.push([runnerId, result.answeredServerIds]);
 		} else {
 			answeredRunnerIds.push(runnerId);
+			if (result.status !== "skipped") answerKindRunnerIds.push(runnerId);
 			if (result.coveredBy)
 				coveredRunners.push({
 					runnerId,
@@ -1766,6 +1776,7 @@ async function runGroup(
 		collectLaterRunnerIds,
 		editScopedRunnerIds,
 		answeredRunnerIds,
+		answerKindRunnerIds,
 		coveredRunners,
 	};
 }
@@ -1952,6 +1963,7 @@ export async function dispatchForFile(
 	const collectLaterRunnerIds = new Set<string>();
 	const editScopedRunnerIds: string[] = [];
 	const answeredRunnerIds = new Set<string>();
+	const answerKindRunnerIds = new Set<string>();
 	const coveredRunners: GroupResult["coveredRunners"] = [];
 	for (const {
 		diagnostics: groupDiags,
@@ -1964,6 +1976,7 @@ export async function dispatchForFile(
 		collectLaterRunnerIds: groupCollectLater,
 		editScopedRunnerIds: groupEditScoped,
 		answeredRunnerIds: groupAnswered,
+		answerKindRunnerIds: groupAnswerKind,
 		coveredRunners: groupCovered,
 	} of groupResults) {
 		runnerLatencies.push(...latencies);
@@ -1977,13 +1990,15 @@ export async function dispatchForFile(
 		for (const id of groupCollectLater) collectLaterRunnerIds.add(id);
 		editScopedRunnerIds.push(...groupEditScoped);
 		for (const id of groupAnswered) answeredRunnerIds.add(id);
+		for (const id of groupAnswerKind) answerKindRunnerIds.add(id);
 		coveredRunners.push(...groupCovered);
 
 		allDiagnostics.push(...groupDiags);
 		if (hadBlocker) stopped = true;
 	}
 	// #4484 round 7: a covered skip is a verdict only when the lane it defers
-	// to answered: its runner reached a verdict, and its server confirmed.
+	// to answered: its runner answered (a verdict that is not a skip, #6201
+	// r8), and its server confirmed.
 	// #4509: a covered run read the bytes, so its verdict stands either way.
 	// Where its answering lane delivers one of its findings (same line and
 	// rule, at least as severe: `laneCopyStandsFor`), the lane's copy stands
@@ -1993,7 +2008,7 @@ export async function dispatchForFile(
 	for (const { runnerId, lane, ran } of coveredRunners) {
 		const silent = !coveringLaneAnswered(
 			lane,
-			answeredRunnerIds,
+			answerKindRunnerIds,
 			inconclusiveServerIds,
 		);
 		if (ran) {

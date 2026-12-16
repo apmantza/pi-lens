@@ -651,6 +651,12 @@ export async function resolveAndLaunch(
 			if (staleLaunch(generation, `${toolLabel}:launchLSP:stored`)) {
 				return undefined;
 			}
+			// A store copy that cannot be found when launched (a shim whose
+			// interpreter is gone) is the same policy outcome as no store copy:
+			// the registry's install-disabled decline, a cooldown and no count
+			// toward the permanent breaker (#6201 CR5). Any other failure is
+			// the server's.
+			if (hasSpawnFailureKind(err, "tool-not-found")) return undefined;
 			throw err;
 		}
 	}

@@ -263,6 +263,32 @@ describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)"
 		);
 	});
 
+	// V7-1: the lsp lane skipped `no-files-matched` (a verdict skip: it had
+	// nothing to read), while the config still names the primary that covers
+	// the file. A skip is never an answer, whatever its reason, so the CLI
+	// runs. The r7 head counted the skip as an answer and skipped the CLI on a
+	// file nothing read (the #4483 witness, 19 cells red with shellcheck on
+	// PATH).
+	it.each(["shell", "toml"] as const)(
+		"runs the %s CLI when the lsp lane skips the file as no-files-matched (V7-1)",
+		async (kind) => {
+			installLspService(
+				makeLspServiceDouble({ supportsLSP: () => false, touchFile }) as never,
+			);
+			const result = await dispatch(
+				kind,
+				kind === "shell" ? SHELL_BODY : TOML_BODY,
+			);
+			expect(touchFile).not.toHaveBeenCalled();
+			expect(
+				result.latencyReport?.runners.find((l) => l.runnerId === "lsp")
+					?.skipReason,
+			).toBe("no-files-matched");
+			expect(lintCalls).toEqual([cli[kind]]);
+			expect(rules(result)).toEqual([`${cli[kind]}:${cli[kind]}`]);
+		},
+	);
+
 	// V5-3 and every refusal before it: the server never answered this touch.
 	it.each([
 		["shell", "never started (no client within the budget)"],
