@@ -12,6 +12,10 @@
  * unified runner that delegates to the LSP service.
  */
 
+import {
+	findingsPastEof,
+	resyncDocumentOnPastEof,
+} from "../../diagnostic-line-freshness.js";
 import { logExtension } from "../../extension-log.js";
 import { getLspCapableKinds } from "../../language-policy.js";
 import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
@@ -387,7 +391,52 @@ const lspRunner: RunnerDefinition = {
 				answeredServerIds = touched.answeredServerIds ?? [];
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
-				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
+				// #6218: a row citing a line this file does not have is the answer's
+				// own proof that its server checked other bytes (a mid-write snapshot
+				// it was last sent), whatever the binding could say. The resync goes
+				// to the local service only: on the warm-attach path it has no client
+				// for this file and would start a second server (#6222 F4).
+				const pastEof = findingsPastEof({
+					store: "lsp-runner",
+					cwd: ctx.cwd,
+					filePath: ctx.filePath,
+					findings: lspDiags,
+					lineOf: (d) =>
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					...(!usedWarmAttach && { resync: resyncDocumentOnPastEof }),
+				});
+				// #6222 F3: an auxiliary's row past the end is that auxiliary's stale
+				// answer. Its rows are withheld and it reads unconfirmed; the
+				// primary's current rows still stand. A row of the primary, or of no
+				// named server, withholds the whole answer as a stale-bound one is.
+				const auxiliary = new Set(auxiliaryServerIds);
+				const staleAuxiliaries = new Set(
+					pastEof.flatMap((d) =>
+						d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (staleAuxiliaries.size > 0) {
+					lspDiags = lspDiags.flatMap((d) =>
+						d.serverId !== undefined && staleAuxiliaries.has(d.serverId)
+							? []
+							: [d],
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...staleAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.flatMap((id) =>
+						staleAuxiliaries.has(id) ? [] : [id],
+					);
+				}
+				primaryAnswerStale =
+					readBoundToCurrentDisk(touched) === false ||
+					pastEof.some(
+						(d) => d.serverId === undefined || !auxiliary.has(d.serverId),
+					);
 				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these

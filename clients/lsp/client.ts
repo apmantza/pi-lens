@@ -1459,6 +1459,15 @@ export interface LSPClientState {
 			openedHash?: string | undefined;
 			text?: string;
 			lastLine?: LastLinePosition;
+			/** #6218: set only for a `didSaveOvertakesChange` server: this
+			 *  record's send was a didChange, and no publish stamped with its
+			 *  version has arrived yet. Only then can a save overtake the change;
+			 *  a didOpen and its save answer right at once. A new send writes a
+			 *  new record. */
+			changeUnanswered?: boolean | undefined;
+			/** #6218: a save held for a `didSaveOvertakesChange` server while
+			 *  {@link changeUnanswered}. A send of other bytes or a close drops it. */
+			heldSave?: { uri: string; content: string | undefined } | undefined;
 		}
 	>;
 	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
@@ -3072,6 +3081,8 @@ function recordSentContent(
 		version,
 		hash,
 		savedHash: previous?.savedHash,
+		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
+		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
 		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
 		openedAtMs: previous?.openedAtMs ?? Date.now(),
 		openedHash: previous === undefined ? hash : previous.openedHash,
@@ -3117,6 +3128,9 @@ function recordSentContent(
 			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
 			// not part of the payload, so a rebuild without `savedHash` made the
 			// next saved touch of the same bytes send a second didSave.
+			// #6218 (verify r2 N1): `changeUnanswered` and `heldSave` are the held-save
+			// record, not payload; a rebuild without them lost the held save or
+			// let the next save overtake the change still in flight.
 			state.documentContentHashes.set(oldestPath, {
 				version: binding.version,
 				hash: binding.hash,
@@ -3124,6 +3138,8 @@ function recordSentContent(
 				changedAtMs: binding.changedAtMs,
 				openedAtMs: binding.openedAtMs,
 				openedHash: binding.openedHash,
+				changeUnanswered: binding.changeUnanswered,
+				heldSave: binding.heldSave,
 			});
 			state.incrementalTextRetainedEntries = Math.max(
 				0,
@@ -3678,6 +3694,7 @@ export function setupIncomingHandlers(
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
+			releaseHeldSave(state, normalizedPath, docVersion);
 			// #3548 review r2: a `publishesOnClose` server's own close-triggered
 			// publish (typos' `did_close`: an empty, version-less set on every
 			// close) is the ONLY version-less publish it ever sends — every real
@@ -6838,6 +6855,21 @@ async function sendDidSave(
 	const covered = state.documentContentHashes.get(normalizedPath);
 	// R7: a queued duplicate is satisfied only by an already landed save.
 	if (onlyIfOwed && covered && covered.savedHash === covered.hash) return true;
+	// #6218: a server that handles a save ahead of the change sent before it
+	// gets the save once it has answered that change, never in the same breath:
+	// `releaseHeldSave` sends it on the first publish stamped with the record's
+	// version. The save is owed, not lost, so the caller reads it as sent.
+	if (covered?.changeUnanswered === true) {
+		// The queue's owed-save call carries no text; the record's version is
+		// unchanged, so the text already held is these bytes.
+		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
+		return true;
+	}
+	// #6222 r5: any save that goes out for this record is the held one (a
+	// queued owed save can take the release's place), so it carries the held
+	// text and consumes it; a textless save makes fsautocomplete throw.
+	const text = content ?? covered?.heldSave?.content;
+	if (covered) covered.heldSave = undefined;
 	expectSaveRescan(state, normalizedPath);
 	// #3405 r2 (M3406-1): `text` is a SECOND full copy of bytes the server was
 	// just handed, so it is the one payload here that can be file-sized. The
@@ -6855,8 +6887,8 @@ async function sendDidSave(
 	// same document, so the server has these bytes either way. Skipping the save
 	// outright would instead drop the diagnose trigger this PR exists to restore.
 	const limit =
-		save.includeText && content !== undefined
-			? exceedsLspSyncLimits(content)
+		save.includeText && text !== undefined
+			? exceedsLspSyncLimits(text)
 			: { tooLarge: false, reason: "" };
 	if (limit.tooLarge) {
 		recordDegradationOnce({
@@ -6872,8 +6904,8 @@ async function sendDidSave(
 			"textDocument/didSave",
 			{
 				textDocument: { uri },
-				...(save.includeText && content !== undefined && !limit.tooLarge
-					? { text: content }
+				...(save.includeText && text !== undefined && !limit.tooLarge
+					? { text }
 					: {}),
 			},
 		);
@@ -6889,6 +6921,46 @@ async function sendDidSave(
 		covered.savedHash = covered.hash;
 	}
 	return sent;
+}
+
+/**
+ * #6218: a publish for `normalizedPath` stamped `docVersion` proves the server
+ * applied the send of that version, so a save held for it may now go out
+ * without racing the change (`didSaveOvertakesChange`). A publish of an older
+ * or no version proves nothing and releases nothing.
+ */
+function releaseHeldSave(
+	state: LSPClientState,
+	normalizedPath: string,
+	docVersion: number | undefined,
+): void {
+	const latest = state.documentContentHashes.get(normalizedPath);
+	if (latest === undefined || docVersion !== latest.version) return;
+	latest.changeUnanswered = false;
+	if (latest.heldSave === undefined) return;
+	// #6222 r5: the publish can land while a newer change of this path is still
+	// being written, and the record names the older version until that send
+	// records. So the release runs in the path's queue, behind the active entry,
+	// and sends only if the record still holds this save: a newer send writes a
+	// record without it, and a close deletes the record. As a save-only entry it
+	// never displaces a queued touch and adds no save to one (#3405); it is
+	// dropped there, superseded by the newer bytes.
+	void enqueueDocumentNotify(
+		state,
+		normalizedPath,
+		async () => {
+			const now = state.documentContentHashes.get(normalizedPath);
+			if (now?.heldSave === undefined) return false;
+			// sendDidSave sends and consumes the held text, records its own
+			// failed send (`recordDidSaveSendFailed`) and then leaves no save
+			// evidence, so the next saved touch owes the save again.
+			return sendDidSave(state, normalizedPath, now.heldSave.uri);
+		},
+		false,
+		undefined,
+		false,
+		true,
+	);
 }
 
 /**
@@ -6961,7 +7033,7 @@ async function sendDocumentChange(
 			contentChanges: buildContentChanges(state, normalizedPath, content),
 		},
 	);
-	if (changeSent)
+	if (changeSent) {
 		recordSentContent(
 			state,
 			normalizedPath,
@@ -6970,6 +7042,15 @@ async function sendDocumentChange(
 			coalescedCount,
 			contentHash,
 		);
+		// #6218: a `didSaveOvertakesChange` server's save waits until a publish
+		// of this change's version (`sendDidSave`, `releaseHeldSave`).
+		const sent = state.documentContentHashes.get(normalizedPath);
+		if (
+			sent?.version === documentVersion &&
+			getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
+		)
+			sent.changeUnanswered = true;
+	}
 	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
 	// its didChange answer arrives only via didSave) is reached through the
 	// ordinary `saved` gate above — its bare-number save options come from
