@@ -52,7 +52,7 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 	it("registers a handler that replies null and clears workspacePullResultCache", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-refresh-"));
 		const state = createMockState({ root });
-		state.workspacePullResultCache.set(TEST_KEY, {
+		state.evidence.workspacePullResultCache.set(TEST_KEY, {
 			uri: `file://${TEST_FILE}`,
 			resultId: "stale-result-id",
 			diagnostics: [],
@@ -71,7 +71,7 @@ describe("workspace/diagnostic/refresh handler (#1669)", () => {
 
 		const reply = await registered![1]();
 		expect(reply).toBeNull();
-		expect(state.workspacePullResultCache.size).toBe(0);
+		expect(state.evidence.workspacePullResultCache.size).toBe(0);
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -1202,8 +1202,8 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		});
 		state.openDocuments.add(TEST_KEY);
 		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
-		state.pullResultIds.set(TEST_KEY, "stale-result-id");
-		state.documentPullDiagnostics.set(TEST_KEY, [
+		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
+		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
 			{
 				message: "stale",
 				severity: 1,
@@ -1213,8 +1213,10 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 				},
 			} as any,
 		]);
-		state.diagnosticBindings.set(TEST_KEY, { contentHash: "stale-hash" });
-		state.diagnosticsVersionsByPath.set(TEST_KEY, 5);
+		state.evidence.diagnosticBindings.set(TEST_KEY, {
+			contentHash: "stale-hash",
+		});
+		state.evidence.diagnosticsVersionsByPath.set(TEST_KEY, 5);
 
 		vi.mocked(state.connection.sendRequest).mockResolvedValue({
 			kind: "full",
@@ -1239,9 +1241,9 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		// `pullResultIds` with a fresh basis) — the clear itself is
 		// synchronous, inside the handler's own execution, not behind
 		// `setImmediate`.
-		expect(state.pullResultIds.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(false);
 
 		// #1669 review N2: the re-pull is deliberately deferred via
 		// `setImmediate` (so the protocol reply is never delayed behind it) —
@@ -1264,7 +1266,7 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		const state = createMockState(); // default workspaceDiagnosticsSupport.mode = "push-only"
 		state.openDocuments.add(TEST_KEY);
 		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
-		state.pullResultIds.set(TEST_KEY, "stale-result-id");
+		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
 
 		setupIncomingHandlers(state, {});
 		const calls = vi.mocked(state.connection.onRequest).mock
@@ -1276,7 +1278,7 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		await handler!();
 		await Promise.resolve();
 
-		expect(state.pullResultIds.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
 		const pullCall = vi
 			.mocked(state.connection.sendRequest)
 			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");

@@ -114,45 +114,57 @@ import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
 import {
 	type AnswerBacklog,
-	type AnswerableSends,
-	BARE_PULL_SOURCE,
-	type OwnNoticeEcho,
 	answerBacklogForPath,
-	bumpDiagnosticsVersion,
-	bumpPullGeneration,
+	armPendingReceipt,
+	BARE_PULL_SOURCE,
+	cancelAllPendingReceipts,
+	carryExpectedPublicationsAcrossClose,
 	claimPullRequestSequence,
 	clearDiagnosticsForPath,
+	clearPullStateOnRefresh,
 	countPublication,
+	createDiagnosticEvidence,
+	datePullAnswer,
+	type DiagnosticEvidence,
 	diagnosticsPublishedAtForPath,
+	dropPendingReceipt,
 	expectSaveRescan,
+	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
 	holdEmptyEchoOfOwnNotice,
-	invalidatePullStateForPath,
 	isNewestPullRequest,
+	noteAnalyzedVersion,
 	noteAnswerableSend,
-	noteAnsweredUnder,
 	noteOwnNoticeFlushed,
 	noteOwnNoticeQueued,
+	notePullAnswered,
+	notePullFailed,
+	notePullRequested,
 	noteScanReplyFailure,
-	noteStoredPublication,
+	noteUnwithdrawnPushFinding,
 	publicationCountsForPath,
 	pullGenerationFor,
 	pullSourceDiagnostics,
 	pullSourceKey,
-	pullSourcesFor,
-	pulledAnswer,
 	rebaselineForRulesRefresh,
+	recordPullResultId,
+	recordWorkspacePullResult,
+	renewWorkspacePullResultId,
+	resetPublicationCountOnFirstOpen,
+	retainFindingsOnClose,
 	retirePullSource,
 	retractUnscannedEmptyPublications,
+	stampNonEmptyAnswerPhase,
+	stampPullAnswer,
 	storePullSourceDiagnostics,
+	storePushAnswer,
+	storeRelatedPullAnswer,
+	takePendingReceipt,
 	trackAbandonedPullRequest,
 } from "./diagnostic-evidence.js";
 // #6234: the evidence store's public names, kept importable from client.ts.
 export {
-	type AnswerBacklog,
-	type AnswerableSends,
-	type OwnNoticeEcho,
 	bumpDiagnosticsVersion,
 	clearDiagnosticsForPath,
 	diagnosticsPublishedAtForPath,
@@ -594,7 +606,7 @@ export interface LSPClientInfo {
 	getAnswerBacklogForPath?(filePath: string): AnswerBacklog;
 	/** #5775: whether this server pushed findings for the path that it has not
 	 *  withdrawn with an empty push since (see
-	 *  {@link LSPClientState.unwithdrawnPushFindings}). Optional; a caller that
+	 *  {@link DiagnosticEvidence.unwithdrawnPushFindings}). Optional; a caller that
 	 *  certifies silence as clean reads a missing method as "unknown" and refuses. */
 	hasUnwithdrawnPushFindings?(filePath: string): boolean;
 	/**
@@ -1192,13 +1204,6 @@ const LIVENESS_PING_TIMEOUT_MS = positiveIntEnv(
 // Distinctive, unlikely-to-collide query string — the response content is
 // never inspected, only whether one arrived before the timeout.
 const LIVENESS_PING_QUERY = "__pi_lens_liveness_ping__";
-// #1104: bound on `state.workspacePullResultCache` — one entry per distinct
-// file the server has ever returned a `resultId` for across this client's
-// lifetime. A full clear on overflow (rather than an LRU) is fine, same
-// reasoning as `DISK_BINDING_MEMO_MAX` in diagnostic-binding.ts: each entry is
-// cheaply rebuilt by the next full pull, the worst case is just one extra full
-// (non-`unchanged`) report per affected file.
-const WORKSPACE_PULL_RESULT_CACHE_MAX = 4096;
 // #1713: `workspace/diagnostic` has no per-file/per-identifier request to key
 // telemetry identity on — it is one project-wide pull — so timeout/late-answer
 // records use this fixed subject/scope instead of a real path.
@@ -1384,21 +1389,12 @@ export interface LSPClientState {
 	connectionDisposed: boolean;
 	lastError: Error | undefined;
 	readonly connection: MessageConnection;
-	readonly pushDiagnostics: Map<string, LSPDiagnostic[]>;
-	readonly pushDiagnosticTimestamps: Map<string, number>;
-	readonly documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
-	readonly documentPullDiagnosticTimestamps: Map<string, number>;
+	/** #6234: what the server answered for each file and how current it is.
+	 *  Written only through the named operations in
+	 *  `clients/lsp/diagnostic-evidence.ts`; read anywhere. */
+	readonly evidence: DiagnosticEvidence;
 	/** Most recent operational pull failures, capped to avoid unbounded telemetry. */
 	readonly pullFailureHistory: LSPPullFailure[];
-	/** #6014: see {@link LSPWorkspaceDiagnosticsSupport.pullOutcome}. */
-	documentPullOutcome?: "answered" | "failed";
-	/** #6110: paths asked for a pull in this content lifetime, including a
-	 * budget skip. Cleared with the path's pull state; the client owns the set. */
-	documentPullRequestedPaths?: Set<string>;
-	readonly pendingDiagnostics: Map<
-		string,
-		{ timer: ReturnType<typeof setTimeout>; hasEligibleFinding: () => boolean }
-	>;
 	/** #5895 r7: cancel handles for the push waits (`clientWaitForDiagnostics`'s
 	 *  push phase) currently pending on this client. A wait registers its handle
 	 *  when it arms and removes it in its own `finish` on every settle path, so
@@ -1419,37 +1415,6 @@ export interface LSPClientState {
 	readonly diagnosticPublicationCounts: Map<string, number>;
 	readonly documentOpenedAt: Map<string, number>;
 	readonly diagnosticEmitter: EventEmitter;
-	diagnosticsVersion: number;
-	/** #1531: the value `diagnosticsVersion` had when fresh diagnostics were last
-	 *  STORED for each path. It records the global counter's value rather than a
-	 *  private per-path sequence, so the numbers stay globally monotonic: a
-	 *  baseline captured for path A remains comparable even after A's entry is
-	 *  evicted, while a publication for path B never moves A's stamp. That is what
-	 *  lets the auxiliary evidence check ask "did this aux publish for THIS file?"
-	 *  instead of "did anything at all land on this client?". Written in lockstep
-	 *  with `pushDiagnostics`/`documentPullDiagnostics`, cleared by
-	 *  `clearDiagnosticsForPath`. A plain Map keyed by the already normalized path
-	 *  for the same hot-receive-path reason as `diagnosticPublicationCounts`
-	 *  above; readers fold their input through `normalizeMapKey`. */
-	readonly diagnosticsVersionsByPath: Map<string, number>;
-	/** #3482: how many publications each path received, capped at the
-	 *  publications it expects (`publicationCountsForPath`'s `sent`). Counted
-	 *  when a receipt is stored (`bumpDiagnosticsVersion`) or superseded
-	 *  unstored (resync clear, debounce replacement, a receipt for a closed
-	 *  path), never at raw receipt; not reset by a resync clear or a close;
-	 *  reset on the first open of a path never closed; one taken back per
-	 *  `semgrep/rulesRefreshed` (#3490), so an entry can be 0 or below. */
-	readonly publicationStoreCountsByPath: Map<string, number>;
-	/** #3482: publications a path expects beyond its open lifetime's sends:
-	 *  one per didSave to a `rescansOnSave` server, plus every one its closed
-	 *  lifetimes expected, since their queued scans still publish. Set at
-	 *  close, kept across the reopen. */
-	readonly expectedPublicationsBeyondSends: Map<string, number>;
-	/** #6041: per path, the sends a version-less publication may still answer
-	 *  and whether the stored one is attributed ({@link noteAnswerableSend},
-	 *  {@link noteStoredPublication}). Kept across a close and reopen, as the
-	 *  counts are. */
-	readonly answerableSends: Map<string, AnswerableSends>;
 	readonly documentVersions: Map<string, number>;
 	/** #2113/#2357: latest-pending same-path document sends; different paths stay parallel. */
 	readonly notifyChangeQueues: Map<string, DocumentNotifyQueue>;
@@ -1460,11 +1425,6 @@ export interface LSPClientState {
 	 * leaves it unchanged; it is cleared with the document on close.
 	 */
 	readonly sentReadStamps: Map<string, number>;
-	/** The LSP document version (`publishDiagnostics.version`) the cached
-	 *  diagnostics for a path were computed against. Only set when the server
-	 *  reports a version; absent entries mean "version unknown" and are treated
-	 *  as fresh so version-less servers keep working. */
-	readonly diagnosticDocVersions: Map<string, number>;
 	/** #1095: the exact content fingerprint of the LAST didOpen/didChange payload
 	 *  we sent for a path, tagged with the document version it was sent as.
 	 *  Captured at SEND time on in-memory content (never a disk read on the
@@ -1519,72 +1479,6 @@ export interface LSPClientState {
 	 * with `documentContentHashes`'s `text` field: added when text is
 	 * (re)written, removed when text is stripped or the path closes. */
 	incrementalTextBearingPaths?: Set<string>;
-	/** #1095: the content binding for the diagnostics currently stored for a path
-	 *  — {version, contentHash} of the document those diagnostics were computed
-	 *  against. Set only when the accepted publish carried a version; a version-
-	 *  less server never populates this, so its binding reads "unknown" and
-	 *  behavior is unchanged. Kept in lockstep with `pushDiagnostics`: written on
-	 *  publish accept, cleared by `clearDiagnosticsForPath`. */
-	readonly diagnosticBindings: Map<string, StoredDiagnosticBinding>;
-	/** #1104: the server-issued `resultId` from the last `textDocument/diagnostic`
-	 *  pull for a path (primary or a `relatedDocuments` entry), so the NEXT pull
-	 *  can send it as `previousResultId` and receive an `unchanged` report instead
-	 *  of a full recompute. Cleared with the rest of a path's diagnostic state by
-	 *  `clearDiagnosticsForPath` so a resync never inherits a stale basis.
-	 *
-	 *  #1667: keyed by (path, diagnostic identifier), not by path alone — result
-	 *  ids are per SOURCE. A server registering several diagnostic sources
-	 *  (Roslyn: syntax/semantic/analyzers) issues an independent id per source,
-	 *  and echoing one source's id to another makes the server answer
-	 *  `unchanged` against a basis it never issued. Build keys with
-	 *  `pullSourceKey`; the bare (identifier-less) source keys on the plain path
-	 *  so single-source servers are byte-identical to before. */
-	readonly pullResultIds: Map<string, string>;
-	/** #1667: per-source pull diagnostics for a path — outer key the normalized
-	 *  path, inner key the diagnostic identifier (`""` for the bare source).
-	 *  `documentPullDiagnostics` holds the DEDUPED UNION of these, recomputed
-	 *  after every source's report, so each source can be replaced independently
-	 *  without one source's answer wiping another's. Optional: a state built
-	 *  before this field existed lazily gains it on first pull. */
-	documentPullDiagnosticsBySource?: Map<string, Map<string, LSPDiagnostic[]>>;
-	/** #1667: per-path pull generation, bumped by `clearDiagnosticsForPath`. The
-	 *  fan-out leaves losing pulls running so their results still merge into the
-	 *  cache; a resync that lands in that window must not be overwritten by a
-	 *  pull computed against the content it just replaced. A late write whose
-	 *  captured generation no longer matches is dropped. */
-	pullGenerations?: Map<string, number>;
-	/** #1667: the sequence number of the NEWEST request issued for each
-	 *  `pullSourceKey(path, identifier)`. The generation counter above only
-	 *  guards against a resync; it says nothing about two overlapping fan-outs
-	 *  for the SAME unchanged content. `ensureWarmForSweep` touches a file and
-	 *  the real touch follows ~60ms later, so touch 2 can re-pull a source and
-	 *  store a fresh answer while touch 1's slow answer for that same source is
-	 *  still in flight - and the late loser would clobber the newer result.
-	 *  Each request stamps its own number here; a write whose stamp is no longer
-	 *  the newest is dropped. */
-	pullRequestSequences?: Map<string, number>;
-	/** #6114: issue tickets per client so retiring a source cannot recycle one. */
-	lastPullRequestSequence?: number;
-	/** #1889: requests whose caller timed out and sent `$/cancelRequest`, but
-	 *  whose server-side request has not settled yet. Cancellation is advisory:
-	 *  a server may accept it and keep computing. A later pull for the same
-	 *  path/source must not be admitted until this promise settles, or repeated
-	 *  caller deadlines can still build an unbounded server queue. */
-	abandonedPullRequests?: Map<string, Promise<unknown>>;
-	/** #1104: per-path cache of the last `workspace/diagnostic` pull's resultId +
-	 *  diagnostics + content binding, so an `unchanged` report in a LATER pull can
-	 *  inherit the prior basis instead of the record site staying stuck at
-	 *  "unknown" forever. Keyed by normalized path; `uri` retains the server's
-	 *  exact spelling for echoing back in `previousResultIds`. */
-	readonly workspacePullResultCache: Map<
-		string,
-		{
-			uri: string;
-			resultId: string;
-			diagnostics: LSPDiagnostic[];
-			contentHash?: string;
-		}
-	>;
 	readonly openDocuments: Set<string>;
 	/**
 	 * #4764: the role the client registry declared for this server, so a
@@ -1642,17 +1536,6 @@ export interface LSPClientState {
 		message?: string;
 		revision: number;
 	};
-	/** #6073: the `serverStatus.revision` each stored answer was given under: a
-	 *  publish's when it was stored, a pull's when its request left. `undefined`
-	 *  when the server had announced nothing. Keyed by the stored answer itself (a
-	 *  `pushDiagnostics` value or one source's slice), so an answer that goes away
-	 *  takes its date with it and no answer dates another one. */
-	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
-	/** #6114: a clean answer belongs to the whole union, a finding to the
-	 * source that reported it. A push cannot renew either one's stamp. */
-	pullAnswerVersions?: WeakMap<LSPDiagnostic[], number>;
-	/** #6050: last analyzed document version, invalidated by its next publish. */
-	analyzedVersions?: Map<string, number>;
 	/**
 	 * #3310: whether this client's ONE-SHOT empty-first-publish hold has been
 	 * spent. Only ever set for a server the matrix measures as
@@ -1670,40 +1553,6 @@ export interface LSPClientState {
 	 * ({@link answerPhase}). A respawn is a new client and starts at 0.
 	 */
 	rulesGeneration?: number;
-	/**
-	 * #4786: per path, the phase ({@link answerPhase}) of the last NON-EMPTY
-	 * publication an auxiliary sent that went on to the store. Within that phase
-	 * an unversioned empty publication is refused
-	 * ({@link auxiliaryEmptyIsNotEvidence}). Dropped with the path's diagnostics
-	 * in {@link clearDiagnosticsForPath} (didOpen, didChange, didClose), so it holds at most
-	 * the paths the diagnostics store holds.
-	 */
-	nonEmptyAnswerPhases?: Map<string, string>;
-	/**
-	 * #5775: the paths whose findings this server pushed and has not withdrawn.
-	 * Set by a non-empty push receipt, deleted only when an empty push is
-	 * stored. Deliberately NOT dropped by {@link clearDiagnosticsForPath}: a
-	 * didChange clears the cached findings, but the server has not taken them
-	 * back, so a silent-on-clean server's silence after it still means "not
-	 * re-examined", never "clean". Holds at most the paths the server reported.
-	 */
-	unwithdrawnPushFindings?: Set<string>;
-	/**
-	 * #5131: per path, the bookkeeping that tells the client's OWN first-open
-	 * `workspace/didChangeWatchedFiles` apart from the server's answer. Set when
-	 * the open of a server that holds its echo queues the notice
-	 * (`holdsOwnNoticeEcho`);
-	 * `flushed` once the queue sent it as a batch naming this document alone
-	 * (any other batch voids the entry: it carries
-	 * news besides this document's own bytes); `sawNonEmpty` once a version-less
-	 * non-empty publish arrived for the document at the version it was opened
-	 * at. A version-less EMPTY publish that then arrives is the server
-	 * recompiling from disk on that notice, not an answer: it is held
-	 * ({@link holdEmptyEchoOfOwnNotice}). Dropped with the path's diagnostics in
-	 * {@link clearDiagnosticsForPath}, and by the next flush, so it holds at
-	 * most the paths opened since the last flush plus the one batch sent.
-	 */
-	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry or a
 	 *  built-in row that declares `echoesOwnNotice` (groovy, #5123): the only
 	 *  kinds whose first-open notice gets an {@link ownNoticeEchoes} entry.
@@ -2282,7 +2131,7 @@ export function diagnosticsVersionForPath(
 	normalizedPath: string,
 ): number {
 	if (!storedAnswerStands(state, normalizedPath)) return 0;
-	return state.diagnosticsVersionsByPath?.get(normalizedPath) ?? 0;
+	return state.evidence.diagnosticsVersionsByPath?.get(normalizedPath) ?? 0;
 }
 
 /**
@@ -2348,7 +2197,8 @@ function logTypeScriptPullSettle(
 	pullSettleSource: "pull" | "pull-warmup",
 ): void {
 	if (state.serverId !== "typescript") return;
-	const diagnostics = state.documentPullDiagnostics.get(normalizedPath) ?? [];
+	const diagnostics =
+		state.evidence.documentPullDiagnostics.get(normalizedPath) ?? [];
 	const elapsedSinceDidOpenMs = Math.max(
 		0,
 		Date.now() - (state.documentOpenedAt.get(normalizedPath) ?? Date.now()),
@@ -2361,7 +2211,8 @@ function logTypeScriptPullSettle(
 				.map(String),
 		),
 	].slice(0, 8);
-	const trackedVersion = state.diagnosticsVersionsByPath?.get(normalizedPath);
+	const trackedVersion =
+		state.evidence.diagnosticsVersionsByPath?.get(normalizedPath);
 	logLatency({
 		type: "phase",
 		phase: "lsp_typescript_diagnostic_sequence",
@@ -2873,7 +2724,8 @@ function auxiliaryEmptyIsNotEvidence(
 		// phase is non-empty or refused here, so a matching stamp means the
 		// stored or pending answer is that phase's finding.
 		const phase = answerPhase(state, filePath);
-		if (state.nonEmptyAnswerPhases?.get(filePath) !== phase) return false;
+		if (state.evidence.nonEmptyAnswerPhases?.get(filePath) !== phase)
+			return false;
 		countPublication(state, filePath);
 		emitBounded(
 			"lsp_publish_dropped_empty_after_finding",
@@ -2951,8 +2803,8 @@ function spendEmptyFirstPublishHold(
 		emptyFirstPublish !== "indexing" ||
 		state.emptyFirstPublishHoldSpent ||
 		diagnosticCount !== 0 ||
-		state.pushDiagnostics.has(normalizedPath) ||
-		state.pendingDiagnostics.has(normalizedPath)
+		state.evidence.pushDiagnostics.has(normalizedPath) ||
+		state.evidence.pendingDiagnostics.has(normalizedPath)
 	) {
 		return false;
 	}
@@ -3075,7 +2927,7 @@ export function setupIncomingHandlers(
 				trackMissingModules(state, normalizedPath, newDiags);
 			// #5775: every finding the server sends counts, stored or not.
 			if (newDiags.length > 0)
-				(state.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
+				noteUnwithdrawnPushFinding(state, normalizedPath);
 			if (
 				newDiags.length === 0 &&
 				auxiliaryEmptyIsNotEvidence(state, normalizedPath, docVersion)
@@ -3215,39 +3067,6 @@ export function setupIncomingHandlers(
 					},
 				});
 			};
-			// Record the document version these diagnostics were computed against
-			// (when the server reports it) so waitForDiagnostics can reject results
-			// that lag behind the latest didChange instead of serving them as fresh.
-			const recordDocVersion = (): void => {
-				// An unversioned publication proves no version: drop an earlier
-				// publication's entry so it cannot vouch for this answer.
-				if (docVersion !== undefined) {
-					state.diagnosticDocVersions.set(normalizedPath, docVersion);
-				} else {
-					state.diagnosticDocVersions.delete(normalizedPath);
-				}
-				recordBinding();
-			};
-			// #1095: bind the just-stored diagnostics to the content they were
-			// computed against. Only when the server reported a version AND we still
-			// hold the sent-content fingerprint for exactly that version — otherwise
-			// no contentHash is recorded, so the binding reads "unknown" and a
-			// version-less server behaves exactly as before. Runs at the same
-			// write-time moment as `pushDiagnostics.set` (superseded pushes are
-			// dropped before this via `isSupersededPush`, so a binding never lags the
-			// latest sent version).
-			const recordBinding = (): void => {
-				if (docVersion === undefined) {
-					state.diagnosticBindings.delete(normalizedPath);
-					return;
-				}
-				const sent = state.documentContentHashes.get(normalizedPath);
-				state.diagnosticBindings.set(normalizedPath, {
-					version: docVersion,
-					contentHash:
-						sent && sent.version === docVersion ? sent.hash : undefined,
-				});
-			};
 
 			// #4763: HOLD an empty publish that precedes `semgrep/rulesRefreshed`.
 			// Opengrep scans a just-opened document before its rules load
@@ -3268,8 +3087,8 @@ export function setupIncomingHandlers(
 				strategy.emptyUntilRulesRefreshed &&
 				!state.rulesGeneration &&
 				newDiags.length === 0 &&
-				!state.pushDiagnostics.has(normalizedPath) &&
-				!state.pendingDiagnostics.has(normalizedPath)
+				!state.evidence.pushDiagnostics.has(normalizedPath) &&
+				!state.evidence.pendingDiagnostics.has(normalizedPath)
 			) {
 				state.heldEmptyPublishes = (state.heldEmptyPublishes ?? 0) + 1;
 				countPublication(state, normalizedPath);
@@ -3322,7 +3141,8 @@ export function setupIncomingHandlers(
 			// its phase: a later unversioned empty in the same phase is refused
 			// (`auxiliaryEmptyIsNotEvidence`). Only an auxiliary is stamped.
 			if (newDiags.length > 0 && isAuxiliary({ role: state.serverRole })) {
-				(state.nonEmptyAnswerPhases ??= new Map()).set(
+				stampNonEmptyAnswerPhase(
+					state,
 					normalizedPath,
 					answerPhase(state, normalizedPath),
 				);
@@ -3332,7 +3152,7 @@ export function setupIncomingHandlers(
 			// Bypasses the debounce timer entirely — resolves waiting promises immediately.
 			if (
 				strategy.seedFirstPush &&
-				!state.pushDiagnostics.has(normalizedPath)
+				!state.evidence.pushDiagnostics.has(normalizedPath)
 			) {
 				// #3482 r2: a superseded answer is a scan that answered and is never
 				// stored; count it so the backlog binding is not left one short.
@@ -3344,19 +3164,8 @@ export function setupIncomingHandlers(
 				// (a #4764 retraction keeps its timer), so it is older: cancel it
 				// as a newer receipt does, or it overwrites this answer and the
 				// wait's pending-receipt rule defers to it.
-				const olderReceipt = state.pendingDiagnostics.get(normalizedPath);
-				if (olderReceipt) {
-					clearTimeout(olderReceipt.timer);
-					state.pendingDiagnostics.delete(normalizedPath);
-					countPublication(state, normalizedPath);
-				}
-				state.pushDiagnostics.set(normalizedPath, newDiags);
-				if (newDiags.length === 0)
-					state.unwithdrawnPushFindings?.delete(normalizedPath);
-				state.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
-				recordDocVersion();
-				bumpDiagnosticsVersion(state, normalizedPath);
-				noteStoredPublication(state, normalizedPath, docVersion === undefined);
+				dropPendingReceipt(state, normalizedPath);
+				storePushAnswer(state, normalizedPath, newDiags, docVersion);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// Immediate settle — no debounce wait to measure.
 				logSequence(true, "first-push", 0);
@@ -3365,18 +3174,14 @@ export function setupIncomingHandlers(
 			// A raw per-publication receipt, not itself a settle.
 			logSequence(false, "publication", 0);
 
-			const existingReceipt = state.pendingDiagnostics.get(normalizedPath);
-			if (existingReceipt) {
-				clearTimeout(existingReceipt.timer);
-				// #3482: the replaced receipt is a scan that answered and will never
-				// be stored; count it so the backlog is not left one short.
-				countPublication(state, normalizedPath);
-			}
+			// #3482: the replaced receipt is a scan that answered and will never
+			// be stored; count it so the backlog is not left one short.
+			dropPendingReceipt(state, normalizedPath);
 			// #6050: a new publish is a new check: the last notice is not about it.
-			state.analyzedVersions?.delete(normalizedPath);
+			forgetAnalyzedVersion(state, normalizedPath);
 
 			const timer = setTimeout(() => {
-				state.pendingDiagnostics.delete(normalizedPath);
+				takePendingReceipt(state, normalizedPath);
 				if (isSupersededPush()) {
 					countPublication(state, normalizedPath);
 					// #4782: a wait that deferred to this receipt decides again.
@@ -3402,19 +3207,13 @@ export function setupIncomingHandlers(
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
 				}
-				state.pushDiagnostics.set(normalizedPath, newDiags);
-				if (newDiags.length === 0)
-					state.unwithdrawnPushFindings?.delete(normalizedPath);
-				state.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
-				recordDocVersion();
-				bumpDiagnosticsVersion(state, normalizedPath);
-				noteStoredPublication(state, normalizedPath, docVersion === undefined);
+				storePushAnswer(state, normalizedPath, newDiags, docVersion);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// The real debounce wait, timed from THIS publish's own receipt.
 				logSequence(true, "quiet-window", Date.now() - publishReceivedAt);
 			}, strategy.debounceMs);
 
-			state.pendingDiagnostics.set(normalizedPath, {
+			armPendingReceipt(state, normalizedPath, {
 				timer,
 				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
 			});
@@ -3438,8 +3237,7 @@ export function setupIncomingHandlers(
 				const normalizedPath = normalizeMapKey(uriToPath(uri));
 				// A closed document has no version, so its late notice drops here too.
 				if (state.documentVersions.get(normalizedPath) !== analyzed) return;
-				state.analyzedVersions ??= new Map();
-				state.analyzedVersions.set(normalizedPath, analyzed);
+				noteAnalyzedVersion(state, normalizedPath, analyzed);
 				// An empty set stored before this notice answers a wait only now.
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 			},
@@ -3740,7 +3538,9 @@ export function setupIncomingHandlers(
 	};
 
 	state.connection.onRequest("workspace/diagnostic/refresh", async () => {
-		state.workspacePullResultCache.clear();
+		// The in-memory pull state, every open document's included (#1669 F3),
+		// and never the push state (#6012): see `clearPullStateOnRefresh`.
+		clearPullStateOnRefresh(state);
 		// #1669 review F1: clear every on-disk sweep cache this process has
 		// recorded a cwd for — `state.root` alone is a per-SERVER identity
 		// marker that a monorepo/multi-root project routinely nests BELOW the
@@ -3762,31 +3562,6 @@ export function setupIncomingHandlers(
 		// claimed as solved (see `clearAllWorkspaceDiagnosticsCaches`'s doc
 		// comment for the full shape).
 		clearWorkspaceDiagnosticsCacheAtAndAbove(state.root);
-		// #1669 review F3: a server-initiated "everything may be stale" signal
-		// must drop the per-document PULL state a normal resync drops
-		// (pullResultIds, documentPullDiagnostics, the per-source slices, the
-		// pull generation, ...) — dropping only `workspacePullResultCache` above
-		// left every open document's OTHER pull state intact, so the next pull
-		// would echo a disowned `previousResultId`, get back `kind: "unchanged"`,
-		// and re-confirm stale diagnostics under a fresh timestamp; nothing would
-		// ever re-pull on its own. This is cheap and always runs — every refresh
-		// in a burst gets its own, unlike the re-pull pool below.
-		//
-		// #6012: ONLY pull state. The refresh asks the client to RE-PULL; it says
-		// nothing about what the server published, and a server does not
-		// re-publish unchanged diagnostics. rust-analyzer sends this request a few
-		// ms after it publishes the cargo-check errors, so clearing push state
-		// here erased the errors it had just reported (a borrow error read
-		// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
-		// The publish path alone owns push state. The binding and the publication
-		// stamp are written by both paths (a full pull sets them too), so they go
-		// on every refresh, as they did before: a kept pair could describe the
-		// pull answer just dropped.
-		for (const normalizedPath of state.openDocuments) {
-			invalidatePullStateForPath(state, normalizedPath);
-			state.diagnosticBindings?.delete(normalizedPath);
-			state.diagnosticsVersionsByPath?.delete(normalizedPath);
-		}
 		// #1669 review N2: reply to the PROTOCOL request now — every clear
 		// above is synchronous and already complete, so there is nothing left
 		// this reply should wait on. The re-pull below is a background
@@ -4054,7 +3829,7 @@ function aggregatePullOutcomes(
 		// cache will see. A source that only reported `relatedDocuments` findings
 		// contributes nothing there, so fall back to its own count.
 		const unionCount =
-			state.documentPullDiagnostics.get(normalizedPath)?.length ?? 0;
+			state.evidence.documentPullDiagnostics.get(normalizedPath)?.length ?? 0;
 		return {
 			status: "found",
 			count: Math.max(unionCount, ...found.map((o) => o.count)),
@@ -4095,23 +3870,11 @@ function confirmPullAnswer(
 			allPullSourcesCurrent(state, normalizedPath)
 		: full?.length === 0;
 	const answer = complete
-		? state.documentPullDiagnostics.get(normalizedPath)
+		? state.evidence.documentPullDiagnostics.get(normalizedPath)
 		: full;
 	if (!answer || (!complete && answer.length === 0)) return;
 
-	bumpDiagnosticsVersion(state, normalizedPath);
-	// #1104: the generation check excluded any intervening resync.
-	state.diagnosticBindings.set(normalizedPath, {
-		contentHash: state.documentContentHashes.get(normalizedPath)?.hash,
-	});
-	state.pullAnswerVersions ??= new WeakMap();
-	state.pullAnswerVersions.set(answer, state.diagnosticsVersion);
-	// A later partial round can rebuild the union without replacing a finding.
-	if (!complete) return;
-	for (const slice of pullSourcesFor(state, normalizedPath).values()) {
-		if (slice.length > 0)
-			state.pullAnswerVersions.set(slice, state.diagnosticsVersion);
-	}
+	stampPullAnswer(state, normalizedPath, answer, complete);
 }
 
 /** {@link pullDiagnosticSource}: the call's abort ended the wait for the reply. */
@@ -4131,7 +3894,7 @@ async function pullDiagnosticSource(
 	// before the send claims and sends nothing.
 	if (abortSignal?.aborted) return { status: "unavailable" };
 	const normalizedPath = normalizeMapKey(filePath);
-	(state.documentPullRequestedPaths ??= new Set()).add(normalizedPath);
+	notePullRequested(state, normalizedPath);
 	// #1773: a budget at or below the usable floor cannot complete a real
 	// round trip. Skip the dispatch entirely — no `safeSendRequest` call, no
 	// generation/sequence claim — and say so with a distinct record, so
@@ -4169,10 +3932,10 @@ async function pullDiagnosticSource(
 	// issued per source, so echoing a syntax id on a semantic request asks the
 	// server to compare against a basis it never handed out.
 	const sourceKey = pullSourceKey(normalizedPath, identifier);
-	if (state.abandonedPullRequests?.has(sourceKey)) {
+	if (state.evidence.abandonedPullRequests?.has(sourceKey)) {
 		return { status: "unavailable" };
 	}
-	const previousResultId = state.pullResultIds.get(sourceKey);
+	const previousResultId = state.evidence.pullResultIds.get(sourceKey);
 	// #1667: the generation this pull was computed against. A resync landing
 	// while the request is in flight bumps it, and every write below is dropped
 	// rather than resurrecting state the resync cleared.
@@ -4253,12 +4016,8 @@ async function pullDiagnosticSource(
 		// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
 		// aging because the server had nothing new to say. One about a file this
 		// client holds no pulled answer for dates nothing.
-		const dateAnswer = (answered: string): void => {
-			if (!state.documentPullDiagnostics.has(answered)) return;
-			state.documentPullDiagnosticTimestamps.set(answered, now);
-			const answer = pulledAnswer(state, answered, identifier);
-			noteAnsweredUnder(state, answer, statusAtSend?.revision);
-		};
+		const dateAnswer = (answered: string): void =>
+			datePullAnswer(state, answered, identifier, now, statusAtSend?.revision);
 		// #1667: two ways this answer can already be obsolete, and neither may
 		// write. Report the round trip as unavailable - a superseded answer is not
 		// evidence the file is clean (#240).
@@ -4324,22 +4083,22 @@ async function pullDiagnosticSource(
 					).length;
 				} else {
 					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
-					storePullSourceDiagnostics(
+					// #1104: a related document's diagnostics were NOT computed against
+					// content we independently sent/fingerprinted (we never requested
+					// it directly) — its binding stays honestly "unknown" rather than
+					// borrowing the primary document's hash.
+					storeRelatedPullAnswer(
 						state,
 						relatedNormalized,
 						identifier,
 						relatedItems,
 					);
-					// #1104: a related document's diagnostics were NOT computed against
-					// content we independently sent/fingerprinted (we never requested
-					// it directly) — its binding stays honestly "unknown" rather than
-					// borrowing the primary document's hash.
-					state.diagnosticBindings.delete(relatedNormalized);
 					relatedCount += relatedItems.length;
 				}
 				dateAnswer(relatedNormalized);
 				if (related?.resultId !== undefined) {
-					state.pullResultIds.set(
+					recordPullResultId(
+						state,
 						pullSourceKey(relatedNormalized, identifier),
 						related.resultId,
 					);
@@ -4353,14 +4112,10 @@ async function pullDiagnosticSource(
 			full?.length ??
 			pullSourceDiagnostics(state, normalizedPath, identifier).length;
 		dateAnswer(normalizedPath);
-		if (report.resultId !== undefined) {
-			state.pullResultIds.set(sourceKey, report.resultId);
-		} else {
-			state.pullResultIds.delete(sourceKey);
-		}
+		recordPullResultId(state, sourceKey, report.resultId);
 
 		confirmPullAnswer(state, normalizedPath, full, round);
-		state.documentPullOutcome = "answered";
+		notePullAnswered(state);
 		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 		const totalCount = primaryCount + relatedCount;
 		return totalCount > 0
@@ -4617,11 +4372,7 @@ function recordPullFailure(
 		}
 		return;
 	}
-	if (
-		method === "textDocument/diagnostic" &&
-		state.documentPullOutcome !== "answered"
-	)
-		state.documentPullOutcome = "failed";
+	if (method === "textDocument/diagnostic") notePullFailed(state);
 	state.pullFailureHistory.push({
 		timestamp: Date.now(),
 		method,
@@ -4666,12 +4417,13 @@ export async function clientRequestWorkspaceDiagnostics(
 	// and sends nothing.
 	const abortSignal = getAmbientAbortSignal();
 	if (abortSignal?.aborted) return undefined;
-	if (state.abandonedPullRequests?.has(WORKSPACE_PULL_SCOPE)) return undefined;
+	if (state.evidence.abandonedPullRequests?.has(WORKSPACE_PULL_SCOPE))
+		return undefined;
 	// #1104: echo every resultId we hold from a PRIOR pull so the server can
 	// answer `kind: "unchanged"` for files it hasn't recomputed, instead of
 	// resending (and us re-hashing) every file on every sweep.
 	const previousResultIds = Array.from(
-		state.workspacePullResultCache.values(),
+		state.evidence.workspacePullResultCache.values(),
 	).map((entry) => ({ uri: entry.uri, value: entry.resultId }));
 	// #1773: same floor as `pullDiagnosticSource` — an exhausted budget here is
 	// the SAME clamp-then-dispatch defect via a second entry point. Observed
@@ -4769,7 +4521,8 @@ export async function clientRequestWorkspaceDiagnostics(
 				// the SAME resultId basis — an "unchanged" report never carries
 				// `items`, so without this a file the server confirmed unchanged
 				// would silently drop out of the sweep result entirely.
-				const prior = state.workspacePullResultCache.get(normalizedPath);
+				const prior =
+					state.evidence.workspacePullResultCache.get(normalizedPath);
 				if (!prior) {
 					// #1669 review F4: no earlier basis to inherit (e.g. right after a
 					// `workspace/diagnostic/refresh` cleared `workspacePullResultCache`)
@@ -4805,9 +4558,11 @@ export async function clientRequestWorkspaceDiagnostics(
 						out.push({
 							filePath,
 							diagnostics:
-								state.documentPullDiagnostics.get(normalizedPath) ?? [],
+								state.evidence.documentPullDiagnostics.get(normalizedPath) ??
+								[],
 							contentHash:
-								state.diagnosticBindings.get(normalizedPath)?.contentHash,
+								state.evidence.diagnosticBindings.get(normalizedPath)
+									?.contentHash,
 						});
 					} else if (outcome.status === "unavailable") {
 						// Genuinely unconfirmed — never fabricate a clean result. Recorded
@@ -4826,10 +4581,12 @@ export async function clientRequestWorkspaceDiagnostics(
 					continue;
 				}
 				if (item.resultId !== undefined) {
-					state.workspacePullResultCache.set(normalizedPath, {
-						...prior,
-						resultId: item.resultId,
-					});
+					renewWorkspacePullResultId(
+						state,
+						normalizedPath,
+						prior,
+						item.resultId,
+					);
 				}
 				out.push({
 					filePath,
@@ -4856,21 +4613,18 @@ export async function clientRequestWorkspaceDiagnostics(
 				sent !== undefined && sent.version === item.version
 					? sent.hash
 					: undefined;
-			if (item.resultId !== undefined) {
-				if (
-					state.workspacePullResultCache.size >= WORKSPACE_PULL_RESULT_CACHE_MAX
-				) {
-					state.workspacePullResultCache.clear();
-				}
-				state.workspacePullResultCache.set(normalizedPath, {
-					uri: item.uri,
-					resultId: item.resultId,
-					diagnostics,
-					contentHash,
-				});
-			} else {
-				state.workspacePullResultCache.delete(normalizedPath);
-			}
+			recordWorkspacePullResult(
+				state,
+				normalizedPath,
+				item.resultId !== undefined
+					? {
+							uri: item.uri,
+							resultId: item.resultId,
+							diagnostics,
+							contentHash,
+						}
+					: undefined,
+			);
 			out.push({ filePath, diagnostics, contentHash });
 		}
 		return out;
@@ -5005,11 +4759,11 @@ function storedVersionAwaitsAnalysis(
 ): boolean {
 	if (!getStrategy(state.serverId, state.launchVariant).emptyUntilAnalyzed)
 		return false;
-	const stored = state.diagnosticDocVersions?.get(normalizedPath);
+	const stored = state.evidence.diagnosticDocVersions?.get(normalizedPath);
 	return (
 		stored === undefined ||
-		state.analyzedVersions?.get(normalizedPath) !== stored ||
-		state.pendingDiagnostics.has(normalizedPath)
+		state.evidence.analyzedVersions?.get(normalizedPath) !== stored ||
+		state.evidence.pendingDiagnostics.has(normalizedPath)
 	);
 }
 
@@ -5021,15 +4775,15 @@ function storedAnswerStands(
 	state: LSPClientState,
 	normalizedPath: string,
 ): boolean {
-	const push = state.pushDiagnostics?.get(normalizedPath);
+	const push = state.evidence.pushDiagnostics?.get(normalizedPath);
 	return (
 		// #6110: a partial empty push cannot replace a requested pull.
 		(push !== undefined &&
-			(!state.documentPullRequestedPaths?.has(normalizedPath) ||
+			(!state.evidence.documentPullRequestedPaths?.has(normalizedPath) ||
 				push.length > 0 ||
 				state.workspaceDiagnosticsSupport.mode !== "pull" ||
 				getStrategy(state.serverId, state.launchVariant).seedFirstPush) &&
-			emptyAnswerStands(state, state.answeredUnder?.get(push)) &&
+			emptyAnswerStands(state, state.evidence.answeredUnder?.get(push)) &&
 			!storedVersionAwaitsAnalysis(state, normalizedPath)) ||
 		allPullSourcesCurrent(state, normalizedPath) ||
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0
@@ -5041,13 +4795,14 @@ function allPullSourcesCurrent(
 	state: LSPClientState,
 	normalizedPath: string,
 ): boolean {
-	const sources = state.documentPullDiagnosticsBySource?.get(normalizedPath);
+	const sources =
+		state.evidence.documentPullDiagnosticsBySource?.get(normalizedPath);
 	if (!sources?.size) return false;
 	return pullDiagnosticSources(state).every((id) => {
 		const answer = sources.get(id ?? BARE_PULL_SOURCE);
 		return (
 			answer !== undefined &&
-			emptyAnswerStands(state, state.answeredUnder?.get(answer))
+			emptyAnswerStands(state, state.evidence.answeredUnder?.get(answer))
 		);
 	});
 }
@@ -5080,7 +4835,7 @@ function hasPendingPublication(
 ): boolean {
 	if (!getStrategy(state.serverId, state.launchVariant).workDoneProgress)
 		return false;
-	return state.pendingDiagnostics.has(normalizedPath);
+	return state.evidence.pendingDiagnostics.has(normalizedPath);
 }
 
 /**
@@ -5342,7 +5097,8 @@ export async function clientWaitForDiagnostics(
 	// (server omits it) is treated as current so version-less servers are
 	// unaffected, and the timeout remains the backstop.
 	const isVersionStale = (): boolean => {
-		const cachedVersion = state.diagnosticDocVersions?.get(normalizedPath);
+		const cachedVersion =
+			state.evidence.diagnosticDocVersions?.get(normalizedPath);
 		if (cachedVersion === undefined) return false;
 		const currentVersion = state.documentVersions?.get(normalizedPath);
 		return currentVersion !== undefined && cachedVersion < currentVersion;
@@ -5357,18 +5113,18 @@ export async function clientWaitForDiagnostics(
 
 	// #6114: a pull can land between the caller's send and this wait. Without
 	// a caller baseline only a pull accepted during the wait is new.
-	const pullBaseline = minVersion ?? state.diagnosticsVersion;
+	const pullBaseline = minVersion ?? state.evidence.diagnosticsVersion;
 	const fresh = (answer: LSPDiagnostic[]) =>
-		(state.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
+		(state.evidence.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
 	const freshPullAnswer = (): LSPDiagnostic[] | undefined => {
-		const union = state.documentPullDiagnostics.get(normalizedPath);
+		const union = state.evidence.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return undefined;
 		if (union.length === 0)
 			return fresh(union) && allPullSourcesCurrent(state, normalizedPath)
 				? union
 				: undefined;
 		// A later empty slice rebuilds the union but leaves a sibling's finding intact.
-		for (const slice of state.documentPullDiagnosticsBySource
+		for (const slice of state.evidence.documentPullDiagnosticsBySource
 			?.get(normalizedPath)
 			?.values() ?? []) {
 			if (slice.length > 0 && fresh(slice)) return slice;
@@ -5378,7 +5134,7 @@ export async function clientWaitForDiagnostics(
 	// #4782: a later receipt in the quiet window must be read before the
 	// stored answer can settle a wait.
 	const laterReceiptPending = (): boolean =>
-		state.pendingDiagnostics.has(normalizedPath);
+		state.evidence.pendingDiagnostics.has(normalizedPath);
 	const settlePull = (startedAt: number): PushWaitOutcome => {
 		logTypeScriptPullSettle(
 			state,
@@ -5475,9 +5231,9 @@ export async function clientWaitForDiagnostics(
 		// registered source can make a previously complete answer partial.
 		const sawClean =
 			cleanGeneration === pullGenerationFor(state, normalizedPath) &&
-			(state.documentPullDiagnosticsBySource?.has(normalizedPath)
+			(state.evidence.documentPullDiagnosticsBySource?.has(normalizedPath)
 				? allPullSourcesCurrent(state, normalizedPath)
-				: state.documentPullDiagnostics.has(normalizedPath) &&
+				: state.evidence.documentPullDiagnostics.has(normalizedPath) &&
 					pullDiagnosticSources(state).length === 1);
 		// #6073: loading or a failed load was announced during the hold and nothing
 		// stored stands: the readiness gate above takes the next answer.
@@ -5522,7 +5278,7 @@ export async function clientWaitForDiagnostics(
 		(versionsMatch() &&
 			(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
 				(minVersion !== undefined &&
-					state.diagnosticDocVersions?.has(normalizedPath) === true) ||
+					state.evidence.diagnosticDocVersions?.has(normalizedPath) === true) ||
 				freshPullAnswer() !== undefined));
 
 	if (readyAtArm && !laterReceiptPending()) return "answered";
@@ -5537,8 +5293,8 @@ export async function clientWaitForDiagnostics(
 		return (
 			versionsMatch() &&
 			storedAnswerStands(state, normalizedPath) &&
-			(state.pushDiagnostics.has(normalizedPath) ||
-				!!state.documentPullDiagnostics.get(normalizedPath)?.length ||
+			(state.evidence.pushDiagnostics.has(normalizedPath) ||
+				!!state.evidence.documentPullDiagnostics.get(normalizedPath)?.length ||
 				freshPullAnswer() !== undefined)
 		);
 	};
@@ -5627,7 +5383,9 @@ export async function clientWaitForDiagnostics(
 				readinessBlockOf(state)?.reason === "server-load-failed" &&
 				!answerStored() &&
 				(options.pullOnly ||
-					!state.pendingDiagnostics.get(normalizedPath)?.hasEligibleFinding())
+					!state.evidence.pendingDiagnostics
+						.get(normalizedPath)
+						?.hasEligibleFinding())
 			)
 				finish("deadline-expired");
 		};
@@ -5640,7 +5398,7 @@ export async function clientWaitForDiagnostics(
 			// Adaptive debounce: use time since last push to compute remaining
 			// wait instead of always waiting the full debounce window.
 			const strategy = getStrategy(state.serverId, state.launchVariant);
-			const hit = state.pushDiagnosticTimestamps.get(normalizedPath);
+			const hit = state.evidence.pushDiagnosticTimestamps.get(normalizedPath);
 			const timeSincePush = hit ? Date.now() - hit : Infinity;
 			const remaining = Math.max(0, strategy.debounceMs - timeSincePush);
 
@@ -5680,7 +5438,7 @@ export async function clientWaitForDiagnostics(
 			const answered = answerCanSettle();
 			if (
 				!answered &&
-				state.pushDiagnostics.has(normalizedPath) &&
+				state.evidence.pushDiagnostics.has(normalizedPath) &&
 				!laterReceiptPending() &&
 				storedVersionAwaitsAnalysis(state, normalizedPath)
 			)
@@ -6356,8 +6114,7 @@ async function handleNotifyOpenOnce(
 	clearDiagnosticsForPath(state, normalizedPath); // always clear for initial open
 	// #3482: after the clear, which counts a dropped pre-open receipt. A
 	// reopened path keeps its counts: its closed lifetime's scans still land.
-	if (!state.expectedPublicationsBeyondSends?.has(normalizedPath))
-		state.publicationStoreCountsByPath?.delete(normalizedPath);
+	resetPublicationCountOnFirstOpen(state, normalizedPath);
 
 	// Send workspace notification first (like opencode does).
 	// Skipped in silent mode — cascade reads a file for diagnostics,
@@ -6909,7 +6666,7 @@ function enforceOpenDocumentCap(state: LSPClientState): void {
 		if (excess <= 0) break;
 		if (
 			state.notifyChangeQueues.has(victim) ||
-			state.pendingDiagnostics.has(victim)
+			state.evidence.pendingDiagnostics.has(victim)
 		)
 			continue;
 		excess -= 1;
@@ -6984,10 +6741,7 @@ async function closeDocumentOnce(
 	state.openDocumentUris?.delete(normalizedPath);
 	// #3482: the scans this lifetime expected still publish, after the close
 	// (counted as they are dropped) or after a reopen, so the counts span it.
-	state.expectedPublicationsBeyondSends?.set(
-		normalizedPath,
-		publicationCountsForPath(state, normalizedPath).sent,
-	);
+	carryExpectedPublicationsAcrossClose(state, normalizedPath);
 	state.documentVersions.delete(normalizedPath);
 	state.sentReadStamps.delete(normalizedPath);
 	state.documentOpenedAt.delete(normalizedPath);
@@ -7025,16 +6779,8 @@ async function closeDocumentOnce(
 	if (!retainFindings) clearDiagnosticsForPath(state, normalizedPath);
 	// #5737 round 2: a retained close keeps its findings but still advances the
 	// pull generation, so a pull in flight for this document cannot write over them.
-	else {
-		const pending = state.pendingDiagnostics?.get(normalizedPath);
-		if (pending) {
-			clearTimeout(pending.timer);
-			// The receipt is dropped with the close, but still counts as answered.
-			countPublication(state, normalizedPath);
-		}
-		state.pendingDiagnostics?.delete(normalizedPath);
-		bumpPullGeneration(state, normalizedPath);
-	}
+	// The receipt is dropped with the close, but still counts as answered.
+	else retainFindingsOnClose(state, normalizedPath);
 	// #2065 fix round 2 (reverts fix round 1 F4): `pullGenerations` is the
 	// eighth per-path map in this family, but it is deliberately NOT cleared
 	// here. `pullGenerationFor` defaults a missing entry to
@@ -7133,10 +6879,7 @@ async function clientShutdownOnce(
 	state.shutdownRequested = true;
 	state.isConnected = false;
 	state.isDestroyed = true;
-	for (const { timer } of state.pendingDiagnostics.values()) {
-		clearTimeout(timer);
-	}
-	state.pendingDiagnostics.clear();
+	cancelAllPendingReceipts(state);
 	state.pendingOpens.clear();
 	state.openDocuments.clear();
 	state.openDocumentUris?.clear();
@@ -8265,35 +8008,19 @@ export async function createLSPClient(options: {
 		connectionDisposed: false,
 		lastError: undefined,
 		connection,
-		pushDiagnostics: new Map(),
-		pushDiagnosticTimestamps: new Map(),
-		documentPullDiagnostics: new Map(),
-		documentPullDiagnosticTimestamps: new Map(),
+		evidence: createDiagnosticEvidence(),
 		pullFailureHistory: [],
-		pendingDiagnostics: new Map(),
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),
 		documentOpenedAt: new Map(),
 		diagnosticEmitter,
-		diagnosticsVersion: 0,
-		diagnosticsVersionsByPath: new Map(),
-		publicationStoreCountsByPath: new Map(),
-		expectedPublicationsBeyondSends: new Map(),
-		answerableSends: new Map(),
 		documentVersions: new Map(),
 		notifyChangeQueues: new Map(),
 		sentReadStamps: new Map(),
-		diagnosticDocVersions: new Map(),
 		documentContentHashes: new Map(),
 		incrementalTextRetainedEntries: 0,
 		incrementalTextBearingPaths: new Set(),
 		incrementalTextRetainedBytes: 0,
-		diagnosticBindings: new Map(),
-		pullResultIds: new Map(),
-		documentPullDiagnosticsBySource: new Map(),
-		pullGenerations: new Map(),
-		pullRequestSequences: new Map(),
-		workspacePullResultCache: new Map(),
 		openDocuments: new Set(),
 		// #4764: the declared role, so a config-load failure gates only an
 		// auxiliary scanner's empty publications.
@@ -8626,7 +8353,7 @@ export async function createLSPClient(options: {
 		},
 
 		getDiagnosticBinding(filePath) {
-			return state.diagnosticBindings.get(normalizeMapKey(filePath));
+			return state.evidence.diagnosticBindings.get(normalizeMapKey(filePath));
 		},
 
 		getDiagnosticsVersionForPath(filePath) {
@@ -8667,7 +8394,9 @@ export async function createLSPClient(options: {
 
 		hasUnwithdrawnPushFindings(filePath) {
 			return (
-				state.unwithdrawnPushFindings?.has(normalizeMapKey(filePath)) ?? false
+				state.evidence.unwithdrawnPushFindings?.has(
+					normalizeMapKey(filePath),
+				) ?? false
 			);
 		},
 
@@ -8682,15 +8411,15 @@ export async function createLSPClient(options: {
 				}
 			>();
 			const keys = new Set([
-				...state.pushDiagnostics.keys(),
-				...state.documentPullDiagnostics.keys(),
+				...state.evidence.pushDiagnostics.keys(),
+				...state.evidence.documentPullDiagnostics.keys(),
 			]);
 			for (const key of keys) {
 				if (!storedAnswerStands(state, key)) continue;
 				result.set(key, {
 					diags: getMergedDiagnosticsForPath(state, key),
 					ts: diagnosticsPublishedAtForPath(state, key) ?? 0,
-					binding: state.diagnosticBindings.get(key),
+					binding: state.evidence.diagnosticBindings.get(key),
 					// #5700: the open-document cap closed it; the server no longer
 					// re-checks it, so these are its last findings, not live ones.
 					...(state.closedDocuments?.has(key) && { closed: true }),
@@ -8702,8 +8431,8 @@ export async function createLSPClient(options: {
 		getTrackedDiagnosticPaths() {
 			return [
 				...new Set([
-					...state.pushDiagnostics.keys(),
-					...state.documentPullDiagnostics.keys(),
+					...state.evidence.pushDiagnostics.keys(),
+					...state.evidence.documentPullDiagnostics.keys(),
 				]),
 			];
 		},
@@ -8711,14 +8440,14 @@ export async function createLSPClient(options: {
 		pruneDiagnostics(predicate) {
 			let removed = 0;
 			const keys = new Set([
-				...state.pushDiagnostics.keys(),
-				...state.documentPullDiagnostics.keys(),
+				...state.evidence.pushDiagnostics.keys(),
+				...state.evidence.documentPullDiagnostics.keys(),
 			]);
 			for (const key of keys) {
 				// #6104: the clear below would cancel a newer publish that is still in
 				// its quiet window. That publish replaces this answer; a later prune
 				// decides about it.
-				if (state.pendingDiagnostics.has(key)) continue;
+				if (state.evidence.pendingDiagnostics.has(key)) continue;
 				const diags = getMergedDiagnosticsForPath(state, key);
 				const ts = diagnosticsPublishedAtForPath(state, key) ?? 0;
 				if (!predicate(key, ts, diags)) continue;
@@ -8731,8 +8460,8 @@ export async function createLSPClient(options: {
 		getWorkspaceDiagnosticsSupport() {
 			return {
 				...state.workspaceDiagnosticsSupport,
-				...(state.documentPullOutcome !== undefined && {
-					pullOutcome: state.documentPullOutcome,
+				...(state.evidence.documentPullOutcome !== undefined && {
+					pullOutcome: state.evidence.documentPullOutcome,
 				}),
 			};
 		},
@@ -8784,7 +8513,7 @@ export async function createLSPClient(options: {
 		},
 
 		get diagnosticsVersion() {
-			return state.diagnosticsVersion;
+			return state.evidence.diagnosticsVersion;
 		},
 
 		async waitForDiagnostics(

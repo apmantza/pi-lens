@@ -92,9 +92,12 @@ function unregister(state: LSPClientState, id = "pull"): void {
 /** What the publish handler does with a publish past its quiet window. */
 function publish(state: LSPClientState): void {
 	const key = normalizeMapKey(FILE);
-	state.pushDiagnostics.set(key, [FINDING as never]);
-	state.pushDiagnosticTimestamps.set(key, Date.now());
-	state.diagnosticsVersionsByPath.set(key, ++state.diagnosticsVersion);
+	state.evidence.pushDiagnostics.set(key, [FINDING as never]);
+	state.evidence.pushDiagnosticTimestamps.set(key, Date.now());
+	state.evidence.diagnosticsVersionsByPath.set(
+		key,
+		++state.evidence.diagnosticsVersion,
+	);
 	state.diagnosticEmitter.emit("diagnostics", key);
 }
 
@@ -407,7 +410,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
 		expect(seen.outcome).toBeDefined();
-		expect(state.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([FINDING]);
+		expect(state.evidence.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([
+			FINDING,
+		]);
 	});
 
 	// Recurrence (review r3, F7): nothing is stored after a failed pull, and the
@@ -446,7 +451,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		);
 
 		const known = [normalizeMapKey(FILE)];
-		expect([...state.documentPullDiagnosticTimestamps.keys()]).toEqual(known);
+		expect([...state.evidence.documentPullDiagnosticTimestamps.keys()]).toEqual(
+			known,
+		);
 	});
 
 	it("the pull after a dropped answer keeps the ambient abort captured at the start", async () => {
