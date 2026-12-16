@@ -638,6 +638,8 @@ const TRUST_SEAM_EXEMPT: Record<string, string> = {
 		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
 	"scripts/lib/lsp-fixture-workspace.mjs":
 		"fixture host adopting trust for its own process; its callers are pinned by tests/config/lsp-script-trust-census.test.ts",
+	"scripts/bench-discovery.mjs":
+		"benchmark host adopting trust for its own process through scripts/lib/lsp-fixture-workspace.mjs; never shipped and pi trust is not consulted",
 };
 
 describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {

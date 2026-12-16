@@ -493,11 +493,13 @@ describe("client results carry the analysed-this-root signal (#2154)", () => {
 			path.join(tmp, ".pi-lens.json"),
 			JSON.stringify({ trivy: { enabled: true } }),
 		);
+		// Config discovery caches a miss by directory mtime, which can share a tick with creation.
+		fs.utimesSync(tmp, 1, 1);
 		spawnMock.mockImplementation(
 			reportWriter("--output", JSON.stringify({ Results: [] })),
 		);
 		const parsed = await client.scan(tmp);
-		expect(parsed.analyzed).toBe(true);
+		expect(parsed.analyzed, parsed.summary).toBe(true);
 	});
 
 	it("marks the govulncheck result analysed only when it parsed the scan stream", async () => {
