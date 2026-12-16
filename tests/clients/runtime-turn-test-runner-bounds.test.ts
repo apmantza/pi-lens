@@ -1365,7 +1365,7 @@ describe("#2522 R2/R3 — a target that never fits the budget is retired, not ca
 	 * The retirement is persisted by the turn's OWN write, not by the batch
 	 * outcome. A `turn_end` fires its batch and returns; the session can end,
 	 * the batch can be superseded, or its `.then` can throw, and none of those
-	 * may cost the cap what it just measured. `writeTestFindings` applies
+	 * may cost the cap what it just measured. `commitTestRunRecord` applies
 	 * `retiredCarry` to every write in the block for exactly this reason.
 	 */
 	it("persists the retirement before the batch it fired has settled", async () => {
