@@ -1281,6 +1281,9 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #277: reads the clients/lsp/servers/ definition modules.
 			"tests/scripts/lsp-idle-eviction-promote.test.ts",
 			"tests/config/turn-state-partition-owner-sweep.test.ts",
+			// #6208: walks clients/, tools/, mcp/ and index.ts for test-run record
+			// writes outside clients/test-run-record.ts.
+			"tests/config/test-run-record-census.test.ts",
 			"tests/config/project-trust-seam-ratchet.test.ts",
 			"tests/config/pr-smoke-paths.test.ts",
 			"tests/tools/diagnostics-route-switch-matrix.test.ts",

@@ -361,10 +361,11 @@ describe("#6208 a clean publish settles against the live record", () => {
 		});
 	}
 
-	it("the MCP Stop-hook order: a result consumed right after the launch is not delivered twice", async () => {
+	it("the pilens_turn_end order: a result consumed right after the launch is not delivered twice", async () => {
 		// `clients/mcp/session.ts` runs `handleTurnEnd` (which launches the next
 		// batch) and then consumes the previous result in the same call, so the
-		// retire lands inside the batch on every Stop hook that has one.
+		// retire lands inside the batch. That is the `pilens_turn_end` tool; the
+		// Stop hook delivers once on master and does not reach this order.
 		const turn = await twoGenerations("no completed result");
 		const first = consumeTestFindings(
 			turn.cacheManager,
