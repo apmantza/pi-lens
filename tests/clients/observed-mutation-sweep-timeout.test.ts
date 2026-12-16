@@ -237,6 +237,62 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
+	it("names the window from the resume cursor, not from the head of the list", async () => {
+		// RECURRENCE GUARDED: #6213. After a parked pass the next window starts at
+		// the carried cursor and wraps; the record must name those files in that
+		// order, or it points a reader at files the pass never meant to reach.
+		const env = setupTestEnvironment("pi-lens-6213-cursor-");
+		try {
+			const tracked = ["a", "b", "c"].map((name) => {
+				const file = path.join(env.tmpDir, name + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(realStat as typeof fs.promises.stat);
+			delayInside(stat as never, 250);
+			const parked = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			expect(parked.reason).toBe("window-parked");
+			expect(_observedMutationStateForTests().sweepCursor).toBe(1);
+			stat.mockRestore();
+
+			await sinkReader.clearBusRows();
+			const wedged = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(realStat as typeof fs.promises.stat);
+			delayInside(wedged as never, 450);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 2,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			await Promise.all(wedged.mock.results.map((result) => result.value));
+			wedged.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = await skipRecords();
+			expect(String(record?.filePath).split(",")).toEqual([
+				tracked[1],
+				tracked[2],
+				tracked[0],
+			]);
+			// Nothing moved: the same window is measured again.
+			expect(_observedMutationStateForTests().sweepCursor).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("still carries a window-parked pass: the reached files commit and the next sweep resumes at the cursor", async () => {
 		// RECURRENCE GUARDED: #6213's fix commits nothing on a timeout; a fix that
 		// went on to drop a PARKED pass too would turn the review's probe P1 (the
