@@ -306,6 +306,47 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 		expect(fs.existsSync(legacy)).toBe(false);
 	});
 
+	// #6081 r5: own holds are one entry per hold. Keyed by target, the first
+	// op's exit dropped the entry of a later op that took over its aged hold,
+	// so a sync call then waited out its deadline against its own process
+	// (lock timeout) instead of refusing at once, as a count did on master.
+	it("still refuses a sync call while a later op holds the target it took over (#6081)", async () => {
+		const { target, gens } = tempTarget();
+		const holdOpen = async () => {
+			let release!: () => void;
+			let entered!: () => void;
+			const inside = new Promise<void>((resolve) => {
+				entered = resolve;
+			});
+			const done = withInstanceRegistryLock(
+				target,
+				() =>
+					new Promise<void>((resolve) => {
+						release = resolve;
+						entered();
+					}),
+			);
+			await inside;
+			return { release: () => release(), done };
+		};
+		const first = await holdOpen();
+		const aged = (Date.now() - 6_000) / 1000;
+		for (const name of fs.readdirSync(gens))
+			fs.utimesSync(path.join(gens, name), aged, aged);
+		fs.utimesSync(`${target}.lock`, aged, aged);
+		const second = await holdOpen();
+		first.release();
+		await first.done;
+		resetDegradationLedger();
+
+		expect(withInstanceRegistryLockSync(target, () => "entered")).toBe(
+			undefined,
+		);
+		expect(degradationKinds()).toEqual(["instance-registry-lock-own-hold"]);
+		second.release();
+		await second.done;
+	});
+
 	// #6081 r3: the sync wait became a do/while, so a spent quit deadline still
 	// makes one attempt. It must still retry while a peer holds the lock: a
 	// single attempt keeps the quit row of a pi whose peer released inside the

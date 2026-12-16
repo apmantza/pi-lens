@@ -1256,9 +1256,10 @@ function armExitRemoval(): void {
 /**
  * #6081 r3: an expired quit deadline does not keep the row. The lock still
  * makes one attempt, and the exit listener runs under this process's own
- * async hold (recorded as an own hold). A peer holding the lock (its
- * lock-timeout record), an unproven identity or a refused write keeps it,
- * each with its record. A rename the holder already queued in the libuv pool
+ * fresh async hold on `target` (recorded as an own hold); under any other
+ * hold it acquires as usual (r5). A peer holding the lock (its lock-timeout
+ * record), an unproven identity or a refused write keeps it, each with its
+ * record. A rename the holder already queued in the libuv pool
  * can still land after this removal (#6081 r4 F1, accepted).
  */
 function removeOwnEntryAtExit(

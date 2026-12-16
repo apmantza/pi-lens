@@ -32,6 +32,11 @@ function runQuit(
 		| "foreign-identity"
 		| "already-removed"
 		| "own-hold"
+		| "other-target"
+		| "aged-takeover"
+		| "aged-legacy"
+		| "not-top"
+		| "aged-free"
 		| "write-fails",
 ) {
 	const home = fs.mkdtempSync(
@@ -101,7 +106,7 @@ function runQuit(
 		if (${JSON.stringify(mode)} === 'peer') fs.writeFileSync(file+'.lock', process.ppid+' '+Date.now()+'\\n');
 		const started=Date.now();
 		let rowBeforeExit;
-		process.on('exit', () => console.log(JSON.stringify({ ms:Date.now()-started, spawns, identityCorrect, rowBeforeExit })));
+		process.on('exit', () => console.log(JSON.stringify({ ms:Date.now()-started, pid:process.pid, spawns, identityCorrect, rowBeforeExit })));
 		let release;
 		if (${JSON.stringify(mode)} === 'queued' || ${JSON.stringify(mode)} === 'queued-heartbeat') {
 			void queueRegistryMutation(()=>new Promise(resolve=>{release=resolve}));
@@ -110,20 +115,57 @@ function runQuit(
 			await Promise.resolve();
 		}
 		if (${JSON.stringify(mode)} === 'stalled') void queueRegistryMutation(()=>new Promise(()=>{}));
-		if (${JSON.stringify(mode)} === 'own-hold') {
+		const mode=${JSON.stringify(mode)};
+		// #6081 r5: a peer process holds or took over the exit's target.
+		const peered=['other-target','aged-takeover','aged-legacy','not-top'].includes(mode);
+		const held=peered || mode === 'own-hold' || mode === 'aged-free';
+		let heldFile=file;
+		if (mode === 'other-target') {
+			// The environment moves: the heartbeat holds the new path, while the
+			// exit listener keeps the path it armed with (CodeRabbit, c792ca98e).
+			process.env.PI_LENS_HOME=path.join(process.env.PI_LENS_HOME,'moved');
+			heldFile=path.join(process.env.PI_LENS_HOME,'instances.json');
+		}
+		if (held) {
 			// #6081 r3: the heartbeat's read of the registry never returns, so
 			// this process's own async op holds the registry lock at exit.
 			const readFile=fs.promises.readFile;
 			let entered;
 			const holding=new Promise(resolve=>{entered=resolve});
-			fs.promises.readFile=(...args)=>{ if (args[0]===file) { entered(); return new Promise(()=>{}); } return readFile.apply(fs.promises,args); };
+			fs.promises.readFile=(...args)=>{ if (args[0]===heldFile) { entered(); return new Promise(()=>{}); } return readFile.apply(fs.promises,args); };
 			void registry.updateHeartbeat();
 			await holding;
 			// The quit join's timer is unref'd and the held read is no handle:
 			// keep the loop alive until the join gives up, as pi's own handles do.
 			setTimeout(()=>{}, 80);
 		}
-		const deadline=Date.now()+(${JSON.stringify(mode)} === 'expired' ? -1 : ${JSON.stringify(mode)} === 'stalled' || ${JSON.stringify(mode)} === 'peer' || ${JSON.stringify(mode)} === 'own-hold' ? 50 : 500);
+		if (held && mode !== 'own-hold') {
+			// Aged: the clock moves 6 s past our hold, beyond the 5 s lease. A
+			// peer's files carry the moved clock, so they stay fresh.
+			const realNow=Date.now;
+			const skew=mode === 'aged-takeover' || mode === 'aged-legacy' || mode === 'aged-free' ? 6000 : 0;
+			const at=(realNow()+skew)/1000;
+			const stamp=(lock)=>{ fs.writeFileSync(lock, process.ppid+' '+(realNow()+skew)+'\\n'); fs.utimesSync(lock, at, at); };
+			if (mode === 'aged-takeover' || mode === 'not-top') {
+				// A current-version peer took over: a generation above ours.
+				const dir=file+'.locks';
+				const top=Math.max(...fs.readdirSync(dir).map(name=>Number(/^lock\\.(\\d+)$/.exec(name)?.[1] ?? 0)));
+				stamp(path.join(dir,'lock.'+(top+1)));
+			}
+			// Every peer holds the pre-#3476 lock file too.
+			if (peered) stamp(file+'.lock');
+			if (skew) Date.now=()=>realNow()+skew;
+		}
+		if (peered) {
+			// The peer commits its row while it holds the lock. An exit write
+			// without the lock reads before that commit and writes after it.
+			const readSync=fs.readFileSync, writeSync=fs.writeFileSync;
+			let committed=false;
+			const commit=()=>{ if (committed) return; committed=true; const data=JSON.parse(readSync(file,'utf8')); data.instances.push({...data.instances[0], pid:process.ppid, processStart:undefined}); writeSync(file, JSON.stringify(data)); };
+			process.prependListener('exit', ()=>{ fs.readFileSync=(...args)=>{ const out=readSync.apply(fs,args); if (args[0]===file) commit(); return out; }; syncBuiltinESMExports(); });
+			process.on('exit', commit);
+		}
+		const deadline=Date.now()+(mode === 'expired' ? -1 : mode === 'stalled' || mode === 'peer' || held ? 50 : 500);
 		registry.deregisterInstance({processExiting:true, deadlineAt:deadline});
 		if (release) release();
 		if (${JSON.stringify(mode)} === 'stalled') {
@@ -171,6 +213,7 @@ function runQuit(
 		rows,
 		ms: output.ms as number,
 		rowBeforeExit: output.rowBeforeExit as boolean | undefined,
+		pid: output.pid as number,
 	};
 }
 
@@ -242,7 +285,8 @@ it("allows natural exit after a stalled quit join and removes the row at exit (#
 // JS step. Before, the listener refused that hold and kept the row. r4 F2: a
 // rename that op already queued in the thread pool can still land after the
 // removal and bring the row back (an accepted residual), so the bypass leaves
-// its own record: a row that survives then still names its cause.
+// its own record: a row that survives then still names its cause. r5: the
+// bypass holds only for a fresh hold on this exact path, as here.
 it("removes the row at exit while its own heartbeat holds the registry lock (#6081)", () => {
 	const result = runQuit("warm", "own-hold");
 	expect(result.rowBeforeExit).toBe(true);
@@ -257,6 +301,51 @@ it("removes the row at exit while its own heartbeat holds the registry lock (#60
 			}),
 		}),
 	);
+});
+
+function ledgerKinds(home: string): unknown[] {
+	const sink = readNdjsonRows(path.join(home, "latency.log"));
+	expect(sink.skipped).toBe(0);
+	return sink.rows
+		.filter((row) => row.phase === "degradation_ledger")
+		.map((row) => (row.metadata as { kind?: unknown } | undefined)?.kind);
+}
+
+// #6081 r5 (CodeRabbit on c792ca98e): the exit bypass took any own async
+// hold as authority to write without the lock. A peer holding the exit's
+// target then lost the row it committed in between: the exit read before
+// that commit and replaced the file after it. Master refused that write.
+// Each case: the row stays, the lock timeout says why, the peer's row stays.
+it.each([
+	// The heartbeat holds the path the environment moved to; the exit
+	// removes from the path it armed with, which a peer holds.
+	"other-target",
+	// Our hold aged past the 5 s lease; a peer took both locks over.
+	"aged-takeover",
+	// Same, by a writer from before #3476, which takes only the lock file.
+	"aged-legacy",
+	// A generation above ours: a peer whose clock reads our hold as aged.
+	"not-top",
+] as const)("keeps the row and the peer's at exit under %s (#6081)", (mode) => {
+	const result = runQuit("warm", mode);
+	expect(result.rowBeforeExit).toBe(true);
+	expect(result.rows.map((row: { pid: number }) => row.pid).sort()).toEqual(
+		[result.pid, process.pid].sort(),
+	);
+	const kinds = ledgerKinds(result.home);
+	expect(kinds).toContain("instance-registry-lock-timeout");
+	expect(kinds).not.toContain("instance-registry-lock-own-hold");
+});
+
+// #6081 r5: an aged own hold with no peer is a stale lock like any other.
+// The exit takes it over and removes the row, rather than bypass it.
+it("removes the row at exit by taking over its own hold aged past the lease (#6081)", () => {
+	const result = runQuit("warm", "aged-free");
+	expect(result.rowBeforeExit).toBe(true);
+	expect(result.rows).toEqual([]);
+	const kinds = ledgerKinds(result.home);
+	expect(kinds).toContain("instance-registry-lock-stale-takeover");
+	expect(kinds).not.toContain("instance-registry-lock-own-hold");
 });
 
 // #6081 r3: a refused removal write was swallowed, so a kept row had no

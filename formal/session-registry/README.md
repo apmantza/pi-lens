@@ -293,7 +293,11 @@ run 49832077960). Before r3, `CleanQuit` covered only a quit inside the
 budget, so that path passed. As built (`ExitRemovesLate`), only a peer
 holding the lock through the deadline keeps the row, with its record. The
 model leaves out a rename already queued in the libuv pool, which still runs
-after the exit listener and can bring the row back (#6081 r4 F1).
+after the exit listener and can bring the row back (#6081 r4 F1). It also
+models one path and no lease: in the code only a fresh own hold on the exit's
+own path is bypassed (r5). A hold on another path, one past the 5 s lease or
+one below a peer's generation acquires as usual, so a peer there keeps the
+row with its lock timeout, as `peer` does here.
 Two ticks abstract the 500 ms quit budget. Child death confirmation and crash
 retention remain the instance-reaper model's concerns; mixed builds retain
 their existing callbacks and are outside this model.
