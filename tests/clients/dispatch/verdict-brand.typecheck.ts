@@ -13,13 +13,18 @@
 import {
 	cleanResult,
 	type Diagnostic,
+	faultSkip,
 	findingsResult,
 	type RunnerResult,
 	type RunnerVerdict,
 } from "../../../clients/dispatch/types.js";
 import {
+	checkCompleted,
+	checkUnchecked,
 	EMPTY_REPORT,
+	finishLaneRun,
 	finishParsedRun,
+	type LaneCheck,
 	type ParsedToolRun,
 	type ReportAnswer,
 	readReport,
@@ -149,4 +154,37 @@ export function rewrite(): void {
 	run.report = { kind: "nothing" };
 	// @ts-expect-error P25: even another owner-built reading
 	run.report = readReport("x", () => EMPTY_REPORT).report;
+}
+
+/**
+ * An in-process lane's check (#5258): completed only through `checkCompleted`,
+ * and an unchecked one carries a verdict that is never a clean file.
+ */
+export function laneChecks(): LaneCheck[] {
+	const S = "succeeded" as const;
+	return [
+		checkCompleted(),
+		checkUnchecked(faultSkip("did-not-run")),
+		checkUnchecked({ status: "skipped", diagnostics: [], semantic: "none" }),
+		checkUnchecked({ status: "deferred", diagnostics: [], semantic: "none" }),
+		// @ts-expect-error a literal cannot state a completed check
+		{ completed: true },
+		// @ts-expect-error a spread copy of the owner's check drops its brand
+		{ ...checkCompleted() },
+		// @ts-expect-error the clean verdict is no unchecked answer
+		checkUnchecked(cleanResult()),
+		// @ts-expect-error nor is a clean-shaped literal
+		checkUnchecked({ status: "succeeded", diagnostics: [], semantic: "none" }),
+		// @ts-expect-error nor a status through an alias
+		checkUnchecked({ status: S, diagnostics: [], semantic: "none" }),
+	];
+}
+
+/** The lane's answer is built by `finishLaneRun` alone, from a check. */
+export function laneAnswers(check: LaneCheck): RunnerVerdict[] {
+	return [
+		finishLaneRun({ check, findings: diagnostics }),
+		// @ts-expect-error a lane names its check; a boolean is no proof
+		finishLaneRun({ check: true, findings: diagnostics }),
+	];
 }

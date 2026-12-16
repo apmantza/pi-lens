@@ -194,7 +194,7 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:564bfb9e~3": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": LSP,
-	"clients/dispatch/runners/lsp.ts#lspRunner:85def516": LSP,
+	"clients/dispatch/runners/lsp.ts#lspRunner:5705caa2": LSP,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:564bfb9e":
 		PS,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e": CLIPPY,
