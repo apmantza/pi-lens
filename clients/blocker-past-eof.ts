@@ -5,7 +5,7 @@
  * #1664 wired `demotePastEofDiagnostics` into every surface that renders a
  * `WidgetDiagnostic` — widget-state, `lens_diagnostics` (`mode=all`/`full`),
  * and the TUI blocking-render loop. It deliberately deferred one surface:
- * `RuntimeCoordinator`'s `_pendingInlineBlockers` map (the "Unresolved from
+ * `BlockerLedger`'s `_pendingInlineBlockers` map (the "Unresolved from
  * this turn" blocker re-served at `turn_end`, `clients/runtime-turn.ts`).
  * That store's records (`InlineBlockerRecord`) never carried a `WidgetDiagnostic`
  * — just a rendered `summary` string — so the shared gate had nothing to run

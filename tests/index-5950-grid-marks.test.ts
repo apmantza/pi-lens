@@ -1,8 +1,9 @@
 /**
  * #5950 grid, row 6 (slice S0 of #5999): a blocker ended by a `false-positive`
- * mark (`lens_diagnostic_mark`, exit X3), spelled two ways: the STOP block's own
- * form (path, line, message; no rule, no tool) and the full identity
- * (`ts-weak-hash` from `tree-sitter`), plus two marks that match nothing.
+ * mark (`lens_diagnostic_mark`, exit X3), spelled three ways: the STOP block's
+ * own form (path, line, message; no rule, no tool), the session read's form
+ * (with the rule, no tool) and the full identity (`ts-weak-hash` from
+ * `tree-sitter`), plus two marks that match nothing.
  *
  * Each cell drives the BUILT extension in a real pi `AgentSession` (tier 2,
  * #4632), the model scripted at the provider boundary, and asserts what the
@@ -47,12 +48,22 @@ beforeAll(() => warmGuardedSession(fixture.root));
 /** The mark spelled as the STOP block shows the blocker: no rule, no tool. */
 const STOP_FORM = { line: BLOCKER.line, message: BLOCKER.message } as const;
 
-/** The mark spelled with the identity `lens_diagnostics` reports. */
+/** The mark spelled with the full identity, tool included. */
 const FULL_FORM = {
 	line: BLOCKER.line,
 	message: BLOCKER.message,
 	rule: BLOCKER.rule,
 	tool: BLOCKER.tool,
+} as const;
+
+/**
+ * The mark spelled as `lens_diagnostics source=session` shows the blocker:
+ * `L<n>: <message> [rule]`, so line, message and rule, with no tool.
+ */
+const SESSION_READ_FORM = {
+	line: BLOCKER.line,
+	message: BLOCKER.message,
+	rule: BLOCKER.rule,
 } as const;
 
 /** A rule the file does not hold, with the right line and message. */
@@ -129,6 +140,21 @@ describe("#5950 grid row 6: marks", () => {
 		"X3 marked in STOP form (path, line, message): every reader releases the blocker",
 		async () => {
 			const run = await markAndCheck("x3-stop", STOP_FORM);
+			expect(claimsMarked(run.answer)).toBe(true);
+			run.turns.forEach((out, i) => {
+				expectAgreement(out, "clear", `t${i + 2}: `);
+			});
+		},
+		GRID_TIMEOUT_MS,
+	);
+
+	// RECURRENCE GUARDED: #5967, the third displayed form: the session read
+	// shows the rule but not the tool. On master the gate honoured it and the
+	// widget did not.
+	it(
+		"X3 marked in the session read's form (line, message, rule): every reader releases the blocker",
+		async () => {
+			const run = await markAndCheck("x3-session-read", SESSION_READ_FORM);
 			expect(claimsMarked(run.answer)).toBe(true);
 			run.turns.forEach((out, i) => {
 				expectAgreement(out, "clear", `t${i + 2}: `);
