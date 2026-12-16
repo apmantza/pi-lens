@@ -1464,9 +1464,9 @@ export interface LSPClientState {
 			 *  version has arrived yet. Only then can a save overtake the change;
 			 *  a didOpen and its save answer right at once. A new send writes a
 			 *  new record. */
-			changeInFlight?: boolean | undefined;
+			changeUnanswered?: boolean | undefined;
 			/** #6218: a save held for a `didSaveOvertakesChange` server while
-			 *  {@link changeInFlight}. A new send or a close drops the record and it. */
+			 *  {@link changeUnanswered}. A new send or a close drops the record and it. */
 			heldSave?: { uri: string; content: string | undefined } | undefined;
 		}
 	>;
@@ -3126,7 +3126,7 @@ function recordSentContent(
 			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
 			// not part of the payload, so a rebuild without `savedHash` made the
 			// next saved touch of the same bytes send a second didSave.
-			// #6218 (verify r2 N1): `changeInFlight` and `heldSave` are the held-save
+			// #6218 (verify r2 N1): `changeUnanswered` and `heldSave` are the held-save
 			// record, not payload; a rebuild without them lost the held save or
 			// let the next save overtake the change still in flight.
 			state.documentContentHashes.set(oldestPath, {
@@ -3136,7 +3136,7 @@ function recordSentContent(
 				changedAtMs: binding.changedAtMs,
 				openedAtMs: binding.openedAtMs,
 				openedHash: binding.openedHash,
-				changeInFlight: binding.changeInFlight,
+				changeUnanswered: binding.changeUnanswered,
 				heldSave: binding.heldSave,
 			});
 			state.incrementalTextRetainedEntries = Math.max(
@@ -6857,7 +6857,7 @@ async function sendDidSave(
 	// gets the save once it has answered that change, never in the same breath:
 	// `releaseHeldSave` sends it on the first publish stamped with the record's
 	// version. The save is owed, not lost, so the caller reads it as sent.
-	if (covered?.changeInFlight === true) {
+	if (covered?.changeUnanswered === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
 		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
@@ -6929,7 +6929,7 @@ function releaseHeldSave(
 ): void {
 	const latest = state.documentContentHashes.get(normalizedPath);
 	if (latest === undefined || docVersion !== latest.version) return;
-	latest.changeInFlight = false;
+	latest.changeUnanswered = false;
 	const held = latest.heldSave;
 	if (held === undefined) return;
 	latest.heldSave = undefined;
@@ -7023,7 +7023,7 @@ async function sendDocumentChange(
 			sent?.version === documentVersion &&
 			getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
 		)
-			sent.changeInFlight = true;
+			sent.changeUnanswered = true;
 	}
 	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
 	// its didChange answer arrives only via didSave) is reached through the
