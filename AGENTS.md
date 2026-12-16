@@ -449,6 +449,7 @@ owner to call and extend even where its concern also appears under
 | Bounded in-memory caches | `clients/bounded-cache.ts` (`BoundedFifoMap`, `BoundedLruCache`, `BoundedSet`) | An unbounded module-level Map or Set beside a bounded container. |
 | Disk-change publication | `clients/disk-changes.ts` (`publishDiskChange`, `subscribeDiskChange`) | A change detector hand-wiring the consumers it remembers. |
 | Writer-route recording | `clients/mutation-bridge.ts` (`recordMutationOutcome`); `clients/writers.ts` (`WRITERS`) | A file-writing route that records nothing or through its own recorder. |
+| The turn-end test-run record (`test-runner-findings`) | `clients/test-run-record.ts` (`commitTestRunRecord`, `beginTurnDeferrals`) | A write of the record outside the owner (`tests/config/test-run-record-census.test.ts` refuses it). A snapshot spread through a publish is not a census hit; `tests/clients/runtime-turn-test-record-6208.test.ts` holds it. |
 
 ### Findings and verdicts
 
@@ -473,6 +474,7 @@ owner to call and extend even where its concern also appears under
 | LSP server role and traits | `clients/lsp/server-traits.ts` (`isAuxiliary`, `serverTraits`) | A comparison against the role literal, or a re-derived trait default. |
 | Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
+| Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `hasNewerLatePublication`, `clearPendingAuxiliaryPairIfSame`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
 
 ### Config and tools
 
@@ -525,10 +527,10 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
-- Tool-binary resolution for LSP launch: two competing ladders; the runner resolver and the LSP launch ladder with its own negative cache (audit-seams).
+- Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate reads whether the lane answered in the same dispatch group, not any ladder, and the direct-command negative cache rides the availability latch (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
 - Clean verdicts: competing claims; the CLI-runner exit-0 half is owned (`finishParsedRun`, the clean-exit census), but the in-process lanes (language server, tree-sitter, fact rules) and the scanners that read an absent report after a clean exit as nothing to report still decide clean locally (audit-seams).
-- Disk-change and writer-route fan-out: competing recorders; the classified chain's record of a call's own write (nine tool-result routes) stays apart from the writer recorder pending a maintainer verdict on its ranges, and spawned writers have no census (audit-seams, audit-writer-route).
+- Disk-change and writer-route fan-out: competing recorders; the classified chain still runs the fix-run capture, handled mark, own-write stamp and deferral for a call's own write (nine tool-result routes) beside the writer recorder, and spawned writers have no census (audit-seams, audit-writer-route).
 - Commit-gate verdict: the staged read does not cover the record (a commit that does not carry the blocked file, an error at an unchanged line, a line equal to HEAD's), so both stay; the inline records' view is the BlockerLedger's, and what is still open is the store move, session identity and scanner entries (compensating-audit).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
 - Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).

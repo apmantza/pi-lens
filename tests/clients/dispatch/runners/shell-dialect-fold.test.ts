@@ -10,23 +10,27 @@
  *
  * The five arms the PR body's table names:
  *
- * - builtin-bash-covered: `.sh` primary bash + tools → `covered-by-primary`.
- * - shuck-installed: `.zsh` primary shuck (bash's `.zsh` claim narrowed) +
- *   shuck on PATH → `covered-by-primary`.
+ * - builtin-bash-covered: `.sh` primary bash, its lane answered →
+ *   `covered-by-primary`.
+ * - shuck-installed: `.zsh` primary shuck (bash's `.zsh` claim narrowed),
+ *   its lane answered → `covered-by-primary`.
  * - custom-covers: `.zsh` primary a config-registered server whose
  *   `lsp.servers.<id>.covers` claims shellcheck (the stacked config PR's
  *   channel; shuck disabled so the custom entry selects) →
  *   `covered-by-primary`. This is the arm that fails if the config
  *   projection drops the field.
- * - shuck-absent: `.zsh` primary shuck, shuck NOT probeable → the covering
- *   lane cannot run, so no covers skip — the dialect gate skips, and the
- *   dispatch surface discloses `coverage-unavailable` (never a silent clean).
+ * - shuck-absent: `.zsh` primary shuck, its lane never answered → no covers
+ *   skip — the dialect gate skips, and the dispatch surface discloses
+ *   `coverage-unavailable` (never a silent clean).
  * - no-lsp: `no-lsp` set → the seam's kill switch; `.zsh` still skips
  *   dialect-unsupported, a shebang-less `.sh` still lints.
  *
- * The compile boundary (`safeSpawnAsync`) is mocked; everything above it —
- * config selection, covers facts, dialect resolution, dispatch assembly,
- * latency delivery — runs real. The `.zsh` fixtures carry zsh-only constructs
+ * The compile boundary (`safeSpawnAsync`) is mocked, and so is the language
+ * server behind the LSP service (`installLspService`): its touch answers, or
+ * never starts (#5410: a covered runner skips only when the lane answered
+ * earlier in its group). Everything above them — config selection, covers
+ * facts, dialect resolution, the lsp runner, dispatch assembly, latency
+ * delivery — runs real. The `.zsh` fixtures carry zsh-only constructs
  * the pre-fix runner mis-analyzed into error-severity findings (real-binary
  * probe quoted in the PR body).
  */
@@ -122,10 +126,26 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			initLspConfig?: boolean;
 			/** The dispatch request's runner ids (default: the shellcheck lane). */
 			runnerIds?: string[];
+			/**
+			 * Does the primary server's lane answer (#5410)? The group runs the
+			 * real lsp runner first, as the planner does. Default: it answers.
+			 */
+			laneAnswers?: boolean;
 			/** The file kind (default: shell). */
 			kind?: "shell" | "toml";
 		} = {},
 	): Promise<Record<string, unknown>> {
+		// The language server behind the lsp lane: it answers, or never starts.
+		// Installed before the dispatcher graph loads, as the seam requires.
+		const { installLspServiceDouble } =
+			await import("../../../support/lsp-service-seam.js");
+		await installLspServiceDouble({
+			supportsLSP: () => true,
+			touchFile: async () =>
+				options.laneAnswers === false
+					? undefined
+					: { diags: [], confirmation: "confirmed" },
+		});
 		const {
 			makeRunnerCtx,
 			dispatchForFile,
@@ -147,7 +167,12 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		clearLatencyReports();
 		const result = (await dispatchForFile(
 			ctx as never,
-			[{ mode: "all", runnerIds: options.runnerIds ?? ["shellcheck"] }],
+			[
+				{
+					mode: "all",
+					runnerIds: ["lsp", ...(options.runnerIds ?? ["shellcheck"])],
+				},
+			],
 			registry,
 			undefined,
 			{ dedupeCoverageNotice: false },
@@ -184,15 +209,11 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		}
 	});
 
-	it("shuck-installed arm: a .zsh skip discloses covered-by-primary (shuck on PATH)", async () => {
+	it("shuck-installed arm: a .zsh skip discloses covered-by-primary (shuck answered)", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			const out = await arm(env.tmpDir, "dotfiles/zshrc.zsh", SHEBANG_ZSH, {
-				present: {
-					shuck: true,
-					"bash-language-server": true,
-					shellcheck: true,
-				},
+				present: { shellcheck: true },
 			});
 			expect(out.latency).toMatchObject({
 				status: "skipped",
@@ -240,7 +261,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			);
 			const out = await arm(env.tmpDir, "dotfiles/zshrc.zsh", SHEBANG_ZSH, {
 				initLspConfig: true,
-				present: { "bash-language-server": false, shellcheck: true },
+				present: { shellcheck: true },
 			});
 			expect(out.latency).toMatchObject({
 				runnerId: "shellcheck",
@@ -264,9 +285,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 					claimSource: "declared",
 				},
 			});
-			// The declared claim gates on the server's OWN command now
-			// (#3968 F2): the probe below passes through the mock ctx's
-			// `hasTool`, never a process spawn.
+			// The declared server's lane answered (#5410): nothing spawns.
 			expect(safeSpawn).not.toHaveBeenCalled();
 		} finally {
 			env.cleanup();
@@ -315,19 +334,18 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 	// the real pipeline (`lsp.servers` → initLSPConfig → custom registration →
 	// dispatch). The naive discriminator (contributor round 1, eab4bcc12:
 	// `custom ? undefined : fact` for the LOOKUP only) fixed the no-claim
-	// direction; every arm here that pins claimSource or the own-command gate
-	// reds on that head and greens only on the provenance-scoped settlement.
+	// direction; every arm here that pins claimSource reds on that head and
+	// greens only on the provenance-scoped settlement. #5410: the claim gates
+	// on the custom server's lane answering, not on a probe of its command.
 
-	it("custom bash-collision arm, declared covers, own command PRESENT: claim honored, gated on the custom command, claimSource 'declared' (F2 attack arm)", async () => {
+	it("custom bash-collision arm, declared covers, custom server answered: claim honored, claimSource 'declared' (F2 attack arm)", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			// The reviewer's one-line hypothesis is attacked here: a
 			// `primary.custom && !primary.covers` discriminator leaves THIS
-			// arm misgated (its claim would ride the builtin fact's
-			// `bash-language-server` gate or carry none). The gate is the
-			// custom row's OWN command — present here while the builtin
-			// gate binary is deliberately absent, so an honored skip proves
-			// the gate consulted the custom command.
+			// arm misattributed (its claim would ride the builtin fact or carry
+			// none). The custom server's lane answered, so the declared claim
+			// is honored and names its source.
 			fs.mkdirSync(env.tmpDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(env.tmpDir, ".pi-lens.json"),
@@ -347,11 +365,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			);
 			const out = await arm(env.tmpDir, "dotfiles/zshrc.zsh", SHEBANG_ZSH, {
 				initLspConfig: true,
-				present: {
-					"my-shell-lsp": true,
-					"bash-language-server": false,
-					shellcheck: true,
-				},
+				present: { shellcheck: true },
 			});
 			expect(out.latency).toMatchObject({
 				runnerId: "shellcheck",
@@ -376,13 +390,13 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		}
 	});
 
-	it("custom bash-collision arm, declared covers, own command ABSENT: the claim is refused and the lane keeps running (claim drop direction)", async () => {
+	it("custom bash-collision arm, declared covers, custom server never answered: no covers skip (claim drop direction)", async () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
-			// The direction the settlement names: a custom covering lane whose
-			// own binary is not probeable cannot defer a runner — a gateless
-			// claim silently dropping coverage is exactly the F2 harm. The
-			// covers skip must not fire; the dialect gate still discloses.
+			// The direction the settlement names: a custom covering server that
+			// never answers (its command absent) cannot defer a runner — a claim
+			// silently dropping coverage is exactly the F2 harm. The covers skip
+			// must not fire; the dialect gate still discloses.
 			fs.mkdirSync(env.tmpDir, { recursive: true });
 			fs.writeFileSync(
 				path.join(env.tmpDir, ".pi-lens.json"),
@@ -402,11 +416,8 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			);
 			const out = await arm(env.tmpDir, "dotfiles/zshrc.zsh", SHEBANG_ZSH, {
 				initLspConfig: true,
-				present: {
-					"my-shell-lsp": false,
-					"bash-language-server": false,
-					shellcheck: true,
-				},
+				present: { shellcheck: true },
+				laneAnswers: false,
 			});
 			expect(out.latency).toMatchObject({
 				runnerId: "shellcheck",
@@ -493,7 +504,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 			);
 			const out = await arm(env.tmpDir, "dotfiles/zshrc.zsh", SHEBANG_ZSH, {
 				initLspConfig: true,
-				present: { shellcheck: true, "my-shell-lsp": true },
+				present: { shellcheck: true },
 			});
 			expect(out.latency).toMatchObject({
 				runnerId: "shellcheck",
@@ -511,11 +522,8 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			const out = await arm(env.tmpDir, "bare.zsh", BARE_ZSH, {
-				present: {
-					shuck: false,
-					"bash-language-server": false,
-					shellcheck: true,
-				},
+				present: { shellcheck: true },
+				laneAnswers: false,
 			});
 			expect(out.latency).toMatchObject({
 				status: "skipped",
@@ -553,7 +561,7 @@ describe("#3968 fold arms — dispatch-level delivery", () => {
 		const env = setupTestEnvironment("pi-lens-fold-");
 		try {
 			const out = await arm(env.tmpDir, "shebang.sh", SHEBANG_SH, {
-				present: { "bash-language-server": false },
+				laneAnswers: false,
 			});
 			expect(out.latency).toMatchObject({ status: "succeeded" });
 			// the lint spawn: the mocked process boundary's own call record; no

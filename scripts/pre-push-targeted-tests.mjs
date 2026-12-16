@@ -238,6 +238,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #3613 R2: walks clients/ for direct turn-state `sessions[` access outside
 	// CacheManager, so a production change must arm it.
 	"tests/config/turn-state-partition-owner-sweep.test.ts",
+	// #6208: walks clients/, tools/, mcp/ and index.ts for test-run record
+	// writes outside clients/test-run-record.ts.
+	"tests/config/test-run-record-census.test.ts",
 	"tests/config/project-trust-seam-ratchet.test.ts",
 	// #4291: walks clients/lsp for `.spawn(` call sites and requires each on
 	// PR_SMOKE_PATHS, so a production change that moves the call site must arm it.
@@ -252,6 +255,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #6167: walks clients/, tools/, mcp/ and index.ts for every CR literal
 	// outside `normalizeToLF`, so a new copy of the line-ending fold must arm it.
 	"tests/config/line-ending-owner-census.test.ts",
+	// #6206: walks clients/, tools/, mcp/ and index.ts for every import of the
+	// pending pair store, so a new direct write to it must arm the census.
+	"tests/config/pending-pair-store-write-census.test.ts",
 	// #2556: walks clients/, tools/, mcp/, index.ts AND tests/support/ for a
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.
