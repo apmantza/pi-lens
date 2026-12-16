@@ -219,12 +219,21 @@ function view(seeded: Seeded, field: string, p: string): string {
 	return `v:${String(value)}`;
 }
 
-function effectOf(before: string, after: string): Effect {
+/** The views of an entry that is gone: every key of the path, for
+ *  `pullResultIds` the bare key and the source key both. */
+const GONE = /^(?:has:false|weak:false|ids:false,false)$/;
+
+/**
+ * Any change that is neither a rise nor a full drop reads as `partial`, so a
+ * clear that drops only some of a path's keys cannot pass as a drop (#6259
+ * review CR2: a resync deleting only the bare `pullResultIds` key passed).
+ */
+function effectOf(before: string, after: string): Effect | "partial" {
 	if (before === after) return "keep";
 	const b = /^n:(-?\d+)$/.exec(before);
 	const a = /^n:(-?\d+)$/.exec(after);
 	if (b && a && Number(a[1]) > Number(b[1])) return "bump";
-	return "drop";
+	return GONE.test(after) ? "drop" : "partial";
 }
 
 function handler<T>(calls: unknown[][], method: string): T {
@@ -295,9 +304,9 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 				fields.map((f) => [f, [view(seeded, f, P), view(seeded, f, Q)]]),
 			);
 			await RUN[clear](seeded.state);
-			const got: Record<string, Effect> = {};
+			const got: Record<string, Effect | "partial"> = {};
 			const want: Record<string, Effect> = {};
-			const gotQ: Record<string, Effect> = {};
+			const gotQ: Record<string, Effect | "partial"> = {};
 			const wantQ: Record<string, Effect> = {};
 			for (const f of fields) {
 				const [bp, bq] = before.get(f) ?? ["", ""];
