@@ -1459,11 +1459,14 @@ export interface LSPClientState {
 			openedHash?: string | undefined;
 			text?: string;
 			lastLine?: LastLinePosition;
-			/** #6218: a publish stamped with this record's version arrived, so
-			 *  the server applied this send. A new send writes a new record. */
-			answered?: boolean | undefined;
-			/** #6218: a save held for a `didSaveOvertakesChange` server until
-			 *  {@link answered}. A new send or a close drops the record and it. */
+			/** #6218: set only for a `didSaveOvertakesChange` server: this
+			 *  record's send was a didChange, and no publish stamped with its
+			 *  version has arrived yet. Only then can a save overtake the change;
+			 *  a didOpen and its save answer right at once. A new send writes a
+			 *  new record. */
+			changeInFlight?: boolean | undefined;
+			/** #6218: a save held for a `didSaveOvertakesChange` server while
+			 *  {@link changeInFlight}. A new send or a close drops the record and it. */
 			heldSave?: { uri: string; content: string | undefined } | undefined;
 		}
 	>;
@@ -3123,8 +3126,9 @@ function recordSentContent(
 			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
 			// not part of the payload, so a rebuild without `savedHash` made the
 			// next saved touch of the same bytes send a second didSave.
-			// #6218 (verify r2 N1): `answered` and `heldSave` are the held-save
-			// record, not payload; a rebuild without them held the next save forever.
+			// #6218 (verify r2 N1): `changeInFlight` and `heldSave` are the held-save
+			// record, not payload; a rebuild without them lost the held save or
+			// let the next save overtake the change still in flight.
 			state.documentContentHashes.set(oldestPath, {
 				version: binding.version,
 				hash: binding.hash,
@@ -3132,7 +3136,7 @@ function recordSentContent(
 				changedAtMs: binding.changedAtMs,
 				openedAtMs: binding.openedAtMs,
 				openedHash: binding.openedHash,
-				answered: binding.answered,
+				changeInFlight: binding.changeInFlight,
 				heldSave: binding.heldSave,
 			});
 			state.incrementalTextRetainedEntries = Math.max(
@@ -6853,11 +6857,7 @@ async function sendDidSave(
 	// gets the save once it has answered that change, never in the same breath:
 	// `releaseHeldSave` sends it on the first publish stamped with the record's
 	// version. The save is owed, not lost, so the caller reads it as sent.
-	if (
-		covered &&
-		!covered.answered &&
-		getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
-	) {
+	if (covered?.changeInFlight === true) {
 		// The queue's owed-save call carries no text; the record's version is
 		// unchanged, so the text already held is these bytes.
 		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
@@ -6929,7 +6929,7 @@ function releaseHeldSave(
 ): void {
 	const latest = state.documentContentHashes.get(normalizedPath);
 	if (latest === undefined || docVersion !== latest.version) return;
-	latest.answered = true;
+	latest.changeInFlight = false;
 	const held = latest.heldSave;
 	if (held === undefined) return;
 	latest.heldSave = undefined;
@@ -7007,7 +7007,7 @@ async function sendDocumentChange(
 			contentChanges: buildContentChanges(state, normalizedPath, content),
 		},
 	);
-	if (changeSent)
+	if (changeSent) {
 		recordSentContent(
 			state,
 			normalizedPath,
@@ -7016,6 +7016,15 @@ async function sendDocumentChange(
 			coalescedCount,
 			contentHash,
 		);
+		// #6218: a `didSaveOvertakesChange` server's save waits until a publish
+		// of this change's version (`sendDidSave`, `releaseHeldSave`).
+		const sent = state.documentContentHashes.get(normalizedPath);
+		if (
+			sent?.version === documentVersion &&
+			getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
+		)
+			sent.changeInFlight = true;
+	}
 	// #6173 r2: no trait-driven auto-save here. A save-only server (fallow:
 	// its didChange answer arrives only via didSave) is reached through the
 	// ordinary `saved` gate above — its bare-number save options come from

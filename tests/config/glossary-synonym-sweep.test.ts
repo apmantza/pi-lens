@@ -2325,7 +2325,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// by the same wire field, declared once and read once.
 		// 39 -> 40 (#6218): a held save is released by the publish stamped with
 		// the sent document's existing `version` field, read once.
-		"clients/lsp/client.ts": 40,
+		// 40 -> 41 (#6222 r4): the didChange sender marks its own record in
+		// flight only when that record carries the version it sent.
+		"clients/lsp/client.ts": 41,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,

@@ -103,10 +103,14 @@ afterEach(() => {
 });
 
 describe("#6218: didSave waits for the answer to its change (didSaveOvertakesChange)", () => {
-	it("sends the save of each send only after a publish stamped with its version", async () => {
+	it("sends the save of a change only after a publish stamped with its version", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		expect(s.wire()).toEqual([["textDocument/didOpen", 0, null]]);
+		// A didOpen and its save answer right at once (`v0 10@247`, 4 of 4 raw).
+		expect(s.wire()).toEqual([
+			["textDocument/didOpen", 0, null],
+			["textDocument/didSave", null, SNAPSHOT],
+		]);
 		s.publish(0);
 		await s.touch(REAL);
 		// The reporter's order: the change goes out alone, and a publish stamped
@@ -137,13 +141,38 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	it("drops a held save once a newer send replaced the bytes it saves", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		// An unsaved send of newer bytes (a background touch) before any answer.
-		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
 		s.publish(0);
+		await s.touch(REAL);
+		// An unsaved send of newer bytes (a background touch) before any answer.
+		await handleNotifyOpen(
+			s.state,
+			FILE,
+			SNAPSHOT,
+			"fsharp",
+			false,
+			true,
+			false,
+		);
 		s.publish(1);
+		s.publish(2);
 		expect(s.wire().map(([method]) => method)).toEqual([
 			"textDocument/didOpen",
+			"textDocument/didSave",
 			"textDocument/didChange",
+			"textDocument/didChange",
+		]);
+	});
+
+	// Recurrence (r3 fold on #6222): the explicit `lens_diagnostics` query sends
+	// a didOpen and then a didSave with no didChange; the r2 hold engaged on the
+	// unanswered didOpen and the save never reached the wire.
+	it("sends a standalone save at once when no change is in flight", async () => {
+		const s = arm();
+		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
+		await handleNotifySave(s.state, FILE);
+		expect(s.wire()).toEqual([
+			["textDocument/didOpen", 0, null],
+			["textDocument/didSave", null, null],
 		]);
 	});
 
@@ -152,11 +181,13 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	// save with no `text` (a textless save makes it throw in SaveDocument).
 	it("keeps the held text when the queue's owed save re-holds it", async () => {
 		const s = arm();
+		await s.touch(SNAPSHOT);
+		s.publish(0);
 		await s.touch(REAL);
 		await handleNotifySave(s.state, FILE, true);
-		s.publish(0);
-		expect(s.wire()).toEqual([
-			["textDocument/didOpen", 0, null],
+		s.publish(1);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
 			["textDocument/didSave", null, REAL],
 		]);
 	});
@@ -174,16 +205,19 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	});
 
 	// Recurrence (verify r2 N1 on #6222): the eviction rewrite in
-	// `recordSentContent` rebuilt a document's record without `answered` once
-	// its text was evicted, so a standalone save for the version the server had
-	// already answered was held forever (wire empty).
-	it("sends a standalone save for an answered version after eviction past 128 documents", async () => {
+	// `recordSentContent` rebuilt a document's record without its held-save
+	// fields once its text was evicted; without the in-flight mark a standalone
+	// save overtakes the change it saves, the #6218 reorder.
+	it("still holds a standalone save behind a change in flight after eviction past 128 documents", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
 		s.publish(0);
+		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
 		await evictFileText(s);
 		vi.mocked(s.state.connection.sendNotification).mockClear();
 		await handleNotifySave(s.state, FILE);
+		expect(s.wire()).toEqual([]);
+		s.publish(1);
 		expect(s.wire()).toEqual([["textDocument/didSave", null, null]]);
 	});
 
