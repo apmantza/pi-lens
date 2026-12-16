@@ -279,9 +279,11 @@ of fixture tests, and a real red hidden among them reaches CI (#4308).
 
 Fold a review follow-up into the same PR when it shares the seam or files, is
 about one commit, and needs no maintainer decision. Description-class folds
-(PR body, changelog, a sentence in a doc or comment) are trailing commits that
-land on green with no verify. Small code folds carry a red-first test, and
-every code or test fold gets one verify by the same reviewer
+(the PR body, the changelog, a code comment, or doc text that states no rule)
+are trailing commits that land on green with no verify. Small code folds carry
+a red-first test, and every fold that changes code, tests, or a rule in
+`docs/pi-lens-*.md`, `docs/templates/` or AGENTS.md gets one verify by the
+same reviewer
 (`docs/pi-lens-merge-policy.md` "Round routing"). A MEDIUM or LOW that
 does not fold is an accepted residual: list it under `### Accepted residuals`,
 named `p3` with its severity and live population, and file nothing. File only p2 or

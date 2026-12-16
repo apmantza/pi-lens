@@ -495,7 +495,8 @@ unfilled `<...>` placeholder is incomplete.
   RED-ON-BASE evidence. The review starts without waiting, and a red found later
   returns to you as a fold. Exit 1 (a red) or 2 (a conflict) read at push
   time means fix it before the hand-back. When the red is not the change's, add
-  `not-caused: <RED-ON-BASE evidence>`.
+  `not-caused: <RED-ON-BASE evidence>`. Exit 64 (usage) or 70 (transport) means
+  the read reached no CI state: copy the line and add `pending: <run id>`.
 - **Platform.** Name the Windows cell, the shim assertion or the run id that
   exercised the path. If only CI will, say so (`exercised: CI Windows cell
   only`).
