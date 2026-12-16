@@ -58,8 +58,10 @@ import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
 	clearPendingAuxiliaryPairIfSame,
+	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
+	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -1940,6 +1942,175 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			)?.data;
 			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
 			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206, CodeRabbit Ea6Y_ on #6174): the turn-end drain
+	// consumed the pair of the blocker it delivered, so a later clean
+	// publish from the same primary had no pair to settle and the gate kept
+	// blocking (r14 verifier: pairs=0 rows=1 gateBlock=true after the clean
+	// publish). The delivered pair now stays, watermarked with the answer it
+	// delivered, until a newer answer settles it.
+	it("a clean publish after a delivered late primary blocker releases the commit gate (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-absorb-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			// Delivered, so no longer pending; kept for its release.
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// The production commit path: handleToolCall absorbs, then guards.
+			const commit = () =>
+				runHandlerExpectingNoThrow(() =>
+					handleToolCall({
+						event: {
+							toolName: "bash",
+							input: { command: "git commit -m probe" },
+						},
+						ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+						lensEnabled: true,
+						getFlag: (name: string) => name === "lens-guard",
+						dbg: () => {},
+						runtime,
+						cacheManager,
+						sessionId: "session-a",
+						ensureLSPConfigInitialized: async () => {},
+						updateLspStatus: () => {},
+					} as any),
+				);
+			// The answer it already delivered settles nothing: still blocked.
+			expect(((await commit()) as any)?.block).toBe(true);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Same bytes; the server checks again and publishes clean.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
+			);
+			expect(((await commit()) as any)?.block).not.toBe(true);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence: as above, read by the other consumer. The clean publish
+	// lands between the next turn end's absorb (which still reads the
+	// delivered error) and its drain.
+	it("a clean publish after a delivered late primary blocker releases the gate at the next turn-end drain (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-drain-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			let cleanAt: number | undefined;
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (cleanAt !== undefined && probeCalls === 4) {
+					return new Map([["rust", { diags: [], publishedAt: cleanAt }]]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: errorAt }],
+				]);
+			});
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(2);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			cleanAt = Date.now();
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(4);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206): the delivered pair is kept only while it guards a
+	// blocker, and only within the waiting pair's budget. A warning-only
+	// answer has nothing for a later publish to release; a kept pair that
+	// outlives its re-arm ceiling drops and leaves the row latched until the
+	// next edit (fail closed, never a false clean).
+	it("a delivered late primary pair is kept only for a blocker, within its re-arm budget (#6206 Y_ bound)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-bound-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						["rust", { diags: lateWarning(), publishedAt: Date.now() }],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+
+			// A blocker with a warning beside it: the advisory part carries the
+			// warning, and the pair is kept once that part is delivered.
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{
+								diags: [...lateError(), ...lateWarning()],
+								publishedAt: errorAt,
+							},
+						],
+					]),
+			);
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
+				runtime.beginTurn();
+				await handleTurnEnd(deps);
+			}
+			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
 		} finally {
 			env.cleanup();
 		}

@@ -820,7 +820,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/lsp/launch.ts": 2,
 		// 0 -> 1 (#6094): peekPendingLatePrimaryCoverage selects the primary
 		// pairs, an `Array.prototype.filter`, not a delivery filter.
-		"clients/lsp/pending-aux-coverage.ts": 1,
+		// 1 -> 2 (#6206): peekLatePrimaryPairsToSettle selects them too, kept
+		// delivered pairs included; the same `Array.prototype.filter`.
+		"clients/lsp/pending-aux-coverage.ts": 2,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
 		"clients/lsp/server-launch.ts": 1,
 		"clients/lsp/server-roots.ts": 2,
