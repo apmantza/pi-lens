@@ -807,7 +807,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `dropExcludedServers` (`clients/dispatch/auxiliary-lsp.ts`).
 		// 50 -> 51 (#5775): the with-auxiliary clean-confirm gate selects the
 		// primaries the touch has no answer from.
-		"clients/lsp/index.ts": 51,
+		// 51 -> 52 (#6094): the progress-primary selection over spawned
+		// clients, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/index.ts": 52,
 		"clients/lsp/inferred-project.ts": 2,
 		"clients/lsp/jvm-runtime.ts": 3,
 		"clients/lsp/language.ts": 1,
@@ -816,6 +818,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 1 -> 2 (#5694): `parseNpmCmdShim` drops a shim's blank lines, an
 		// `Array.prototype.filter` call, not a delivery filter.
 		"clients/lsp/launch.ts": 2,
+		// 0 -> 1 (#6094): peekPendingLatePrimaryCoverage selects the primary
+		// pairs, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/pending-aux-coverage.ts": 1,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
 		"clients/lsp/server-launch.ts": 1,
 		"clients/lsp/server-roots.ts": 2,
@@ -948,7 +953,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 33 -> 34 (#5055): the unresolved-reference advisory bucket selects its
 		// runs with one `Array.prototype.filter`, like the binding and budget buckets.
 		// 34 -> 35 (#5257): the empty-batch clear list filters on `isCompletedPassResult`.
-		"clients/runtime-turn.ts": 35,
+		// 35 -> 36 (#6094 r3): the late-primary advisory bucket filters
+		// its blocking survivors with one `Array.prototype.filter`.
+		"clients/runtime-turn.ts": 36,
 		"clients/safe-spawn.ts": 5,
 		"clients/scratch-tree-policy.ts": 2,
 		"clients/session-repository.ts": 1,
@@ -1724,7 +1731,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the tool declares, in its condition and its return.
 		// 22 -> 23 (#5553): `namedWriterPaths` resolves the `path` field of an
 		// unclassified foreign tool the net arms for.
-		"clients/runtime-tool-call.ts": 21,
+		// 21 -> 22 (#6094 r3): the commit-gate absorb scope resolves
+		// targets with `path.resolve` beside the committing checkout.
+		"clients/runtime-tool-call.ts": 22,
 		// 22 -> 20 (#3650): the tool_result path read is routed through
 		// readToolResultPathField; the open-coded input.path cast is gone.
 		// 19 -> 18 (#4576): the tool_result path resolves through

@@ -349,6 +349,7 @@ const lspRunner: RunnerDefinition = {
 						// warm-up) keep `saved` unset and send no save.
 						saved: true,
 						readStamp,
+						sessionId: ctx.sessionId,
 					});
 			// #6105: the touch declined the file and asked no server, so its empty
 			// list is no answer. The skip states its own cause: no server failed.

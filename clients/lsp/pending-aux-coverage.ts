@@ -82,10 +82,32 @@ export function readLateAuxRearmTtlMs(): number {
 	);
 }
 
+/**
+ * #6094: which population a pending pair belongs to. `"auxiliary"` is the
+ * #2001 population (the default, so every existing mark keeps its meaning);
+ * `"primary"` is a language server whose empty answer was provisional
+ * (progress active, or a `workDoneProgress` trait server's clean answer
+ * that a later flycheck publish may supersede). Both populations drain
+ * through the ONE turn-end loop and are absorbed by the ONE commit-gate
+ * absorb for primary pairs; the role only routes delivery wording and
+ * whether the findings record a blocker.
+ */
+export type PendingLateRole = "auxiliary" | "primary";
+
 export interface PendingAuxCoverageEntry {
 	/** Original-spelling file path (display form; keys are normalized internally). */
 	filePath: string;
 	serverId: string;
+	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
+	role?: PendingLateRole;
+	/**
+	 * #6094 CR: the producing session (pi session id, the form turn-end
+	 * snapshots filter by). A primary pair is delivered and recorded for
+	 * this session, never for whichever session's turn end drains first.
+	 * Absent on pre-fix marks and on auxiliary scans (whose producers pass
+	 * none); consumers fall back to their own session then.
+	 */
+	sessionId?: string;
 	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
@@ -224,8 +246,21 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
  */
 let capEvictedCount = 0;
 
-function pairKey(filePath: string, serverId: string): string {
-	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}`;
+/**
+ * #6094 r4 (EHS3J): the identity axis. A primary pair is owned by its
+ * producing session, so the key partitions by that session whenever the
+ * producer supplies one; two sessions collecting the same file/server
+ * before the late answer keep separate entries (own baseline, backlog,
+ * and re-arm budget) instead of the later mark overwriting the earlier
+ * session's ownership. Auxiliary marks carry no session and keep the
+ * legacy empty partition, so their behaviour is unchanged.
+ */
+function pairKey(
+	filePath: string,
+	serverId: string,
+	sessionId?: string,
+): string {
+	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}\u0000${sessionId ?? ""}`;
 }
 
 /**
@@ -248,9 +283,11 @@ export function markPendingAuxiliaryCoverage(
 	rearmedAtMs?: number,
 	rearmCount?: number,
 	backlog?: AuxPublicationBacklog,
+	role?: PendingLateRole,
+	sessionId?: string,
 ): void {
 	for (const serverId of serverIds) {
-		const key = pairKey(filePath, serverId);
+		const key = pairKey(filePath, serverId, sessionId);
 		const existing = pending.get(key);
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
@@ -263,10 +300,23 @@ export function markPendingAuxiliaryCoverage(
 			pending.set(
 				key,
 				rearmedAtMs === undefined
-					? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+					? {
+							filePath,
+							serverId,
+							markedAtMs,
+							...((role ?? existing.role)
+								? { role: role ?? existing.role }
+								: {}),
+							...((sessionId ?? existing.sessionId)
+								? { sessionId: sessionId ?? existing.sessionId }
+								: {}),
+							...(backlog && { backlog }),
+						}
 					: {
 							filePath,
 							serverId,
+							...(existing.role ? { role: existing.role } : {}),
+							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -278,10 +328,19 @@ export function markPendingAuxiliaryCoverage(
 		const evicted = pending.set(
 			key,
 			rearmedAtMs === undefined
-				? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+				? {
+						filePath,
+						serverId,
+						markedAtMs,
+						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
+						...(backlog && { backlog }),
+					}
 				: {
 						filePath,
 						serverId,
+						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
@@ -301,8 +360,18 @@ export function markPendingAuxiliaryCoverage(
 export function rearmPendingAuxiliaryCoverage(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number = Date.now(),
-): void {
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	// CR ETUrf: same object-identity rule as restore and clear — a producer
+	// re-mark during the drain's probe await (or before a #3813 hold settles)
+	// created a distinct replacement at this key. Keep the replacement intact
+	// instead of charging the drained pair's rearmCount onto it.
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return false;
 	const nextCount = (pair.rearmCount ?? 0) + 1;
+	// CR: role and producing session travel with the pair across the drain;
+	// a drained primary pair re-armed without them read as an auxiliary pair
+	// of no session.
 	markPendingAuxiliaryCoverage(
 		pair.filePath,
 		[pair.serverId],
@@ -310,7 +379,42 @@ export function rearmPendingAuxiliaryCoverage(
 		rearmedAtMs,
 		nextCount,
 		pair.backlog,
+		pair.role,
+		pair.sessionId,
 	);
+	return true;
+}
+
+/**
+ * #6094 producer form for a primary pair: a language server whose clean
+ * answer was provisional (progress active under its `workDoneProgress`
+ * trait, or that trait server's clean answer a later check publish may
+ * supersede). Same store, same baseline rules as the auxiliary form —
+ * only the role differs, so the turn-end drain and the commit-gate absorb
+ * read one population.
+ */
+export function markPendingLatePrimaryCoverage(
+	filePath: string,
+	serverIds: readonly string[],
+	markedAtMs: number = Date.now(),
+	backlog?: AuxPublicationBacklog,
+	sessionId?: string,
+): void {
+	markPendingAuxiliaryCoverage(
+		filePath,
+		serverIds,
+		markedAtMs,
+		undefined,
+		undefined,
+		backlog,
+		"primary",
+		sessionId,
+	);
+}
+
+/** #6094: the pending primary pairs, without draining (the commit-gate absorb peeks; turn end still owns delivery). */
+export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
+	return [...pending.values()].filter((pair) => pair.role === "primary");
 }
 
 /**
@@ -338,6 +442,48 @@ export function clearPendingAuxiliaryCoverage(
 	serverId: string,
 ): void {
 	pending.delete(pairKey(filePath, serverId));
+}
+
+/**
+ * CR ETUrL: remove the pair only when the stored entry is still the exact
+ * object the caller judged (object identity, matching
+ * {@link restorePendingAuxiliaryPair} and {@link rearmPendingAuxiliaryCoverage}).
+ * A producer re-mark during the caller's await allocates a new object — even
+ * within the same millisecond — so comparing `markedAtMs` by value would
+ * delete that newer pair and lose its late answer.
+ *
+ * @returns whether an entry was removed.
+ */
+export function clearPendingAuxiliaryPairIfSame(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
+	return pending.delete(key);
+}
+
+/**
+ * #6094 r4 (EHS3S): put a drained pair back verbatim — same entry, same
+ * `rearmCount`, same TTL anchor. This is the foreign turn end's form: it
+ * drained the pair only because the drain takes the whole store, and it
+ * must neither spend the producing session's re-arm budget nor move its
+ * TTL; only the owner's own probes consume those. Retirement stays with
+ * the owner's turn end (or the session reset).
+ */
+export function restorePendingAuxiliaryPair(
+	pair: PendingAuxCoverageEntry,
+): void {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	// CR fn: the producing session may have re-marked a NEWER pair for this
+	// key while the draining turn awaited its probe. Restoring the drained
+	// snapshot over it would resurrect the old baseline and re-arm count
+	// (the same hazard `clearPendingAuxiliaryPairIfSame` guards on the
+	// clear path). Restore only when the key holds no replacement.
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return;
+	pending.delete(key);
+	const evicted = pending.set(key, pair);
+	capEvictedCount += evicted.length;
 }
 
 /**

@@ -1155,6 +1155,11 @@ async function collectDiagnosticsForFile(
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
 			...(explicitQuery && { explicitQuery }),
+			// #6094 r5: every route waits out a trait primary's
+			// progress-begin window inside its wait budget (#6094 r4);
+			// the #5306 `explicitQuery` wait floor above stays
+			// single-file only, so a batch `waitMs` never widens its touch.
+			waitOutProgressBeginWindow: true,
 			source: "lsp_diagnostics",
 			clientScope: serverScope,
 			excludeServerIds,

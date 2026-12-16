@@ -701,6 +701,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/kill-process-tree-real-child.test.ts",
 	// #4119: real Lake/elan process plus a pushed Lean diagnostic; phase after
 	// lsp-spawn-heavy to satisfy the flake-shape serialized-wall-clock admission.
+	// #6094: the progress/publish order arrives over a real fixture-server stdio stream; the same handshake contention class as its lane siblings.
+	"tests/clients/lsp/late-primary-findings.test.ts",
 	"tests/clients/lsp/lean-real-smoke.test.ts",
 	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
 	"tests/clients/lsp/navigation-timeout.integration.test.ts",

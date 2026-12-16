@@ -82,6 +82,7 @@ import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
 	captureAuxPublicationBacklog,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
@@ -824,6 +825,11 @@ export interface LSPTouchFileOptions {
 	 */
 	readStamp?: number | undefined;
 	/**
+	 * #6094 CR: the producing pi session for a late-primary pair this touch
+	 * marks, so turn end delivers and records it for that session.
+	 */
+	sessionId?: string | undefined;
+	/**
 	 * #645: per-sweep gate (see `createSweepIndexGate`/`SweepIndexGate`) that
 	 * lets a `workspaceIndexing`-strategy server (e.g. marksman) pay its full
 	 * `aggregateWaitMs` wait only once per `runWorkspaceDiagnostics` sweep
@@ -862,11 +868,26 @@ export interface LSPTouchFileOptions {
 	 * strategyWait)`, capped at `RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs`.
 	 * A cap below the aggregate does not shorten it: a push-only `silentOnClean`
 	 * server (lua) that publishes after a short cap would otherwise read as
-	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s
-	 * single-file route sets it: per-edit, dispatch, batch and sweep touches keep
-	 * their budgets.
+	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s single-file route
+	 * sets it: per-edit, dispatch, batch and sweep touches keep their
+	 * budgets (#5306: a batch query's `waitMs` never widens its touch).
 	 */
 	explicitQuery?: boolean;
+	/**
+	 * #6094 r5: this touch is a diagnostic query that asked for an answer
+	 * now, so when an empty answer lands inside a trait primary's
+	 * progress-begin window the touch waits out the window remainder
+	 * (bounded by what is left of `maxClientWaitMs`, counted from the touch
+	 * start, when set) before the verdict is taken,
+	 * instead of reading the warm empty answer as timed out. Kept separate
+	 * from `explicitQuery`: that flag also floors the per-server wait at
+	 * the caller's `waitMs` (#5306), which only the single-file route may
+	 * do, while every route of `tools/lsp-diagnostics.ts` needs the window
+	 * wait-out. Per-edit and dispatch touches leave it unset and keep the
+	 * no-inline-wait warm rule. An `explicitQuery` touch waits the window
+	 * out too.
+	 */
+	waitOutProgressBeginWindow?: boolean;
 	/**
 	 * #799: which `warmupOverride` attempt this touch is (1 = the first
 	 * round trip against a cold server, 2 = `ensureWarmForSweep`'s single
@@ -3731,6 +3752,10 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				/** CR Jh: the entry was answered while deferred-check progress was active. */
+				progressActive?: boolean;
+				/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
+				publishPending?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3743,6 +3768,8 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				progressActive?: boolean;
+				publishPending?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3780,6 +3807,11 @@ export class LSPService {
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
 				publishedAt: unattributed ? undefined : entry?.ts,
+				// CR: an empty entry under active progress is the provisional
+				// native pull, not the deferred check's completion.
+				progressActive: client.hasActiveProgress?.() === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced.
+				publishPending: client.hasPendingPublication?.(filePath) === true,
 			});
 		}
 		return out;
@@ -7248,6 +7280,62 @@ export class LSPService {
 				}
 			}
 
+			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
+			// `waitOutProgressBeginWindow` on a route that must not take the
+			// #5306 floor) asked for an answer inside the caller's own wait
+			// budget, so it waits out the remainder of a trait primary's
+			// progress-begin window (bounded by what is left of that budget)
+			// before the merge below reads the caches. The pipeline touch keeps
+			// the no-inline-wait rule.
+			// #6094 r13 (R13-WIN): the wait sits HERE, before the one-tick
+			// merge snapshot (#1586, #5040, #6015), and ends on the first
+			// stored finding, so a check that publishes inside the window is
+			// the touch's answer. It slept blind after the merge before, and
+			// the tool printed "confirmed clean" with the error stored. An
+			// empty publication does not end it (the r3 grace rule reads an
+			// empty answer inside the window as unsettled); progress begun in
+			// the window reads inconclusive through the active-token arm of the
+			// verdict, a receipt still in the quiet window at the exit through
+			// its pending-publication arm, and an expired window settles clean
+			// instead of timing the query out.
+			if (
+				options.explicitQuery === true ||
+				options.waitOutProgressBeginWindow === true
+			) {
+				// #6174 CR FS: the caller's budget runs from the touch start, so
+				// the window wait gets only what the pull and the earlier waits
+				// left of it. One deadline for every primary, never a fresh
+				// `maxClientWaitMs` per wait.
+				const budgetEndsAt =
+					options.maxClientWaitMs !== undefined
+						? startedAt + options.maxClientWaitMs
+						: Infinity;
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					const grace = strategy.progressBeginGraceMs;
+					if (grace === undefined || strategy.workDoneProgress !== true)
+						continue;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					if (changedAtMs === undefined) continue;
+					const stored = entry.client.waitForStoredFindings?.(
+						filePath,
+						Math.min(changedAtMs + grace, budgetEndsAt),
+					);
+					// CR fW: Escape ends this wait, not the window expiry
+					// (`untilAborted`, the file's abort-aware race). The primitive
+					// returns at once when the cache already holds a finding or
+					// the deadline has passed.
+					if (stored) await untilAborted(stored, touchAbortSignal);
+					if (touchAbortSignal?.aborted === true) break;
+				}
+			}
+
 			// #1586: THE coverage evaluation, taken ONCE, here — the last statement before
 			// the merge, with no `await` between it and the drop it authorizes. Everything
 			// that shares the merge's consequences reads this frozen set and never asks
@@ -7564,7 +7652,67 @@ export class LSPService {
 			// confirmation as proof of coverage still fails closed. What it no longer does
 			// is throw away the primary's answer, which is the #533 honesty doctrine
 			// cutting both ways.
+			// #6094: a primary whose strategy declares `workDoneProgress` and
+			// whose client still holds an active progress token has answered
+			// only its native half (rust-analyzer's pull is empty while
+			// flycheck runs): the empty answer is not settled, so the touch
+			// is inconclusive (`server-progress`), never clean — and it
+			// returns now, at the pull answer, not at progress end (no extra
+			// wait on a clean edit). Every empty answer from such a trait
+			// primary also marks its pending pair, because progress can begin
+			// after this verdict (the measured #6094 order); the one drain
+			// and the commit-gate absorb retire it when the check's publish
+			// lands. A finding present means the answer speaks; no mark.
+			const progressPrimaryServerIds = spawned
+				.filter((entry) => {
+					if (isAuxiliary(entry.info)) return false;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						return false;
+					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6094 r13 (state table P3): the check published and ended
+					// its progress, but the client has not stored the publish yet
+					// (rust: 150 ms quiet window); the empty answer read here is
+					// the earlier pull, not the check's. Trait-gated in the client.
+					if (entry.client.hasPendingPublication?.(filePath) === true)
+						return true;
+					// #6094 r3: the warm order — the pull answered before the
+					// server's checking work even began. Inside the trait's
+					// measured begin window since this document's bytes last
+					// changed on the server, an empty answer is unsettled
+					// (the work may still begin); a completed progress cycle
+					// whose answer is stamped at/after its begin settles it.
+					const grace = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					).progressBeginGraceMs;
+					if (grace === undefined) return false;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
+				})
+				.map((entry) => entry.info.id);
+			if (options.collectDiagnostics === true) {
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					if (
+						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
+							.workDoneProgress
+					)
+						continue;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						continue;
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[entry.info.id],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
+					);
+				}
+			}
 			const verdict = resolveTouchVerdict({
+				progressServerIds: progressPrimaryServerIds,
 				unavailablePrimaryServerIds,
 				disabledPrimaryServerIds: unanswered.disabledServerIds,
 				primaryUnavailableCause: unanswered.cause,

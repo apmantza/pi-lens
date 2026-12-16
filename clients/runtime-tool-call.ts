@@ -7,7 +7,13 @@ import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
-import { evaluateGitGuard, isGitCommitOrPushAttempt } from "./git-guard.js";
+import {
+	evaluateGitGuard,
+	isGitCommitOrPushAttempt,
+	resolveCommitScope,
+	syncGitGuardRecord,
+} from "./git-guard.js";
+import { absorbLatePrimaryBlockers } from "./deferred-runner-blockers.js";
 import { gateStagedDelta } from "./staged-delta.js";
 import { dropHashlineAnchorMemo } from "./hashline-anchor.js";
 import { evaluateSharedCheckoutGuard } from "./shared-checkout-guard.js";
@@ -929,6 +935,55 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		getFlag("lens-guard") &&
 		isGitCommitOrPushAttempt(toolName, event.input)
 	) {
+		// #6094: a primary error published after its clean verdict sits in
+		// the LSP client cache, not in any store the (synchronous) guard
+		// reads. Absorb it here — the async caller, before the guard —
+		// through the same collect-later owner the deferred-runner absorb
+		// uses, so the gate blocks while the late error holds. Peeks only:
+		// turn end still owns delivery.
+		const commitCwd = ctx.cwd ?? runtime.projectRoot;
+		const absorbed = (await bounded(
+			absorbLatePrimaryBlockers(runtime, commitCwd, deps.sessionId),
+			{
+				ms: HOOK_WALL_BUDGET_MS.agent_end,
+				signal: ctx.signal,
+				hook: "tool_call",
+				label: "late-primary-absorb",
+			},
+		)) ?? { recorded: 0, retired: 0, retiredFiles: [] };
+		// CR Js: persist the absorb's additions and retirements in the guard
+		// record (as evaluateGitGuard does for settled runners), scoped to
+		// the committing checkout, so a fresh process still sees them.
+		if (absorbed.recorded > 0 || absorbed.retiredFiles.length > 0) {
+			const scope = resolveCommitScope(toolName, event.input, commitCwd);
+			const inScope = scope
+				? (target: string) => scope.contains(path.resolve(commitCwd, target))
+				: undefined;
+			if (absorbed.recorded > 0) {
+				syncGitGuardRecord(
+					runtime,
+					cacheManager,
+					commitCwd,
+					undefined,
+					undefined,
+					undefined,
+					deps.sessionId,
+					inScope,
+				);
+			}
+			for (const retiredFile of absorbed.retiredFiles) {
+				syncGitGuardRecord(
+					runtime,
+					cacheManager,
+					commitCwd,
+					retiredFile,
+					undefined,
+					undefined,
+					deps.sessionId,
+					inScope,
+				);
+			}
+		}
 		const guard = evaluateGitGuard(
 			runtime,
 			cacheManager,

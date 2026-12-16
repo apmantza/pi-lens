@@ -317,11 +317,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "e9f923841e24738f",
 		reason: PRE_RULE,
 	}, // :119, :132, :144, :172, :183
+	// The commit-gate absorb's probe catch records `late-primary-probe-failed`
+	// (#6174 r14), so it is not a silent handler and the admission is master's.
 	"clients/deferred-runner-blockers.ts": {
 		silent: 1,
 		identities: "cf08efebeaedf178",
 		reason: PRE_RULE,
-	}, // :248
+	}, // :716
 	"clients/degradation-ledger.ts": {
 		silent: 4,
 		identities: "2ca4fdb81f73c17e",
@@ -1180,7 +1182,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
 	"clients/runtime-turn.ts": {
 		silent: 20,
-		identities: "d3c52ebe36413a9f",
+		identities: "b4ecc1c40c2804e8",
 		reason: PRE_RULE,
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
