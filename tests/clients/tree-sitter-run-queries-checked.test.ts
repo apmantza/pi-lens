@@ -77,17 +77,20 @@ async function liveClient(): Promise<TreeSitterClient> {
 	return client;
 }
 
-/** Make a compile trap or refuse for the queries whose captures `on` selects. */
+/** Make a compile trap or refuse for the queries whose captures a plan selects. */
 async function failCompile(
-	on: (captureNames: string[]) => boolean,
-	error: () => Error,
+	...plans: Array<{
+		on: (captureNames: string[]) => boolean;
+		error: () => Error;
+	}>
 ): Promise<void> {
 	const { Query } = await loadWebTreeSitter();
 	const real = Query.prototype.patternCount;
 	vi.spyOn(Query.prototype, "patternCount").mockImplementation(function (
 		this: InstanceType<typeof Query>,
 	) {
-		if (on(this.captureNames)) throw error();
+		const plan = plans.find((candidate) => candidate.on(this.captureNames));
+		if (plan) throw plan.error();
 		return real.call(this);
 	});
 }
@@ -197,10 +200,10 @@ describe("runQueriesChecked", () => {
 		const client = await liveClient();
 		const { file } = pythonFile();
 		// Refuse only the combined compile, so the batch is null and each rule runs alone.
-		await failCompile(
-			(names) => names.includes("fn") && names.includes("BOOM"),
-			() => new Error("combined compile refused"),
-		);
+		await failCompile({
+			on: (names) => names.includes("fn") && names.includes("BOOM"),
+			error: () => new Error("combined compile refused"),
+		});
 		const outcome = await client.runQueriesChecked(
 			[anyFunction, throwsOnMatch],
 			file,
@@ -217,10 +220,10 @@ describe("runQueriesChecked", () => {
 	it("a rule lost to a compile trap marks the run incomplete", async () => {
 		const client = await liveClient();
 		const { file } = pythonFile();
-		await failCompile(
-			(names) => names.includes("BOOM") && names.length === 1,
-			trap,
-		);
+		await failCompile({
+			on: (names) => names.includes("BOOM") && names.length === 1,
+			error: trap,
+		});
 		const outcome = await client.runQueriesChecked(
 			[anyFunction, throwsOnMatch],
 			file,
@@ -230,6 +233,32 @@ describe("runQueriesChecked", () => {
 		expect(
 			outcome.parsed && outcome.value.matches.map((m) => m.queryDef.id),
 		).toEqual(["any-function"]);
+	});
+
+	// Recurrence: #6272 CR3, a rule charged for two compile traps is skipped
+	// without being compiled again; the run it is skipped from is still partial,
+	// though nothing traps in it.
+	it("a rule charged for repeated compile traps keeps every later run incomplete", async () => {
+		const client = await liveClient();
+		const { file } = pythonFile();
+		await failCompile({
+			on: (names) => names.includes("BOOM") && names.length === 1,
+			error: trap,
+		});
+		for (let round = 0; round < 2; round++) {
+			await client.runQueriesChecked(
+				[anyFunction, throwsOnMatch],
+				file,
+				"python",
+			);
+		}
+		vi.restoreAllMocks();
+		const outcome = await client.runQueriesChecked(
+			[anyFunction, throwsOnMatch],
+			file,
+			"python",
+		);
+		expect(outcome.parsed && outcome.value.complete).toBe(false);
 	});
 
 	// Control: a rule that does not apply to this grammar is not a fault, so the

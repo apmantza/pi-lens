@@ -638,6 +638,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the real launchLSP runs and its real process is returned; the wrapper only resets the service once the process is up, which a real session does from another hook in a window no test can hit on time. The reset, the stale-launch kill and the process group are real",
 		},
+	// 2026-12-16 (#5258, #6272 CR3): a wasm trap inside one rule's `Query`
+	// construction cannot be provoked by a real query string, and the per-rule
+	// fallback's fault-versus-incompatible split is decided exactly there. The
+	// swap stands in for the wasm runtime and delegates everything else.
+	"in-process-mock:clients/tree-sitter-run-queries-raw-trap.test.ts::clients/deps/web-tree-sitter":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a wasm trap in one rule's Query construction cannot be provoked by a real query string; the swap stands in for the wasm runtime and every other query, the grammar, the parse and the client are real",
+		},
 	// 2026-10-17 (#4504): the witness runs the real session_start / tool_call /
 	// tool_result handlers and only the per-file dispatch is stood in for, so
 	// the run observes what the opaque prescan recorded and recovered, not a

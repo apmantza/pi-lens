@@ -1165,6 +1165,7 @@
     "clients/tree-sitter-client-load-latch.test.ts::clients/deps/web-tree-sitter": 1,
     "clients/tree-sitter-grammar-compiled-host.test.ts::clients/tree-sitter-logger": 1,
     "clients/tree-sitter-grammar-compiled-host.test.ts::node:module": 1,
+    "clients/tree-sitter-run-queries-raw-trap.test.ts::clients/deps/web-tree-sitter": 1,
     "clients/turn-end-cap-consumed-state.test.ts::clients/latency-logger": 1,
     "clients/turn-end-disposition-seams.test.ts::clients/latency-logger": 1,
     "clients/turn-end-resolved-blockers.test.ts::clients/latency-logger": 1,
