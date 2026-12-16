@@ -179,6 +179,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #3937: walks clients/tools/mcp/scripts + index.ts for bridge-entry
 	// construction sites (provenance fold over the source tree).
 	"tests/clients/mutation-bridge-lineage-epoch-sweep.test.ts",
+	// #6086: walks clients for every tool name handed the root seam, and the
+	// production trees for every module that carries a marker list to it.
+	"tests/clients/project-root-agreement-6086.test.ts",
 	"tests/clients/session-state-conformance.test.ts",
 	"tests/config/glossary-synonym-sweep.test.ts",
 	// #4312: literal runner references must resolve after registry renames.
