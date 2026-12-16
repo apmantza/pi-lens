@@ -198,6 +198,24 @@ describe("readDiffFiles (#5894)", () => {
 			},
 		]);
 	});
+	it("ends a hunk whose header over-counts at the next file", () => {
+		const patch = [
+			"--- a/a.ts",
+			"+++ b/a.ts",
+			"@@ -1,2 +1,2 @@",
+			"-a",
+			"+b",
+			"diff --git a/n.ts b/n.ts",
+			"--- a/n.ts",
+			"+++ b/n.ts",
+			"@@ -0,0 +1 @@",
+			"+c",
+		].join("\n");
+		expect(readDiffFiles(patch).map(({ path }) => path)).toEqual([
+			"a.ts",
+			"n.ts",
+		]);
+	});
 });
 
 describe("readers that delegate to readDiffFiles (#5894)", () => {
