@@ -60,6 +60,7 @@ import {
 import {
 	listSourceFiles,
 	readWalkedFile,
+	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
 import {
@@ -791,10 +792,7 @@ function registeredRunnerIds(): string[] {
  * blanked source (a comment that quotes a call is not one).
  */
 function runnerToolNamesAtTheSeam(): Set<string> {
-	const dir = path.resolve(
-		path.dirname(fileURLToPath(import.meta.url)),
-		"../../clients/dispatch/runners",
-	);
+	const dir = path.join(REPO_ROOT, "clients/dispatch/runners");
 	const names = new Set<string>();
 	for (const file of listSourceFiles(dir, { skipTests: true })) {
 		const code = stripSource(readWalkedFile(file) ?? "", { strings: "keep" });
@@ -805,6 +803,62 @@ function runnerToolNamesAtTheSeam(): Set<string> {
 	}
 	return names;
 }
+
+const REPO_ROOT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../..",
+);
+
+/**
+ * Every shipped module whose code names `rootMarkers`: the field a caller-owned
+ * marker list travels in to the seam (`ToolCwdContext.rootMarkers`,
+ * `LSPServerInfo.rootMarkers`, a config's `rootMarkers`). Read from source with
+ * comments and strings blanked, so prose that quotes the name is not a carrier.
+ */
+function rootMarkerCarriers(): string[] {
+	const files = [
+		...["clients", "tools", "mcp"].flatMap((tree) =>
+			listSourceFiles(path.join(REPO_ROOT, tree), { skipTests: true }),
+		),
+		path.join(REPO_ROOT, "index.ts"),
+	];
+	return files
+		.filter((file) =>
+			/\brootMarkers\b/.test(
+				stripSource(readWalkedFile(file) ?? "", { strings: "blank" }),
+			),
+		)
+		.map((file) => relativePosix(REPO_ROOT, file))
+		.sort();
+}
+
+/**
+ * The modules that carry a marker list to the seam, each with the list it
+ * carries. A new carrier is a new private marker list: red until it is a grid
+ * row or a reviewed line here.
+ */
+const ROOT_MARKER_CARRIERS: Readonly<Record<string, string>> = {
+	"clients/config-schema.ts": "the `lsp.servers.<id>.rootMarkers` config key",
+	"clients/lsp/config.ts":
+		"a user-configured server's rootMarkers, forwarded to the seam",
+	"clients/lsp/resolved-config.ts":
+		"validates and carries a user-configured server's rootMarkers",
+	"clients/lsp/server-launch.ts":
+		"copies a launched server's root markers onto its row",
+	"clients/lsp/server-roots.ts":
+		"`withRootMarkers` and `resolveLspServerCwd`, the server-side carriers",
+	"clients/lsp/server.ts": "the `LSPServerInfo.rootMarkers` field",
+	"clients/lsp/servers/dotnet.ts":
+		"the solution-hoisting roots re-expose their detector's markers",
+	"clients/lsp/servers/jvm.ts":
+		"the Maven-hoisting root re-exposes its detector's markers",
+	"clients/lsp/servers/rust.ts":
+		"the workspace-hoisting root re-exposes its detector's markers",
+	"clients/lsp/servers/typescript.ts": "the TypeScript row's markers",
+	"clients/test-runner-client.ts":
+		"a test runner's spawn cwd reads `spawnCwdMarkers ?? configFiles` (pytest.ini, gradlew, phpunit.xml): a marker list no layout runs, a named residual of this table",
+	"clients/tool-cwd.ts": "the seam that reads them",
+};
 
 function liveServerMarkers(id: string): readonly string[] | undefined {
 	const server = getServerById(id);
@@ -877,6 +931,12 @@ describe("root resolver census (#6086)", () => {
 			if (markers.length) live[name] = markers;
 		}
 		expect(live).toEqual(TOOL_MARKER_ROWS);
+	});
+
+	it("every module that carries a marker list to the seam is pinned", () => {
+		expect(rootMarkerCarriers()).toEqual(
+			Object.keys(ROOT_MARKER_CARRIERS).sort(),
+		);
 	});
 
 	it("every resolver a layout names is a real runner tool or formatter", () => {
