@@ -289,7 +289,7 @@ describe("decideRunAction: the scheduled-run outcome table (#6238)", () => {
 			undefined,
 			"file-or-refresh",
 		],
-	] as const)("%s -> %s", (_label, jobs, attempt, runConclusion, expected) => {
+	] as const)("%s", (_label, jobs, attempt, runConclusion, expected) => {
 		expect(
 			decideRunAction({ jobs: [...jobs], runConclusion, attempt }).action,
 		).toBe(expected);

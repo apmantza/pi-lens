@@ -88,17 +88,29 @@ describe("install-smoke-notify.yml (#6238)", () => {
 	// branch dispatch write the shared tracker. This one must stay non-dispatchable
 	// and write only for a scheduled run of this repository's master.
 	it.each([
-		["a scheduled master run of this repository", GOOD, true],
-		["a pull_request run", { ...GOOD, event: "pull_request" }, false],
-		["a push run", { ...GOOD, event: "push" }, false],
-		["a manual dispatch", { ...GOOD, event: "workflow_dispatch" }, false],
-		["a fork's scheduled run", { ...GOOD, headRepository: "x/pi-lens" }, false],
+		["a scheduled master run of this repository starts", GOOD, true],
 		[
-			"a scheduled run of another branch",
+			"a pull_request run is skipped",
+			{ ...GOOD, event: "pull_request" },
+			false,
+		],
+		["a push run is skipped", { ...GOOD, event: "push" }, false],
+		[
+			"a manual dispatch is skipped",
+			{ ...GOOD, event: "workflow_dispatch" },
+			false,
+		],
+		[
+			"a fork's scheduled run is skipped",
+			{ ...GOOD, headRepository: "x/pi-lens" },
+			false,
+		],
+		[
+			"a scheduled run of another branch is skipped",
 			{ ...GOOD, headBranch: "dev" },
 			false,
 		],
-	])("job gate: %s -> %s", (_label, ctx, expected) => {
+	])("job gate: %s", (_label, ctx, expected) => {
 		expect(evaluateIf(job?.if as string, ctx)).toBe(expected);
 	});
 
