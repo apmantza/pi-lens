@@ -5628,11 +5628,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// Nothing was cut. This turn's own settled entries drop out;
 						// I2 keeps every row this batch does not own — including a
 						// concurrent older batch's hand-over. With no completed pass
-						// the content stays the launch record's (#5257).
+						// the live content stays (#5257); a delivery that retired it
+						// while the batch ran is not undone (#6208).
 						commitTestRunRecord(cacheManager, cwd, {
 							kind: "publish-clean",
 							turn: turnDeferrals,
-							over: priorTestCache,
 							fields: {
 								content: completedFiles.length > 0 ? "" : undefined,
 								stale: false,

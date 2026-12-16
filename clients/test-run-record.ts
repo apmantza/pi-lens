@@ -119,14 +119,15 @@ export type TestRunChange =
 			fields: PublishedFields;
 	  }
 	/**
-	 * A batch that cut nothing and failed nothing. It keeps every field of
-	 * `over`, the record the turn end read before launching, that `fields`
-	 * does not set; an absent `fields.content` keeps that record's content.
+	 * A batch that cut nothing and failed nothing. It keeps every field of the
+	 * LIVE record that `fields` does not set, and an absent `fields.content`
+	 * keeps the live content (#5257: a batch that proved no pass erases
+	 * nothing). #6208: never the record its turn end read before the batch
+	 * awaited; a delivery that retired that record meanwhile stays retired.
 	 */
 	| {
 			kind: "publish-clean";
 			turn: TurnDeferrals;
-			over: TestRunnerFindingsCache | undefined;
 			fields: Omit<PublishedFields, "content"> & { content?: string };
 	  }
 	/** #2542: prefix the stale-verdict notice and queue the re-runs. */
@@ -226,7 +227,7 @@ function nextRecord(
 		case "publish":
 			return withTurnLists({ ...change.fields }, live, change.turn, change.cut);
 		case "publish-clean": {
-			const base = change.over ?? { content: "" };
+			const base = live ?? { content: "" };
 			return withTurnLists(
 				{
 					...base,

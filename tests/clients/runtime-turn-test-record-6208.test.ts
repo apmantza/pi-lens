@@ -4,6 +4,10 @@
  * - A secondary (subagent) session's turn end runs no tests: it shared the
  *   project's one record with the primary, and two sessions could both
  *   allocate generation g+1 (maintainer decision 3, 2026-12-15).
+ * - A clean batch publishes over the LIVE record, not the one its turn end
+ *   read before launching: a result the context hook delivered and retired
+ *   while the batch ran stays retired (the H1 reproduction of the
+ *   RUNTIME_TURN_AUDIT), and content nobody delivered is still kept (#5257).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -35,10 +39,19 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import {
+	consumeTestFindings,
+	peekTestFindings,
+} from "../../clients/runtime-context.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import { beginScope } from "../../clients/session-scope.js";
-import { _resetTestRunnerDeliveryForTests } from "../../clients/test-runner-delivery.js";
+import {
+	_resetTestRunnerDeliveryForTests,
+	consumeStagedTestRunnerFindings,
+	deliverStagedTestRunnerFindings,
+	stageTestRunnerDelivery,
+} from "../../clients/test-runner-delivery.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
@@ -183,5 +196,192 @@ describe("#6208 a secondary session's turn end runs no tests", () => {
 				}),
 			}),
 		]);
+	});
+});
+
+type SecondOutcome = "no completed result" | "completed pass";
+
+/**
+ * Two turn ends of one primary session, wired as `index.ts` wires them: the
+ * batch stages its delivery through `stageTestRunnerDelivery`, the quiet
+ * window marks it eligible, and the context hook consumes it. Generation 1
+ * publishes a failure; generation 2's batch waits on `release`.
+ */
+async function twoGenerations(second: SecondOutcome) {
+	const runtime = new RuntimeCoordinator();
+	const cacheManager = new CacheManager(false);
+	const cwd = env.tmpDir;
+	const sessionId = runtime.telemetrySessionId;
+	const { source, testFile } = editedProject(cacheManager, sessionId, false);
+	let idle = false;
+	const ownerId = "owner-6208";
+	const owner = {
+		ownerId,
+		cacheManager,
+		runtime,
+		getCtx: () => ({ cwd, isIdle: () => idle }),
+	};
+	let release: (() => void) | undefined;
+	let runs = 0;
+	let settled = 0;
+	const testRunnerClient = {
+		getTestRunTarget: () => ({
+			testFile,
+			runner: "vitest",
+			config: undefined,
+			strategy: "self",
+		}),
+		runTestFileAsync: async () => {
+			runs += 1;
+			if (runs > 1)
+				await new Promise<void>((resolve) => {
+					release = resolve;
+				});
+			settled += 1;
+			return runs === 1
+				? {
+						file: testFile,
+						sourceFile: source,
+						runner: "vitest",
+						passed: 0,
+						failed: 1,
+					}
+				: {
+						file: testFile,
+						sourceFile: source,
+						runner: "vitest",
+						passed: second === "completed pass" ? 1 : 0,
+						failed: 0,
+					};
+		},
+		formatResult: () => "[Tests] FAIL generation-1 widget",
+	};
+	const turnEnd = async (): Promise<void> => {
+		cacheManager.addModifiedRange(
+			source,
+			{ start: 1, end: 1 },
+			false,
+			cwd,
+			sessionId,
+		);
+		await handleTurnEnd({
+			ctxCwd: cwd,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => EMPTY_KNIP_RESULT,
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient,
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			onTestRunnerComplete: (
+				delivery: Omit<Parameters<typeof stageTestRunnerDelivery>[0], "owner">,
+			) => stageTestRunnerDelivery({ ...delivery, owner }),
+			// biome-ignore lint/suspicious/noExplicitAny: minimal turn_end deps
+		} as any);
+	};
+	const record = () =>
+		cacheManager.readCache<{ content: string; verdicts?: unknown[] }>(
+			"test-runner-findings",
+			cwd,
+		)?.data;
+	/** Wait on the batch's own completion count, under a real-clock deadline. */
+	const waitSettled = async (count: number): Promise<void> => {
+		const deadline = Date.now() + 5000;
+		while (Date.now() < deadline && settled < count)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+		// The publish runs in the batch's `.then`, after the run settles.
+		await new Promise((resolve) => setTimeout(resolve, 50));
+	};
+	const waitLaunched = async (): Promise<void> => {
+		const deadline = Date.now() + 5000;
+		while (Date.now() < deadline && release === undefined)
+			await new Promise((resolve) => setTimeout(resolve, 10));
+	};
+
+	await turnEnd();
+	await waitSettled(1);
+	await turnEnd();
+	await waitLaunched();
+	return {
+		runtime,
+		cacheManager,
+		cwd,
+		record,
+		/** agent_settled: the quiet-window task marks generation 1 eligible. */
+		settle: () => {
+			idle = true;
+			deliverStagedTestRunnerFindings({ cwd, sessionId, ownerId });
+		},
+		/** The next prompt's context hook. */
+		consume: () =>
+			consumeStagedTestRunnerFindings({
+				cwd,
+				sessionId,
+				ownerId,
+				cacheManager,
+				runtime,
+			}),
+		publishSecond: async () => {
+			release?.();
+			await waitSettled(2);
+		},
+	};
+}
+
+describe("#6208 a clean publish settles against the live record", () => {
+	for (const second of ["no completed result", "completed pass"] as const) {
+		it(`a result retired while the batch ran stays retired (${second})`, async () => {
+			// Recurrence: the clean publish spread the record its turn end read
+			// before the batch, so the retired content and verdicts came back,
+			// framed as current under the newer generation's provenance.
+			const turn = await twoGenerations(second);
+			turn.settle();
+			const delivered = turn.consume();
+			expect(delivered?.messages[0]?.content).toContain(
+				"FAIL generation-1 widget",
+			);
+			expect(turn.record()?.content).toBe("");
+
+			await turn.publishSecond();
+
+			expect(turn.record()).toMatchObject({ content: "" });
+			expect(turn.record()?.verdicts).toBeUndefined();
+			expect(
+				peekTestFindings(turn.cacheManager, turn.cwd, turn.runtime),
+			).toBeUndefined();
+		});
+	}
+
+	it("the MCP Stop-hook order: a result consumed right after the launch is not delivered twice", async () => {
+		// `clients/mcp/session.ts` runs `handleTurnEnd` (which launches the next
+		// batch) and then consumes the previous result in the same call, so the
+		// retire lands inside the batch on every Stop hook that has one.
+		const turn = await twoGenerations("no completed result");
+		const first = consumeTestFindings(
+			turn.cacheManager,
+			turn.cwd,
+			turn.runtime,
+		);
+		expect(first?.messages[0]?.content).toContain("FAIL generation-1 widget");
+
+		await turn.publishSecond();
+
+		expect(
+			consumeTestFindings(turn.cacheManager, turn.cwd, turn.runtime),
+		).toBeUndefined();
+	});
+
+	it("a no-completed-result publish keeps content nobody delivered (#5257)", async () => {
+		// The other direction of the same filter (shape 54): a batch that proved
+		// nothing passed must not erase a finding the agent has not seen.
+		const turn = await twoGenerations("no completed result");
+		await turn.publishSecond();
+		expect(turn.record()?.content).toContain("FAIL generation-1 widget");
 	});
 });
