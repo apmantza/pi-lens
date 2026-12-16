@@ -7379,6 +7379,19 @@ function recordNavLateAnswerTelemetry(args: {
 }
 
 /**
+ * The request a liveness ping sends. `method` is a closed union, not `string`:
+ * the LSP method census (`tests/config/lsp-method-census.test.ts`, #6247)
+ * resolves the ping's send through this type.
+ */
+interface LivenessProbe {
+	method:
+		| "workspace/symbol"
+		| "textDocument/documentSymbol"
+		| "textDocument/hover";
+	params: unknown;
+}
+
+/**
  * #1969: pick the request the liveness probe may send to THIS server.
  *
  * The probe only needs a round-trip, so any request works — but it must be one
@@ -7414,9 +7427,7 @@ function recordNavLateAnswerTelemetry(args: {
  * is still a reply. What changes is that pi-lens no longer PROVOKES that error
  * on every probe.
  */
-function chooseLivenessProbe(
-	state: LSPClientState,
-): { method: string; params: unknown } | undefined {
+function chooseLivenessProbe(state: LSPClientState): LivenessProbe | undefined {
 	if (state.operationSupport?.workspaceSymbol === true) {
 		return {
 			method: "workspace/symbol",

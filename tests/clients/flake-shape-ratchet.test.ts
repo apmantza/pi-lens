@@ -1546,6 +1546,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is the census tracker step's own bash (`bash -c` over the workflow run text) under GitHub's shell flags, and its clean loop's verdict is observable only by running it; the one fakes are gh and the tracker script at the host boundary",
 	},
+	// #6247 (review r1 of #6268): the LSP method census types every method
+	// argument through the TypeScript checker, which runs only as the
+	// typescript 7 native process; the round-1 spelling census failed open.
+	"real-process-spawn:config/lsp-method-census.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the census asks the real TypeScript checker for every method argument's type and every wrapper's references; a hand-built symbol table would re-derive the binder",
+	},
 	"real-process-spawn:config/oxlint-advisory-rule-floor-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:

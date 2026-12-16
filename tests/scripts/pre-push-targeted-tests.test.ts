@@ -1268,6 +1268,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/tracked-control-bytes.test.ts",
 			"tests/config/session-scope-sweep.test.ts",
 			"tests/config/lsp-idle-eviction-measurement.test.ts",
+			"tests/config/lsp-method-census.test.ts",
 			"tests/clients/atomic-write-sweep.test.ts",
 			"tests/clients/availability-classifiedby-ok-sweep.test.ts",
 			"tests/clients/availability-policy-coverage.test.ts",

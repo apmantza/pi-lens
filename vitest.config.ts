@@ -922,6 +922,9 @@ export const wallClockBudgetInclude = [
 	// workflow step's bash (`bash -c` over its run text) with gh and the tracker
 	// script stubbed at the host boundary (flake-shape admission).
 	"tests/config/lsp-capability-refresh-workflow.test.ts",
+	// #6247: the LSP method census starts the real TypeScript checker process
+	// for the tree and for each in-memory plant (flake-shape admission).
+	"tests/config/lsp-method-census.test.ts",
 	// #3244: the advisory floor must observe the real oxlint --print-config and
 	// counter process; an in-process double would only restate the expected rule map.
 	"tests/config/oxlint-advisory-rule-floor-gate.test.ts",
