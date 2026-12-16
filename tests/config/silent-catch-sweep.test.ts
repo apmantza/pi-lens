@@ -52,12 +52,25 @@
  *
  * The population this rule finds today predates it: 1,188 handlers across 247
  * files swallow by design or by history, and rewriting them is not this
- * change. Each file's silent count AND the content identity of its admitted
- * handler set are pinned together, so a NEW silent handler reds even when an
- * old one was removed or spent on a `none:` line in the same file (AGENTS.md
- * shape 36: count-based laundering), a silent handler in a new file reds as
- * unlisted, and converting one to a record reds as stale until the row is
- * re-pinned.
+ * change. Each file's silent count AND the set of its handlers' sites are
+ * pinned together, so a NEW silent handler reds, a silent handler in a new
+ * file reds as unlisted, and converting one to a record reds as stale until
+ * the row is re-pinned.
+ *
+ * A site is `form@enclosing`: the handler's form and the named functions and
+ * classes around it, outermost first (`Class.method`, `<module>`), and a row
+ * pins the 16-hex
+ * digest of the file's sorted keys. A count alone stays level when one silent
+ * handler is added and another is removed or spent on a `none:` line (AGENTS.md
+ * shape 36, #4603 F3), and the set reds that swap whenever the two sit in
+ * different functions or forms. Until #6207 the row pinned a hash of the
+ * handlers' text instead, which moved whenever any admitted handler was
+ * edited, so a change that only touched a handler re-pinned it; the keys move
+ * only when a handler changes function, form or number. Named residual: a swap
+ * inside one function and one form (spend one catch there, add another there)
+ * keeps the keys level. The classifier (below, and
+ * `tests/support/silent-catch-scan.test.ts`) still judges every handler on
+ * every path.
  *
  * `PRE_RULE` is the one honest admission for a file this change did not read
  * handler by handler: it says the set may not change and claims nothing about
@@ -103,12 +116,13 @@ interface Admission {
 	/** How many silent handlers this file is admitted to hold. */
 	silent: number;
 	/**
-	 * A content identity for the admitted set: 16 hex of the sorted
-	 * per-handler identities. A count alone could be kept level by adding one
-	 * silent handler and removing another (or spending a `none:` line on it),
-	 * so the set itself is pinned (AGENTS.md shape 36).
+	 * 16 hex of the sorted `form@enclosing` keys of the admitted set. A count
+	 * alone stays level when one silent handler is added and another is removed
+	 * or spent on a `none:` line, so the set is pinned too (AGENTS.md shape 36,
+	 * #4603 F3). Unlike a hash of the handler text it ignores line moves and
+	 * body edits, so only a handler's move between functions re-pins it.
 	 */
-	identities: string;
+	sites: string;
 	/** Why those handlers need no record. */
 	reason: string;
 }
@@ -127,7 +141,7 @@ const SHARP_DID_SAVE =
 	"the residual `didSave` gaps after #4575 (which made the rejected save record and retry once) belong to the open save-failure change (#4532); that round re-pins this row";
 
 const SHARP_TOOL_RESULT =
-	"this file's remaining silent handlers predate #4596; the prescan change (#4594, issue #4504) merged as `7b83505ad` and left the set unchanged, so it is admitted at its pinned count and content identity rather than owned by an open round";
+	"this file's remaining silent handlers predate #4596; the prescan change (#4594, issue #4504) merged as `7b83505ad` and left the set unchanged, so it is admitted at its pinned count rather than owned by an open round";
 
 const SHARP_HOST =
 	"the host adapter's best-effort shutdown and teardown arms; the one this change fixed (`deregisterInstanceRoot`'s `.catch`) now records through `recordRootDeregistrationFailure`. Several others record through `surfaceHandlerCrash` or a stale-ctx rethrow plus `recordDegradationOnce`, which this scan cannot follow, so they are pinned here";
@@ -135,671 +149,656 @@ const SHARP_HOST =
 /**
  * The population on the merge of `origin/master` (`d7f85d909`) and this change,
  * one row per file: 1,188 silent handlers in 247 files, each row pinned by
- * count and by the content identity of its admitted set. Shrink only.
+ * count. Shrink only.
  */
 const BASELINE: Readonly<Record<string, Admission>> = {
-	// #5258 re-pins the identity, count unchanged: the codeAction catch (:1363)
-	// now records the lookup as unanswered, which the persistent re-verify reads.
 	"clients/actionable-warnings.ts": {
 		silent: 4,
-		identities: "406d94374fb07496",
+		sites: "57020207eac7a4be",
 		reason: PRE_RULE,
 	}, // :1178, :1357, :2086, :2300 (#5983 removed the two catch-to-empty readers)
 	"clients/advisory-provenance.ts": {
 		silent: 3,
-		identities: "805e41bd79e38efb",
+		sites: "9b103100799abbd8",
 		reason: PRE_RULE,
 	}, // :71, :92, :218 (#5932: `statFindingPath` moved to the kernel, with a `none:` line)
 	"clients/agent-nudge.ts": {
 		silent: 3,
-		identities: "3009ae881ca29582",
+		sites: "fdfd1f788e476be6",
 		reason: PRE_RULE,
 	}, // :427, :431, :615
 	"clients/analysis-root.ts": {
 		silent: 1,
-		identities: "7b52b635719a3045",
+		sites: "982e4bf7cbf8077f",
 		reason: PRE_RULE,
 	}, // :50 (2 -> 1, #4689: `realPathOrResolved` folded onto path-utils)
 	"clients/ast-grep-client.ts": {
 		silent: 5,
-		identities: "e0171caad3e9bf11",
+		sites: "ec522761bb6631ba",
 		reason: PRE_RULE,
 	}, // :486, :596, :632, :637, :684
 	"clients/ast-grep-rule-manager.ts": {
 		silent: 3,
-		identities: "2edc57365ab55761",
+		sites: "59afa0a6f9961bfc",
 		reason: PRE_RULE,
 	}, // :48, :59, :126
 	"clients/atomic-write-staging.ts": {
 		silent: 4,
-		identities: "e7ba54e54a59ce82",
+		sites: "bb106e5526ae98ce",
 		reason: PRE_RULE,
 	}, // :50, :74, :79, :82
 	"clients/bash-file-access.ts": {
 		silent: 3,
-		identities: "c6cea2c7ab1fb7de",
+		sites: "4aa53419cd2e78be",
 		reason: PRE_RULE,
 	}, // :505, :707, :729
 	"clients/biome-client.ts": {
 		silent: 1,
-		identities: "857a22d3715ba4a3",
+		sites: "d90cdd04fabeed32",
 		reason: PRE_RULE,
 	}, // :429
 	"clients/blocker-freshness.ts": {
 		silent: 13,
-		identities: "a6bb69bf104bd14d",
+		sites: "6432acf3c0a3df12",
 		reason: PRE_RULE,
 	}, // :347, :378, :510, :559, :571, :663, :683, :773, :782, :932, :1161, :1176, :1448
 	"clients/blocker-past-eof.ts": {
 		silent: 2,
-		identities: "a9196408101956b1",
+		sites: "af86a288f036c330",
 		reason: PRE_RULE,
 	}, // :125, :186
 	"clients/bootstrap.ts": {
 		silent: 4,
-		identities: "36bf6065827c8d53",
+		sites: "7cf51248a91303a4",
 		reason: PRE_RULE,
 	}, // :237, :263, :275, :654
 	"clients/bounded-pid-file-lock.ts": {
 		silent: 13,
-		identities: "3875eb442e2f250f",
+		sites: "c256fc125f1d6a16",
 		reason: PRE_RULE,
 	}, // :74, :90, :106, :140, :149, :152, :186, :202, :205, :327, :338, :349, :425
 	"clients/bounded-telemetry.ts": {
 		silent: 2,
-		identities: "4830315d8c37f502",
+		sites: "b0e314fcadab6e95",
 		reason: PRE_RULE,
 	}, // :304, :337
 	"clients/build-identity.ts": {
 		silent: 2,
-		identities: "df9a2aab8aac44fa",
+		sites: "35cf89532680ae6c",
 		reason: PRE_RULE,
 	}, // :73, :81
 	"clients/bundled-resource-health.ts": {
 		silent: 1,
-		identities: "a05799527c99af28",
+		sites: "be5dd3360d91fd1f",
 		reason: PRE_RULE,
 	}, // :61
-	// #5997 review r1 F4 re-pins the identity, count unchanged: the stat catch
-	// (:405) now passes the data file's own fault to `inspectCacheDetail`.
 	"clients/cache-manager.ts": {
 		silent: 4,
-		identities: "eace792c3bc195a2",
+		sites: "b6c55271453bb7af",
 		reason: PRE_RULE,
 	}, // :334, :405, :472, :486
 	"clients/cache-observability.ts": {
 		silent: 10,
-		identities: "1386f1967c2c9482",
+		sites: "3f46a1db05367c25",
 		reason: PRE_RULE,
 	}, // :589, :1118, :1143, :1163, :1648, :1658, :1711, :1736, :1949, :2246
 	"clients/cache/rule-cache.ts": {
 		silent: 5,
-		identities: "4332dc8628e97e3b",
+		sites: "bb9cb7182a148f24",
 		reason: PRE_RULE,
 	}, // :160, :176, :191, :198, :210
 	"clients/call-graph.ts": {
 		silent: 2,
-		identities: "6d51c4997f27503e",
+		sites: "02050d1a4123b5fa",
 		reason: PRE_RULE,
 	}, // :728, :1122
 	"clients/cargo-manifest.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "a20c996a9fada895",
 		reason: PRE_RULE,
 	}, // :56
 	"clients/child-unref.ts": {
 		silent: 4,
-		identities: "66ddd3d8cdeab987",
+		sites: "5b3e0cc2b4626e61",
 		reason: PRE_RULE,
 	}, // :50, :185, :200, :207
 	"clients/code-quality-warnings.ts": {
 		silent: 1,
-		identities: "e559edc3929478d1",
+		sites: "bc3ea41936d8f1b4",
 		reason: PRE_RULE,
 	}, // :361
 	"clients/codebase-model.ts": {
 		silent: 2,
-		identities: "06ac97ea35710e74",
+		sites: "78e8593b696101c4",
 		reason: PRE_RULE,
 	}, // :214, :244
 	"clients/collateral-test-role.ts": {
 		silent: 1,
-		identities: "7b52b635719a3045",
+		sites: "ae0979ad42695e69",
 		reason: PRE_RULE,
 	}, // :37
 	"clients/complexity-client.ts": {
 		silent: 2,
-		identities: "47ffa5a721924bd2",
+		sites: "c1c06c7bab806166",
 		reason: PRE_RULE,
 	}, // :524, :537
 	"clients/config-core/normalize.ts": {
 		silent: 1,
-		identities: "291bdd2b93d8b884",
+		sites: "af7e32cde2c278de",
 		reason: PRE_RULE,
 	}, // :144
 	"clients/config-core/resolve.ts": {
 		silent: 2,
-		identities: "5bad8c90626e84f4",
+		sites: "708653aa38bfa88e",
 		reason: PRE_RULE,
 	}, // :82, :108
 	"clients/config-core/schema.ts": {
 		silent: 1,
-		identities: "a37a1b3a1638df7c",
+		sites: "04cba1e20c9d8d0f",
 		reason: PRE_RULE,
 	}, // :211
 	"clients/config-locations.ts": {
 		silent: 2,
-		identities: "d6cc1d93ed45eb10",
+		sites: "a65a2fc73147ea76",
 		reason: PRE_RULE,
 	}, // :292, :379
 	"clients/config-resolve.ts": {
 		silent: 1,
-		identities: "552a3c6aa49db3b7",
+		sites: "33a9e0b274f62942",
 		reason: PRE_RULE,
 	}, // :150
 	"clients/dead-code-client.ts": {
 		silent: 2,
-		identities: "0274136cf710a333",
+		sites: "f840b5b2c186908a",
 		reason: PRE_RULE,
 	}, // :176, :490
 	"clients/deadline-utils.ts": {
 		silent: 4,
-		identities: "097565f30c5331a0",
+		sites: "527a9da9efcb02ca",
 		reason: PRE_RULE,
 	}, // :95, :105, :106, :339
 	"clients/debug-handles.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		sites: "60430f00006c6cc9",
 		reason: PRE_RULE,
 	}, // :184
 	"clients/debug-heap.ts": {
 		silent: 5,
-		identities: "e9f923841e24738f",
+		sites: "fad079c6b6d69e01",
 		reason: PRE_RULE,
 	}, // :119, :132, :144, :172, :183
 	// The commit-gate absorb's probe catch records `late-primary-probe-failed`
 	// (#6174 r14), so it is not a silent handler and the admission is master's.
 	"clients/deferred-runner-blockers.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "a718091967b0e651",
 		reason: PRE_RULE,
 	}, // :716
 	"clients/degradation-ledger.ts": {
 		silent: 4,
-		identities: "2ca4fdb81f73c17e",
+		sites: "24acbff4c2fcea7d",
 		reason: PRE_RULE,
 	}, // :2018, :2037, :2088, :2389
 	"clients/dependency-checker.ts": {
 		silent: 3,
-		identities: "7769bbb29be70c33",
+		sites: "3ec872891e380a88",
 		reason: PRE_RULE,
 	}, // :475, :822, :1161
 	"clients/deps/ast-grep-napi.ts": {
 		silent: 2,
-		identities: "81bebd9fa93a0354",
+		sites: "b09abe9d1108be20",
 		reason: PRE_RULE,
 	}, // :24, :38
 	"clients/deps/web-tree-sitter.ts": {
 		silent: 1,
-		identities: "93c689d87d20f296",
+		sites: "7c01d2a4bacf0a4c",
 		reason: PRE_RULE,
 	}, // :26
 	"clients/diagnostic-dispositions.ts": {
 		silent: 3,
-		// Identity moved (#1741): the stat catch records through the store's
-		// recorder without the retired operation argument; same three sites.
-		identities: "8f4eec080b31e207",
+		sites: "0056526d43cf3006",
 		reason: PRE_RULE,
 	}, // :455, :644, :1022 (#5983 removed the parse-to-empty readers; r2 re-pins the identity, count unchanged)
 	"clients/diagnostic-line-freshness.ts": {
 		silent: 5,
-		identities: "809dfcb662f6df93",
+		sites: "fd4a4271e3b5081a",
 		reason: PRE_RULE,
 	}, // :239, :254, :343, :363, :400
 	"clients/disk-change-subscribers.ts": {
 		silent: 2,
-		identities: "c7b556989b96b5f2",
+		sites: "8087c3e254a7ac29",
 		reason:
 			"#4535 slice 2 moved both here verbatim from `clients/runtime-tool-result.ts`'s held-primary pass, and they are the same two best-effort reads they were there: a document whose disk bytes cannot be read is still a held document whose server view may be stale (the caller reports it as a target), and a primary send that throws is reported to the detector as `failed: true`, which is the row that surfaces it (`bash_write_primary_resync`, `opaque_mutation_head_moved`). Neither is a dropped failure: the first arms the delivery, the second is a classification the caller reads.",
 	}, // :193, :207
 	"clients/dispatch/dispatcher.ts": {
 		silent: 6,
-		identities: "1a6f3d3e73b42750",
+		sites: "3c8156751cbc1de0",
 		reason: PRE_RULE,
 	}, // :229, :235, :1201, :1927, :1935, :2192 (#5410 removed the hasTool probe's catch)
 	"clients/dispatch/facts/file-content.ts": {
 		silent: 1,
-		identities: "f187250a34b04dec",
+		sites: "7ec58c31ffa69a8a",
 		reason: PRE_RULE,
 	}, // :15
 	"clients/dispatch/integration.ts": {
 		silent: 6,
-		identities: "1fea191774545db5",
+		sites: "17f23d693f0f16a0",
 		reason: PRE_RULE,
 	}, // :354, :1054, :1755, :2491, :3661, :3900 (7 -> 6, #5970: the reference URI decode went to uriToDiskPath)
 	"clients/dispatch/pending-runner-findings.ts": {
 		silent: 2,
-		identities: "6376b0d0a47313f2",
+		sites: "c38dc4b18062851d",
 		reason: PRE_RULE,
 	}, // :93, :104
 	"clients/dispatch/rule-id-normalize.ts": {
 		silent: 1,
-		identities: "d1e59096f06aad20",
+		sites: "d83692fc4f46f8f9",
 		reason: PRE_RULE,
 	}, // :20
-	// #6205 r3 re-pins the identity, count unchanged: both try bodies lost
-	// their `otherFile()` call (actionlint is given one file, F32).
 	"clients/dispatch/runners/actionlint.ts": {
 		silent: 2,
-		identities: "15ed6e2d1c90e00f",
+		sites: "a5df29ff87e4a21f",
 		reason: PRE_RULE,
 	}, // :89, :103
 	"clients/dispatch/runners/ast-grep-napi.ts": {
 		silent: 8,
-		identities: "dbd880cb0078760e",
+		sites: "8fd91cd049d57fdf",
 		reason: PRE_RULE,
 	}, // :730, :803, :1277, :1357, :1467, :1484, :1492, :1499
 	"clients/dispatch/runners/biome-check.ts": {
 		silent: 2,
-		identities: "b3e55177c465876f",
+		sites: "683706ac2f1549dd",
 		reason: PRE_RULE,
 	}, // :150, :335
 	"clients/dispatch/runners/cpp-check.ts": {
 		silent: 1,
-		identities: "7b52b635719a3045",
+		sites: "766eb517557cede4",
 		reason: PRE_RULE,
 	}, // :69
 	"clients/dispatch/runners/credo.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "79ae10883cb1a589",
 		reason: PRE_RULE,
 	}, // :87
 	"clients/dispatch/runners/cue-vet.ts": {
 		silent: 1,
-		identities: "4d60a71a5a96d6c7",
+		sites: "7ec58c31ffa69a8a",
 		reason: PRE_RULE,
 	}, // :395
 	"clients/dispatch/runners/eslint.ts": {
 		silent: 1,
-		identities: "549c430923722149",
+		sites: "ac830631b9510425",
 		reason: PRE_RULE,
 	}, // :122
 	"clients/dispatch/runners/golangci-lint.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "904f5051c7464bf7",
 		reason: PRE_RULE,
 	}, // :156
 	"clients/dispatch/runners/hadolint.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "3ab91ad507852e0b",
 		reason: PRE_RULE,
 	}, // :70
 	"clients/dispatch/runners/helm-render.ts": {
 		silent: 6,
-		identities: "b3d28e0fde85e066",
+		sites: "46cdf3c5d374f9f6",
 		reason: PRE_RULE,
 	}, // :176, :226, :240, :449, :621, :677
 	"clients/dispatch/runners/ktlint.ts": {
 		silent: 2,
-		identities: "053ebe0008169179",
+		sites: "92c55bfedc6cd800",
 		reason: PRE_RULE,
 	}, // :68, :129
 	"clients/dispatch/runners/lsp.ts": {
 		silent: 2,
-		identities: "e86d72685f2857b2",
+		sites: "391f3eb189232b0e",
 		reason: PRE_RULE,
 	}, // :302, :486
 	"clients/dispatch/runners/oxlint.ts": {
 		silent: 2,
-		identities: "5d618a23814a9aec",
+		sites: "29484c17f7214fa4",
 		reason: PRE_RULE,
 	}, // :402, :495
 	"clients/dispatch/runners/phpstan.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "f07ff4eb06e8132e",
 		reason: PRE_RULE,
 	}, // :147
 	"clients/dispatch/runners/psscriptanalyzer.ts": {
 		silent: 2,
-		identities: "c5d123c4d9fdb88e",
+		sites: "ac2f670eca9c62b0",
 		reason: PRE_RULE,
 	}, // :309, :522
 	"clients/dispatch/runners/rubocop.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "ddc55a9a099ec33d",
 		reason: PRE_RULE,
 	}, // :100
 	"clients/dispatch/runners/ruff.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "255e59844cb3e4b1",
 		reason: PRE_RULE,
 	}, // :77
 	"clients/dispatch/runners/rust-clippy.ts": {
 		silent: 2,
-		identities: "54f10366e74186a5",
+		sites: "f74c924dbb6c8094",
 		reason: PRE_RULE,
 	}, // :169, :374
 	"clients/dispatch/runners/shellcheck.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "d61834fd841e30dd",
 		reason: PRE_RULE,
 	}, // :146
 	"clients/dispatch/runners/spellcheck.ts": {
 		silent: 1,
-		identities: "42c395aa7aedc46b",
+		sites: "43fff604c5462f21",
 		reason: PRE_RULE,
 	}, // :109
 	"clients/dispatch/runners/spotbugs.ts": {
 		silent: 4,
-		identities: "583f3bc26755a98b",
+		sites: "bec7217f87913f67",
 		reason: PRE_RULE,
 	}, // :64, :76, :274, :300
 	"clients/dispatch/runners/sqlfluff.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "1baeb9ab310e782f",
 		reason: PRE_RULE,
 	}, // :151
 	"clients/dispatch/runners/stylelint.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "54832ebd28c7fe50",
 		reason: PRE_RULE,
 	}, // :152
 	"clients/dispatch/runners/swiftlint.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "f825b1f3cefbc909",
 		reason: PRE_RULE,
 	}, // :161; now `return null` (#5411): the unreadable verdict is finishParsedRun's.
 	"clients/dispatch/runners/terragrunt.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "ba3c1eaa22c636d4",
 		reason: PRE_RULE,
 	}, // :77
 	"clients/dispatch/runners/tflint.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "d17d8dd961771f48",
 		reason: PRE_RULE,
 	}, // :87
 	"clients/dispatch/runners/tree-sitter.ts": {
 		silent: 3,
-		identities: "f6b1fdb2bfb03582",
+		sites: "99292046b77db9b0",
 		reason: PRE_RULE,
 	}, // :74, :627, :717
 	"clients/dispatch/runners/trivy-config.ts": {
 		silent: 2,
-		identities: "4db50dfbb0ca65fc",
+		sites: "30db6ca3428871e5",
 		reason: PRE_RULE,
 	}, // :121, :217
 	"clients/dispatch/runners/utils.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "f4171a74b7f7d5f4",
 		reason: PRE_RULE,
 	}, // :20
 	"clients/dispatch/runners/utils/candidate-probe.ts": {
 		silent: 1,
-		identities: "a044ae359f31afb8",
+		sites: "c9e34de023cec67d",
 		reason: PRE_RULE,
 	}, // :102
 	"clients/dispatch/runners/utils/runner-helpers.ts": {
 		silent: 7,
-		identities: "82100b8d3097c468",
+		sites: "b6b2d5e26c2dcaf0",
 		reason: PRE_RULE,
 	}, // :416, :464, :588, :627, :841, :1518, :1880
 	"clients/dispatch/runners/vale.ts": {
 		silent: 1,
-		identities: "e8e154dc40dff426",
+		sites: "c21e0be686c8f997",
 		reason: PRE_RULE,
 	}, // :125; now `return null` (#5411): the unreadable verdict is finishParsedRun's.
 	"clients/dispatch/runners/yaml-rule-parser.ts": {
 		silent: 5,
-		identities: "eaafa0a2a75a5c2a",
+		sites: "e2430659b97fd8d8",
 		reason: PRE_RULE,
 	}, // :159, :183, :223, :261, :357
 	"clients/durable-store.ts": {
 		silent: 1,
-		identities: "3edf6f5a9ef48acc",
+		sites: "b7b688c3f31d0242",
 		reason: PRE_RULE,
 	}, // :232 (#5983 removed readLocked's read-error-to-undefined catch)
 	"clients/event-loop-hold.ts": {
 		silent: 2,
-		identities: "255f028624add8ac",
+		sites: "a61bed0f6824b4e0",
 		reason: PRE_RULE,
 	}, // :214, :240
 	"clients/extension-log.ts": {
 		silent: 3,
-		identities: "e34ce910fdd5a6f2",
+		sites: "1879f8774a1001a4",
 		reason: PRE_RULE,
 	}, // :399, :409, :491
 	"clients/extension-mode.ts": {
 		silent: 1,
-		identities: "ef68f1432659cf3b",
+		sites: "ad69b14699cae21a",
 		reason: PRE_RULE,
 	}, // :55
 	"clients/file-mutation-queue.ts": {
 		silent: 1,
-		identities: "ff8063b5aa2abd0d",
+		sites: "e565938cd754236c",
 		reason: PRE_RULE,
 	}, // :103
 	"clients/file-time.ts": {
 		silent: 1,
-		identities: "addabcaec0339b4f",
+		sites: "1bc0b1feeed30c27",
 		reason: PRE_RULE,
 	}, // :168 (2 -> 1, #5120: the write lock's swallow went with withLock)
 	"clients/file-utils.ts": {
 		silent: 9,
-		identities: "158d7e24bb01d82f",
+		sites: "705c2aa32c1d05db",
 		reason: PRE_RULE,
 	}, // :341, :361, :379, :383, :386, :513, :1010, :1455, :1764 (#4689 batch 8: dataDirCanonicalRoot's realpath-probe catch is gone with the probe; the adoption's handlers declare their none; 10 -> 9 #5417: detectFileChangedAfterCommand's read-back declares its none)
 	"clients/fix-run-restore.ts": {
 		silent: 10,
-		identities: "24b4689d533166d4",
+		sites: "e9a93574fc30c17a",
 		reason: PRE_RULE,
 	}, // :286, :355, :628, :641, :707, :741, :752, :763, :813, :865
 	"clients/fix-worklog.ts": {
 		silent: 3,
-		identities: "ee7debb7350474e6",
+		sites: "7c9af142d300ba9f",
 		reason: PRE_RULE,
 	}, // :94, :111, :115
 	"clients/format-service.ts": {
 		silent: 1,
-		identities: "f06cadecbefbe5c1",
+		sites: "a6c50ca34f5e2711",
 		reason: PRE_RULE,
 	}, // :245
 	"clients/formatters.ts": {
 		silent: 6,
-		identities: "d6645cb458688fe5",
+		sites: "219693ee5303d429",
 		reason: PRE_RULE,
 	}, // :241, :262, :399, :876, :1923, :2523
 	"clients/generated-artifacts.ts": {
 		silent: 3,
-		identities: "a7ec942c4a848e55",
+		sites: "42d3ea4082d2dc12",
 		reason: PRE_RULE,
 	}, // :312, :318, :345
 	"clients/generation-lock.ts": {
 		silent: 9,
-		identities: "24fe296ec8e2bd8a",
+		sites: "70a33eb0d59b735d",
 		reason: PRE_RULE,
 	}, // :48, :64, :108, :143, :183, :206, :234, :273, :301
 	"clients/git-guard.ts": {
 		silent: 3,
-		identities: "019c17dcf7d22fe6",
+		sites: "f932df5c9b6d63c8",
 		reason: PRE_RULE,
 	}, // :69, :908, :1432
 	"clients/git-tracked-ignore.ts": {
 		silent: 2,
-		identities: "e03578ef6c8bfb42",
+		sites: "0eea6cb75bc99690",
 		reason: PRE_RULE,
 	}, // :108, :205
 	"clients/gitleaks-client.ts": {
 		silent: 5,
-		identities: "6465c22556d96f27",
+		sites: "91e0a53278489b60",
 		reason: PRE_RULE,
 	}, // :164, :274, :303, :325, :506
 	"clients/govulncheck-client.ts": {
 		silent: 5,
-		identities: "e7742f12d2580226",
+		sites: "2e6899d472f2c0e8",
 		reason: PRE_RULE,
 	}, // :124, :382, :535, :663, :706
 	"clients/grammar-source.ts": {
 		silent: 5,
-		identities: "aad8433a62e60775",
+		sites: "e0661a6c65e4f11e",
 		reason: PRE_RULE,
 	}, // :312, :318, :407, :478, :605
 	"clients/gzip-stage-write.ts": {
 		silent: 4,
-		identities: "c936f6edb9b0e58b",
+		sites: "2672a6ff1eaa2102",
 		reason: PRE_RULE,
 	}, // :186, :299, :367, :371
 	"clients/hashline-anchor.ts": {
 		silent: 2,
-		identities: "516f1dcd20b2d537",
+		sites: "f35708de5aacbfb7",
 		reason: PRE_RULE,
 	}, // :425, :443
 	"clients/inline-blocker-dispositions.ts": {
 		silent: 1,
-		identities: "2af25a7d151017a8",
+		sites: "efb15118db1a2d40",
 		reason: PRE_RULE,
 	}, // :92
 	"clients/install-diagnostics.ts": {
 		silent: 2,
-		identities: "077a81da84ea60c4",
+		sites: "0e5bdc0ac8a00dd4",
 		reason: PRE_RULE,
 	}, // :63, :176
 	"clients/installer/download.ts": {
 		silent: 2,
-		identities: "aa070ad0a95be3d3",
+		sites: "d4d39028d4446f87",
 		reason:
 			"Both rejection callbacks call the typed download failure path, which removes the partial file and rejects the caller; the lexical sweep cannot follow that shared propagation helper.",
 	},
-	// #5561 r3 re-pins the identity, count unchanged: the npm and gem install
-	// catches (:6033, :6479) now pass `InstallLockLostError` to the shared helper.
-	// #5827: 55 -> 56: the venv rung's best-effort `fs.rm` of the pip-less venv
-	// catches around its already-recorded `pip-venv-unusable` row; the r2 verdict
-	// split moved that catch, count unchanged.
 	"clients/installer/index.ts": {
 		silent: 56,
-		identities: "ec807a4eb34a4474",
+		sites: "6941b09ce988306a",
 		reason: PRE_RULE,
 	}, // :205, :210, :220, :231, :244, :301, :2365, :2709, :2805, :2940, :2952, :2978, :3324, :3372, :3407, :3419, :3541, :3564, :3586, :3756, :3858, :3954, :4113, :4121, :4830, :4883, :5074, :5114, :5606, :5641, :5808, :5825, :5851, :5882, :5885, :5891, :5907, :5950, :5951, :5954, :6047, :6134, :6235, :6242, :6475, :6498, :6602, :6611, :6626, :6630, :6732, :6768, :6806, :6924, :7083, :7153
 	"clients/installer/managed-tool-refresh.ts": {
 		silent: 4,
-		identities: "dbbc0961e686ccc4",
+		sites: "bc0f2ce88e1d2e9a",
 		reason: PRE_RULE,
 	}, // :226, :235, :261, :468
 	"clients/instance-reaper.ts": {
 		silent: 17,
-		identities: "8afb7aecd04a7f65",
+		sites: "de5322a3debe24e4",
 		reason: PRE_RULE,
 	}, // :635, :641, :644, :667, :1355, :1362, :1482, :1555, :1614, :1619, :1643, :1659, :1763, :1786, :1807, :1810, :1840
 	"clients/instance-registry-lock.ts": {
 		silent: 3,
-		identities: "adf0229e77f6e200",
+		sites: "f29ddf143fba2561",
 		reason: PRE_RULE,
 	}, // :59, :70, :81
 	"clients/instance-registry-tail.ts": {
 		silent: 1,
-		identities: "8c6a80350bd7ac81",
+		sites: "21dab964436209b0",
 		reason: PRE_RULE,
 	}, // :58
 	"clients/instance-registry.ts": {
 		silent: 5,
-		identities: "7aaac59bf92966d2",
+		sites: "9c7e6355759fb92b",
 		reason: PRE_RULE,
 	}, // :294, :313, :333, :365, :1509
 	"clients/io-bridge.ts": {
 		silent: 5,
-		identities: "3a48a5c9fd94e52d",
+		sites: "35c59d6798760d0b",
 		reason: PRE_RULE,
 	}, // :362, :477, :521, :528, :611
 	"clients/json-cache-read.ts": {
 		silent: 4,
-		identities: "83a11b3167dae771",
+		sites: "d5778b4b63af3c2e",
 		reason: PRE_RULE,
 	}, // :41, :44, :64, :67
 	"clients/knip-client.ts": {
 		silent: 5,
-		identities: "f4fcb6fe85edeb3e",
+		sites: "fe15fe36010f8969",
 		reason: PRE_RULE,
 	}, // :606, :689, :857, :867, :1047
 	"clients/language-profile.ts": {
 		silent: 2,
-		identities: "c893d59f9960490a",
+		sites: "0ab5556bb62dc323",
 		reason: PRE_RULE,
 	}, // :161, :219
 	"clients/ledger-bounds.ts": {
 		silent: 1,
-		identities: "4fc0d0d55f04d765",
+		sites: "b61f01797acb236b",
 		reason: PRE_RULE,
 	}, // :42
 	"clients/lens-config.ts": {
 		silent: 1,
-		identities: "d1cd5dba9c378655",
+		sites: "2ba9da25ab2a7e2c",
 		reason: PRE_RULE,
 	}, // :500
 	"clients/log-cleanup.ts": {
 		silent: 4,
-		identities: "e7bbd284be93893b",
+		sites: "430437bc6866f3d2",
 		reason: PRE_RULE,
 	}, // :93, :168, :177, :335 (6 -> 4, #5707 r2: the dead cleanupOldLogs left with its two handlers)
 	"clients/lsp-budget.ts": {
 		silent: 1,
-		identities: "288709348a380874",
+		sites: "f416a67ed92f17d9",
 		reason: PRE_RULE,
 	}, // :264
 	"clients/lsp-document-symbols.ts": {
 		silent: 1,
-		identities: "adc61c3cadb3d572",
+		sites: "aa3cc937a67430f2",
 		reason: PRE_RULE,
 	}, // :62
 	"clients/lsp-mutation.ts": {
 		silent: 2,
-		identities: "b6057326211a2668",
+		sites: "6b208df94260aef7",
 		reason: PRE_RULE,
 	}, // :546, :598
 	"clients/lsp/aggregation.ts": {
 		silent: 1,
-		identities: "6c214f59992042fc",
+		sites: "6ee390a8e1f70391",
 		reason: PRE_RULE,
 	}, // :225
 	"clients/lsp/cascade-tier.ts": {
 		silent: 1,
-		identities: "88f5e75517393215",
+		sites: "23fad8aaf9227825",
 		reason: PRE_RULE,
 	}, // :342
 	"clients/lsp/client-registry.ts": {
 		silent: 7,
-		identities: "abd872b11256ae8e",
+		sites: "87d3431cc7f32995",
 		reason: PRE_RULE,
 	}, // :513, :823, :813, :860, :1120, :1624, :1941
 	"clients/lsp/client.ts": {
 		silent: 32,
-		identities: "76ed37d02d90e098",
+		sites: "3c4168382470ce88",
 		reason: PRE_RULE,
 	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
 	"clients/lsp/config.ts": {
 		silent: 1,
-		identities: "2d7a194222ea5fe3",
+		sites: "051064a1fb42cbcc",
 		reason: PRE_RULE,
 	}, // :984
 	"clients/lsp/created-import-targets.ts": {
 		silent: 2,
-		identities: "48f09842fe4581c6",
+		sites: "2b4944c850125814",
 		reason: PRE_RULE,
 	}, // :118, :174
 	"clients/lsp/diagnostic-binding.ts": {
 		silent: 2,
-		identities: "543891de73d83525",
+		sites: "9cdbac74ede06198",
 		reason: PRE_RULE,
 	}, // :620, :634
-	// #6104 re-pins the identity, count unchanged: the stat and the read catch
-	// each drop only the record they looked at.
 	"clients/lsp/document-drift.ts": {
 		silent: 5,
-		identities: "e8340da254cc3529",
+		sites: "bc27c4f7f23443c7",
 		reason: PRE_RULE,
 	}, // :537, :619, :634, :684, :712
 	"clients/lsp/edits.ts": {
 		silent: 2,
-		identities: "fe66130669c23fb1",
+		sites: "0c67bd33fc9a2904",
 		reason: PRE_RULE,
 	}, // :1248, :1280
 	// 42, re-pinned (#3734 r3, #5216): the willRenameFiles timeout result and
@@ -817,57 +816,51 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 35 (#6055): the #799 and #814 clean-confirm gates' liveness `.catch(() =>
 	// false)` handlers are gone; both now ping through `judgeSilence`, whose
 	// probe records a throw as `lsp-liveness-probe-failed`.
-	// #6104 re-pins the identity, count unchanged: the `getAllDiagnostics` catch
-	// lists a missing file instead of leaving it off the list of found ones.
 	"clients/lsp/index.ts": {
 		silent: 35,
-		identities: "59bd8836201cb145",
+		sites: "61db838b8fb51dda",
 		reason: SHARP_DID_SAVE,
 	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		sites: "e067396429f5e46f",
 		reason: PRE_RULE,
 	}, // :65
-	// #5694 re-pins the identity, count unchanged: the try bodies of the ps1
-	// bypass catch (:564) and the spawn fallback catch (:1199) no longer carry
-	// the deleted `needsShell` value; no handler was added or removed.
-	// #5689 changes the global lookup arguments in the existing fallback;
-	// the same eight handlers remain, with no new silent handler admitted.
 	"clients/lsp/launch.ts": {
 		silent: 5,
-		identities: "cd4b860e88e687cc",
+		sites: "5325a99718f29f5e",
 		reason: PRE_RULE,
 	}, // #5699 removes stopLSP and its three silent handlers.
 	"clients/lsp/lombok.ts": {
 		silent: 6,
-		identities: "a076d98b1826881f",
+		sites: "7595faa34a90381e",
 		reason: PRE_RULE,
 	}, // :18, :28, :81, :100, :124, :132
 	"clients/lsp/ruby-drive-dirs.ts": {
 		silent: 2,
-		identities: "143b096dfc935397",
+		sites: "c6b6f7c48f5f1b86",
 		reason: PRE_RULE,
 	}, // :57, :79
 	// #277: clients/lsp/server.ts's 22 rows moved, unchanged, into the four
 	// modules split from it (7 + 4 + 1 + 10).
 	"clients/lsp/server-launch.ts": {
 		silent: 6,
-		identities: "b41b56b0be25e3c3",
+		sites: "1ffe6088b171dc48",
 		reason: PRE_RULE,
 	}, // :194, :538, :727, :871, :1003, :1250
 	"clients/lsp/server-roots.ts": {
 		silent: 4,
-		identities: "63101103e0002c3c",
+		sites: "d78f45e527c157b9",
 		reason: PRE_RULE,
 	}, // :168, :359, :751, :773
 	"clients/lsp/servers/jvm.ts": {
 		silent: 1,
-		identities: "7b52b635719a3045",
+		sites: "f13730d0ac6ea89f",
 		reason: PRE_RULE,
 	}, // :47
 	"clients/lsp/servers/typescript.ts": {
 		silent: 10,
+		sites: "20b23741bcaea555",
 		// 27 -> 22 (#5980): the five package.json reads (`typescriptVersionForTsc`,
 		// `findTsserverPath`, `findTypeScriptNativeAlias`, `findNativeTypeScriptLsp`,
 		// `findEffectTsgoLsp`) answer through `readProjectJsonAsync`'s status.
@@ -878,311 +871,310 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		// same shape as `findNativeTypeScriptLsp`'s probe; either way the launch
 		// falls back to the native `tsc`, whose own session-start line names it.
 		// (Counts before #277 are of clients/lsp/server.ts.)
-		identities: "791d87321e41d489",
 		reason: PRE_RULE,
 	}, // :98, :205, :222, :240, :271, :298, :311, :466, :508, :648
 	"clients/lsp/service-singleton.ts": {
 		silent: 1,
-		identities: "f88b642322d541aa",
+		sites: "7d0bee10e7a00009",
 		reason: PRE_RULE,
 	}, // :50
 	"clients/lsp/tsserver-sync.ts": {
 		silent: 2,
-		identities: "e03578ef6c8bfb42",
+		sites: "3fb2bc82a4c886c4",
 		reason: PRE_RULE,
 	}, // :308, :446
 	"clients/lsp/wait-policy/strategies.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "8a4a7470f971258d",
 		reason: PRE_RULE,
 	}, // :73
 	"clients/lsp/workspace-diagnostics-cache.ts": {
 		silent: 5,
-		identities: "1ee0daee82463bab",
+		sites: "3b4e106aa5bc25d1",
 		reason: PRE_RULE,
 	}, // :370, :531, :548, :565, :1119
 	"clients/lsp/workspace-sweep-hold.ts": {
 		silent: 1,
-		identities: "8e09f7f1ce000f9b",
+		sites: "d22f4547ada55858",
 		reason: PRE_RULE,
 	}, // :79
 	"clients/mcp/analyze.ts": {
 		silent: 5,
-		identities: "ee5f67578ae6d3bb",
+		sites: "242992710fcbf1d4",
 		reason: PRE_RULE,
 	}, // :485, :503, :600, :618, :660
 	"clients/mcp/ipc.ts": {
 		silent: 6,
-		identities: "9306ee39e70c73ca",
+		sites: "b22e4a1cef948ecb",
 		reason: PRE_RULE,
 	}, // :207, :382, :630, :696, :743, :922
 	"clients/mcp/review.ts": {
 		silent: 1,
-		identities: "d4831a54c80fb2ff",
+		sites: "028956a451eafa1d",
 		reason: PRE_RULE,
 	}, // :92
 	"clients/mcp/session.ts": {
 		silent: 1,
-		identities: "7a22e287f518528b",
+		sites: "a040008995acda53",
 		reason: PRE_RULE,
 	}, // :320
 	"clients/memory-sampler.ts": {
 		silent: 2,
-		identities: "f46e7245193d13fa",
+		sites: "3c6855cadbc19a45",
 		reason: PRE_RULE,
 	}, // :77, :387
 	"clients/metrics-history.ts": {
 		silent: 1,
-		identities: "27637aebe860adac",
+		sites: "48f492597f631e08",
 		reason: PRE_RULE,
 	}, // :112
 	"clients/module-report-lsp.ts": {
 		silent: 3,
-		identities: "2482911206cf896e",
+		sites: "0698acb04ed0807e",
 		reason: PRE_RULE,
 	}, // :135, :184, :191
 	"clients/module-report.ts": {
 		silent: 5,
-		identities: "1bf5e063cb9257e7",
+		sites: "34745bf8c88eed9f",
 		reason: PRE_RULE,
 	}, // :558, :1993, :2057, :2721, :3037
 	"clients/mutation-attribution.ts": {
 		silent: 2,
-		identities: "ea2c0a9a5c5916ae",
+		sites: "62cf9d3e0f20de1d",
 		reason: PRE_RULE,
 	}, // :227, :442
 	"clients/mutation-bridge.ts": {
 		silent: 2,
-		identities: "f705c60981bbbd4f",
+		sites: "85526985cc761f4f",
 		reason: PRE_RULE,
 	}, // :594, :624
 	"clients/ndjson-logger.ts": {
 		silent: 12,
-		identities: "6a046743eeec075d",
+		sites: "f98839e8c29a9c5b",
 		reason: PRE_RULE,
 	}, // :64, :479, :486, :605, :632, :675, :694, :822, :829, :880, :888, :1001
 	"clients/observed-mutation-sources.ts": {
 		silent: 4,
-		identities: "9a038c965abee7e9",
+		sites: "954b8b4ebaf80f49",
 		reason: PRE_RULE,
 	}, // :63, :68, :74, :99
 	"clients/observed-mutation.ts": {
 		silent: 8,
-		identities: "8146e349abd731ab",
+		sites: "63dc9ef8c2ee41e5",
 		reason: PRE_RULE,
 	}, // :459, :581, :633, :978, :1318, :1356, :1424, :1430
 	"clients/opaque-mutation-scan.ts": {
 		silent: 3,
-		identities: "4fe1dce4f3ce2aa7",
+		sites: "39a056258b4334cb",
 		reason: PRE_RULE,
 	}, // :224, :257, :843
 	"clients/opengrep-client.ts": {
 		// 3 -> 2 (#5411): its report-directory cleanup moved into the shared
 		// lifecycle, which carries its own admitted row.
 		silent: 2,
-		identities: "a8f5da5afab7117a",
+		sites: "37ebb9be79a07395",
 		reason: PRE_RULE,
 	}, // :352, :411
 	"clients/out-of-band-changes.ts": {
 		silent: 3,
-		identities: "f6a8dcd9fdd0254e",
+		sites: "52b9436f6edf5213",
 		reason: SHARP_INSTALL_STAMP,
 	}, // :184, :220, :334
 	"clients/package-manager.ts": {
 		silent: 1,
-		identities: "774eb64f8eb4e387",
+		sites: "916b28a100745a49",
 		reason: PRE_RULE,
 	}, // :658
 	"clients/partial-edit-apply.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "d16f88615dab531f",
 		reason: PRE_RULE,
 	}, // :277 (3 -> 1, #5120: the partial-apply writer and its catches are gone)
 	"clients/path-birth.ts": {
 		silent: 1,
-		identities: "b47f07ef1f3c61f0",
+		sites: "b5b300a8c9e0a6ae",
 		reason: PRE_RULE,
 	}, // :97
 	"clients/path-utils.ts": {
 		silent: 6,
-		identities: "9c652ed91dd2af9c",
+		sites: "09e623a0d74ca66c",
 		reason: PRE_RULE,
-	}, // :323, :334, :340, :1164, :1758, :2014 (#6253: the identity of the Windows realpath fallback moved because a NOSONAR trailer sits on its slash fold; 9 -> 8, #4689: the identity walk's catch is a `none:` line; 8 -> 6, #5970: uriToPath and uriToDiskPath share decodeFileUri, whose catch is a `none:` line)
+	}, // :323, :334, :340, :1164, :1758, :2014 (9 -> 8, #4689: the identity walk's catch is a `none:` line; 8 -> 6, #5970: uriToPath and uriToDiskPath share decodeFileUri, whose catch is a `none:` line)
 	"clients/performance-report.ts": {
 		silent: 3,
-		identities: "9285fe879a302231",
+		sites: "798497f0e7b748ec",
 		reason: PRE_RULE,
 	}, // :356, :372, :376
 	"clients/persistent-reverify.ts": {
 		silent: 3,
-		identities: "ece0384b1c5b417a",
+		sites: "d33c6f2be8942bfd",
 		reason: PRE_RULE,
 	}, // :130, :204, :233
 	"clients/pipeline.ts": {
 		silent: 10,
-		identities: "c6617487a0244394",
+		sites: "40c29a49a6151cfa",
 		reason: PRE_RULE,
 	}, // :194, :216, :877, :1520, :1550, :1621, :1847, :2203, :2357, :2767
 	"clients/pre-edit-capture.ts": {
 		silent: 1,
-		identities: "2e966e69e019a6fa",
+		sites: "672408191bf20ce1",
 		reason: PRE_RULE,
 	}, // :131 (#5616: the capture's catch moved here from runtime-tool-call.ts with `captureWriterSeeds`)
 	"clients/process-snapshot.ts": {
 		silent: 1,
-		identities: "d86d2439be475af1",
+		sites: "cd5029728519c8c8",
 		reason: PRE_RULE,
 	}, // :107
 	"clients/project-changes.ts": {
 		silent: 4,
-		identities: "02163780b39ee183",
+		sites: "11657b3f1c216426",
 		reason: PRE_RULE,
 	}, // :79, :120, :144, :334
 	"clients/project-conventions.ts": {
 		silent: 4,
-		identities: "ce01658f6d859347",
+		sites: "1193fe101af3d248",
 		reason: PRE_RULE,
 	}, // :50, :60, :167, :178
 	"clients/project-diagnostics/cache.ts": {
 		silent: 2,
-		identities: "9b85b4f2c95abd54",
+		sites: "9621362bbb338510",
 		reason: PRE_RULE,
 	}, // :118, :137
 	"clients/project-diagnostics/fresh-fetch.ts": {
 		silent: 1,
-		identities: "20c1896f3065b063",
+		sites: "6cf7b61c1b254a84",
 		reason: PRE_RULE,
 	}, // :967
 	"clients/project-diagnostics/scanner.ts": {
 		silent: 6,
-		identities: "41c098710d199d8d",
+		sites: "c06f059c67d74e32",
 		reason: PRE_RULE,
 	}, // :243, :262, :290, :320, :344, :383
 	"clients/project-lens-config.ts": {
 		silent: 2,
-		identities: "f735901d17f7af70",
+		sites: "66b197093fa5ab77",
 		reason: PRE_RULE,
 	}, // :503, :511
 	"clients/project-report.ts": {
 		silent: 3,
-		identities: "7b7b4a6060f610aa",
+		sites: "950224e7e0178858",
 		reason: PRE_RULE,
 	}, // :795, :828, :840
 	"clients/project-snapshot-persist-worker.ts": {
 		silent: 1,
-		identities: "f21a4197b0781a28",
+		sites: "26999063327acd74",
 		reason: PRE_RULE,
 	}, // :67
 	"clients/project-snapshot.ts": {
 		silent: 15,
-		identities: "8f598baa5563de5d",
+		sites: "5908d5a088b6ed01",
 		reason: PRE_RULE,
 	}, // :520, :532, :573, :701, :1085, :1430, :1460, :1907, :1970, :2007, :2043, :2049, :2083, :2551, :2588
 	"clients/python-environment.ts": {
 		silent: 2,
-		identities: "dcac541cf34d63cd",
+		sites: "fdb37e43ccea75d0",
 		reason: PRE_RULE,
 	}, // :86, :338
 	"clients/quiet-window.ts": {
 		silent: 2,
-		identities: "2c704faa2d7cb264",
+		sites: "c8949618b4f5a027",
 		reason: PRE_RULE,
 	}, // :176, :305
 	"clients/read-expansion.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "287cff3748834186",
 		reason: PRE_RULE,
 	}, // :345
 	"clients/read-guard-branch.ts": {
 		silent: 3,
-		identities: "2920b445679fa702",
+		sites: "8d698d3afe188f66",
 		reason: PRE_RULE,
 	}, // :76, :101, :104
 	"clients/read-guard-tool-lines.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "2aba641d92cde318",
 		reason: PRE_RULE,
 	}, // :1085
 	"clients/read-guard.ts": {
 		silent: 10,
-		identities: "bc53f7d8fe30f3a8",
+		sites: "9f53bb32862de912",
 		reason: PRE_RULE,
 	}, // :296, :383, :395, :565, :582, :870, :1894, :2606, :2641, :2900 (#5920:
 	// 11 -> 10, the snapshot compare's handler left with its function)
 	"clients/recent-touches.ts": {
 		silent: 5,
-		identities: "eab5c2f88f4f29ce",
+		sites: "a65426ec4ca7ffeb",
 		reason: PRE_RULE,
 	}, // :129, :234, :277, :330, :360 (#5377: 6 -> 5, the shared record parse
 	// carries a `none:` line for the corrupt-body arm the fold moved into it)
 	"clients/resource-sampler.ts": {
 		silent: 5,
-		identities: "a6c6697ae310d788",
+		sites: "2332384ac3b15f7a",
 		reason: PRE_RULE,
 	}, // :346, :503, :660, :713, :722
 	"clients/reverse-deps.ts": {
 		silent: 2,
-		identities: "9cf67dc750bc40cb",
+		sites: "8eac48f0b9c61c8f",
 		reason: PRE_RULE,
 	}, // :306, :343
 	"clients/review-graph/builder.ts": {
 		silent: 19,
-		identities: "c13466bb5df2c24b",
+		sites: "7bf6367a781b7000",
 		reason: PRE_RULE,
 	}, // :1254, :1303, :1399, :1989, :2019, :2025, :2040, :2046, :2138, :2503, :2601, :2727, :2769, :3200, :4676, :5529, :5608, :6031, :6363
 	"clients/review-graph/git-identity.ts": {
 		silent: 9,
-		identities: "b7a627187ea9629a",
+		sites: "aa9bd11c27a7a5d4",
 		reason: PRE_RULE,
 	}, // :68, :88, :117, :132, :216, :229, :259, :273, :304
 	"clients/review-graph/import-resolvers.ts": {
 		silent: 4,
-		identities: "66f8e59c4315b11f",
+		sites: "51ab9149e19aae27",
 		reason: PRE_RULE,
 	}, // :50, :58, :80, :454
 	"clients/review-graph/tsconfig-paths.ts": {
 		silent: 3,
-		identities: "562b6320ac624289",
+		sites: "cf7c1db2f6199b26",
 		reason: PRE_RULE,
 	}, // :126, :227, :266
 	"clients/review-graph/workspace-modules.ts": {
 		silent: 10,
-		identities: "24008e07790a874a",
+		sites: "a42f1d7b6df1cfb9",
 		reason: PRE_RULE,
 	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
 	"clients/ruff-client.ts": {
 		silent: 2,
-		identities: "bb937b302033da40",
+		sites: "c6acae5db539ae38",
 		reason: PRE_RULE,
 	}, // :182, :247
 	"clients/runtime-agent-end.ts": {
 		silent: 3,
-		identities: "71ea6a3be5f5074e",
+		sites: "12fad60a702d2963",
 		reason: PRE_RULE,
 	}, // :677, :965, :981
 	"clients/runtime-coordinator.ts": {
 		silent: 4,
-		identities: "4fdad997e8135617",
+		sites: "575a740325f3b4bb",
 		reason: PRE_RULE,
 	}, // :1027, :1085, :1531, :2909
 	"clients/runtime-session.ts": {
 		silent: 24,
-		identities: "8e72ef4e0c693497",
+		sites: "b90e530a1501ba3a",
 		reason: PRE_RULE,
 	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501
 	"clients/runtime-tool-call.ts": {
 		silent: 9,
-		identities: "f53bc2b53b2f0a4f",
+		sites: "f82c140e7b68aebe",
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
 		silent: 8,
-		identities: "977535548e73835d",
+		sites: "ae99a96ae3865af0",
 		reason: SHARP_TOOL_RESULT,
 	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
 	"clients/runtime-turn.ts": {
 		silent: 20,
-		identities: "b4ecc1c40c2804e8",
+		sites: "cf090aac0d2d543c",
 		reason: PRE_RULE,
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
@@ -1191,103 +1183,103 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// handler went; it reads `realIsProcessGroupGone`.
 	"clients/safe-spawn.ts": {
 		silent: 18,
-		identities: "2139b7e437472fab",
+		sites: "6604dc5aef71e34d",
 		reason: PRE_RULE,
 	}, // :257, :266, :294, :553, :883, :951, :965, :968, :1462, :1951, :2452, :2522, :2555, :2567, :2610, :2656, :2838, :2895
 	"clients/search-read-registration.ts": {
 		silent: 1,
-		identities: "a37a1b3a1638df7c",
+		sites: "8b712112a2228f69",
 		reason: PRE_RULE,
 	}, // :101
 	"clients/session-event-guard.ts": {
 		silent: 5,
-		identities: "ef873da4ad050442",
+		sites: "14ab0f397fb6854a",
 		reason: PRE_RULE,
 	}, // :201, :249, :271, :293, :313
 	"clients/session-lifecycle.ts": {
 		silent: 2,
-		identities: "d671efebf03f8ddc",
+		sites: "836738a9bebb6fb0",
 		reason: PRE_RULE,
 	}, // :344, :388
 	"clients/session-state-store.ts": {
 		silent: 2,
-		identities: "63f7bc4c66d21ffc",
+		sites: "e59b412d0783fe33",
 		reason: PRE_RULE,
 	}, // :104, :144
 	"clients/sg-runner.ts": {
 		silent: 5,
-		identities: "c770a964abd6f1bd",
+		sites: "f54eb0e36078c266",
 		reason: PRE_RULE,
 	}, // :171, :579, :608, :904, :1108
 	"clients/sgconfig.ts": {
 		silent: 8,
-		identities: "8fd40026fc0c11bb",
+		sites: "6ac3bd66dcd5fd60",
 		reason: PRE_RULE,
 	}, // :136, :168, :204, :397, :416, :439, :468, :472
 	"clients/single-flight.ts": {
 		silent: 1,
-		identities: "9b712a522f01e05f",
+		sites: "323b6e99c61f2f5f",
 		reason: PRE_RULE,
 	}, // :218
 	"clients/slow-fs.ts": {
 		silent: 2,
-		identities: "9c38681ffe39b677",
+		sites: "3fc6ed346e525631",
 		reason: PRE_RULE,
 	}, // :87, :105
 	"clients/smells-rollup.ts": {
 		silent: 4,
-		identities: "8a0a16dbf3b7b2e5",
+		sites: "3f50d6715c0934c2",
 		reason: PRE_RULE,
 	}, // :101, :115, :120, :137
 	"clients/source-walker.ts": {
 		silent: 2,
-		identities: "353a61a7a5f28c4e",
+		sites: "c67960cae4e0f5c6",
 		reason: PRE_RULE,
 	}, // :48, :73
 	"clients/test-runner-client.ts": {
 		silent: 11,
-		identities: "6283bf3c479f1836",
+		sites: "b25abeef8efcdc57",
 		reason: PRE_RULE,
 	}, // :361, :1167, :1255, :1300, :1399, :1602, :2016, :2097, :2364, :3526, :3535
 	"clients/test-runner-delivery.ts": {
 		silent: 3,
-		identities: "4cdd627d04c0d6e1",
+		sites: "1a6186fad97a9076",
 		reason:
 			"Each handler records `delivery-failed` through this module's `record` helper (emitBounded `test_runner_delivery`, ledger kind test-runner-delivery), a callee the record-seam naming rule cannot see. 2 -> 3 (#5259): the stage-time idle read at a publish.",
 	}, // :304, :364, :382
 	"clients/todo-scanner.ts": {
 		silent: 2,
-		identities: "353a61a7a5f28c4e",
+		sites: "5be49590a965741a",
 		reason: PRE_RULE,
 	}, // :123, :130
 	"clients/tool-agreement.ts": {
 		silent: 4,
-		identities: "3ca6d22405781dc3",
+		sites: "e017bc50f4862a65",
 		reason: PRE_RULE,
 	}, // :496, :502, :569, :694
 	"clients/tool-cwd.ts": {
 		silent: 1,
-		identities: "59e54af7696610f7",
+		sites: "2965925bd99d8fbe",
 		reason: PRE_RULE,
 	}, // :162
 	"clients/tool-policy.ts": {
 		silent: 7,
-		identities: "548c0c4b302424d2",
+		sites: "47944f872639400b",
 		reason: PRE_RULE,
 	}, // :2409, :2774, :2830, :2856, :2876, :2919, :2959
 	"clients/tool-render.ts": {
 		silent: 2,
-		identities: "bf1a83100ccaa695",
+		sites: "61abc8993b893e7e",
 		reason: PRE_RULE,
 	}, // :103, :167
 	"clients/tree-sitter-cache.ts": {
 		silent: 2,
-		identities: "e5a49d8cff6be1f2",
+		sites: "0c6f88de3151fb67",
 		reason: PRE_RULE,
 	}, // :238, :406
 	"clients/tree-sitter-client.ts": {
 		silent: 19,
-		identities: "3d7f23bcc791ecaf",
+		sites: "7aff7d6b3bc797b3",
 		reason: PRE_RULE,
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep
@@ -1295,162 +1287,156 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// -> `env.reportWasmAbort` (506c78bc -> 60a17f77).
 	"clients/tree-sitter-post-filters.ts": {
 		silent: 10,
-		identities: "d9c30a8a2f1277fd",
+		sites: "2a9d63bdb9854b52",
 		reason: PRE_RULE,
 	}, // :885, :902, :912, :983, :1006, :1027, :1071, :1111, :1123, :1182
 	"clients/tree-sitter-query-loader.ts": {
 		silent: 3,
-		identities: "849c788bdb73aed7",
+		sites: "ead60e8ac71aaa10",
 		reason: PRE_RULE,
 	}, // :261, :269, :286
 	"clients/tree-sitter-symbol-extractor.ts": {
 		silent: 1,
-		identities: "415996e0098221e7",
+		sites: "8a4e37b05e955873",
 		reason: PRE_RULE,
 	}, // :848
 	"clients/trivy-client.ts": {
 		silent: 3,
-		identities: "6dfcef6e98de4d57",
+		sites: "6fefeeefa2b6117f",
 		reason: PRE_RULE,
 	}, // :182, :240, :274
 	"clients/tui-fit.ts": {
 		silent: 1,
-		identities: "bdb9736abc0aae9d",
+		sites: "2e9b6e4b2cbd3379",
 		reason: PRE_RULE,
 	}, // :37
 	"clients/turn-end/delivery-holds.ts": {
 		silent: 1,
-		identities: "b28b485463e8a792",
+		sites: "7e42870f96b6e6f6",
 		reason: PRE_RULE,
 	}, // :141
 	"clients/user-notify.ts": {
 		silent: 1,
-		identities: "05db28b791950627",
+		sites: "9b6367dea1c9e96d",
 		reason: PRE_RULE,
 	}, // :79
 	"clients/vanished-instance-marker.ts": {
 		silent: 1,
-		identities: "785638035175ccc4",
+		sites: "b116a11606d2a5d8",
 		reason: PRE_RULE,
 	}, // :74
 	"clients/warm-attach.ts": {
 		silent: 2,
-		identities: "67b382837dbc5a58",
+		sites: "1ff39c4e499cdc3e",
 		reason: PRE_RULE,
 	}, // :115, :245
 	"clients/widget-state.ts": {
 		silent: 2,
-		identities: "60b3e7c89cbb46ff",
+		sites: "446ef397683c890c",
 		reason: PRE_RULE,
 	}, // #5999 S4: the stale-file reconcile's stat catch records or declares none.
 	"clients/word-index.ts": {
 		silent: 5,
-		identities: "7d9f55557f569789",
+		sites: "d6b6d7be3de28843",
 		reason: PRE_RULE,
 	}, // :846, :847, :1102, :1267, :1421
 	"clients/workspace-topology.ts": {
 		silent: 5,
-		identities: "24eaf0e56c4d43a3",
+		sites: "295d7c56dc59dbed",
 		reason: PRE_RULE,
 	}, // :196, :204, :228, :333, :572
 	"index.ts": {
 		silent: 49,
-		identities: "ff43e36045d7349e",
+		sites: "71cda1a9f2c078de",
 		reason: SHARP_HOST,
 	},
 	"mcp/analyze-cli.ts": {
 		silent: 1,
-		identities: "e823b8d7883207bc",
+		sites: "62fcc3f36990af41",
 		reason: PRE_RULE,
 	}, // :122
 	"mcp/build-staleness.ts": {
 		silent: 1,
-		identities: "cf08efebeaedf178",
+		sites: "845cbcb6c715343a",
 		reason: PRE_RULE,
 	}, // :44
 	"mcp/cli.ts": {
 		silent: 2,
-		identities: "04f5bd7ee1066cf3",
+		sites: "98f59605b89ed700",
 		reason: PRE_RULE,
 	}, // :59, :170
 	"mcp/server.ts": {
 		silent: 9,
-		identities: "e58e51e6b55e02fa",
+		sites: "edf9aa55904b47fe",
 		reason: PRE_RULE,
 	}, // :210, :238, :293, :455, :490, :1629, :1632, :2057, :2100
 	"mcp/worker.ts": {
 		silent: 2,
-		identities: "5798817de4e32a58",
+		sites: "3bbf99c5707fb60c",
 		reason: PRE_RULE,
 	}, // :49, :62
 	"tools/ast-grep-outline.ts": {
 		silent: 1,
-		identities: "33a1990d59e82460",
+		sites: "684bafbc19cf983d",
 		reason: PRE_RULE,
 	}, // :158
 	"tools/ast-grep-replace.ts": {
 		silent: 1,
-		identities: "048676a5706298a4",
+		sites: "6f4ae8ad78f418ec",
 		reason: PRE_RULE,
 	}, // :198
 	"tools/ast-grep-search.ts": {
 		silent: 2,
-		identities: "a2cf7c73ed7f3754",
+		sites: "5e9c6925a38278b5",
 		reason: PRE_RULE,
 	}, // :517, :524
 	"tools/lens-diagnostic-mark.ts": {
 		silent: 6,
-		identities: "c6e91437fd931389",
+		sites: "797d3eecf20839c9",
 		reason: PRE_RULE,
 	}, // :115, :193, :227, :377, :417, :439 (#5417: same six handlers, re-indented into the queued read-verify-write)
 	"tools/lens-diagnostics.ts": {
 		// 7 -> 6 (#5041): the `paths` cap guard's try/catch is gone, because the
 		// shared reader refuses an over-cap list before the scope is built.
-		// Identity moved (#5044): the stat-failure catch arm now feeds the
-		// per-anchor weak call of the cross-file cache reader; same six sites.
-		// 6 -> 5 (#5044 r2): the stat-failure arm moved into the shared per-anchor
-		// gate `cachedAnchorMarks` (clients/diagnostic-dispositions.ts), which
-		// declares its own `none:` reason rather than adding a silent handler to
-		// that file. A move, not a new swallow.
 		silent: 5,
-		identities: "ca582e7c96beadc4",
+		sites: "0b00a91877bfcaaa",
 		reason: PRE_RULE,
 	}, // :280, :1016, :1612, :1672, :2400
 	"tools/lsp-diagnostics.ts": {
 		silent: 8,
-		identities: "d7917f8d652d88ff",
+		sites: "0a9d39a0b1484483",
 		reason: PRE_RULE,
 	}, // :472, :506, :786, :1088, :1418, :1651, :1698, :2839
 	"tools/lsp-navigation.ts": {
 		silent: 8,
-		identities: "82c120d312d9677d",
+		sites: "ccba81db9f8f5c71",
 		reason:
 			PRE_RULE +
 			"; #5211 re-admits the same eight handlers after the terminal tool catch switches from instanceof to the cross-evaluation timeout brand; every arm of that catch still calls finalize, and the real service-route timeout witness plus ordinary-error cases prove delivery. The other seven inherited handlers retain the pre-rule admission. #5214 F4 admits one definition-timeout recovery catch: successful recovery is disclosed in the tool note, while misses and thrown fallbacks rethrow the original deadline to finalize; the real-child hit/miss/double-timeout witnesses prove both delivery outcomes.",
 	}, // :814, :832, :1331, :1785, :1892, :1926, :2069, :2132 (9 -> 8, #5970: the search-read URI decode went to decodeFileUri)
 	"tools/lsp-structured-output.ts": {
 		silent: 2,
-		identities: "29ca8ff6feb7e40e",
+		sites: "33f0c7418b5fcddf",
 		reason: PRE_RULE,
 	}, // :306, :336 (3 -> 2, #5970: the location decode went to decodeFileUri)
 	"tools/module-report.ts": {
 		silent: 3,
-		identities: "ab30e249637710b7",
+		sites: "020dd78bc3d1866e",
 		reason: PRE_RULE,
 	}, // :146, :302, :462
 	"tools/project-report.ts": {
 		silent: 1,
-		identities: "1a38c8d15d7f5a2f",
+		sites: "bedcf363aea095ae",
 		reason: PRE_RULE,
 	}, // :94
 	"tools/render-compact.ts": {
 		silent: 1,
-		identities: "4a953c06bc009ed6",
+		sites: "afd8b34f7920ceb1",
 		reason: PRE_RULE,
 	}, // :489
 	"tools/symbol-search.ts": {
 		silent: 1,
-		identities: "17d3c06b8822a983",
+		sites: "dd4d5120e7ff22b2",
 		reason: PRE_RULE,
 	}, // :92
 };
@@ -1548,35 +1534,40 @@ function sortedByFile<T>(entries: Iterable<[string, T]>): Array<[string, T]> {
 	return [...entries].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** The sorted per-handler identities, with `#2` for an identical repeat. */
-function identityList(sites: ReadonlyArray<CatchSite>): string[] {
+/**
+ * The file's sorted `form@enclosing` keys, `#2`.. for a repeat. Where a site
+ * sits, never how it reads or on which line: a line move or a handler body
+ * edit leaves the list alone (#6207), a handler added in or spent from another
+ * function changes it.
+ */
+function siteKeys(sites: ReadonlyArray<CatchSite>): string[] {
 	const counts = new Map<string, number>();
-	for (const site of sites)
-		counts.set(site.identity, (counts.get(site.identity) ?? 0) + 1);
+	for (const site of sites) {
+		const key = `${site.form}@${site.enclosing}`;
+		counts.set(key, (counts.get(key) ?? 0) + 1);
+	}
 	const listed: string[] = [];
-	for (const [identity, count] of [...counts].sort(([a], [b]) =>
-		a < b ? -1 : a > b ? 1 : 0,
-	)) {
-		listed.push(identity);
+	for (const [key, count] of counts) {
+		listed.push(key);
 		for (let repeat = 2; repeat <= count; repeat += 1)
-			listed.push(`${identity}#${repeat}`);
+			listed.push(`${key}#${repeat}`);
 	}
 	return listed.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
-/** The admitted set's content identity: 16 hex over the sorted handler ids. */
-function identityDigest(sites: ReadonlyArray<CatchSite>): string {
+/** The admitted set's identity: 16 hex over the sorted site keys. */
+function sitesDigest(sites: ReadonlyArray<CatchSite>): string {
 	return createHash("sha256")
-		.update(identityList(sites).join("\n"))
+		.update(siteKeys(sites).join("\n"))
 		.digest("hex")
 		.slice(0, 16);
 }
 
-/** One pasteable `"file": { silent: n, identities: …, reason: … },` line. */
+/** One pasteable `"file": { silent: n, sites: …, reason: … },` line. */
 function pins(c: Census): string[] {
 	return sortedByFile(c.byFile).map(([file, sites]) => {
 		const lines = sites.map((site) => `:${site.line}`).join(", ");
-		return `\t"${file}": { silent: ${sites.length}, identities: "${identityDigest(sites)}", reason: PRE_RULE }, // ${lines}`;
+		return `\t"${file}": { silent: ${sites.length}, sites: "${sitesDigest(sites)}", reason: PRE_RULE }, // ${lines}`;
 	});
 }
 
@@ -1609,10 +1600,10 @@ function auditSilentCatches(
 			unlisted.push(`${file}: ${sites.length} silent (${detail})`);
 			continue;
 		}
-		const digest = identityDigest(sites);
-		if (allowed.silent !== sites.length || allowed.identities !== digest)
+		const digest = sitesDigest(sites);
+		if (allowed.silent !== sites.length || allowed.sites !== digest)
 			mismatched.push(
-				`${file}: pinned ${allowed.silent} [${allowed.identities}], found ${sites.length} [${digest}] (${detail})`,
+				`${file}: pinned ${allowed.silent} [${allowed.sites}], found ${sites.length} [${digest}: ${siteKeys(sites).join(", ")}] (${detail})`,
 			);
 	}
 	return {
@@ -1631,24 +1622,30 @@ function auditSilentCatches(
 
 /** A census holding one silent handler per named file, for the branch cases. */
 function censusOf(
-	files: Record<string, number>,
-	/* the audit reads only `byFile` and the silent total */
+	files: Record<string, number | string[]>,
+	/* the audit reads only `byFile` and the silent total; a name list plants
+	   each site's enclosing function, a number plants `f1`, `f2`, ... */
 ): Census {
 	const byFile = new Map<string, CatchSite[]>();
 	let silent = 0;
-	for (const [file, count] of Object.entries(files)) {
+	for (const [file, planted] of Object.entries(files)) {
+		const enclosing =
+			typeof planted === "number"
+				? Array.from({ length: planted }, (_, index) => `f${index + 1}`)
+				: planted;
 		byFile.set(
 			file,
-			Array.from({ length: count }, (_, index) => ({
+			enclosing.map((name, index) => ({
 				line: index + 1,
 				form: "catch-clause" as const,
 				verdict: "silent" as const,
 				records: [],
 				snippet: "{}",
 				identity: `site${index + 1}`,
+				enclosing: name,
 			})),
 		);
-		silent += count;
+		silent += enclosing.length;
 	}
 	return {
 		byFile,
@@ -1661,14 +1658,14 @@ function censusOf(
 	};
 }
 
-/** The admission a one-handler fixture file gets, with its own identity. */
-function admitted(count = 1): Admission {
-	const sites = Array.from({ length: count }, (_, index) => ({
-		identity: `site${index + 1}`,
-	})) as CatchSite[];
+/** The admission a fixture file whose handlers sit in `enclosing` gets. */
+function admitted(enclosing: string[] | number = 1): Admission {
+	const planted = censusOf({ "clients/old.ts": enclosing }).byFile.get(
+		"clients/old.ts",
+	)!;
 	return {
-		silent: count,
-		identities: identityDigest(sites),
+		silent: planted.length,
+		sites: sitesDigest(planted),
 		reason: PRE_RULE,
 	};
 }
@@ -1835,24 +1832,58 @@ describe("the audit's own branches", () => {
 	});
 
 	it("names a file whose handlers were swapped under a level count", () => {
-		// #4603 F3: one new silent handler plus one removal (or the same count
-		// after a `none:` line) keeps the count level, so the identity set is
-		// the pin that reds. AGENTS.md shape 36: count-based laundering.
-		const audit = auditSilentCatches(
-			censusOf({ "clients/old.ts": 2 }),
-			{ "clients/old.ts": admitted(2) },
-			100,
-		);
-		expect(audit.mismatched).toEqual([]);
+		// #4603 F3, AGENTS.md shape 36: one new silent handler plus one removal
+		// (or a `none:` line spent on it) keeps the count level, so the set of
+		// `form@enclosing` keys is the pin that reds.
+		const pinned = { "clients/old.ts": admitted(["hasMarker", "readStat"]) };
+		expect(
+			auditSilentCatches(
+				censusOf({ "clients/old.ts": ["hasMarker", "readStat"] }),
+				pinned,
+				100,
+			).mismatched,
+		).toEqual([]);
 
 		const swapped = auditSilentCatches(
-			censusWith({ "clients/old.ts": ["site1", "site3"] }),
-			{ "clients/old.ts": admitted(2) },
+			censusOf({ "clients/old.ts": ["hasMarker", "zzNewSilent"] }),
+			pinned,
 			100,
 		);
 		expect(swapped.mismatched).toHaveLength(1);
 		expect(swapped.mismatched[0]).toContain("pinned 2 [");
 		expect(swapped.mismatched[0]).toContain("found 2 [");
+		expect(swapped.mismatched[0]).toContain("catch-clause@zzNewSilent");
+	});
+
+	it("takes a line move or a handler body edit, which keeps its keys (#6207)", () => {
+		// Recurrence: the content hash re-pinned a row whenever any admitted
+		// handler's text moved (14 `re-pins the identity` comments); the keys
+		// are where a handler sits, so the same sites on other lines stay green.
+		const moved = censusOf({ "clients/old.ts": ["hasMarker", "readStat"] });
+		moved.byFile.get("clients/old.ts")!.forEach((site, index) => {
+			site.line += 40;
+			site.snippet = `{ return ${index}; }`;
+			site.identity = `edited${index}`;
+		});
+		expect(
+			auditSilentCatches(
+				moved,
+				{ "clients/old.ts": admitted(["hasMarker", "readStat"]) },
+				100,
+			).mismatched,
+		).toEqual([]);
+	});
+
+	it("names a second handler added in the same function, as a count", () => {
+		// The same-function swap is the one named residual; a plain add in that
+		// function still reds.
+		const audit = auditSilentCatches(
+			censusOf({ "clients/old.ts": ["hasMarker", "hasMarker"] }),
+			{ "clients/old.ts": admitted(["hasMarker"]) },
+			100,
+		);
+		expect(audit.mismatched).toHaveLength(1);
+		expect(audit.mismatched[0]).toContain("pinned 1 [");
 	});
 
 	it("names a pinned row with no silent handler left", () => {
@@ -1883,32 +1914,3 @@ describe("the audit's own branches", () => {
 		).toBe(true);
 	});
 });
-
-/** A census naming each site's identity directly, for the laundering case. */
-function censusWith(files: Record<string, string[]>): Census {
-	const byFile = new Map<string, CatchSite[]>();
-	let silent = 0;
-	for (const [file, identities] of Object.entries(files)) {
-		byFile.set(
-			file,
-			identities.map((identity, index) => ({
-				line: index + 1,
-				form: "catch-clause" as const,
-				verdict: "silent" as const,
-				records: [],
-				snippet: "{}",
-				identity,
-			})),
-		);
-		silent += identities.length;
-	}
-	return {
-		byFile,
-		recorded: 0,
-		rethrows: 0,
-		declaredNone: 0,
-		silent,
-		unclassified: [],
-		scannedFiles: 1,
-	};
-}

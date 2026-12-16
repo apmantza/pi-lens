@@ -326,8 +326,9 @@ instead of rebuilding the probe.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
   `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). A pinned file whose count falls below its pin needs its
-  baseline tightened; a stale ceiling re-admits regrowth.
+  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  whose count falls needs no edit, and the regrowth up to the old count is the
+  accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the
   budget, wait, retry, skip or quarantine of a test that failed (a failing CI
   run id or a linked flake issue names it), that raises the budget of an
