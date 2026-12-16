@@ -1079,9 +1079,7 @@ async function tryRustClippyFix(
 
 	// #4689 item 6: the crate the file lives in, from its identity; the
 	// directory of a file link is the link's crate. #6086: the Rust language row.
-	const cargoDir = resolveProjectRoot(filePath, "language:rust", {
-		allowHomeMarker: true,
-	})?.root;
+	const cargoDir = resolveProjectRoot(filePath, "language:rust")?.root;
 	if (!cargoDir) return none;
 	if (writeHold) await writeHold.acquire();
 
@@ -1108,9 +1106,7 @@ async function tryDartFix(
 	const check = await probeToolAsync("dart", ["--version"], { timeout: 5000 });
 	if (check.error || check.status !== 0) return none;
 
-	const pubspecDir = resolveProjectRoot(filePath, "language:dart", {
-		allowHomeMarker: true,
-	})?.root;
+	const pubspecDir = resolveProjectRoot(filePath, "language:dart")?.root;
 	if (!pubspecDir) return none;
 	if (writeHold) await writeHold.acquire();
 

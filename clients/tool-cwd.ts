@@ -160,6 +160,19 @@ const JS_PACKAGE_MARKERS = [
 	"yarn.lock",
 ] as const;
 
+/**
+ * A Java module: the language root and jdtls's module root. #2870:
+ * `build.gradle.kts` is the Kotlin-DSL spelling of `build.gradle` and marks a
+ * Java module just as well; without it a `.java` file in a Kotlin-DSL Gradle
+ * module resolved to the workspace root.
+ */
+const JAVA_MODULE_MARKERS = [
+	"pom.xml",
+	"build.gradle",
+	"build.gradle.kts",
+	".classpath",
+] as const;
+
 const COMPOSE_MARKERS = [
 	"docker-compose.yml",
 	"docker-compose.yaml",
@@ -261,12 +274,7 @@ export const ROOT_RULES: Readonly<Record<string, RootRule>> = {
 	]),
 	"language:php": marker([["composer.json", "composer.lock"]]),
 	"language:prisma": marker([["prisma/schema.prisma", "schema.prisma"]]),
-	// #2870: `build.gradle.kts` is the Kotlin-DSL spelling of `build.gradle`
-	// and marks a Java module just as well; without it a `.java` file in a
-	// Kotlin-DSL Gradle module resolved to the workspace root.
-	"language:java": marker([
-		["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
-	]),
+	"language:java": marker([JAVA_MODULE_MARKERS]),
 	"language:kotlin": marker([["build.gradle.kts", "build.gradle", "pom.xml"]]),
 	"language:lean": marker([LEAN_ROOT_MARKERS]),
 	"language:swift": marker([["Package.swift"]]),
@@ -469,8 +477,10 @@ export const ROOT_RULES: Readonly<Record<string, RootRule>> = {
 	"lsp:csharp": CSHARP_SERVER,
 	"lsp:omnisharp": CSHARP_SERVER,
 	"lsp:fsharp": marker([DOTNET_FSHARP_ROOT_MARKERS]),
+	// The Java language row (#6086): jdtls read no `build.gradle.kts`, so a
+	// Kotlin-DSL subproject under a Groovy root rooted at the root.
 	"lsp:java": {
-		markers: [["pom.xml", "build.gradle", ".classpath"]],
+		markers: [JAVA_MODULE_MARKERS],
 		anchor: "workspace",
 		workspace: "maven-modules",
 		fallback: {},

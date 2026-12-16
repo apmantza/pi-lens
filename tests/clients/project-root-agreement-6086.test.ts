@@ -84,12 +84,12 @@ afterEach(() => {
 
 /**
  * Why a cell is off the package root: `deliberate` names the source that
- * decides it (an issue or the module), `defect` names the issue that tracks it.
+ * decides it (an issue or the module), `defect` names the issue that tracks it
+ * (written `{ defect: "#N: ..." }`; none is open since #6086 slice 2).
  */
 type Reason = { deliberate: string } | { defect: string };
 
 const deliberate = (text: string): Reason => ({ deliberate: text });
-const defect = (text: string): Reason => ({ defect: text });
 
 /** A cell's expected root, relative to the layout root; `why` when it is not the package. */
 interface Cell {
@@ -128,9 +128,6 @@ const OXLINT_CONFIG_ANCHOR = deliberate(
 );
 const FORMATTER_OWN_ROW = deliberate(
 	"clients/tool-cwd.ts FORMATTER_MARKERS: the formatter's cwd is the nearest directory with its own config files, else the git root",
-);
-const MIXED_DSL_JDTLS_ROOT = defect(
-	"#6086: jdtls roots at the nearest build.gradle or pom.xml, here the Groovy root build.gradle above the Kotlin-DSL subproject, while the language table and every runner read build.gradle.kts; slice 2 folds it onto one rule",
 );
 
 const LAYOUTS: readonly Layout[] = [
@@ -446,7 +443,9 @@ const LAYOUTS: readonly Layout[] = [
 		configs: ["javaBuild"],
 		grid: {
 			dispatch: { at: "app" },
-			"lsp:java": { at: ".", why: MIXED_DSL_JDTLS_ROOT },
+			// #6086 slice 2: jdtls reads the Java language row, which names
+			// build.gradle.kts, so the subproject roots it as every runner does.
+			"lsp:java": { at: "app" },
 			"runner:javac": { at: "app" },
 			"runner:spotbugs": { at: "app" },
 			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
@@ -454,10 +453,8 @@ const LAYOUTS: readonly Layout[] = [
 		},
 	},
 	{
-		// jdtls cannot see a build.gradle.kts, so no marker names the subproject;
-		// its fallback climb finds the same directory the runners do. The cell
-		// agrees by that fallback, not by reading the Kotlin DSL (see the mixed
-		// layout above, where a Groovy file above it wins).
+		// jdtls reads the Java language row, so the subproject's
+		// build.gradle.kts roots it (#6086 slice 2).
 		name: "Gradle multi-project, pure Kotlin DSL",
 		files: {
 			"settings.gradle.kts": 'include("app")\n',
@@ -715,7 +712,9 @@ const SERVER_ROOT_RULES: Readonly<Record<string, ServerRootRule>> = {
 		markers: ["*.fsproj", "*.sln", "*.slnx"],
 		requiresProjectRoot: true,
 	},
-	java: { markers: ["pom.xml", "build.gradle", ".classpath"] },
+	java: {
+		markers: ["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
+	},
 	kotlin: { markers: ["build.gradle.kts", "build.gradle", "pom.xml"] },
 	groovy: { markers: ["build.gradle", "settings.gradle"] },
 	lean: {
