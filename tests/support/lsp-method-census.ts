@@ -404,11 +404,10 @@ class Census {
 	private readonly relOf = new Map<string, string>();
 	private readonly sites: MethodSite[] = [];
 	private readonly hits: CensusHit[] = [];
-	private readonly seenHits = new Set<string>();
 	/** Wrapper function key to its one edge; `null` once it was refused. */
 	private readonly edges = new Map<string, MethodEdge | null>();
 	private readonly wrappers = new Map<string, number>();
-	/** Every call already classified, so a call reached twice counts once. */
+	/** Every classified call: a catch-all name there is already judged. */
 	private readonly classified = new Set<string>();
 	private readonly queue: Array<{ names: readonly N[]; edge: Edge }> = [];
 
@@ -486,9 +485,6 @@ class Census {
 	}
 
 	private hit(node: Node, form: HitForm): void {
-		const id = `${this.key(node)}:${form}`;
-		if (this.seenHits.has(id)) return;
-		this.seenHits.add(id);
 		this.hits.push({
 			file: this.rel(node) ?? normal(node.getSourceFile().fileName),
 			line: this.line(node),
@@ -528,7 +524,6 @@ class Census {
 						this.hit(ref, "aliased");
 						continue;
 					}
-					if (this.classified.has(this.key(call))) continue;
 					this.classified.add(this.key(call));
 					this.classifyCall(call, edge);
 				}
