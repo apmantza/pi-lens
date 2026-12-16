@@ -214,13 +214,54 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	});
 
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
-	// that was measured. The trace also measures the analysis notification.
-	it("moves the two measured fields and no other", () => {
+	// that was measured. The trace also measures the analysis notification, and
+	// #6218 measured the save order.
+	it("moves the three measured fields and no other", () => {
 		expect(getStrategy("fsharp")).toEqual({
 			...defaults,
 			aggregateWaitMs: 5000,
 			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
+			didSaveOvertakesChange: true,
 		});
+	});
+
+	// Recurrence (#6218): a declared spec deviation with no measurement behind
+	// it. The row may declare that fsautocomplete handles a save ahead of its
+	// change only while the artifact shows the save sent at once answered wrong
+	// bytes and the save held for the change's publish answered right ones.
+	it("declares the save-order deviation the artifact measured", () => {
+		const { cells } = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../../fixtures/lsp-wait-measurements/fsharp-save-order-6218.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as {
+			cells: Record<
+				string,
+				{
+					runs: number;
+					wrongAnswers: number;
+					wrongVersionStamps?: number;
+					answers?: Array<{ send: string; published: string[] }>;
+				}
+			>;
+		};
+		const atOnce = cells.rangedChangeThenSaveAtOnce;
+		const held = cells.rangedChangeSaveOnPublish;
+		expect(atOnce?.wrongAnswers).toBe(atOnce?.runs);
+		expect(
+			atOnce?.answers?.find((a) => a.send === "didChange R v1")?.published,
+		).toEqual(["v1 10@249"]);
+		expect(held?.runs).toBeGreaterThanOrEqual(3);
+		expect(held?.wrongAnswers).toBe(0);
+		expect(held?.wrongVersionStamps).toBe(0);
+		expect(getStrategy("fsharp").didSaveOvertakesChange).toBe(true);
+		// A command-override launch keeps it: resetting would send the save at
+		// once to the same server program.
+		expect(getStrategy("fsharp", "override").didSaveOvertakesChange).toBe(true);
 	});
 });
 

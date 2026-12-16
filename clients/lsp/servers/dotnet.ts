@@ -233,6 +233,10 @@ export const FSharpServer: LSPServerInfo = launchedServer({
 	// was answered at its new version. Two held documents rewritten in one
 	// burst, dependent first: the dependent's last answer was a stale error 2/15,
 	// and 0/15 when it was sent again after its dependency. See LspResendRecheck.
+	// #6222 F2: read by a touch that asks for a re-send of unchanged bytes
+	// (`resendUnchanged`, the cascade's dependent re-touch) and by
+	// `resyncHeldPrimaries`. The per-edit runner and `lens_diagnostics` re-send
+	// no unchanged bytes, so it does not change their answer.
 	resendRecheck: "rechecks",
 	// Documented (#3750): FSAutocomplete needs a project.
 	requiresProjectRoot: true,

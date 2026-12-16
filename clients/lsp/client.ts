@@ -1459,6 +1459,12 @@ export interface LSPClientState {
 			openedHash?: string | undefined;
 			text?: string;
 			lastLine?: LastLinePosition;
+			/** #6218: a publish stamped with this record's version arrived, so
+			 *  the server applied this send. A new send writes a new record. */
+			answered?: boolean | undefined;
+			/** #6218: a save held for a `didSaveOvertakesChange` server until
+			 *  {@link answered}. A new send or a close drops the record and it. */
+			heldSave?: { uri: string; content: string | undefined } | undefined;
 		}
 	>;
 	/** #2065: full Incremental-sync text is an LRU-like bounded subset of the
@@ -3678,6 +3684,7 @@ export function setupIncomingHandlers(
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
 			const docVersion = params.version;
+			releaseHeldSave(state, normalizedPath, docVersion);
 			// #3548 review r2: a `publishesOnClose` server's own close-triggered
 			// publish (typos' `did_close`: an empty, version-less set on every
 			// close) is the ONLY version-less publish it ever sends — every real
@@ -6838,6 +6845,20 @@ async function sendDidSave(
 	const covered = state.documentContentHashes.get(normalizedPath);
 	// R7: a queued duplicate is satisfied only by an already landed save.
 	if (onlyIfOwed && covered && covered.savedHash === covered.hash) return true;
+	// #6218: a server that handles a save ahead of the change sent before it
+	// gets the save once it has answered that change, never in the same breath:
+	// `releaseHeldSave` sends it on the first publish stamped with the record's
+	// version. The save is owed, not lost, so the caller reads it as sent.
+	if (
+		covered &&
+		!covered.answered &&
+		getStrategy(state.serverId, state.launchVariant).didSaveOvertakesChange
+	) {
+		// The queue's owed-save call carries no text; the record's version is
+		// unchanged, so the text already held is these bytes.
+		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
+		return true;
+	}
 	expectSaveRescan(state, normalizedPath);
 	// #3405 r2 (M3406-1): `text` is a SECOND full copy of bytes the server was
 	// just handed, so it is the one payload here that can be file-sized. The
@@ -6889,6 +6910,27 @@ async function sendDidSave(
 		covered.savedHash = covered.hash;
 	}
 	return sent;
+}
+
+/**
+ * #6218: a publish for `normalizedPath` stamped `docVersion` proves the server
+ * applied the send of that version, so a save held for it may now go out
+ * without racing the change (`didSaveOvertakesChange`). A publish of an older
+ * or no version proves nothing and releases nothing.
+ */
+function releaseHeldSave(
+	state: LSPClientState,
+	normalizedPath: string,
+	docVersion: number | undefined,
+): void {
+	const record = state.documentContentHashes.get(normalizedPath);
+	if (record === undefined || docVersion !== record.version) return;
+	record.answered = true;
+	const held = record.heldSave;
+	if (held === undefined) return;
+	record.heldSave = undefined;
+	// sendDidSave records its own failed send (`recordDidSaveSendFailed`).
+	void sendDidSave(state, normalizedPath, held.uri, held.content);
 }
 
 /**

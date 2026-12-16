@@ -393,22 +393,49 @@ const lspRunner: RunnerDefinition = {
 				// verdict through the same reader.
 				// #6218: a row citing a line this file does not have is the answer's
 				// own proof that its server checked other bytes (a mid-write snapshot
-				// it was last sent), whatever the binding could say: the answer is
-				// withheld as a stale-bound one is, so the run reaches no verdict
-				// instead of reporting the row or reading clean.
+				// it was last sent), whatever the binding could say. The resync goes
+				// to the local service only: on the warm-attach path it has no client
+				// for this file and would start a second server (#6222 F4).
+				const pastEof = findingsPastEof({
+					store: "lsp-runner",
+					cwd: ctx.cwd,
+					filePath: ctx.filePath,
+					findings: lspDiags,
+					lineOf: (d) =>
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					...(!usedWarmAttach && { resync: resyncDocumentOnPastEof }),
+				});
+				// #6222 F3: an auxiliary's row past the end is that auxiliary's stale
+				// answer. Its rows are withheld and it reads unconfirmed; the
+				// primary's current rows still stand. A row of the primary, or of no
+				// named server, withholds the whole answer as a stale-bound one is.
+				const auxiliary = new Set(auxiliaryServerIds);
+				const staleAuxiliaries = new Set(
+					pastEof.flatMap((d) =>
+						d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (staleAuxiliaries.size > 0) {
+					lspDiags = lspDiags.filter(
+						(d) =>
+							d.serverId === undefined || !staleAuxiliaries.has(d.serverId),
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...staleAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.filter(
+						(id) => !staleAuxiliaries.has(id),
+					);
+				}
 				primaryAnswerStale =
 					readBoundToCurrentDisk(touched) === false ||
-					findingsPastEof({
-						store: "lsp-runner",
-						cwd: ctx.cwd,
-						filePath: ctx.filePath,
-						findings: lspDiags,
-						lineOf: (d) =>
-							d.range?.start?.line === undefined
-								? undefined
-								: d.range.start.line + 1,
-						resync: resyncDocumentOnPastEof,
-					}).length > 0;
+					pastEof.some(
+						(d) => d.serverId === undefined || !auxiliary.has(d.serverId),
+					);
 				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these

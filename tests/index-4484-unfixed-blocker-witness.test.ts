@@ -198,6 +198,8 @@ const boundary = vi.hoisted(() => {
 		enabled: false,
 		/** #6218: see `diagnose`; undefined answers from the text. */
 		rowAtLine: undefined as number | undefined,
+		/** #6222 F3: see `touch`; an ast-grep row at this line, or none. */
+		auxRowAtLine: undefined as number | undefined,
 		/** #5910: the LSP severity of the `BAD_CALL` error; 2 reports it as a
 		 *  warning, as a server whose rule config changed would. */
 		badCallSeverity: 1,
@@ -445,10 +447,30 @@ const boundary = vi.hoisted(() => {
 			// service names in `answeredServerIds` on every collecting touch
 			// (tests/scripts/touch-result.test.ts pins it). #5258: a collecting
 			// touch that completed its policy says so, as the real service does.
+			// #6222 F3: with `auxRowAtLine`, the ast-grep server also answers one
+			// row at that line (0-based), whatever the text holds.
+			const auxRow =
+				lsp.auxRowAtLine === undefined
+					? []
+					: [
+							{
+								severity: 1,
+								message: "auxiliary row of other bytes",
+								code: "aux-other-bytes",
+								source: "ast-grep",
+								serverId: "ast-grep",
+								range: {
+									start: { line: lsp.auxRowAtLine, character: 0 },
+									end: { line: lsp.auxRowAtLine, character: 4 },
+								},
+							},
+						];
 			return {
-				diags: lsp.diagnose(content),
+				diags: [...lsp.diagnose(content), ...auxRow],
 				confirmation: "confirmed",
-				...(ag.diag && { answeredServerIds: ["ast-grep"] }),
+				...((ag.diag || auxRow.length > 0) && {
+					answeredServerIds: ["ast-grep"],
+				}),
 			};
 		},
 	};
@@ -629,6 +651,7 @@ beforeEach(async () => {
 	boundary.lsp.mode = "answer";
 	boundary.lsp.code = 2304;
 	boundary.lsp.rowAtLine = undefined;
+	boundary.lsp.auxRowAtLine = undefined;
 	boundary.lsp.auxGap = undefined;
 	boundary.lsp.silentAux = false;
 	boundary.lsp.primarySilent = undefined;
@@ -4871,6 +4894,25 @@ describe("#6218 witness: a row past the end of the file is the answer of other b
 		expect(w2).not.toContain(ROW);
 		expect(await s.commitBlocked()).toBe(true);
 		boundary.lsp.rowAtLine = undefined;
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// #6222 F3 (CodeRabbit PRRT_kwDORt8rec7E0V2P): one auxiliary's row past the
+	// end withheld the whole answer, so the primary's current error on line 2
+	// read "not fully checked" and the commit stayed open.
+	it("still blocks on the primary's error when only an auxiliary's row is past the end", async () => {
+		boundary.lsp.enabled = true;
+		boundary.lsp.auxRowAtLine = 40;
+		const s = await openSession("p6218f", "src/p6218-f.ts", V_FIXED);
+		const w = await s.write(V1);
+		expect(w).toContain("🔴 STOP — 1 issue(s) must be fixed");
+		expect(w).toContain("L2: Cannot find name 'BAD_CALL'");
+		expect(w).not.toContain("auxiliary row of other bytes");
+		// The auxiliary's answer is about other bytes, so the file is not called
+		// fully checked by it.
+		expect(w).toContain("coverage: ast-grep silent");
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.auxRowAtLine = undefined;
 		await fixAndDrain(s);
 	}, 120_000);
 
