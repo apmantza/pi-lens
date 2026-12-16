@@ -42,6 +42,11 @@ remains: prefer deleting over simplifying, simplifying over optimizing, and
 optimizing over automating. If the diff survives, leave it alone; churn is not
 rigor (#2599).
 
+Before the hand-back, attack your own change with the reviewer's standard
+probes and record the result in the `## Self-attack` block (`## Handoff`,
+"Self-attack block"). A hand-back without a complete block goes back to you, not
+to review.
+
 The hand-back summary lists scope growth first, then a `Decisions:` line: each
 default you chose and each brief line you read a particular way, with its
 reason. Each check the body or the hand-back cites as proof names what it does
@@ -285,8 +290,9 @@ checklist and the merge policy point here.
   `node_modules`.
 - Run release-QA end to end when a release-QA row changes.
 - Run the reviewer's standing probes (`docs/pi-lens-reviewer.md`) that the diff
-  can trip, and quote their output in the PR body. The `verify-pi-lens` skill
-  (`.claude/skills/verify-pi-lens/SKILL.md`) holds the real-path recipes.
+  can trip, and quote their output in the `## Self-attack` block, not the PR
+  body. The `verify-pi-lens` skill (`.claude/skills/verify-pi-lens/SKILL.md`)
+  holds the real-path recipes.
 
 ## Fix rounds
 
@@ -432,6 +438,66 @@ run `node scripts/check-prose.mjs --comment --body-file <f>`
 - With Git authority, the hand-back carries the commit SHA; a dirty tree is an
   incomplete round.
 - Report outcome first: branch, PR URL, the root cause in two sentences,
-  red-run evidence, test totals, every mutation result, skipped check, and
-  environment block, and what the orchestrator must decide (merge order,
-  deferred scope, follow-up issues).
+  red-run evidence, test totals, every skipped check and environment block, and
+  what the orchestrator must decide (merge order, deferred scope, follow-up
+  issues). Mutation results, the acceptance check, the sibling grep and the CI
+  read live in the `## Self-attack` block, not in a prose paragraph.
+
+### Self-attack block
+
+Recurrence: the 2026-12-16 rounds retro tagged 103 of 286 re-rounds
+self-catchable (a blind sample of 30 tagged 11): a guard no mutation reddened, a
+false `Closes` or body claim, a missed sibling, a fail-open input, the change's
+own red CI, or a Windows path nobody ran. Each is a probe the reviewer then ran
+and the fixer could have run first.
+
+Write the block in the hand-back file the brief names, after the summary. The
+returned summary stays within its cap. The block is the heading `## Self-attack`
+and one line per item. Each line starts with its key and a colon at the start of
+the line. Separate the fields inside a line with ` | `. Items are single lines;
+a block inside a code fence is not read.
+
+| Key | Line format | One line per |
+| --- | --- | --- |
+| `Guards:` | `<guard>, <path:line> \| mutation: <the edit> \| red: <one quoted failing line>` | new guard, branch, filter, cap or fallback, and each relaxed assertion |
+| `Acceptance:` | `#<N> <criterion> \| met: <evidence>` or `... \| not met: <what is missing>`, then `Refs #<N> \| remaining: <the named remainder>` | acceptance criterion of each `Closes #N`, read from the issue and its comments; then each `Refs` |
+| `Siblings:` | `grep: <the command> \| found: <what it returned>` | sweep for same-shape sites, or for the dependents of a deletion |
+| `Fail closed:` | `<gate> \| inputs: <inputs tried> \| result: <what each did>` | gate, verdict or parser the diff adds or changes |
+| `Own CI:` | `<head sha7> \| ci-verdict: exit <N> (<kind>)` or `<head sha7> \| pending: <gating checks>` | pushed head |
+| `Platform:` | `<path touched> \| exercised: <how>` | Windows or other platform-specific path the diff touches |
+
+A key with nothing to report is `<Key>: none: <reason of 12 or more
+characters>`. A key that is missing, empty, `tbd`, `n/a`, `unknown`, `?` or an
+unfilled `<...>` placeholder is incomplete.
+
+- **Guards.** Neuter the guard in the built twin (`scripts/mutate.mjs`) and
+  quote its `RED` line. A guard you cannot redden does not need to exist:
+  remove it. A guard that must stay, such as a fail-closed default at a trust
+  boundary, says `red: none: <why>` and the reviewer judges it.
+- **Acceptance.** A `not met` line under `Closes` means the PR does not close
+  the issue: change it to `Refs` and name the remainder.
+- **Fail closed.** Try the inputs the gate was not designed for: an alias, a
+  computed or concatenated value, an empty or absent value, a malformed value
+  and a legacy record. Name each and its result.
+- **Own CI.** Read `node scripts/ci-verdict.mjs <pr>` on the pushed head, after
+  the push. Exit 1 (a red) or 2 (a conflict) means fix it before the hand-back.
+  When the red is not the change's, add `not-caused: <RED-ON-BASE evidence>`.
+- **Platform.** Name the Windows cell, the shim assertion or the run id that
+  exercised the path. If only CI will, say so (`exercised: CI Windows cell
+  only`).
+
+```
+## Self-attack
+Guards: skip-empty filter `clients/x.ts:41` | mutation: drop the length check | red: FAIL x.test.ts > skips an empty row
+Acceptance: #6001 a stale row is evicted | met: x.test.ts "evicts a stale row"
+Acceptance: Refs #6002 | remaining: the Windows path
+Siblings: grep: rg -n 'skipEmpty' clients tools | found: 3 callers, all call the new filter
+Fail closed: row filter | inputs: empty, null, "000", a legacy row | result: all refused
+Own CI: 0a1b2c3 | ci-verdict: exit 0 (success)
+Platform: none: no spawn, shell or path change in this diff
+```
+
+The orchestrator's hand-back check reads the block. A hand-back whose block is
+missing, unparseable or has an incomplete line goes back to the fixer, not to
+review. The reviewer checks the block's claims first
+(`docs/pi-lens-reviewer.md` Core).
