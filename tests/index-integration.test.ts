@@ -3450,17 +3450,17 @@ describe("#484 turn-summary emit at the agent_settled quiet window", () => {
 	);
 
 	it(
-		"keeps primary and concurrent secondary test delivery on their owning activation",
+		"keeps two live activations' test delivery on their owning session",
 		async () => {
 			// Recurrence: this case existed before and proved nothing. It carried
 			// no `expect(` at all, and its `turn_end` died on this file's partial
 			// `read-guard` double (`exportState is not a function`) into
 			// `index.ts`'s silent catch, so it never reached the delivery path it
 			// is named for — #2859 deleted it, #2884 restores it with the missing
-			// mock method and real assertions. Two live activations each stage a
-			// delivery for their own session; each activation's own settle must
-			// mark ITS session eligible and leave the sibling's staged delivery
-			// alone.
+			// mock method and real assertions. Two live activations of the delivery
+			// owner each stage a delivery for their own session; each activation's
+			// own settle must mark ITS session eligible and leave the sibling's
+			// staged delivery alone.
 			mockSuiteDeps();
 			handleTurnEndHook = (deps) =>
 				deps.onTestRunnerComplete?.({
