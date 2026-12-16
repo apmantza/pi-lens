@@ -417,6 +417,55 @@ describe("kernel registry sweep: project-root plants (#6086)", () => {
 	});
 });
 
+// #6086 slice 2: seven private marker lists answered one file with four roots
+// before every subject's rule moved into ROOT_RULES (clients/tool-cwd.ts). A
+// list of root marker names written anywhere else is the next private rule;
+// the plants are the spellings the matcher was not written around.
+describe("kernel registry sweep: marker-list plants (#6086)", () => {
+	const list = /clients\/planted\.ts#marker-list \S+@\d+ \(pinned nothing\)/;
+	const reds = async (...lines: string[]) =>
+		(await plant(PROJECT_ROOT, ...lines)).join("\n");
+
+	it("reds a list held under its own name", async () => {
+		expect(
+			await reds('export const MINE = ["go.mod", "go.work"] as const;'),
+		).toMatch(list);
+	});
+
+	it("reds a list nested in another value and one reached through a call", async () => {
+		expect(
+			await reds('export const rule = { m: [["pyproject.toml"]] };'),
+		).toMatch(list);
+		expect(
+			await reds("export const names = new Set(Object.freeze([`deno.json`]));"),
+		).toMatch(list);
+	});
+
+	it("reds a marker spelled with an escape, and a string it cannot cook", async () => {
+		expect(await reds('export const a = ["Cargo\\u002etoml"];')).toMatch(list);
+		expect(await reds('export const b = ["\\400x"];')).toMatch(list);
+	});
+
+	it("passes a list in prose, a spread of another list and other names", async () => {
+		expect(
+			await plant(
+				PROJECT_ROOT,
+				'// ["go.mod"] is a marker list in a comment',
+				"export const note = '[\"go.mod\"]';",
+				"export const all = [...note];",
+				'export const exts = [".ts", ".tsx"];',
+			),
+		).toEqual([]);
+	});
+
+	it("passes the owner's own list", async () => {
+		const source = 'export const ROWS = [["go.mod"]];';
+		expect(
+			await auditKernel(PROJECT_ROOT, [{ rel: PROJECT_ROOT.owner, source }]),
+		).toEqual([]);
+	});
+});
+
 // Pinned rows on a real kernel: a pinned file may lose sites without an edit
 // here (#6001, the census's 47% re-pins), and every live site's key must be
 // one of the row's pinned keys (#6019 review F1).

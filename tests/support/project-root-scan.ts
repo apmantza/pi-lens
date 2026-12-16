@@ -34,6 +34,16 @@
  * - a climb written with no climb name: a hand-rolled `dirname` loop is the
  *   `path-identity` row's `hand-rolled-upward-walk` site, and its named
  *   residuals (a `reduce`, a regex or split climb) are this row's too;
+ *
+ * The row's second primitive, `marker-list` ({@link scanMarkerListSites}),
+ * asks where code outside the owner holds a list of root marker names, the
+ * vocabulary a root rule is made of (#6086 slice 2: every subject's rule is a
+ * row of `ROOT_RULES`). A site is an array literal with an element that is a
+ * string, or a template without a substitution, whose cooked value is a
+ * marker name, or that cannot be cooked (fail closed); one site per array.
+ * Named misses: a list built at runtime, a list of names no row has held (a
+ * new language's manifest; it reds as a `root-climb` once it feeds a climb),
+ * and markers passed as separate arguments rather than in an array.
  */
 
 import { Lang, parse } from "@ast-grep/napi";
@@ -102,6 +112,37 @@ export function scanRootClimbSites(source: string): RootClimbSite[] {
 			});
 		else if (CLIMB_NAMES.has(cooked))
 			sites.push({ line: node.range().start.line, form: "string value" });
+	}
+	return sites.sort((a, b) => a.line - b.line);
+}
+
+/**
+ * Every array literal in one TypeScript source that holds a name of
+ * `markers` (or a string that cannot be cooked), in source order.
+ */
+export function scanMarkerListSites(
+	source: string,
+	markers: ReadonlySet<string>,
+): RootClimbSite[] {
+	const root = parse(Lang.TypeScript, source).root();
+	const sites: RootClimbSite[] = [];
+	for (const array of root.findAll({ rule: { kind: "array" } })) {
+		const holds = array.children().some((element) => {
+			const kind = element.kind();
+			if (kind !== "string" && kind !== "template_string") return false;
+			if (
+				kind === "template_string" &&
+				element
+					.children()
+					.some((child) => child.kind() === "template_substitution")
+			)
+				return false;
+			const text = element.text();
+			const cooked = cookedString(text) ?? cookedString(lenient(text));
+			return cooked === undefined || markers.has(cooked);
+		});
+		if (holds)
+			sites.push({ line: array.range().start.line, form: "marker list" });
 	}
 	return sites.sort((a, b) => a.line - b.line);
 }
