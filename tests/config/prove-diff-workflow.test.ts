@@ -45,7 +45,25 @@ describe("ci.yml prove-diff job (#5854)", () => {
 		expect(job?.name).toBe("Prove diff (advisory)");
 		expect(job?.["continue-on-error"]).toBe(true);
 		expect(job?.if).toBe("github.event_name == 'pull_request'");
-		expect(job?.permissions).toEqual({ contents: "read" });
+		// #6254: read scopes only, for the PR's live body and closing-issue labels.
+		expect(job?.permissions).toEqual({
+			contents: "read",
+			issues: "read",
+			"pull-requests": "read",
+		});
+	});
+
+	// Recurrence (#6254): the script reads the PR's title, body and the labels of
+	// the issues it closes with the job token, then judges only a bug fix. A step
+	// that lost the token would read every PR as unreadable and judge it, the
+	// noise this job was changed to remove; one that put the token in `run:` text
+	// would open expression injection.
+	it("hands the script the job token through its env, never through the run text", () => {
+		const step = job?.steps?.find((entry) =>
+			entry.run?.includes("node scripts/prove-diff.mjs"),
+		);
+		expect(step?.env?.GITHUB_TOKEN).toBe("${{ github.token }}");
+		expect(step?.run).not.toContain("GITHUB_TOKEN");
 	});
 
 	it("keeps proof outside the gate even through indirect dependencies", () => {

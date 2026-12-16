@@ -8,7 +8,23 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline";
 
+import { MISSING_BUILD_MESSAGE } from "../../../extension-build-guard.mjs";
+
 const mode = process.env.FAKE_PI_MODE ?? "clean";
+// The missing-build refusal as pi prints it (#6210), by a pi that then does
+// what the mode says: exits 1 as pi 1.10.0 does, exits 0, or never exits. The
+// git-install pnpm 12 cell must accept only the first (#6251 V1).
+if (mode.startsWith("refuse-")) {
+	process.stderr.write(
+		`Error: Failed to load extension "/x/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\n`,
+	);
+	if (mode === "refuse-exit-1") process.exit(1);
+	if (mode === "refuse-exit-0") process.exit(0);
+	// Hung until the script closes stdin, which is pi's own cue to tear down.
+	process.stdin.on("end", () => process.exit(0));
+	process.stdin.resume();
+	await new Promise(() => {});
+}
 const lensHome = process.env.PI_LENS_HOME;
 const append = (file, record) =>
 	fs.appendFileSync(path.join(lensHome, file), `${JSON.stringify(record)}\n`);

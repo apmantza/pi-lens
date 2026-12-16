@@ -28,12 +28,13 @@ import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { HOST_PROVIDED_PACKAGES } from "./lib/host-provided-deps.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { appendInstallLog } from "./lib/install-log.mjs";
 import {
-	appendBounded,
 	buildStubAliases,
 	expectedCacheFileName,
 	resolveJitiCacheDir,
 	verifyCacheEntry,
+	warmableEntries,
 	warmSkipReason,
 } from "./lib/warm-loader-cache.mjs";
 
@@ -44,36 +45,9 @@ function log(message) {
 	process.stderr.write(`[warm-loader-cache] ${message}\n`);
 }
 
-/**
- * Append one JSONL record to PI_LENS_INSTALL_LOG, or install.log under
- * PI_LENS_HOME (falling back to ~/.pi-lens when neither is set).
- *
- * pi's install output scrolls away, so without this there is no record that the
- * warm ran, was skipped, or failed. One bounded line per install keeps the
- * question answerable after the fact. `PI_LENS_INSTALL_LOG` redirects the file,
- * which is how the tests read the record back.
- */
+/** One bounded record per entry in the install log (`scripts/lib/install-log.mjs`). */
 function record(entry) {
-	try {
-		const override = process.env.PI_LENS_INSTALL_LOG;
-		const home = process.env.PI_LENS_HOME?.trim();
-		const file =
-			typeof override === "string" && override.length > 0
-				? override
-				: path.join(home || path.join(os.homedir(), ".pi-lens"), "install.log");
-		fs.mkdirSync(path.dirname(file), { recursive: true });
-		const existing = fs.existsSync(file)
-			? fs.readFileSync(file, "utf8").split("\n")
-			: [];
-		const line = JSON.stringify({
-			ts: new Date().toISOString(),
-			event: "warm_loader_cache",
-			...entry,
-		});
-		fs.writeFileSync(file, `${appendBounded(existing, line).join("\n")}\n`);
-	} catch {
-		// The log is diagnostic. Losing it must not change the install outcome.
-	}
+	appendInstallLog("warm_loader_cache", entry);
 }
 
 /** Entries pi will load, read from the manifest rather than hardcoded. */
@@ -137,7 +111,7 @@ const fsDeps = {
 };
 
 export async function main() {
-	const entries = extensionEntries();
+	const entries = warmableEntries(extensionEntries());
 	const createJiti = await loadCreateJiti();
 	const skip = warmSkipReason({
 		env: process.env,

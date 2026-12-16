@@ -18,89 +18,89 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
 	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
-interface TflintIssue {
-	rule: { name: string; severity: string };
-	message: string;
-	range: {
-		filename: string;
-		start: { line: number; column: number };
-	};
-}
-
-interface TflintOutput {
-	issues: TflintIssue[];
-	errors: Array<{ message: string }>;
-}
+// A tflint report is an object with `issues`, `errors` or both (fixture
+// runner-output/tflint/real). An issue or error that misses a field the
+// parser reads makes the report unreadable (#6216).
+const TFLINT_REPORT = {
+	fields: {
+		issues: {
+			optional: {
+				list: {
+					fields: {
+						rule: { fields: { name: "string", severity: "string" } },
+						message: "string",
+						range: {
+							fields: {
+								filename: { optional: "string" },
+								start: { fields: { line: "number", column: "number" } },
+							},
+						},
+					},
+				},
+			},
+		},
+		errors: { optional: { list: { fields: { message: "string" } } } },
+	},
+} as const satisfies ReportShape;
 
 /**
  * `null` is "no tflint report" (#5258), and so is a report that holds only
  * tool errors (a plugin that did not load): neither says the file is clean.
- * `[]` is a report that was read and holds nothing for this file.
+ * `EMPTY_REPORT` is a report that was read and holds nothing for this file.
  */
 function parseTflintOutput(
 	raw: string,
 	filePath: string,
 	toolCwd: string,
-	sink?: ReportSink,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const parsed = JSON.parse(raw) as TflintOutput;
-		// A tflint report is an object with `issues` or `errors`; any other JSON
-		// (an array, a record of something else) is no report.
-		if (
-			typeof parsed !== "object" ||
-			parsed === null ||
-			Array.isArray(parsed) ||
-			(parsed.issues === undefined && parsed.errors === undefined)
-		)
-			return null;
-		const issues = parsed.issues ?? [];
-		if (issues.length === 0 && (parsed.errors?.length ?? 0) > 0) return null;
+	const parsed = sink.json(raw, TFLINT_REPORT);
+	// An object with neither `issues` nor `errors` is no tflint report.
+	if (!parsed || (parsed.issues == null && parsed.errors == null)) return null;
+	const issues = parsed.issues ?? [];
+	if (issues.length === 0 && (parsed.errors?.length ?? 0) > 0) return null;
 
-		// #3295: tflint loads EVERY `*.tf` in its working directory — `--filter` is
-		// best-effort — and names each issue's own `range.filename`, relative to
-		// the directory it ran in (`toolCwd`, which is the file's dir, not the
-		// runner cwd).
-		const absTarget = path.resolve(toolCwd, filePath);
-		const diagnostics = issues.flatMap((issue): Diagnostic[] => {
-			if (
-				issue.range?.filename &&
-				!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
-			) {
-				sink?.otherFile({
-					file: issue.range.filename,
-					line: issue.range.start?.line,
-					message: issue.message,
-				});
-				return [];
-			}
-			const severity = issue.rule.severity === "error" ? "error" : "warning";
-			return [
-				{
-					id: `tflint-${issue.rule.name}-${issue.range.start.line}`,
-					message: `[${issue.rule.name}] ${issue.message}`,
-					filePath,
-					line: issue.range.start.line,
-					column: issue.range.start.column,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "tflint",
-					rule: issue.rule.name,
-					fixable: false,
-				},
-			];
-		});
-		// A tflint report object (checked above) naming nothing for this file.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
-	}
+	// #3295: tflint loads EVERY `*.tf` in its working directory — `--filter` is
+	// best-effort — and names each issue's own `range.filename`, relative to
+	// the directory it ran in (`toolCwd`, which is the file's dir, not the
+	// runner cwd).
+	const absTarget = path.resolve(toolCwd, filePath);
+	const diagnostics = issues.flatMap((issue): Diagnostic[] => {
+		if (
+			issue.range.filename &&
+			!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
+		) {
+			sink.otherFile({
+				file: issue.range.filename,
+				line: issue.range.start.line,
+				message: issue.message,
+			});
+			return [];
+		}
+		const severity = issue.rule.severity === "error" ? "error" : "warning";
+		return [
+			{
+				id: `tflint-${issue.rule.name}-${issue.range.start.line}`,
+				message: `[${issue.rule.name}] ${issue.message}`,
+				filePath,
+				line: issue.range.start.line,
+				column: issue.range.start.column,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "tflint",
+				rule: issue.rule.name,
+				fixable: false,
+			},
+		];
+	});
+	// A tflint report object (the owner read each issue) naming nothing here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const tflintRunner: RunnerDefinition = {

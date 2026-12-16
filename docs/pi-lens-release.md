@@ -2,8 +2,14 @@
 
 ## Build, packaging, and release
 
-`main` and `pi.extensions` point to `dist/index.js`; `dist/` is generated and
-not committed. `prepare` builds it for git and package installs. `build:dist`
+`main` and `pi.extensions[0]` point to `dist/index.js`; `dist/` is generated and
+not committed. `prepare` builds it for git and package installs. pi drops a
+manifest entry whose file is missing without an error, so `pi.extensions[1]` is
+the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
+load with one clear message (#6210). That error stops pi itself, not only
+pi-lens, at startup in `-p` and rpc modes, and in interactive mode once the project
+is trusted (`pi -ne` still starts). pnpm 12 skips `prepare`; the
+`git-install-pnpm12` cell and row hold that refusal. `build:dist`
 bundles pure-JS dependencies while keeping host-provided and lazy native
 packages external. Package-root resource resolution is depth-robust; pi
 resolves `pi.skills` entries relative to the package root, so manifests use

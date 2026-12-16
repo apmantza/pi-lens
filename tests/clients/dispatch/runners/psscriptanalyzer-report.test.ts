@@ -5,12 +5,9 @@
  * `[1]` at exit 0 parsed to no finding and read as a clean file.
  */
 import { describe, expect, it } from "vitest";
-import {
-	EMPTY_REPORT,
-	type ReportAnswer,
-} from "../../../../clients/dispatch/runners/utils/tool-failure.js";
 import { parsePSAnalyzerOutput } from "../../../../clients/dispatch/runners/psscriptanalyzer.js";
 import type { Diagnostic } from "../../../../clients/dispatch/types.js";
+import { readEntries } from "../../../support/runner-double.js";
 
 const FILE = "C:\\w\\script.ps1";
 const RECORD = {
@@ -21,10 +18,15 @@ const RECORD = {
 	Message: "Avoid Write-Host",
 };
 
-function rules(answer: ReportAnswer<Diagnostic>): string[] | typeof answer {
-	return answer === null || answer === EMPTY_REPORT
-		? answer
-		: answer.map((d) => `${d.rule}:${d.line}`);
+/** The owner's reading of `raw` through the parser (#6216). */
+function read(raw: string): Diagnostic[] | null {
+	return readEntries(raw, (output, sink) =>
+		parsePSAnalyzerOutput(output, FILE, sink),
+	);
+}
+
+function rules(read: Diagnostic[] | null): string[] | null {
+	return read && read.map((d) => [d.rule, d.line].join(":"));
 }
 
 describe("parsePSAnalyzerOutput reads only the script's own shapes (#6205 F19)", () => {
@@ -38,25 +40,24 @@ describe("parsePSAnalyzerOutput reads only the script's own shapes (#6205 F19)",
 		["a mix of a record and a number", JSON.stringify([RECORD, 1])],
 		["blank output", "  \n"],
 		["a banner", "WARNING: module loaded"],
+		// #6216: a record the parser would have dropped is no clean file.
+		["a record without Message", JSON.stringify({ ...RECORD, Message: "" })],
+		["a record without Line", JSON.stringify({ ...RECORD, Line: null })],
+		["a record at line 0", JSON.stringify([RECORD, { ...RECORD, Line: 0 }])],
 	])("answers no report for %s", (_name, raw) => {
-		expect(parsePSAnalyzerOutput(raw, FILE)).toBeNull();
+		expect(read(raw)).toBeNull();
 	});
 
 	it("reads the script's `[]` marker as a report holding nothing", () => {
-		expect(parsePSAnalyzerOutput("[]\n", FILE)).toBe(EMPTY_REPORT);
+		expect(read("[]\n")).toEqual([]);
 	});
 
 	it("reads one record (ConvertTo-Json unwraps a single item) and an array of them", () => {
-		expect(rules(parsePSAnalyzerOutput(JSON.stringify(RECORD), FILE))).toEqual([
+		expect(rules(read(JSON.stringify(RECORD)))).toEqual([
 			"PSAvoidUsingWriteHost:3",
 		]);
 		expect(
-			rules(
-				parsePSAnalyzerOutput(
-					JSON.stringify([RECORD, { ...RECORD, Line: 9 }]),
-					FILE,
-				),
-			),
+			rules(read(JSON.stringify([RECORD, { ...RECORD, Line: 9 }]))),
 		).toEqual(["PSAvoidUsingWriteHost:3", "PSAvoidUsingWriteHost:9"]);
 	});
 });

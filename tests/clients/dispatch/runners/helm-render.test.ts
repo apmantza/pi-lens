@@ -1753,7 +1753,6 @@ describe("parseRenderedTrivyOutput", () => {
 						Target: "c/templates/a.yaml",
 						Misconfigurations: [
 							{ ID: "KSV001", Severity: "CRITICAL", CauseMetadata: {} },
-							{ Severity: "HIGH" },
 						],
 					},
 					{ Target: "c/templates/b.yaml", Misconfigurations: [] },
@@ -1769,6 +1768,23 @@ describe("parseRenderedTrivyOutput", () => {
 			severity: "error",
 			semantic: "blocking",
 		});
+	});
+
+	// #6216: a row without an ID was dropped, so a report of only such rows
+	// read as scanned and clean.
+	it("reads a misconfiguration row without an ID as an unreadable report", () => {
+		const report = parseRenderedTrivyOutput(
+			JSON.stringify({
+				Results: [
+					{
+						Target: "c/templates/a.yaml",
+						Misconfigurations: [{ Severity: "HIGH" }],
+					},
+				],
+			}),
+			() => ({ filePath: "Chart.yaml", detail: "rendered manifest" }),
+		);
+		expect(report).toMatchObject({ understood: false, diagnostics: [] });
 	});
 });
 

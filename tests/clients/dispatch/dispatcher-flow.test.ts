@@ -43,7 +43,7 @@ import {
 	createWarningRunner,
 } from "../../mocks/runner-factory.js";
 import { asRunner } from "../../support/runner-double.js";
-import { reportEntries } from "../../support/runner-double.js";
+import { readEntries, reportEntries } from "../../support/runner-double.js";
 
 describe("Dispatch Flow", () => {
 	let registry: RunnerRegistry;
@@ -1233,7 +1233,7 @@ describe("Dispatch Flow", () => {
 				),
 			) ?? [];
 		const clippy = (...found: Array<[line: number, expected: string]>) =>
-			parseClippyOutput(
+			readEntries(
 				found
 					.map(([line, expected]) =>
 						JSON.stringify({
@@ -1249,8 +1249,8 @@ describe("Dispatch Flow", () => {
 						}),
 					)
 					.join("\n"),
-				"test.ts",
-			);
+				(o, s) => parseClippyOutput(o, "test.ts", undefined, s),
+			) ?? [];
 		const trivy = (...lines: number[]) =>
 			parseRenderedTrivyOutput(
 				JSON.stringify({
@@ -1269,22 +1269,19 @@ describe("Dispatch Flow", () => {
 				() => ({ filePath: "test.ts", detail: "d.yaml" }),
 			).diagnostics;
 		const phpstan = (...names: string[]) =>
-			reportEntries(
-				parsePhpstanJson(
-					JSON.stringify({
-						files: {
-							"test.ts": {
-								messages: names.map((name) => ({
-									message: `Undefined variable: ${name}`,
-									line: 3,
-									identifier: "variable.undefined",
-								})),
-							},
+			readEntries(
+				JSON.stringify({
+					files: {
+						"test.ts": {
+							messages: names.map((name) => ({
+								message: `Undefined variable: ${name}`,
+								line: 3,
+								identifier: "variable.undefined",
+							})),
 						},
-					}),
-					"test.ts",
-					"/project",
-				),
+					},
+				}),
+				(o, s) => parsePhpstanJson(o, "test.ts", "/project", s),
 			) ?? [];
 		const elsewhere = (tool: string): Diagnostic => ({
 			...byMessage("zulu", tool),

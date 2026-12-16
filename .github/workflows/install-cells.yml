@@ -116,6 +116,58 @@ jobs:
           # never call it.
           PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH" node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"
 
+  # #6210: pnpm 12 skips the root `prepare` under pi's `--prod` install and
+  # exits 0, so a `git:` install of pi-lens leaves no `dist/`. Git installs are
+  # supported on npm, Bun and pnpm 10 and 11 only. This cell runs the same
+  # script with `--missing-build accept`: the unbuilt clone passes only when pi
+  # itself refuses it with the extension entry's one clear message
+  # (`extension-build-guard.mjs`), never when it loads nothing. A pnpm 12 that
+  # does build must load pi-lens as in the strict cells. It is a job of its own,
+  # not a matrix entry, so the strict matrix above stays pinned to the
+  # managers whose installs must build. The pin matches `PNPM_12_PIN` in
+  # scripts/git-install-smoke.mjs (a test compares them).
+  git-install-pnpm12:
+    name: git install · pnpm 12 (clear refusal)
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. Local probe of
+    # the same sequence (clone, install, pi refusing the clone) on a cold
+    # cache: pnpm 12.29.0 installs in 10 s (2026-12-16). The 10 min floor is
+    # the repo minimum, and the script's own install timeout (8 min) sits below
+    # it.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ inputs.ref }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Setup pnpm 12
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.29.0
+
+      - name: Install pi
+        shell: bash
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
+          pi_pin="$(node -p "require('./package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].version")"
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund "@earendil-works/pi-coding-agent@${pi_pin}"
+
+      - name: Git install under pnpm 12 (the clear refusal must show)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/git-install"
+          node scripts/git-install-smoke.mjs --pm pnpm --missing-build accept --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"
+
   # #1185: the release-blocking STRICT npm cell. install-smoke's `smoke` cells
   # soft-allow what pnpm/bun block (`--allow-soft`) and the npm cell installs
   # through the runner's bundled npm, which neither enforces nor even knows

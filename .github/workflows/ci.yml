@@ -700,10 +700,12 @@ jobs:
   # #5854: runs red-first verification and diff-scoped mutation over every pull
   # request (scripts/prove-diff.mjs). Advisory at first: not in branch
   # protection, named "(advisory)" (ci-verdict reads the suffix), and
-  # continue-on-error so PRs with legitimate non-failing reverts (refactors,
-  # test-only PRs, or tests importing new symbols) stay visible without gating
-  # merges. The tree is GitHub's merge of the head into the base tip, so HEAD^1
-  # is the diff base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
+  # continue-on-error so a red stays visible without gating merges. Red-first
+  # is judged only for a bug fix (#6254): the script reads the PR's title, body
+  # and closing-issue labels (the event payload, then the API, so it needs the
+  # read scopes and token below) and prints `not judged` for any other PR. The
+  # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
+  # base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
   # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
   # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
   # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
@@ -716,6 +718,11 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      # #6254: the PR's live body and the labels of the issues it closes, as
+      # the `PR body (advisory)` job reads them (pr-metadata.yml). An unreadable
+      # PR is judged, never skipped.
+      issues: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -739,6 +746,9 @@ jobs:
         env:
           # The interleaving kit's waitFor budget scales by this (#4437).
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          # #6254: read-only, for the PR metadata. The script drops it before
+          # it runs any of the PR's own code.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
           node scripts/prove-diff.mjs --base HEAD^1

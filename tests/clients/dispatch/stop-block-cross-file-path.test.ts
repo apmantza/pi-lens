@@ -31,7 +31,7 @@ import { applyInlineBlockerPolicy } from "../../../clients/inline-blocker-dispos
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { createMockRunner } from "../../mocks/runner-factory.js";
 import { setupTestEnvironment } from "../test-utils.js";
-import { reportEntries } from "../../support/runner-double.js";
+import { parseWithSink, reportEntries } from "../../support/runner-double.js";
 
 let projectRoot: string;
 let cleanup: () => void;
@@ -179,7 +179,7 @@ describe("the coordinator's stored blocker summary names a cross-file blocker's 
 describe("a project-relative cited path is judged against the project root", () => {
 	function ruffBlockers(filename: string): Diagnostic[] {
 		return (
-			parseRuffJson(
+			parseWithSink(
 				JSON.stringify([
 					{
 						code: "F821",
@@ -189,7 +189,7 @@ describe("a project-relative cited path is judged against the project root", () 
 						severity: "error",
 					},
 				]),
-				path.join(projectRoot, "edited.py"),
+				(o, s) => parseRuffJson(o, path.join(projectRoot, "edited.py"), s),
 			) ?? []
 		);
 	}

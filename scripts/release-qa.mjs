@@ -76,7 +76,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { collectFacts, judge } from "./git-install-smoke.mjs";
+import { PNPM_12_PIN, collectFacts, judge } from "./git-install-smoke.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { McpStdioClient } from "./lib/mcp-stdio-client.mjs";
@@ -143,10 +143,17 @@ export const CODEMODE_NESTED_ROW_ID = "codemode-nested-guard";
  * where `prepare` never runs. npm's git install is `ci.yml`'s
  * `prod-install-build` job on every pull request, and `git-install-loads`
  * with `--git-ref`.
+ *
+ * `pnpm12` is the one row that accepts an unbuilt clone (#6210): pnpm 12 skips
+ * the root `prepare` under `--prod` and exits 0, and a git install is not
+ * supported there. The row passes only if pi refuses the clone with the
+ * extension entry's one clear message. It installs pnpm 12 itself, into the
+ * scratch root, because the host's pnpm is whatever it is.
  */
 export const GIT_INSTALL_PM_ROW_IDS = {
 	bun: "git-install-bun",
 	pnpm: "git-install-pnpm",
+	pnpm12: "git-install-pnpm12",
 };
 
 /**
@@ -927,7 +934,12 @@ export function classifyPublishToolchain(observed) {
  * without `pm` on PATH cannot measure the row: SKIPPED with that reason, never
  * PASS. Any other failed outcome is FAIL.
  *
- * @param {"bun" | "pnpm"} pm
+ * `pnpm12` installs the pinned pnpm 12 itself (the smoke's `pmVersion`) and
+ * judges the clone with `acceptMissingBuild`: an unbuilt clone passes only when
+ * pi refuses it with the extension entry's message (#6210). That pnpm not
+ * installing (no registry) is SKIPPED, like a missing `pm`.
+ *
+ * @param {"bun" | "pnpm" | "pnpm12"} pm
  * @param {{ exportedCommit?: string, scratchRoot: string, piBin?: string }} ctx
  * @param {{ collect?: typeof collectFacts, repo?: string }} [deps]
  */
@@ -947,13 +959,25 @@ export function runGitInstallPmProbe(
 	}
 	const work = path.join(ctx.scratchRoot, `git-install-${pm}`);
 	fs.mkdirSync(work, { recursive: true });
+	const smokePm = pm === "pnpm12" ? "pnpm" : pm;
 	const facts = collect({
-		pm,
+		pm: smokePm,
 		repo,
 		ref: ctx.exportedCommit,
 		work,
 		pi: ctx.piBin,
+		...(pm === "pnpm12"
+			? { pmVersion: PNPM_12_PIN, acceptMissingBuild: true }
+			: {}),
 	});
+	const pmInstall = facts.pmInstall;
+	if (pmInstall && (pmInstall.error || pmInstall.status !== 0)) {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail: `${smokePm} ${PNPM_12_PIN} could not be installed, so the ${pm} git install was not measured`,
+		};
+	}
 	if (facts.install?.error?.code === "ENOENT") {
 		return {
 			status: "unreachable",
@@ -961,7 +985,7 @@ export function runGitInstallPmProbe(
 			detail: `${pm} is not on PATH, so the ${pm} git install was not measured`,
 		};
 	}
-	const results = judge(pm, facts);
+	const results = judge(smokePm, facts);
 	const shows = results
 		.map((r) => `[${r.ok ? "PASS" : "FAIL"}] ${r.name}: ${r.detail}`)
 		.join("; ");
@@ -3020,6 +3044,10 @@ const ROW_PROBES = {
 	[GIT_INSTALL_PM_ROW_IDS.bun]: async (ctx) => runGitInstallPmProbe("bun", ctx),
 	[GIT_INSTALL_PM_ROW_IDS.pnpm]: async (ctx) =>
 		runGitInstallPmProbe("pnpm", ctx),
+	// #6210: pnpm 12 skips the root `prepare`; the clone must end in pi's one
+	// clear refusal, not in a loaded-nothing success.
+	[GIT_INSTALL_PM_ROW_IDS.pnpm12]: async (ctx) =>
+		runGitInstallPmProbe("pnpm12", ctx),
 };
 
 /** Row ids this runner can execute. Exported for the drift guard. */
