@@ -4134,4 +4134,30 @@ describe("#5551: the classified chain's own-write record, per route", () => {
 			rows: [{ source: "agent-edit", range: { start: 2, end: 2 } }],
 		});
 	});
+
+	// #4242: an adopted project is analysed, never written to, so the chain
+	// records neither a turn range nor a row (nor bumps the sequence) for it.
+	it("an adopted root: no turn range, no row and no sequence bump", async () => {
+		const f = writeFixture();
+		// A marked project beside the session root; its first segment must not
+		// start with `pi-`, or it would classify as pi-owned scratch (#4560).
+		const adoptedRoot = path.join(tmpDir, "..", `adopted-5551-${process.pid}`);
+		try {
+			fs.mkdirSync(adoptedRoot, { recursive: true });
+			fs.writeFileSync(path.join(adoptedRoot, "package.json"), "{}\n");
+			const file = path.join(adoptedRoot, "a.ts");
+			fs.writeFileSync(file, FIVE_LINES);
+			await handleToolResult(
+				writeResultDeps(f, {
+					toolName: "write",
+					toolCallId: "ad1",
+					input: { path: file, content: FIVE_LINES },
+				}),
+			);
+			expect(f.runtime.projectSeq).toBe(0);
+			expect(recorded(f, file)).toEqual({ turn: undefined, rows: [] });
+		} finally {
+			fs.rmSync(adoptedRoot, { recursive: true, force: true });
+		}
+	});
 });
