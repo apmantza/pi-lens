@@ -513,7 +513,9 @@ const boundary = vi.hoisted(() => {
 		if (args[0] === "lint") {
 			helm.lintCalls += 1;
 			return {
-				stdout: helm.stdout,
+				// A clean helm run prints its summary line (fixture helm-lint/real,
+				// clean): an exit-0 run with no summary is no helm report (#5258).
+				stdout: helm.stdout || "1 chart(s) linted, 0 chart(s) failed\n",
 				stderr: helm.stdout
 					? "Error: 1 chart(s) linted, 1 chart(s) failed"
 					: "",
@@ -4814,10 +4816,22 @@ describe("#5932 witness: a pending blocker and its own file's change", () => {
 		return s;
 	};
 
-	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate", async () => {
+	// D1 of #5999 (S4): the first commit after the outside edit is refused once
+	// and names the re-check; the next one retires the record and commits.
+	it("S1 (gate first): an outside edit after an inconclusive re-check opens the commit gate after one refusal", async () => {
 		const s = await heldAfterInconclusiveRecheck("s1g", "src/s1-gate.ts");
 		expect(await s.commitBlocked()).toBe(true);
 		editOutside(s.target, V_FIXED);
+		const refusal = await s.commitReason();
+		expect(refusal).toContain(
+			"changed outside pi-lens after pi-lens recorded a blocker in it",
+		);
+		// PR #6200 review F2: the LSP probe re-arms nothing (it reaches the store
+		// only on a confirmed clean), so advising it spent the one refusal and
+		// the next commit passed with the blocker in the file.
+		expect(refusal).toContain("To re-check it, write it again, then commit");
+		expect(refusal).not.toContain("source=lsp");
+		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(0);
 		expect(await s.commitReason()).toBe("");
 		expect(await rowsFor(RETIRED, "s1-gate.ts")).toBe(1);
 		expect(await s.sessionDiagnostics()).not.toContain(RECORD_HELD);

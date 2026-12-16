@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { findToolConfig, hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import {
@@ -14,7 +14,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createAvailabilityChecker,
@@ -29,7 +29,11 @@ import {
 	readConfigText,
 	withOverlayFile,
 } from "./utils/ignore-anchor.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
 // EXIT TABLE (PHPStan 1.12 docs https://phpstan.org/user-guide/command-line-usage): 0 = no errors, 1 = errors found, 2 = a
@@ -62,6 +66,7 @@ interface PhpstanFileErrors {
 }
 
 interface PhpstanOutput {
+	totals?: unknown;
 	files: Record<string, PhpstanFileErrors>;
 	errors: string[];
 }
@@ -71,13 +76,25 @@ interface PhpstanOutput {
 // (resolved against cwd) rather than blanket-stamping ctx.filePath — otherwise a
 // cross-file regression is mis-located onto the edited file (#265 A3). We do NOT
 // filter to the edited file: surfacing the cross-file impact is the point.
+/** `null` is "no phpstan report" (#5258); `[]` is a report holding nothing. */
 export function parsePhpstanJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: PhpstanOutput = JSON.parse(raw);
+		// A phpstan report is an object with `totals`, `files` or `errors`.
+		if (
+			typeof output !== "object" ||
+			output === null ||
+			Array.isArray(output) ||
+			(output.totals === undefined &&
+				output.files === undefined &&
+				output.errors === undefined)
+		)
+			return null;
 		const diagnostics: Diagnostic[] = [];
 
 		for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
@@ -130,9 +147,10 @@ export function parsePhpstanJson(
 			});
 		}
 
-		return diagnostics;
+		// An object with `totals`, `files` or `errors`: phpstan's report, empty.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -322,7 +340,10 @@ export function anchorPhpstanConfig(
 	}
 	let parameters: { excludePaths?: unknown; ignoreErrors?: unknown } | null;
 	try {
-		parameters = JSON.parse(dump.stdout ?? "") as typeof parameters;
+		parameters = JSON.parse(dump.stdout ?? "") as {
+			excludePaths?: unknown;
+			ignoreErrors?: unknown;
+		} | null;
 	} catch {
 		// none: the failure is returned as `unapplied`, and the runner's `markUnanchored` records it and withholds the clean verdict.
 		return {
@@ -410,7 +431,7 @@ const phpstanRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("phpstan", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "phpstan");
 
 		// Only run if phpstan config present — avoids noisy defaults on unconfigured projects
@@ -492,6 +513,7 @@ const phpstanRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 		return anchored.kind === "unapplied"

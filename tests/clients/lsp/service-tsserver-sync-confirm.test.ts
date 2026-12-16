@@ -5229,6 +5229,8 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(cached.get("opengrep-aux")).toEqual({
 			diags: [],
 			publishedAt: undefined,
+			progressActive: false,
+			publishPending: false,
 		});
 	}, 15_000);
 

@@ -628,7 +628,8 @@ describe("git-guard", () => {
 			const cache = new CacheManager(false);
 			const summary = productionSummary(file, ["alpha is unsafe"]);
 			runtime.recordInlineBlockers(file, summary, 1, ["lsp"]);
-			runtime.updateGitGuardStatus(true, summary);
+			// The write's own verdict names its file, as `publishInlineVerdict`'s does.
+			runtime.updateGitGuardStatus(true, summary, file);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
 
@@ -778,7 +779,7 @@ describe("git-guard", () => {
 				undefined,
 				diagnostics,
 			);
-			runtime.updateGitGuardStatus(true, "blockers");
+			runtime.updateGitGuardStatus(true, "blockers", file);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
 
@@ -2289,6 +2290,11 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 							1,
 						);
 						syncGitGuardRecord(runtime, cache, env.tmpDir, undefined);
+						// The gate reads the blocker store live (#5999), so a row still
+						// held there refuses before the latch. This cell is about the
+						// persisted write; the row leaves the store as a later clean
+						// write's would, and the record keeps it.
+						runtime.clearInlineBlockers(edited);
 					},
 				],
 				[

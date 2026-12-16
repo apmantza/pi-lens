@@ -28,6 +28,7 @@ import {
 	type PhaseWindowAttribution,
 	resetCurrentPhaseForSession,
 } from "../../../clients/latency-logger.js";
+import { asRunner } from "../../support/runner-double.js";
 
 describe("runRunner timeout behavior", () => {
 	let registry: RunnerRegistry;
@@ -55,15 +56,17 @@ describe("runRunner timeout behavior", () => {
 
 	it("fires at runner-level timeoutMs, not the 30 s global default", async () => {
 		// runner never resolves — only the dispatcher timeout can settle this
-		registry.register({
-			id: "slow-tool",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 30,
-			async run(): Promise<RunnerResult> {
-				return new Promise(() => {});
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "slow-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 30,
+				async run(): Promise<RunnerResult> {
+					return new Promise(() => {});
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const result = await dispatchForFile(ctx, [
@@ -76,28 +79,30 @@ describe("runRunner timeout behavior", () => {
 	}, 500);
 
 	it("does not cut off a runner that finishes before its timeoutMs", async () => {
-		registry.register({
-			id: "fast-tool",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return {
-					status: "succeeded",
-					diagnostics: [
-						{
-							id: "fast-warn",
-							message: "warning from fast-tool",
-							filePath: "test.ts",
-							severity: "warning",
-							semantic: "warning",
-							tool: "fast-tool",
-						},
-					],
-					semantic: "warning",
-				};
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "fast-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return {
+						status: "succeeded",
+						diagnostics: [
+							{
+								id: "fast-warn",
+								message: "warning from fast-tool",
+								filePath: "test.ts",
+								severity: "warning",
+								semantic: "warning",
+								tool: "fast-tool",
+							},
+						],
+						semantic: "warning",
+					};
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const result = await dispatchForFile(ctx, [
@@ -109,15 +114,17 @@ describe("runRunner timeout behavior", () => {
 	});
 
 	it("returns failed/empty when the runner throws before its timeoutMs", async () => {
-		registry.register({
-			id: "exploding",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				throw new Error("runner blew up");
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "exploding",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					throw new Error("runner blew up");
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const result = await dispatchForFile(ctx, [
@@ -130,39 +137,43 @@ describe("runRunner timeout behavior", () => {
 
 	it("slow runner times out while fast runner in the same group still returns its diagnostics", async () => {
 		// slow-a never resolves — times out at 30 ms
-		registry.register({
-			id: "slow-a",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 30,
-			async run(): Promise<RunnerResult> {
-				return new Promise(() => {});
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "slow-a",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 30,
+				async run(): Promise<RunnerResult> {
+					return new Promise(() => {});
+				},
+			}),
+		);
 
 		// fast-b resolves immediately
-		registry.register({
-			id: "fast-b",
-			appliesTo: ["jsts"],
-			priority: 11,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return {
-					status: "succeeded",
-					diagnostics: [
-						{
-							id: "b-warn",
-							message: "from fast-b",
-							filePath: "test.ts",
-							severity: "warning",
-							semantic: "warning",
-							tool: "fast-b",
-						},
-					],
-					semantic: "warning",
-				};
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "fast-b",
+				appliesTo: ["jsts"],
+				priority: 11,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return {
+						status: "succeeded",
+						diagnostics: [
+							{
+								id: "b-warn",
+								message: "from fast-b",
+								filePath: "test.ts",
+								severity: "warning",
+								semantic: "warning",
+								tool: "fast-b",
+							},
+						],
+						semantic: "warning",
+					};
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const result = await dispatchForFile(ctx, [
@@ -199,15 +210,17 @@ describe("runRunner budget timer release", () => {
 	it("releases the runner's budget timer when the runner finishes first", async () => {
 		const observer = observeTimerRelease(BUDGET_MS);
 		try {
-			registry.register({
-				id: "fast-tool",
-				appliesTo: ["jsts"],
-				priority: 10,
-				timeoutMs: BUDGET_MS,
-				async run(): Promise<RunnerResult> {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "fast-tool",
+					appliesTo: ["jsts"],
+					priority: 10,
+					timeoutMs: BUDGET_MS,
+					async run(): Promise<RunnerResult> {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 			await runDispatchForFile(
 				context(),
 				[{ mode: "all", runnerIds: ["fast-tool"] }],
@@ -223,15 +236,17 @@ describe("runRunner budget timer release", () => {
 	it("releases the budget timer when the runner throws", async () => {
 		const observer = observeTimerRelease(BUDGET_MS);
 		try {
-			registry.register({
-				id: "exploding",
-				appliesTo: ["jsts"],
-				priority: 10,
-				timeoutMs: BUDGET_MS,
-				async run(): Promise<RunnerResult> {
-					throw new Error("runner blew up");
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "exploding",
+					appliesTo: ["jsts"],
+					priority: 10,
+					timeoutMs: BUDGET_MS,
+					async run(): Promise<RunnerResult> {
+						throw new Error("runner blew up");
+					},
+				}),
+			);
 			await runDispatchForFile(
 				context(),
 				[{ mode: "all", runnerIds: ["exploding"] }],
@@ -282,17 +297,19 @@ describe("runRunner in-flight phase attribution (#1723)", () => {
 
 	it("names the runner as the in-flight phase while its run() is still executing", async () => {
 		let observedDuringRun: string | undefined;
-		registry.register({
-			id: "astgrep-scan",
-			appliesTo: ["jsts"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				// Read the slot mid-flight — this is the synthetic stand-in for a
-				// loop_block sample landing while the runner is still running.
-				observedDuringRun = getCurrentPhase()?.phase;
-				return { status: "succeeded", diagnostics: [], semantic: "warning" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "astgrep-scan",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					// Read the slot mid-flight — this is the synthetic stand-in for a
+					// loop_block sample landing while the runner is still running.
+					observedDuringRun = getCurrentPhase()?.phase;
+					return { status: "succeeded", diagnostics: [], semantic: "warning" };
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["astgrep-scan"] }]);
@@ -301,14 +318,16 @@ describe("runRunner in-flight phase attribution (#1723)", () => {
 	});
 
 	it("clears the slot once a successful runner returns", async () => {
-		registry.register({
-			id: "fast-tool",
-			appliesTo: ["jsts"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "warning" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "fast-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "warning" };
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["fast-tool"] }]);
@@ -320,15 +339,17 @@ describe("runRunner in-flight phase attribution (#1723)", () => {
 	// throwing or timed-out runner is exactly the shape most likely to leave a
 	// stale slot if `phaseFinished` weren't in a `finally`.
 	it("clears the slot when the runner throws", async () => {
-		registry.register({
-			id: "exploding",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				throw new Error("runner blew up");
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "exploding",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					throw new Error("runner blew up");
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["exploding"] }]);
@@ -337,15 +358,17 @@ describe("runRunner in-flight phase attribution (#1723)", () => {
 	});
 
 	it("clears the slot when the runner times out", async () => {
-		registry.register({
-			id: "slow-tool",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 30,
-			async run(): Promise<RunnerResult> {
-				return new Promise(() => {});
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "slow-tool",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 30,
+				async run(): Promise<RunnerResult> {
+					return new Promise(() => {});
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		await dispatchForFile(ctx, [{ mode: "all", runnerIds: ["slow-tool"] }]);
@@ -404,23 +427,27 @@ describe("runRunner in-flight phase attribution against real parallel groups (#1
 			hogResolve = resolve;
 		});
 
-		registry.register({
-			id: "cpu-hog",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return hogPromise;
-			},
-		});
-		registry.register({
-			id: "idle",
-			appliesTo: ["jsts"],
-			priority: 11,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "warning" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "cpu-hog",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return hogPromise;
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "idle",
+				appliesTo: ["jsts"],
+				priority: 11,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "warning" };
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const dispatchStartMs = Date.now();
@@ -477,23 +504,27 @@ describe("runRunner in-flight phase attribution against real parallel groups (#1
 		const hogPromise = new Promise<RunnerResult>((resolve) => {
 			hogResolve = resolve;
 		});
-		registry.register({
-			id: "cpu-hog",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return hogPromise;
-			},
-		});
-		registry.register({
-			id: "idle",
-			appliesTo: ["jsts"],
-			priority: 11,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "warning" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "cpu-hog",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return hogPromise;
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "idle",
+				appliesTo: ["jsts"],
+				priority: 11,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "warning" };
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 		const dispatchPromise = dispatchForFile(ctx, [
@@ -538,29 +569,33 @@ describe("runRunner in-flight phase attribution against real parallel groups (#1
 		const innocentPromise = new Promise<RunnerResult>((resolve) => {
 			innocentResolve = resolve; // deliberately NOT resolved until cleanup
 		});
-		registry.register({
-			id: "innocent-parked-runner",
-			appliesTo: ["jsts"],
-			priority: 10,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return innocentPromise;
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "innocent-parked-runner",
+				appliesTo: ["jsts"],
+				priority: 10,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return innocentPromise;
+				},
+			}),
+		);
 
 		let hogResolve!: (r: RunnerResult) => void;
 		const hogPromise = new Promise<RunnerResult>((resolve) => {
 			hogResolve = resolve;
 		});
-		registry.register({
-			id: "cpu-hog",
-			appliesTo: ["jsts"],
-			priority: 11,
-			timeoutMs: 5_000,
-			async run(): Promise<RunnerResult> {
-				return hogPromise;
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "cpu-hog",
+				appliesTo: ["jsts"],
+				priority: 11,
+				timeoutMs: 5_000,
+				async run(): Promise<RunnerResult> {
+					return hogPromise;
+				},
+			}),
+		);
 
 		const ctx = createMockContext("test.ts");
 
@@ -643,24 +678,28 @@ describe("runRunner in-flight phase attribution against real parallel groups (#1
 				innocentResolve = resolve; // deliberately NOT resolved until cleanup
 			});
 
-			registry.register({
-				id: "cpu-hog",
-				appliesTo: ["jsts"],
-				priority: 10,
-				timeoutMs: 60_000, // generous — never meant to fire, resolved manually
-				async run(): Promise<RunnerResult> {
-					return hogPromise;
-				},
-			});
-			registry.register({
-				id: "innocent-co-started-runner",
-				appliesTo: ["jsts"],
-				priority: 11,
-				timeoutMs: 60_000,
-				async run(): Promise<RunnerResult> {
-					return innocentPromise;
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "cpu-hog",
+					appliesTo: ["jsts"],
+					priority: 10,
+					timeoutMs: 60_000, // generous — never meant to fire, resolved manually
+					async run(): Promise<RunnerResult> {
+						return hogPromise;
+					},
+				}),
+			);
+			registry.register(
+				asRunner({
+					id: "innocent-co-started-runner",
+					appliesTo: ["jsts"],
+					priority: 11,
+					timeoutMs: 60_000,
+					async run(): Promise<RunnerResult> {
+						return innocentPromise;
+					},
+				}),
+			);
 
 			const ctx = createMockContext("test.ts");
 			// Both groups start HERE, in the SAME dispatchForFile call — the

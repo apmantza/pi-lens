@@ -237,6 +237,11 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 	"clients/actionable-warnings.ts#enrichFileFromLsp:getDiagnostics": {
 		routes: ["turn-end actionable warnings"],
 	},
+	"clients/deferred-runner-blockers.ts#absorbLatePrimaryBlockers:readCachedDiagnosticsForServers":
+		{
+			exempt:
+				"#6094: a read-only cache probe of already-spawned primary clients for the pairs a touch marked; it creates no client, starts no switched-off server, and gives no verdict itself (the freshness + policy verdict in the same module records the blocker)",
+		},
 	"clients/dispatch/integration.ts#computeCascadeForFile:getAllDiagnostics": {
 		exempt:
 			"the cascade's snapshot of running clients' rows for import neighbours of a written file; it starts no server",

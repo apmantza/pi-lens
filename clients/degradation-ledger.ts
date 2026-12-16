@@ -2,6 +2,7 @@
 
 import type { ConfigDiagnosticCode } from "./config-diagnostic-codes.js";
 import { createHash } from "node:crypto";
+import { getInvalidEnvKnobs } from "./env-utils.js";
 import { logExtension } from "./extension-log.js";
 import {
 	DEGRADATION_ENTRIES_PER_KIND,
@@ -531,6 +532,20 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
+	 * `env-knob-invalid`: #6166: a `PI_LENS_*` numeric knob was set to a value its
+	 * reader refused (`nonNegativeIntEnv` / `positiveIntEnv` in
+	 * `clients/env-utils.ts`: text that is not a whole number with an optional
+	 * `ms` (`10s`, `2e5`, `12.5`, `-5`, a blank), or a zero where zero means
+	 * "invalid"), so the knob runs on its default and the user is told.
+	 * Same read-time fold as `path-identity-fallback`: env-utils is a
+	 * dependency leaf of the loggers this module writes through, so
+	 * `getDegradationSummary()` PULLS its tally. One entry per knob; subject is
+	 * the variable name, reason the refused text and the rule it broke. The
+	 * tally is process-lifetime (see `_resetInvalidEnvKnobsForTests`), so
+	 * `resetDegradationLedger` does not clear it.
+	 */
+	| "env-knob-invalid"
+	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -804,8 +819,10 @@ export type DegradationKind =
 	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
 	 * kept as a blocker because pi-lens could not tell whether its file changed:
 	 * a stat failed with something other than a missing path (EACCES), or the
-	 * record carries no read stamp. Subject is the file's map key; once per file
-	 * per session, since every read of the store asks again.
+	 * record carries no read stamp. #5967 N4: the footer's rows for the file
+	 * are kept on the same stat failure (`reconcileStaleWidgetFiles`) and leave
+	 * the same record. Subject is the file's map key; once per file per
+	 * session, since every read of the store asks again.
 	 */
 	| "inline-blocker-freshness-unknown"
 	/**
@@ -1015,6 +1032,14 @@ export type DegradationKind =
 	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
 	 */
 	| "late-auxiliary-held-dropped"
+	/**
+	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
+	 * cached diagnostics (the probe rejected). The pair stays pending for turn
+	 * end, so nothing is lost, but without this row a gate that could not read
+	 * the server and a pair with no answer yet looked alike. Once per file per
+	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
+	 */
+	| "late-primary-probe-failed"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
@@ -3078,6 +3103,21 @@ export function getDegradationSummary(): DegradationGroup[] {
 				subject: truncateForLedger(row.code),
 				reason: truncateForLedger(
 					`${row.count} fallback(s) to an ancestor identity; first: ${row.firstPath}`,
+				),
+			})),
+		});
+	}
+	// #6166, the same read-time fold: see the `env-knob-invalid` doc comment.
+	const invalidKnobs = getInvalidEnvKnobs();
+	if (invalidKnobs.length > 0) {
+		summary.push({
+			kind: "env-knob-invalid",
+			count: invalidKnobs.length,
+			droppedCount: 0,
+			latestReasons: invalidKnobs.map((knob) => ({
+				subject: truncateForLedger(knob.name),
+				reason: truncateForLedger(
+					`"${knob.raw}" is not a ${knob.rule === "positive" ? "positive" : "non-negative"} whole number; the default applies`,
 				),
 			})),
 		});

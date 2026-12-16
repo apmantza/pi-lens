@@ -12,12 +12,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
 import { markdownlintNoFixInvocation } from "./utils/markdownlint-api.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	parseToolRun,
+	readReportLines,
+	type ReportAnswer,
+	REPORT_LINE,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
 // EXIT TABLE (markdownlint-cli2 0.17 README https://github.com/DavidAnson/markdownlint-cli2#exit-codes): 0 = no
@@ -64,37 +69,46 @@ const MARKDOWNLINT_FIXABLE_RULES = new Set<string>([
 	"MD058",
 ]);
 
-// markdownlint-cli2 output: `path:line[:col] [error|warning] MD###/name[/name…] message`
+// markdownlint-cli2 output: `path:line[:col] [error|warning] RULE[/name…] message`
 // Two things the original parser missed (→ silent 0 diagnostics, #212):
 //   1. cli2 emits a severity token (`error`/`warning`) between the col and the
 //      rule code — older markdownlint-cli did not.
 //   2. some rules carry MULTIPLE slash-separated names (e.g.
 //      `MD041/first-line-heading/first-line-h1`).
 // The severity token is optional so older/relative-path output still parses.
+// A custom or plugin rule prints its own names in the same slot
+// (`no-todo/CUSTOM001`, real cli2 0.24.2), so the rule token is any name, not
+// only `MD###` (#6205 F1: such a finding read as a clean file).
+//
+// `null` is "this output is no markdownlint report" (#5258, #6205):
+// `readReportLines` refuses a `path:line` line this grammar cannot read, and
+// output where no line is a finding or the closing `Summary:` line cli2 prints
+// on every run (fixture markdownlint/real, clean run). `[]` is a report that
+// holds nothing for this file.
+const MARKDOWNLINT_FINDING =
+	/^(.*?):(\d+)(?::(\d+))?\s+(?:error|warning)?\s*([A-Za-z][\w-]*(?:\/[\w-]+)*)\s+(.+)$/;
+
 function parseMarkdownlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
-	const diagnostics: Diagnostic[] = [];
+): ReportAnswer<Diagnostic> {
 	const absTarget = path.resolve(cwd, filePath);
-	for (const line of raw.split(/\r?\n/)) {
-		if (!line.trim()) continue;
-		// Rule code is MD### followed by one or more slash-joined names. Use a
-		// single char class (`[\w/-]+`) rather than a nested quantifier
-		// (`(?:/[\w-]+)+`) so there's no super-linear backtracking (S5852).
-		const match = line.match(
-			/^(.*?):(\d+)(?::(\d+))?\s+(?:error|warning)?\s*(MD\d+\/[\w/-]+)\s+(.+)$/,
-		);
-		if (!match) continue;
+	return readReportLines<Diagnostic>(raw, (line) => {
+		if (line.startsWith("Summary: ")) return REPORT_LINE;
+		// The rule token is one char class (`[\w-]` and slash-joined names) with
+		// no nested quantifier over the same text, so there's no super-linear
+		// backtracking (S5852).
+		const match = line.match(MARKDOWNLINT_FINDING);
+		if (!match) return undefined;
 		const [, reported, lineNum, col, ruleCode, message] = match;
 		// #3295: the leading `.*?` this parser discarded IS markdownlint-cli2's
 		// reported path, and its config globs can widen the run past the argv.
 		if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget))
-			continue;
+			return REPORT_LINE;
 		const ruleName = ruleCode.split("/")[0];
 		const fixable = MARKDOWNLINT_FIXABLE_RULES.has(ruleName);
-		diagnostics.push({
+		return {
 			id: `markdownlint-${lineNum}-${ruleName}`,
 			message: `[${ruleCode}] ${message}`,
 			filePath,
@@ -108,9 +122,8 @@ function parseMarkdownlintOutput(
 			fixSuggestion: fixable
 				? "Run `markdownlint-cli2 --fix` to apply the deterministic auto-correction for this rule."
 				: undefined,
-		});
-	}
-	return diagnostics;
+		};
+	});
 }
 
 const markdownlintRunner: RunnerDefinition = {
@@ -119,7 +132,7 @@ const markdownlintRunner: RunnerDefinition = {
 	priority: PRIORITY.DOC_QUALITY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "markdownlint");
 		const cmd = await resolveToolCommandWithInstallFallback(
 			cwd,
@@ -180,6 +193,7 @@ const markdownlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: () => ({ status: "succeeded", semantic: "warning" }),
 		});
 	},

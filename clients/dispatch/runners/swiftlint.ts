@@ -8,11 +8,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 /**
  * SwiftLint JSON output is a flat array of violation objects:
@@ -113,20 +118,31 @@ function parseSwiftLintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 
 	try {
 		const parsed = JSON.parse(raw) as SwiftLintViolation[];
-		if (!Array.isArray(parsed)) return null;
+		// An array of records none of which is a SwiftLint violation is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.reason === "string" || typeof item.rule_id === "string"),
+			)
+		)
+			return null;
 
 		for (const item of parsed) {
 			if (!item.reason) continue;
 			// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
 				continue;
+			}
 
 			const severityMap: Record<string, "error" | "warning" | "info"> = {
 				error: "error",
@@ -159,7 +175,8 @@ function parseSwiftLintOutput(
 		return null;
 	}
 
-	return diagnostics;
+	// A JSON array of swiftlint violations (checked above), none here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const swiftlintRunner: RunnerDefinition = {
@@ -168,7 +185,7 @@ const swiftlintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "swiftlint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "swiftlint");
@@ -206,7 +223,7 @@ const swiftlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

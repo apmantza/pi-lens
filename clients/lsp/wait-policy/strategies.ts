@@ -187,6 +187,31 @@ export interface DiagnosticStrategy {
 	 */
 	silentOnClean?: boolean;
 	/**
+	 * #6094: this server announces its checking work through `$/progress`
+	 * when the client advertises `window.workDoneProgress` (measured:
+	 * rust-analyzer sends `rust-analyzer/flycheck/0` begin ~0.3 s after a
+	 * save and end ~150 ms after the publish, while its pull/native answer
+	 * is already empty). Declaring it does two things and no more: the
+	 * client advertises the capability for this server, and an empty
+	 * answer given while a progress token is active does not stand as
+	 * clean. The client tracks tokens generically; this row is the measured
+	 * fact that the signal exists and brackets the server's real answer.
+	 * Absent = the server's empty answer is its measured complete answer.
+	 */
+	workDoneProgress?: boolean;
+	/**
+	 * #6094 r3: with `workDoneProgress`, the measured delay after a save
+	 * before the server's checking work even begins (warm rust-analyzer:
+	 * `$/progress` begin ~0.3 s after the save, while its pull already
+	 * answered empty). An empty answer inside this window since the
+	 * document bytes last changed on the server is unsettled — the work
+	 * may still begin — so the touch reads not-finished and marks its
+	 * pair, with no inline wait. The window expires harmlessly: a clean
+	 * file with no cycle settles clean once it passes. Absent = no such
+	 * measured delay; the empty answer is settled at once.
+	 */
+	progressBeginGraceMs?: number;
+	/**
 	 * #6161: the MEASURED warm publish latency bound (ms) for a `silentOnClean`
 	 * server whose client was running before the touch (or whose spawn a
 	 * previous touch started and this touch joined). Bounded to the measured
@@ -417,6 +442,24 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// `experimental/serverStatus` and holds a pull to its `quiescent` flag, so
 		// a cold touch is inconclusive (`server-loading`), never clean. Raw numbers:
 		// tests/fixtures/lsp-wait-measurements/rust-5485.json.
+		// #6094: the row below moves NO timing field — every value is
+		// DEFAULT_STRATEGY's, the values #5485 measured. It exists only to
+		// declare the progress trait: rust-analyzer's flycheck publishes the
+		// cargo-check error 2.4-7.6 s after the pull already answered empty
+		// (12/12 runs without clippy), bracketed by `$/progress`
+		// `rust-analyzer/flycheck/0` begin/end. Declaring the trait makes an
+		// empty answer under an active token read not-finished instead of
+		// clean, and marks the pair for the one late-primary reader; it adds
+		// no inline wait (the #5485 trade above stays refused).
+		rust: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			workDoneProgress: true,
+			progressBeginGraceMs: 1500,
+		},
 		// PythonServer (pyright / basedpyright) — openFilesOnly mode: lazy per-file
 		// analysis, startup similar to jedi. seedFirstPush: true because pyright's
 		// first publishDiagnostics after didOpen is the complete result for that file.
@@ -970,6 +1013,14 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	silentOnClean: {
 		keep: "reset",
 		why: "True skips the in-lane wait on a clean transition (optimistic); the default waits in full.",
+	},
+	workDoneProgress: {
+		keep: "reset",
+		why: "True advertises window.workDoneProgress and holds an empty answer under an active token; an override binary was never measured to send that signal, so it gets the default (no advertisement).",
+	},
+	progressBeginGraceMs: {
+		keep: "reset",
+		why: "Read only with workDoneProgress, so it resets with it; an override binary was never measured for its begin delay, so its empty answer keeps the default settled reading.",
 	},
 	silentQuietWindowMs: {
 		keep: "reset",

@@ -1317,6 +1317,14 @@ jobs:
         run: |
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
           npx -y "npm@${npm_pin}" install --omit=dev --strict-allow-scripts --no-audit --no-fund
+          # The root prepare must not rewrite tracked source (moved here from the
+          # clean-clone step, which now runs pi's own npm arguments, #6193).
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "ERROR: npm install --omit=dev changed tracked source files"
+            git status --short --untracked-files=no
+            git diff
+            exit 1
+          fi
 
       - name: Build dist from source under --omit=dev (the prepare path)
         run: npm run build:dist
@@ -1363,48 +1371,32 @@ jobs:
           echo "Production --omit=dev build + load OK"
 
       # The faithful reproduction of `pi install git:github.com/apmantza/pi-lens`
-      # (#437): pi CLONES the repo and runs `npm install --omit=dev` in a PRISTINE
-      # tree (no pre-existing node_modules / dev artifacts), which runs the WHOLE
-      # `prepare` — build:dist (npx-resolved tsc, since typescript is a devDep and
-      # global tsc was removed above) AND the grammar download. This catches the
-      # from-source install class end-to-end, the way a real user hits it.
-      - name: Simulate `pi install git:…` (clean clone + --omit=dev)
-        run: |
-          set -e
-          rm -rf "$RUNNER_TEMP/gh-install"
-          git clone --quiet . "$RUNNER_TEMP/gh-install"
-          cd "$RUNNER_TEMP/gh-install"
+      # (#437, #6193): pi CLONES the repo and runs npm with its own git-install
+      # arguments in a PRISTINE tree, which runs the WHOLE `prepare` (build:dist
+      # with an npx-resolved tsc, since global tsc was removed above, and the
+      # grammar download). scripts/git-install-smoke.mjs does exactly that under
+      # the pinned npm and ends in pi itself loading the clone
+      # (scripts/rpc-load-check.mjs), the same verdict install-smoke's
+      # `git-install` cells give for Bun and pnpm.
+      - name: Install pi and the pinned npm for the git-install cell
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          npx -y "npm@${npm_pin}" install --omit=dev --strict-allow-scripts --no-audit --no-fund
-          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-            echo "ERROR: npm install --omit=dev changed tracked source files"
-            git status --short --untracked-files=no
-            git diff
-            exit 1
-          fi
-          test -f dist/index.js || \
-            (echo "ERROR: dist/index.js not built from a clean clone under --omit=dev" && exit 1)
-          # #1926: the clean clone is the shape real users get. Assert pi's
-          # host-provided packages were not vendored into it.
-          node scripts/check-prod-install-shape.mjs
-          # Then supply them, as pi does, so the load check can still see a
-          # genuinely missing dep instead of stopping at the first host package.
-          SUPPLY=scripts/supply-host-provided-deps.mjs
-          HOST_PKGS=()
-          while IFS= read -r pkg; do
-            [ -n "$pkg" ] && HOST_PKGS+=("$pkg")
-          done < <(node "$SUPPLY" --install-args)
-          echo "Supplying: ${HOST_PKGS[*]}"
-          npm install --no-save --no-audit --no-fund "${HOST_PKGS[@]}"
-          ALLOW=$(node scripts/supply-host-provided-deps.mjs --allow-pattern)
-          node dist/index.js 2>&1 | tee /tmp/gh-load.txt || true
-          if grep -q "ERR_MODULE_NOT_FOUND\|Cannot find module" /tmp/gh-load.txt \
-             && ! grep -Eq "$ALLOW" /tmp/gh-load.txt; then
-            echo "FAILED: missing runtime module from a clean GitHub-style install"
-            cat /tmp/gh-load.txt
-            exit 1
-          fi
-          echo "GitHub-style install (clean clone + --omit=dev) OK"
+          pi_pin="$(node -p "require('./package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].version")"
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund "npm@${npm_pin}" "@earendil-works/pi-coding-agent@${pi_pin}"
+
+      - name: Git install under npm (pi's arguments; every outcome must pass)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/git-install"
+          # The pinned npm first on PATH for this step only: pi runs `npm`.
+          PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH" node scripts/git-install-smoke.mjs --pm npm --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"
+
+      # #1926: the clean clone is the shape real users get. pi's host-provided
+      # packages must not be vendored into it.
+      - name: Verify the git install vendored no host-provided package (#1926)
+        run: node scripts/check-prod-install-shape.mjs "$RUNNER_TEMP/git-install/pi-lens"
 
       # #2700 (refs #2587): #2587's manifest entry escaped four releases
       # because nothing inspected the published tarball. `npm pack` runs the

@@ -31,6 +31,7 @@ import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { pinFixtureHome, setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 interface Capture {
 	provenance: { tool: string; version: string };
@@ -123,8 +124,10 @@ async function dispatchCopies(
 			? ("blocking" as const)
 			: ("warning" as const),
 	});
-	registry.register({ ...lspRunner, run: answer(lspDiagnostics) });
-	registry.register({ ...pyrightRunner, run: answer(cliDiagnostics) });
+	registry.register(asRunner({ ...lspRunner, run: answer(lspDiagnostics) }));
+	registry.register(
+		asRunner({ ...pyrightRunner, run: answer(cliDiagnostics) }),
+	);
 	const group = getPrimaryDispatchGroup("python", true);
 	if (!group) throw new Error("python has no primary dispatch group");
 	const ctx = createDispatchContext(

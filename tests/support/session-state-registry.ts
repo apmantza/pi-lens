@@ -1928,6 +1928,18 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the disposition publisher is registered once per process and holds no session answer",
 		reason: "disposition publisher registration",
 	},
+	// #6166: the invalid-knob tally and the agent-nudge switch memo are both
+	// derived from this process's environment, which no session boundary changes.
+	// The tally is deliberately NOT re-armed at session_start: a knob read at
+	// module load (a `const` another module computes once) records its refusal
+	// before the first session_start, and a boundary reset would erase the only
+	// record it will ever make.
+	"env-utils.ts": {
+		ownerKey:
+			"process-wide: environment-derived values (the refused-knob tally, the agent-nudge switch) of this process",
+		reason:
+			"one bounded row per refused PI_LENS_* knob (FIFO-bounded at 128) and one memo of PI_LENS_AGENT_NUDGE, both read from process.env; a session_start reset would erase a refusal a module-load constant recorded before the first session, and the switch memo is the same memo the two nudge modules each held before",
+	},
 	"ephemeral-root.ts": {
 		ownerKey:
 			"process-wide: temp-directory classification settled once per process, like the data dir it selects",
@@ -2587,6 +2599,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/runners/utils/runner-helpers.ts": 7,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
+	"env-utils.ts": 1,
 	"ephemeral-root.ts": 1,
 	"event-loop-hold.ts": 0,
 	"extension-log.ts": 2,

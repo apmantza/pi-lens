@@ -10,7 +10,7 @@
  * that haven't opted in.
  */
 
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -21,13 +21,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /** Every `golangci-lint run` output format except json (2.14.0 `run --help`). */
@@ -95,14 +100,29 @@ function describeReplacement(
 	return "Apply golangci-lint suggested fix";
 }
 
+/**
+ * `null` is "this output is no golangci-lint report" (#5258); `EMPTY_REPORT`
+ * is a report that was read and holds nothing for this file.
+ */
 function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: GolangciOutput = JSON.parse(raw);
-		if (!output.Issues) return [];
+		// A golangci-lint report always carries an `Issues` key, `null` or an
+		// array; anything else is no report (#6205 F35: `false`, `0` or `""`
+		// has no `filter`, and the catch below answers null).
+		if (
+			typeof output !== "object" ||
+			output === null ||
+			Array.isArray(output) ||
+			!("Issues" in output)
+		)
+			return null;
+		if (output.Issues === null) return EMPTY_REPORT;
 
 		const absFile = path.resolve(cwd, filePath);
 
@@ -114,7 +134,7 @@ function parseGolangciJson(
 		// `path_relativity.go:43`), so the spelling is relative to the child's
 		// base path — the `cwd` we spawned it in — and `path.resolve` with no
 		// base resolved it against the EXTENSION's cwd instead.
-		return output.Issues.filter((issue) =>
+		const diagnostics = output.Issues.filter((issue) =>
 			pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
 		).map((issue) => {
 			const severity = issue.Severity === "error" ? "error" : "warning";
@@ -139,8 +159,9 @@ function parseGolangciJson(
 				fixSuggestion,
 			} satisfies Diagnostic;
 		});
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -154,7 +175,7 @@ const golangciRunner: RunnerDefinition = {
 	timeoutMs: 90_000,
 	requiresConfig: (cwd) => hasToolConfig("golangci-lint", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "golangci-lint");
 
 		// Only run if project has opted in via config file
@@ -214,6 +235,7 @@ const golangciRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 		});
 	},
 };

@@ -1017,9 +1017,9 @@ const UNPLACED_REFERRER_NAMED = 3;
 // reaches indirect dependents — capped so the per-edit cost stays bounded. The
 // one-hop set is always the floor (it sorts first, before depth-2). Both
 // env-tunable; set depth to 1 to restore the old one-hop-only behaviour.
-const CASCADE_TRANSITIVE_DEPTH = Math.max(
-	1,
-	Number.parseInt(process.env.PI_LENS_CASCADE_TRANSITIVE_DEPTH ?? "2", 10) || 2,
+const CASCADE_TRANSITIVE_DEPTH = positiveIntEnv(
+	"PI_LENS_CASCADE_TRANSITIVE_DEPTH",
+	2,
 );
 // #1462: the cap itself, and the derivation that narrows it when this run has
 // already spent the settle window, live in clients/cascade-budget.ts alongside

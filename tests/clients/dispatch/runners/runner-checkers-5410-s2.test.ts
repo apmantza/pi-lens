@@ -131,7 +131,9 @@ const CELLS: readonly RunnerCell[] = [
 		kind: "shell",
 		fileName: "run.sh",
 		content: "#!/bin/bash\necho ok\n",
-		cleanStdout: "",
+		// shellcheck's clean report (fixture shellcheck/real, clean run); an
+		// empty stdout is no report (#6205 F11).
+		cleanStdout: "[]\n",
 		absentReason: "install-disabled",
 	},
 	{

@@ -75,7 +75,24 @@ export const BASELINE_COLUMNS: readonly string[];
 export const TOOL_SMOKE_INSTALL_ROW_ID: string;
 export const PUBLISH_TOOLCHAIN_ROW_ID: string;
 export const CODEMODE_NESTED_ROW_ID: string;
+export const GIT_INSTALL_PM_ROW_IDS: { bun: string; pnpm: string };
 export const CODEMODE_POLL_SCRIPT: string;
+
+/** A `git:` install of the candidate commit under Bun or pnpm (#6193). */
+export function runGitInstallPmProbe(
+	pm: "bun" | "pnpm",
+	ctx: { exportedCommit?: string; scratchRoot: string; piBin?: string },
+	deps?: {
+		collect?: typeof import("./git-install-smoke.mjs").collectFacts;
+		repo?: string;
+	},
+): {
+	status: string;
+	detail: string;
+	shows?: string;
+	unmeasured?: boolean;
+	witness?: { ext: string; content: string };
+};
 
 export interface CodemodeCall {
 	id?: string;

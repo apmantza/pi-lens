@@ -1,4 +1,4 @@
-export type PackageManager = "bun" | "pnpm";
+export type PackageManager = "npm" | "bun" | "pnpm";
 export interface RunResult {
 	status: number | null;
 	stdout?: string;
@@ -16,17 +16,10 @@ export interface Outcome {
 	detail: string;
 }
 export const GIT_INSTALL_ARGS: Record<PackageManager, string[]>;
-export const PM_ENV: Record<PackageManager, Record<string, string>>;
-export const BLOCKED_REPORT_ARGS: Record<PackageManager, string[]>;
-export const BUN_PREPARE_RESIDUAL: string[];
-export const BUN_PREPARE_CAUSE: string;
+export const BLOCKED_REPORT_ARGS: Partial<Record<PackageManager, string[]>>;
+export const RPC_LOAD_CHECK: string;
 export function reportsNoBlockedScripts(
 	pm: PackageManager,
-	output: string,
-): boolean;
-export function isAdmittedPrepareFailure(
-	pm: PackageManager,
-	status: number | null,
 	output: string,
 ): boolean;
 export function judge(pm: PackageManager, facts: unknown): Outcome[];
@@ -35,6 +28,7 @@ export function collectFacts(args: {
 	repo: string;
 	ref: string;
 	work: string;
+	pi?: string;
 	run?: Run;
 }): Record<string, unknown>;
 export function main(argv?: string[]): number;

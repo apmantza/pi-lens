@@ -175,6 +175,7 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { withHostFileMutationQueue } from "./file-mutation-queue.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { logLatency } from "./latency-logger.js";
 import { normalizeMapKey } from "./path-utils.js";
 import { getProcessSingleton } from "./process-singletons.js";
@@ -451,19 +452,19 @@ function coversContradiction(
 	text: string,
 ): boolean {
 	for (const edit of captured) {
-		const added = normalized(edit.newText);
-		const removed = normalized(edit.oldText ?? "");
+		const added = normalizeToLF(edit.newText);
+		const removed = normalizeToLF(edit.oldText ?? "");
 		if (
 			added.length > 0 &&
 			!text.includes(added) &&
-			!own.some((stated) => normalized(stated.oldText ?? "").includes(added))
+			!own.some((stated) => normalizeToLF(stated.oldText ?? "").includes(added))
 		)
 			return false;
 		if (
 			removed.length > 0 &&
 			!added.includes(removed) &&
 			text.includes(removed) &&
-			!own.some((stated) => normalized(stated.newText).includes(removed))
+			!own.some((stated) => normalizeToLF(stated.newText).includes(removed))
 		)
 			return false;
 	}
@@ -515,7 +516,7 @@ function accountedByOwnCall(
 ): boolean {
 	// Nothing stated: no contradiction to account for.
 	if (!stated) return false;
-	const text = normalized(disk.toString("utf8"));
+	const text = normalizeToLF(disk.toString("utf8"));
 	for (const call of callsOn(run, key, exceptId))
 		if (covers(stated, call.expected, disk, text)) return true;
 	return false;
@@ -584,7 +585,7 @@ function keepsNewerCapture(
 	return coversContradiction(
 		stated.edits ?? [],
 		own.edits ?? [],
-		normalized(bytes.toString("utf8")),
+		normalizeToLF(bytes.toString("utf8")),
 	);
 }
 
@@ -872,24 +873,24 @@ export function noteAgentCallEnd(toolCallId: string | undefined): void {
 	for (const run of active) run.calls.delete(toolCallId);
 }
 
-/** Line endings are the host's to preserve, not the agent's to state. */
-function normalized(text: string): string {
-	return text.replace(/\r\n/g, "\n");
-}
-
+// Line endings are the host's to preserve, not the agent's to state: every
+// text comparison in this module folds both sides with `normalizeToLF`, as the
+// host edit does.
 function verdictFor(
 	bytes: Buffer,
 	expected?: AgentWriteExpectation,
 ): CaptureVerdict {
 	if (!expected) return "unverifiable";
-	const text = normalized(bytes.toString("utf8"));
+	const text = normalizeToLF(bytes.toString("utf8"));
 	if (expected.content !== undefined)
-		return text === normalized(expected.content) ? "verified" : "overwritten";
+		return text === normalizeToLF(expected.content)
+			? "verified"
+			: "overwritten";
 	const edits = expected.edits ?? [];
 	let checkable = 0;
 	for (const edit of edits) {
-		const added = normalized(edit.newText);
-		const removed = normalized(edit.oldText ?? "");
+		const added = normalizeToLF(edit.newText);
+		const removed = normalizeToLF(edit.oldText ?? "");
 		let checked = false;
 		if (added.length > 0) {
 			checked = true;

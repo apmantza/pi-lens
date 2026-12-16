@@ -16,15 +16,23 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { parseRuffOutput } from "./utils/diagnostic-parsers.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
-export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
+/** `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding nothing. */
+export function parseRuffJson(
+	raw: string,
+	filePath: string,
+): Diagnostic[] | null {
 	try {
 		const parsed = JSON.parse(raw) as Array<{
 			code?: string;
@@ -34,7 +42,17 @@ export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
 			severity?: string;
 			fix?: unknown;
 		}>;
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a ruff violation is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.code === "string" || typeof item.filename === "string"),
+			)
+		)
+			return null;
 
 		const autofix = getAutofixCapability("ruff");
 		return parsed.map((item, index) => {
@@ -61,7 +79,7 @@ export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
 			};
 		});
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -71,7 +89,7 @@ const ruffRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "ruff");
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ruff");
 		if (!cmd) {
@@ -118,10 +136,14 @@ const ruffRunner: RunnerDefinition = {
 				// The report is stdout: ruff prints deprecation notices on stderr
 				// beside a valid JSON document (#5411).
 				const output = stripAnsi(rawOutput);
-				const diagnostics = parseRuffJson(output, ctx.filePath);
-				return diagnostics.length > 0
-					? diagnostics
-					: parseRuffOutput(output, ctx.filePath, cwd);
+				const json = parseRuffJson(output, ctx.filePath);
+				if (json !== null && hasEntries(json)) return json;
+				const text = parseRuffOutput(output, ctx.filePath, cwd);
+				if (hasEntries(text)) return text;
+				// #5258: a JSON array holding nothing is clean; output that is neither
+				// a report nor a finding line is no ruff report. Blank output never
+				// reaches here: the owner reads it as no report (#6205 F11).
+				return json !== null ? EMPTY_REPORT : null;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
@@ -131,6 +153,7 @@ const ruffRunner: RunnerDefinition = {
 			ctx,
 			result: checkResult,
 			diagnostics: run.diagnostics,
+			report: run.report,
 		});
 	},
 };

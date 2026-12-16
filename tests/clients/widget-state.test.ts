@@ -2058,6 +2058,48 @@ describe("scheduleStaleReconcile — widget self-corrects fixed files (#298 foll
 			await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 		}
 	});
+
+	// RECURRENCE GUARDED: PR #6200 review CR4. The #5967 N4 keep (a stat that
+	// fails with anything but "missing" keeps the rows) ran before the clean
+	// branch, so a file checked clean and then unreadable kept a final clean
+	// record: the footer called a file nobody could read clean (shape 10). Only
+	// a record that holds findings stays; the clean one drops, as before N4.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"drops a clean record whose file turned unreadable, and keeps one with findings",
+		async () => {
+			const tmpDir = await fs.mkdtemp(
+				path.join(os.tmpdir(), "pi-lens-6200-unreadable-"),
+			);
+			const locked = path.join(tmpDir, "locked");
+			const clean = path.join(locked, "clean.ts");
+			const held = path.join(locked, "held.ts");
+			try {
+				await fs.mkdir(locked);
+				await fs.writeFile(clean, "export const a = 1;\n");
+				await fs.writeFile(held, "export const b = 1;\n");
+				recordDiagnostics(clean, [], 1, Date.now());
+				recordDiagnostics(
+					held,
+					[{ severity: "error", message: "real error", rule: "X" }],
+					1,
+					Date.now(),
+				);
+				await fs.chmod(locked, 0o000);
+				const dropped: string[] = [];
+				expect(
+					await reconcileStaleWidgetFiles((file) => dropped.push(file)),
+				).toBe(1);
+				expect(dropped).toEqual([clean]);
+				const shown = getFileDiagnosticSummaries().map((s) => s.filePath);
+				expect(shown).not.toContain(clean);
+				expect(shown).toContain(held);
+				expect(getFileDiagnostics(held)).toHaveLength(1);
+			} finally {
+				await fs.chmod(locked, 0o755).catch(() => {});
+				await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+			}
+		},
+	);
 });
 
 describe("per-entry observation timestamps — the stale gate drops entries, not whole records (#1186)", () => {

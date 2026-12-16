@@ -173,10 +173,9 @@
 			"\"Include generated-name paths in full scans.\"": 1,
 			"\"Explicit project directory for heavyweight analyzers; it must exist and resolve strictly below the home directory.\"": 1,
 			"`Files or directories to filter. ${PATHS_GLOB_CLAUSE}`": 1,
-			"\"text\"": 12,
+			"\"text\"": 11,
 			"\"phase\"": 7,
 			"\"lens_diagnostics_lsp_route\"": 1,
-			"`Unknown severity \"${severity}\". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(\", \")}.`": 1,
 			"\"mode=all\"": 1,
 			"\"pi\"": 7,
 			"\"○\"": 1,
@@ -460,7 +459,9 @@
 			"\"none\"": 3,
 			"\"trusted\"": 2,
 			"\"aggregate\"": 1,
-			"\"the next edit.\"": 1
+			"\"the next edit.\"": 1,
+			"\"PI_LENS_LSP_BATCH_FILE_MS\"": 1,
+			"\"max\"": 1
 		}
 	},
 	"index.ts": {
@@ -836,7 +837,7 @@
 			"\"advisory\"": 1,
 			"\"past-eof\"": 3,
 			"\"widget-state\"": 1,
-			"\"keep\"": 2,
+			"\"keep\"": 3,
 			"\"dependency-drift\"": 1,
 			"`${serverId}@${normalizedRoot}`": 1,
 			"\"spawning\"": 1,
@@ -1182,7 +1183,8 @@
 			"`autofix: ${toolName} declined (${refusal})`": 1,
 			"\"the project config exists but no usable markdownlint command was found on PATH\"": 1,
 			"`autofix: ${toolName} declined (project trust changed)`": 1,
-			"\"lens-warnings-as-errors\"": 1
+			"\"lens-warnings-as-errors\"": 1,
+			"\"PI_LENS_LSP_SYNC_BUDGET_MS\"": 1
 		}
 	},
 	"clients/runtime-turn.ts": {
@@ -1367,8 +1369,9 @@
 			"`${n}nd`": 1,
 			"`${n}rd`": 1,
 			"\"phase\"": 20,
-			"\"turn_end\"": 29,
-			"\"\"": 29,
+			"\"turn_end\"": 30,
+			"\"late-primary-absorb\"": 1,
+			"\"\"": 26,
 			"\"pi\"": 2,
 			"`turn_end: retaining newer turn state (dispatch=${turnIndexAtDispatch}, current=${runtime.turnIndex})`": 1,
 			"\"secondary\"": 1,
@@ -1550,6 +1553,7 @@
 			"\"observeLateAuxiliaryAnswer\"": 1,
 			"` ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`": 1,
 			"`🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`": 1,
+			"`🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\\n${lines.join(\"\\n\")}`": 1,
 			"\"late-auxiliary-held-dropped\"": 1,
 			"`late-auxiliary:${pair.serverId}`": 1,
 			"\"cut by the turn-end cap and past its re-arm bound, so not re-armed\"": 1,
@@ -1823,7 +1827,8 @@
 			"\"named\"": 1,
 			"\"head\"": 1,
 			"\"credited-script-seed\"": 1,
-			"\"clean\"": 1
+			"\"clean\"": 1,
+			"\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\"": 1
 		}
 	}
 }

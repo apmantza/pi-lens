@@ -9,13 +9,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 // stylelint exit codes (its "Exit codes" docs page): 0 = no problems, 1 = a
 // fatal error, 2 = lint problems found, 78 = a configuration error.
@@ -109,13 +113,15 @@ const STYLELINT_FIXABLE_RULES = new Set<string>([
 	"value-no-vendor-prefix",
 ]);
 
+/** `null` is "no stylelint report" (#5258); `[]` is a report holding nothing. */
 function parseStylelintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
 	try {
 		const results: StylelintResult[] = JSON.parse(raw);
+		if (!Array.isArray(results)) return null;
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
 		for (const result of results) {
@@ -124,8 +130,9 @@ function parseStylelintJson(
 			if (
 				result.source &&
 				!pathsEqual(path.resolve(cwd, result.source), absTarget)
-			)
+			) {
 				continue;
+			}
 			for (const w of result.warnings) {
 				const severity = w.severity === "error" ? "error" : "warning";
 				const fixable = STYLELINT_FIXABLE_RULES.has(w.rule);
@@ -146,9 +153,10 @@ function parseStylelintJson(
 				});
 			}
 		}
-		return diagnostics;
+		// A stylelint results array, nothing in it for this file.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -158,7 +166,7 @@ const stylelintRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "stylelint");
 		const fileDir = path.dirname(path.resolve(cwd, ctx.filePath));
 		const hasConfig =
@@ -191,6 +199,9 @@ const stylelintRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"stylelint",
 			{ result, output: raw, exitCodes: STYLELINT_EXIT_CODES },
+			// `stylelintReport` is empty when neither stream opens a JSON array:
+			// stylelint prints a report on every run (fixture stylelint/real, clean
+			// run on stderr), so that is no report (#5258, #6205), never a clean one.
 			(out) => parseStylelintJson(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
@@ -201,6 +212,7 @@ const stylelintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 		});
 	},
 };

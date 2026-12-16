@@ -426,6 +426,7 @@ owner to call and extend even where its concern also appears under
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
 | File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
+| Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 
 ### Processes, spawns and install
 
@@ -459,8 +460,9 @@ owner to call and extend even where its concern also appears under
 | Finding identity | `clients/finding-identity.ts` (`findingIdentity`, `stableFindingId`, `crossLaneKey`) | A second hash or key for "the same finding". |
 | Settled collect-later verdict and verdict retirement | `clients/deferred-runner-blockers.ts` (`judgeDeferredRunnerFindings`, `retireSettledRunnerBlockers`) | A freshness-then-policy verdict or retire/keep rule re-implemented at the commit gate or turn end, or one that "mirrors" the gate instead of calling the owner. |
 | Runner outcomes | `clients/dispatch/runners/utils/spawn-outcome.ts` (`RunOutcome`, `classifyRunOutcome`) | A verdict derived from a raw exit code at a consumer. |
-| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`) | A local "was the scope checked" decision beside the producer. |
+| Clean verdicts | `clients/dispatch/types.ts` (`cleanVerdict`, `checkedVerdict`); on the runner side `clients/dispatch/runners/utils/tool-failure.ts` (`finishParsedRun`) | A local "was the scope checked" decision beside the producer; a runner returning a clean result for exit 0 itself, or a parser answering `[]` for output that is no report. |
 | Staged-delta commit reading | `clients/staged-delta.ts` (`gateStagedDelta`, `stagedDeltaDecision`) | A commit verdict derived from shell text where the staged read answers. |
+| Inline-blocker record rules (BlockerLedger; the records live on `RuntimeCoordinator`) | `clients/blocker-ledger.ts` (`gateCountedRecords`, `rearmOnReobservation`, `outsideChangeOf`, `narrowedRecord`) | A copy of the records a reader keeps in step by hand (`updateGitGuardStatus(false, "")` after a retire), a second freshness binding beside `recordedAtMs`/`recordedSize`/`recordedHash`, or a new own-file changed-on-disk judge outside `outsideChangeOf` (two remain for the store move to fold: `firstExpiredSuppressionVerdict` in `clients/git-guard.ts` and `detectSelfDrift` in `clients/blocker-freshness.ts`). |
 
 ### LSP
 
@@ -481,6 +483,7 @@ owner to call and extend even where its concern also appears under
 | Tool registry and activation | `clients/tool-config.ts` (`readToolConfig`, `resolveLensToolEnabled`) | A tool-name list or activation check of your own. |
 | Config presence (which config file and directory a tool reads) | `clients/tool-config-presence.ts` (`findToolConfig`, `hasToolConfig`) | A per-tool walk of config tiers or presence beside this seam. |
 | Ast-grep rule sources | `clients/sgconfig.ts` (`getAstGrepRuleSources`, `resolveBaselineSgconfig`) | A runner-private rule-directory list beside this seam. |
+| Numeric `PI_LENS_*` settings and the agent-nudge switch | `clients/env-utils.ts` (`nonNegativeIntEnv`, `positiveIntEnv`, `isAgentNudgeEnabled`) | A `Number(...)`, `parseInt(...)`, `parseFloat(...)` or `toPositiveFinite(...)` of environment text outside the owner, a second text rule beside it, or a second memo of `PI_LENS_AGENT_NUDGE`. |
 
 ### Sessions, identity and trust
 
@@ -524,9 +527,9 @@ One line each: the concern, the competing or missing owner, and the source audit
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).
 - Tool-binary resolution for LSP launch: the launch ladder (`resolveAndLaunch`) and `SgRunner` still pick their own binary beside the runner resolver; the covering-lane gate reads the launcher's own plan (`serverLaunchPlan`) and the direct-command negative cache rides the availability latch (audit-seams).
 - Finding identity: competing keys; four private keys remain beside the finding-identity owner (audit-seams).
-- Clean verdicts: competing claims; the producer exists and local claims beside it still decide clean (audit-seams).
+- Clean verdicts: competing claims; the CLI-runner exit-0 half is owned (`finishParsedRun`, the clean-exit census), but the in-process lanes (language server, tree-sitter, fact rules) and the scanners that read an absent report after a clean exit as nothing to report still decide clean locally (audit-seams).
 - Disk-change and writer-route fan-out: competing recorders; the classified chain's record of a call's own write (nine tool-result routes) stays apart from the writer recorder pending a maintainer verdict on its ranges, and spawned writers have no census (audit-seams, audit-writer-route).
-- Commit-gate verdict: two competing answers; the record-memo verdict and the staged read (compensating-audit; record-memo side is an open spike).
+- Commit-gate verdict: the staged read does not cover the record (a commit that does not carry the blocked file, an error at an unchanged line, a line equal to HEAD's), so both stay; the inline records' view is the BlockerLedger's, and what is still open is the store move, session identity and scanner entries (compensating-audit).
 - Orphan reap after a host SIGKILL: missing owner; the live-host group seam exists, but the reaper still judges rows by leader liveness (audit-process).
 - Config validation of wrong-typed project keys: two competing owners; the schema seam beside raw readers that ignore a bad value silently (audit-config; tracked openly).
 - Read-guard staleness and authorship: three competing verdicts for one question, and the authorship policy itself is an open maintainer decision (compensating-audit).

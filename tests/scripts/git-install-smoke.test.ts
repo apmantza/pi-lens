@@ -1,4 +1,4 @@
-// flake-shape: none — pure verdicts plus a fake process boundary; the one real read is the committed workflow file.
+// flake-shape: none — pure verdicts plus a fake process boundary; the real reads are committed workflow and workspace files.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -7,14 +7,12 @@ import yaml from "../../clients/deps/js-yaml.js";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	BLOCKED_REPORT_ARGS,
-	BUN_PREPARE_CAUSE,
 	collectFacts,
 	GIT_INSTALL_ARGS,
-	isAdmittedPrepareFailure,
 	judge,
 	main,
-	PM_ENV,
 	reportsNoBlockedScripts,
+	RPC_LOAD_CHECK,
 } from "../../scripts/git-install-smoke.mjs";
 
 const REPO_ROOT = path.resolve(
@@ -32,6 +30,9 @@ const PNPM_CLEAN =
 	"Automatically ignored builds during installation:\n  None\n";
 const PNPM_BLOCKED =
 	'Automatically ignored builds during installation:\n  @ast-grep/cli\nhint: To allow the execution of build scripts for a package, add its name to "allowBuilds" and set to "true", then run "pnpm rebuild".\n';
+// pnpm 10.34.10 `ignored-builds` in a root whose package.json pins npm, with
+// `packageManagerStrict: false` (thin spaces around WARN, as pnpm prints it).
+const PNPM10_WARN = "\u2009WARN\u2009 This project is configured to use npm\n";
 const PLACEHOLDER_WARNING =
 	"[warn] postinstall script did not run; falling back to runtime binary resolution.\nEnable postinstall to avoid the per-invocation overhead.\n";
 const BUN_PREPARE_LOG =
@@ -56,15 +57,17 @@ function facts(over: Record<string, unknown> = {}) {
 			pinned: "0.51.3",
 			run: ok("ast-grep 0.51.3\n"),
 		},
+		entries: [{ rel: "./dist/index.js", present: true }],
+		piLoad: ok("PASS: pi-lens loaded"),
 		...over,
 	};
 }
 
-const verdict = (pm: "bun" | "pnpm", f: unknown) =>
+const verdict = (pm: "npm" | "bun" | "pnpm", f: unknown) =>
 	Object.fromEntries(
 		judge(pm, f).map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
 	);
-const detail = (pm: "bun" | "pnpm", f: unknown, name: string) =>
+const detail = (pm: "npm" | "bun" | "pnpm", f: unknown, name: string) =>
 	judge(pm, f).find((r: { name: string }) => r.name === name)?.detail ?? "";
 
 const ALL_PASS = {
@@ -72,6 +75,8 @@ const ALL_PASS = {
 	install: true,
 	"blocked-scripts": true,
 	"ast-grep-binary": true,
+	"extension-entry": true,
+	"pi-loads": true,
 };
 
 describe("git-install smoke verdicts (#6189)", () => {
@@ -124,6 +129,16 @@ describe("git-install smoke verdicts (#6189)", () => {
 	// A report whose text this gate does not recognise is a failure, not a pass:
 	// a package manager that rewords its "none blocked" line must turn the cell
 	// red rather than green.
+	// Recurrence (#6209 review F8): pnpm 10 prints its packageManager warning
+	// before the report, and the cell read a clean install as blocked.
+	it("passes pnpm 10's clean report behind its packageManager warning", () => {
+		expect(
+			verdict("pnpm", facts({ report: ok(PNPM10_WARN + PNPM_CLEAN) }))[
+				"blocked-scripts"
+			],
+		).toBe(true);
+	});
+
 	it("fails a report it does not recognise or that failed to run", () => {
 		for (const stdout of [
 			"",
@@ -146,6 +161,15 @@ describe("git-install smoke verdicts (#6189)", () => {
 		}
 		expect(reportsNoBlockedScripts("bun", BUN_CLEAN)).toBe(true);
 		expect(reportsNoBlockedScripts("pnpm", PNPM_CLEAN)).toBe(true);
+		// Only the one pnpm 10 warning line may lead the report.
+		for (const stdout of [
+			PNPM10_WARN + PNPM_BLOCKED,
+			"\u2009WARN\u2009 Something else\n" + PNPM_CLEAN,
+			PNPM10_WARN + PNPM10_WARN + PNPM_CLEAN,
+			PNPM_CLEAN + PNPM10_WARN,
+		]) {
+			expect(reportsNoBlockedScripts("pnpm", stdout), stdout).toBe(false);
+		}
 		const exited = facts({
 			report: { status: 1, stdout: BUN_CLEAN, stderr: "" },
 		});
@@ -184,25 +208,18 @@ describe("git-install smoke verdicts (#6189)", () => {
 		}
 	});
 
-	it("fails an install error, and admits only Bun's own prepare failure", () => {
+	// Recurrence: #6197 admitted the Bun prepare failure (#6193) and lifted
+	// pnpm's packageManager refusal (#6194) so the cells could judge the
+	// scripts, and a Bun or pnpm `git:` install of pi-lens kept failing behind a
+	// green cell. No non-zero install passes, those two logs included.
+	it("fails every install that did not exit 0, the #6193 and #6194 logs included", () => {
 		const exit = (status: number | null, stderr: string) =>
 			facts({ install: { status, stdout: "", stderr } });
 		expect(verdict("bun", exit(0, ""))["install"]).toBe(true);
-		expect(verdict("bun", exit(1, BUN_PREPARE_LOG))["install"]).toBe(true);
+		expect(verdict("bun", exit(1, BUN_PREPARE_LOG))["install"]).toBe(false);
 		expect(detail("bun", exit(1, BUN_PREPARE_LOG), "install")).toContain(
-			"#6193",
+			"exit 1",
 		);
-		// the same log under pnpm, an extra error line, and an exit with no error line
-		expect(verdict("pnpm", exit(1, BUN_PREPARE_LOG))["install"]).toBe(false);
-		expect(
-			verdict(
-				"bun",
-				exit(
-					1,
-					`${BUN_PREPARE_LOG}error: GET https://registry.npmjs.org/x - 503\n`,
-				),
-			)["install"],
-		).toBe(false);
 		expect(verdict("bun", exit(1, "Segmentation fault\n"))["install"]).toBe(
 			false,
 		);
@@ -217,86 +234,30 @@ describe("git-install smoke verdicts (#6189)", () => {
 				facts({ install: { status: null, error: new Error("ETIMEDOUT") } }),
 			)["install"],
 		).toBe(false);
-		expect(isAdmittedPrepareFailure("bun", 1, "")).toBe(false);
 	});
 
-	// Recurrence (#6197 review F2): the admission read only lines starting with
-	// `error` and took any non-zero status, so exit 2, exit 137, a SIGKILL, a
-	// `panic:`, a segfault, a Bun crash, `Failed to install` and an
-	// ANSI-coloured error line beside the two #6193 lines all read as the admitted
-	// residual. The admitted form is exit 1, the cause line, and an error section
-	// of exactly the two #6193 lines; everything else is refused. Each row is
-	// refused alone, so removing any one guard leaves its row green.
-	describe("the Bun prepare admission is exact (#6193)", () => {
-		const L1 = 'error: script "build:dist" exited with code 1';
-		const L2 = 'error: prepare script from "pi-lens" exited with 1';
-		const CAUSE =
-			"[build-dist-tsc] npm_execpath is not npm (/x/bun.exe) - this step uses npm's `exec --package` syntax.";
-		const log = (...lines: string[]) => `${lines.join("\n")}\n`;
-		const installOk = (status: number | null, text: string) =>
-			verdict("bun", facts({ install: { status, stdout: "", stderr: text } }))[
-				"install"
-			];
-
-		it("admits exit 1 with the cause and exactly the two lines, coloured or not", () => {
-			expect(installOk(1, log("bun install v1.4.5", CAUSE, L1, L2))).toBe(true);
-			// Bun colours the `error` word when it owns a TTY; the text is the same.
-			expect(
-				installOk(
-					1,
-					log(
-						CAUSE,
-						`\u001b[31merror\u001b[0m: ${L1.slice(7)}`,
-						`\u001b[31merror\u001b[0m: ${L2.slice(7)}`,
-					),
-				),
-			).toBe(true);
-		});
-
-		it.each([
-			["exit 2", 2, log(CAUSE, L1, L2)],
-			["exit 137", 137, log(CAUSE, L1, L2)],
-			["killed by a signal", null, log(CAUSE, L1, L2)],
-			["only the first #6193 line", 1, log(CAUSE, L1)],
-			["only the second #6193 line", 1, log(CAUSE, L2)],
-			["no error line at all", 1, log(CAUSE)],
-			["no cause line", 1, log(L1, L2)],
-			["a reworded cause line", 1, log("[build-dist-tsc] something", L1, L2)],
-			["a third error line", 1, log(CAUSE, L1, L2, "error: boom")],
-			["a different second error line", 1, log(CAUSE, L1, "error: boom")],
-			["the two lines in the other order", 1, log(CAUSE, L2, L1)],
-			["a capitalised error line", 1, log(CAUSE, L1, L2, "Error: boom")],
-			[
-				"an ANSI-coloured third error line",
-				1,
-				log(CAUSE, L1, L2, "\u001b[31merror\u001b[0m: boom"),
-			],
-			["a panic", 1, log(CAUSE, L1, L2, "panic: reached unreachable code")],
-			["a segfault", 1, log(CAUSE, L1, L2, "Segmentation fault (core dumped)")],
-			[
-				"a Bun crash",
-				1,
-				log(CAUSE, L1, L2, "bun has crashed. This indicates a bug in bun"),
-			],
-			[
-				"a failed package install",
-				1,
-				log(CAUSE, L1, L2, "Failed to install @ast-grep/cli: ENOSPC"),
-			],
-		])("refuses %s", (_label, status, text) => {
-			expect(installOk(status, text)).toBe(false);
-		});
-
-		// Recurrence: a cause line this script only quotes. The admitted text
-		// must stay the text scripts/build-dist-tsc.mjs prints.
-		it("keeps the cause line the build script prints", () => {
-			expect(
-				fs.readFileSync(
-					path.join(REPO_ROOT, "scripts/build-dist-tsc.mjs"),
-					"utf8",
-				),
-			).toContain(BUN_PREPARE_CAUSE);
-		});
+	// npm keeps no blocked-scripts report (#6193 scope, the npm cell): its
+	// row passes only once the install ran, and ast-grep-binary carries the
+	// witness, so a blocked postinstall still reds there.
+	it("judges npm's blocked-scripts row by the install, and its binary as for the others", () => {
+		const { report: _report, ...npmFacts } = facts();
+		expect(verdict("npm", npmFacts)).toEqual(ALL_PASS);
+		expect(
+			verdict("npm", { checkout: facts().checkout })["blocked-scripts"],
+		).toBe(false);
+		expect(
+			verdict(
+				"npm",
+				facts({
+					binary: {
+						path: "/b",
+						present: true,
+						pinned: "0.51.3",
+						run: ok("ast-grep 0.51.3\n", PLACEHOLDER_WARNING),
+					},
+				}),
+			)["ast-grep-binary"],
+		).toBe(false);
 	});
 
 	// An outcome that never ran is a failure: a clone or checkout error, an
@@ -311,6 +272,8 @@ describe("git-install smoke verdicts (#6189)", () => {
 			install: false,
 			"blocked-scripts": false,
 			"ast-grep-binary": false,
+			"extension-entry": false,
+			"pi-loads": false,
 		});
 		expect(Object.values(verdict("bun", {})).every((v) => v === false)).toBe(
 			true,
@@ -330,7 +293,11 @@ describe("git-install smoke collection (#6189)", () => {
 			fs.rmSync(d, { recursive: true, force: true });
 	});
 
-	function drive(pm: "bun" | "pnpm", over: Record<string, Run> = {}) {
+	function drive(
+		pm: "npm" | "bun" | "pnpm",
+		over: Record<string, Run> = {},
+		{ relativeWork = false, built = true, pi = "/pi" } = {},
+	) {
 		const work = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-git-smoke-"));
 		dirs.push(work);
 		const calls: Array<{
@@ -346,11 +313,13 @@ describe("git-install smoke collection (#6189)", () => {
 		) => {
 			calls.push({ command, args, ...opts });
 			const key =
-				command === "git"
-					? `git ${args[0]}`
-					: command.endsWith("ast-grep")
-						? "ast-grep"
-						: `${command} ${args[0]}`;
+				command === process.execPath
+					? "rpc-load-check"
+					: command === "git"
+						? `git ${args[0]}`
+						: command.endsWith("ast-grep")
+							? "ast-grep"
+							: `${command} ${args[0]}`;
 			if (over[key]) return over[key];
 			if (command === "git" && args[0] === "clone") {
 				const dir = args[2];
@@ -359,7 +328,10 @@ describe("git-install smoke collection (#6189)", () => {
 				});
 				fs.writeFileSync(
 					path.join(dir, "package.json"),
-					JSON.stringify({ dependencies: { "@ast-grep/cli": "0.51.3" } }),
+					JSON.stringify({
+						dependencies: { "@ast-grep/cli": "0.51.3" },
+						pi: { extensions: ["./dist/index.js"] },
+					}),
 				);
 				fs.writeFileSync(
 					path.join(dir, "node_modules", ".bin", "ast-grep"),
@@ -367,8 +339,14 @@ describe("git-install smoke collection (#6189)", () => {
 				);
 				return ok();
 			}
+			if (args[0] === "install" && command === pm && built) {
+				// The root prepare's product: what pi loads from the clone.
+				const dir = opts.cwd ?? "";
+				fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
+				fs.writeFileSync(path.join(dir, "dist", "index.js"), "");
+			}
 			if (key === "ast-grep") return ok("ast-grep 0.51.3\n");
-			if (key === `${pm} ${BLOCKED_REPORT_ARGS[pm][0]}`)
+			if (key === `${pm} ${BLOCKED_REPORT_ARGS[pm]?.[0]}`)
 				return ok(pm === "bun" ? BUN_CLEAN : PNPM_CLEAN);
 			return ok();
 		};
@@ -377,13 +355,20 @@ describe("git-install smoke collection (#6189)", () => {
 			work,
 			results: judge(
 				pm,
-				collectFacts({ pm, repo: "/r", ref: "abc123", work, run }),
+				collectFacts({
+					pm,
+					repo: "/r",
+					ref: "abc123",
+					work: relativeWork ? path.relative(process.cwd(), work) : work,
+					pi,
+					run,
+				}),
 			),
 		};
 	}
 
 	it("clones, checks out the ref, then installs with pi's arguments in the clone", () => {
-		for (const pm of ["bun", "pnpm"] as const) {
+		for (const pm of ["npm", "bun", "pnpm"] as const) {
 			const { calls, results } = drive(pm);
 			expect(results.every((r: { ok: boolean }) => r.ok)).toBe(true);
 			expect(calls[0]).toMatchObject({
@@ -399,7 +384,16 @@ describe("git-install smoke collection (#6189)", () => {
 			);
 			expect(install?.args).toEqual(GIT_INSTALL_ARGS[pm]);
 			expect(install?.cwd).toBe(calls[1].cwd);
-			expect(install?.env).toMatchObject(PM_ENV[pm]);
+			// The install and its report get the scratch home git got and nothing
+			// more: an override that lifts a package-manager refusal (#6194's
+			// `pnpm_config_pm_on_fail`) would hide the failure a user meets.
+			expect(install?.env).toEqual(calls[0].env);
+			const report = calls.find(
+				(c) => c.command === pm && c.args[0] !== "install",
+			);
+			// npm keeps no blocked-scripts report, so it runs none.
+			expect(report?.args).toEqual(BLOCKED_REPORT_ARGS[pm]);
+			if (report) expect(report.env).toEqual(calls[0].env);
 			expect(calls.find((c) => c.command.endsWith("ast-grep"))?.args).toEqual([
 				"--version",
 			]);
@@ -408,10 +402,12 @@ describe("git-install smoke collection (#6189)", () => {
 
 	// Recurrence (#6197 review F7, shape 82): the cell's children ran with the
 	// caller's real HOME, so a local run wrote ~/.bun, the pnpm store and ~/.npm.
+	// #6209 review F13: an exported PI_LENS_INSTALL_LOG or PILENS_DATA_DIR took
+	// the install record and pi's project data out of the scratch home.
 	// Every spawn (git, the package manager, its report, ast-grep) gets the one
 	// scratch home under --work; the real home stays out of every child env.
 	it("pins the scratch home for every child it spawns", () => {
-		for (const pm of ["bun", "pnpm"] as const) {
+		for (const pm of ["npm", "bun", "pnpm"] as const) {
 			const { calls, work } = drive(pm);
 			expect(calls.length).toBeGreaterThanOrEqual(5);
 			for (const c of calls) {
@@ -420,9 +416,98 @@ describe("git-install smoke collection (#6189)", () => {
 					HOME: home,
 					USERPROFILE: home,
 					XDG_CACHE_HOME: path.join(home, ".cache"),
+					PI_LENS_INSTALL_LOG: path.join(home, "install.log"),
+					PILENS_DATA_DIR: path.join(home, ".pilens-data"),
 				});
 				expect(c.env?.HOME).not.toBe(process.env.HOME);
 			}
+		}
+	});
+
+	// Recurrence (#6197 review, CodeRabbit): a relative --work was joined as
+	// given, and the install, its report and ast-grep run with their cwd inside
+	// the clone, so the clone path, the scratch home and the binary resolved a
+	// second time from there and repeated the prefix. Every path handed to a
+	// child is absolute and under the work directory.
+	it("hands every child absolute paths under a relative --work", () => {
+		const { calls, work, results } = drive("pnpm", {}, { relativeWork: true });
+		expect(results.every((r: { ok: boolean }) => r.ok)).toBe(true);
+		const real = fs.realpathSync(work);
+		const under = (p: string | undefined) =>
+			typeof p === "string" &&
+			path.isAbsolute(p) &&
+			fs.realpathSync(p).startsWith(real);
+		expect(under(calls[0].args[2])).toBe(true);
+		for (const c of calls) {
+			expect(under(c.env?.HOME), `${c.command} HOME`).toBe(true);
+			if (c.cwd !== undefined) expect(under(c.cwd), c.command).toBe(true);
+		}
+		const astGrep = calls.find((c) => c.command.endsWith("ast-grep"));
+		expect(under(astGrep?.command)).toBe(true);
+	});
+
+	// Recurrence: pnpm 12 skips the root `prepare` under `--prod` and exits 0
+	// (pnpm 12.29.0 on this head: no dist/index.js), so an install that builds
+	// nothing read as a pass on every other outcome.
+	it("fails an install that exited 0 but never built the extension entry", () => {
+		const { results } = drive("pnpm", {}, { built: false });
+		const byName = Object.fromEntries(
+			results.map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
+		);
+		expect(byName).toEqual({
+			...ALL_PASS,
+			"extension-entry": false,
+			"pi-loads": false,
+		});
+		expect(drive("pnpm").results.every((r: { ok: boolean }) => r.ok)).toBe(
+			true,
+		);
+	});
+
+	it("fails an entry list that is absent, empty or not a list of built files", () => {
+		for (const entries of [undefined, [], [{ rel: "./dist/index.js" }], null]) {
+			expect(
+				verdict("bun", facts({ entries }))["extension-entry"],
+				JSON.stringify(entries),
+			).toBe(false);
+		}
+	});
+
+	// Recurrence: the #6197 cells judged "no script blocked", not "pi loads
+	// pi-lens", and an install audit found the gap (issue #6193 comment). The
+	// cell ends in pi itself: rpc-load-check from this tree, the clone as the
+	// extension, run from a committed scratch project under --work.
+	it("runs pi on the clone through rpc-load-check and fails when it does not load", () => {
+		const { calls, work, results } = drive("bun");
+		const load = calls.find((c) => c.command === process.execPath);
+		const clone = path.join(work, "pi-lens");
+		expect(load?.args).toEqual([RPC_LOAD_CHECK, "/pi", "--extension", clone]);
+		expect(load?.cwd).toBe(path.join(work, "rpc-project"));
+		expect(fs.existsSync(path.join(work, "rpc-project", "a.ts"))).toBe(true);
+		expect(
+			results.find((r: { name: string }) => r.name === "pi-loads")?.ok,
+		).toBe(true);
+		const red = drive("bun", {
+			"rpc-load-check": {
+				status: 1,
+				stdout: "FAIL: pi-lens registered no commands (did it load?)\n",
+				stderr: "",
+			},
+		});
+		const byName = Object.fromEntries(
+			red.results.map((r: { name: string; ok: boolean }) => [r.name, r.ok]),
+		);
+		expect(byName).toEqual({ ...ALL_PASS, "pi-loads": false });
+	});
+
+	it("does not run pi, and fails, with no pi binary or no built entry", () => {
+		for (const opts of [{ pi: "" }, { built: false }]) {
+			const { calls, results } = drive("pnpm", {}, opts);
+			expect(calls.some((c) => c.command === process.execPath)).toBe(false);
+			expect(
+				results.find((r: { name: string }) => r.name === "pi-loads")?.ok,
+				JSON.stringify(opts),
+			).toBe(false);
 		}
 	});
 
@@ -449,33 +534,31 @@ describe("git-install smoke collection (#6189)", () => {
 			main(["--pm", "yarn", "--repo", "/r", "--ref", "x", "--work", "/w"]),
 		).toBe(2);
 		expect(main(["--pm", "bun", "--repo", "/r", "--ref"])).toBe(2);
+		// --pi is required: a cell that cannot run pi cannot pass.
+		expect(
+			main(["--pm", "npm", "--repo", "/r", "--ref", "x", "--work", "/w"]),
+		).toBe(2);
 	});
 });
 
 // Recurrence: #6187 shipped because the pnpm and bun cells of `smoke` ran the
 // selftest with `--allow-soft`. The git-install job must run this script for
-// both managers with nothing that can turn a red or a skip green.
-describe("install-smoke git-install job is strict (#6189)", () => {
-	const workflow = yaml.load(
-		fs.readFileSync(
-			path.join(REPO_ROOT, ".github/workflows/install-smoke.yml"),
-			"utf8",
-		),
-	) as {
-		jobs: Record<
-			string,
-			{
-				steps: Array<Record<string, unknown>>;
-				strategy?: { matrix?: Record<string, unknown> };
-				"continue-on-error"?: unknown;
-			}
-		>;
+// every manager with nothing that can turn a red or a skip green.
+describe("install-cells git-install job is strict (#6189, #6193)", () => {
+	type Job = {
+		steps: Array<Record<string, unknown>>;
+		strategy?: { matrix?: Record<string, unknown> };
+		"continue-on-error"?: unknown;
 	};
-	const job = workflow.jobs["git-install"];
+	const load = (file: string) =>
+		yaml.load(
+			fs.readFileSync(path.join(REPO_ROOT, ".github/workflows", file), "utf8"),
+		) as { on?: Record<string, unknown>; jobs: Record<string, Job> };
+	const job = load("install-cells.yml").jobs["git-install"];
 
-	it("runs the smoke script for bun and pnpm with no soft allowance", () => {
+	it("runs the smoke script for npm, bun and pnpm with no soft allowance", () => {
 		expect(job).toBeDefined();
-		expect(job.strategy?.matrix?.pm).toEqual(["bun", "pnpm"]);
+		expect(job.strategy?.matrix?.pm).toEqual(["npm", "bun", "pnpm"]);
 		expect(job["continue-on-error"]).toBeUndefined();
 		const smoke = job.steps.filter((s) =>
 			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
@@ -489,25 +572,71 @@ describe("install-smoke git-install job is strict (#6189)", () => {
 	});
 
 	// Recurrence (#6197 review F3): the pin above read the step's keys, not its
-	// shell and not the job's own `if`. `... || true` after the node command and
-	// `if: false` on the job both survived 33 workflow-reading test files, so a
-	// green cell could mean "the script never ran or its status was dropped".
-	// Both are pinned as exact text: the job runs on a pull request that touches
-	// an install path and on every other event, and the script step is exactly
-	// the three lines below, so nothing can follow the node command.
-	it("pins the job's own `if` and the script step's exact shell", () => {
-		expect((job as { needs?: unknown }).needs).toBe("scope");
-		expect((job as { if?: unknown }).if).toBe(
-			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
-		);
+	// shell. `... || true` after the node command survived 33 workflow-reading
+	// test files, so a green cell could mean "the script's status was dropped".
+	// The script step is exactly the lines below, so nothing can follow the
+	// node command.
+	it("pins the script step's exact shell", () => {
 		const smoke = job.steps.find((s) =>
 			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
 		);
-		expect(String(smoke?.run).trim().split("\n")).toEqual([
+		expect(
+			String(smoke?.run)
+				.trim()
+				.split("\n")
+				.filter((l) => !l.trim().startsWith("#")),
+		).toEqual([
 			"set -euxo pipefail",
 			'mkdir -p "$RUNNER_TEMP/git-install"',
-			'node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install"',
+			'PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH" node scripts/git-install-smoke.mjs --pm ${{ matrix.pm }} --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"',
 		]);
 		expect(smoke?.shell).toBe("bash");
+	});
+
+	// Recurrence (#6209 review F2): the cells checked out `github.ref`, which
+	// on a master push names the branch, not the release commit. Every cell
+	// checks out the commit its caller names.
+	it("checks out the caller's ref in every cell", () => {
+		const wf = load("install-cells.yml");
+		expect(Object.keys(wf.on ?? {})).toEqual(["workflow_call"]);
+		for (const [id, j] of Object.entries(wf.jobs)) {
+			const checkout = j.steps.find((s) =>
+				String(s.uses ?? "").startsWith("actions/checkout@"),
+			);
+			expect(
+				(checkout?.with as Record<string, unknown> | undefined)?.ref,
+				id,
+			).toBe("${{ inputs.ref }}");
+		}
+	});
+
+	// Recurrence (#6197 review F3): `if: false` on the job survived every
+	// workflow-reading test. install-smoke's caller runs the cells on a pull
+	// request that touches an install path and on every other event.
+	it("pins install-smoke's call: its own `if` and the commit it passes", () => {
+		const caller = load("install-smoke.yml").jobs["install-cells"] as Record<
+			string,
+			unknown
+		>;
+		expect(caller.uses).toBe("./.github/workflows/install-cells.yml");
+		expect(caller.needs).toBe("scope");
+		expect(caller.if).toBe(
+			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
+		);
+		expect(caller.with).toEqual({ ref: "${{ github.sha }}" });
+	});
+});
+
+// Recurrence (#6209 review F5): pnpm 10 refuses a root whose package.json pins
+// npm unless `packageManagerStrict` is false, and pnpm 11 and 12 unless
+// `pmOnFail` is ignore (#6194). No CI cell runs pnpm 10, so deleting its key
+// passed every test.
+describe("pnpm-workspace.yaml lets pnpm install a root that pins npm (#6194)", () => {
+	it("sets both pnpm keys", () => {
+		const ws = yaml.load(
+			fs.readFileSync(path.join(REPO_ROOT, "pnpm-workspace.yaml"), "utf8"),
+		) as Record<string, unknown>;
+		expect(ws.pmOnFail).toBe("ignore");
+		expect(ws.packageManagerStrict).toBe(false);
 	});
 });

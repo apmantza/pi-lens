@@ -196,8 +196,8 @@ Invariants:
    misreads. With MayFail and MaySkip FALSE nothing is ever owed;
  - RecordedReported: the record holds only findings some run delivered (the
    ghost `reported`): no observation stands in for a recorded blocker, except
-   one a write with no alignment matched by identity (the ghost `held`, the
-   fail-closed cost);
+   one a write with no alignment matched by identity, or one an unauthored
+   run re-armed (the ghost `held`, the fail-closed cost);
  - UnalignedKept: a write with no alignment never retires a recorded blocker
    its bytes still hold (the ghost `lost`);
  - TwinNotAdopted: a pre-existing twin with other text is never delivered or
@@ -308,7 +308,7 @@ VARIABLES
     owe,        \* the lines (their findings) a run with no verdict covered, still owed
     reported,   \* ghost: every finding some run delivered
     lost,       \* ghost: recorded blockers still in the bytes a write with no alignment retired
-    held,       \* ghost: findings a write with no alignment kept by identity, undelivered
+    held,       \* ghost: findings kept undelivered: by identity on a write with no alignment, or re-armed by an unauthored run
     unpos,      \* recorded entries with no position (kept unmatched by a write with no alignment)
     adopted,    \* ghost: pre-existing twins delivered or stood in by a write that did not reach them
     pinned,     \* ghost: recorded blockers a conclusive write kept although its bytes lacked them
@@ -511,10 +511,17 @@ WriteStep ==
 \* An unauthored write that changes F's bytes but introduces no blocker. Its
 \* run withholds the blocker channel: it never records. Before #4484 it
 \* cleared on new bytes whatever it observed; after, only on an empty
-\* observation. It delivers nothing, so it discharges no owed line.
+\* observation. It delivers nothing, so it discharges no owed line. A run that
+\* still observes a blocker keeps the record and, when one exists, re-arms it
+\* at the run's own read (`rearmOnReobservation`, #5998): the record then holds
+\* what that run observed. It never creates a record, so an empty one stays.
+\* The re-arm may also return undefined (same bytes, a stale look, no baseline)
+\* and leave the old rows: `re` picks either. The new rows are `held`, not
+\* `reported`: no delivery names them. The commit gate quotes only the first
+\* counted record, and the turn-end replay is not a report here.
 OpaqueStep ==
     /\ nO < OpaqueWrites
-    /\ \E bytes \in SUBSET disk, o \in Outcomes :
+    /\ \E bytes \in SUBSET disk, o \in Outcomes, re \in BOOLEAN :
         LET ph == PH(o)
             new == Seen(bytes, o) \ ph
             fail == Failed(o)
@@ -528,15 +535,17 @@ OpaqueStep ==
            /\ hasBase' = TRUE
            /\ obsF' = obs \cup ub
            /\ IF clears THEN RecordVerb({}, Gone(new, fail) \ ph)
-                        ELSE UNCHANGED <<rec, noted, cleared, clearOk>>
+                        ELSE /\ rec' = IF re /\ rec # {} THEN keep ELSE rec
+                             /\ UNCHANGED <<noted, cleared, clearOk>>
            /\ unpos' = IF clears THEN {} ELSE unpos
            /\ owed' = OwedAfter(new, fail) \cup (owed \cap ph)
            /\ owe' = IF fail \/ ph # {} THEN owe \cup touched ELSE owe
            /\ dState' = IF Deferred THEN "flight" ELSE "idle"
+           /\ held' = held \cup (IF ~clears /\ re /\ rec # {} THEN keep \ rec ELSE {})
     /\ nO' = nO + 1
     /\ claim' = FALSE
     /\ UNCHANGED <<ln, wobs, toolClean, claimSet, claimOk, cleanOk, reported,
-                   lost, held, adopted, pinned, nW, nT>>
+                   lost, adopted, pinned, nW, nT>>
 
 \* The collect-later run of the current bytes settles. A conclusive run's
 \* blocker joins the record (recordDeferredInlineBlockers merges and leaves

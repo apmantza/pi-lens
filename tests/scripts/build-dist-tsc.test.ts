@@ -99,7 +99,7 @@ describe("planTscInvocation local-vs-fallback branching (#2593 review round 2, F
 		const { command, argv, options } = planTscInvocation({
 			localTscBin,
 			root,
-			npmCli: "/fake/npm-cli.js",
+			runnerCli: "/fake/npm-cli.js",
 			execPrefix: undefined,
 			tsconfigProject: "tsconfig.dist.json",
 		});
@@ -137,7 +137,7 @@ describe("planTscInvocation local-vs-fallback branching (#2593 review round 2, F
 			const { options, argv } = planTscInvocation({
 				localTscBin: null,
 				root,
-				npmCli: "/fake/npm-cli.js",
+				runnerCli: "/fake/npm-cli.js",
 				execPrefix,
 				tsconfigProject: "tsconfig.dist.json",
 			});

@@ -160,19 +160,20 @@ describe("#4941: the commit gate's blocker state is read per working tree", () =
 	it("scopes a verdict that names its file, and keeps one that names none a blocker for every tree", () => {
 		// RECURRENCE GUARDED: #4941: the latest write's own verdict
 		// (`updateGitGuardStatus(true, …)`) is counted beside the records. One
-		// that names its file belongs to that file's tree; one that names none
-		// (a fail-closed default for a caller that cannot say) belongs to no
-		// tree to exclude, whichever directory the command targets.
+		// that names its file is that file's record (#5999), which belongs to
+		// that file's tree; one that names none (a fail-closed default for a
+		// caller that cannot say) belongs to no tree to exclude, whichever
+		// directory the command targets.
 		const env = setupTestEnvironment("pi-lens-4941-verdict-");
 		try {
 			const repoA = repo(env.tmpDir, "a");
 			const repoB = repo(env.tmpDir, "b");
 			const named = new RuntimeCoordinator();
-			named.updateGitGuardStatus(
-				true,
-				"verdict in A",
-				path.join(repoA, "src", "a.ts"),
-			);
+			const inA = path.join(repoA, "src", "a.ts");
+			fs.mkdirSync(path.dirname(inA), { recursive: true });
+			fs.writeFileSync(inA, "export const a = 1;\n");
+			named.recordInlineBlockers(inA, "verdict in A", 1, ["lsp"]);
+			named.updateGitGuardStatus(true, "verdict in A", inA);
 			expect(verdictOf(named, repoA, COMMIT).block).toBe(true);
 			expect(verdictOf(named, repoB, COMMIT)).toEqual({ block: false });
 			const unnamed = new RuntimeCoordinator();

@@ -56,6 +56,8 @@ import {
 	isTestMode,
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
+	positiveIntEnv,
+	testNpmScriptOverride,
 } from "../env-utils.js";
 import {
 	pmBinary,
@@ -125,8 +127,11 @@ export function maxPerSession(): number {
 }
 
 export function refreshTimeoutMs(): number {
-	return Math.min(
-		nonNegativeIntEnv("PI_LENS_INSTALL_TIMEOUT_MS", DEFAULT_TIMEOUT_MS),
+	// Zero is invalid for this knob (#6166): the installer reads the same variable
+	// with the same rule, and a 0 ms spawn budget times out before it starts.
+	return positiveIntEnv(
+		"PI_LENS_INSTALL_TIMEOUT_MS",
+		DEFAULT_TIMEOUT_MS,
 		MAX_TIMER_DELAY_MS,
 	);
 }
@@ -722,10 +727,7 @@ async function performNpmRefresh(
 	const toolsDir = getManagedToolsDir();
 	const previousVersion = await readInstalledVersion(packageName);
 	const pm = await resolveNodePackageManager(toolsDir);
-	const testNpmScript =
-		process.env.PI_LENS_TEST_MODE === "1"
-			? process.env.PI_LENS_TEST_NPM_SCRIPT
-			: undefined;
+	const testNpmScript = testNpmScriptOverride();
 	const command = testNpmScript ? process.execPath : pmBinary(pm);
 	const args = [
 		...(testNpmScript ? [testNpmScript] : []),

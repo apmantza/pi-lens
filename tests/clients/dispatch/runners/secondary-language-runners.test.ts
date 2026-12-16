@@ -148,7 +148,7 @@ async function dispatchOutcome(
 				observedStatus = runnerResult.status;
 				observedSemantic = runnerResult.semantic;
 				observedSkipFault = runnerResult.skipFault;
-				observedDiagnostics = runnerResult.diagnostics;
+				observedDiagnostics = [...runnerResult.diagnostics];
 			},
 		);
 		return {

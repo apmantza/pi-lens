@@ -14,8 +14,9 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
+import { cleanResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
@@ -74,7 +75,7 @@ const rustClippyRunner: RunnerDefinition = {
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	timeoutMs: 90_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Resolve cargo path using platform-aware lookup (handles ~/.cargo/bin on Windows)
 		const cargoExe = await rustClient.findCargoPathAsync();
 		if (!cargoExe) {
@@ -114,18 +115,20 @@ const rustClippyRunner: RunnerDefinition = {
 			},
 		);
 
+		// #6205 F11: no blank-output shortcut. `--message-format=json` makes cargo
+		// print its JSON stream on every run, a clean one included (`compiler-
+		// artifact`, `build-finished`; fixture rust-clippy/real, clean run), so
+		// exit 0 with nothing printed is no report and goes to the unparsable arm
+		// below. It was read as a clean file.
 		const raw = stripAnsi(result.stdout + result.stderr);
-
-		if (result.status === 0 && !raw.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
 
 		// Parse JSON output. span.file is relative to the package root, so pass
 		// the cargo dir to resolve diagnostics to absolute paths for filtering.
 		const allDiagnostics = parseClippyOutput(raw, ctx.filePath, cargoDir);
 		const hasRecognizedCargoOutput = raw.split("\n").some((line) => {
 			try {
-				const reason = JSON.parse(line).reason;
+				const reason = (JSON.parse(line) as { reason?: unknown } | null)
+					?.reason;
 				return (
 					reason === "build-finished" ||
 					reason === "compiler-artifact" ||
@@ -200,12 +203,10 @@ const rustClippyRunner: RunnerDefinition = {
 		// reserved for the unparsable-output arm above — a genuine failure to
 		// produce a usable result. Spawn failures remain failed even when their
 		// partial output contains parseable diagnostics, with failureKind preserving
-		// the cause for consumers.
-		return {
-			status: "succeeded",
-			diagnostics,
-			semantic,
-		};
+		// the cause for consumers. No finding for the edited file is clean: cargo
+		// printed its message stream above (or findings for crate-mates only).
+		if (!hasEntries(diagnostics)) return cleanResult();
+		return findingsResult(diagnostics, { status: "succeeded", semantic });
 	},
 };
 
@@ -303,10 +304,13 @@ export function parseClippyOutput(
 
 	for (const line of lines) {
 		try {
-			const msg = JSON.parse(line);
-			if (msg.reason !== "compiler-message") continue;
+			const msg = JSON.parse(line) as {
+				reason?: unknown;
+				message?: ClippyMessage;
+			} | null;
+			if (msg?.reason !== "compiler-message") continue;
 
-			const message: ClippyMessage | undefined = msg.message;
+			const message = msg.message;
 			if (!message) continue;
 
 			// Only include messages for this file or project-wide

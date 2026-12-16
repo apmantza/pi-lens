@@ -40,10 +40,12 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
+	cleanResult,
 	findingsResult,
+	hasEntries,
 	semanticFor,
 	spanOverlapsModifiedRanges,
 } from "../types.js";
@@ -375,7 +377,7 @@ const treeSitterRunner: RunnerDefinition = {
 	// #5621: it reads the `file.content` fact, never the disk.
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Use singleton client — WASM must never be re-initialized after first call
 		const client = getSharedTreeSitterClient();
 		logTreeSitter({ phase: "runner_start", filePath: ctx.filePath });
@@ -497,7 +499,7 @@ const treeSitterRunner: RunnerDefinition = {
 				queryCount: 0,
 				effectiveQueryCount: 0,
 			});
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return cleanResult();
 		}
 
 		// Run all queries regardless of blockingOnly — warning-tier results are logged
@@ -533,7 +535,7 @@ const treeSitterRunner: RunnerDefinition = {
 			metadata: { blockingOnly: !!ctx.blockingOnly },
 		});
 		if (effectiveQueries.length === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			return cleanResult();
 		}
 
 		const contentFromFacts = ctx.facts.getFileFact<string | null>(
@@ -727,7 +729,7 @@ const treeSitterRunner: RunnerDefinition = {
 			...(queryRunFailed && { inconclusive: true }),
 		};
 
-		if (diagnostics.length === 0) {
+		if (!hasEntries(diagnostics)) {
 			// #3409: zero diagnostics because the language's GRAMMAR never loaded is
 			// not a clean file, and `runQueriesOnFile` returns [] for both. The
 			// honest discriminator, once the run has already demanded the language,
@@ -765,12 +767,7 @@ const treeSitterRunner: RunnerDefinition = {
 				queryCount: languageQueries.length,
 				effectiveQueryCount: effectiveQueries.length,
 			});
-			return {
-				status: "succeeded",
-				diagnostics: [],
-				semantic: "none",
-				...observationExtras,
-			};
+			return cleanResult(observationExtras);
 		}
 
 		// Check if any blocking issues
@@ -790,13 +787,14 @@ const treeSitterRunner: RunnerDefinition = {
 			effectiveQueryCount: effectiveQueries.length,
 		});
 
-		return {
-			...findingsResult(diagnostics, {
+		return findingsResult(
+			diagnostics,
+			{
 				status: hasBlocking ? "failed" : "succeeded",
 				semantic: hasBlocking ? "blocking" : "warning",
-			}),
-			...observationExtras,
-		};
+			},
+			observationExtras,
+		);
 	},
 };
 

@@ -13,6 +13,7 @@
  */
 
 import type { AnalysedRootSignal } from "./analysed-root.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { createSubsystemLogger } from "./extension-log.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import * as fs from "node:fs";
@@ -236,11 +237,8 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 	}
 
 	private get minConfidence(): number {
-		const raw = Number.parseInt(
-			process.env.PI_LENS_VULTURE_MIN_CONFIDENCE ?? "60",
-			10,
-		);
-		return Number.isFinite(raw) ? Math.min(100, Math.max(0, raw)) : 60;
+		// `0` is a value (report every finding); a larger value clamps to 100.
+		return nonNegativeIntEnv("PI_LENS_VULTURE_MIN_CONFIDENCE", 60, 100);
 	}
 
 	detect(cwd: string): boolean {

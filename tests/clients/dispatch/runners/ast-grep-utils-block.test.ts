@@ -35,7 +35,7 @@ async function diagnosticsOn(
 	log: (message: string) => void = () => {},
 ): Promise<Diagnostic[]> {
 	const { ctx } = env.addFile(sampleFile, code, { log });
-	return (await astGrepNapiRunner.run(ctx)).diagnostics;
+	return [...(await astGrepNapiRunner.run(ctx)).diagnostics];
 }
 
 describe("ast-grep NAPI utils: block passthrough (#663)", () => {

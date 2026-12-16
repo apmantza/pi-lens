@@ -196,9 +196,11 @@ export const INSTALL_PATHS = [
 	"scripts/supply-host-provided-deps.mjs",
 	"scripts/lib/host-provided-deps.mjs",
 	"scripts/assert-evaluated.mjs",
-	// The workflows that hold the two jobs.
+	// The workflows that hold the two jobs, and the strict cells install-smoke
+	// and release.yml call (#6193).
 	".github/workflows/ci.yml",
 	".github/workflows/install-smoke.yml",
+	".github/workflows/install-cells.yml",
 ];
 
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */

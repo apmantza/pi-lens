@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -11,10 +11,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
@@ -69,15 +74,19 @@ export function parseValeOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 
 	try {
 		const parsed = JSON.parse(raw) as ValeOutput;
 		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
+			return null;
+		// A vale report maps each linted path to an array of alerts; a value that is
+		// not an array makes it some other JSON.
+		if (!Object.entries(parsed).every(([, alerts]) => Array.isArray(alerts)))
 			return null;
 
 		// #3295: vale's top level is keyed BY the linted file's path — the only
@@ -86,8 +95,9 @@ export function parseValeOutput(
 		// the dispatched one.
 		for (const [reported, alerts] of Object.entries(parsed)) {
 			if (!Array.isArray(alerts)) continue;
-			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget))
+			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget)) {
 				continue;
+			}
 
 			for (const alert of alerts) {
 				if (!alert.Message) continue;
@@ -119,7 +129,8 @@ export function parseValeOutput(
 		return null;
 	}
 
-	return diagnostics;
+	// A vale object of alert arrays (checked above): `{}` is its clean report.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const valeRunner: RunnerDefinition = {
@@ -129,7 +140,7 @@ const valeRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("vale", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "vale");
 
 		// Config-gated: skip unless a .vale.ini is found
@@ -180,7 +191,7 @@ const valeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

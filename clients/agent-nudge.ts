@@ -47,6 +47,10 @@
  */
 import type { FilesTouchedPayload } from "./bus-publish.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
+import {
+	_resetAgentNudgeEnabledForTests,
+	isAgentNudgeEnabled,
+} from "./env-utils.js";
 import { hashText } from "./finding-identity.js";
 import { logLatency } from "./latency-logger.js";
 import { normalizeMapKey } from "./path-utils.js";
@@ -262,20 +266,10 @@ export function _resetAgentNudgeForTests(): void {
 	_touched.clear();
 	_relevanceFilteredCount = 0;
 	_queueEpoch = 0;
-	_enabledCache = undefined;
+	_resetAgentNudgeEnabledForTests();
 }
 
-// --- Kill switch (lazy, memoized — house style per clients/quiet-window.ts) ---
-
-let _enabledCache: boolean | undefined;
-
-/** `PI_LENS_AGENT_NUDGE=0` disables accumulation and injection outright. */
-export function isAgentNudgeEnabled(): boolean {
-	if (_enabledCache === undefined) {
-		_enabledCache = process.env.PI_LENS_AGENT_NUDGE !== "0";
-	}
-	return _enabledCache;
-}
+// --- Kill switch: `isAgentNudgeEnabled` in env-utils.ts, shared with recent-touches.ts (#6166) ---
 
 function isValidPayload(data: unknown): data is FilesTouchedPayload {
 	if (!data || typeof data !== "object") return false;

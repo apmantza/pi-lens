@@ -42,6 +42,7 @@ import {
 import { createAvailabilityChecker } from "../../../clients/dispatch/runners/utils/runner-helpers.js";
 import { probeToolAsync } from "../../../clients/tool-probe.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 // lane: dev-box-only on win32 (the stub is a POSIX shebang script); the
 // ubuntu and macOS Unit tests legs run it.
@@ -158,16 +159,18 @@ describe("which runner spawns arm the cooldown (#5413)", () => {
 	): Promise<number> {
 		let runs = 0;
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: runnerId,
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: async () => {
-				runs += 1;
-				await spawn();
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: runnerId,
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => {
+					runs += 1;
+					await spawn();
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 		const filePath = path.join(env.tmpDir, "a.ts");
 		fs.writeFileSync(filePath, "export const a = 1;\n");
 		for (let i = 0; i < 2; i++) {

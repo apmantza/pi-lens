@@ -249,6 +249,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// #6001: walks clients/, tools/, mcp/ and index.ts for every kernel registry
 	// primitive (path identity, project JSON reads) outside its owner.
 	"tests/config/kernel-registry-sweep.test.ts",
+	// #6167: walks clients/, tools/, mcp/ and index.ts for every CR literal
+	// outside `normalizeToLF`, so a new copy of the line-ending fold must arm it.
+	"tests/config/line-ending-owner-census.test.ts",
 	// #2556: walks clients/, tools/, mcp/, index.ts AND tests/support/ for a
 	// hand-rolled `..` containment test over a `path.relative` result, so it is
 	// a both-tree scanner and is registered in TEST_TREE_GOVERNANCE_TESTS too.

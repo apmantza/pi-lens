@@ -39,7 +39,7 @@ import {
 	recordPythonCompileVerdictDrop,
 	type PythonTargetVersion,
 } from "../clients/python-environment.js";
-import { MAX_TIMER_DELAY_MS, toPositiveFinite } from "../clients/env-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "../clients/env-utils.js";
 import { mapWithConcurrency } from "../clients/map-with-concurrency.js";
 import {
 	combineAbortSignals,
@@ -134,6 +134,35 @@ export const LSP_SEVERITY_FILTERS = [
 	...Object.values(SEVERITY_NAMES),
 	"all",
 ] as const;
+
+/**
+ * The refusal both diagnostics tools return for a `severity` that is no tier,
+ * or `undefined` for a known one. Recurrence prevented (#5138 D9): an unknown
+ * tier fell through `applySeverityFilter`'s `?? 0` and
+ * `matchesRecordSeverity`'s trailing `return true` and answered EVERY finding
+ * as if the requested tier had matched, so each tool refuses before any
+ * finding is rendered. One copy: the text and the `isError` shape live here.
+ */
+export function unknownSeverityRefusal(severity: string):
+	| {
+			content: Array<{ type: "text"; text: string }>;
+			isError: true;
+			details: Record<string, never>;
+	  }
+	| undefined {
+	if ((LSP_SEVERITY_FILTERS as readonly string[]).includes(severity))
+		return undefined;
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
+			},
+		],
+		isError: true,
+		details: {},
+	};
+}
 
 type LspHealthLike = {
 	health?: string;
@@ -399,10 +428,11 @@ export function renderBatchOutcomeLines(
 }
 
 function batchFileDeadlineMs(): number {
-	return Math.min(
-		toPositiveFinite(process.env.PI_LENS_LSP_BATCH_FILE_MS) ||
-			DEFAULT_BATCH_FILE_DEADLINE_MS,
+	return positiveIntEnv(
+		"PI_LENS_LSP_BATCH_FILE_MS",
+		DEFAULT_BATCH_FILE_DEADLINE_MS,
 		MAX_TIMER_DELAY_MS,
+		"max",
 	);
 }
 
@@ -604,18 +634,8 @@ export function createLspDiagnosticsTool(
 			// #5138 D9: an unknown tier used to fall through `applySeverityFilter`'s
 			// `?? 0` and return EVERY diagnostic, as if the requested tier had
 			// matched. Refuse before any finding is rendered.
-			if (!(LSP_SEVERITY_FILTERS as readonly string[]).includes(severity)) {
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
-						},
-					],
-					isError: true,
-					details: {},
-				};
-			}
+			const refused = unknownSeverityRefusal(severity);
+			if (refused) return refused;
 			const cwd = ctx.cwd ?? process.cwd();
 			const concurrency = boundedPositiveInt(
 				typedParams.concurrency,
@@ -1135,6 +1155,11 @@ async function collectDiagnosticsForFile(
 			collectDiagnostics: true,
 			maxClientWaitMs: waitMs,
 			...(explicitQuery && { explicitQuery }),
+			// #6094 r5: every route waits out a trait primary's
+			// progress-begin window inside its wait budget (#6094 r4);
+			// the #5306 `explicitQuery` wait floor above stays
+			// single-file only, so a batch `waitMs` never widens its touch.
+			waitOutProgressBeginWindow: true,
 			source: "lsp_diagnostics",
 			clientScope: serverScope,
 			excludeServerIds,

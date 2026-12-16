@@ -12,15 +12,20 @@ import { pathsEqual, relativeInside } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { stripAnsi } from "../../sanitize.js";
-import { skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	readReport,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 import { GO_VET_LINE, parseGoVetOutput } from "./utils/diagnostic-parsers.js";
 import type {
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { findingsResult } from "../types.js";
 import { PRIORITY } from "../priorities.js";
+import { hasEntries } from "../types.js";
 
 const goVetRunner: RunnerDefinition = {
 	id: "go-vet",
@@ -28,7 +33,7 @@ const goVetRunner: RunnerDefinition = {
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	timeoutMs: 40_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Resolve go path using platform-aware lookup (handles system install paths on Windows)
 		const goExe = await goClient.findGoPathAsync();
 		if (!goExe) {
@@ -79,10 +84,6 @@ const goVetRunner: RunnerDefinition = {
 		});
 		if (skipped) return skipped;
 
-		if (result.status === 0 && !raw.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
 		// createLineParser ignores the output filename and attributes every
 		// diagnostic to ctx.filePath, so keep only this file's lines — package
 		// vetting reports siblings too. Resolve each output path against the vet
@@ -103,21 +104,46 @@ const goVetRunner: RunnerDefinition = {
 		// case-folding POSIX mount. It does NOT resolve symlinks on POSIX
 		// (`clients/path-utils.ts:181`); nothing here relies on that.
 		const absTarget = resolve(ctx.filePath);
-		const relevant = raw
-			.split("\n")
-			.filter((line) => {
-				const m = line.match(GO_VET_LINE);
-				return m != null && pathsEqual(resolve(cwd, m[1].trim()), absTarget);
-			})
-			.join("\n");
+		// A vet that printed something with no diagnostic line in it is no vet
+		// report (#5258), not a clean package; a sibling-file line is an entry of
+		// the report (the sink), so a nonzero run naming only siblings reads
+		// clean: a sibling-file error no longer flags the edited file's turn (it
+		// surfaces when that file is itself edited). `finishParsedRun` owns both
+		// verdicts. vet prints nothing for a clean package (fixture go-vet/real).
+		const read = readReport(
+			raw,
+			(out, sink) => {
+				const relevant: string[] = [];
+				let vetLines = 0;
+				for (const line of out.split("\n")) {
+					const m = line.match(GO_VET_LINE);
+					if (!m) continue;
+					vetLines += 1;
+					if (pathsEqual(resolve(cwd, m[1].trim()), absTarget))
+						relevant.push(line);
+					else
+						sink.otherFile({ file: m[1], line: Number(m[2]), message: m[4] });
+				}
+				if (vetLines === 0) return null;
+				const diagnostics = parseGoVetOutput(
+					relevant.join("\n"),
+					ctx.filePath,
+					cwd,
+				);
+				// Vet lines were read, every one about a sibling file.
+				return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+			},
+			{ silentWhenClean: true },
+		);
 
-		const diagnostics = parseGoVetOutput(relevant, ctx.filePath, cwd);
-
-		// Edited file clean → succeeded: a sibling-file error no longer flags
-		// the edited file's turn (it surfaces when that file is itself edited).
-		return diagnostics.length > 0
-			? findingsResult(diagnostics, { status: "failed", semantic: "warning" })
-			: { status: "succeeded", diagnostics: [], semantic: "none" };
+		return finishParsedRun({
+			tool: "go-vet",
+			ctx,
+			result,
+			diagnostics: read.diagnostics,
+			report: read.report,
+			classify: () => ({ status: "failed", semantic: "warning" }),
+		});
 	},
 };
 

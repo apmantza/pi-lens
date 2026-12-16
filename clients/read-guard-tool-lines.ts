@@ -98,7 +98,7 @@ function findFirstLineOfOldText(
 	content: string,
 	oldText: string,
 ): number | undefined {
-	const firstLine = oldText.replace(/\r\n/g, "\n").split("\n")[0].trim();
+	const firstLine = normalizeToLF(oldText).split("\n")[0].trim();
 	if (firstLine.length < 5) return undefined;
 	const lines = content.split("\n");
 	for (let i = 0; i < lines.length; i++) {
@@ -335,7 +335,7 @@ function exactOldTextForApply(
 	oldText: string,
 	candidate: string,
 ): { text: string; start: number; end: number } | undefined {
-	const oldTextLf = oldText.replace(/\r\n/g, "\n");
+	const oldTextLf = normalizeToLF(oldText);
 	if (countRawOccurrences(rawContentLf, oldTextLf) === 1) {
 		const start = rawContentLf.indexOf(oldTextLf);
 		return { text: oldTextLf, start, end: start + oldTextLf.length };
@@ -615,7 +615,7 @@ function resolveOldTextEdits(
 			if (!errorMsg.includes("quote style")) {
 				const similarLines = findSimilarLines(
 					content,
-					oldText.replace(/\r\n/g, "\n").split("\n")[0],
+					normalizeToLF(oldText).split("\n")[0],
 					{ nearLine: findFirstLineOfOldText(content, oldText) },
 				);
 				if (similarLines.length > 0) {
@@ -966,17 +966,6 @@ function resolveOldTextEdits(
 	};
 }
 
-// Canonical applied-edit keying lives beside the partial-apply seam that both
-// writes and consumes it (partial-edit-apply.ts, #1053/#2402).
-export { stripOldTextTrailingWhitespace } from "./partial-edit-apply.js";
-
-/**
- * Normalises an oldText string for whitespace-only differences that editors routinely
- * introduce: trailing spaces/tabs on each line are stripped, and any trailing blank
- * lines (lines that are empty after trimming) are removed from the end. CRLF is
- * normalised to LF. Returns the same string if no change was needed.
- */
-
 /**
  * Tries to fix a tab/space indentation mismatch between the model's oldText and the
  * actual file. Returns the corrected oldText if a matching variant is found, or
@@ -986,7 +975,7 @@ export function tryCorrectIndentationMismatchFromContent(
 	oldText: string,
 	content: string,
 ): string | undefined {
-	const normalized = oldText.replace(/\r\n/g, "\n");
+	const normalized = normalizeToLF(oldText);
 	if (content.includes(normalized)) return undefined;
 
 	const conversions = [
@@ -1051,7 +1040,7 @@ export function tryCorrectIndentationMismatch(
 	try {
 		return tryCorrectIndentationMismatchFromContent(
 			oldText,
-			nodeFs.readFileSync(filePath, "utf-8").replace(/\r\n/g, "\n"),
+			normalizeToLF(nodeFs.readFileSync(filePath, "utf-8")),
 		);
 	} catch {
 		return undefined;

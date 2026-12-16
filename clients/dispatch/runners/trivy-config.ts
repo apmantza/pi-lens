@@ -41,7 +41,13 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { processCutShort } from "./utils/spawn-outcome.js";
-import { formatToolFailure } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	formatToolFailure,
+	readReport,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -59,9 +65,9 @@ import type {
 	DispatchContext,
 	PolicySkipReason,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, findingsResult, skipped } from "../types.js";
+import { faultSkip, hasEntries, skipped } from "../types.js";
 /**
  * Heuristic: does this YAML look like a Kubernetes manifest (vs a CI workflow,
  * a Compose file, etc.)? A k8s object always declares a top-level `apiVersion:`
@@ -105,22 +111,31 @@ function normalizeSeverity(raw: unknown): TrivySeverity {
  * Map Trivy's `config --format json` report to diagnostics. The report is
  * `{ Results: [{ Target, Misconfigurations: [{ ID, Title, Severity,
  * CauseMetadata: { StartLine } }] }] }`. CRITICAL → blocking, the rest advisory.
- * Defensive: malformed input returns `[]`. Exported for unit tests.
+ * Defensive: output that is no trivy report (not JSON, or a document with
+ * neither `SchemaVersion` nor `Results`) returns `null` (#5258), which is not a
+ * clean report's `[]`. Exported for unit tests.
  */
 export function parseTrivyConfigOutput(
 	raw: string,
 	filePath: string,
 	cwd = process.cwd(),
-): Diagnostic[] {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = JSON.parse(raw) as unknown;
 	} catch {
-		return [];
+		return null;
 	}
-	const results = (parsed as { Results?: unknown })?.Results;
-	if (!Array.isArray(results)) return [];
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed))
+		return null;
+	const report = parsed as { Results?: unknown; SchemaVersion?: unknown };
+	if (report.Results === undefined) {
+		// trivy leaves `Results` out when it found nothing to report on.
+		return report.SchemaVersion === undefined ? null : EMPTY_REPORT;
+	}
+	const results = report.Results;
+	if (!Array.isArray(results)) return null;
 
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -166,7 +181,8 @@ export function parseTrivyConfigOutput(
 			});
 		}
 	}
-	return diagnostics;
+	// A trivy report with its `Results` array, no misconfiguration here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 // Single opt-in switch: trivy is opt-in across all modes. `run()` and
@@ -188,7 +204,7 @@ const trivyConfigRunner: RunnerDefinition = {
 	policySkip: (ctx) =>
 		trivyConfigPolicySkip(resolveRunnerCwd(ctx, "trivy-config")),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "trivy-config");
 
 		// Stated, so a denied sibling's coverage notice names the opt-in rather
@@ -279,19 +295,17 @@ const trivyConfigRunner: RunnerDefinition = {
 			);
 		}
 
-		const diagnostics = parseTrivyConfigOutput(
-			result.stdout || "",
-			ctx.filePath,
-			cwd,
+		// Exit 0 from here on: `finishParsedRun` owns the verdict, so a stdout
+		// that is no trivy report reads as not checked, never clean (#5258).
+		const read = readReport(result.stdout || "", (out) =>
+			parseTrivyConfigOutput(out, ctx.filePath, cwd),
 		);
-		if (diagnostics.length === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
-		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		return findingsResult(diagnostics, {
-			status: hasBlocking ? "failed" : "succeeded",
-			semantic: hasBlocking ? "blocking" : "warning",
+		return finishParsedRun({
+			tool: "trivy config",
+			ctx,
+			result,
+			diagnostics: read.diagnostics,
+			report: read.report,
 		});
 	},
 };

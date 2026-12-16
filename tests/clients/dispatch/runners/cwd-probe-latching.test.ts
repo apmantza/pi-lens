@@ -511,8 +511,12 @@ describe("rust-clippy runner: a stalled probe does not disable the runner (#1494
 
 		advancePastCooldown();
 		safeSpawnAsync.mockClear();
+		// cargo's JSON stream for a clean build (fixture rust-clippy/real, clean
+		// run); empty output is no cargo report (#6205 F11).
 		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
-			args.includes("--version") ? okResult() : okResult(""),
+			args.includes("--version")
+				? okResult()
+				: okResult('{"reason":"build-finished","success":true}\n'),
 		);
 		expect((await runner.run(ctx)).status).toBe("succeeded");
 		expect(versionProbeCalls()).toHaveLength(1);

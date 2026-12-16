@@ -58,6 +58,28 @@ describe("shfmt runner — format-diff warning is .editorconfig-gated (#211)", (
 		return runner.run(ctx(filePath, env.tmpDir) as never);
 	}
 
+	// #6205: `--diff` prints nothing for a formatted file, so only a silent
+	// exit 0 is clean. Recurrence prevented: a banner or crash text at exit 0
+	// read as a formatted, clean script.
+	it.each([
+		["prints nothing", "succeeded", ""],
+		["prints text that is no diff", "skipped", "shfmt: internal error\n"],
+	])("reads an exit 0 that %s as %s", async (_name, status, stdout) => {
+		safeSpawnAsync.mockResolvedValue({
+			error: null,
+			status: 0,
+			stdout,
+			stderr: "",
+		});
+		try {
+			const result = await run();
+			expect(result.status).toBe(status);
+			expect(result.diagnostics).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("does NOT warn on an unformatted file when no .editorconfig exists", async () => {
 		safeSpawnAsync.mockResolvedValue({
 			error: null,

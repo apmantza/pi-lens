@@ -8,7 +8,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -20,13 +20,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createCwdCachedProbe,
 	resolveToolCommand,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const ESLINT_PROBE_BUDGET_MS = 5000;
@@ -86,7 +90,12 @@ function parseEslintJson(
 	cwd: string,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
-		const results: EslintFileResult[] = JSON.parse(raw);
+		const parsed = JSON.parse(raw) as unknown;
+		// #6205 F28: eslint's JSON report is an array of file results; a string,
+		// a number or an object is no report, never an empty one.
+		if (!Array.isArray(parsed))
+			return { diagnostics: [], parseError: "no results array" };
+		const results = parsed as EslintFileResult[];
 		const autofix = getAutofixCapability("eslint");
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -97,8 +106,9 @@ function parseEslintJson(
 			if (
 				fileResult.filePath &&
 				!pathsEqual(path.resolve(cwd, fileResult.filePath), absTarget)
-			)
+			) {
 				continue;
+			}
 			for (const msg of fileResult.messages) {
 				const severity = msg.severity === 2 ? "error" : "warning";
 				diagnostics.push({
@@ -138,7 +148,7 @@ const eslintRunner: RunnerDefinition = {
 	requiresConfig: (cwd) => hasToolConfig("eslint", cwd),
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
 		// package the file lives in still answers the install lookup. The gate
 		// stays at `cwd`: an anchor is an ESLint config, so it cannot disagree
@@ -197,7 +207,14 @@ const eslintRunner: RunnerDefinition = {
 				// EXIT TABLE (ESLint 9.10 docs https://eslint.org/docs/latest/use/command-line-interface): 0 clean; 1 findings; 2 fatal findings/error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(rawOutput) => parseEslintJson(rawOutput, ctx.filePath, cwd).diagnostics,
+			(rawOutput) => {
+				const read = parseEslintJson(rawOutput, ctx.filePath, cwd);
+				// #5258: a report that did not parse (or is no results array) is no
+				// report, not an empty one.
+				if (read.parseError !== undefined) return null;
+				// A results array whose entries name nothing for this file.
+				return hasEntries(read.diagnostics) ? read.diagnostics : EMPTY_REPORT;
+			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -206,6 +223,7 @@ const eslintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 		});
 	},
 };

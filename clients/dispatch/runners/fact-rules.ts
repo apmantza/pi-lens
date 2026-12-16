@@ -11,9 +11,9 @@
 import type {
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { findingsResult } from "../types.js";
+import { cleanResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { evaluateRules } from "../fact-rule-runner.js";
 
@@ -22,12 +22,10 @@ const factRulesRunner: RunnerDefinition = {
 	appliesTo: ["jsts", "python", "go", "rust", "ruby", "shell", "cmake"],
 	priority: PRIORITY.GENERAL_ANALYSIS + 1,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const diagnostics = evaluateRules(ctx);
 
-		if (diagnostics.length === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
+		if (!hasEntries(diagnostics)) return cleanResult();
 
 		const hasBlocking = diagnostics.some(
 			(d) => d.semantic === "blocking" || d.severity === "error",

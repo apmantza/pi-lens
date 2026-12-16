@@ -39,6 +39,7 @@ import {
 	realpathOrResolve,
 	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
@@ -66,10 +67,12 @@ import {
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
 	type ReadGuard,
 	scanFileLines,
+	splitLines,
 } from "./read-guard.js";
 import {
 	expectationFromToolInput,
@@ -1193,12 +1196,15 @@ const DEFAULT_DEBOUNCE_MS = 0;
 const MAX_DEBOUNCE_MS = 1000;
 
 function getDebounceMs(): number {
-	const raw = Number(process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS);
-	if (!Number.isFinite(raw) || raw < 0) return DEFAULT_DEBOUNCE_MS;
 	// Cap at 1s so turn_end and agent_end don't block on the timer for
 	// pathologically long windows. flushDebouncedToolResults below also
-	// short-circuits at boundary events.
-	return Math.min(raw, MAX_DEBOUNCE_MS);
+	// short-circuits at boundary events. Zero is a value: it is the default and
+	// the switch that turns the debounce off.
+	return nonNegativeIntEnv(
+		"PI_LENS_TOOL_RESULT_DEBOUNCE_MS",
+		DEFAULT_DEBOUNCE_MS,
+		MAX_DEBOUNCE_MS,
+	);
 }
 
 /**
@@ -1670,6 +1676,8 @@ function publishInlineVerdict(args: {
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
 								readAtMs: result.analysisReadAtMs,
+								observed: result.reobservedBlockerDiagnostics,
+								anchor: result.analysisAnchor,
 							},
 						),
 					) ?? false,
@@ -2354,11 +2362,12 @@ function ownEditEvidence(
 	filePath: string,
 	edit: { start: number; newText: string },
 ): ReturnType<typeof deliveredLineEvidence> {
-	const full = deliveredLineEvidence(edit.newText, edit.start);
-	if (!edit.newText.endsWith("\n")) return full;
-	const certain = deliveredLineEvidence(edit.newText.slice(0, -1), edit.start);
+	const newText = normalizeToLF(edit.newText);
+	const full = deliveredLineEvidence(newText, edit.start);
+	if (!newText.endsWith("\n")) return full;
+	const certain = deliveredLineEvidence(newText.slice(0, -1), edit.start);
 	try {
-		const next = nodeFs.readFileSync(filePath, "utf-8").split(/\r?\n/)[
+		const next = splitLines(nodeFs.readFileSync(filePath, "utf-8"))[
 			edit.start + certain.lineCount - 1
 		];
 		return next !== undefined && next.trim() === "" ? full : certain;

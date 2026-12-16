@@ -102,6 +102,7 @@ import {
 
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
+import { reportEntries } from "../support/runner-double.js";
 
 // #4019: the Windows lane declares PI_LENS_TEST_TIMEOUT_SCALE=3 because a
 // native path-canonicalization syscall per pipeline run makes a population
@@ -522,11 +523,14 @@ describe("Pipeline", () => {
 			"other.py",
 			"def f() -> int: ...\ntype Alias = int\n",
 		);
-		const [blocker] = parseMypyOutput(
-			"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
-			filePath,
-			tmpDir,
-		);
+		const [blocker] =
+			reportEntries(
+				parseMypyOutput(
+					"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
+					filePath,
+					tmpDir,
+				),
+			) ?? [];
 		expect(blocker?.filePath).toBe(otherPath);
 		vi.mocked(dispatchLintWithResult).mockResolvedValue({
 			diagnostics: [blocker as Diagnostic],

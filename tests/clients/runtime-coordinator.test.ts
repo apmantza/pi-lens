@@ -1304,6 +1304,43 @@ describe("RuntimeCoordinator", () => {
 			}
 		});
 
+		// RECURRENCE GUARDED: #5999 (nine call sites kept the gate's copy of the
+		// records in step by calling `updateGitGuardStatus(false, "")` after a
+		// store change; a retire that forgot left the commit gate quoting a
+		// blocker the store no longer held). The gate's view is read from the
+		// store, so no retire, and no write's own file-bound verdict, outlives
+		// the record it is about.
+		it("reads the gate's view from the store: a retire nobody re-derives releases it (#5999)", () => {
+			const runtime = new RuntimeCoordinator();
+			const dir = mkdtempSync(path.join(tmpdir(), "pi-lens-5999-gate-view-"));
+			const file = path.join(dir, "gated.ts");
+			const other = path.join(dir, "other.ts");
+			writeFileSync(file, "export const x = 1;\n");
+			writeFileSync(other, "export const y = 1;\n");
+			try {
+				runtime.recordInlineBlockers(file, "🔴 STOP gated", 1, ["lsp"]);
+				runtime.updateGitGuardStatus(true, "🔴 STOP gated", file);
+				runtime.recordInlineBlockers(other, "🔴 STOP other", 2, ["lsp"]);
+				expect(runtime.gitGuardStatus().summary).toBe("🔴 STOP gated");
+
+				expect(
+					runtime.retireInlineBlockerOnConfirmedClean(file, 3, ["lsp"]),
+				).toBe(true);
+				// No `updateGitGuardStatus` here: that is the point.
+				expect(runtime.gitGuardStatus()).toMatchObject({
+					hasBlockers: true,
+					summary: "🔴 STOP other",
+				});
+				runtime.clearInlineBlockers(other, 4);
+				expect(runtime.gitGuardHasBlockers).toBe(false);
+				// A verdict about no file (a command's own) still counts on its own.
+				runtime.updateGitGuardStatus(true, "🔴 STOP command");
+				expect(runtime.gitGuardHasBlockers).toBe(true);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		});
+
 		it("no longer counts a deleted file's blocker toward the git guard", () => {
 			const runtime = new RuntimeCoordinator();
 			const dir = mkdtempSync(path.join(tmpdir(), "pi-lens-blocker-guard-"));
@@ -1353,10 +1390,22 @@ describe("RuntimeCoordinator", () => {
 				undefined,
 				t0,
 			);
+		/** A row a look still holds, at `line` of the current bytes. */
+		const seenRow = (line: number): Diagnostic => ({
+			id: "biome:debugger",
+			message: "debugger",
+			filePath: file,
+			line,
+			severity: "error",
+			semantic: "blocking",
+			tool: "biome",
+			rule: "biome:noDebugger",
+			runnerId: "biome",
+		});
 		const retire = (runtime: RuntimeCoordinator) =>
 			runtime
 				.retireInlineBlockersChangedOnDisk({ sessionId: undefined })
-				.map((retired) => retired.filePath);
+				.retired.map((retired) => retired.filePath);
 		beforeEach(() => {
 			dir = mkdtempSync(path.join(tmpdir(), "pi-lens-own-file-change-"));
 			file = path.join(dir, "own.ts");
@@ -1413,14 +1462,43 @@ describe("RuntimeCoordinator", () => {
 			const refuse = (readAtMs: number) =>
 				runtime.clearInlineBlockers(file, 2, undefined, {
 					authored: false,
-					sha256: undefined,
+					...baseline("debugger; // still blocked\n"),
 					blocking: 1,
 					readAtMs,
+					observed: [seenRow(1)],
 				});
 			expect(refuse(t0 + 5_000)).toBe(false);
 			expect(refuse(t0 + 1)).toBe(false);
+			// #5998: the later read re-armed the record; the earlier one moved nothing.
+			expect(runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs).toBe(
+				t0 + 5_000,
+			);
 			expect(retire(runtime)).toEqual([]);
 			expect(runtime.hasInlineBlocker(file)).toBe(true);
+		});
+
+		// RECURRENCE GUARDED: D1 of #5999 (S4). The commit gate retired a record
+		// whose file changed outside pi-lens at once (#5948 F2), so the commit
+		// ran with nobody having looked at the new bytes. It now refuses once
+		// for its own tree's file, then retires; a commit of another tree leaves
+		// the record and its refusal alone.
+		it("refuses once at the commit gate of the file's tree, then retires (D1)", () => {
+			const runtime = new RuntimeCoordinator();
+			record(runtime, baseline(BYTES));
+			writeFileSync(file, "export const fixed = 1;\n");
+			setMtime(t0 + 2_000);
+			const gate = (inScope: (filePath: string) => boolean) =>
+				runtime.retireInlineBlockersChangedOnDisk({
+					sessionId: undefined,
+					gate: { inScope },
+				});
+			expect(gate(() => false)).toEqual({ retired: [], refused: [] });
+			expect(gate(() => true)).toEqual({ retired: [], refused: [file] });
+			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			const second = gate(() => true);
+			expect(second.refused).toEqual([]);
+			expect(second.retired.map((retired) => retired.filePath)).toEqual([file]);
+			expect(runtime.hasInlineBlocker(file)).toBe(false);
 		});
 
 		// Recurrence: PR #5948 review F1. The refused clear moved the read stamp
@@ -1439,6 +1517,7 @@ describe("RuntimeCoordinator", () => {
 					size: baseline(v2).size,
 					blocking: 1,
 					readAtMs: t0 + 5_000,
+					observed: [seenRow(1)],
 				}),
 			).toBe(false);
 			setMtime(t0 + 9_000);
