@@ -1,0 +1,152 @@
+// flake-shape: none — reads committed workflow files only.
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
+import { POST_PUBLISH_PMS } from "../../scripts/post-publish-check.mjs";
+
+const ROOT = path.resolve(
+	path.dirname(fileURLToPath(import.meta.url)),
+	"../..",
+);
+type Step = {
+	name?: string;
+	if?: string;
+	uses?: string;
+	with?: Record<string, unknown>;
+	run?: string;
+	env?: Record<string, string>;
+	"continue-on-error"?: unknown;
+};
+type Job = {
+	name?: string;
+	needs?: string | string[];
+	if?: string;
+	permissions?: Record<string, string>;
+	strategy?: unknown;
+	"timeout-minutes"?: number;
+	"continue-on-error"?: unknown;
+	steps?: Step[];
+};
+const jobs = (
+	yaml.load(
+		fs.readFileSync(path.join(ROOT, ".github/workflows/release.yml"), "utf8"),
+	) as { jobs: Record<string, Job> }
+).jobs;
+const needsOf = (job: Job) =>
+	Array.isArray(job.needs) ? job.needs : job.needs ? [job.needs] : [];
+const flat = (text: unknown) =>
+	String(text ?? "")
+		.replace(/\s+/g, " ")
+		.trim();
+
+const check = jobs["post-publish"];
+const notify = jobs["post-publish-notify"];
+const CHECKOUT = {
+	ref: "${{ needs.prepare.outputs.publish_ref }}",
+	"persist-credentials": false,
+};
+
+// Recurrence (#6239): nothing witnessed the npm package a release publishes;
+// the next 06:00 nightly was the first install of it, and it notifies nobody
+// (#6238). The job that does must run after the publish, in every package
+// manager pi supports, and a skipped cell must not read as a green one.
+describe("release.yml witnesses the published package (#6239)", () => {
+	it("runs after publish-npm, and nothing but the notifier waits on it", () => {
+		expect(check, "release.yml has no post-publish job").toBeDefined();
+		expect([...needsOf(check)].sort()).toEqual(["prepare", "publish-npm"]);
+		// No `if`: it runs exactly when publish-npm succeeded (the implicit
+		// success() over `needs`), so a skipped publish skips it too.
+		expect(check.if).toBeUndefined();
+		const waiting = Object.entries(jobs)
+			.filter(([, job]) => needsOf(job).includes("post-publish"))
+			.map(([name]) => name);
+		expect(waiting).toEqual(["post-publish-notify"]);
+	});
+
+	// Recurrence (#6209 verify r2, F15): `matrix: { exclude: [{ pm: bun }] }`
+	// dropped the Bun cell from the gate while the pm list still read
+	// `[npm, bun, pnpm]`. A skipped matrix cell is not a red job, so the whole
+	// strategy is pinned: an `exclude`, an `include` or any other key refuses.
+	it("pins the matrix to the package managers pi supports, with no exclude or include", () => {
+		expect(check.strategy).toEqual({
+			"fail-fast": false,
+			matrix: { pm: ["npm", "pnpm", "bun"] },
+		});
+		expect((check.strategy as { matrix: { pm: string[] } }).matrix.pm).toEqual([
+			...POST_PUBLISH_PMS,
+		]);
+	});
+
+	it("has one verdict step, with no `if` and no `continue-on-error` anywhere", () => {
+		expect(check["continue-on-error"]).toBeUndefined();
+		for (const step of check.steps ?? [])
+			expect(step["continue-on-error"]).toBeUndefined();
+		const verdict = (check.steps ?? []).at(-1);
+		expect(verdict?.if).toBeUndefined();
+		expect(verdict?.env).toEqual({
+			PM: "${{ matrix.pm }}",
+			PUBLISHED_VERSION: "${{ needs.prepare.outputs.version }}",
+		});
+		expect(flat(verdict?.run)).toBe(
+			'set -euxo pipefail mkdir -p "$RUNNER_TEMP/post-publish" node scripts/post-publish-check.mjs --pm "$PM" --version "$PUBLISHED_VERSION" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi" --work "$RUNNER_TEMP/post-publish"',
+		);
+	});
+
+	it("checks out the release commit only, and holds read scope only", () => {
+		expect(check.permissions).toEqual({ contents: "read" });
+		const checkouts = (check.steps ?? []).filter((s) =>
+			String(s.uses).startsWith("actions/checkout@"),
+		);
+		expect(checkouts).toHaveLength(1);
+		expect(checkouts[0].with).toEqual(CHECKOUT);
+		expect(check["timeout-minutes"]).toBeLessThanOrEqual(10);
+	});
+
+	// Recurrence (#4053 and the `with:` shell-variable census): an expression
+	// spliced into `run:` is shell text, and the job installs and runs a package
+	// from the registry. Values reach a command through `env:` only.
+	it("splices no expression into any command of the two jobs", () => {
+		for (const job of [check, notify])
+			for (const step of job.steps ?? [])
+				expect(step.run ?? "", step.name).not.toContain("${{");
+	});
+});
+
+describe("release.yml files the p1 issue on a red check (#6239)", () => {
+	it("runs after the publish, on a check that did not pass, from master or a schedule only", () => {
+		expect(notify, "release.yml has no post-publish-notify job").toBeDefined();
+		expect([...needsOf(notify)].sort()).toEqual([
+			"post-publish",
+			"prepare",
+			"publish-npm",
+		]);
+		// One known-good form (the writers census reads the same guard): a
+		// failed, cancelled or skipped check all file, a passing one does not.
+		expect(flat(notify.if)).toBe(
+			"${{ !cancelled() && needs.publish-npm.result == 'success' && needs.post-publish.result != 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}",
+		);
+		expect(notify["continue-on-error"]).toBeUndefined();
+	});
+
+	it("is the only job with a write scope, and holds issues alone", () => {
+		expect(notify.permissions).toEqual({ contents: "read", issues: "write" });
+		expect(check.permissions).toEqual({ contents: "read" });
+		const checkouts = (notify.steps ?? []).filter((s) =>
+			String(s.uses).startsWith("actions/checkout@"),
+		);
+		expect(checkouts).toHaveLength(1);
+		expect(checkouts[0].with).toEqual(CHECKOUT);
+	});
+
+	it("passes the matrix result and the version by env, and runs the notifier", () => {
+		const step = (notify.steps ?? []).at(-1);
+		expect(step?.env).toEqual({
+			GH_TOKEN: "${{ secrets.GITHUB_TOKEN }}",
+			POST_PUBLISH_RESULT: "${{ needs.post-publish.result }}",
+			PUBLISHED_VERSION: "${{ needs.prepare.outputs.version }}",
+		});
+		expect(flat(step?.run)).toBe("node scripts/notify-post-publish.mjs");
+	});
+});
