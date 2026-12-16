@@ -354,14 +354,15 @@ instead of rebuilding the probe.
   raised ceiling, a new exemption, a narrowed scan, a removed row); a review
   that does not name it is incomplete. Record the verdict in `gateChanges`
   (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches. Only a
-  loosening blocks the land step (#6244):
+  loosening that the maintainer has not accepted blocks the land step (#6244).
+  You record every row; the orchestrator never edits it:
   - `neutral` and `tightens` land with no maintainer step.
-  - `loosens` blocks the land step until the maintainer accepts the loosening.
-    Record it as `loosens` and name what the gate now admits.
-  - `loosens-justified` records a loosening the maintainer has accepted. Its
-    `note` starts with `maintainer-accepted: ` and says where the maintainer
-    accepted it (an issue or PR comment). Write it only after that acceptance
-    exists; a reviewer's own judgment is `loosens`, never `loosens-justified`.
+  - `loosens` is a loosening you cannot justify. Name what the gate now admits.
+    It blocks the land step until the maintainer accepts it; the orchestrator
+    then lands with `GATE_CHANGE_OK=<reason>`, and you do not re-record it.
+  - `loosens-justified` is a loosening you judge right. Put the reason in the
+    `note`. It lands when the reason is non-empty, with no maintainer step; an
+    empty or whitespace-only reason refuses.
   - A gate file with no row, and any other verdict, still refuses.
 - **Hot-path timing.** When the diff touches dispatch, `session_start`, LSP
   diagnostics, a cache lookup or turn-end, re-run the body's before/after
@@ -491,8 +492,8 @@ fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
 without a row, a row with a `loosens` or unknown verdict, and a
-`loosens-justified` row whose note does not start with `maintainer-accepted: `. `source` is `reviewer` for your blind pass, `blind-adversarial`
-for a row from `BLIND_ATTACKS_<pr>.json`, or the
+`loosens-justified` row with an empty reason. `source` is `reviewer` for your
+blind pass, `blind-adversarial` for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins
 `greptile-apps`, `coderabbitai`, `qodo-code-review` and `sourcery-ai`, in that

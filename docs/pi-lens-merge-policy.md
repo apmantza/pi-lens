@@ -621,12 +621,13 @@ operator's private notes, so a different orchestrator can run the same train.
     ratchet baseline, a governance test, a shape scanner or a gate script names
     that change and judges whether it loosens the gate that judges the PR
     (`docs/pi-lens-reviewer.md` "Standing probes", #5753). The review records
-    one `gateChanges` verdict per gate file, and only a loosening blocks the
-    land step (#6244): `neutral` and `tightens` land without a maintainer
-    step; `loosens` blocks until the maintainer accepts it; `loosens-justified`
-    (note `maintainer-accepted: <where>`) lands as an accepted loosening. A
-    missing row or an unknown verdict still refuses. The orchestrator may also
-    land with `GATE_CHANGE_OK=<reason>` naming the maintainer's acceptance.
+    one `gateChanges` verdict per gate file, and only a loosening the
+    maintainer has not accepted blocks the land step (#6244): `neutral` and
+    `tightens` land without a maintainer step; `loosens` (a loosening the
+    reviewer cannot justify) blocks until the maintainer accepts it, and the
+    orchestrator then lands with `GATE_CHANGE_OK=<reason>`; `loosens-justified`
+    (the reviewer's judgment, with a non-empty reason in the note) lands with no
+    maintainer step. A missing row or an unknown verdict still refuses.
   - **Tier C — no reviewer agent:** docs, comments, rename-only, data files.
     Orchestrator read plus CI on the exact head.
   - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the
