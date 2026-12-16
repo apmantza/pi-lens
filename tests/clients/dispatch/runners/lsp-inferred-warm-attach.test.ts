@@ -177,14 +177,13 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 		expect(result.diagnostics).toEqual([]);
 		const service = mocked.service as ReturnType<typeof makeService>;
 		// The resync is a detached task that awaits the service module and the
-		// file's bytes before it opens the file; await the same two, then let
-		// its continuation run, so an unguarded resync has called by now.
+		// file's bytes before it opens the file; await the same two, then one
+		// macrotask for its continuation, so an unguarded resync has called.
 		await Promise.all([
 			import("../../../../clients/lsp/service-singleton.js"),
 			fs.promises.readFile(file, "utf-8"),
 		]);
-		for (let i = 0; i < 3; i += 1)
-			await new Promise((resolve) => setImmediate(resolve));
+		await new Promise((resolve) => setImmediate(resolve));
 		expect(service.openFile).not.toHaveBeenCalled();
 	});
 

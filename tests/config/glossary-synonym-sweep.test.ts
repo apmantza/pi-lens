@@ -2323,7 +2323,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `documentVersion` and keeps `version` only as the wire field.
 		// 37 -> 39 (#6050): `fsharp/documentAnalyzed` names the document it checked
 		// by the same wire field, declared once and read once.
-		"clients/lsp/client.ts": 39,
+		// 39 -> 40 (#6218): a held save is released by the publish stamped with
+		// the sent document's existing `version` field, read once.
+		"clients/lsp/client.ts": 40,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,

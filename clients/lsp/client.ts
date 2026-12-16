@@ -6923,12 +6923,12 @@ function releaseHeldSave(
 	normalizedPath: string,
 	docVersion: number | undefined,
 ): void {
-	const record = state.documentContentHashes.get(normalizedPath);
-	if (record === undefined || docVersion !== record.version) return;
-	record.answered = true;
-	const held = record.heldSave;
+	const latest = state.documentContentHashes.get(normalizedPath);
+	if (latest === undefined || docVersion !== latest.version) return;
+	latest.answered = true;
+	const held = latest.heldSave;
 	if (held === undefined) return;
-	record.heldSave = undefined;
+	latest.heldSave = undefined;
 	// sendDidSave records its own failed send (`recordDidSaveSendFailed`).
 	void sendDidSave(state, normalizedPath, held.uri, held.content);
 }

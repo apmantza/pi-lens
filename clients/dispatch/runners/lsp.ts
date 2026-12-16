@@ -420,15 +420,16 @@ const lspRunner: RunnerDefinition = {
 					),
 				);
 				if (staleAuxiliaries.size > 0) {
-					lspDiags = lspDiags.filter(
-						(d) =>
-							d.serverId === undefined || !staleAuxiliaries.has(d.serverId),
+					lspDiags = lspDiags.flatMap((d) =>
+						d.serverId !== undefined && staleAuxiliaries.has(d.serverId)
+							? []
+							: [d],
 					);
 					unconfirmedServerIds = [
 						...new Set([...unconfirmedServerIds, ...staleAuxiliaries]),
 					];
-					answeredServerIds = answeredServerIds.filter(
-						(id) => !staleAuxiliaries.has(id),
+					answeredServerIds = answeredServerIds.flatMap((id) =>
+						staleAuxiliaries.has(id) ? [] : [id],
 					);
 				}
 				primaryAnswerStale =
