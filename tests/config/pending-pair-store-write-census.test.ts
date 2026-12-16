@@ -201,12 +201,14 @@ export function storeWriteHits(rel: string, source: string): string[] {
 				);
 				continue;
 			}
-			// 6249 F2: every node spelling the binding, whatever its kind (an
+			// 6249 F2: every leaf spelling the binding, whatever its kind (an
 			// identifier, a shorthand property), so a form nobody planned for
-			// is a hit, not a pass.
+			// is a hit, not a pass. Leaves only: an `import_specifier` spells
+			// the name too, and its leaf is the one the next line admits.
 			for (const use of program.findAll({
 				rule: { regex: `^${local}$` },
 			})) {
+				if (use.children().length > 0) continue;
 				const parent = use.parent();
 				if (parent && String(parent.kind()) === "import_specifier") continue;
 				if (
