@@ -58,7 +58,11 @@ describe("release.yml runs the install cells before it tags (#6193)", () => {
 	it("runs every strict cell, and no path filter can skip them", () => {
 		const wf = load("install-cells.yml");
 		expect(Object.keys(wf.on ?? {})).toEqual(["workflow_call"]);
-		expect(Object.keys(wf.jobs).sort()).toEqual(["git-install", "npm-strict"]);
+		expect(Object.keys(wf.jobs).sort()).toEqual([
+			"git-install",
+			"git-install-pnpm12",
+			"npm-strict",
+		]);
 		for (const job of Object.values(wf.jobs)) {
 			expect(job.if).toBeUndefined();
 			expect(job["continue-on-error"]).toBeUndefined();

@@ -21,6 +21,7 @@ import {
 	resolveJitiCacheDir,
 	STUB_TARGET,
 	verifyCacheEntry,
+	warmableEntries,
 	warmSkipReason,
 } from "../../scripts/lib/warm-loader-cache.mjs";
 import { run } from "../../scripts/warm-loader-cache.mjs";
@@ -217,6 +218,22 @@ describe("the warm is verified, not assumed (#1926)", () => {
 		// cold session. Both fields make that diagnosable from one log line.
 		expect(warmScript).toContain("jitiVersion: version");
 		expect(warmScript).toContain("cacheFile");
+	});
+});
+
+// Recurrence (#6210): the second `pi.extensions` entry, `extension-build-guard.mjs`,
+// is run natively by jiti, so the warm wrote no cache entry for it and logged
+// `not_cached` ("no cache entry was written") on every successful install.
+describe("warmable entries (#6210)", () => {
+	it("keeps the built bundle and drops the native .mjs guard", () => {
+		expect(
+			warmableEntries([
+				"/p/dist/index.js",
+				"/p/extension-build-guard.mjs",
+				"/p/extra.ts",
+			]),
+		).toEqual(["/p/dist/index.js", "/p/extra.ts"]);
+		expect(warmableEntries([])).toEqual([]);
 	});
 });
 

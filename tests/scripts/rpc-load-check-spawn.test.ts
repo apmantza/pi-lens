@@ -19,6 +19,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { judge } from "../../scripts/git-install-smoke.mjs";
 
 const run = promisify(execFile);
 const SCRIPT = path.resolve("scripts/rpc-load-check.mjs");
@@ -79,6 +80,9 @@ const RUNS = {
 		marker: path.join(tmpRoot, "install-once-marker"),
 	},
 	installFailAlways: { mode: "install-fail-always" },
+	refuseExit1: { mode: "refuse-exit-1" },
+	refuseExit0: { mode: "refuse-exit-0" },
+	refuseHang: { mode: "refuse-hang", stageMs: 1500 },
 } satisfies Record<string, RunSpec>;
 type RunName = keyof typeof RUNS;
 
@@ -298,6 +302,43 @@ describe.skipIf(process.platform === "win32")(
 			expect(result.out.match(/retrying once/g)).toHaveLength(1);
 			expect(result.out.match(/install failure: /g)).toHaveLength(2);
 			expect(result.code).toBe(1);
+		});
+
+		// Recurrence: #6251 V1. The pnpm 12 cell accepted a pi that printed the
+		// missing-build refusal and then exited 0 or never exited, because the
+		// judge read only this script's status, 1 for every one of them. The
+		// stand-in prints the same refusal and then does what the case says; the
+		// verdict is the git-install judge's, over this script's real output.
+		describe("the missing-build refusal, as the pnpm 12 cell judges it (#6210)", () => {
+			const piLoads = (name: RunName) => {
+				const { code, out } = outcome(name);
+				const facts = {
+					acceptMissingBuild: true,
+					entries: [
+						{ rel: "./dist/index.js", present: false },
+						{ rel: "./extension-build-guard.mjs", present: true },
+					],
+					piLoad: { status: code, stdout: out, stderr: "" },
+				};
+				return judge("pnpm", facts).find(
+					(r: { name: string }) => r.name === "pi-loads",
+				);
+			};
+
+			it("accepts a pi that prints the message and exits 1, as pi 1.10.0 does", () => {
+				expect(piLoads("refuseExit1")).toMatchObject({ ok: true });
+			});
+
+			it("fails a pi that prints the message and exits 0", () => {
+				expect(piLoads("refuseExit0")).toMatchObject({ ok: false });
+				expect(outcome("refuseExit0").out).toContain("pi-exit: code=0");
+			});
+
+			it("fails a pi that prints the message and never exits", () => {
+				expect(piLoads("refuseHang")).toMatchObject({ ok: false });
+				expect(outcome("refuseHang").out).toContain("TIMEOUT waiting for");
+				expect(outcome("refuseHang").out).toContain("pi-exit: running");
+			});
 		});
 	},
 );

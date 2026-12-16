@@ -26,7 +26,10 @@
  * (`extension_ui_request` / `notify`), ANY `extension.log` line at `error` or
  * `warn`, a latency.log phase named `*_failed` / `*_error`, a degraded
  * snapshot-worker fallback, or a session that did not log
- * `project trust = trusted`. Exit 2 = a stage timed out. On failure it prints
+ * `project trust = trusted`. Exit 2 = a stage timed out. Its own status is 1
+ * for any pi exit, so it also prints one `pi-exit: code=<n> signal=<s>` (or
+ * `pi-exit: running`) line, first, for callers that must tell a pi that exited
+ * nonzero from one that exited 0 or hung (git-install-smoke, #6251). On failure it prints
  * the offending records in full and the log tails (the runner's scratch dies
  * with the job), and retries once when a language-server `auto-install`
  * failed (a registry blip).
@@ -485,6 +488,16 @@ export async function run(piBin, { extension, failWorker }) {
 		else throw err;
 	}
 
+	// One machine-read line, printed before any pi text: this script's own status
+	// is 1 for a pi that exited with any code, and for the untrusted project an
+	// unbuilt clone always ends in, so it cannot tell a pi that refused (exit 1)
+	// from one that exited 0 or never exited. The git-install cell accepts a
+	// missing-build refusal only on `code=<nonzero>` (#6251 V1).
+	console.log(
+		pi.exited
+			? `pi-exit: code=${pi.exited.code} signal=${pi.exited.signal}`
+			: "pi-exit: running",
+	);
 	if (pi.exited) {
 		failures.push(
 			`pi exited during "${stage.name}" (code ${pi.exited.code}, signal ${pi.exited.signal})`,
