@@ -540,12 +540,15 @@ export function createLensDiagnosticMarkTool(
 							? "flagged to fix"
 							: "marked false-positive";
 			const reanchorSuffix = reanchorNote ? ` (${reanchorNote})` : "";
-			// #5967: a mark that names none of the findings pi-lens holds for the
-			// file hides nothing, so it does not answer "marked". It stays stored:
-			// it may name a finding pi-lens does not hold yet. A suppress wrote its
-			// inline comment, which is the enforcement whatever the store matched.
+			// #5967: a mark that hides none of the findings pi-lens holds for the
+			// file does not answer "marked". It stays stored: it may name a finding
+			// pi-lens does not hold yet. The count comes from the filter every
+			// reader applies, so it agrees with the gate. Only a mark that hides
+			// is counted: a suppress wrote its inline comment, which is the
+			// enforcement whatever the store matched, and `flagged` hides nothing
+			// by design.
 			const named =
-				disposition === "suppress"
+				disposition === "suppress" || disposition === "flagged"
 					? undefined
 					: countWidgetRowsNamedBy(
 							cwd,
@@ -556,7 +559,7 @@ export function createLensDiagnosticMarkTool(
 			const where = `${path.relative(cwd, absPath)}:${verifiedLine}`;
 			const text =
 				named === 0
-					? `${where} ${disposition} was recorded but matched no finding pi-lens holds for this file, so it hides nothing.${reanchorSuffix} Copy the line, message, rule and tool from lens_diagnostics and mark again.`
+					? `${where} ${disposition} was recorded but hides none of the findings pi-lens holds for this file.${reanchorSuffix} Copy the line, message, rule and tool from lens_diagnostics and mark again.`
 					: `${where} ${verb}.${reanchorSuffix}`;
 			return {
 				content: [{ type: "text" as const, text }],

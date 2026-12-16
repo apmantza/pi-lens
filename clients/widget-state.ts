@@ -25,7 +25,6 @@ import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
 import {
 	anchorsForDiagnostic,
-	applyDispositions,
 	cachedAnchorMarks,
 	getDisposition,
 	registerWidgetDispositionReconciler,
@@ -34,9 +33,13 @@ import {
 	type CachedAnchorMarks,
 	type Disposition,
 	type DispositionMarkTarget,
+	type DisposingMark,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { inlineBlockerIdentities } from "./dispatch/finding-policy.js";
+import {
+	findingMarks,
+	renderedMarkIdentities,
+} from "./dispatch/finding-policy.js";
 import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
@@ -519,88 +522,31 @@ export function clearWidgetChangeCallback(fn: () => void): void {
 }
 
 /**
- * #5967: the spellings a mark against a widget row can carry, the
- * dispatcher's own rule (`clients/dispatch/dispatcher.ts`, #3246): the STOP
- * block shows a blocker as `L<n>: <message>`, so a blocker also takes the
- * tool-less and rule-less spellings (`inlineBlockerIdentities`), and any
- * other row keeps its own identity. The bare spelling hides a blocker only by
- * the strict, line-bound false-positive anchor (#1625 F1).
+ * #5967: the mark that drops each row of one anchor group, from the finding
+ * policy's own filter (`findingMarks`) with the identities a mark against a
+ * session-wide surface can carry, so the widget hides exactly what the gate
+ * and the dispatcher hide, aliases included (#5709).
  */
-function markSpellings(row: WidgetDiagnostic): WidgetDiagnostic[] {
-	if (row.semantic !== "blocking") return [row];
-	const { tool: _tool, rule: _rule, ...rest } = row;
-	return inlineBlockerIdentities(row).map(({ tool, rule }) => ({
-		...rest,
-		...(tool !== undefined && { tool }),
-		...(rule !== undefined && { rule }),
-	}));
-}
-
-/** The rows of `group` that no mark disposes under any of their spellings. */
-function rowsNoMarkDisposes(
-	group: readonly WidgetDiagnostic[],
+function groupMarks(
+	group: WidgetDiagnostic[],
 	cwd: string,
 	anchor: string,
 	content: string,
-): WidgetDiagnostic[] {
-	const spelled = group.flatMap((row) =>
-		markSpellings(row).map((spelling) => ({ row, spelling })),
-	);
-	const kept = new Set(
-		applyDispositions(
-			spelled.map(({ spelling }) => spelling),
-			cwd,
-			anchor,
-			content,
-		),
-	);
-	const disposed = new Set(
-		spelled.flatMap(({ row, spelling }) => (kept.has(spelling) ? [] : [row])),
-	);
-	return group.filter((row) => !disposed.has(row));
+): Map<WidgetDiagnostic, DisposingMark> {
+	return findingMarks(group, {
+		cwd,
+		filePath: anchor,
+		content,
+		identities: renderedMarkIdentities,
+	});
 }
 
 /**
- * The anchors a mark naming `row` is stored under, in lookup order: its own
- * spelling's strict then weak anchor, then, for a blocker, the strict anchor
- * of each STOP-block spelling ({@link markSpellings}).
- */
-function markAnchorsOf(
-	cwd: string,
-	anchor: string,
-	row: WidgetDiagnostic,
-	content: string,
-): string[] {
-	const { strict, weak } = anchorsForDiagnostic(cwd, anchor, row, content);
-	return [
-		strict,
-		weak,
-		...markSpellings(row).flatMap((spelling) =>
-			spelling === row
-				? []
-				: [anchorsForDiagnostic(cwd, anchor, spelling, content).strict],
-		),
-	];
-}
-
-/** The mark that names `row`, if any ({@link markAnchorsOf}). */
-function markOnRow(
-	cwd: string,
-	anchor: string,
-	row: WidgetDiagnostic,
-	content: string,
-): ReturnType<typeof getDisposition> {
-	for (const key of markAnchorsOf(cwd, anchor, row, content)) {
-		const entry = getDisposition(cwd, key);
-		if (entry) return entry;
-	}
-	return undefined;
-}
-
-/**
- * #5967: how many of `filePath`'s widget rows the mark stored under
- * `markAnchor` names, through the matcher the reconcile uses; `undefined`
- * when the widget holds no record for the file, so nothing can be counted.
+ * #5967: how many of `filePath`'s own widget rows the mark stored under
+ * `markAnchor` hides, through the reconcile's own matcher; `undefined` when
+ * the widget holds no record for the file, so nothing can be counted. A row
+ * citing another file anchors there (#5044), so a mark on this file never
+ * names it.
  */
 export function countWidgetRowsNamedBy(
 	cwd: string,
@@ -610,9 +556,12 @@ export function countWidgetRowsNamedBy(
 ): number | undefined {
 	const rows = getFileDiagnostics(filePath);
 	if (!rows) return undefined;
-	return rows.filter((row) =>
-		markAnchorsOf(cwd, filePath, row, content).includes(markAnchor),
-	).length;
+	const own = rows.filter((row) => (row.citedFile ?? filePath) === filePath);
+	let named = 0;
+	for (const mark of groupMarks(own, cwd, filePath, content).values()) {
+		if (mark.anchor === markAnchor) named++;
+	}
+	return named;
 }
 
 /** Reconcile a mark through the same apply/count/commit path as dispatch. */
@@ -697,28 +646,27 @@ export function reconcileWidgetDisposition(
 		citedMarks.set(anchor, decision);
 		return decision;
 	};
-	const active = new Set<WidgetDiagnostic>();
+	const marks = new Map<WidgetDiagnostic, DisposingMark>();
+	const keep = (found: Map<WidgetDiagnostic, DisposingMark>): void => {
+		for (const [row, mark] of found) marks.set(row, mark);
+	};
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			for (const d of rowsNoMarkDisposes(group, cwd, anchor, source)) {
-				active.add(d);
-			}
+			keep(groupMarks(group, cwd, anchor, source));
 			continue;
 		}
 		const decision = citedAnchorMarks(anchor, group);
 		// A refused anchor feeds no bytes to the filter pass, and the ONE place
 		// that enforces the refusal is the lookup in `normalized` below: a
 		// refused group still runs the filter, so its rows keep the same
-		// `active` bookkeeping as any other group, and no disposition of any
+		// bookkeeping as any other group, and no disposition of any
 		// kind is looked up for them (a row the store held ONLY because a mark
 		// suppressed it is still retired — #3158 rule 3).
 		// Skipping the pass here instead was tried and is not the enforcement:
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
 		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		for (const d of rowsNoMarkDisposes(group, cwd, anchor, anchorContent)) {
-			active.add(d);
-		}
+		keep(groupMarks(group, cwd, anchor, anchorContent));
 	}
 	const normalized: WidgetDiagnostic[] = current.flatMap((diagnostic) => {
 		const anchor = diagnostic.citedFile ?? target.filePath;
@@ -731,13 +679,10 @@ export function reconcileWidgetDisposition(
 				: decision.marks === "strict"
 					? decision.content
 					: "";
-		const entry = refused
-			? undefined
-			: markOnRow(cwd, anchor, diagnostic, anchorContent);
+		const entry = refused ? undefined : marks.get(diagnostic);
 		if (
-			!active.has(diagnostic) &&
-			(entry?.disposition === "false-positive" ||
-				entry?.disposition === "suppress")
+			entry?.disposition === "false-positive" ||
+			entry?.disposition === "suppress"
 		) {
 			// #3183: stamp the strict anchor's own SPAN so the row's lifetime can
 			// later ask the mark instead of the file's mtime. `anchorContent` is
@@ -779,9 +724,15 @@ export function reconcileWidgetDisposition(
 			anchorSpan: _anchorSpan,
 			...baseDiagnostic
 		} = diagnostic;
-		return entry?.disposition === "flagged"
-			? [{ ...baseDiagnostic, flagged: true }]
-			: [baseDiagnostic];
+		// `flagged` never drops a row, so no filter reports it: it is looked up
+		// on the row's own WEAK anchor, as `lens_diagnostics` does.
+		const flagged =
+			!refused &&
+			getDisposition(
+				cwd,
+				anchorsForDiagnostic(cwd, anchor, diagnostic, anchorContent).weak,
+			)?.disposition === "flagged";
+		return flagged ? [{ ...baseDiagnostic, flagged: true }] : [baseDiagnostic];
 	});
 	const rec = getOrCreate(target.filePath);
 	const writeIndex = admitWidgetDiagnosticsWrite(target.filePath);

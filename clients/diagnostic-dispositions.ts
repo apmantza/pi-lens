@@ -884,15 +884,42 @@ export function applyDispositions<T extends DispositionCandidate>(
 	filePath: string,
 	content: string,
 ): T[] {
-	if (!diagnostics.length) return diagnostics;
+	const marks = disposingMarks(diagnostics, cwd, filePath, content);
+	return marks.size === 0
+		? diagnostics
+		: diagnostics.filter((d) => !marks.has(d));
+}
+
+/** The mark that drops one candidate in {@link disposingMarks}: the anchor it
+ * is stored under and what it says. */
+export interface DisposingMark {
+	anchor: string;
+	disposition: "false-positive" | "suppress" | "defer";
+}
+
+/**
+ * The decision {@link applyDispositions} filters by, per candidate: the first
+ * mark that drops it, or no entry for a candidate no mark drops. A reader that
+ * must say WHICH mark hid a finding (the widget's tag, the mark tool's match
+ * count, #5967) reads it here instead of re-deriving the anchors, so it sees
+ * the same aliases and the same blocker rule the filter applies.
+ */
+export function disposingMarks<T extends DispositionCandidate>(
+	diagnostics: T[],
+	cwd: string,
+	filePath: string,
+	content: string,
+): Map<T, DisposingMark> {
+	const marks = new Map<T, DisposingMark>();
+	if (!diagnostics.length) return marks;
 	const dispositions = readState(cwd).dispositions;
-	if (nothingToApply(dispositions, cwd)) return diagnostics;
+	if (nothingToApply(dispositions, cwd)) return marks;
 	const deferred = deferredAnchorsFor(cwd);
 	// #5367, #5709: a mark spelled from a RENDERED line - see `messageAliases`.
 	// Computed once for the batch, because its ambiguity test is over the
 	// batch's live findings, not over one candidate.
 	const aliases = messageAliases(diagnostics);
-	return diagnostics.filter((d) => {
+	for (const d of diagnostics) {
 		const isBlocking = d.semantic === "blocking";
 		// The alias anchors use the same two derivations the primary pair uses,
 		// with the message replaced by an alias spelling. The WEAK anchors are
@@ -909,22 +936,31 @@ export function applyDispositions<T extends DispositionCandidate>(
 				message === d.message ? d : { ...d, message },
 				content,
 			);
-			if (!isBlocking && deferred?.has(weak)) return false;
-			if (dispositions?.[strict]?.disposition === "false-positive") {
-				return false;
+			let mark: DisposingMark | undefined;
+			if (!isBlocking && deferred?.has(weak)) {
+				mark = { anchor: weak, disposition: "defer" };
+			} else if (dispositions?.[strict]?.disposition === "false-positive") {
+				mark = { anchor: strict, disposition: "false-positive" };
+			} else if (
+				// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
+				// suppress enforcement (see suppress-writer.ts) and normally already
+				// dropped this finding upstream via applyInlineSuppressions. This is
+				// a harmless second cover for the store-only audit trail case -
+				// gated off blocking findings per F1 above (the inline comment,
+				// unaffected by this gate, remains the real suppress mechanism for
+				// those too).
+				!isBlocking &&
+				dispositions?.[weak]?.disposition === "suppress"
+			) {
+				mark = { anchor: weak, disposition: "suppress" };
 			}
-			// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
-			// suppress enforcement (see suppress-writer.ts) and normally already
-			// dropped this finding upstream via applyInlineSuppressions. This is a
-			// harmless second cover for the store-only audit trail case — gated
-			// off blocking findings per F1 above (the inline comment, unaffected
-			// by this gate, remains the real suppress mechanism for those too).
-			if (!isBlocking && dispositions?.[weak]?.disposition === "suppress") {
-				return false;
+			if (mark) {
+				marks.set(d, mark);
+				break;
 			}
 		}
-		return true;
-	});
+	}
+	return marks;
 }
 
 /**

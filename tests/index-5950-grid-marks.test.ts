@@ -21,11 +21,14 @@
  *
  * Lane: ubuntu Unit tests.
  */
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import {
 	BLOCKER,
 	MARKED_FILE,
 	activateMarkTool,
+	raise,
 	step,
 	warmGuardedSession,
 } from "./support/pi-session-commit-gate.js";
@@ -33,8 +36,11 @@ import {
 	GRID_TIMEOUT_MS,
 	type Readout,
 	expectAgreement,
+	expectRaised,
+	gridProject,
 	lastResult,
 	markCall,
+	openGridSession,
 	raisedSession,
 	readThenGate,
 	readout,
@@ -75,6 +81,33 @@ const WRONG_MESSAGE = {
 	message: "some other message entirely",
 } as const;
 
+/**
+ * #5709: a runner that prints its rule inside the message (`[<rule>] <text>`,
+ * 19 runners) renders that way in the STOP block too. The project's own
+ * ast-grep rule below takes its id as its category, so the bundled ast-grep
+ * runner raises `[grid-5709] grid prefixed blocker` as a blocker through the
+ * real dispatch, with no external binary.
+ */
+const PREFIXED_RULE = [
+	"id: grid-5709",
+	"language: TypeScript",
+	"severity: error",
+	"message: grid prefixed blocker",
+	"metadata:",
+	"  category: grid-5709",
+	"rule:",
+	"  pattern: gridMarker5709($A)",
+	"",
+].join("\n");
+const PREFIXED_FILE =
+	"declare function gridMarker5709(x: number): number;\nexport const v = gridMarker5709(1);\n";
+/** The STOP block's line with the rule split out of the message (#5709). */
+const PREFIX_SPLIT_FORM = {
+	line: 2,
+	rule: "grid-5709",
+	message: "grid prefixed blocker",
+} as const;
+
 interface MarkRun {
 	/** What `lens_diagnostic_mark` answered. */
 	readonly answer: string;
@@ -102,6 +135,31 @@ async function markAndCheck(
 		],
 		MARKED_FILE,
 	);
+	await handle.prompt("mark, read, commit");
+	const first = readout(handle, proj);
+	const answer = lastResult(handle, "lens_diagnostic_mark")?.text ?? "";
+	await handle.prompt("read, commit");
+	return { answer, turns: [first, readout(handle, proj)] };
+}
+
+/** {@link markAndCheck} for the #5709 blocker, which a project rule raises. */
+async function markPrefixedAndCheck(
+	name: string,
+	form: Record<string, unknown>,
+): Promise<MarkRun> {
+	const { proj, target } = gridProject(fixture.root, name, "");
+	const rules = path.join(proj, "rules", "ast-grep-rules", "rules");
+	fs.mkdirSync(rules, { recursive: true });
+	fs.writeFileSync(path.join(rules, "grid-5709.yml"), PREFIXED_RULE);
+	const handle = await openGridSession(fixture.root, proj, [
+		...raise(target, PREFIXED_FILE),
+		step(activateMarkTool()),
+		step(markCall(target, form)),
+		...readThenGate("t2"),
+		...readThenGate("t3"),
+	]);
+	await handle.prompt("raise a blocker");
+	expectRaised(handle, proj);
 	await handle.prompt("mark, read, commit");
 	const first = readout(handle, proj);
 	const answer = lastResult(handle, "lens_diagnostic_mark")?.text ?? "";
@@ -163,6 +221,22 @@ describe("#5950 grid row 6: marks", () => {
 		GRID_TIMEOUT_MS,
 	);
 
+	// RECURRENCE GUARDED: #5967 review r1 F1, the #5709 spelling. The STOP
+	// block prints `L2: [grid-5709] grid prefixed blocker`; a mark that splits
+	// the prefix into `rule` opened the gate while the widget and the session
+	// read kept the blocker, and the tool answered that it hid nothing.
+	it(
+		"X3 marked with the rule split out of a prefixed message (#5709): every reader releases the blocker",
+		async () => {
+			const run = await markPrefixedAndCheck("x3-prefix", PREFIX_SPLIT_FORM);
+			expect(claimsMarked(run.answer), run.answer).toBe(true);
+			run.turns.forEach((out, i) => {
+				expectAgreement(out, "clear", `t${i + 2}: `);
+			});
+		},
+		GRID_TIMEOUT_MS,
+	);
+
 	// RECURRENCE GUARDED: #5967 (the mark's own answer, audit invariant I7). A
 	// mark with a rule or a message the file does not hold matches no row: the
 	// gate stays blocked, and on master the tool still answered "marked
@@ -174,14 +248,14 @@ describe("#5950 grid row 6: marks", () => {
 		["wrong message", WRONG_MESSAGE],
 	] as const) {
 		it(
-			`X3 mark with a ${name}: the answer says it matched nothing, and every reader keeps the blocker`,
+			`X3 mark with a ${name}: the answer says it hides nothing, and every reader keeps the blocker`,
 			async () => {
 				const run = await markAndCheck(`x3-${name.replace(" ", "-")}`, form);
 				run.turns.forEach((out, i) => {
 					expectAgreement(out, "blocking", `t${i + 2}: `);
 				});
 				expect(claimsMarked(run.answer), run.answer).toBe(false);
-				expect(run.answer).toContain("matched no finding");
+				expect(run.answer).toContain("hides none");
 			},
 			GRID_TIMEOUT_MS,
 		);
