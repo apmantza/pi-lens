@@ -812,11 +812,22 @@ const REPO_ROOT = path.resolve(
 );
 
 /**
- * Every shipped module whose code names `rootMarkers`: the field a caller-owned
- * marker list travels in to the seam (`ToolCwdContext.rootMarkers`,
- * `LSPServerInfo.rootMarkers`, a config's `rootMarkers`). Read from source with
- * comments and strings blanked, so prose that quotes the name is not a carrier.
+ * Does this source name `rootMarkers`, the field a caller-owned marker list
+ * travels in to the seam (`ToolCwdContext.rootMarkers`,
+ * `LSPServerInfo.rootMarkers`, a config's `rootMarkers`)? Comments are blanked,
+ * so prose that quotes the name is not a carrier; strings are kept, so
+ * `ctx["rootMarkers"]` is one, and so is a key split across a few characters
+ * (`"root" + "Markers"`, `["root", "Markers"].join("")`). A key built any other
+ * way is a named miss: no caller writes one, and `ToolCwdContext` does not see
+ * a computed key either.
  */
+function namesRootMarkers(source: string): boolean {
+	return /(?<![A-Za-z0-9_])root[^A-Za-z0-9_]{0,6}Markers(?![A-Za-z0-9_])/.test(
+		stripSource(source, { strings: "keep" }),
+	);
+}
+
+/** Every shipped module that {@link namesRootMarkers}. */
 function rootMarkerCarriers(): string[] {
 	const files = [
 		...["clients", "tools", "mcp"].flatMap((tree) =>
@@ -825,11 +836,7 @@ function rootMarkerCarriers(): string[] {
 		path.join(REPO_ROOT, "index.ts"),
 	];
 	return files
-		.filter((file) =>
-			/\brootMarkers\b/.test(
-				stripSource(readWalkedFile(file) ?? "", { strings: "blank" }),
-			),
-		)
+		.filter((file) => namesRootMarkers(readWalkedFile(file) ?? ""))
 		.map((file) => relativePosix(REPO_ROOT, file))
 		.sort();
 }
@@ -951,6 +958,34 @@ describe("root resolver census (#6086)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	// Spellings the scan's author did not design for (an alias, an indirect
+	// read, a value reached through another binding): each must still read as a
+	// carrier, and prose must not.
+	it.each([
+		["a property", `resolveToolCwd("runner", "x", f, { rootMarkers: ["a"] });`],
+		["a destructured alias", `const { rootMarkers: own } = ctx; use(own);`],
+		["an indexed read", `const list = ctx["rootMarkers"];`],
+		["a concatenated key", `const list = ctx["root" + "Markers"];`],
+		["a joined key", `const list = ctx[["root", "Markers"].join("")];`],
+		[
+			"a shorthand binding",
+			`const rootMarkers = table; call({ rootMarkers });`,
+		],
+	])("the carrier scan reads %s as a carrier", (_form, source) => {
+		expect(namesRootMarkers(source)).toBe(true);
+	});
+
+	it.each([
+		["a line comment", `// pass rootMarkers to the seam\nconst a = 1;`],
+		["a block comment", `/* rootMarkers: the field */ const a = 1;`],
+		[
+			"a constant of another name",
+			`const ROOT_MARKERS = ["a"]; use(ROOT_MARKERS);`,
+		],
+	])("the carrier scan does not read %s", (_form, source) => {
+		expect(namesRootMarkers(source)).toBe(false);
+	});
 
 	it(
 		"every resolver a layout names is a real runner tool or formatter",
