@@ -94,7 +94,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			lineHash: lineHashOf("bad();"),
 			...extra,
 		};
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			file,
 			"STOP",
 			undefined,
@@ -106,7 +106,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			readAt,
 			sessionId,
 		);
-		runtime.setAnalysisAnchor(
+		runtime.blockers.setAnalysisAnchor(
 			file,
 			boundedAnchor(lineHashesOf(text), new Map()),
 		);
@@ -115,12 +115,16 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 	}
 
 	const record = (file: string) =>
-		runtime.getInlineBlockersSnapshot().find((r) => r.filePath === file);
+		runtime.blockers
+			.getInlineBlockersSnapshot()
+			.find((r) => r.filePath === file);
 
 	/** What the commit gate does first, then whether the record survived. */
 	const heldAtGate = (file: string): boolean => {
-		runtime.retireInlineBlockersChangedOnDisk({ sessionId: undefined });
-		return runtime.hasInlineBlocker(file);
+		runtime.blockers.retireInlineBlockersChangedOnDisk({
+			sessionId: undefined,
+		});
+		return runtime.blockers.hasInlineBlocker(file);
 	};
 
 	const ownWrite = (file: string, text: string) => {
@@ -144,7 +148,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		// What the refused commit quotes.
 		expect(runtime.gitGuardStatus().summary).toContain("L3:");
 		// The next write aligns from the new bytes.
-		expect(runtime.getAnalysisAnchor(file)?.lineHashes).toEqual(
+		expect(runtime.blockers.getAnalysisAnchor(file)?.lineHashes).toEqual(
 			lineHashesOf(AFTER),
 		);
 		expect(heldAtGate(file)).toBe(true);
@@ -185,7 +189,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		const outside = "const  b = 2;\nconst  a = 1;\nbad();\n";
 		fs.writeFileSync(file, outside);
 		const [row] = record(file)?.diagnostics ?? [];
-		runtime.clearInlineBlockers(file, undefined, undefined, {
+		runtime.blockers.clearInlineBlockers(file, undefined, undefined, {
 			authored: false,
 			...baseline(outside),
 			blocking: 1,
@@ -214,7 +218,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		const file = blocked("late-look.ts");
 		ownWrite(file, AFTER);
 		const [row] = record(file)?.diagnostics ?? [];
-		runtime.clearInlineBlockers(file, undefined, undefined, {
+		runtime.blockers.clearInlineBlockers(file, undefined, undefined, {
 			authored: false,
 			...baseline(BEFORE),
 			blocking: 1,
@@ -244,7 +248,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 
 	describe("a collect-later run around the write", () => {
 		const settled = (file: string, markedAtMs: number, text: string) =>
-			runtime.retireUnobservedRunnerBlockers(file, {
+			runtime.blockers.retireUnobservedRunnerBlockers(file, {
 				runnerId: "lsp",
 				observed: [],
 				markedAtMs,
@@ -257,7 +261,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			const file = blocked("late-run.ts");
 			ownWrite(file, AFTER);
 			expect(settled(file, readAt + 1, AFTER)).toBe(0);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 		});
 
 		it("started after the write retires what it no longer observes", () => {

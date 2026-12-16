@@ -113,7 +113,7 @@
  *
  * 1. Past-EOF, unrecoverable (#1944). The file shrank past the cited lines,
  *    so no re-run can ever speak to them. Delivered ONCE, degraded, then the
- *    record is DROPPED (`RuntimeCoordinator.retireDemotedPastEofBlocker`).
+ *    record is DROPPED (`BlockerLedger.retireDemotedPastEofBlocker`).
  *
  * 2. Dependency-drift, inline-blocker channel (#1950). The coordinates are
  *    still in bounds and a re-run COULD confirm them, so this is a delivery

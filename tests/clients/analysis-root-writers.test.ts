@@ -247,7 +247,7 @@ describe("analysis-root seam", () => {
 		environments.push(env);
 		const cache = new CacheManager();
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			path.join(env.tmpDir, "outside.ts"),
 			"🔴 STOP\n  blocker",
 		);

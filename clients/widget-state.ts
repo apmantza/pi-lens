@@ -25,7 +25,6 @@ import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
 import {
 	anchorsForDiagnostic,
-	applyDispositions,
 	cachedAnchorMarks,
 	getDisposition,
 	registerWidgetDispositionReconciler,
@@ -34,8 +33,13 @@ import {
 	type CachedAnchorMarks,
 	type Disposition,
 	type DispositionMarkTarget,
+	type DispositionMatch,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	findingDispositions,
+	renderedDispositionIdentities,
+} from "./dispatch/finding-policy.js";
 import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
@@ -264,7 +268,7 @@ export interface WidgetDiagnostic {
 	 * `InlineBlockerRecord` does. The cited file is the only thing that can
 	 * retire it, so it is stamped here (`normalizeDiagnostics`, from the raw row's
 	 * `filePath`, through the gate's own `isCrossFileBlocker`) and read back by
-	 * {@link retireWidgetCitedRows}, which `RuntimeCoordinator.retireForeignRows`
+	 * {@link retireWidgetCitedRows}, which `BlockerLedger.retireForeignRows`
 	 * calls beside the gate's retire.
 	 *
 	 * Absent on a row that cites no other file, and on every row persisted by an
@@ -274,6 +278,25 @@ export interface WidgetDiagnostic {
 	 * fact about what the row cites, not a verdict about one session's disk.
 	 */
 	citedFile?: string;
+	/**
+	 * #5967 round 3: the runner's own message, when it differs from `message`,
+	 * which holds the row on one line for display (`toSingleLineMessage`). The
+	 * mark matcher reads this one (`DispositionCandidate.rawMessage`): the first
+	 * line of a multi-line message is a spelling the STOP block shows (#5367),
+	 * and it is gone once the line breaks fold into spaces. Additive and
+	 * optional; see {@link messageFlattened} for a row saved without it.
+	 */
+	rawMessage?: string;
+	/**
+	 * #5967 round 3: set on a row restored from a snapshot saved before
+	 * `rawMessage` existed (no `rawMessages` marker). Its `message` is the
+	 * flattened text and the raw text is lost, so it matches on the flattened
+	 * text and a first-line mark of a multi-line finding cannot name it. The
+	 * mark reconcile records that once per file
+	 * (`widget-disposition-reconcile-fallback`). The file's next check writes
+	 * fresh rows without it.
+	 */
+	messageFlattened?: true;
 	/**
 	 * #5788 review F1: the carry's marker (`Diagnostic.unconfirmedBy`,
 	 * `recheckRunning`) and the row's language server, so the session read
@@ -517,6 +540,70 @@ export function clearWidgetChangeCallback(fn: () => void): void {
 	if (widgetChangeFn === fn) widgetChangeFn = null;
 }
 
+/**
+ * #5967: the mark that drops each row of one anchor group, from the finding
+ * policy's own filter (`findingDispositions`) with the identities a mark against a
+ * session-wide surface can carry, so the widget hides exactly what the gate
+ * and the dispatcher hide, aliases included (#5709).
+ */
+function groupDispositions(
+	group: WidgetDiagnostic[],
+	cwd: string,
+	anchor: string,
+	content: string,
+): Map<WidgetDiagnostic, DispositionMatch> {
+	if (group.some((row) => row.messageFlattened === true)) {
+		recordDegradationOnce({
+			kind: "widget-disposition-reconcile-fallback",
+			subject: anchor,
+			reason:
+				"rows restored from an older snapshot keep only the flattened message, so a mark spelled from the first line of a multi-line finding cannot match them until the file is checked again",
+		});
+	}
+	return findingDispositions(group, {
+		cwd,
+		filePath: anchor,
+		content,
+		identities: renderedDispositionIdentities,
+	});
+}
+
+/**
+ * #5967: how many of `filePath`'s own widget rows the mark stored under
+ * `markAnchor` names, through the reconcile's own matcher; `undefined` when
+ * the widget holds no record for the file, so nothing can be counted. A row
+ * citing another file anchors there (#5044), so a mark on this file never
+ * names it.
+ *
+ * A hiding mark names a row when the matcher drops the row through that
+ * mark, whichever other mark also does (`DispositionMatch.anchors`, #5967 r2
+ * F5): two marks can name one row, and each one alone hides it. A `flagged`
+ * mark hides nothing; it names a row whose own weak anchor it is stored
+ * under, the lookup the reconcile tags by.
+ */
+export function countWidgetRowsNamedBy(
+	cwd: string,
+	filePath: string,
+	markAnchor: string,
+	content: string,
+	disposition: Disposition,
+): number | undefined {
+	const rows = getFileDiagnostics(filePath);
+	if (!rows) return undefined;
+	const own = rows.filter((row) => (row.citedFile ?? filePath) === filePath);
+	if (disposition === "flagged") {
+		return own.filter(
+			(row) =>
+				anchorsForDiagnostic(cwd, filePath, row, content).weak === markAnchor,
+		).length;
+	}
+	let named = 0;
+	for (const match of groupDispositions(own, cwd, filePath, content).values()) {
+		if (match.anchors.includes(markAnchor)) named++;
+	}
+	return named;
+}
+
 /** Reconcile a mark through the same apply/count/commit path as dispatch. */
 export function reconcileWidgetDisposition(
 	cwd: string,
@@ -569,7 +656,7 @@ export function reconcileWidgetDisposition(
 	//    identical line texts across a revision boundary are a coincidence, not
 	//    a finding's location — and hid a STOP-tier finding from the footer while
 	//    `lens_diagnostics mode=all` still listed it. A stale anchor now anchors
-	//    weak marks only, exactly as the cached reader has always done.
+	//    weak matched only, exactly as the cached reader has always done.
 	//  - F2: a cited anchor outside the project root on the identity axis, or one
 	//    this process cannot read, is refused outright — #5067's owner rule, which
 	//    `applyFindingPolicyByOwner` already fails closed. No mark of any kind is
@@ -599,28 +686,27 @@ export function reconcileWidgetDisposition(
 		citedMarks.set(anchor, decision);
 		return decision;
 	};
-	const active = new Set<WidgetDiagnostic>();
+	const matched = new Map<WidgetDiagnostic, DispositionMatch>();
+	const keep = (found: Map<WidgetDiagnostic, DispositionMatch>): void => {
+		for (const [row, match] of found) matched.set(row, match);
+	};
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			for (const d of applyDispositions(group, cwd, anchor, source)) {
-				active.add(d);
-			}
+			keep(groupDispositions(group, cwd, anchor, source));
 			continue;
 		}
 		const decision = citedAnchorMarks(anchor, group);
 		// A refused anchor feeds no bytes to the filter pass, and the ONE place
 		// that enforces the refusal is the lookup in `normalized` below: a
 		// refused group still runs the filter, so its rows keep the same
-		// `active` bookkeeping as any other group, and no disposition of any
+		// bookkeeping as any other group, and no disposition of any
 		// kind is looked up for them (a row the store held ONLY because a mark
 		// suppressed it is still retired — #3158 rule 3).
 		// Skipping the pass here instead was tried and is not the enforcement:
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
 		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		for (const d of applyDispositions(group, cwd, anchor, anchorContent)) {
-			active.add(d);
-		}
+		keep(groupDispositions(group, cwd, anchor, anchorContent));
 	}
 	const normalized: WidgetDiagnostic[] = current.flatMap((diagnostic) => {
 		const anchor = diagnostic.citedFile ?? target.filePath;
@@ -633,19 +719,10 @@ export function reconcileWidgetDisposition(
 				: decision.marks === "strict"
 					? decision.content
 					: "";
-		const { strict, weak } = anchorsForDiagnostic(
-			cwd,
-			anchor,
-			diagnostic,
-			anchorContent,
-		);
-		const entry = refused
-			? undefined
-			: (getDisposition(cwd, strict) ?? getDisposition(cwd, weak));
+		const entry = refused ? undefined : matched.get(diagnostic);
 		if (
-			!active.has(diagnostic) &&
-			(entry?.disposition === "false-positive" ||
-				entry?.disposition === "suppress")
+			entry?.disposition === "false-positive" ||
+			entry?.disposition === "suppress"
 		) {
 			// #3183: stamp the strict anchor's own SPAN so the row's lifetime can
 			// later ask the mark instead of the file's mtime. `anchorContent` is
@@ -687,9 +764,15 @@ export function reconcileWidgetDisposition(
 			anchorSpan: _anchorSpan,
 			...baseDiagnostic
 		} = diagnostic;
-		return entry?.disposition === "flagged"
-			? [{ ...baseDiagnostic, flagged: true }]
-			: [baseDiagnostic];
+		// `flagged` never drops a row, so no filter reports it: it is looked up
+		// on the row's own WEAK anchor, as `lens_diagnostics` does.
+		const flagged =
+			!refused &&
+			getDisposition(
+				cwd,
+				anchorsForDiagnostic(cwd, anchor, diagnostic, anchorContent).weak,
+			)?.disposition === "flagged";
+		return flagged ? [{ ...baseDiagnostic, flagged: true }] : [baseDiagnostic];
 	});
 	const rec = getOrCreate(target.filePath);
 	const writeIndex = admitWidgetDiagnosticsWrite(target.filePath);
@@ -817,6 +900,13 @@ export const WIDGET_STATE_VERSION = 3;
 /** Serializable snapshot of the per-file diagnostic state (#190). */
 export interface PersistedWidgetState {
 	version: number;
+	/**
+	 * #5967 round 3: true when every row was saved with its `rawMessage`.
+	 * Absent in an older snapshot, whose rows restore as `messageFlattened`.
+	 * Additive, so `WIDGET_STATE_VERSION` does not move and an older build
+	 * still reads a newer snapshot.
+	 */
+	rawMessages?: true;
 	sessionLanguages: string[];
 	files: Array<{
 		filePath: string;
@@ -851,6 +941,7 @@ export interface PersistedWidgetState {
 export function exportWidgetState(): PersistedWidgetState {
 	return {
 		version: WIDGET_STATE_VERSION,
+		rawMessages: true,
 		sessionLanguages: [...sessionLanguages],
 		files: [...files.values()].map((rec) => ({
 			filePath: rec.filePath,
@@ -891,6 +982,7 @@ export function exportWidgetState(): PersistedWidgetState {
 function migrateEntryStamps(
 	entries: WidgetDiagnostic[] | undefined,
 	recordTouchedAt: number,
+	flattened: boolean,
 ): WidgetDiagnostic[] {
 	return (entries ?? []).map((d) => {
 		// #2275: strip staleDeliveryCount and footerRetired alongside stale — a
@@ -912,9 +1004,13 @@ function migrateEntryStamps(
 			staleReason: _staleReason,
 			...rest
 		} = d;
-		return rest.observedAt == null
-			? { ...rest, observedAt: recordTouchedAt }
-			: rest;
+		const stamped =
+			rest.observedAt == null ? { ...rest, observedAt: recordTouchedAt } : rest;
+		// #5967 round 3: a row from a snapshot without the marker lost its raw
+		// text; one that carries `rawMessage` anyway kept it.
+		return flattened && stamped.rawMessage === undefined
+			? { ...stamped, messageFlattened: true as const }
+			: stamped;
 	});
 }
 
@@ -997,6 +1093,7 @@ export function importWidgetState(
 		const migratedAllDiagnostics = migrateEntryStamps(
 			f.allDiagnostics,
 			recordTouchedAt,
+			state.rawMessages !== true,
 		);
 		files.set(fileMapKey(f.filePath), {
 			filePath: f.filePath,
@@ -1011,7 +1108,11 @@ export function importWidgetState(
 					([, outcome]) => outcome?.success !== false,
 				),
 			),
-			diagnostics: migrateEntryStamps(f.diagnostics, recordTouchedAt),
+			diagnostics: migrateEntryStamps(
+				f.diagnostics,
+				recordTouchedAt,
+				state.rawMessages !== true,
+			),
 			allDiagnostics: migratedAllDiagnostics,
 			diagnosticCounts: countDiagnostics(migratedAllDiagnostics),
 			hasFinalDiagnosticsSnapshot:
@@ -1305,6 +1406,12 @@ function normalizeDiagnostics(
 			severity: d.severity ?? "info",
 			semantic: d.semantic,
 			message: toSingleLineMessage(d.message),
+			// A display transform never feeds identity: keep the runner's text
+			// where flattening changed it.
+			...(d.message !== undefined &&
+				d.message !== toSingleLineMessage(d.message) && {
+					rawMessage: d.message,
+				}),
 			line: d.line,
 			col: d.column,
 			rule,
@@ -2489,7 +2596,7 @@ export function incrementWidgetDependencyDriftDelivery(
  * `filePath` once its delivery cap is reached — by HIDING it from the
  * footer, not by dropping it.
  *
- * `RuntimeCoordinator.retireDemotedDriftBlocker` can delete its
+ * `BlockerLedger.retireDemotedDriftBlocker` can delete its
  * whole `_pendingInlineBlockers` record because that store backs exactly one
  * surface (the turn-end advisory text). This store does not: `allDiagnostics`
  * is also what `getFileDiagnosticSummaries` serves to `lens_diagnostics

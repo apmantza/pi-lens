@@ -811,6 +811,7 @@
 		"finding": [
 			"\"the marked finding's widget record is absent\"",
 			"\"the disposition anchor content could not be read\"",
+			"\"rows restored from an older snapshot keep only the flattened message, so a mark spelled from the first line of a multi-line finding cannot match them until the file is checked again\"",
 			"\"the marked file could not be read, so its suppressed rows fall back to the file-mtime retirement gate and the footer chip may under-count it\"",
 			"\"widget-store\"",
 			"`store-change listener threw: ${err instanceof Error ? err.message : String(err)}`",

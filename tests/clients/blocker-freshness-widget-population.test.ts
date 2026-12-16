@@ -98,12 +98,12 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		const consumer = path.join(dir, "consumer.ts");
 		fs.writeFileSync(consumer, "export const y = 1;\n");
 
-		// No RuntimeCoordinator.recordInlineBlockers call at all — this row only
+		// No BlockerLedger.recordInlineBlockers call at all — this row only
 		// exists because a cache hit replayed it into the widget store.
 		recordCacheServedBlocking(consumer, "cached blocking finding", Date.now());
 
 		const runtime = new RuntimeCoordinator();
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir, {
 			additionalEntries: widgetAdditionalEntries(),
@@ -197,7 +197,9 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 
 		const runtime = new RuntimeCoordinator();
 		// A live dispatch writes BOTH stores for the same verdict.
-		runtime.recordInlineBlockers(consumer, "🔴 live blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 live blocker", 1, [
+			"lsp",
+		]);
 		recordCacheServedBlocking(consumer, "live blocker", Date.now());
 		expect(
 			(getFileDiagnostics(consumer) ?? []).some((d) => isBlocking(d)),
@@ -214,7 +216,7 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		expect(counts.revalidated).toBe(1);
 
 		// Both stores must reflect the demotion. The inline blocker...
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 		// ...AND the widget row it was deduped against — the row a live TUI/footer
 		// render actually reads. Before the F1 fix this stayed `isBlocking: true`.
 		const widgetDiags = getFileDiagnostics(consumer) ?? [];
@@ -242,14 +244,16 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 live blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 live blocker", 1, [
+			"lsp",
+		]);
 		driftIntoFuture(dep);
 
 		// Turn 1: no widget row yet. The inline entry latches stale, permanently,
 		// per the #1631 one-way-latch contract.
 		const first = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(first.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 
 		// Turn 2: a cache-served row for the SAME file lands (e.g. a later
 		// workspace-diagnostics cache hit). `dep` is already drifted into the
@@ -294,7 +298,7 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		const runtime = new RuntimeCoordinator();
 		// An UNRELATED ast-grep finding on the same file — not LSP, not invalidated
 		// by import drift, and (per #1631 review F4) never demoted by this gate.
-		runtime.recordInlineBlockers(consumer, "🔴 hardcoded secret", 1, [
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 hardcoded secret", 1, [
 			"ast-grep",
 		]);
 		// The cache-served LSP row landed on the SAME file, with its own baseline.
@@ -312,7 +316,7 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		expect(counts.revalidated).toBe(1);
 
 		// The unrelated ast-grep blocker is untouched.
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 		// The widget's own LSP row demoted — the ghost does not reappear just
 		// because an unrelated blocker happens to share the file.
 		const widgetDiags = getFileDiagnostics(consumer) ?? [];
@@ -362,7 +366,7 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 
 		const runtime = new RuntimeCoordinator();
 		const baselineBytes = fs.readFileSync(consumer);
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			consumer,
 			"🔴 incomplete assertion",
 			1,
@@ -389,7 +393,7 @@ describe("blocker freshness sweep — widget-store population (#1790)", () => {
 		// Two rows, both demoted on their own axis — not one row standing in for both.
 		expect(counts.total).toBe(2);
 		expect(counts.revalidated).toBe(2);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 
 		const widgetDiags = getFileDiagnostics(consumer) ?? [];
 		expect(widgetDiags.some((d) => d.stale === true)).toBe(true);

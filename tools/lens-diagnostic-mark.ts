@@ -61,6 +61,7 @@ import { resolveLensToolName } from "../clients/tool-config.js";
 import { CONSTRAINED_JSON_SCHEMA_SAMPLING, readFilePath } from "./shared.js";
 import type { LineageHandle } from "../clients/session-scope.js";
 import {
+	countWidgetRowsNamedBy,
 	getFileDiagnostics,
 	type WidgetDiagnostic,
 } from "../clients/widget-state.js";
@@ -539,14 +540,36 @@ export function createLensDiagnosticMarkTool(
 							? "flagged to fix"
 							: "marked false-positive";
 			const reanchorSuffix = reanchorNote ? ` (${reanchorNote})` : "";
+			// #5967: a mark that names none of the findings pi-lens holds for the
+			// file does not answer "marked". It stays stored: it may name a
+			// finding pi-lens does not hold yet. The count comes from the filter
+			// every reader applies, so it agrees with the gate, and it counts the
+			// rows this mark names whatever other mark names them too (r2 F5). A
+			// suppress wrote its inline comment, which is the enforcement whatever
+			// the store matched. A flagged mark hides nothing by design, so when
+			// it names no row it says that it matched none (r2 F6).
+			const named =
+				disposition === "suppress"
+					? undefined
+					: countWidgetRowsNamedBy(
+							cwd,
+							normalizeMapKey(absPath),
+							anchor,
+							content,
+							disposition,
+						);
+			const where = `${path.relative(cwd, absPath)}:${verifiedLine}`;
+			const missed =
+				disposition === "flagged"
+					? "matched no finding pi-lens holds for this file"
+					: "hides none of the findings pi-lens holds for this file";
+			const text =
+				named === 0
+					? `${where} ${disposition} was recorded but ${missed}.${reanchorSuffix} Copy the line, message, rule and tool from lens_diagnostics and mark again.`
+					: `${where} ${verb}.${reanchorSuffix}`;
 			return {
-				content: [
-					{
-						type: "text" as const,
-						text: `${path.relative(cwd, absPath)}:${verifiedLine} ${verb}.${reanchorSuffix}`,
-					},
-				],
-				details: { anchor, disposition, line: verifiedLine },
+				content: [{ type: "text" as const, text }],
+				details: { anchor, disposition, line: verifiedLine, named },
 			};
 		},
 	};

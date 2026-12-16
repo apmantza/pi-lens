@@ -2800,13 +2800,13 @@ describe("parallel bash calls (#4137)", () => {
 	}
 
 	const blockerFiles = (runtime: RuntimeCoordinator) =>
-		runtime
+		runtime.blockers
 			.getInlineBlockersSnapshot()
 			.map((record) => path.basename(record.filePath));
 
 	/** The turn-end "Resolved" entries, by file; consuming them is the end state. */
 	const resolvedFiles = (runtime: RuntimeCoordinator) =>
-		runtime
+		runtime.blockers
 			.consumeResolvedBlockerFiles(() => false)
 			.files.map((entry) => path.basename(entry.filePath));
 
@@ -3122,7 +3122,7 @@ describe("parallel bash calls (#4137)", () => {
 		await handleToolResult(resultDeps(runtime, opaqueCommand(), "opaque"));
 		expect(await dispatchLog()).toEqual([["par-a.ts", true]]);
 		expect(
-			runtime
+			runtime.blockers
 				.getInlineBlockersSnapshot()
 				.map((record) => path.basename(record.filePath)),
 		).toEqual(["par-a.ts"]);
@@ -3195,7 +3195,7 @@ describe("parallel bash calls (#4137)", () => {
 		]);
 		expect(JSON.stringify(result)).toContain("STOP");
 		expect(
-			runtime
+			runtime.blockers
 				.getInlineBlockersSnapshot()
 				.map((record) => path.basename(record.filePath)),
 		).toEqual(["par-a.ts"]);
@@ -3350,7 +3350,7 @@ describe("parallel bash calls (#4137)", () => {
 			["par-a.ts", false],
 		]);
 		expect(blockerFiles(runtime)).toEqual([]);
-		expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+		expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 	});
 
 	// #4484: the same changed bytes, but the opaque run's own observation

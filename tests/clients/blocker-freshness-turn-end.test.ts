@@ -193,7 +193,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 				env.tmpDir,
 				"fresh-session",
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				consumer,
 				"🔴 L1 No exported member 'gitEnv' on './worktree.js'",
 				1,
@@ -261,7 +261,9 @@ describe("turn-end blocker freshness (#1631)", () => {
 				env.tmpDir,
 				"keep-session",
 			);
-			runtime.recordInlineBlockers(consumer, "🔴 a real blocker", 1, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(consumer, "🔴 a real blocker", 1, [
+				"lsp",
+			]);
 			// Pin the dependency in the past so it cannot read as drifted.
 			const past = new Date(Date.now() - 60_000);
 			fs.utimesSync(dep, past, past);

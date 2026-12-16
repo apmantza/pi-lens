@@ -5,7 +5,7 @@
  * #1664 wired `demotePastEofDiagnostics` into every surface that renders a
  * `WidgetDiagnostic` — widget-state, `lens_diagnostics` (`mode=all`/`full`),
  * and the TUI blocking-render loop. It deliberately deferred one surface:
- * `RuntimeCoordinator`'s `_pendingInlineBlockers` map (the "Unresolved from
+ * `BlockerLedger`'s `_pendingInlineBlockers` map (the "Unresolved from
  * this turn" blocker re-served at `turn_end`, `clients/runtime-turn.ts`).
  * That store's records (`InlineBlockerRecord`) never carried a `WidgetDiagnostic`
  * — just a rendered `summary` string — so the shared gate had nothing to run
@@ -45,6 +45,7 @@ import {
 	resyncDocumentOnPastEof,
 	type LineCountCache,
 } from "./diagnostic-line-freshness.js";
+import type { BlockerLedger } from "./blocker-ledger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 
 /** Per-turn result of the past-EOF sweep over the cached inline blockers. */
@@ -124,9 +125,9 @@ export function sweepInlineBlockerPastEof(
 	};
 	const resync = options?.resync ?? resyncDocumentOnPastEof;
 
-	let entries: ReturnType<RuntimeCoordinator["getInlineBlockersSnapshot"]>;
+	let entries: ReturnType<BlockerLedger["getInlineBlockersSnapshot"]>;
 	try {
-		entries = runtime.getInlineBlockersSnapshot({
+		entries = runtime.blockers.getInlineBlockersSnapshot({
 			sessionId: options?.sessionId,
 		});
 	} catch {
@@ -180,7 +181,7 @@ export function sweepInlineBlockerPastEof(
 						.filter((line): line is number => typeof line === "number"),
 				);
 			}
-			const transitioned = runtime.setInlineBlockerPastEofStale(
+			const transitioned = runtime.blockers.setInlineBlockerPastEofStale(
 				entry.filePath,
 				isPastEof,
 			);

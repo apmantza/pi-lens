@@ -4408,7 +4408,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 						tmpDir,
 					);
 
-					if (suppress) runtime.applyInlineBlockerPolicyVerdicts([filePath]);
+					if (suppress)
+						runtime.blockers.applyInlineBlockerPolicyVerdicts([filePath]);
 					// The fix: no blocker left, but no whole-file verdict either (a
 					// server went unconfirmed), so `fileVerdictComplete` is absent.
 					await write(filePath, {
@@ -4830,8 +4831,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6268,8 +6271,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 				setTelemetryIdentity: () => {},
 				updateGitGuardStatus: () => {},
 				appendCascadeResult: () => {},
-				recordInlineBlockers: () => {},
-				clearInlineBlockers: () => {},
+				blockers: {
+					recordInlineBlockers: () => {},
+					clearInlineBlockers: () => {},
+				},
 				// #3506 r1 F8: the handler's session capture; this runtime never resets.
 				captureSessionGeneration: () => ({
 					guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6358,8 +6363,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6432,8 +6439,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6503,8 +6512,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6594,8 +6605,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6681,8 +6694,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6820,8 +6835,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6903,8 +6920,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -7107,8 +7126,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -7346,7 +7367,7 @@ describe("#3246 inline blocker provenance", () => {
 				// biome-ignore lint/suspicious/noExplicitAny: partial dep surface.
 			} as any);
 
-			const record = runtime.getInlineBlockersSnapshot()[0];
+			const record = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(record?.summary).toContain("eval() is banned");
 			expect(record?.diagnostics).toEqual([blocker]);
 		} finally {

@@ -814,7 +814,7 @@ describe("which calls pay for git status (#4732)", () => {
 		};
 		// As a blocked earlier dispatch of seed.ts leaves the gate: the
 		// in-memory entry, and the saved record written from it.
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			seed(),
 			"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 			runtime.nextWriteIndex(),
@@ -840,7 +840,7 @@ describe("which calls pay for git status (#4732)", () => {
 		expect(
 			await phaseRowsSince(offset, "dispatch_adopted_root_allowlist"),
 		).toEqual([]);
-		expect(runtime.hasInlineBlocker(seed())).toBe(false);
+		expect(runtime.blockers.hasInlineBlocker(seed())).toBe(false);
 		expect(await commitBlocked()).toBe(false);
 	});
 
