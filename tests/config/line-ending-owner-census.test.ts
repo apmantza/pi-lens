@@ -248,7 +248,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/fix-worklog.ts regex x1": CONFIG,
 	"clients/generated-artifacts.ts number x1":
 		"measures mean line length in one pass: a CR adds no length and no position leaves the pass, so a lone CR is not a break there",
-	"clients/git-tracked-ignore.ts regex x2": OUTPUT,
 	"clients/govulncheck-client.ts regex x1": OUTPUT,
 	"clients/hashline-anchor.ts number x2":
 		"a rotate and a shift of 13 in the xxHash32 port, not a carriage return",

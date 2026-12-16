@@ -358,7 +358,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		silent: 3,
 		sites: "0056526d43cf3006",
 		reason: PRE_RULE,
-	}, // :455, :644, :1022 (#5983 removed the parse-to-empty readers; r2 re-pins the identity, count unchanged)
+	}, // :449, :637, :1015
 	"clients/diagnostic-line-freshness.ts": {
 		silent: 5,
 		sites: "fd4a4271e3b5081a",

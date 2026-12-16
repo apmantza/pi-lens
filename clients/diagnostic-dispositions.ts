@@ -344,20 +344,21 @@ function statePath(cwd: string): string {
 	);
 }
 
-// mtime+size-keyed memoization: applyDispositions runs on EVERY per-edit
-// dispatch (hot path), so re-parsing this JSON file on every call is wasted
-// work once a project accumulates any real number of dispositions. Keyed on
-// (path, mtimeMs, ctimeMs, size) rather than just path so an external
-// edit/write is still picked up, and a chmod (which moves ctime and nothing
-// else) is too: a store made unreadable, or repaired, is re-read instead of
-// served from a verdict about its old permissions (#5983); `missing` caches
-// the "no state file yet" case too (very common — most files never get a
-// disposition) until a write actually creates one.
+// Memoized because applyDispositions runs on every per-edit dispatch (hot
+// path), so re-parsing this JSON file on each call is wasted work once a
+// project has any real number of dispositions. Keyed on (path, mtimeMs,
+// ctimeMs, mode, size) so an external write is still picked up, and so is a
+// chmod: a store made unreadable, or repaired, is re-read instead of served
+// from a verdict about its old permissions (#5983). Two chmods can share a
+// ctime tick, so the mode itself is part of the key. `missing` caches the
+// "no state file yet" case too (most files never get a disposition) until a
+// write creates one.
 interface StateCache {
 	path: string;
 	missing: boolean;
 	mtimeMs: number;
 	ctimeMs: number;
+	mode: number;
 	size: number;
 	state: DispositionStateFile;
 	// The fault this entry's empty state stands for, or null. Kept so a hit
@@ -376,7 +377,7 @@ const DISPOSITION_LOCK_RETRY_MS = 10;
 
 let beforeDispositionCommitForTests: (() => void) | null = null;
 let beforeDispositionCacheRefreshForTests: (() => void) | null = null;
-let dispositionStatSync: typeof fs.statSync = fs.statSync;
+let dispositionStatSync: (file: string) => fs.Stats = fs.statSync;
 
 /** Test seam after the caller's cached read and before commit lock acquisition. */
 export function _setBeforeDispositionCommitForTests(
@@ -393,7 +394,7 @@ export function _setBeforeDispositionCacheRefreshForTests(
 }
 
 export function _setDispositionStatForTests(
-	statSync: typeof fs.statSync | null,
+	statSync: typeof dispositionStatSync | null,
 ): void {
 	dispositionStatSync = statSync ?? fs.statSync;
 }
@@ -476,6 +477,7 @@ function readState(cwd: string): DispositionStateFile {
 			missing: true,
 			mtimeMs: -1,
 			ctimeMs: -1,
+			mode: -1,
 			size: -1,
 			state: empty,
 			fault,
@@ -488,6 +490,7 @@ function readState(cwd: string): DispositionStateFile {
 		!stateCache.missing &&
 		stateCache.mtimeMs === stat.mtimeMs &&
 		stateCache.ctimeMs === stat.ctimeMs &&
+		stateCache.mode === stat.mode &&
 		stateCache.size === stat.size
 	) {
 		return servedFromCache(stateCache, p);
@@ -497,8 +500,8 @@ function readState(cwd: string): DispositionStateFile {
 	// have hidden are shown, and the next commit refuses to overwrite it rather
 	// than publish one mark over a store that "was empty". Caching that empty
 	// state against this stat is not a trap: a rewrite changes mtime/size and a
-	// permission repair changes ctime, either of which invalidates it on the
-	// next readState call.
+	// permission repair changes ctime or mode, either of which invalidates it on
+	// the next readState call.
 	let fault: StoreFault | null = null;
 	const state = readDurableStore(p, STATE_SHAPE, (err) => {
 		fault = { kind: err.fault, cause: err.cause };
@@ -508,6 +511,7 @@ function readState(cwd: string): DispositionStateFile {
 		missing: false,
 		mtimeMs: stat.mtimeMs,
 		ctimeMs: stat.ctimeMs,
+		mode: stat.mode,
 		size: stat.size,
 		state,
 		fault,
@@ -548,6 +552,7 @@ function refreshStateCache(p: string, state: DispositionStateFile): void {
 		missing: false,
 		mtimeMs: stat.mtimeMs,
 		ctimeMs: stat.ctimeMs,
+		mode: stat.mode,
 		size: stat.size,
 		state,
 		fault: null,

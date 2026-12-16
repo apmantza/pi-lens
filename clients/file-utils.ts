@@ -881,7 +881,7 @@ export function isPiLensInternalPath(
  * Directories to exclude from all scans (build outputs, dependencies, caches).
  * Used consistently across all scanners to avoid noise from generated files.
  */
-export const EXCLUDED_DIRS = [
+export const EXCLUDED_DIRS: readonly string[] = [
 	"node_modules",
 	".git",
 	"dist",
@@ -1952,10 +1952,18 @@ function globToRegExp(glob: string): RegExp {
 	return new RegExp(`^${escaped}$`, "i");
 }
 
-/**
- * Match directory name against exclusion patterns.
- * Supports exact names and lightweight glob patterns (for example `*.dSYM`).
- */
+// Git checks every directory segment, even under project-ignored trees.
+const DIR_WILDCARD = /[*?]/;
+const EXCLUDED_DIR_NAMES: ReadonlySet<string> = new Set(
+	EXCLUDED_DIRS.filter((name) => !DIR_WILDCARD.test(name)).map((name) =>
+		name.toLowerCase(),
+	),
+);
+const EXCLUDED_DIR_GLOBS = EXCLUDED_DIRS.flatMap((name) =>
+	DIR_WILDCARD.test(name) ? [globToRegExp(name)] : [],
+);
+
+/** Match built-in and caller-supplied directory names and globs. */
 export function isExcludedDirName(
 	dirName: string,
 	extraPatterns: string[] = [],
@@ -1963,18 +1971,20 @@ export function isExcludedDirName(
 	const candidate = dirName.trim();
 	if (!candidate) return false;
 
-	const patterns = [...EXCLUDED_DIRS, ...extraPatterns]
-		.map((p) => p.trim())
-		.filter((p) => p.length > 0);
 	const candidateLower = candidate.toLowerCase();
+	if (EXCLUDED_DIR_NAMES.has(candidateLower)) return true;
+	for (const glob of EXCLUDED_DIR_GLOBS) {
+		if (glob.test(candidate)) return true;
+	}
 
-	for (const pattern of patterns) {
-		const patLower = pattern.toLowerCase();
-		if (!patLower.includes("*") && !patLower.includes("?")) {
-			if (candidateLower === patLower) return true;
-			continue;
-		}
-		if (globToRegExp(pattern).test(candidate)) return true;
+	for (const raw of extraPatterns) {
+		const pattern = raw.trim();
+		if (
+			DIR_WILDCARD.test(pattern)
+				? globToRegExp(pattern).test(candidate)
+				: pattern.toLowerCase() === candidateLower
+		)
+			return true;
 	}
 
 	return false;
