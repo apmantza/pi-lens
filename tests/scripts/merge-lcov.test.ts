@@ -256,27 +256,28 @@ describe("merge-lcov (#6266)", () => {
 			["a bad BRDA", "SF:a.ts\nBRDA:1,0,1\nend_of_record\n", /bad BRDA/],
 			["an FNDA for no FN", "SF:a.ts\nFNDA:1,f\nend_of_record\n", /bad FNDA/],
 			["an unclosed record", "SF:a.ts\nDA:1,1\n", /not closed/],
-			// Recurrence (#6266 F8, F13): `Number()` read an empty field as 0 and
-			// `0x10` as 16, so a truncated record became a valid uncovered line.
-			["an empty DA line", "SF:a.ts\nDA:,3\nend_of_record\n", /bad DA/],
-			["an empty DA hit count", "SF:a.ts\nDA:5,\nend_of_record\n", /bad DA/],
-			["a negative DA count", "SF:a.ts\nDA:-4,1\nend_of_record\n", /bad DA/],
-			["a hex DA line", "SF:a.ts\nDA:0x10,1\nend_of_record\n", /bad DA/],
-			["an exponent DA line", "SF:a.ts\nDA:1e1,1\nend_of_record\n", /bad DA/],
-			[
-				"an empty BRDA count",
-				"SF:a.ts\nBRDA:1,0,0,\nend_of_record\n",
-				/bad BRDA/,
-			],
-			["an empty FN line", "SF:a.ts\nFN:,f\nend_of_record\n", /bad FN /],
-			[
-				"a negative FNDA count",
-				"SF:a.ts\nFN:1,f\nFNDA:-1,f\nend_of_record\n",
-				/bad FNDA/,
-			],
 			["a line outside a record", "DA:1,1\n", /outside a record/],
 		])("refuses %s", (_name, text, message) => {
 			expect(() => parseLcov(text, "r")).toThrow(message);
+		});
+
+		// Recurrence (#6266 F8, F13): `Number()` read an empty field as 0 and `0x10`
+		// as 16, so a truncated record became a valid uncovered line.
+		it("refuses a number that is empty, hex, exponent or negative", () => {
+			for (const [body, message] of [
+				["DA:,3", /bad DA/],
+				["DA:5,", /bad DA/],
+				["DA:-4,1", /bad DA/],
+				["DA:0x10,1", /bad DA/],
+				["DA:1e1,1", /bad DA/],
+				["BRDA:1,0,0,", /bad BRDA/],
+				["FN:,f", /bad FN /],
+				["FN:1,f\nFNDA:-1,f", /bad FNDA/],
+			] as const)
+				expect(
+					() => parseLcov(`SF:a.ts\n${body}\nend_of_record\n`, "r"),
+					body,
+				).toThrow(message);
 		});
 	});
 
