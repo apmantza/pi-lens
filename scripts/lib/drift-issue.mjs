@@ -73,8 +73,11 @@ export function findDriftTrackingIssue(issues, title = DRIFT_ISSUE_TITLE) {
  * run. `gh` is injected so the GitHub API boundary remains the only mock
  * point in callers and tests.
  *
- * @param {{title: string, label: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, gh: (args: string[]) => string}} options
- * @returns {{action: "created" | "updated" | "closed" | "no-action", issueNumber?: number}}
+ * `unchangedMarker` (#6238): when the open tracker's body already carries that
+ * exact string, the notice was filed for this same state; nothing is written.
+ *
+ * @param {{title: string, label: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, unchangedMarker?: string, gh: (args: string[]) => string}} options
+ * @returns {{action: "created" | "updated" | "unchanged" | "closed" | "no-action", issueNumber?: number}}
  */
 export function upsertTrackingIssue(options) {
 	const {
@@ -85,6 +88,7 @@ export function upsertTrackingIssue(options) {
 		closeWhenClean = false,
 		comment,
 		closeComment = "Tracking check is clean again — self-resolved, closing.",
+		unchangedMarker,
 		gh,
 	} = options;
 	const existing = findDriftTrackingIssue(
@@ -99,7 +103,7 @@ export function upsertTrackingIssue(options) {
 				"--search",
 				`${title} in:title`,
 				"--json",
-				"number,title",
+				unchangedMarker ? "number,title,body" : "number,title",
 				"--limit",
 				"100",
 			]),
@@ -123,6 +127,11 @@ export function upsertTrackingIssue(options) {
 			);
 		})();
 	if (existing) {
+		if (
+			unchangedMarker &&
+			String(existing.body ?? "").includes(unchangedMarker)
+		)
+			return { action: "unchanged", issueNumber: existing.number };
 		gh(["issue", "edit", String(existing.number), "--body-file", bodyFile]);
 		if (comment) {
 			gh(["issue", "comment", String(existing.number), "--body", comment]);

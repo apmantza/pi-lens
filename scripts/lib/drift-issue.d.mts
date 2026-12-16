@@ -28,8 +28,9 @@ export function upsertTrackingIssue(options: {
 	closeWhenClean?: boolean;
 	comment?: string;
 	closeComment?: string;
+	unchangedMarker?: string;
 	gh: (args: string[]) => string;
 }): {
-	action: "created" | "updated" | "closed" | "no-action";
+	action: "created" | "updated" | "unchanged" | "closed" | "no-action";
 	issueNumber?: number;
 };

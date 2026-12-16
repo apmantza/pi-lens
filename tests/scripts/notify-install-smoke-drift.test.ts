@@ -178,8 +178,12 @@ function stubGh(
 	return { binDir, logFile };
 }
 
-function runReal(binDir: string, env: Record<string, string>) {
-	return execFileSync(process.execPath, [CLI], {
+function runReal(
+	binDir: string,
+	env: Record<string, string>,
+	args: string[] = [],
+) {
+	return execFileSync(process.execPath, [CLI, ...args], {
 		env: { ...process.env, PATH: `${binDir}:${process.env.PATH}`, ...env },
 		encoding: "utf-8",
 	});
@@ -364,5 +368,338 @@ describe("notify-install-smoke-drift.mjs against a real (stubbed) gh — round-2
 				(c) => c[0] === "issue" && (c[1] === "close" || c[1] === "create"),
 			),
 		).toBe(false);
+	});
+});
+
+// ── Scheduled-run mode (#6238) ──────────────────────────────────────────────
+//
+// Recurrence: install-smoke.yml's scheduled run went red 7 times in 15 nights
+// (2026-11-30 to 2026-12-15) because macOS legs were `cancelled` with no step
+// run, and nothing reported it: the notifier read a cancelled mix as "no
+// action". `--run` judges the run's JOB table instead. Every case runs the real
+// CLI against a stub `gh` and reads back which `gh` calls it made.
+
+type StubJob = {
+	name: string;
+	conclusion: string | null;
+	steps: number;
+	labels: string[];
+};
+
+const job = (
+	name: string,
+	conclusion: string | null,
+	steps = 5,
+	labels = ["ubuntu-latest"],
+): StubJob => ({ name, conclusion, steps, labels });
+const ok = (name: string) => job(name, "success");
+// What GitHub reports for a macOS leg that never got a runner (runs
+// 48655387993, 49426636794): cancelled, zero steps.
+const unacquired = (name: string) =>
+	job(name, "cancelled", 0, ["macos-latest"]);
+
+const RED_TRACKER_TITLE =
+	"install-smoke: a scheduled job failed or was cancelled";
+
+type RunStub = {
+	jobs?: StubJob[];
+	issues?: Array<{ number: number; title: string; body: string }>;
+	failApi?: boolean;
+	failRerun?: boolean;
+};
+
+function stubRunGh(root: string, cfg: RunStub) {
+	const binDir = path.join(root, "bin");
+	fs.mkdirSync(binDir);
+	const logFile = path.join(root, "gh-calls.jsonl");
+	fs.writeFileSync(logFile, "");
+	const cfgFile = path.join(root, "gh-config.json");
+	fs.writeFileSync(cfgFile, JSON.stringify(cfg));
+	fs.writeFileSync(
+		path.join(binDir, "gh"),
+		[
+			"#!/usr/bin/env node",
+			`const fs = require("fs");`,
+			`const cfg = JSON.parse(fs.readFileSync(${JSON.stringify(cfgFile)}, "utf8"));`,
+			`const args = process.argv.slice(2);`,
+			`const at = args.indexOf("--body-file");`,
+			`const body = at >= 0 ? fs.readFileSync(args[at + 1], "utf8") : undefined;`,
+			`fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, body }) + "\\n");`,
+			`if (args[0] === "api") {`,
+			`  if (cfg.failApi) { console.error("HTTP 502"); process.exit(1); }`,
+			`  console.log((cfg.jobs ?? []).map((j) => JSON.stringify(j)).join("\\n"));`,
+			`} else if (args[0] === "run") {`,
+			`  if (cfg.failRerun) { console.error("HTTP 403"); process.exit(1); }`,
+			`  console.log("ok");`,
+			`} else if (args[0] === "issue" && args[1] === "list") {`,
+			`  console.log(JSON.stringify(cfg.issues ?? []));`,
+			`} else console.log("ok");`,
+			"",
+		].join("\n"),
+		{ mode: 0o755 },
+	);
+	return { binDir, logFile };
+}
+
+type RunOutcome = {
+	status: number;
+	stdout: string;
+	stderr: string;
+	calls: Array<{ args: string[]; body?: string }>;
+};
+
+/** Runs `--run` through the one real-CLI helper above and reads the gh log. */
+function runScheduled(
+	cfg: RunStub,
+	opts: {
+		attempt?: number;
+		conclusion?: string;
+		started?: string;
+		run?: string;
+		extra?: string[];
+	} = {},
+): RunOutcome {
+	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-run-gh-"));
+	tempDirs.push(root);
+	const { binDir, logFile } = stubRunGh(root, cfg);
+	const argv = [
+		"--run",
+		opts.run ?? "49426636794",
+		"--attempt",
+		String(opts.attempt ?? 1),
+		"--conclusion",
+		opts.conclusion ?? "failure",
+		"--started",
+		opts.started ?? "2026-12-15T00:11:00Z",
+		...(opts.extra ?? []),
+	];
+	let status = 0;
+	let stdout = "";
+	let stderr = "";
+	try {
+		stdout = runReal(
+			binDir,
+			{ GITHUB_REPOSITORY: "apmantza/pi-lens", TMPDIR: root },
+			argv,
+		);
+	} catch (e) {
+		const err = e as { status: number; stdout: string; stderr: string };
+		status = err.status;
+		stdout = String(err.stdout);
+		stderr = String(err.stderr);
+	}
+	const calls = readGhCalls(logFile) as unknown as RunOutcome["calls"];
+	return { status, stdout, stderr, calls };
+}
+
+function verbs(calls: RunOutcome["calls"]): string[] {
+	return calls
+		.map((c) => c.args.slice(0, 2).join(" "))
+		.filter((v) => v !== "api --paginate" && v !== "issue list");
+}
+
+const NONE: string[] = [];
+
+describe("notify-install-smoke-drift.mjs --run (#6238)", () => {
+	// The full job-conclusion table is pinned over decideRunAction in
+	// tests/scripts/install-smoke-drift.test.ts; these rows prove the CLI wires
+	// each action to the right gh writes. (jobs, attempt, run conclusion) -> the
+	// gh WRITES the run must make.
+	it.each([
+		["every job success, no tracker", [ok("a"), ok("b")], 1, "success", NONE],
+		[
+			"a cancelled-only mix, a macOS leg that never got a runner, attempt 1 -> one rerun, no notice",
+			[ok("a"), unacquired("macos-latest · npm")],
+			1,
+			"failure",
+			["run rerun"],
+		],
+		[
+			"the same cancelled-only mix on attempt 2 files the tracker (the mix the old table ignored)",
+			[ok("a"), unacquired("macos-latest · npm")],
+			2,
+			"failure",
+			["issue create"],
+		],
+		[
+			"a real failure next to an unacquired macOS leg: no rerun, one notice",
+			[job("b", "failure"), unacquired("macos-latest · npm")],
+			1,
+			"failure",
+			["issue create"],
+		],
+	] as const)("%s", (_label, jobs, attempt, conclusion, writes) => {
+		const out = runScheduled({ jobs: [...jobs] }, { attempt, conclusion });
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(writes);
+	});
+
+	// Gate fails closed: a conclusion the notifier does not recognise is red,
+	// never success. Recurrence: an enumerated-bad gate (principles 1, gates).
+	it("every unrecognised job conclusion is a red row in the filed body", () => {
+		const odd = [
+			"timed_out",
+			"startup_failure",
+			"action_required",
+			"stale",
+			"",
+		];
+		const out = runScheduled({
+			jobs: [
+				ok("a"),
+				...odd.map((c) => job("odd-" + (c || "empty"), c)),
+				job("odd-null", null),
+			],
+		});
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		const body = out.calls.find((c) => c.args[1] === "create")?.body;
+		for (const c of odd)
+			expect(body).toContain("| odd-" + (c || "empty") + " |");
+		expect(body).toContain("| odd-null | null |");
+	});
+
+	it("names the failing job SET in the filed body, not only one job", () => {
+		const out = runScheduled(
+			{
+				jobs: [
+					ok("a"),
+					unacquired("macos-latest · npm"),
+					unacquired("macos-latest · yarn"),
+					job("pi-load · ubuntu-latest · curl", "failure"),
+				],
+			},
+			{ attempt: 2 },
+		);
+		const create = out.calls.find((c) => c.args[1] === "create");
+		expect(create?.args).toContain(RED_TRACKER_TITLE);
+		expect(create?.body).toContain(
+			"| macos-latest · npm | cancelled, no runner",
+		);
+		expect(create?.body).toContain(
+			"| macos-latest · yarn | cancelled, no runner",
+		);
+		expect(create?.body).toContain(
+			"| pi-load · ubuntu-latest · curl | failure |",
+		);
+		expect(create?.body).toContain("/actions/runs/49426636794");
+		expect(create?.body).toContain("day=2026-12-15");
+	});
+
+	it("a clean run closes an open tracker", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), job("lsp", "skipped")],
+				issues: [{ number: 77, title: RED_TRACKER_TITLE, body: "old" }],
+			},
+			{ conclusion: "success" },
+		);
+		expect(verbs(out.calls)).toEqual(["issue close"]);
+		expect(out.stdout).toContain("closed tracking issue #77");
+	});
+
+	// Recurrence: a clean run that closed a tracker a cancelled run had opened
+	// (round-2 review F1 on the step table); the job table must not close on a
+	// cancelled leg either.
+	it("a run with a cancelled leg never closes an open tracker", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), unacquired("macos-latest · npm")],
+				issues: [{ number: 77, title: RED_TRACKER_TITLE, body: "old" }],
+			},
+			{ attempt: 2 },
+		);
+		expect(verbs(out.calls)).not.toContain("issue close");
+		expect(verbs(out.calls)).toEqual(["issue edit", "issue comment"]);
+	});
+
+	// One notice per distinct red set per day.
+	describe("one notice per distinct red set per day", () => {
+		const red = [
+			ok("a"),
+			unacquired("macos-latest · npm"),
+			job("b", "failure"),
+		];
+		const filed = (jobs: StubJob[], started: string) => {
+			const out = runScheduled({ jobs }, { attempt: 2, started });
+			return out.calls.find((c) => c.args[1] === "create")?.body as string;
+		};
+
+		it("the same set on the same day writes nothing", () => {
+			const body = filed(red, "2026-12-15T00:11:00Z");
+			const out = runScheduled(
+				{ jobs: red, issues: [{ number: 9, title: RED_TRACKER_TITLE, body }] },
+				{ attempt: 2, started: "2026-12-15T09:00:00Z" },
+			);
+			expect(verbs(out.calls)).toEqual(NONE);
+			expect(out.stdout).toContain("tracking issue unchanged #9");
+		});
+
+		it("the same set listed in another order is the same set", () => {
+			const body = filed(red, "2026-12-15T00:11:00Z");
+			const out = runScheduled(
+				{
+					jobs: [...red].reverse(),
+					issues: [{ number: 9, title: RED_TRACKER_TITLE, body }],
+				},
+				{ attempt: 2, started: "2026-12-15T09:00:00Z" },
+			);
+			expect(verbs(out.calls)).toEqual(NONE);
+		});
+
+		it("the same set on the next day refreshes it (edit + comment, no second issue)", () => {
+			const body = filed(red, "2026-12-15T00:11:00Z");
+			const out = runScheduled(
+				{ jobs: red, issues: [{ number: 9, title: RED_TRACKER_TITLE, body }] },
+				{ attempt: 2, started: "2026-12-16T00:11:00Z" },
+			);
+			expect(verbs(out.calls)).toEqual(["issue edit", "issue comment"]);
+		});
+
+		it("a different set on the same day refreshes it", () => {
+			const body = filed(red, "2026-12-15T00:11:00Z");
+			const out = runScheduled(
+				{
+					jobs: [...red, job("c", "failure")],
+					issues: [{ number: 9, title: RED_TRACKER_TITLE, body }],
+				},
+				{ attempt: 2, started: "2026-12-15T09:00:00Z" },
+			);
+			expect(verbs(out.calls)).toEqual(["issue edit", "issue comment"]);
+		});
+	});
+
+	// A timeout, abort or error is a transition: a rerun that never started
+	// must not swallow the notice, because no attempt 2 will exist to report.
+	it("a failed rerun files the notice instead of swallowing it", () => {
+		const out = runScheduled({
+			jobs: [ok("a"), unacquired("macos-latest · npm")],
+			failRerun: true,
+		});
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(["run rerun", "issue create"]);
+	});
+
+	it("an unreadable run is an error exit with no issue write", () => {
+		const out = runScheduled({ failApi: true });
+		expect(out.status).toBe(1);
+		expect(out.stderr).toContain("::error::");
+		expect(verbs(out.calls)).toEqual(NONE);
+	});
+
+	it("refuses a non-numeric run id before any gh call", () => {
+		const out = runScheduled({ jobs: [ok("a")] }, { run: "abc" });
+		expect(out.status).toBe(1);
+		expect(out.stderr).toContain("--run needs a numeric run id");
+		expect(out.calls).toEqual([]);
+	});
+
+	it("--dry-run reports the action and writes nothing", () => {
+		const out = runScheduled(
+			{ jobs: [ok("a"), unacquired("macos-latest · npm")] },
+			{ extra: ["--dry-run"] },
+		);
+		expect(out.status).toBe(0);
+		expect(out.stdout).toContain("action=retry");
+		expect(verbs(out.calls)).toEqual(NONE);
 	});
 });

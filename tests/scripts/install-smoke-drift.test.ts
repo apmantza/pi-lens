@@ -3,6 +3,9 @@ import {
 	buildInstallSmokeDriftBody,
 	buildInstallSmokeDriftComment,
 	decideAction,
+	decideRunAction,
+	redJobs,
+	redSetMarker,
 	firstFailingStep,
 	hasDrift,
 	isCleanRun,
@@ -171,6 +174,178 @@ describe("buildInstallSmokeDriftComment (#2613)", () => {
 	it("names the installed version and failing step", () => {
 		expect(buildInstallSmokeDriftComment(failingReport)).toBe(
 			"Still failing: installed 0.86.0, failing step: build:dist.",
+		);
+	});
+});
+
+// ── Scheduled-run job table (#6238) ─────────────────────────────────────────
+//
+// Recurrence: 7 of 15 scheduled install-smoke runs (2026-11-30 to 2026-12-15)
+// were red because macOS legs were `cancelled` with no step run, and the step
+// table above reads a cancelled-only mix as "no action", so nobody was told.
+// The job table admits a short list of known-good conclusions and refuses
+// everything else.
+
+const j = (
+	name: string,
+	conclusion: string | null,
+	steps = 5,
+	labels: string[] = ["ubuntu-latest"],
+) => ({ name, conclusion, steps, labels });
+const macUnacquired = (name: string) =>
+	j(name, "cancelled", 0, ["macos-latest"]);
+
+describe("decideRunAction: the scheduled-run outcome table (#6238)", () => {
+	it.each([
+		[
+			"every job success",
+			[j("a", "success"), j("b", "success")],
+			1,
+			"success",
+			"close-if-open",
+		],
+		[
+			"success + skipped (an `if:` skip is ordinary)",
+			[j("a", "success"), j("lsp", "skipped")],
+			1,
+			"success",
+			"close-if-open",
+		],
+		[
+			"one failure",
+			[j("a", "success"), j("b", "failure")],
+			1,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"cancelled-only: an unacquired macOS leg, attempt 1 -> the one retry",
+			[j("a", "success"), macUnacquired("m")],
+			1,
+			"failure",
+			"retry",
+		],
+		[
+			"cancelled-only: several unacquired macOS legs, attempt 1 -> the one retry",
+			[macUnacquired("m1"), macUnacquired("m2"), j("a", "success")],
+			1,
+			"failure",
+			"retry",
+		],
+		[
+			"cancelled-only, attempt 2 -> notice (the mix the old table ignored)",
+			[j("a", "success"), macUnacquired("m")],
+			2,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"cancelled-only, attempt 3 -> notice (a retry is never issued past attempt 1)",
+			[j("a", "success"), macUnacquired("m")],
+			3,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"a macOS leg cancelled after it started is not a shortage",
+			[j("a", "success"), j("m", "cancelled", 3, ["macos-latest"])],
+			1,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"an unacquired ubuntu leg is outside the macOS-only retry",
+			[j("a", "success"), j("u", "cancelled", 0)],
+			1,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"a failure beside an unacquired macOS leg is never rerun",
+			[j("f", "failure"), macUnacquired("m")],
+			1,
+			"failure",
+			"file-or-refresh",
+		],
+		[
+			"all jobs success but the run is not success: red",
+			[j("a", "success")],
+			1,
+			"failure",
+			"file-or-refresh",
+		],
+		["no job at all: red", [], 1, "failure", "file-or-refresh"],
+		[
+			"only skipped jobs: red",
+			[j("a", "skipped")],
+			1,
+			"success",
+			"file-or-refresh",
+		],
+		[
+			"a missing run conclusion with green jobs: red",
+			[j("a", "success")],
+			1,
+			undefined,
+			"file-or-refresh",
+		],
+	] as const)("%s -> %s", (_label, jobs, attempt, runConclusion, expected) => {
+		expect(
+			decideRunAction({ jobs: [...jobs], runConclusion, attempt }).action,
+		).toBe(expected);
+	});
+
+	// Gate fails closed on what it does not recognise (principles 1): the
+	// admitted list is exactly {success, skipped}; each other value is red.
+	it.each([
+		"failure",
+		"cancelled",
+		"timed_out",
+		"startup_failure",
+		"action_required",
+		"stale",
+		"neutral",
+		"queued",
+		"in_progress",
+		"Success",
+		" success",
+		"",
+		"some-future-value",
+		null,
+		undefined,
+	])("conclusion %j is red and named", (conclusion) => {
+		const { action, red } = decideRunAction({
+			jobs: [j("a", "success"), j("bad", conclusion as string | null)],
+			runConclusion: "failure",
+			attempt: 2,
+		});
+		expect(action).toBe("file-or-refresh");
+		expect(red.map((r) => r.name)).toEqual(["bad"]);
+	});
+
+	it("names every red job, in the order GitHub reported them", () => {
+		const red = redJobs(
+			[j("z", "failure"), j("a", "success"), macUnacquired("m")],
+			"failure",
+		);
+		expect(red.map((r) => r.name)).toEqual(["z", "m"]);
+		expect(red.map((r) => r.unacquired)).toEqual([false, true]);
+	});
+});
+
+describe("redSetMarker (#6238)", () => {
+	// Recurrence: one notice per distinct red set per day, not one per job or
+	// per GitHub ordering.
+	it("is the same for the same set in any order, and differs by set and by day", () => {
+		const a = [{ name: "x" }, { name: "y" }];
+		expect(redSetMarker(a, "2026-12-15")).toBe(
+			redSetMarker([...a].reverse(), "2026-12-15"),
+		);
+		expect(redSetMarker(a, "2026-12-15")).not.toBe(
+			redSetMarker([{ name: "x" }], "2026-12-15"),
+		);
+		expect(redSetMarker(a, "2026-12-15")).not.toBe(
+			redSetMarker(a, "2026-12-16"),
 		);
 	});
 });
