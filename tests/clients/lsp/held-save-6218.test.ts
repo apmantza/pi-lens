@@ -59,12 +59,17 @@ function arm(serverId = "fsharp") {
 			});
 			await new Promise((resolve) => setImmediate(resolve));
 		},
-		/** Holds the transport write of the didChange stamped `version` until
-		 *  the returned function runs; every send is still recorded. */
+		/** Holds the transport write of the didChange stamped `version`:
+		 *  `started` settles once that write is handed to the transport, and
+		 *  `finish` lets it complete. Every send is still recorded. */
 		holdChangeWrite: (version: number) => {
-			let release: () => void = () => {};
+			let finish: () => void = () => {};
+			let begin: () => void = () => {};
 			const written = new Promise<void>((resolve) => {
-				release = resolve;
+				finish = resolve;
+			});
+			const started = new Promise<void>((resolve) => {
+				begin = resolve;
 			});
 			vi.mocked(state.connection.sendNotification).mockImplementation((async (
 				method: string,
@@ -73,10 +78,12 @@ function arm(serverId = "fsharp") {
 				if (
 					method === "textDocument/didChange" &&
 					params.textDocument?.version === version
-				)
+				) {
+					begin();
 					await written;
+				}
 			}) as never);
-			return () => release();
+			return { started, finish: () => finish() };
 		},
 		/** Each notification the server was sent: method, version, text. */
 		wire: () =>
@@ -273,13 +280,11 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		await s.touch(SNAPSHOT);
 		await s.publish(0);
 		await s.touch(REAL);
-		const finishWrite = s.holdChangeWrite(2);
+		const write = s.holdChangeWrite(2);
 		const newer = s.touch(SNAPSHOT);
-		await vi.waitFor(() =>
-			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
-		);
+		await write.started;
 		await s.publish(1);
-		finishWrite();
+		write.finish();
 		await newer;
 		await s.publish(2);
 		expect(s.wire().slice(2)).toEqual([
@@ -297,16 +302,14 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		await s.touch(SNAPSHOT);
 		await s.publish(0);
 		await s.touch(REAL);
-		const finishWrite = s.holdChangeWrite(2);
+		const write = s.holdChangeWrite(2);
 		const unsaved = (content: string) =>
 			handleNotifyOpen(s.state, FILE, content, "fsharp", false, true, false);
 		const writing = unsaved(SNAPSHOT);
-		await vi.waitFor(() =>
-			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
-		);
+		await write.started;
 		const queued = unsaved(REAL + "// queued\n");
 		await s.publish(1);
-		finishWrite();
+		write.finish();
 		await Promise.all([writing, queued]);
 		await s.publish(3);
 		expect(s.wire().slice(2)).toEqual([
@@ -362,7 +365,7 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		await s.touch(SNAPSHOT);
 		await s.publish(0);
 		await s.touch(REAL);
-		const finishWrite = s.holdChangeWrite(2);
+		const write = s.holdChangeWrite(2);
 		const unsaved = handleNotifyOpen(
 			s.state,
 			FILE,
@@ -372,11 +375,9 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 			true,
 			false,
 		);
-		await vi.waitFor(() =>
-			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
-		);
+		await write.started;
 		await s.publish(1);
-		finishWrite();
+		write.finish();
 		await unsaved;
 		await s.publish(2);
 		expect(s.wire().slice(2)).toEqual([
