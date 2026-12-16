@@ -473,6 +473,13 @@ owner to call and extend even where its concern also appears under
 | LSP server role and traits | `clients/lsp/server-traits.ts` (`isAuxiliary`, `serverTraits`) | A comparison against the role literal, or a re-derived trait default. |
 | Auxiliary servers switched off by config | `clients/dispatch/auxiliary-lsp.ts` (`configDisabledAuxiliaryLspServerIds`, `AUXILIARY_LSP_PROFILES`) | A second read of which auxiliaries the operator configuration disables. |
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
+| LSP spec rules and per-server deviations | `clients/lsp/spec-contract.ts` (`SPEC_RULES`, `RULE_IDS`, `deviationFor`) | A new per-server behaviour flag that names no rule id, or a deviation read outside `deviationFor`. |
+
+The LSP client follows the 3.18 specification by default. A per-server
+behaviour names the spec rule id it deviates from and its measurement: a
+`deviations` entry on the server definition, measured by the nightly
+conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
+`server-traits.ts` and the strategy table move onto rule ids; add no new one.
 
 ### Config and tools
 

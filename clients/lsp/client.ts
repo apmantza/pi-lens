@@ -36,6 +36,8 @@ import {
 	createMessageConnection,
 	StreamMessageReader,
 	StreamMessageWriter,
+	Trace,
+	TraceFormat,
 } from "../deps/vscode-jsonrpc.js";
 import { logExtension } from "../extension-log.js";
 import { freshnessFromMtime } from "../freshness.js";
@@ -132,6 +134,27 @@ import { writeLspCrashStack } from "./crash-output.js";
 // diagnose the clean-file affirmative-signal question (#240): which servers
 // publish an empty-with-version set on a clean scan vs go silent.
 const PUB_DEBUG = Boolean(process.env.PILENS_PUB_DEBUG);
+
+/**
+ * #6247: a wire tap for the nightly conformance probe. It receives every
+ * JSON-RPC message a client sends or receives, as vscode-jsonrpc's JSON trace
+ * record (`{ isLSPMessage, type, message, timestamp }`), with the client's
+ * server id and root, which tell two clients of one server apart. Unset, no
+ * trace is attached. A client reads the tap when it is created, so
+ * the probe sets it before the spawn and sees the `initialize` reply, which
+ * arrives before any caller holds the connection. The tap runs inside the
+ * connection's message handling and must not throw.
+ */
+export type LspWireTap = (
+	client: { readonly serverId: string; readonly root: string },
+	record: unknown,
+) => void;
+let wireTap: LspWireTap | undefined;
+
+/** Set or clear the wire tap for clients created from now on. */
+export function setLspWireTap(tap: LspWireTap | undefined): void {
+	wireTap = tap;
+}
 
 /**
  * #472/#449: extract a per-spawn-unique "marker" from an LSP server's resolved
@@ -8965,6 +8988,15 @@ export async function createLSPClient(options: {
 		reader,
 		new StreamMessageWriter(lspProcess.stdin),
 	);
+	const tap = wireTap;
+	if (tap) {
+		const tapped = { serverId, root };
+		void connection.trace(
+			Trace.Messages,
+			{ log: (record: unknown) => tap(tapped, record) },
+			{ traceFormat: TraceFormat.JSON },
+		);
+	}
 
 	// Local event emitter — signals waitForDiagnostics when new diagnostics arrive.
 	// Scoped to this client instance. setMaxListeners guards against Node.js warning
