@@ -43,12 +43,16 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import {
-	cleanResult,
-	findingsResult,
-	hasEntries,
+	faultSkip,
 	semanticFor,
+	skipped,
 	spanOverlapsModifiedRanges,
 } from "../types.js";
+import {
+	checkCompleted,
+	checkUnchecked,
+	finishLaneRun,
+} from "./utils/tool-failure.js";
 
 const blastCooldownByFile = new Map<string, number>();
 const BLAST_COOLDOWN_MS = 5_000;
@@ -390,7 +394,7 @@ const treeSitterRunner: RunnerDefinition = {
 					: "client_unavailable",
 				status: "skipped",
 			});
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return faultSkip("did-not-run");
 		}
 
 		const initialized = await client.init();
@@ -401,7 +405,7 @@ const treeSitterRunner: RunnerDefinition = {
 				reason: "client_init_failed",
 				status: "skipped",
 			});
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			return faultSkip("did-not-run");
 		}
 
 		// Determine language from file extension
@@ -415,7 +419,8 @@ const treeSitterRunner: RunnerDefinition = {
 				reason: `unsupported_extension:${ext}`,
 				status: "skipped",
 			});
-			return { status: "skipped", diagnostics: [], semantic: "none" };
+			// No grammar is registered for this extension: nothing to check here.
+			return skipped("no-files-matched");
 		}
 
 		// Try cache first, fall back to loading from disk
@@ -499,7 +504,9 @@ const treeSitterRunner: RunnerDefinition = {
 				queryCount: 0,
 				effectiveQueryCount: 0,
 			});
-			return cleanResult();
+			// No rule is written for this language: nothing to check, not a check
+			// that found nothing (#5258).
+			return skipped("no-files-matched");
 		}
 
 		// Run all queries regardless of blockingOnly — warning-tier results are logged
@@ -535,7 +542,9 @@ const treeSitterRunner: RunnerDefinition = {
 			metadata: { blockingOnly: !!ctx.blockingOnly },
 		});
 		if (effectiveQueries.length === 0) {
-			return cleanResult();
+			// Every rule is filtered out for this file (tier, test file, path or
+			// policy): the lane has nothing to check here (#5258).
+			return skipped("no-files-matched");
 		}
 
 		const contentFromFacts = ctx.facts.getFileFact<string | null>(
@@ -559,15 +568,27 @@ const treeSitterRunner: RunnerDefinition = {
 		const withheld: Diagnostic[] = [];
 		let queryRunFailed = false;
 		try {
-			const found = await client.runQueriesOnFile(
+			const run = await client.runQueriesChecked(
 				effectiveQueries,
 				filePath,
 				languageId,
 				{ maxResults: 10 },
 				contentOverride,
 			);
+			// The file was not parsed (no grammar, an unreadable file, a wasm trap):
+			// zero matches are no answer (#3409, #5258).
+			queryRunFailed = !run.parsed;
+			if (!run.parsed) {
+				logTreeSitter({
+					phase: "runner_skip",
+					filePath,
+					languageId,
+					reason: "not_parsed",
+					status: "skipped",
+				});
+			}
 
-			for (const { queryDef: query, match } of found) {
+			for (const { queryDef: query, match } of run.parsed ? run.value : []) {
 				// match.line/column are already 1-indexed — the client emits
 				// startPosition.row + 1 (tree-sitter-client searchFileWithQuery).
 				const { line, column } = match;
@@ -722,79 +743,39 @@ const treeSitterRunner: RunnerDefinition = {
 			}
 		}
 
-		// #4484 r2: what the edit-range gate withheld, and whether the query run
-		// broke part way, travel with the verdict for the recorded-blocker carry.
+		// #4484 r2: what the edit-range gate withheld travels with the verdict for
+		// the recorded-blocker carry.
 		const observationExtras = {
 			...(withheld.length > 0 && { outOfEditScope: withheld }),
-			...(queryRunFailed && { inconclusive: true }),
 		};
 
-		if (!hasEntries(diagnostics)) {
-			// #3409: zero diagnostics because the language's GRAMMAR never loaded is
-			// not a clean file, and `runQueriesOnFile` returns [] for both. The
-			// honest discriminator, once the run has already demanded the language,
-			// is the client's own loaded-language map: a grammar that could not be
-			// resolved, fetched, or decoded is absent from it. Reported through this
-			// runner's existing "the analysis did not run" arm (the same
-			// `runner_skip` + `status: "skipped"` shape as client-unavailable,
-			// init-failed and unsupported-extension) instead of as a pass with
-			// nothing found — which is what made a degraded language on a compiled
-			// host indistinguishable from a clean file in `runner_complete`.
-			//
-			// The abort term keeps a mid-run WASM abort (#402, its own
-			// `runtime_abort` record) from being misreported as a missing grammar.
-			if (!isTreeSitterWasmAborted() && !client.getLanguage(languageId)) {
-				logTreeSitter({
-					phase: "runner_skip",
-					filePath,
-					languageId,
-					reason: "grammar_unavailable",
-					status: "skipped",
-				});
-				return {
-					status: "skipped",
-					diagnostics: [],
-					semantic: "none",
-				};
-			}
+		if (!queryRunFailed) {
+			const blockingCount = diagnostics.filter(
+				(d) => d.semantic === "blocking",
+			).length;
 			logTreeSitter({
 				phase: "runner_complete",
 				filePath,
 				languageId,
-				status: "succeeded",
-				diagnostics: 0,
-				blocking: 0,
+				status: blockingCount > 0 ? "failed" : "succeeded",
+				diagnostics: diagnostics.length,
+				blocking: blockingCount,
 				queryCount: languageQueries.length,
 				effectiveQueryCount: effectiveQueries.length,
 			});
-			return cleanResult(observationExtras);
 		}
 
-		// Check if any blocking issues
-		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		const blockingCount = diagnostics.filter(
-			(d) => d.semantic === "blocking",
-		).length;
-
-		logTreeSitter({
-			phase: "runner_complete",
-			filePath,
-			languageId,
-			status: hasBlocking ? "failed" : "succeeded",
-			diagnostics: diagnostics.length,
-			blocking: blockingCount,
-			queryCount: languageQueries.length,
-			effectiveQueryCount: effectiveQueries.length,
+		// A run that parsed the file and ran its queries completed its check. One
+		// that could not (an unreadable file, a wasm trap, a grammar that never
+		// loaded, #3409) is not a clean file and never retires a recorded blocker
+		// of this lane (#4484, #5258).
+		return finishLaneRun({
+			findings: diagnostics,
+			check: queryRunFailed
+				? checkUnchecked(faultSkip("did-not-run"))
+				: checkCompleted(),
+			fields: observationExtras,
 		});
-
-		return findingsResult(
-			diagnostics,
-			{
-				status: hasBlocking ? "failed" : "succeeded",
-				semantic: hasBlocking ? "blocking" : "warning",
-			},
-			observationExtras,
-		);
 	},
 };
 

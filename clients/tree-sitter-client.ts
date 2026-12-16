@@ -2448,15 +2448,54 @@ export class TreeSitterClient {
 		options: { maxResults?: number } = {},
 		contentOverride?: string,
 	): Promise<Array<{ queryDef: TreeSitterQuery; match: StructuralMatch }>> {
-		if (queryDefs.length === 0) return [];
+		const run = await this.runQueriesChecked(
+			queryDefs,
+			filePath,
+			languageId,
+			options,
+			contentOverride,
+		);
+		return run.parsed ? run.value : [];
+	}
+
+	/**
+	 * {@link runQueriesOnFile} with the outcome it drops (#5258): `parsed: false`
+	 * when the file was not parsed (no runtime, no grammar, an unreadable file, a
+	 * wasm trap) or the matching itself failed. Zero matches from a parsed run
+	 * are an answer; `[]` from the flat form is not one. The dispatch runner
+	 * reads this form; a caller that only collects findings (the project scan)
+	 * keeps the flat one.
+	 */
+	async runQueriesChecked(
+		queryDefs: TreeSitterQuery[],
+		filePath: string,
+		languageId: string,
+		options: { maxResults?: number } = {},
+		contentOverride?: string,
+	): Promise<
+		ParsedTreeOutcome<
+			Array<{ queryDef: TreeSitterQuery; match: StructuralMatch }>
+		>
+	> {
+		if (queryDefs.length === 0) return { parsed: true, value: [] };
 		if (!this.initialized) {
 			const ok = await this.init();
-			if (!ok) return [];
+			if (!ok) return NOT_PARSED;
 		}
 		const maxResults = options.maxResults ?? 50;
 
 		const batch = await this.compileQueryBatch(queryDefs, languageId, true);
 		if (!batch) {
+			// A file that does not parse fails every rule alike, and each per-rule
+			// run below answers `[]` for it, so ask once (the tree is cached).
+			const probe = await this.parseFileAndUse(
+				filePath,
+				languageId,
+				contentOverride,
+				() => true,
+				"runQueriesOnFile",
+			);
+			if (!probe.parsed) return probe;
 			// Fallback: one walk per rule, preserving rule order.
 			const results: Array<{
 				queryDef: TreeSitterQuery;
@@ -2472,10 +2511,11 @@ export class TreeSitterClient {
 				);
 				for (const match of matches) results.push({ queryDef, match });
 			}
-			return results;
+			return { parsed: true, value: results };
 		}
 		const perQuery = new Map<number, StructuralMatch[]>();
-		await this.parseFileAndUse(
+		let matchingFailed = false;
+		const outcome = await this.parseFileAndUse(
 			filePath,
 			languageId,
 			contentOverride,
@@ -2526,6 +2566,7 @@ export class TreeSitterClient {
 						perQuery.set(owner, bucket);
 					}
 				} catch (err) {
+					matchingFailed = true;
 					this.reportWasmAbort(err);
 					this.dbg(`Batched query matching error: ${err}`);
 				}
@@ -2534,6 +2575,8 @@ export class TreeSitterClient {
 			// sets under this one call site.
 			`runQueriesOnFile\0${batch.key}`,
 		).finally(() => this.releaseQueryBatch(batch));
+		if (!outcome.parsed) return outcome;
+		if (matchingFailed) return NOT_PARSED;
 
 		const results: Array<{
 			queryDef: TreeSitterQuery;
@@ -2544,7 +2587,7 @@ export class TreeSitterClient {
 				results.push({ queryDef: batch.entries[i].queryDef, match });
 			}
 		}
-		return results;
+		return { parsed: true, value: results };
 	}
 
 	/**

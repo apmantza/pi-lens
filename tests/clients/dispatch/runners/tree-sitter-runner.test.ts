@@ -152,6 +152,13 @@ async function loadRunnerWithQueries(
 				query: () => [],
 				getLanguage: () => (languageLoaded ? { name: "typescript" } : null),
 				runQueriesOnFile,
+				// The real client answers `parsed: false` when the grammar never
+				// loaded or the runtime aborted (it has no parser to parse with);
+				// the double models that axis over the same configurable matches.
+				runQueriesChecked: async (...args: unknown[]) =>
+					languageLoaded && !wasmAborted
+						? { parsed: true, value: await runQueriesOnFile(...args) }
+						: { parsed: false },
 				runQueryOnFile,
 			};
 		}
@@ -348,7 +355,11 @@ describe("tree-sitter runner — batched per-edit queries (#888)", () => {
 			...createCtx("/fake/vendorish/file.ts", "/fake"),
 			rulePolicy: { "fake-rule": { ignorePaths: ["vendorish/**"] } },
 		} as any);
-		expect(result.status).toBe("succeeded");
+		// Every rule is filtered out for this path: the lane has nothing to check,
+		// which it says as a stated skip, not as a file it checked clean (#5258).
+		expect(result.status).toBe("skipped");
+		expect(result.skipReason).toBe("no-files-matched");
+		expect(reachedNoVerdict(result)).toBe(false);
 		expect(runQueriesOnFile).not.toHaveBeenCalled();
 	});
 
@@ -449,6 +460,7 @@ describe("tree-sitter runner — degraded grammar is not a clean file (#3409)", 
 		const result = await runner.run(createCtx("/fake/file.ts") as any);
 
 		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("did-not-run");
 		expect(result.diagnostics).toHaveLength(0);
 	});
 
@@ -462,8 +474,12 @@ describe("tree-sitter runner — degraded grammar is not a clean file (#3409)", 
 		const result = await runner.run(createCtx("/fake/file.ts") as any);
 
 		// #402's `runtime_abort` record owns this case; reporting it as a missing
-		// grammar would be the same misattribution #3409 is about.
-		expect(result.status).not.toBe("skipped");
+		// grammar would be the same misattribution #3409 is about. It is still no
+		// check: the abort used to read as a clean success here, which the lane's
+		// verdict seam refuses (#5258).
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("did-not-run");
+		expect(reachedNoVerdict(result)).toBe(true);
 	});
 
 	it("still reports success for a genuinely clean file", async () => {
@@ -488,7 +504,8 @@ describe("tree-sitter runner — degraded grammar is not a clean file (#3409)", 
 
 		const result = await runner.run(createCtx("/fake/file.ts") as any);
 
-		expect(result.inconclusive).toBe(true);
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("did-not-run");
 		expect(reachedNoVerdict(result)).toBe(true);
 	});
 

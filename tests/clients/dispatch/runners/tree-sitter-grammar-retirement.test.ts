@@ -44,6 +44,7 @@ describe("tree-sitter runner grammar retirement (#4010)", () => {
 			status: "skipped",
 			diagnostics: [],
 			semantic: "none",
+			skipFault: "did-not-run",
 		});
 		// #4484: a skip with no stated reason reaches no verdict, so it never
 		// retires a tree-sitter blocker recorded before the grammar retired.

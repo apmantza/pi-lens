@@ -106,8 +106,9 @@ function detectTryResolvesLocalValues(tryText: string): boolean {
 
 export const tryCatchFactProvider: FactProvider = {
 	id: "tryCatchFacts",
-	provides: ["file.tryCatchSummaries"],
+	provides: ["file.tryCatchSummaries", "file.tryCatchFactsCoverage"],
 	requires: ["file.content"],
+	coverage: "file.tryCatchFactsCoverage",
 	appliesTo(ctx) {
 		return isTypeScriptFile(ctx.filePath);
 	},
@@ -192,6 +193,7 @@ export const tryCatchFactProvider: FactProvider = {
 
 				return { "file.tryCatchSummaries": summaries };
 			},
+			"file.tryCatchFactsCoverage",
 		);
 	},
 };

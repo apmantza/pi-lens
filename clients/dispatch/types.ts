@@ -886,6 +886,17 @@ export type RunnerVerdict =
 				readonly diagnostics: readonly Diagnostic[];
 			});
 
+/**
+ * A runner answer that is no clean file: `failed`, `skipped` or `deferred`
+ * (#5258). {@link faultResult}, {@link faultSkip} and {@link skipped} build one,
+ * and it is the only thing an in-process lane may hand `checkUnchecked`
+ * (`runners/utils/tool-failure.ts`), so "the check did not complete" can never
+ * be spelled as a `succeeded` verdict.
+ */
+export type UncheckedVerdict = RunnerResult & {
+	status: "failed" | "skipped" | "deferred";
+};
+
 /** The fields a verdict may carry beside its status, findings and semantic. */
 export type VerdictFields = Omit<
 	RunnerResult,
@@ -980,7 +991,7 @@ export function faultResult(
 	fault: { kind: string; failureMessage: string },
 	diagnostic: Pick<Diagnostic, "id" | "message" | "filePath" | "tool"> &
 		Partial<Pick<Diagnostic, "line" | "column" | "rule" | "fixable">>,
-): RunnerVerdict {
+): UncheckedVerdict {
 	return {
 		status: "failed",
 		diagnostics: [
@@ -1002,7 +1013,7 @@ export function faultResult(
  * (#4130). An absent tool returns a bare skip instead: there is nothing to
  * blame, and nothing was invoked.
  */
-export function faultSkip(fault: RunnerSkipFault): RunnerVerdict {
+export function faultSkip(fault: RunnerSkipFault): UncheckedVerdict {
 	return {
 		status: "skipped",
 		diagnostics: [],
@@ -1018,7 +1029,7 @@ export function faultSkip(fault: RunnerSkipFault): RunnerVerdict {
  * language tool is missing, timed out, or failed to run"
  * (`tests/clients/dispatch/bare-skip-census.test.ts` bounds those).
  */
-export function skipped(reason: RunnerSkipReason): RunnerVerdict {
+export function skipped(reason: RunnerSkipReason): UncheckedVerdict {
 	return {
 		status: "skipped",
 		diagnostics: [],

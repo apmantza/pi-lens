@@ -6,6 +6,11 @@
  * Severity semantics follow each rule's own diagnostic output.
  * Blocking rules surface on every write; warning-tier rules surface
  * only during full scans (blockingOnly === false).
+ *
+ * A file is clean only when the rules ran (#5258): no rule applying to its
+ * kind is a skip that says so, and a rule whose facts were never read (the
+ * file did not parse, a provider did not run) is a run that did not complete,
+ * never a rule that found nothing.
  */
 
 import type {
@@ -13,9 +18,14 @@ import type {
 	RunnerDefinition,
 	RunnerVerdict,
 } from "../types.js";
-import { cleanResult, findingsResult, hasEntries } from "../types.js";
+import { faultSkip, skipped } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { evaluateRules } from "../fact-rule-runner.js";
+import { runRules } from "../fact-rule-runner.js";
+import {
+	checkCompleted,
+	checkUnchecked,
+	finishLaneRun,
+} from "./utils/tool-failure.js";
 
 const factRulesRunner: RunnerDefinition = {
 	id: "fact-rules",
@@ -23,17 +33,15 @@ const factRulesRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS + 1,
 
 	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
-		const diagnostics = evaluateRules(ctx);
-
-		if (!hasEntries(diagnostics)) return cleanResult();
-
-		const hasBlocking = diagnostics.some(
-			(d) => d.semantic === "blocking" || d.severity === "error",
-		);
-
-		return findingsResult(diagnostics, {
-			status: hasBlocking ? "failed" : "succeeded",
-			semantic: hasBlocking ? "blocking" : "warning",
+		const run = runRules(ctx);
+		return finishLaneRun({
+			findings: run.diagnostics,
+			check:
+				run.applicable === 0
+					? checkUnchecked(skipped("no-files-matched"))
+					: run.unevaluated.length > 0
+						? checkUnchecked(faultSkip("did-not-run"))
+						: checkCompleted(),
 		});
 	},
 };

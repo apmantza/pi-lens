@@ -124,8 +124,18 @@ const OWNER_NAMES = new Set([
 	"parseToolRun",
 	"finishParsedRun",
 	"entriesOnly",
+	"LaneCheck",
+	"OwnedCheck",
+	"checkCompleted",
+	"checkUnchecked",
+	"finishLaneRun",
 ]);
-const CLAIM_IDS = new Set(["cleanResult", "EMPTY_REPORT", "REPORT_LINE"]);
+const CLAIM_IDS = new Set([
+	"cleanResult",
+	"EMPTY_REPORT",
+	"REPORT_LINE",
+	"checkCompleted",
+]);
 const CLAIM_KEYS = new Set(["silentWhenClean", "statusIsVerdict"]);
 
 /** Generic types whose arguments are judged like any other type. */
@@ -758,6 +768,16 @@ const GO_VET_SILENT =
 	"silentWhenClean: `go vet` prints nothing when it finds nothing (documented: it reports only suspicious constructs); no captured fixture";
 const NOT_CLI =
 	"not a CLI runner: it spawns no tool and reads no exit status or report; its clean verdict is its own in-process evaluation (rules, LSP answers, queries)";
+// The three in-process lanes (#5258): `checkCompleted` is the one claim that a
+// lane's check ran to its end on this file; `finishLaneRun` turns no finding
+// into a clean verdict only with it, and answers the lane's own unchecked
+// verdict (a skip, a fault, a deferred run) otherwise.
+const LANE_FACT_RULES =
+	"fact-rules: reached only when at least one rule applied to the file's kind (none is a stated `no-files-matched` skip) and every applicable rule's required facts were read (`runRules` counts a missing fact, or a provider whose coverage fact is not `complete`, as unevaluated, which is a `did-not-run` fault)";
+const LANE_LSP =
+	"lsp: reached only when the touch's primary answered these bytes (`touchPrimaryAnswered`, bound to the current disk, no row past the end of the file): a server that did not answer, a stale-bound answer and a timed-out wait answer the lane's deferred or skipped verdict instead, and an answer whose rows carry no range is a `report-unreadable` fault";
+const LANE_TREE_SITTER =
+	"tree-sitter: reached only when `runQueriesChecked` parsed the file and ran the batch (`parsed: true`); no parse, a failed match or a thrown run answers the `did-not-run` fault, and no rule for the language or file answers the stated `no-files-matched` skip";
 const SIBLING =
 	"cue vet reported real errors, none in the touched file: a verdict about this file read from a report that WAS parsed (the F1 tradeoff)";
 const PARSED_RUN =
@@ -847,15 +867,11 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/go-vet.ts#goVetRunner:38eb8f9f": GO_VET_SILENT,
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:308621c4":
 		NOT_CLI,
-	"clients/dispatch/runners/fact-rules.ts#factRulesRunner:677076b5": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:ebc0d5a6": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:ebc0d5a6~2": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9d63b19c": NOT_CLI,
-	"clients/dispatch/runners/lsp.ts#lspRunner:17a0d94a": NOT_CLI,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:e22f70cb": NOT_CLI,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:e22f70cb~2":
-		NOT_CLI,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:1bd4b9b8": NOT_CLI,
+	"clients/dispatch/runners/fact-rules.ts#factRulesRunner:1fac9fb5":
+		LANE_FACT_RULES,
+	"clients/dispatch/runners/lsp.ts#lspRunner:6d172858": LANE_LSP,
+	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:1fac9fb5":
+		LANE_TREE_SITTER,
 	"clients/dispatch/runners/cue-vet.ts#cueVetRunner:e22f70cb": SIBLING,
 	"clients/dispatch/runners/helm-render.ts#summarize:677076b5": PARSED_RUN,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:677076b5":

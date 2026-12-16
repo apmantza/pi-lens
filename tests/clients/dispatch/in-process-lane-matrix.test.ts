@@ -1,0 +1,342 @@
+/**
+ * #5258: the in-process lanes (tree-sitter, fact rules, the language server)
+ * say "no finding" only from a completed check of the file.
+ *
+ * Recurrence prevented: the CLI runners were folded onto `finishParsedRun`
+ * (#6205), but the three lanes that run in this process still decided "clean"
+ * beside their producer: `runQueriesOnFile` answered `[]` for a file it never
+ * parsed, every fact rule answered `[]` for a fact its provider never wrote,
+ * and the language server's answer was read as clean from four sites, one of
+ * them for rows it could not place. Each rendered `succeeded` with no finding,
+ * which retires the lane's recorded blockers and reads as a checked file.
+ *
+ * This is #6205's per-runner failure matrix (`tool-state-matrix.test.ts`)
+ * extended to the three lanes: one row per outcome, each driven through the
+ * production `dispatchForFile` over the default registry, and each read from
+ * the dispatcher's own `reachedNoVerdict` rule and (for the language server,
+ * the primary lane) the write line's `verdict`. Replaced: nothing in-process.
+ * The language server is a process boundary, so its service is the one double
+ * (`installLspService`, the real singleton lifecycle seam); the tree-sitter
+ * client, the fact store, the providers and the rules are the real ones. A wasm
+ * abort is process-lifetime, so that outcome lives in
+ * `in-process-lane-wasm-abort.test.ts`.
+ *
+ * The state table (outcome x lane -> what the lane answers) is the PR body's.
+ * Two outcomes have no cell here: a dispatch timeout is the dispatcher's own
+ * race (`runner-timeout.test.ts`), and a lane with no abort signal of its own
+ * has none to test.
+ */
+import * as fs from "node:fs";
+import * as path from "node:path";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
+import {
+	clearCoverageNoticeState,
+	createDispatchContext,
+	dispatchForFile,
+	RunnerRegistry,
+} from "../../../clients/dispatch/dispatcher.js";
+import { runProviders } from "../../../clients/dispatch/fact-runner.js";
+import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import "../../../clients/dispatch/integration.js";
+import { registerDefaultRunners } from "../../../clients/dispatch/runners/index.js";
+import {
+	type DispatchResult,
+	reachedNoVerdict,
+	type RunnerResult,
+} from "../../../clients/dispatch/types.js";
+import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
+import { installLspService } from "../../support/lsp-service-seam.js";
+import { assertGrammarAvailable } from "../../support/real-runner-ctx.js";
+import { setupTestEnvironment } from "../test-utils.js";
+
+vi.mock("../../../clients/review-graph/service.js", async (importOriginal) => ({
+	...(await importOriginal<
+		typeof import("../../../clients/review-graph/service.js")
+	>()),
+	recordEntitySnapshotDiff: () => ({ added: [], removed: [], modified: [] }),
+}));
+
+let env: ReturnType<typeof setupTestEnvironment>;
+
+beforeAll(async () => {
+	await assertGrammarAvailable("typescript");
+});
+beforeEach(() => {
+	env = setupTestEnvironment("pi-lens-lane-matrix-");
+	clearCoverageNoticeState();
+});
+afterEach(() => env.cleanup());
+
+interface Cell {
+	outcome: RunnerResult | undefined;
+	result: DispatchResult;
+	noVerdict: boolean;
+}
+
+/**
+ * Dispatch one lane over `file`. `vanish` removes the file the way an edit
+ * race (a rename, a delete between the write and the check) does: before the
+ * providers read it, or after them and before the lane does.
+ */
+async function dispatchLane(
+	lane: "tree-sitter" | "fact-rules" | "lsp",
+	file: string,
+	content: string,
+	options: {
+		providers?: boolean;
+		vanish?: "before-providers" | "before-dispatch";
+	} = {},
+): Promise<Cell> {
+	const filePath = path.join(env.tmpDir, file);
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
+	fs.writeFileSync(filePath, content);
+	const registry = new RunnerRegistry();
+	registerDefaultRunners(registry);
+	const ctx = createDispatchContext(
+		filePath,
+		env.tmpDir,
+		{ getFlag: () => undefined },
+		new FactStore(),
+		false,
+		undefined,
+		env.tmpDir,
+	);
+	if (options.vanish === "before-providers") fs.rmSync(filePath);
+	if (options.providers) await runProviders(ctx);
+	if (options.vanish === "before-dispatch") fs.rmSync(filePath);
+	const outcomes = new Map<string, RunnerResult>();
+	const result = await dispatchForFile(
+		ctx,
+		[{ mode: "all", runnerIds: [lane] }],
+		registry,
+		(id, r) => outcomes.set(id, r),
+		{ dedupeCoverageNotice: false },
+	);
+	const outcome = outcomes.get(lane);
+	return {
+		outcome,
+		result,
+		noVerdict: outcome ? reachedNoVerdict(outcome) : true,
+	};
+}
+
+const CLEAN_TS = "export function one(): number {\n\treturn 1;\n}\n";
+const DEBUGGER_TS = "export function f() {\n\tdebugger;\n}\n";
+const EMPTY_CATCH_TS =
+	"export function g() {\n\ttry {\n\t\tJSON.parse('x');\n\t} catch (e) {}\n}\n";
+
+describe("tree-sitter lane", () => {
+	it("completed with findings: reads the finding", async () => {
+		const cell = await dispatchLane("tree-sitter", "a.ts", DEBUGGER_TS);
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"debugger-statement",
+		);
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	it("completed clean: succeeded with no finding", async () => {
+		const cell = await dispatchLane("tree-sitter", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	// Recurrence: `runQueriesOnFile` dropped the parse outcome, so a file that
+	// was never parsed (read failed, parser trapped) read as zero matches and a
+	// clean file, retiring the lane's recorded blockers.
+	it("error: a file it could not read is not a clean file", async () => {
+		const cell = await dispatchLane("tree-sitter", "gone.ts", CLEAN_TS, {
+			vanish: "before-dispatch",
+		});
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+});
+
+describe("fact-rules lane", () => {
+	it("completed with findings: reads the finding", async () => {
+		const cell = await dispatchLane("fact-rules", "a.ts", EMPTY_CATCH_TS, {
+			providers: true,
+		});
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"error-swallowing",
+		);
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	it("completed clean: succeeded with no finding", async () => {
+		const cell = await dispatchLane("fact-rules", "a.ts", CLEAN_TS, {
+			providers: true,
+		});
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.noVerdict).toBe(false);
+	});
+
+	// Recurrence: a provider that could not read the file writes empty defaults,
+	// and every rule answers `[]` for them, so an unreadable file read clean.
+	it("error: a file the providers could not read is not a clean file", async () => {
+		const cell = await dispatchLane("fact-rules", "gone.ts", EMPTY_CATCH_TS, {
+			providers: true,
+			vanish: "before-providers",
+		});
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: a rule whose required fact nobody wrote answers `[]`.
+	it("error: facts that were never extracted are not a clean file", async () => {
+		const cell = await dispatchLane("fact-rules", "a.ts", EMPTY_CATCH_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: a kind no rule applies to (a shell script) read as a file the
+	// rules checked clean.
+	it("not applicable: a kind no rule applies to is a stated skip", async () => {
+		const cell = await dispatchLane("fact-rules", "run.sh", "echo ok\n", {
+			providers: true,
+		});
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipReason).toBe("no-files-matched");
+		expect(cell.noVerdict).toBe(false);
+	});
+});
+
+describe("language server lane", () => {
+	const touchFile = vi.fn();
+	beforeEach(() => {
+		touchFile.mockReset();
+		installLspService(
+			makeLspServiceDouble({ supportsLSP: () => true, touchFile }) as never,
+		);
+	});
+
+	const ERROR_ROW = {
+		range: { start: { line: 1, character: 1 }, end: { line: 1, character: 5 } },
+		severity: 1,
+		message: "Type 'string' is not assignable to type 'number'.",
+		code: 2322,
+		source: "typescript",
+	};
+	const CONFIRMED = {
+		confirmation: "confirmed",
+		binding: { boundToCurrentDisk: true },
+	};
+
+	it("completed with findings: reads the finding, the file is checked", async () => {
+		touchFile.mockResolvedValue({ diags: [ERROR_ROW], ...CONFIRMED });
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics).toHaveLength(1);
+		expect(cell.outcome?.status).toBe("failed");
+		expect(cell.noVerdict).toBe(false);
+		expect(cell.result.verdict.checked).toBe(true);
+	});
+
+	it("completed clean: a confirmed empty answer is checked", async () => {
+		touchFile.mockResolvedValue({ diags: [], ...CONFIRMED });
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.noVerdict).toBe(false);
+		expect(cell.result.verdict.checked).toBe(true);
+	});
+
+	it.each([
+		[
+			"a wait that lapsed (timeout)",
+			{ inconclusive: true, inconclusiveReason: "diagnostics-wait" },
+		],
+		[
+			"a server still loading",
+			{ inconclusive: true, inconclusiveReason: "server-loading" },
+		],
+	] as const)("timeout: %s is not a clean file", async (_label, gap) => {
+		touchFile.mockResolvedValue({ diags: [], ...gap });
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.noVerdict).toBe(true);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	it("error: a server that threw is a fault, not a clean file", async () => {
+		touchFile.mockRejectedValue(new Error("connection closed"));
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("failed");
+		expect(cell.outcome?.failureKind).toBe("server_error");
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	it("server not ready: no client answered, no clean file", async () => {
+		touchFile.mockResolvedValue(undefined);
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.primaryUnavailableCause).toBe("unstarted");
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	it("server absent: no server selects the file, a stated skip", async () => {
+		installLspService(
+			makeLspServiceDouble({ supportsLSP: () => false, touchFile }) as never,
+		);
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipReason).toBe("no-files-matched");
+		expect(cell.result.verdict.checked).toBe(false);
+		expect(touchFile).not.toHaveBeenCalled();
+	});
+
+	it.each([
+		[
+			"a stale-bound answer",
+			{
+				diags: [],
+				confirmation: "confirmed",
+				binding: { boundToCurrentDisk: false },
+			},
+		],
+		["an answer with no confirmation", { diags: [] }],
+	] as const)("stale answer: %s is not a clean file", async (_label, touch) => {
+		touchFile.mockResolvedValue(touch);
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.noVerdict).toBe(true);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	it("unconfirmed auxiliary: the primary's answer stands, the coverage claim is withdrawn", async () => {
+		touchFile.mockResolvedValue({
+			diags: [],
+			confirmation: "partial",
+			unconfirmedServerIds: ["opengrep"],
+			binding: { boundToCurrentDisk: true },
+		});
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.outcome?.unconfirmedServerIds).toEqual(["opengrep"]);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	// Recurrence: the lane filtered every row it could not place (no range) and
+	// then read the empty rest as a clean file, though the server had reported
+	// something about it. The lane read none of the answer.
+	it("error: an answer whose rows the lane cannot place is not a clean file", async () => {
+		touchFile.mockResolvedValue({
+			diags: [{ severity: 1, message: "a row with no range", source: "x" }],
+			...CONFIRMED,
+		});
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("report-unreadable");
+		expect(cell.noVerdict).toBe(true);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+});
