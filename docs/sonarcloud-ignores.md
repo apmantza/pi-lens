@@ -1,85 +1,48 @@
-# SonarCloud per-file rule ignores
+# SonarCloud rule ignores
 
-SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253): that file takes only single-value keys. The 71 rule and file pairs below therefore live in the SonarCloud project settings, which a maintainer enters by hand. This file is the repository's record of what those settings hold. Change both together.
+SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253), because that file takes only single-value keys. The rule ignores therefore live in the SonarCloud project settings, which a maintainer enters. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
+
+## Why whole-project ignores
+
+The first choice was a custom quality profile that turns these rules off. SonarCloud refused to assign it on this organization's plan ("Organization ... is not allowed to perform this action"), so whole-project multi-criteria ignores stand in for it. They replace the 71 per-file rows this file held before. A per-file row names one path, so a file added later gets no row and reports the same findings again. A `**/*` row matches every file, including new ones.
 
 ## Where the settings live
 
-In SonarCloud, open the project, then **Administration**, **General Settings**, **Analysis Scope**. Under **Ignore Issues on Multiple Criteria**, add one row per pair. Put the rule key in **Rule Key Pattern** and the path in **File Path Pattern**, both exactly as the table writes them.
+In SonarCloud, open the project, then **Administration**, then **General Settings**, then **Analysis Scope**. Under **Ignore Issues on Multiple Criteria**, add one row per entry in the tables below. Put the rule key in **Rule Key Pattern** and the path in **File Path Pattern**, both exactly as the tables write them.
 
-Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and automatic analysis reads it. Only the style rules below, and S3923 on one file, stay off per file.
+Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and automatic analysis reads it. The rules in the first table stay off for the whole project. S3923 and S7767 stay off in one file each, as the second table shows.
 
-## Pairs
+## Whole-project ignores
+
+Each row applies to every file, so its file path pattern is `**/*`.
 
 | Rule key | File path | Reason |
 | --- | --- | --- |
-| `typescript:S2310` | `clients/bash-file-access.ts` | A tokenizer cursor is advanced by its own loop on purpose. |
-| `typescript:S2310` | `clients/git-guard.ts` | A tokenizer cursor is advanced by its own loop on purpose. |
-| `typescript:S2310` | `clients/path-utils.ts` | A tokenizer cursor is advanced by its own loop on purpose. |
-| `typescript:S2310` | `clients/tool-config-presence.ts` | A tokenizer cursor is advanced by its own loop on purpose. |
-| `typescript:S3923` | `clients/runtime-turn.ts` | Two branches deliver a late primary and a late auxiliary finding with identical code under two `@delivery-surface` markers that the delivery-surface census reads; no mutation of the `if` can fail a test, so a line suppression would add a row nothing can red. |
-| `typescript:S7503` | `clients/dispatch/integration.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/dispatch/runners/utils/runner-helpers.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/formatters.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/installer/index.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/installer/managed-tool-refresh.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/lsp/client-registry.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/lsp/client.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/lsp/config.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/lsp/document-drift.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/lsp/index.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/path-globs.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/sg-runner.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `clients/tree-sitter-query-loader.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `index.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7503` | `tools/activate-tools.ts` | An async signature is the interface: callers await a Promise whether or not the body awaits. |
-| `typescript:S7737` | `clients/lsp/aggregation.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7737` | `clients/review-graph/builder.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7737` | `clients/rules-scanner.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7737` | `clients/runtime-context.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7737` | `tools/lens-diagnostics.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7737` | `tools/lsp-diagnostics.ts` | A read-only default object literal is built per call on purpose; the callee never keeps it. |
-| `typescript:S7758` | `clients/ast-grep-client.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/ast-grep-tool-logger.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/bash-file-access.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/config-core/records.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/dispatch/runners/ast-grep-napi.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/dispatch/runners/dotnet-build.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/generated-artifacts.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/gzip-stage-write.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/host-edit-normalize.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/installer/index.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/lsp/client.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/lsp/content-scan.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/lsp/edits.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/lsp/index.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/oldtext-autopatch.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/read-guard.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `clients/runtime-turn.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `mcp/analyze-cli.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `tools/ast-grep-replace.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7758` | `tools/ast-grep-search.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7767` | `clients/hashline-anchor.ts` | XXH32 needs an int32 wrap of a sum, not truncation; a bitwise OR with 0 is that wrap. |
-| `typescript:S7773` | `clients/ast-grep-rule-manager.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/dispatch/runners/dart-analyze.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/dispatch/runners/htmlhint.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/dispatch/runners/oxlint.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/dispatch/runners/utils/diagnostic-parsers.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/persistent-reverify.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7773` | `clients/smells-rollup.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
-| `typescript:S7781` | `clients/dispatch/runners/phpstan.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/dispatch/runners/spotbugs.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/dispatch/utils/format-utils.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/file-utils.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/formatters.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/hashline-anchor.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/host-edit-normalize.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/installer/index.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/lsp/launch.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/path-utils.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/read-guard-tool-lines.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/read-guard.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/runtime-tool-call.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/safe-spawn.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/scratch-tree-policy.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `clients/test-runner-client.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
-| `typescript:S7781` | `tools/ast-grep-search.ts` | `replaceAll` is a style preference; the censuses that pin the path-key and line-ending folds count the regex spelling (#1193, #6167), and the other sites are equal either way. |
+| `typescript:S1135` | `**/*` | All 11 open hits use the word TODO in prose about the TODO scanner, not as open tasks. |
+| `typescript:S2310` | `**/*` | All 14 open hits sit in four tokenizer files, each an `i = end` skip over a quoted or escaped span; a `while` rewrite would be worse. |
+| `typescript:S4782` | `**/*` | An optional property typed with an explicit undefined lets callers forward a possibly undefined value under `exactOptionalPropertyTypes`; removing it gains nothing and blocks the strict-optional spike. |
+| `typescript:S6353` | `**/*` | `[0-9]` and `\d`, and `[A-Za-z0-9_]` and `\w`, match the same characters in JS; the explicit classes read as intent. |
+| `typescript:S6582` | `**/*` | Short-circuit checks such as `record && record.client === x` equal the optional-chain form, and one generation-equality gate reads better spelled out. |
+| `typescript:S7503` | `**/*` | The async signature is the interface: LSP request handlers, `pi.on` handlers, and `Promise<boolean>` returns depend on it. |
+| `typescript:S7718` | `**/*` | `failure` and `refusal` are chosen names, since a refused syscall is not a generic error. |
+| `typescript:S7737` | `**/*` | Every flagged type has required fields, so a caller cannot pass a partial object and lose the other defaults. |
+| `typescript:S7755` | `**/*` | `arr[arr.length - 1]` is typed `T` under the repo's tsconfig, while `.at(-1)` returns a possibly undefined value that two sites would need to guard. |
+| `typescript:S7758` | `**/*` | The scans work in UTF-16 code units on purpose, so `codePointAt` would change what they see; a lone surrogate must stay one unit. |
+| `typescript:S7763` | `**/*` | Half the sites also use the import locally, so an `export ... from` line would add a second import. |
+| `typescript:S7765` | `**/*` | Some sites use `.some` as a typed narrowing guard that `.includes` would reject on a literal-union tuple; the rest are one-token nits. |
+| `typescript:S7773` | `**/*` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions and values as their `Number` members; this is a spelling preference. |
+| `typescript:S7776` | `**/*` | The lists hold 3 to 15 constants, so a `Set` gains nothing measurable and changes no verdict. |
+| `typescript:S7778` | `**/*` | One call per line keeps each entry's diff and comment separate, so combining the calls gains nothing. |
+| `typescript:S7780` | `**/*` | Doubled backslashes in Windows paths and regex strings are cosmetic and carry no behaviour. |
+| `typescript:S7781` | `**/*` | `replace` with a global regex and `replaceAll` are equal; the censuses for the path-key and line-ending folds count the regex spelling (#1193, #6167). |
+
+## Per-file ignores
+
+| Rule key | File path | Reason |
+| --- | --- | --- |
+| `typescript:S3923` | `clients/runtime-turn.ts` | The one open site is deliberate: two `@delivery-surface` markers that the census reads. S3923 is a BUG rule that finds real defects elsewhere, so it stays on in every other file. |
+| `typescript:S7767` | `clients/hashline-anchor.ts` | All 18 open hits are XXH32 int32 wraps, which `Math.trunc` would get wrong, and the anchor vectors in `tests/fixtures/hashline-edit-pro/anchor-vectors.json` pin them. The rule stays on in every other file. |
+
+## Kept on
+
+Every rule that no table names stays on. That includes S3776 (cognitive complexity), S3358, S4624, S107, S2933, S3735, S4323, S1874, and S6551. S3776 keeps its threshold of 15, because the plan cannot change rule parameters.
