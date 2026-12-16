@@ -315,7 +315,7 @@ export const SPEC_RULES = [
 		handles: ["workspace/applyEdit"],
 		kind: "spec",
 		expected:
-			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`, plus the index of the failing change in `failedChange` under the client's declared `failureHandling`",
+			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`, plus the index of the failing change in `failedChange` under the client's declared `failureHandling` (the nightly reads `applied` and the reason; the real-handler tests pin `failedChange`)",
 		defaultHandler: "ANSWER_APPLIED_OR_REASON",
 		probe: "apply-edit-answer",
 	},

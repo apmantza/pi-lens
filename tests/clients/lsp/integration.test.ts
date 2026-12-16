@@ -1769,7 +1769,7 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			const a = fileIn("only-changes.ts", "hello");
 			const b = fileIn("only-document-changes.ts", "hello");
 			expect(
-				await serverSends({ changes: { [uriOf(a)]: [insert("C")] } }),
+				await serverSends({ changes: { [uriOf(a)]: [insert("C-")] } }),
 			).toEqual({ applied: true });
 			expect(
 				await serverSends({
@@ -1781,7 +1781,7 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 					],
 				}),
 			).toEqual({ applied: true });
-			expect(fs.readFileSync(a, "utf-8")).toBe("Chello");
+			expect(fs.readFileSync(a, "utf-8")).toBe("C-hello");
 			expect(fs.readFileSync(b, "utf-8")).toBe("Dhello");
 			expect(await serverSends({})).toEqual({ applied: true });
 		});
@@ -1877,6 +1877,75 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			expect(fs.existsSync(created)).toBe(false);
 			expect(fs.readFileSync(renamed, "utf-8")).toBe("made");
 			expect(fs.existsSync(doomed)).toBe(false);
+		});
+
+		it("RESOURCE_OPERATION_ORDER: lets overwrite win over ignoreIfExists, as 3.18 says (#6276 r1 F3)", async () => {
+			// Recurrence: the parser refused the pair outright, so a server
+			// sending both options got no create or rename at all.
+			const both = { overwrite: true, ignoreIfExists: true };
+			const created = fileIn("create-both.ts", "old");
+			const from = fileIn("rename-from.ts", "moved");
+			const onto = fileIn("rename-onto.ts", "replaced");
+			const answer = await serverSends({
+				documentChanges: [
+					{ kind: "create", uri: uriOf(created), options: both },
+					{
+						kind: "rename",
+						oldUri: uriOf(from),
+						newUri: uriOf(onto),
+						options: both,
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(created, "utf-8")).toBe("");
+			expect(fs.existsSync(from)).toBe(false);
+			expect(fs.readFileSync(onto, "utf-8")).toBe("moved");
+		});
+
+		it("RESOURCE_OPERATION_ORDER: an overwriting rename onto its own file through a directory link keeps the bytes (#6276 r1 C3)", async () => {
+			// Recurrence: the preflight read the alias as a case-only rename,
+			// then the apply removed the destination name, which was the source.
+			const real = path.join(tmpDir, "real");
+			fs.mkdirSync(real);
+			const file = path.join(real, "a.txt");
+			fs.writeFileSync(file, "PRECIOUS");
+			const link = path.join(tmpDir, "link");
+			fs.symlinkSync(real, link, "junction");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						kind: "rename",
+						oldUri: uriOf(file),
+						newUri: uriOf(path.join(link, "a.txt")),
+						options: { overwrite: true },
+					},
+				],
+			});
+			expect(fs.readFileSync(file, "utf-8")).toBe("PRECIOUS");
+			expect(answer).toEqual({ applied: true });
+		});
+
+		it("VERSIONED_EDIT_STALE: names the change whose version was stale when two entries for one document merge (#6276 r1 C4)", async () => {
+			// Recurrence: the merged op kept the first entry's index, so the
+			// answer blamed the unversioned change 0 for change 1's version.
+			const open = fileIn("merged.ts", "hello");
+			await client!.notify.open(open, "hello", "typescript");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(open), version: null },
+						edits: [insert("X")],
+					},
+					{
+						textDocument: { uri: uriOf(open), version: 41 },
+						edits: [insert("Y")],
+					},
+				],
+			});
+			expect(answer.failureReason).toContain("stale text document version");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(open, "utf-8")).toBe("hello");
 		});
 
 		it.skipIf(process.getuid?.() === 0)(

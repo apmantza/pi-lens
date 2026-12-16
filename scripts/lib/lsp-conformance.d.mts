@@ -48,6 +48,7 @@ export interface ProbeContext {
 	capabilities?: Record<string, unknown>;
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
+	editProbe?: EditProbeOutcome | undefined;
 }
 
 export function relativizeUri(
@@ -80,8 +81,19 @@ export interface SendWindow {
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
-export function classifyWorkspaceEditShape(rows: WireRow[]): CellResult;
-export function classifyApplyEditAnswer(rows: WireRow[]): CellResult;
+/** How the driver's edit command ended (#6276 r1 C5). */
+export interface EditProbeOutcome {
+	command: string;
+	outcome: "executed" | "not executed" | "rejected" | "timeout";
+}
+export function classifyWorkspaceEditShape(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
+export function classifyApplyEditAnswer(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
 export interface EditCommandProbe {
 	command: string;
 	file: string;
@@ -133,6 +145,7 @@ export function serverRuleRows(
 		cleanVersion?: number;
 		cleanAgainVersion?: number;
 		interrupted?: "timeout" | "crash";
+		editProbe?: EditProbeOutcome | undefined;
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;

@@ -589,6 +589,45 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 		expect(row.APPLY_EDIT_ANSWER.cell).toBe("n/a");
 	});
 
+	it("reads an edit command that timed out or was rejected as inconclusive, not n/a (#6276 r1 C5)", () => {
+		// Recurrence: a probe that never measured read the same n/a as a
+		// server whose command ran and sent no edit.
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const command = "_typescript.organizeImports";
+		for (const outcome of ["timeout", "rejected", "not executed"] as const) {
+			const row = serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				cleanVersion: 3,
+				editProbe: { command, outcome },
+			});
+			for (const id of ["WORKSPACE_EDIT_SHAPE", "APPLY_EDIT_ANSWER"])
+				expect(row[id], `${id} ${outcome}`).toMatchObject({
+					cell: "inconclusive",
+					raw: { reason: `edit command ${command}: ${outcome}` },
+				});
+		}
+		const ran = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			cleanVersion: 3,
+			editProbe: { command, outcome: "executed" },
+		});
+		expect(ran.APPLY_EDIT_ANSWER).toMatchObject({
+			cell: "n/a",
+			raw: { reason: `edit command ${command} sent no workspace/applyEdit` },
+		});
+	});
+
+	it("reads edits that carry neither container as n/a on WORKSPACE_EDIT_SHAPE (#6276 r1 C7)", () => {
+		// Recurrence: an empty edit read yes, a pass on a rule it cannot test.
+		const rows = withRow(edit(), isRequest, { edit: { shape: "none" } });
+		expect(classifyWorkspaceEditShape(rows)).toMatchObject({
+			cell: "n/a",
+			raw: { shapes: { none: 1 } },
+		});
+	});
+
 	it("writes the edit rows from trace records, keeping no failure reason text (it names host paths)", () => {
 		const opts = { t0: 0, workspaceUri: "file:///home/u/ws" };
 		const request = wireRow(

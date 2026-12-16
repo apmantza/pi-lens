@@ -1093,8 +1093,11 @@ export const CLIENT_CAPABILITIES = {
 		// (inside an executeCommand window), so it says so; ruff 0.17.3 refuses
 		// every edit command of a client that does not. WORKSPACE_EDIT_SHAPE:
 		// `documentChanges` is applied in preference to `changes`, with every
-		// resource operation `applyWorkspaceEdit` executes, and a failure aborts
-		// and keeps the changes before it (there is no rollback).
+		// resource operation `applyWorkspaceEdit` executes. `abort` because
+		// there is no rollback: a change that fails validation stops the edit
+		// before any write, and a write that fails after it stops the rest,
+		// keeping what landed. `failedChange` names the failing change and says
+		// nothing about which others ran.
 		applyEdit: true,
 		workspaceEdit: {
 			documentChanges: true,

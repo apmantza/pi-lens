@@ -507,6 +507,30 @@ export function editCommandProbe(advertised) {
 	return EDIT_COMMAND_PROBES.find((p) => advertised.includes(p.command));
 }
 
+/**
+ * #6276 r1 C5: the cell when the server sent no `workspace/applyEdit`. An
+ * edit command that timed out, was rejected or did not execute measured
+ * nothing, so it reads inconclusive with its outcome; an executed command
+ * that sent no edit, or no command run at all, reads n/a with the reason.
+ */
+function noApplyEdit(editProbe) {
+	if (editProbe && editProbe.outcome !== "executed")
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason: editProbe
+				? `edit command ${editProbe.command} sent no workspace/applyEdit`
+				: "no edit command probe ran",
+		},
+	};
+}
+
 /** Every `workspace/applyEdit` request the server sent. */
 function applyEditRequests(rows) {
 	return rows.filter(
@@ -521,21 +545,25 @@ function applyEditRequests(rows) {
  * WORKSPACE_EDIT_SHAPE, the server's half: every edit the server sent with
  * `workspace/applyEdit` carries `changes` or `documentChanges`, not both
  * ("The edit should either provide changes or documentChanges"). `no` names
- * the count of edits that carried both; `n/a` means the server sent no edit
- * (it advertises no command the driver runs). The client's half (it applies
+ * the count of edits that carried both; `n/a` means the server sent no edit,
+ * or only edits with neither container, which say nothing about the rule
+ * (#6276 r1 C7). The client's half (it applies
  * `documentChanges` and ignores `changes`) is tested against the real
  * handler in `tests/clients/lsp/integration.test.ts`.
  */
-export function classifyWorkspaceEditShape(rows) {
+export function classifyWorkspaceEditShape(rows, ctx = {}) {
 	const requests = applyEditRequests(rows);
-	if (requests.length === 0)
-		return { cell: "n/a", raw: { reason: "no workspace/applyEdit" } };
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
 	const shapes = {};
 	for (const r of requests) {
 		const shape = r.edit?.shape ?? "none";
 		shapes[shape] = (shapes[shape] ?? 0) + 1;
 	}
-	return { cell: shapes.both ? "no" : "yes", raw: { shapes } };
+	if (shapes.both) return { cell: "no", raw: { shapes } };
+	return {
+		cell: shapes.none === requests.length ? "n/a" : "yes",
+		raw: { shapes },
+	};
 }
 
 /**
@@ -545,10 +573,9 @@ export function classifyWorkspaceEditShape(rows) {
  * `failureReason` when it is false. `inconclusive` when a request has no
  * answer in the log; `n/a` when the server sent none.
  */
-export function classifyApplyEditAnswer(rows) {
+export function classifyApplyEditAnswer(rows, ctx = {}) {
 	const requests = applyEditRequests(rows);
-	if (requests.length === 0)
-		return { cell: "n/a", raw: { reason: "no workspace/applyEdit" } };
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
 	const init = rows.find(
 		(r) =>
 			r.dir === "send" && r.kind === "request" && r.method === "initialize",
@@ -626,8 +653,8 @@ export const PROBES = {
 	"initialize-raw": (rows) => classifyInitializeRaw(rows),
 	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
 	"republish-on-change": (rows, ctx) => classifyRepublishOnChange(rows, ctx),
-	"workspace-edit-shape": (rows) => classifyWorkspaceEditShape(rows),
-	"apply-edit-answer": (rows) => classifyApplyEditAnswer(rows),
+	"workspace-edit-shape": (rows, ctx) => classifyWorkspaceEditShape(rows, ctx),
+	"apply-edit-answer": (rows, ctx) => classifyApplyEditAnswer(rows, ctx),
 };
 
 /**
@@ -649,13 +676,14 @@ export const PROBES = {
  */
 export function serverRuleRows(rules, input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
-	const { deviationFor } = input;
+	const { deviationFor, editProbe } = input;
 	const init = rows ? classifyInitializeRaw(rows) : undefined;
 	const ctx = {
 		uri,
 		capabilities: init?.capabilities,
 		cleanVersion,
 		cleanAgainVersion,
+		editProbe,
 	};
 	const out = {};
 	for (const rule of rules) {

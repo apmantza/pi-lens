@@ -328,6 +328,7 @@ for (const fx of fixtures) {
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
+		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
 	};
@@ -338,11 +339,12 @@ for (const fx of fixtures) {
 }
 
 /**
- * Open the probe's document, run its command, and close it. The command's
- * answer is not read here: the wire tap holds the applyEdit request and the
- * client's answer, which the edit classifiers read. The settle after the
- * command covers a server that answers the command before its edit arrives
- * (ruff 0.17.3 does).
+ * Open the probe's document, run its command, and close it. The wire tap
+ * holds the applyEdit request and the client's answer, which the edit
+ * classifiers read; the command's own outcome is returned, so a command that
+ * timed out or was rejected reads inconclusive rather than "sent no edit"
+ * (#6276 r1 C5). The settle after the command covers a server that answers
+ * the command before its edit arrives (ruff 0.17.3 does).
  */
 async function runEditCommandProbe(client, probe, workspace, bound) {
 	const filePath = path.join(workspace, probe.file);
@@ -357,15 +359,25 @@ async function runEditCommandProbe(client, probe, workspace, bound) {
 		},
 	});
 	await bound.sleep(EDIT_SETTLE_MS);
+	let outcome = "executed";
 	const running = client
 		.executeCommand(probe.command, probe.args(filePath))
-		.catch(() => undefined);
-	await settleWithin(running, EDIT_COMMAND_MS);
+		.then(
+			(result) => {
+				if (result?.executed !== true) outcome = "not executed";
+			},
+			() => {
+				outcome = "rejected";
+			},
+		);
+	if ((await settleWithin(running, EDIT_COMMAND_MS)) === "timeout")
+		outcome = "timeout";
 	await bound.sleep(EDIT_SETTLE_MS);
 	await client.connection.sendNotification("textDocument/didClose", {
 		textDocument: { uri },
 	});
 	bound.checkpoint();
+	return { command: probe.command, outcome };
 }
 
 async function probeFixture(fx, entry, bound) {
@@ -445,9 +457,11 @@ async function probeFixture(fx, entry, bound) {
 		// executeCommand, so its workspace/applyEdit meets the real handler.
 		// It runs on its own document after the probed one closed, so no
 		// publish it causes lands in a send window above.
-		const editProbe = editCommandProbe(client.getAdvertisedCommands());
-		if (editProbe)
-			await runEditCommandProbe(client, editProbe, workspace, bound);
+		const editCommand = editCommandProbe(client.getAdvertisedCommands());
+		const editProbe = editCommand
+			? await runEditCommandProbe(client, editCommand, workspace, bound)
+			: undefined;
+		if (editProbe) entry.editProbe = editProbe;
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 		const own = tapped.filter(
@@ -469,6 +483,7 @@ async function probeFixture(fx, entry, bound) {
 			uri: relUri,
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
+			editProbe,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;
