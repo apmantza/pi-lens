@@ -73,6 +73,11 @@ export function findDriftTrackingIssue(issues, title = DRIFT_ISSUE_TITLE) {
  * run. `gh` is injected so the GitHub API boundary remains the only mock
  * point in callers and tests.
  *
+ * The lookup searches the quoted title phrase: GitHub's issue search returns
+ * nothing for an unquoted title shaped `Name (word): rest` (#6238, #6260).
+ * The exact-title match on the results still decides which issue is the
+ * tracker.
+ *
  * `unchangedMarker` (#6238): when the open tracker's body already carries that
  * exact string, the notice was filed for this same state; nothing is written.
  *
@@ -101,7 +106,7 @@ export function upsertTrackingIssue(options) {
 				"--label",
 				label,
 				"--search",
-				`${title} in:title`,
+				`"${title.replaceAll('"', '\\"')}" in:title`,
 				"--json",
 				unchangedMarker ? "number,title,body" : "number,title",
 				"--limit",

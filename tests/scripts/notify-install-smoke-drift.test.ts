@@ -150,12 +150,27 @@ describe("notify-install-smoke-drift.mjs --dry-run (#2613)", () => {
 // reproduce that exact probe: a JSONL log of every `gh` invocation proves
 // which subcommand (if any) actually ran.
 
+// Recurrence: the stub `gh` is an extensionless node script that calls
+// `require`. Node reads it as ESM when the nearest package.json says
+// "type": "module", and a TMPDIR inside the repo tree finds the repo's one: 22
+// tests failed with `require is not defined` there and passed under CI's /tmp.
+// A commonjs package.json beside the stub fixes the module type wherever the
+// temp root sits.
+function makeStubBinDir(root: string) {
+	const binDir = path.join(root, "bin");
+	fs.mkdirSync(binDir);
+	fs.writeFileSync(
+		path.join(binDir, "package.json"),
+		JSON.stringify({ type: "commonjs" }),
+	);
+	return binDir;
+}
+
 function stubGh(
 	root: string,
 	existingIssue: { number: number; title: string } | null,
 ) {
-	const binDir = path.join(root, "bin");
-	fs.mkdirSync(binDir);
+	const binDir = makeStubBinDir(root);
 	const logFile = path.join(root, "gh-calls.jsonl");
 	fs.writeFileSync(logFile, "");
 	const ghStub = path.join(binDir, "gh");
@@ -409,8 +424,7 @@ type RunStub = {
 };
 
 function stubRunGh(root: string, cfg: RunStub) {
-	const binDir = path.join(root, "bin");
-	fs.mkdirSync(binDir);
+	const binDir = makeStubBinDir(root);
 	const logFile = path.join(root, "gh-calls.jsonl");
 	fs.writeFileSync(logFile, "");
 	const cfgFile = path.join(root, "gh-config.json");
@@ -432,7 +446,13 @@ function stubRunGh(root: string, cfg: RunStub) {
 			`  if (cfg.failRerun) { console.error("HTTP 403"); process.exit(1); }`,
 			`  console.log("ok");`,
 			`} else if (args[0] === "issue" && args[1] === "list") {`,
-			`  console.log(JSON.stringify(cfg.issues ?? []));`,
+			// GitHub issue search finds nothing for an UNQUOTED phrase shaped
+			// "Name (word): rest" (a real search of closed #6035, 2026-12-16:
+			// unquoted -> [], quoted -> [6035]). The stub models that, so a lookup
+			// that does not quote the phrase never finds its tracker here either.
+			`  const search = args[args.indexOf("--search") + 1] ?? "";`,
+			`  const blind = !search.startsWith('"') && /\\(\\w+\\): /.test(search);`,
+			`  console.log(JSON.stringify(blind ? [] : (cfg.issues ?? [])));`,
 			`} else console.log("ok");`,
 			"",
 		].join("\n"),
@@ -782,6 +802,26 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 		);
 		expect(verbs(out.calls)).toEqual(["issue close"]);
 		expect(out.calls.find((c) => c.args[1] === "close")?.args).toContain("78");
+	});
+
+	// Recurrence (verify r2 N1 on #6260): the lookup searched the unquoted title,
+	// GitHub returned nothing for `Name (word): rest`, and every red night filed
+	// a new grammar-health issue while a green one closed none.
+	it("grammar-health: a red run with an open tracker refreshes it, never files a second", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), job("b", "failure")],
+				issues: [
+					{ number: 78, title: GRAMMAR_TITLE, body: "an older red set" },
+				],
+			},
+			{ workflow: GRAMMAR, attempt: 2 },
+		);
+		expect(verbs(out.calls)).toEqual(["issue edit", "issue comment"]);
+		const list = out.calls.find((c) => c.args[1] === "list");
+		expect(list?.args[list.args.indexOf("--search") + 1]).toBe(
+			`"${GRAMMAR_TITLE}" in:title`,
+		);
 	});
 
 	// Recurrence (CodeRabbit on #6260): `/jobs` answers for the LATEST attempt,

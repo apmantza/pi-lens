@@ -154,13 +154,18 @@ describe("install-smoke-notify.yml (#6238)", () => {
 	// `issues: write` is a pwn request. It passed actionlint and every test
 	// under tests/config, so only this pin keeps the next edit from shipping it.
 	it("checks out the default branch's scripts with no credentials and runs nothing from the triggering run", () => {
-		const checkout = job?.steps?.find((s) =>
+		// Every checkout step is pinned, not the first: a second one with
+		// `ref: refs/pull/1/head` passed actionlint and this test (verify r2 N2).
+		const checkouts = (job?.steps ?? []).filter((s) =>
 			s.uses?.startsWith("actions/checkout@"),
 		);
-		expect(checkout?.with).toEqual({
-			"persist-credentials": false,
-			"sparse-checkout": "scripts\n",
-		});
+		expect(checkouts.length).toBeGreaterThan(0);
+		for (const checkout of checkouts) {
+			expect(checkout.with).toEqual({
+				"persist-credentials": false,
+				"sparse-checkout": "scripts\n",
+			});
+		}
 		// No step takes a workflow_run value inline (`run:` text, `with:` input,
 		// `uses:` ref): they reach the script through `env:` only.
 		for (const step of job?.steps ?? []) {
