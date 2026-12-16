@@ -39,10 +39,14 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	RunnerVerdict,
+	VerdictFields,
 } from "../types.js";
 import {
+	cleanResult,
 	faultResult,
 	findingsResult,
+	hasEntries,
 	skipped,
 	spanOverlapsModifiedRanges,
 } from "../types.js";
@@ -151,7 +155,7 @@ const lspRunner: RunnerDefinition = {
 	priority: PRIORITY.LSP_PRIMARY,
 	timeoutMs: LSP_RUNNER_TIMEOUT_MS,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const diagnosticPath = resolveRunnerPath(ctx.cwd, ctx.filePath);
 		// Only run if LSP is not disabled via --no-lsp
 		if (ctx.pi.getFlag("no-lsp")) {
@@ -537,14 +541,19 @@ const lspRunner: RunnerDefinition = {
 			// withdraws the claim of FULL coverage (the coverage notice) and keeps
 			// that auxiliary's own recorded blockers.
 			if (deferredServerIds.length > 0) {
-				return {
-					status: primaryAnswered ? "succeeded" : "deferred",
-					diagnostics: [],
-					semantic: "none",
+				const fields = {
 					unconfirmedServerIds: [...unconfirmedServerIds],
 					deferredServerIds: [...deferredServerIds],
 					...answered,
 				};
+				return primaryAnswered
+					? cleanResult(fields)
+					: {
+							status: "deferred",
+							diagnostics: [],
+							semantic: "none",
+							...fields,
+						};
 			}
 			if (unconfirmedServerIds.length > 0) {
 				// #1470/#1493: an auxiliary never reported — cut off by the aux grace
@@ -559,13 +568,13 @@ const lspRunner: RunnerDefinition = {
 				// answered with zero findings, so there is nothing to report; when it
 				// DOES have findings the branch below still reports them, which is how a
 				// trustworthy primary stays trustworthy under a silent scanner.
-				return {
-					status: primaryAnswered ? "succeeded" : "skipped",
-					diagnostics: [],
-					semantic: "none",
+				const fields = {
 					unconfirmedServerIds: [...unconfirmedServerIds],
 					...answered,
 				};
+				return primaryAnswered
+					? cleanResult(fields)
+					: { status: "skipped", diagnostics: [], semantic: "none", ...fields };
 			}
 			if (!primaryAnswered) {
 				// #6105: an empty list is clean only with the proof that the primary
@@ -583,14 +592,11 @@ const lspRunner: RunnerDefinition = {
 					...answered,
 				};
 			}
-			return {
-				status: "succeeded",
-				diagnostics: [],
-				semantic: "none",
+			return cleanResult({
 				rawOutput: "no-diagnostics",
 				...(withheldNotice !== undefined && { withheldNotice }),
 				...answered,
-			};
+			});
 		}
 
 		// Convert LSP diagnostics to our format
@@ -740,23 +746,10 @@ const lspRunner: RunnerDefinition = {
 		}
 
 		const hasErrors = keptDiagnostics.some((d) => d.semantic === "blocking");
-		const resultSemantic = hasErrors
-			? "blocking"
-			: keptDiagnostics.length > 0
-				? "warning"
-				: "none";
-
-		return {
-			// "failed" here means the file has blocking type errors — the check ran
-			// fine; findingsResult tags it so it never reads as a runner crash.
-			...findingsResult(keptDiagnostics, {
-				status: hasErrors
-					? "failed"
-					: deferredServerIds.length > 0 && !primaryAnswered
-						? "deferred"
-						: "succeeded",
-				semantic: resultSemantic,
-			}),
+		// "failed" here means the file has blocking type errors — the check ran
+		// fine; findingsResult tags it so it never reads as a runner crash.
+		const deferred = deferredServerIds.length > 0 && !primaryAnswered;
+		const fields: VerdictFields = {
 			// #5008: findings a run DOES report do not make it a verdict about the
 			// primary's own recorded blockers when the primary did not answer. A
 			// `failed` run with its own findings is `hasUsableResult`, so without
@@ -779,6 +772,24 @@ const lspRunner: RunnerDefinition = {
 			...(outOfEditScope.length > 0 && { outOfEditScope }),
 			...(withheldNotice !== undefined && { withheldNotice }),
 		};
+		if (!hasEntries(keptDiagnostics)) {
+			// No finding means no blocking one: deferred, or clean.
+			if (!deferred) return cleanResult(fields);
+			return {
+				status: "deferred",
+				diagnostics: [],
+				semantic: "none",
+				...fields,
+			};
+		}
+		return findingsResult(
+			keptDiagnostics,
+			{
+				status: hasErrors ? "failed" : deferred ? "deferred" : "succeeded",
+				semantic: hasErrors ? "blocking" : "warning",
+			},
+			fields,
+		);
 	},
 };
 

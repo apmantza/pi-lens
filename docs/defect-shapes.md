@@ -274,7 +274,9 @@ file-scoped worklist and receives no project-wide scanner output.
     `tests/clients/lsp/unanswered-primaries-fallback-5014.test.ts` (every
     registered `fallbackFor` alternate).
     Enforced by `tests/clients/dispatch/runners/run-outcome-ratchet.test.ts`,
-    `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts` and
+    `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts`,
+    `tests/clients/dispatch/clean-exit-census.test.ts` (an exit-0 run a runner
+    could not read is not clean) and
     `tests/clients/delivery-surface-ratchet.test.ts` (the clean-claim
     census; partial: no detector for an agent-facing bound that omits its
     truncation line, for a claim assembled at runtime from neutral literals,

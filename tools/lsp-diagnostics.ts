@@ -135,6 +135,35 @@ export const LSP_SEVERITY_FILTERS = [
 	"all",
 ] as const;
 
+/**
+ * The refusal both diagnostics tools return for a `severity` that is no tier,
+ * or `undefined` for a known one. Recurrence prevented (#5138 D9): an unknown
+ * tier fell through `applySeverityFilter`'s `?? 0` and
+ * `matchesRecordSeverity`'s trailing `return true` and answered EVERY finding
+ * as if the requested tier had matched, so each tool refuses before any
+ * finding is rendered. One copy: the text and the `isError` shape live here.
+ */
+export function unknownSeverityRefusal(severity: string):
+	| {
+			content: Array<{ type: "text"; text: string }>;
+			isError: true;
+			details: Record<string, never>;
+	  }
+	| undefined {
+	if ((LSP_SEVERITY_FILTERS as readonly string[]).includes(severity))
+		return undefined;
+	return {
+		content: [
+			{
+				type: "text" as const,
+				text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
+			},
+		],
+		isError: true,
+		details: {},
+	};
+}
+
 type LspHealthLike = {
 	health?: string;
 	serverCountAttempted?: number;
@@ -605,18 +634,8 @@ export function createLspDiagnosticsTool(
 			// #5138 D9: an unknown tier used to fall through `applySeverityFilter`'s
 			// `?? 0` and return EVERY diagnostic, as if the requested tier had
 			// matched. Refuse before any finding is rendered.
-			if (!(LSP_SEVERITY_FILTERS as readonly string[]).includes(severity)) {
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
-						},
-					],
-					isError: true,
-					details: {},
-				};
-			}
+			const refused = unknownSeverityRefusal(severity);
+			if (refused) return refused;
 			const cwd = ctx.cwd ?? process.cwd();
 			const concurrency = boundedPositiveInt(
 				typedParams.concurrency,

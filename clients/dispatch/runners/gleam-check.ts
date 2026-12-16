@@ -9,11 +9,11 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultResult, findingsResult } from "../types.js";
+import { faultResult, findingsResult, hasEntries } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { faultIfCutShort } from "./utils/tool-failure.js";
+import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const gleam = createAvailabilityChecker("gleam", ".exe");
@@ -144,7 +144,7 @@ const gleamCheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "gleam-check");
 		if (!(await gleam.isAvailableAsync(cwd))) {
 			return toolAbsentSkip(cwd, { checker: gleam });
@@ -165,7 +165,7 @@ const gleamCheckRunner: RunnerDefinition = {
 		// nothing at all.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
-		if (diagnostics.length === 0) {
+		if (!hasEntries(diagnostics)) {
 			if (result.status && result.status !== 0) {
 				const message =
 					firstOutputLine(result) ||
@@ -182,7 +182,15 @@ const gleamCheckRunner: RunnerDefinition = {
 					},
 				);
 			}
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean
+			// run prints `Compiling...` lines on stderr (fixture gleam-check/real).
+			return finishParsedRun({
+				tool: "gleam",
+				ctx,
+				result,
+				diagnostics,
+				statusIsVerdict: true,
+			});
 		}
 
 		return findingsResult(diagnostics, {

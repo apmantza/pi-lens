@@ -41,6 +41,7 @@ import {
 } from "../../../clients/file-kinds.js";
 import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const flags = (noLsp: boolean) => ({
 	getFlag: (flag: string) => flag === "no-lsp" && noLsp,
@@ -183,14 +184,16 @@ describe("every producer of a dispatch result states a verdict (#5258)", () => {
 		// Only a linter ran, so no row of the primary group exists. This was the
 		// coverage rule's bare `{}`.
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "eslint",
-			appliesTo: ["jsts"],
-			priority: 5,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "eslint",
+				appliesTo: ["jsts"],
+				priority: 5,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 		const ctx = createDispatchContext(
 			path.join(env.tmpDir, "a.ts"),
 			env.tmpDir,
@@ -328,13 +331,15 @@ describe("per-runner failure matrix: no primary runner's failure renders clean (
 		const clean: string[] = [];
 		for (const row of rows) {
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: row.runnerId,
-				appliesTo: [row.kind],
-				priority: 5,
-				...(mode.timeoutMs !== undefined && { timeoutMs: mode.timeoutMs }),
-				run,
-			});
+			registry.register(
+				asRunner({
+					id: row.runnerId,
+					appliesTo: [row.kind],
+					priority: 5,
+					...(mode.timeoutMs !== undefined && { timeoutMs: mode.timeoutMs }),
+					run,
+				}),
+			);
 			const ctx = createDispatchContext(
 				path.join("/project", row.file),
 				"/project",
@@ -383,14 +388,16 @@ describe("per-runner failure matrix: no primary runner's failure renders clean (
 		const wrong: string[] = [];
 		for (const row of rows) {
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: row.runnerId,
-				appliesTo: [row.kind],
-				priority: 5,
-				async run(): Promise<RunnerResult> {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: row.runnerId,
+					appliesTo: [row.kind],
+					priority: 5,
+					async run(): Promise<RunnerResult> {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 			const ctx = createDispatchContext(
 				path.join("/project", row.file),
 				"/project",

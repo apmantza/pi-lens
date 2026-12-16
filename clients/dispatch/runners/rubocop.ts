@@ -22,10 +22,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface RubocopOffense {
 	severity: string;
@@ -55,13 +60,17 @@ const SEVERITY_MAP: Record<string, "error" | "warning" | "info"> = {
 	refactor: "info",
 };
 
+/** `null` is "no rubocop report" (#5258); `[]` is a report holding nothing. */
 function parseRubocopJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const output: RubocopOutput = JSON.parse(raw);
+		// A rubocop report is an object whose `files` is an array.
+		if (!Array.isArray(output?.files)) return null;
 		const autofix = getAutofixCapability("rubocop");
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -69,8 +78,9 @@ function parseRubocopJson(
 		for (const file of output.files) {
 			// #3295: `.rubocop.yml` `Include:`/`inherit_from` can widen the run past
 			// the argv, and each result carries its own `path`.
-			if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget))
+			if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget)) {
 				continue;
+			}
 			for (const offense of file.offenses) {
 				const severity = SEVERITY_MAP[offense.severity] ?? "warning";
 				diagnostics.push({
@@ -94,9 +104,9 @@ function parseRubocopJson(
 			}
 		}
 
-		return diagnostics;
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -105,7 +115,7 @@ const rubocopRunner: RunnerDefinition = {
 	appliesTo: ["ruby"],
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "rubocop");
 		const resolved = await resolveRubocopCommand(getRubocopCommand(cwd), cwd);
 		if (!resolved) return toolAbsentSkip(cwd, { id: "rubocop" });
@@ -133,6 +143,7 @@ const rubocopRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
+			report: run.report,
 		});
 	},
 };

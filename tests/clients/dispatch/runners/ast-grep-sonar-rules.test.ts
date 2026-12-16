@@ -23,7 +23,7 @@ async function diagnosticsOn(
 	sampleFile = "sample.ts",
 ): Promise<Diagnostic[]> {
 	const { ctx } = env.addFile(sampleFile, code);
-	return (await astGrepNapiRunner.run(ctx)).diagnostics;
+	return [...(await astGrepNapiRunner.run(ctx)).diagnostics];
 }
 
 describe("ast-grep Sonar gap rules (integration via real runner)", () => {

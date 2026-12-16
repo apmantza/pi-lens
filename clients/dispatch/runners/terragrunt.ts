@@ -7,15 +7,22 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip } from "../types.js";
+import { faultSkip, hasEntries } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { spawnFailedWithNoOutput } from "./utils/spawn-outcome.js";
-import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	faultIfCutShort,
+	finishParsedRun,
+	readReport,
+	type ReportAnswer,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 interface TerragruntDiagnostic {
@@ -38,11 +45,10 @@ function normalizeSeverity(raw: unknown): "error" | "warning" {
 	return "warning";
 }
 
+/** `parsed` is a diagnostics array or an `invalid_files` wrapper: the caller refuses the rest. */
 function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
 	if (Array.isArray(parsed)) return parsed as TerragruntDiagnostic[];
-	if (!parsed || typeof parsed !== "object") return [];
-	const invalidFiles = (parsed as { invalid_files?: unknown }).invalid_files;
-	if (!Array.isArray(invalidFiles)) return [];
+	const invalidFiles = (parsed as { invalid_files: unknown }).invalid_files;
 	return (invalidFiles as TerragruntInvalidFile[]).flatMap((f) =>
 		Array.isArray(f?.diagnostics) ? f.diagnostics : [],
 	);
@@ -63,20 +69,31 @@ function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
  * — not `[]`. The nested `{invalid_files:[{diagnostics:[...]}]}` wrapper and the
  * numeric (1=error/2=warning) severity encoding were NOT observed on v1.1.2 and
  * are retained only as a tolerant fallback for other/older shapes.
- * Malformed/unparseable input returns [].
+ * Malformed/unparseable input returns `null` (#5258): it is no report of this
+ * tool, which is not the same answer as a clean unit's empty output (`[]`).
  */
 export function parseTerragruntOutput(
 	raw: string,
 	filePath: string,
 	absPath: string = path.resolve(filePath),
-): Diagnostic[] {
-	if (!raw.trim()) return [];
+	sink?: ReportSink,
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	let parsed: unknown;
 	try {
-		parsed = JSON.parse(raw);
+		parsed = JSON.parse(raw) as unknown;
 	} catch {
-		return [];
+		return null;
 	}
+	// `hcl validate --json` prints an array of diagnostics (or the older
+	// `invalid_files` wrapper); any other JSON is no report.
+	if (
+		typeof parsed !== "object" ||
+		parsed === null ||
+		(!Array.isArray(parsed) &&
+			!Array.isArray((parsed as { invalid_files?: unknown }).invalid_files))
+	)
+		return null;
 
 	// Resolved against the unit dir, not compared by basename: a unit that
 	// includes its parent via find_in_parent_folders() gets diagnostics from a
@@ -86,8 +103,14 @@ export function parseTerragruntOutput(
 	for (const d of toRawDiagnostics(parsed)) {
 		if (!d || typeof d !== "object") continue;
 		const diagFile = d.range?.filename;
-		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath))
+		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath)) {
+			sink?.otherFile({
+				file: diagFile,
+				line: d.range?.start?.line,
+				message: d.summary ?? d.detail,
+			});
 			continue;
+		}
 		const line = d.range?.start?.line ?? 1;
 		const column = d.range?.start?.column ?? 1;
 		const severity = normalizeSeverity(d.severity);
@@ -109,7 +132,8 @@ export function parseTerragruntOutput(
 			fixable: false,
 		});
 	}
-	return diagnostics;
+	// A JSON array or `invalid_files` object (checked above), empty here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 /**
@@ -150,7 +174,7 @@ const terragruntRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "terragrunt");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "terragrunt");
@@ -166,11 +190,13 @@ const terragruntRunner: RunnerDefinition = {
 
 		if (spawnFailedWithNoOutput(result)) return faultSkip("did-not-run");
 
-		const diagnostics = parseTerragruntOutput(
+		// A clean unit prints nothing (fixture terragrunt/real, clean run).
+		const read = readReport(
 			result.stdout || "",
-			ctx.filePath,
-			absPath,
+			(out, sink) => parseTerragruntOutput(out, ctx.filePath, absPath, sink),
+			{ silentWhenClean: true },
 		);
+		const diagnostics = read.diagnostics;
 		// #4130: a validate cut short is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -179,6 +205,7 @@ const terragruntRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: read.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

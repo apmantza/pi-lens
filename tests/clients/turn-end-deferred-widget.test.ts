@@ -64,6 +64,7 @@ import {
 } from "../../clients/widget-state.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { asRunner } from "../support/runner-double.js";
 
 const SESSION_ID = "turn-end-deferred-widget-session";
 
@@ -168,12 +169,15 @@ describe("a deferred runner settling at turn end updates the widget record (#614
 		});
 		let settleRun!: (result: RunnerResult) => void;
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: () => new Promise<RunnerResult>((resolve) => (settleRun = resolve)),
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: () =>
+					new Promise<RunnerResult>((resolve) => (settleRun = resolve)),
+			}),
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			cwd,

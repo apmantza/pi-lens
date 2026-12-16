@@ -103,7 +103,7 @@ beforeEach(async () => {
 });
 
 function napiDiagnosticsFor(
-	runners: { runnerId: string; result: { diagnostics: unknown[] } }[],
+	runners: { runnerId: string; result: { diagnostics: readonly unknown[] } }[],
 ): { rule?: string; line?: number; severity?: string }[] {
 	const napi = runners.find(({ runnerId }) => runnerId === "ast-grep-napi");
 	return (napi?.result.diagnostics ?? []) as {

@@ -513,7 +513,9 @@ const boundary = vi.hoisted(() => {
 		if (args[0] === "lint") {
 			helm.lintCalls += 1;
 			return {
-				stdout: helm.stdout,
+				// A clean helm run prints its summary line (fixture helm-lint/real,
+				// clean): an exit-0 run with no summary is no helm report (#5258).
+				stdout: helm.stdout || "1 chart(s) linted, 0 chart(s) failed\n",
 				stderr: helm.stdout
 					? "Error: 1 chart(s) linted, 1 chart(s) failed"
 					: "",

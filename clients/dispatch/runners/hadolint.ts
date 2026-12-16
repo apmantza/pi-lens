@@ -8,12 +8,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface HadolintResult {
 	line: number;
@@ -24,21 +28,34 @@ interface HadolintResult {
 	level: "error" | "warning" | "info" | "style";
 }
 
+/** `null` is "no hadolint report" (#5258); `EMPTY_REPORT` is one holding nothing for this file. */
 function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as HadolintResult[];
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a hadolint finding is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.code === "string" || typeof item.level === "string"),
+			)
+		)
+			return null;
 
 		const absTarget = path.resolve(cwd, filePath);
-		return parsed.flatMap((item) => {
+		const diagnostics = parsed.flatMap((item): Diagnostic[] => {
 			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
 			// own `file`.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
 				return [];
+			}
 			const severity = item.level === "error" ? "error" : "warning";
 			return [
 				{
@@ -55,8 +72,10 @@ function parseHadolintOutput(
 				},
 			];
 		});
+		// An array of hadolint records: a report, every finding in it elsewhere.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -66,7 +85,7 @@ const hadolintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "hadolint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "hadolint");
@@ -101,6 +120,7 @@ const hadolintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

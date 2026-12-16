@@ -329,14 +329,27 @@ describe("actionlint and credo shared runner outcome seam (#1816)", () => {
 		toolAvailable = true;
 	});
 
+	// Each tool's own clean report: actionlint prints `[]` (fixture
+	// actionlint/real, clean run) and credo's JSON reporter prints its document
+	// with no issue. An empty stdout is no clean run (#6205 F11).
+	const CLEAN_REPORT = { actionlint: "[]\n", credo: '{"issues":[]}' };
 	for (const tool of ["actionlint", "credo"] as const) {
 		it.each([
-			["clean", { status: 0, stdout: "", stderr: "" }, "succeeded"],
 			[
-				"clean-with-stderr-noise",
-				{ status: 0, stdout: "", stderr: "actionlint summary noise" },
+				"clean",
+				{ status: 0, stdout: CLEAN_REPORT[tool], stderr: "" },
 				"succeeded",
 			],
+			[
+				"clean-with-stderr-noise",
+				{
+					status: 0,
+					stdout: CLEAN_REPORT[tool],
+					stderr: "actionlint summary noise",
+				},
+				"succeeded",
+			],
+			["no report", { status: 0, stdout: "", stderr: "" }, "skipped"],
 			["findings", { status: 1, stdout: findings[tool], stderr: "" }, "failed"],
 			["empty", { status: 1, stdout: "", stderr: "" }, "skipped"],
 			["parse-error", { status: 1, stdout: "", stderr: "not JSON" }, "failed"],

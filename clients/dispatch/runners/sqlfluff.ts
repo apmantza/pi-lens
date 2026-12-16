@@ -9,12 +9,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 // sqlfluff exit codes (its CLI docs): 0 = clean, 1 = violations found, 2 = a
 // user error that stopped the lint (unknown dialect, unreadable config).
@@ -95,15 +100,26 @@ const SQLFLUFF_FIXABLE_RULES = new Set<string>([
 	"ST02",
 ]);
 
+/** `null` is "no sqlfluff report" (#5258); `[]` is a report holding nothing. */
 function parseSqlfluffOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
-	if (!raw.trim()) return [];
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as SqlfluffJson;
-		if (!Array.isArray(parsed)) return [];
+		// An array of records none of which is a sqlfluff file entry is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.filepath === "string" || Array.isArray(item.violations)),
+			)
+		)
+			return null;
 
 		const diagnostics: Diagnostic[] = [];
 		const absTarget = path.resolve(cwd, filePath);
@@ -113,8 +129,9 @@ function parseSqlfluffOutput(
 			if (
 				item.filepath &&
 				!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
-			)
+			) {
 				continue;
+			}
 			for (const v of item.violations ?? []) {
 				if (!v.description) continue;
 				const code = v.code ?? "SQL";
@@ -136,9 +153,10 @@ function parseSqlfluffOutput(
 				});
 			}
 		}
-		return diagnostics;
+		// An array of sqlfluff file records (checked above), empty here.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -151,7 +169,7 @@ const sqlfluffRunner: RunnerDefinition = {
 	priority: PRIORITY.SQL_LINT,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "sqlfluff");
 		const hasConfig = hasToolConfig("sqlfluff", cwd);
 		if (!hasConfig) {
@@ -205,6 +223,7 @@ const sqlfluffRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { reportEntries } from "../../../support/runner-double.js";
 
 const safeSpawnAsync = vi.fn();
 const ensureTool = vi.fn();
@@ -634,26 +635,42 @@ describe("terragrunt runner", () => {
 });
 
 describe("parseTerragruntOutput", () => {
-	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+	/** `null` is output that is no `hcl validate` report (#5258). */
+	async function parseOrNull(
+		raw: string,
+		filePath = "/repo/terragrunt.hcl",
+		sink?: { otherFile(finding: unknown): void },
+	) {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
-		return parseTerragruntOutput(raw, filePath);
+		return reportEntries(parseTerragruntOutput(raw, filePath, undefined, sink));
 	}
 
-	it("returns [] for empty or whitespace-only output", async () => {
-		expect(await parse("")).toEqual([]);
-		expect(await parse("  \n\t")).toEqual([]);
+	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+		return (await parseOrNull(raw, filePath)) ?? [];
+	}
+
+	// #6205 F16: through `parseOrNull`, so a parser answering `null` here is
+	// seen; `parse` coalesced it to [] and the assertion could not fail.
+	it("reads empty or whitespace-only output as no report (#6205)", async () => {
+		expect(await parseOrNull("")).toBeNull();
+		expect(await parseOrNull("  \n\t")).toBeNull();
 	});
 
-	it("returns [] when invalid_files is present but not an array", async () => {
-		expect(await parse(JSON.stringify({ invalid_files: {} }))).toEqual([]);
-		expect(await parse(JSON.stringify({ invalid_files: "oops" }))).toEqual([]);
+	// #5258: JSON that is neither a diagnostics array nor the `invalid_files`
+	// wrapper is no `hcl validate` report: `null`, which the runner reads as not
+	// checked, where `[]` is a clean unit.
+	it("returns null when invalid_files is present but not an array", async () => {
+		expect(await parseOrNull(JSON.stringify({ invalid_files: {} }))).toBeNull();
+		expect(
+			await parseOrNull(JSON.stringify({ invalid_files: "oops" })),
+		).toBeNull();
 	});
 
-	it("returns [] for JSON scalar payloads", async () => {
-		expect(await parse("null")).toEqual([]);
-		expect(await parse("42")).toEqual([]);
-		expect(await parse('"error"')).toEqual([]);
+	it("returns null for JSON scalar payloads", async () => {
+		expect(await parseOrNull("null")).toBeNull();
+		expect(await parseOrNull("42")).toBeNull();
+		expect(await parseOrNull('"error"')).toBeNull();
 	});
 
 	it("skips null and non-object entries in a flat array, keeping valid ones", async () => {
@@ -689,8 +706,12 @@ describe("parseTerragruntOutput", () => {
 	// A unit's `include "root" { path = find_in_parent_folders() }` makes the
 	// parent's terragrunt.hcl a real source of diagnostics, and its basename
 	// matches the edited file's while its line numbers belong to another file.
+	// #6205 F16: the dropped finding is a read report naming another file
+	// (`[]` plus one other-file entry, which keeps a nonzero exit clean), not
+	// an unread one (`null`, which `parse` hid as []).
 	it("drops a same-basename diagnostic from the parent unit", async () => {
-		const diagnostics = await parse(
+		const otherFiles: unknown[] = [];
+		const diagnostics = await parseOrNull(
 			JSON.stringify([
 				{
 					severity: 1,
@@ -702,8 +723,13 @@ describe("parseTerragruntOutput", () => {
 				},
 			]),
 			"/repo/infra/stack/terragrunt.hcl",
+			{ otherFile: (finding) => otherFiles.push(finding) },
 		);
 		expect(diagnostics).toEqual([]);
+		// #6205 r3 F32: the record as printed, for the owner to validate.
+		expect(otherFiles).toEqual([
+			{ file: "../terragrunt.hcl", line: 9, message: "parent problem" },
+		]);
 	});
 
 	it("keeps a diagnostic reported by absolute path for the edited file", async () => {

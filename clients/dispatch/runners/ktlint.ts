@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -13,11 +13,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 
 // KtLint's exit contract, declared HERE rather than in the shared classifier:
 // an admission is a property of this tool, and #3291 round 2 shipped it through
@@ -62,7 +67,7 @@ function normalizeKtlintResults(parsed: unknown): KtlintResult[] | null {
 
 function parseResults(text: string): KtlintResult[] | null {
 	try {
-		return normalizeKtlintResults(JSON.parse(text));
+		return normalizeKtlintResults(JSON.parse(text) as unknown);
 	} catch {
 		return null;
 	}
@@ -93,7 +98,7 @@ function parseKtlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	try {
 		const parsed = parseReporterDocument(raw);
 		if (!parsed) return null;
@@ -104,8 +109,12 @@ function parseKtlintOutput(
 		for (const result of parsed) {
 			// #3295: ktlint's JSON reporter is an array of FILES; `.editorconfig`
 			// globs put more than the argv in it.
-			if (result.file && !pathsEqual(path.resolve(cwd, result.file), absTarget))
+			if (
+				result.file &&
+				!pathsEqual(path.resolve(cwd, result.file), absTarget)
+			) {
 				continue;
+			}
 			for (const err of result.errors ?? []) {
 				diagnostics.push({
 					id: `ktlint-${err.rule}-${err.line}-${err.column}`,
@@ -123,7 +132,8 @@ function parseKtlintOutput(
 				});
 			}
 		}
-		return diagnostics;
+		// A reporter document (an array of file results) naming nothing here.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
 		return null;
 	}
@@ -154,7 +164,7 @@ const ktlintRunner: RunnerDefinition = {
 			ctx.configuredLint?.tools,
 		),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "ktlint");
 		const policySkip = ktlintPolicySkip(
 			ctx.filePath,
@@ -173,18 +183,18 @@ const ktlintRunner: RunnerDefinition = {
 			timeout: 30000,
 		});
 
-		// `output` is what the classifier judges AND what the parser reads: ktlint
-		// writes its reporter payload to stdout and its errors to stderr, so both
-		// are one wire here. The exit table rides in this same per-runner input,
-		// never in a shared option (#3291 r3).
+		// ktlint writes its reporter payload to stdout and its errors to stderr.
+		// The report is stdout; stderr stands in only for a failing run with no
+		// stdout, so stderr chatter beside an exit-0 run is not read as a report
+		// that failed to parse (#5258). The exit table rides in this same
+		// per-runner input, never in a shared option (#3291 r3).
 		const run = parseToolRun<Diagnostic>(
 			"ktlint",
-			{
-				result,
-				output: `${result.stdout ?? ""}\n${result.stderr ?? ""}`,
-				exitCodes: KTLINT_EXIT_CODES,
-			},
-			(output) => parseKtlintOutput(output, ctx.filePath, cwd) ?? [],
+			{ result, exitCodes: KTLINT_EXIT_CODES },
+			(output) =>
+				// #5258: text that is no reporter document is `null`, not `[]`.
+				parseKtlintOutput(output, ctx.filePath, cwd),
+			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;
 		return finishParsedRun({
@@ -192,6 +202,7 @@ const ktlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
+			report: run.report,
 		});
 	},
 };

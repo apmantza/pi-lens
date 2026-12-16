@@ -46,6 +46,7 @@ import {
 	createPathIdentityFixture,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const RUNNER_ID = "slow-runner";
 const INLINE_RUNNER_ID = "biome";
@@ -87,12 +88,14 @@ function blockingFinding(
 /** A registry whose one jsts runner is deferred by the collect-later tier. */
 function slowRunner(answer: (filePath: string) => RunnerResult) {
 	const registry = new RunnerRegistry();
-	registry.register({
-		id: RUNNER_ID,
-		appliesTo: ["jsts"],
-		priority: 1,
-		run: async (ctx) => answer(ctx.filePath),
-	});
+	registry.register(
+		asRunner({
+			id: RUNNER_ID,
+			appliesTo: ["jsts"],
+			priority: 1,
+			run: async (ctx) => answer(ctx.filePath),
+		}),
+	);
 	return registry;
 }
 

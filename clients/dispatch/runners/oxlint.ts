@@ -8,7 +8,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { findLocalBinUpwards, localBinPath } from "../../package-manager.js";
@@ -25,13 +25,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
 import { faultResult } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // One file's JSON report. Nothing legitimate approaches 8 MiB here, so this is
@@ -135,7 +139,7 @@ const oxlintRunner: RunnerDefinition = {
 		);
 	},
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
 		// package the file lives in still answers every package-scoped question
 		// below, so a root config moves the spawn and nothing else.
@@ -212,11 +216,18 @@ const oxlintRunner: RunnerDefinition = {
 				) {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
-				let parsed = parseOxlintJson(stdout, ctx.filePath, cwd);
-				if (parsed.length === 0 && stdout.length > 0) {
-					parsed = parseOxlintUnix(parsedOutput, ctx.filePath, cwd);
-				}
-				return parsed;
+				const json = parseOxlintJson(stdout, ctx.filePath, cwd);
+				if (json !== null && hasEntries(json)) return json;
+				const unix =
+					stdout.length > 0
+						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd)
+						: [];
+				if (hasEntries(unix)) return unix;
+				// #5258: a JSON report holding nothing is clean; output that is
+				// neither a report nor a unix finding line is no oxlint report.
+				// Blank output never reaches here: the owner reads it as no
+				// report (#6205 F11).
+				return json !== null ? EMPTY_REPORT : null;
 			},
 			{ parseOutput: parsedOutput },
 		);
@@ -256,10 +267,11 @@ const oxlintRunner: RunnerDefinition = {
 				},
 			);
 		}
-		const diagnostics = parsedRun.diagnostics.filter(
-			(diagnostic): diagnostic is Diagnostic =>
-				diagnostic !== OXLINT_NO_FILES &&
-				diagnostic !== OXLINT_NO_FILES_UNCONFIRMED,
+		const diagnostics = parsedRun.diagnostics.flatMap((diagnostic) =>
+			diagnostic === OXLINT_NO_FILES ||
+			diagnostic === OXLINT_NO_FILES_UNCONFIRMED
+				? []
+				: [diagnostic],
 		);
 
 		// A warning-only result on exit 0 is oxlint's normal outcome, not a
@@ -279,6 +291,10 @@ const oxlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			// A well-formed report with no entry beside an error exit (a
+			// `number_of_files: 0` report) is no proof of a clean file: the owner
+			// reads that `nothing` at a nonzero exit as a parse error (#6205).
+			report: parsedRun.report,
 			classify: (diagnostics) => {
 				const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
 				return {
@@ -472,20 +488,21 @@ function extractOxlintRule(code: string | undefined): string {
 	return code.slice(open + 1, close);
 }
 
+/** `null` is "this is no oxlint JSON report" (#5258); `[]` is a report holding nothing. */
 export function parseOxlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): Diagnostic[] | null {
 	const trimmed = raw.trim();
-	if (!trimmed.startsWith("{")) return [];
+	if (!trimmed.startsWith("{")) return null;
 	let parsed: OxlintJsonReport;
 	try {
 		parsed = JSON.parse(trimmed) as OxlintJsonReport;
 	} catch {
-		return [];
+		return null;
 	}
-	if (!Array.isArray(parsed.diagnostics)) return [];
+	if (!Array.isArray(parsed.diagnostics)) return null;
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {
@@ -531,7 +548,9 @@ function parseOxlintUnix(
 		if (match) {
 			const [, reportedPath, lineStr, _col, message, rule] = match;
 			if (!reportedPath || !lineStr || !message || !rule) continue;
-			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) continue;
+			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) {
+				continue;
+			}
 			diagnostics.push({
 				id: `oxlint-${rule}-${lineStr}`,
 				message: `${message} (${rule})`,

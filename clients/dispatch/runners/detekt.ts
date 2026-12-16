@@ -1,4 +1,4 @@
-import { skipped } from "../types.js";
+import { hasEntries, skipped, withVerdictFields } from "../types.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { pathsEqual } from "../../path-utils.js";
@@ -9,13 +9,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 import yaml from "../../deps/js-yaml.js";
 import {
@@ -102,16 +107,17 @@ const DETEKT_FIXABLE_RULES = new Set<string>([
 // (#4522). The comment here is the one place the shape is stated; the captured
 // replay (`detekt/real`) is what proves it.
 /**
- * `null` is "this output is not a detekt report" (#5411); `[]` is a report that
- * was read and holds nothing for this file. `finishParsedRun` tells them apart.
+ * `null` is "this output is not a detekt report" (#5411); `EMPTY_REPORT` is a
+ * report whose finding lines all name other files. `finishParsedRun` tells them
+ * apart.
  */
 function parseDetektOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	let located = 0;
 	const pattern =
 		/^(.+?):(\d+):(\d+): (?:(error|warning): )?(.+?)(?:\s+\[([^\]]+)\])?$/gm;
@@ -121,7 +127,9 @@ function parseDetektOutput(
 		const [, file, lineStr, colStr, level, message, rule] = match;
 		located += 1;
 		// #3278: one seam for reported-path attribution — see javac.ts.
-		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) continue;
+		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) {
+			continue;
+		}
 
 		const severity = level === "error" ? "error" : "warning";
 		const lineNum = Number.parseInt(lineStr, 10);
@@ -146,7 +154,8 @@ function parseDetektOutput(
 				: undefined,
 		});
 	}
-	return located > 0 ? diagnostics : null;
+	if (located === 0) return null;
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 /**
@@ -259,17 +268,18 @@ export function anchorDetektConfig(text: string, root: string): AnchoredConfig {
 	};
 	for (const [name, ruleset] of Object.entries(tree)) {
 		if (DETEKT_NON_RULESET_KEYS.has(name) || !isPlainObject(ruleset)) continue;
-		const rulesetPlace = () => (overlay[name] ??= Object.create(null));
+		const rulesetPlace = () =>
+			(overlay[name] ??= Object.create(null) as Record<string, unknown>);
 		rewrite(ruleset, rulesetPlace);
 		for (const [ruleName, rule] of Object.entries(ruleset)) {
 			if (refused) break;
 			if (isPlainObject(rule)) {
 				rewrite(rule, () => {
 					const set = rulesetPlace();
-					return (set[ruleName] ??= Object.create(null)) as Record<
+					return (set[ruleName] ??= Object.create(null) as Record<
 						string,
 						unknown
-					>;
+					>) as Record<string, unknown>;
 				});
 			}
 		}
@@ -293,7 +303,7 @@ const detektRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("detekt", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "detekt");
 
 		const configPath = findToolConfig("detekt", cwd)?.file;
@@ -312,7 +322,7 @@ const detektRunner: RunnerDefinition = {
 		const read = readConfigText("detekt", configPath);
 		const anchored: AnchoredConfig =
 			read.kind === "read" ? anchorDetektConfig(read.text, cwd) : read;
-		const finish = (verdict: RunnerResult): RunnerResult =>
+		const finish = (verdict: RunnerVerdict): RunnerVerdict =>
 			anchored.kind === "unapplied"
 				? markUnanchored("detekt", anchored.reason, verdict)
 				: verdict;
@@ -352,10 +362,12 @@ const detektRunner: RunnerDefinition = {
 
 		const verdict = finishParsedRun({
 			tool: "detekt",
+			// #5258 known-good form: its clean run prints a metrics report, not a findings report (fixture detekt/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {
@@ -374,7 +386,9 @@ const detektRunner: RunnerDefinition = {
 		// counts this run as usable coverage. It is inert for detekt today (no
 		// primary-group consumer reads it); this is a documented gap, not a behaviour.
 		return finish(
-			result.status === 1 ? { ...verdict, inconclusive: true } : verdict,
+			result.status === 1
+				? withVerdictFields(verdict, { inconclusive: true })
+				: verdict,
 		);
 	},
 };

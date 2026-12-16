@@ -9,11 +9,16 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	parseToolRun,
+	readReportLines,
+	type ReportAnswer,
+	REPORT_LINE,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -37,18 +42,25 @@ const MYPY_EXIT_CODES: ToolExitCodes = { ran: [1, 2] };
 // resolved against cwd) rather than blanket-stamping ctx.filePath — otherwise a
 // cross-file regression is mis-located onto the edited file (#265 A2). We do NOT
 // filter to the edited file: surfacing the cross-file impact is the point.
+/**
+ * `null` is "this output is no mypy report" (#5258, #6205): not one line of it
+ * is a `file:line: severity: text` report line (a `note` line is one: mypy
+ * prints them on exit 0), or a `path:line` line does not read as one
+ * (`readReportLines`). `[]` is a report that holds nothing.
+ */
 export function parseMypyOutput(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
-	const diagnostics: Diagnostic[] = [];
-	const linePattern =
-		/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/gm;
-	for (const match of raw.matchAll(linePattern)) {
+): ReportAnswer<Diagnostic> {
+	return readReportLines<Diagnostic>(raw, (line) => {
+		const match = line.match(
+			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/,
+		);
+		if (!match) return undefined;
 		const [, file, lineNum, col, level, message, errorCode] = match;
-		if (!lineNum || !level || !message) continue;
-		if (level === "note") continue; // skip contextual notes
+		if (!lineNum || !level || !message) return undefined;
+		if (level === "note") return REPORT_LINE; // skip contextual notes
 		const severity = level === "error" ? "error" : "warning";
 		const rule = errorCode ?? "mypy";
 		const filePath =
@@ -57,7 +69,7 @@ export function parseMypyOutput(
 					? file
 					: path.resolve(cwd, file)
 				: fallbackPath;
-		diagnostics.push({
+		return {
 			id: `mypy-${lineNum}-${rule}`,
 			message: errorCode ? `[${errorCode}] ${message}` : message,
 			filePath,
@@ -68,9 +80,8 @@ export function parseMypyOutput(
 			tool: "mypy",
 			rule,
 			defectClass: "correctness",
-		});
-	}
-	return diagnostics;
+		};
+	});
 }
 
 /**
@@ -97,7 +108,7 @@ const mypyRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("mypy", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// #6086: mypy runs where its config lives (the seam's config anchor), and
 		// the package the file lives in still owns which mypy is found: its venv.
 		const resolution = resolveRunnerCwdWithReason(ctx, "mypy");
@@ -116,7 +127,15 @@ const mypyRunner: RunnerDefinition = {
 		const env = searchPathEnv(cwd, packageDir);
 		const result = await safeSpawnAsync(
 			cmd,
-			["--no-error-summary", "--show-column-numbers", ctx.filePath],
+			// #6205 F23: `--no-pretty` beats a config's `pretty = True`, whose
+			// indented source excerpt can hold a finding-shaped line that makes
+			// the line grammar refuse the whole report.
+			[
+				"--no-error-summary",
+				"--no-pretty",
+				"--show-column-numbers",
+				ctx.filePath,
+			],
 			{ timeout: 30000, cwd, ...(env && { env }) },
 		);
 
@@ -133,7 +152,8 @@ const mypyRunner: RunnerDefinition = {
 			"mypy",
 			{ result, output: result.stdout, exitCodes: MYPY_EXIT_CODES },
 			(out) => parseMypyOutput(out, ctx.filePath, cwd),
-			{ parseOutput: raw },
+			// mypy prints nothing for a clean file (fixture mypy/real, clean run).
+			{ parseOutput: raw, silentWhenClean: true },
 		);
 		if (run.skipped) return run.skipped;
 
@@ -143,6 +163,7 @@ const mypyRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 		});
 	},
 };

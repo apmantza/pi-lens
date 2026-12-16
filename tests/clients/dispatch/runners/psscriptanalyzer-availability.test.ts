@@ -63,9 +63,11 @@ async function ledgerReasons(
  * run fails on the latch, not on missing test scaffolding.
  */
 async function loadRunner(): Promise<{
-	run: (
-		ctx: never,
-	) => Promise<{ status: string; diagnostics: unknown[]; skipReason?: string }>;
+	run: (ctx: never) => Promise<{
+		status: string;
+		diagnostics: readonly unknown[];
+		skipReason?: string;
+	}>;
 }> {
 	vi.resetModules();
 	const mod =
