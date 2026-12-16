@@ -6863,6 +6863,11 @@ async function sendDidSave(
 		covered.heldSave = { uri, content: content ?? covered.heldSave?.content };
 		return true;
 	}
+	// #6222 r5: any save that goes out for this record is the held one (a
+	// queued owed save can take the release's place), so it carries the held
+	// text and consumes it; a textless save makes fsautocomplete throw.
+	const text = content ?? covered?.heldSave?.content;
+	if (covered) covered.heldSave = undefined;
 	expectSaveRescan(state, normalizedPath);
 	// #3405 r2 (M3406-1): `text` is a SECOND full copy of bytes the server was
 	// just handed, so it is the one payload here that can be file-sized. The
@@ -6880,8 +6885,8 @@ async function sendDidSave(
 	// same document, so the server has these bytes either way. Skipping the save
 	// outright would instead drop the diagnose trigger this PR exists to restore.
 	const limit =
-		save.includeText && content !== undefined
-			? exceedsLspSyncLimits(content)
+		save.includeText && text !== undefined
+			? exceedsLspSyncLimits(text)
 			: { tooLarge: false, reason: "" };
 	if (limit.tooLarge) {
 		recordDegradationOnce({
@@ -6897,8 +6902,8 @@ async function sendDidSave(
 			"textDocument/didSave",
 			{
 				textDocument: { uri },
-				...(save.includeText && content !== undefined && !limit.tooLarge
-					? { text: content }
+				...(save.includeText && text !== undefined && !limit.tooLarge
+					? { text }
 					: {}),
 			},
 		);
@@ -6930,11 +6935,30 @@ function releaseHeldSave(
 	const latest = state.documentContentHashes.get(normalizedPath);
 	if (latest === undefined || docVersion !== latest.version) return;
 	latest.changeUnanswered = false;
-	const held = latest.heldSave;
-	if (held === undefined) return;
-	latest.heldSave = undefined;
-	// sendDidSave records its own failed send (`recordDidSaveSendFailed`).
-	void sendDidSave(state, normalizedPath, held.uri, held.content);
+	if (latest.heldSave === undefined) return;
+	// #6222 r5: the publish can land while a newer change of this path is still
+	// being written, and the record names the older version until that send
+	// records. So the release runs in the path's queue, behind the active entry,
+	// and sends only if the record still holds this save: a newer send writes a
+	// record without it, and a close deletes the record. As a save-only entry it
+	// never displaces a queued touch and adds no save to one (#3405); it is
+	// dropped there, superseded by the newer bytes.
+	void enqueueDocumentNotify(
+		state,
+		normalizedPath,
+		async () => {
+			const now = state.documentContentHashes.get(normalizedPath);
+			if (now?.heldSave === undefined) return false;
+			// sendDidSave sends and consumes the held text, records its own
+			// failed send (`recordDidSaveSendFailed`) and then leaves no save
+			// evidence, so the next saved touch owes the save again.
+			return sendDidSave(state, normalizedPath, now.heldSave.uri);
+		},
+		false,
+		undefined,
+		false,
+		true,
+	);
 }
 
 /**

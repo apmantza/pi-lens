@@ -49,12 +49,35 @@ function arm(serverId = "fsharp") {
 		/** A saved touch, as the post-write sync and the runner send it. */
 		touch: (content: string) =>
 			handleNotifyOpen(state, FILE, content, "fsharp", false, true, true),
-		publish: (version: number) =>
+		/** A publish, then a macrotask so a save it released reaches the wire
+		 *  through the path's queue. */
+		publish: async (version: number) => {
 			handlers.get("textDocument/publishDiagnostics")?.({
 				uri: URI,
 				version,
 				diagnostics: [],
-			}),
+			});
+			await new Promise((resolve) => setImmediate(resolve));
+		},
+		/** Holds the transport write of the didChange stamped `version` until
+		 *  the returned function runs; every send is still recorded. */
+		holdChangeWrite: (version: number) => {
+			let release: () => void = () => {};
+			const written = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			vi.mocked(state.connection.sendNotification).mockImplementation((async (
+				method: string,
+				params: { textDocument?: { version?: number } },
+			) => {
+				if (
+					method === "textDocument/didChange" &&
+					params.textDocument?.version === version
+				)
+					await written;
+			}) as never);
+			return () => release();
+		},
 		/** Each notification the server was sent: method, version, text. */
 		wire: () =>
 			vi
@@ -111,28 +134,28 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 			["textDocument/didOpen", 0, null],
 			["textDocument/didSave", null, SNAPSHOT],
 		]);
-		s.publish(0);
+		await s.publish(0);
 		await s.touch(REAL);
 		// The reporter's order: the change goes out alone, and a publish stamped
 		// with the older version (fsautocomplete's late answer) releases nothing.
-		s.publish(0);
+		await s.publish(0);
 		expect(s.wire()).toEqual([
 			["textDocument/didOpen", 0, null],
 			["textDocument/didSave", null, SNAPSHOT],
 			["textDocument/didChange", 1, null],
 		]);
-		s.publish(1);
+		await s.publish(1);
 		expect(s.wire().slice(3)).toEqual([["textDocument/didSave", null, REAL]]);
 		// One save per send: the server's further publishes of the version send
 		// no second save.
-		s.publish(1);
+		await s.publish(1);
 		expect(s.wire()).toHaveLength(4);
 	});
 
 	it("sends a save at once for a version the server already answered", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		s.publish(0);
+		await s.publish(0);
 		vi.mocked(s.state.connection.sendNotification).mockClear();
 		await handleNotifySave(s.state, FILE);
 		expect(s.wire()).toEqual([["textDocument/didSave", null, null]]);
@@ -141,7 +164,7 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	it("drops a held save once a newer send replaced the bytes it saves", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		s.publish(0);
+		await s.publish(0);
 		await s.touch(REAL);
 		// An unsaved send of newer bytes (a background touch) before any answer.
 		await handleNotifyOpen(
@@ -153,8 +176,8 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 			true,
 			false,
 		);
-		s.publish(1);
-		s.publish(2);
+		await s.publish(1);
+		await s.publish(2);
 		expect(s.wire().map(([method]) => method)).toEqual([
 			"textDocument/didOpen",
 			"textDocument/didSave",
@@ -182,10 +205,10 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	it("keeps the held text when the queue's owed save re-holds it", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		s.publish(0);
+		await s.publish(0);
 		await s.touch(REAL);
 		await handleNotifySave(s.state, FILE, true);
-		s.publish(1);
+		await s.publish(1);
 		expect(s.wire().slice(2)).toEqual([
 			["textDocument/didChange", 1, null],
 			["textDocument/didSave", null, REAL],
@@ -211,13 +234,13 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	it("still holds a standalone save behind a change in flight after eviction past 128 documents", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		s.publish(0);
+		await s.publish(0);
 		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
 		await evictFileText(s);
 		vi.mocked(s.state.connection.sendNotification).mockClear();
 		await handleNotifySave(s.state, FILE);
 		expect(s.wire()).toEqual([]);
-		s.publish(1);
+		await s.publish(1);
 		expect(s.wire()).toEqual([["textDocument/didSave", null, null]]);
 	});
 
@@ -227,7 +250,7 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 	it("releases a save held before eviction when the server answers its version", async () => {
 		const s = arm();
 		await s.touch(SNAPSHOT);
-		s.publish(0);
+		await s.publish(0);
 		await s.touch(REAL);
 		expect(s.wire()).toEqual([
 			["textDocument/didOpen", 0, null],
@@ -236,7 +259,129 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		]);
 		await evictFileText(s);
 		vi.mocked(s.state.connection.sendNotification).mockClear();
-		s.publish(1);
+		await s.publish(1);
 		expect(s.wire()).toEqual([["textDocument/didSave", null, REAL]]);
+	});
+
+	// Recurrence (CodeRabbit on #6222, reproduced in r5): a publish of v1 that
+	// lands while change v2's write is still on the transport matched the
+	// record (still v1) and sent v1's save outside the queue, behind change
+	// v2. fsautocomplete then took the old text as the document's bytes and
+	// published S's error stamped v2 (1 of 3 raw runs).
+	it("drops a held save whose publish lands while a newer change is being written", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		const finishWrite = s.holdChangeWrite(2);
+		const newer = s.touch(SNAPSHOT);
+		await vi.waitFor(() =>
+			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
+		);
+		await s.publish(1);
+		finishWrite();
+		await newer;
+		await s.publish(2);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+			["textDocument/didSave", null, SNAPSHOT],
+		]);
+	});
+
+	// The same window with a newer touch queued behind the one being written:
+	// the release must neither send the old save nor take the queued entry's
+	// place, and it must not hand that unsaved touch a save (#3405).
+	it("leaves a queued unsaved touch its change and no save when an old version is answered", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		const finishWrite = s.holdChangeWrite(2);
+		const unsaved = (content: string) =>
+			handleNotifyOpen(s.state, FILE, content, "fsharp", false, true, false);
+		const writing = unsaved(SNAPSHOT);
+		await vi.waitFor(() =>
+			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
+		);
+		const queued = unsaved(REAL + "// queued\n");
+		await s.publish(1);
+		finishWrite();
+		await Promise.all([writing, queued]);
+		await s.publish(3);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+			["textDocument/didChange", 3, null],
+		]);
+	});
+
+	// #6222 r5 (R5-2): a released save that fails is not retried at once, as a
+	// standalone save's failure is. It leaves no save evidence, so the next
+	// saved touch of the same bytes still owes the save and sends it.
+	it("owes the save again after a released save fails to leave", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		vi.mocked(s.state.connection.sendNotification).mockImplementationOnce(
+			(async () => {
+				throw new Error("write failed");
+			}) as never,
+		);
+		await s.publish(1);
+		// No save evidence for these bytes: the failed release wrote none.
+		const record = s.state.documentContentHashes.get(normalizeMapKey(FILE));
+		expect(record?.savedHash).not.toBe(record?.hash);
+		vi.mocked(s.state.connection.sendNotification).mockClear();
+		await handleNotifySave(s.state, FILE, true);
+		expect(s.wire()).toEqual([["textDocument/didSave", null, null]]);
+	});
+
+	// #6222 r5: a queued owed save already pending when the publish lands takes
+	// the release's place in the queue. It carries no text, and a textless save
+	// makes fsautocomplete throw, so the save that goes out carries the held
+	// text and consumes it.
+	it("sends the held text with a queued owed save that the release joins", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		const owed = handleNotifySave(s.state, FILE, true);
+		await s.publish(1);
+		await owed;
+		expect(s.wire().slice(3)).toEqual([["textDocument/didSave", null, REAL]]);
+	});
+
+	// #6222 r5: the release queued behind an unsaved touch being written must
+	// check, when it runs, that the record still holds its save. The newer
+	// record holds none, and sending one would give a background touch a save
+	// it did not ask for (#3405), released by the newer version's publish.
+	it("sends no save for an unsaved touch the release waited behind", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		const finishWrite = s.holdChangeWrite(2);
+		const unsaved = handleNotifyOpen(
+			s.state,
+			FILE,
+			SNAPSHOT,
+			"fsharp",
+			false,
+			true,
+			false,
+		);
+		await vi.waitFor(() =>
+			expect(s.wire().at(-1)).toEqual(["textDocument/didChange", 2, null]),
+		);
+		await s.publish(1);
+		finishWrite();
+		await unsaved;
+		await s.publish(2);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+		]);
 	});
 });
