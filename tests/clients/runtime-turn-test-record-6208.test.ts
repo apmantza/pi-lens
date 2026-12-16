@@ -388,4 +388,18 @@ describe("#6208 a clean publish settles against the live record", () => {
 		await turn.publishSecond();
 		expect(turn.record()?.content).toContain("FAIL generation-1 widget");
 	});
+
+	it("a completed pass clears a finding nobody delivered (#5257)", async () => {
+		// Recurrence: the publish-clean write set `content` to `undefined` on a
+		// completed pass, so a green batch kept a failure nobody had seen. The 12
+		// turn-end files (414 tests) stayed green: the completed-pass case above
+		// consumes the finding before the publish, so the retire empties it, not
+		// the clear.
+		const turn = await twoGenerations("completed pass");
+		await turn.publishSecond();
+		expect(turn.record()?.content).toBe("");
+		expect(
+			peekTestFindings(turn.cacheManager, turn.cwd, turn.runtime),
+		).toBeUndefined();
+	});
 });

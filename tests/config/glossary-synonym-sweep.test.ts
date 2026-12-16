@@ -1817,8 +1817,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 70 -> 72 (#5410 D2): the PATH pytest's spawn root on PYTHONPATH and
 		// its relative PATH entry anchored at the cwd the walk read.
 		"clients/test-runner-client.ts": 72,
-		// #6208: the `node:path` import and the deferral-row key
-		// `path.resolve(cwd, testFile)`, moved from runtime-turn.ts.
+		// #6208: the owner adds its own `node:path` import (runtime-turn.ts keeps
+		// its import), and the deferral-row key `path.resolve(cwd, testFile)`
+		// moves from runtime-turn.ts.
 		"clients/test-run-record.ts": 2,
 		"clients/todo-scanner.ts": 3,
 		// 4 -> 10 (#3655): the Node lockfile walk-up and supplier selection
