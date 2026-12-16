@@ -479,6 +479,15 @@ export type DegradationKind =
 	 */
 	| "disk-change-append-failed"
 	/**
+	 * `disk-change-heartbeat-publish-failed`: #4535 D5: a drift pass found held
+	 * documents changed on disk and its `drift-heartbeat` publish rejected
+	 * (the subscriber registration failed to load or threw), so the
+	 * diagnostics cache was not told about the change
+	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * itself is unaffected. Subject: the origin; one row per session.
+	 */
+	| "disk-change-heartbeat-publish-failed"
+	/**
 	 * `disk-change-lsp-consumer-missing`: #4535 slice 2: a publish that a detector needed an LSP answer from reached
 	 * no LSP subscriber, so no held document was checked for stale bytes
 	 * (`readHeldDocumentsAnswer`, `clients/disk-change-subscribers.ts`). The
