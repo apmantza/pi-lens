@@ -615,6 +615,11 @@ const PROJECT_JSON_READ: Kernel = {
 			sites: ["KnipClient:115bcd91"],
 			reason: NOT_A_FILE + " (knip stdout)",
 		},
+		"clients/lsp/client.ts#json-parse-of-file-text": {
+			sites: ["attachWireTap:42c12571"],
+			reason:
+				"parses nothing: the wire tap names vscode-jsonrpc's `TraceFormat.JSON` trace option, and the file's fs reads are document text, never JSON (#6247)",
+		},
 		"clients/mcp/ipc.ts#json-parse-of-file-text": {
 			sites: [
 				"requestOverWarmIpc:20aef469",

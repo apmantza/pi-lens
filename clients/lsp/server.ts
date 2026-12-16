@@ -9,6 +9,7 @@
 
 import type { LSPProcess } from "./launch.js";
 import type { ServerRootFunction } from "./server-roots.js";
+import type { ServerDeviations } from "./spec-contract.js";
 import type {
 	LspLaunchVariant,
 	LspOrphanProcess,
@@ -331,6 +332,12 @@ export interface LSPServerInfo {
 	 * `unmeasured` default.
 	 */
 	resendRecheck?: LspResendRecheck;
+	/**
+	 * Where this server departs from an LSP rule (`clients/lsp/spec-contract.ts`),
+	 * keyed by rule id, each with what was observed and where it was measured.
+	 * Read through `deviationFor`. Absent means the server follows every rule.
+	 */
+	deviations?: ServerDeviations;
 	/**
 	 * ID of the preferred language server this server backs up. Primary selection
 	 * already tries language servers in registry order; this marker prevents an
