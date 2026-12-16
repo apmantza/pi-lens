@@ -681,9 +681,9 @@ describe("a site's enclosing function (#6207)", () => {
 			"Probe.read",
 		],
 		[
-			"a class field arrow",
+			"a class field arrow, which names only its class",
 			"class Probe { read = () => { try { go(); } catch {} }; }",
-			"Probe.read",
+			"Probe",
 		],
 		[
 			"an object-literal key",
@@ -696,9 +696,9 @@ describe("a site's enclosing function (#6207)", () => {
 			"walk",
 		],
 		[
-			"the innermost named function of a nesting",
+			"a nesting of named functions, outermost first",
 			"function outer() { function inner() { try { go(); } catch {} } }",
-			"inner",
+			"outer.inner",
 		],
 		["module level", "try { go(); } catch {}", "<module>"],
 		[

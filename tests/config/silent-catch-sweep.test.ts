@@ -57,8 +57,9 @@
  * file reds as unlisted, and converting one to a record reds as stale until
  * the row is re-pinned.
  *
- * A site is `form@enclosing`: the handler's form and the nearest named
- * function around it (`Class.method`, `<module>`), and a row pins the 16-hex
+ * A site is `form@enclosing`: the handler's form and the named functions and
+ * classes around it, outermost first (`Class.method`, `<module>`), and a row
+ * pins the 16-hex
  * digest of the file's sorted keys. A count alone stays level when one silent
  * handler is added and another is removed or spent on a `none:` line (AGENTS.md
  * shape 36, #4603 F3), and the set reds that swap whenever the two sit in
@@ -188,7 +189,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :50, :74, :79, :82
 	"clients/bash-file-access.ts": {
 		silent: 3,
-		sites: "14808f5d5cfcec8f",
+		sites: "4aa53419cd2e78be",
 		reason: PRE_RULE,
 	}, // :505, :707, :729
 	"clients/biome-client.ts": {
@@ -198,7 +199,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :429
 	"clients/blocker-freshness.ts": {
 		silent: 13,
-		sites: "b872b41e847f1f31",
+		sites: "6432acf3c0a3df12",
 		reason: PRE_RULE,
 	}, // :347, :378, :510, :559, :571, :663, :683, :773, :782, :932, :1161, :1176, :1448
 	"clients/blocker-past-eof.ts": {
@@ -208,7 +209,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :125, :186
 	"clients/bootstrap.ts": {
 		silent: 4,
-		sites: "c50e5cf31ee1572a",
+		sites: "7cf51248a91303a4",
 		reason: PRE_RULE,
 	}, // :237, :263, :275, :654
 	"clients/bounded-pid-file-lock.ts": {
@@ -238,7 +239,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :334, :405, :472, :486
 	"clients/cache-observability.ts": {
 		silent: 10,
-		sites: "15d8d858211f19fc",
+		sites: "3f46a1db05367c25",
 		reason: PRE_RULE,
 	}, // :589, :1118, :1143, :1163, :1648, :1658, :1711, :1736, :1949, :2246
 	"clients/cache/rule-cache.ts": {
@@ -298,7 +299,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :211
 	"clients/config-locations.ts": {
 		silent: 2,
-		sites: "5372fed0240a7bfc",
+		sites: "a65a2fc73147ea76",
 		reason: PRE_RULE,
 	}, // :292, :379
 	"clients/config-resolve.ts": {
@@ -391,7 +392,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :93, :104
 	"clients/dispatch/rule-id-normalize.ts": {
 		silent: 1,
-		sites: "33faa5e1fe71b50d",
+		sites: "d83692fc4f46f8f9",
 		reason: PRE_RULE,
 	}, // :20
 	"clients/dispatch/runners/actionlint.ts": {
@@ -546,7 +547,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :102
 	"clients/dispatch/runners/utils/runner-helpers.ts": {
 		silent: 7,
-		sites: "4f12721d8638ba13",
+		sites: "b6b2d5e26c2dcaf0",
 		reason: PRE_RULE,
 	}, // :416, :464, :588, :627, :841, :1518, :1880
 	"clients/dispatch/runners/vale.ts": {
@@ -677,12 +678,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	},
 	"clients/installer/index.ts": {
 		silent: 56,
-		sites: "32d2fd4909f76a41",
+		sites: "6941b09ce988306a",
 		reason: PRE_RULE,
 	}, // :205, :210, :220, :231, :244, :301, :2365, :2709, :2805, :2940, :2952, :2978, :3324, :3372, :3407, :3419, :3541, :3564, :3586, :3756, :3858, :3954, :4113, :4121, :4830, :4883, :5074, :5114, :5606, :5641, :5808, :5825, :5851, :5882, :5885, :5891, :5907, :5950, :5951, :5954, :6047, :6134, :6235, :6242, :6475, :6498, :6602, :6611, :6626, :6630, :6732, :6768, :6806, :6924, :7083, :7153
 	"clients/installer/managed-tool-refresh.ts": {
 		silent: 4,
-		sites: "c0175cec5250547a",
+		sites: "bc0f2ce88e1d2e9a",
 		reason: PRE_RULE,
 	}, // :226, :235, :261, :468
 	"clients/instance-reaper.ts": {
@@ -772,7 +773,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :513, :823, :813, :860, :1120, :1624, :1941
 	"clients/lsp/client.ts": {
 		silent: 32,
-		sites: "4a90fe6409fcaea7",
+		sites: "3c4168382470ce88",
 		reason: PRE_RULE,
 	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
 	"clients/lsp/config.ts": {
@@ -787,7 +788,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :118, :174
 	"clients/lsp/diagnostic-binding.ts": {
 		silent: 2,
-		sites: "534eecf190c83653",
+		sites: "9cdbac74ede06198",
 		reason: PRE_RULE,
 	}, // :620, :634
 	"clients/lsp/document-drift.ts": {
@@ -817,7 +818,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// probe records a throw as `lsp-liveness-probe-failed`.
 	"clients/lsp/index.ts": {
 		silent: 35,
-		sites: "69ebeda9dd373e96",
+		sites: "61db838b8fb51dda",
 		reason: SHARP_DID_SAVE,
 	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
 	"clients/lsp/jvm-runtime.ts": {
@@ -844,7 +845,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// modules split from it (7 + 4 + 1 + 10).
 	"clients/lsp/server-launch.ts": {
 		silent: 6,
-		sites: "4c00885ed031595d",
+		sites: "1ffe6088b171dc48",
 		reason: PRE_RULE,
 	}, // :194, :538, :727, :871, :1003, :1250
 	"clients/lsp/server-roots.ts": {
@@ -859,7 +860,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :47
 	"clients/lsp/servers/typescript.ts": {
 		silent: 10,
-		sites: "546833e660812170",
+		sites: "20b23741bcaea555",
 		// 27 -> 22 (#5980): the five package.json reads (`typescriptVersionForTsc`,
 		// `findTsserverPath`, `findTypeScriptNativeAlias`, `findNativeTypeScriptLsp`,
 		// `findEffectTsgoLsp`) answer through `readProjectJsonAsync`'s status.
@@ -889,7 +890,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :73
 	"clients/lsp/workspace-diagnostics-cache.ts": {
 		silent: 5,
-		sites: "85b097b8185fb16b",
+		sites: "3b4e106aa5bc25d1",
 		reason: PRE_RULE,
 	}, // :370, :531, :548, :565, :1119
 	"clients/lsp/workspace-sweep-hold.ts": {
@@ -904,7 +905,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :485, :503, :600, :618, :660
 	"clients/mcp/ipc.ts": {
 		silent: 6,
-		sites: "da7958e0f30e3f3a",
+		sites: "b22e4a1cef948ecb",
 		reason: PRE_RULE,
 	}, // :207, :382, :630, :696, :743, :922
 	"clients/mcp/review.ts": {
@@ -949,7 +950,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :594, :624
 	"clients/ndjson-logger.ts": {
 		silent: 12,
-		sites: "0dae9110c71ce2b3",
+		sites: "f98839e8c29a9c5b",
 		reason: PRE_RULE,
 	}, // :64, :479, :486, :605, :632, :675, :694, :822, :829, :880, :888, :1001
 	"clients/observed-mutation-sources.ts": {
@@ -964,7 +965,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :459, :581, :633, :978, :1318, :1356, :1424, :1430
 	"clients/opaque-mutation-scan.ts": {
 		silent: 3,
-		sites: "f5890758baeee47a",
+		sites: "39a056258b4334cb",
 		reason: PRE_RULE,
 	}, // :224, :257, :843
 	"clients/opengrep-client.ts": {
@@ -976,7 +977,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :352, :411
 	"clients/out-of-band-changes.ts": {
 		silent: 3,
-		sites: "4c3e2e0078390c8f",
+		sites: "52b9436f6edf5213",
 		reason: SHARP_INSTALL_STAMP,
 	}, // :184, :220, :334
 	"clients/package-manager.ts": {
@@ -1036,7 +1037,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :50, :60, :167, :178
 	"clients/project-diagnostics/cache.ts": {
 		silent: 2,
-		sites: "e0616e149c6e94e1",
+		sites: "9621362bbb338510",
 		reason: PRE_RULE,
 	}, // :118, :137
 	"clients/project-diagnostics/fresh-fetch.ts": {
@@ -1046,7 +1047,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :967
 	"clients/project-diagnostics/scanner.ts": {
 		silent: 6,
-		sites: "707d9ad36bf6d7b6",
+		sites: "c06f059c67d74e32",
 		reason: PRE_RULE,
 	}, // :243, :262, :290, :320, :344, :383
 	"clients/project-lens-config.ts": {
@@ -1108,7 +1109,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// carries a `none:` line for the corrupt-body arm the fold moved into it)
 	"clients/resource-sampler.ts": {
 		silent: 5,
-		sites: "bd5e83d79c5fc47e",
+		sites: "2332384ac3b15f7a",
 		reason: PRE_RULE,
 	}, // :346, :503, :660, :713, :722
 	"clients/reverse-deps.ts": {
@@ -1118,7 +1119,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :306, :343
 	"clients/review-graph/builder.ts": {
 		silent: 19,
-		sites: "241e5bb965266a5a",
+		sites: "7bf6367a781b7000",
 		reason: PRE_RULE,
 	}, // :1254, :1303, :1399, :1989, :2019, :2025, :2040, :2046, :2138, :2503, :2601, :2727, :2769, :3200, :4676, :5529, :5608, :6031, :6363
 	"clients/review-graph/git-identity.ts": {
@@ -1138,7 +1139,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :126, :227, :266
 	"clients/review-graph/workspace-modules.ts": {
 		silent: 10,
-		sites: "c388979268016407",
+		sites: "a42f1d7b6df1cfb9",
 		reason: PRE_RULE,
 	}, // :98, :142, :224, :250, :264, :285, :297, :461, :496, :507
 	"clients/ruff-client.ts": {
@@ -1148,7 +1149,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :182, :247
 	"clients/runtime-agent-end.ts": {
 		silent: 3,
-		sites: "594d9b7500d64977",
+		sites: "12fad60a702d2963",
 		reason: PRE_RULE,
 	}, // :677, :965, :981
 	"clients/runtime-coordinator.ts": {
@@ -1158,7 +1159,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :1027, :1085, :1531, :2909
 	"clients/runtime-session.ts": {
 		silent: 24,
-		sites: "b1d66e54e4198548",
+		sites: "b90e530a1501ba3a",
 		reason: PRE_RULE,
 	}, // :403, :648, :901, :949, :956, :1042, :1069, :1146, :1181, :1183, :1208, :1238, :1371, :1422, :1592, :2189, :2782, :2814, :2922, :2999, :3004, :3414, :3428, :3501
 	"clients/runtime-tool-call.ts": {
@@ -1173,7 +1174,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
 	"clients/runtime-turn.ts": {
 		silent: 20,
-		sites: "ade9421a7992cd4a",
+		sites: "cf090aac0d2d543c",
 		reason: PRE_RULE,
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held
@@ -1182,7 +1183,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// handler went; it reads `realIsProcessGroupGone`.
 	"clients/safe-spawn.ts": {
 		silent: 18,
-		sites: "d7e19295ff074913",
+		sites: "6604dc5aef71e34d",
 		reason: PRE_RULE,
 	}, // :257, :266, :294, :553, :883, :951, :965, :968, :1462, :1951, :2452, :2522, :2555, :2567, :2610, :2656, :2838, :2895
 	"clients/search-read-registration.ts": {
@@ -1192,7 +1193,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :101
 	"clients/session-event-guard.ts": {
 		silent: 5,
-		sites: "f157386b4bd07397",
+		sites: "14ab0f397fb6854a",
 		reason: PRE_RULE,
 	}, // :201, :249, :271, :293, :313
 	"clients/session-lifecycle.ts": {
@@ -1217,7 +1218,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :136, :168, :204, :397, :416, :439, :468, :472
 	"clients/single-flight.ts": {
 		silent: 1,
-		sites: "0ac692978eb95577",
+		sites: "323b6e99c61f2f5f",
 		reason: PRE_RULE,
 	}, // :218
 	"clients/slow-fs.ts": {
@@ -1268,7 +1269,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :2409, :2774, :2830, :2856, :2876, :2919, :2959
 	"clients/tool-render.ts": {
 		silent: 2,
-		sites: "89646a72e3cee89e",
+		sites: "61abc8993b893e7e",
 		reason: PRE_RULE,
 	}, // :103, :167
 	"clients/tree-sitter-cache.ts": {
@@ -1278,7 +1279,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :238, :406
 	"clients/tree-sitter-client.ts": {
 		silent: 19,
-		sites: "30c04fd35cecdd2b",
+		sites: "7aff7d6b3bc797b3",
 		reason: PRE_RULE,
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep
@@ -1311,7 +1312,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :37
 	"clients/turn-end/delivery-holds.ts": {
 		silent: 1,
-		sites: "de645c7426798c06",
+		sites: "7e42870f96b6e6f6",
 		reason: PRE_RULE,
 	}, // :141
 	"clients/user-notify.ts": {
@@ -1336,7 +1337,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // #5999 S4: the stale-file reconcile's stat catch records or declares none.
 	"clients/word-index.ts": {
 		silent: 5,
-		sites: "bd37b376018ead23",
+		sites: "d6b6d7be3de28843",
 		reason: PRE_RULE,
 	}, // :846, :847, :1102, :1267, :1421
 	"clients/workspace-topology.ts": {
@@ -1346,7 +1347,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :196, :204, :228, :333, :572
 	"index.ts": {
 		silent: 49,
-		sites: "79773cc172a61936",
+		sites: "71cda1a9f2c078de",
 		reason: SHARP_HOST,
 	},
 	"mcp/analyze-cli.ts": {
@@ -1366,7 +1367,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :59, :170
 	"mcp/server.ts": {
 		silent: 9,
-		sites: "3b7bc39eafd4825f",
+		sites: "edf9aa55904b47fe",
 		reason: PRE_RULE,
 	}, // :210, :238, :293, :455, :490, :1629, :1632, :2057, :2100
 	"mcp/worker.ts": {
@@ -1376,22 +1377,22 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :49, :62
 	"tools/ast-grep-outline.ts": {
 		silent: 1,
-		sites: "6abf1b88f3942c6c",
+		sites: "684bafbc19cf983d",
 		reason: PRE_RULE,
 	}, // :158
 	"tools/ast-grep-replace.ts": {
 		silent: 1,
-		sites: "37c5f8f3c56022e6",
+		sites: "6f4ae8ad78f418ec",
 		reason: PRE_RULE,
 	}, // :198
 	"tools/ast-grep-search.ts": {
 		silent: 2,
-		sites: "548176de8719c38a",
+		sites: "5e9c6925a38278b5",
 		reason: PRE_RULE,
 	}, // :517, :524
 	"tools/lens-diagnostic-mark.ts": {
 		silent: 6,
-		sites: "027dab67efe2c859",
+		sites: "797d3eecf20839c9",
 		reason: PRE_RULE,
 	}, // :115, :193, :227, :377, :417, :439 (#5417: same six handlers, re-indented into the queued read-verify-write)
 	"tools/lens-diagnostics.ts": {
@@ -1403,12 +1404,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :280, :1016, :1612, :1672, :2400
 	"tools/lsp-diagnostics.ts": {
 		silent: 8,
-		sites: "7340357b22d135c2",
+		sites: "0a9d39a0b1484483",
 		reason: PRE_RULE,
 	}, // :472, :506, :786, :1088, :1418, :1651, :1698, :2839
 	"tools/lsp-navigation.ts": {
 		silent: 8,
-		sites: "34d164892661438d",
+		sites: "ccba81db9f8f5c71",
 		reason:
 			PRE_RULE +
 			"; #5211 re-admits the same eight handlers after the terminal tool catch switches from instanceof to the cross-evaluation timeout brand; every arm of that catch still calls finalize, and the real service-route timeout witness plus ordinary-error cases prove delivery. The other seven inherited handlers retain the pre-rule admission. #5214 F4 admits one definition-timeout recovery catch: successful recovery is disclosed in the tool note, while misses and thrown fallbacks rethrow the original deadline to finalize; the real-child hit/miss/double-timeout witnesses prove both delivery outcomes.",
@@ -1420,12 +1421,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :306, :336 (3 -> 2, #5970: the location decode went to decodeFileUri)
 	"tools/module-report.ts": {
 		silent: 3,
-		sites: "029aaf82139fa877",
+		sites: "020dd78bc3d1866e",
 		reason: PRE_RULE,
 	}, // :146, :302, :462
 	"tools/project-report.ts": {
 		silent: 1,
-		sites: "6abf1b88f3942c6c",
+		sites: "bedcf363aea095ae",
 		reason: PRE_RULE,
 	}, // :94
 	"tools/render-compact.ts": {
@@ -1435,7 +1436,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :489
 	"tools/symbol-search.ts": {
 		silent: 1,
-		sites: "6abf1b88f3942c6c",
+		sites: "dd4d5120e7ff22b2",
 		reason: PRE_RULE,
 	}, // :92
 };
