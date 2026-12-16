@@ -38,32 +38,11 @@ type Doc = {
 	on?: { pull_request?: { paths?: string[] }; push?: { paths?: string[] } };
 	jobs: Record<string, Job>;
 };
-// INSTALL_PATHS entries the install-smoke filter did not list when the check
-// "lists every INSTALL_PATHS entry" landed (#6197). Shrink-only.
-const OUTSIDE_THE_FILTER = [
-	"bin/**",
-	"tsconfig.build.json",
-	"tsconfig.dist.json",
-	"scripts/build-dist-tsc.mjs",
-	"scripts/lib/exec-isolation.mjs",
-	"scripts/lib/process-scan.mjs",
-	"scripts/grammars.lock.json",
-	"scripts/setup-git-hooks.mjs",
-	"scripts/stamp-package-lock.mjs",
-	"scripts/warm-loader-cache.mjs",
-	"scripts/lib/warm-loader-cache.mjs",
-	"scripts/strip-dev-deps-for-pack.mjs",
-	"scripts/analyze-pi-lens-logs.mjs",
-	"scripts/lib/is-main-module.mjs",
-	"scripts/lib/scratch-home-env.mjs",
-	"scripts/lib/skills-predicate.mjs",
-	"scripts/check-extensions.mjs",
-	"scripts/check-prod-install-shape.mjs",
-	"scripts/supply-host-provided-deps.mjs",
-	"scripts/lib/host-provided-deps.mjs",
-	"scripts/assert-evaluated.mjs",
-	".github/workflows/ci.yml",
-];
+// INSTALL_PATHS entries the install-smoke filter does not list. #6197 landed a
+// baseline of 22 that #6193 emptied, because a Bun git install broke in the
+// unlisted `prepare` chain. ci.yml holds `Install test`, which runs on every
+// pull request, so it stays out. Shrink-only.
+const OUTSIDE_THE_FILTER = [".github/workflows/ci.yml"];
 const doc = yaml.load(readFileSync(resolve(ROOT, WORKFLOW), "utf8")) as Doc;
 
 describe("PR_SMOKE_PATHS entries (#4291)", () => {

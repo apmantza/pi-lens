@@ -33,6 +33,8 @@ type Scenario = {
 	releaseResult: string;
 	eventName: string;
 	republish: string;
+	/** #6193: the install-cells result; a scenario that omits it passed. */
+	cellsResult?: string;
 };
 
 /**
@@ -54,6 +56,10 @@ function evaluate(condition: string, scenario: Scenario): boolean {
 		)
 		.replaceAll("needs.prepare.result", JSON.stringify(scenario.prepareResult))
 		.replaceAll("needs.release.result", JSON.stringify(scenario.releaseResult))
+		.replaceAll(
+			"needs.install-cells.result",
+			JSON.stringify(scenario.cellsResult ?? "success"),
+		)
 		.replaceAll("github.event_name", JSON.stringify(scenario.eventName))
 		.replaceAll("github.ref", JSON.stringify("refs/heads/master"));
 	// biome-ignore lint/suspicious/noFunction: test-only evaluation of the workflow's own condition shape, every reference above is a literal
@@ -132,4 +138,30 @@ describe("release.yml publish-npm gate (#6184)", () => {
 			}),
 		).toBe(true);
 	});
+
+	// Recurrence (#6193): 4.6.2 published while a `git:` install of it failed
+	// under Bun and pnpm. `!cancelled()` drops the implicit success() over
+	// needs, so a red, cancelled or skipped install cell must be refused by
+	// name, on a push and on the republish dispatch alike.
+	it.each(["failure", "cancelled", "skipped"])(
+		"does not publish when the install cells are %s",
+		(cellsResult) => {
+			for (const scenario of [
+				{ releaseResult: "success", eventName: "push", republish: "false" },
+				{
+					releaseResult: "skipped",
+					eventName: "workflow_dispatch",
+					republish: "true",
+				},
+			]) {
+				expect(
+					evaluate(condition, {
+						prepareResult: "success",
+						cellsResult,
+						...scenario,
+					}),
+				).toBe(false);
+			}
+		},
+	);
 });
