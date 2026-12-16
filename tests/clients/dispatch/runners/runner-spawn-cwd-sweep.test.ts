@@ -74,15 +74,17 @@
  * (#2894) and it is neither a site nor a row, because that seam owns the
  * no-cwd contract for the whole class. Everything else follows the rule below.
  *
- * A new child spawn that passes a seam-resolved `cwd` costs one number:
- * `EXPECTED_DIRECT_SITES` (or `EXPECTED_WRAPPER_SITES`) moves by one, which is
- * where a reviewer sees the spawn was added. A new child spawn that does NOT
+ * A new child spawn that passes a seam-resolved `cwd` costs nothing here (#6207
+ * dropped the exact direct-site count; a wrapper still moves
+ * `EXPECTED_WRAPPER_SITES`). A new child spawn that does NOT
  * — no cwd, or a cwd from somewhere other than the seam — costs a ROW in one
  * of the three tables below, with a reason true of THAT site. Bumping a
- * number is never the way to admit a non-conforming spawn: the audits below
+ * list edit is never the way to admit a non-conforming spawn: the audits below
  * key every flagged site by its enclosing symbol, its call text and its cwd
  * expression, so an unadmitted one is reported by name (round-4 v3-F3, where
- * a new cwd-less spawn rode in on a colliding key and only the count moved).
+ * a new cwd-less spawn rode in on a colliding key and only the count moved;
+ * the keys now carry that on their own, with `requireUniqueFlagged` as the
+ * backstop).
  */
 
 import * as fs from "node:fs";
@@ -122,13 +124,16 @@ const POPULATION_FILES = [
 ].filter((file, index, all) => all.indexOf(file) === index);
 
 /**
- * The exact population, measured 2026-09-10. These are pinned, not floored:
+ * The exact FILE population, measured 2026-09-10. It is pinned, not floored:
  * round 2 declared an emptiness floor of 25 against 58 live sites, and a floor
  * that loose is one-sided — it catches a sweep that goes dead but not one that
  * quietly stops SEEING sites. Reverting `spawnPs` to positional arguments, or
  * reintroducing round 1's wrapper blindness, each drops three or more sites
- * with every remaining site still conforming, so a floor stays green while the
- * ratchet's reach shrinks (round-2 review F3).
+ * with every remaining site still conforming (round-2 review F3). The wrapper
+ * half of that is the pinned LIST below. The direct-site half was an exact
+ * count until #6207 and is now a floor at about four fifths of the live
+ * population: a recognizer that loses a spelling wholesale still reds, and
+ * the finer losses are the cell fixtures' claim.
  *
  * They pin REACH, never conformance: see "Adding a spawn" in the header for
  * what a non-conforming new site costs instead.
@@ -157,42 +162,6 @@ const POPULATION_FILES = [
 // #5410 D9: 81 -> 80, clients/dispatch/runners/utils/lazy-installer.ts deleted
 // (its lazy-install spawns went with it; one direct site, see 127 -> 126 below).
 const EXPECTED_FILES = 80;
-// 135 -> 134 (#4532 round 3): `findBinaryOnPath` stopped spawning
-// `which`/`where` — the bare-command probe resolved its own binary through the
-// path and cwd it was asked to judge, so a project-supplied `which` ran. It is
-// an in-process PATH scan now, and 134 was the direct-spawn population it left.
-// 133 -> 134 (#4765): `validateOpengrepPack` runs the installed `opengrep`
-// `scan --validate --config <candidate>` before the cached registry pack is
-// swapped in, through this seam. (#4776 landed first and moved the base to 133.)
-// 134 -> 131 (#5247): the four temp-scan spawn sites in `SgRunner`
-// (`tempScanDetailedAsync` and the three passes of `tempScanWithFixAsync`) are
-// one `spawnResolved`, the seam that takes a `ResolvedSgCommand`.
-// 131 -> 129 (#5289): `safeSpawnBatch` and the sync `isCommandAvailable` had no
-// caller; each held one direct spawn site, and both are deleted.
-// 129 -> 128 (#5345): the unused module-level ast-grep sweep is deleted; its
-// `probeAstGrepCommandAsync` direct `safeSpawnAsync` site goes with it.
-// 128 -> 130 (#5087): the complexity baseline's `git for-each-ref` and
-// `git show` reads of the default branch.
-// 130 -> 127 (#5410): `runJavaProbe`, `verifyOrInstallCommand` and
-// `resolveCommandArgsWithInstallFallback` each held a private spawn; the
-// checker's one probe answers for all three now.
-// 127 -> 128 (#5594): `phpstan dump-parameters --json`, the one spawn that reads
-// the `excludePaths` phpstan resolved, so the runner can anchor them at the
-// project root; its cwd is the runner's `resolveRunnerCwd` binding.
-// 128 -> 129 (#5553): the commit gate's git replay (`runGit` in
-// clients/staged-delta.ts), admitted by name in ORIGIN_ADMISSION_ROWS.
-// 129 -> 130 (#5621): `git rev-parse --git-common-dir` in
-// `ensureSeedCopyExcluded` (clients/dispatch/integration.ts), admitted by name
-// in ORIGIN_ADMISSION_ROWS; its one caller is a NO_CWD_EXEMPTION_ROWS row.
-// 130 -> 129 (#5410 D2): `detectRunner`'s `which pytest` spawn became a PATH
-// walk (`findCommandOnPath`), so its NO_CWD_EXEMPTION_ROWS row went with it.
-// 129 -> 128 (#5410 S5): the sync `findCommand` in `clients/safe-spawn.ts` had
-// no production caller; its `which`/`where` spawn and its row are deleted.
-// 128 -> 127 (#5410 F4): oxlint's `vp --version` probe moved onto the shared
-// resolver, so its spawn site and its wrapper row go.
-// 127 -> 126 (#5410 D9): the lazy installer's direct spawns went with the file.
-// #5896: the integration-effect marker query adds one repository read (127 -> 128).
-const EXPECTED_DIRECT_SITES = 128;
 /**
  * Every same-file spawn-routing wrapper call site the scan discovers. Pinned
  * as a LIST, not a count, because the list is the part round 2 got wrong: it
@@ -875,8 +844,15 @@ describe("dispatch runner spawns pass ctx.cwd (#2691 ratchet)", () => {
 				sites.length,
 			);
 			expect(files.length, "spawn population files").toBe(EXPECTED_FILES);
-			expect(sites.filter((site) => site.kind === "direct")).toHaveLength(
-				EXPECTED_DIRECT_SITES,
+			// A reach floor, not a count (#6207): the exact direct-site count moved by
+			// one in every PR that added or removed a conforming spawn (a dozen edits
+			// in its own history comment). The floor still reds a recognizer that
+			// goes blind to a spawn spelling wholesale, and the per-cell fixtures in
+			// tests/support/spawn-cwd-scan.test.ts carry the finer reach claims.
+			assertNonEmptyScan(
+				"runner-spawn-cwd-sweep: direct spawn sites found",
+				sites.filter((site) => site.kind === "direct").length,
+				100,
 			);
 		},
 		TREE_WALK_TIMEOUT_MS,
