@@ -397,9 +397,7 @@ export function classifyRepublishOnChange(
 	const missing = pushPrerequisite(windows, rows, capabilities);
 	if (missing) return missing;
 	const changes = windows.filter(
-		(w) =>
-			w.method === "textDocument/didChange" &&
-			(resendVersion === undefined || w.version !== resendVersion),
+		(w) => w.method === "textDocument/didChange" && w.version !== resendVersion,
 	);
 	if (changes.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
@@ -466,17 +464,13 @@ export function classifyRepublishOnChange(
  * The re-send is the change with version `resendVersion`; the change before
  * it is the last real change, and the drain sits between the two.
  *
- * - On a server that stamps versions: `yes` when a publish carries the
- *   re-send's version; `no` when none does and the last change was answered,
- *   which shows the server was live and publishing.
- * - On a server that stamps none: `yes` when the re-send's window holds a
- *   publish and the last change's window did too, so the re-send's publish
- *   is not that change's late answer; `no` when the last change's window
- *   holds a publish and the re-send's none.
- *
- * Anything else is `inconclusive`. A server that answers the re-send with an
- * older version stamp reads `no` here (the version it owes never came), and
- * the stamp is counted under `staleInWindow`.
+ * Answers are read as `answersTo` reads them. The cell is `yes` when the
+ * re-send has an answer and `no` when it has none, both only once the last
+ * change had an answer: that shows the server was live and publishing, and
+ * on a server that stamps no version it shows a publish in the re-send's
+ * window is not the last change's late answer. Otherwise it is
+ * `inconclusive`. A server that answers the re-send stamped with an older
+ * version reads `no`: the version it owes never came.
  */
 export function classifyResendIdentical(
 	rows,
@@ -485,31 +479,15 @@ export function classifyResendIdentical(
 	const windows = sendWindows(rows, uri);
 	const missing = pushPrerequisite(windows, rows, capabilities);
 	if (missing) return missing;
-	const at = windows.findIndex(
-		(w) =>
-			w.method === "textDocument/didChange" &&
-			resendVersion !== undefined &&
-			w.version === resendVersion,
-	);
-	if (at < 1)
+	// The driver's first send is didOpen v1 and the re-send is v3 or later,
+	// so a re-send always has a change before it.
+	const at = windows.findIndex((w) => w.version === resendVersion);
+	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
-	const resend = windows[at];
-	const last = windows[at - 1];
 	const publishes = windows.flatMap((w) => w.publishes);
-	const stamps = publishes.some((p) => p.version !== null);
-	const answers = stamps ? answersTo(resend, publishes) : resend.publishes;
-	const lastAnswered = stamps
-		? answersTo(last, publishes).length > 0
-		: last.publishes.length > 0;
-	const raw = {
-		sent: resendVersion,
-		stamps,
-		answers: answers.length,
-		lastAnswered,
-		staleInWindow: resend.publishes.filter(
-			(p) => p.version !== null && p.version < resendVersion,
-		).length,
-	};
+	const answers = answersTo(windows[at], publishes);
+	const lastAnswered = answersTo(windows[at - 1], publishes).length > 0;
+	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
 	if (!lastAnswered) return { cell: "inconclusive", raw };
 	return { cell: answers.length > 0 ? "yes" : "no", raw };
 }
@@ -614,7 +592,7 @@ export function judgeRow(ruleId, entry, capabilities) {
 	const verdict = (agreement) => ({ declared, observed, agreement });
 	if (entry.cell !== "yes" && entry.cell !== "no")
 		return verdict("not-exercised");
-	if (spec.path && !(capabilities && spec.promises(declared.value)))
+	if (spec.path && !spec.promises(declared.value))
 		return verdict("not-declared");
 	return verdict(entry.cell === "yes" ? "conforms" : "contradicts");
 }
@@ -886,7 +864,7 @@ export function renderSummary(matrix) {
 	const names = (list) => list.map((e) => e.server ?? e).join(", ") || "none";
 	lines.push(
 		"",
-		`Client row: ${Object.keys(matrix.client?.rows ?? {}).length} rule(s) decided by the client.`,
+		`Client row: ${Object.keys(matrix.client.rows).length} rule(s) decided by the client.`,
 		"",
 		"| flag | rule | conforms | contradicts | not declared | not exercised |",
 		"| --- | --- | --- | --- | --- | --- |",

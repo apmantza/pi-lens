@@ -191,6 +191,9 @@ export interface Matrix {
 	rules: Record<string, { probe: string; [key: string]: unknown }>;
 	servers: Record<string, MatrixServer>;
 	evaluated: { measured: number; expected: number };
+	/** #6279: the rules the client decides, reported once. */
+	client: { rows: Record<string, RuleRow> };
+	flags?: ReturnType<typeof flagEvidence>;
 	[key: string]: unknown;
 }
 

@@ -755,7 +755,7 @@ describe("RESEND_IDENTICAL_ANSWERED over real wire logs (#6279)", () => {
 		const rows = wire("clangd-22.1.0-resend");
 		const { cell, raw } = classifyResendIdentical(rows, resendCtx(rows));
 		expect(cell).toBe("no");
-		expect(raw).toMatchObject({ sent: 5, stamps: true, answers: 0 });
+		expect(raw).toMatchObject({ sent: 5, answers: 0 });
 		expect(raw?.lastAnswered).toBe(true);
 	});
 
@@ -763,7 +763,7 @@ describe("RESEND_IDENTICAL_ANSWERED over real wire logs (#6279)", () => {
 		const rows = wire("typescript-language-server-5.3.0-resend");
 		const { cell, raw } = classifyResendIdentical(rows, resendCtx(rows));
 		expect(cell).toBe("yes");
-		expect(raw).toMatchObject({ stamps: false, answers: 1 });
+		expect(raw).toMatchObject({ answers: 1 });
 	});
 
 	it("reads tinymist's silence after the re-send as no", () => {
@@ -1044,5 +1044,11 @@ describe("per-flag evidence (#6279)", () => {
 			"| resendRecheck | RESEND_IDENTICAL_ANSWERED | typescript | cpp | none | python |",
 		);
 		expect(summary).toContain("| role | none: pi-lens policy | | | | |");
+		expect(summary).toContain(
+			"| diagnosticsFence | PUBLISH_VERSION | cpp, typescript | none | none | python |",
+		);
+		expect(summary).toContain("Client row: 0 rule(s) decided by the client.");
+		// A flag with rules prints its rule rows, never a no-rule row.
+		expect(summary).not.toContain("| resendRecheck | none:");
 	});
 });
