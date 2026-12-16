@@ -11,7 +11,11 @@ const PLACEHOLDER_PATTERNS = [
 	/extend\s+this\s+(logic|function|method|handler|module)/i,
 	/customize\s+this\s+(logic|behavior|function|method|handler)/i,
 	/future\s+enhancement/i,
-	/implement\s+.+\s+here/i,
+	// `implement\s+.+\s+here` made linear (#6253): `\s+`, `.+` and `\s+` overlapped on a
+	// blank run, so `// implement` plus 2000 blanks took about 10 s. A match is
+	// blanks, a line-bound body that starts and ends on a non-blank, blanks, `here`;
+	// or one blank run whose inside holds a non-line-terminator blank.
+	/implement(?:\s+\S(?:[^\n\r\u2028\u2029]*\S)?\s+here|\s[\n\r\u2028\u2029]*[^\S\n\r\u2028\u2029]\s+here)/i,
 ];
 
 export const placeholderCommentsRule: FactRule = {

@@ -43,8 +43,9 @@ async function declaresMavenModule(
 		for (const match of modulesBlock[1].matchAll(
 			/<module>([^<]*)<\/module>/g,
 		)) {
+			// A blank entry resolves to `parentDir` itself, and `childDir` is always
+			// a strict descendant of it, so a blank entry never matches.
 			const declared = match[1].trim();
-			if (declared === "") continue;
 			// Case-insensitive / realpath-aware compare (#1671 F8): a declared
 			// `<module>Foo</module>` must still match a directory actually named
 			// `foo` on a case-insensitive filesystem, the same class of check the

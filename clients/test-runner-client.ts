@@ -3141,7 +3141,7 @@ export class TestRunnerClient {
 		}
 
 		const rspecSummary = output.match(
-			/(\d+)\s+examples?,\s+(\d+)\s+failures?/i,
+			/(?<!\d)(\d+)\s+examples?,\s+(\d+)\s+failures?/i,
 		);
 		if (rspecSummary) {
 			const total = Number.parseInt(rspecSummary[1], 10);
@@ -3151,7 +3151,7 @@ export class TestRunnerClient {
 		}
 
 		const minitestSummary = output.match(
-			/(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?/i,
+			/(?<!\d)(\d+)\s+runs?,\s+\d+\s+assertions?,\s+(\d+)\s+failures?,\s+(\d+)\s+errors?/i,
 		);
 		if (minitestSummary) {
 			const total = Number.parseInt(minitestSummary[1], 10);
@@ -3163,7 +3163,7 @@ export class TestRunnerClient {
 		}
 
 		const gradleSummary = output.match(
-			/(\d+)\s+tests? completed,\s+(\d+)\s+failed/i,
+			/(?<!\d)(\d+)\s+tests? completed,\s+(\d+)\s+failed/i,
 		);
 		if (gradleSummary) {
 			const total = Number.parseInt(gradleSummary[1], 10);
