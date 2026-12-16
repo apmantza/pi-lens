@@ -231,9 +231,15 @@ describe("readAddedRanges", () => {
 			return [
 				diffOf("clients/a.ts", [
 					"@@ -9,3 +8,0 @@ gone",
+					"-a",
+					"-b",
+					"-c",
 					"@@ -30 +29,2 @@ moved",
+					"-d",
+					"+e",
+					"+f",
 				]),
-				diffOf("docs/other.md", ["@@ -1 +1 @@"]),
+				diffOf("docs/other.md", ["@@ -1 +1 @@", "-g", "+h"]),
 			].join("\n");
 		};
 		const ranges = readAddedRanges(
