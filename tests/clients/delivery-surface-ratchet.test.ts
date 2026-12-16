@@ -293,11 +293,14 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
  * found.") must come from proof, so every literal a census file can emit is
  * classified, whatever its wording: `claim`, `finding` or `neutral`, in
  * `tests/clients/clean-claim-census.json`, keyed by its source text
- * (whitespace collapsed) with its count. A new or reworded literal reds until
- * it is classified, so a claim cannot appear under a spelling nobody listed
- * (#5554 review F1), and a swapped line changes its identity (F4/B5/B6).
- * Classifying a literal finding or neutral is a judgement the test cannot
- * check: the census JSON diff is where review sees it.
+ * (whitespace collapsed). A new or reworded literal reds until it is
+ * classified, so a claim cannot appear under a spelling nobody listed (#5554
+ * review F1), and a swapped line changes its identity (F4/B5/B6). Only claim
+ * rows carry a count; `finding` and `neutral` rows are bare classifications
+ * and admit any number of copies (#6207: 1,598 of the 1,630 rows were counts
+ * of ordinary strings, and 31 of the 33 landings that touched the file moved
+ * no claim row). Classifying a literal finding or neutral is a judgement the
+ * test cannot check: the census JSON diff is where review sees it.
  *
  * The file set fails closed (#5554 verify N1): every DELIVERY_SURFACES file
  * is a census file or a CENSUS_EXEMPT row with its reason, and a registered
@@ -402,8 +405,9 @@ interface ClaimRow {
 }
 interface FileRows {
 	claim: Record<string, ClaimRow>;
-	finding: Record<string, number>;
-	neutral: Record<string, number>;
+	/** Classified literals; no count (#6207). */
+	finding: string[];
+	neutral: string[];
 }
 type CensusRegistry = Record<string, FileRows>;
 
@@ -428,29 +432,32 @@ function censusProblems(
 	source: string,
 	rows: FileRows,
 ): string[] {
-	const registered = new Map<string, number>();
+	// Claim rows carry the count their code was reviewed at; finding and neutral
+	// rows are bare classifications and admit any number of copies (#6207).
+	const registered = new Map<string, number | undefined>();
 	const problems: string[] = [];
-	for (const [cls, table] of Object.entries(rows) as [
-		keyof FileRows,
-		Record<string, number | ClaimRow>,
-	][])
-		for (const [key, value] of Object.entries(table)) {
-			if (registered.has(key))
-				problems.push(`${file}: ${key} is registered in two classes`);
-			registered.set(key, typeof value === "number" ? value : value.count);
-			if (!["claim", "finding", "neutral"].includes(cls))
-				problems.push(`${file}: unknown class ${cls}`);
-		}
+	const classify = (key: string, count: number | undefined) => {
+		if (registered.has(key))
+			problems.push(`${file}: ${key} is registered in two classes`);
+		registered.set(key, count);
+	};
+	for (const cls of Object.keys(rows))
+		if (!["claim", "finding", "neutral"].includes(cls))
+			problems.push(`${file}: unknown class ${cls}`);
+	for (const [key, row] of Object.entries(rows.claim ?? {}))
+		classify(key, row.count);
+	for (const key of rows.finding ?? []) classify(key, undefined);
+	for (const key of rows.neutral ?? []) classify(key, undefined);
 	const found = new Map<string, number[]>();
 	for (const site of outputSites(file, source))
 		found.set(site.key, [...(found.get(site.key) ?? []), site.line]);
 	for (const [key, lines] of found) {
-		const count = registered.get(key);
-		if (count === undefined)
+		if (!registered.has(key))
 			problems.push(
 				`${file}:${lines.join(",")}: unclassified output site ${key} (add it under claim, finding or neutral)`,
 			);
-		else if (count !== lines.length)
+		const count = registered.get(key);
+		if (count !== undefined && count !== lines.length)
 			problems.push(
 				`${file}:${lines.join(",")}: ${key} registered x${count}, found x${lines.length}`,
 			);
@@ -624,6 +631,26 @@ describe("clean-claim census (#5258)", () => {
 		);
 	});
 
+	it("takes another copy of a classified finding or neutral literal, not of a claim (#6207)", () => {
+		// Recurrence: every PR that added a second `""` or a repeated label to a
+		// census file edited a count row, and 31 of the 33 landings touched no
+		// claim row. A copy of a literal already classified finding or neutral
+		// needs no edit; a copy of a claim still reds (`registered x1, found x2`),
+		// and a literal nobody classified still reds as unclassified.
+		const file = "tools/lens-diagnostics.ts";
+		const rows = loadCensus()[file]!;
+		for (const cls of ["finding", "neutral"] as const) {
+			const key = rows[cls][0]!;
+			const source = `${readCensusSource(file)}\nexport const plant = ${key};\n`;
+			expect(censusProblems(file, source, rows), cls).toEqual([]);
+		}
+		const claim = Object.keys(rows.claim)[0]!;
+		const doubled = `${readCensusSource(file)}\nexport const plant = ${claim};\n`;
+		expect(censusProblems(file, doubled, rows)).toEqual([
+			expect.stringMatching(/registered x1, found x2/),
+		]);
+	});
+
 	it("reds a negation line swapped for a clean one", () => {
 		// Recurrence: #5554 review B5/B6, a count-only registry passed a
 		// "not a clean verdict" line rewritten to claim clean.
@@ -651,7 +678,7 @@ describe("clean-claim census (#5258)", () => {
 		const rows = census[file]!;
 		const problems = censusProblems(file, readCensusSource(file), {
 			...rows,
-			neutral: { ...rows.neutral, [planted]: 1 },
+			neutral: [...rows.neutral, planted],
 		});
 		expectPlantedStaleRow({
 			baseline: "tests/clients/clean-claim-census.json",
