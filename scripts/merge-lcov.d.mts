@@ -23,6 +23,7 @@ export declare function readShards(
 export declare function relativizeToRoot(
 	report: Map<string, FileRecord>,
 	root: string,
+	unmapped?: string[],
 ): Map<string, FileRecord>;
 export declare function mergeShards(options: {
 	root: string;
@@ -32,6 +33,7 @@ export declare function mergeShards(options: {
 	shards: number;
 	files: number;
 	lines: { found: number; hit: number };
+	unmapped: string[];
 };
 export declare function parseArgs(argv: string[]): {
 	root: string;

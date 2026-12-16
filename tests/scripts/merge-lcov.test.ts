@@ -29,6 +29,11 @@ const FIXTURE = resolve(
 	"../fixtures/lcov/vitest-5.1.2-ci-shard-4.info",
 );
 
+const TWIN_FIXTURE = resolve(
+	import.meta.dirname,
+	"../fixtures/lcov/vitest-5.1.2-ci-shard-5-unmapped-twin.info",
+);
+
 const record = (
 	file: string,
 	{
@@ -300,6 +305,58 @@ describe("merge-lcov (#6266)", () => {
 			);
 		});
 
+		// Recurrence (#6266 round 3, run 49862997250): shard 5 reported two files as
+		// compiled `.js` twins with no source map applied, while the other four
+		// shards reported them as `.ts`; the merge refused the whole report and the
+		// scan never ran. The records below are that shard's two, verbatim. They are
+		// dropped by name, counted, and the `.ts` figure comes from the other shards.
+		it("drops the real unmapped compiled twins by name and keeps the .ts figure", () => {
+			layout([
+				"clients/instance-reaper-state.ts",
+				"clients/installer/managed-tool-refresh.ts",
+			]);
+			const twins = readFileSync(TWIN_FIXTURE, "utf8");
+			shard(
+				"unit-coverage-lcov-1-of-2",
+				record("clients/instance-reaper-state.ts", { da: [[6, 15]] }) +
+					record("clients/installer/managed-tool-refresh.ts", { da: [[1, 2]] }),
+			);
+			shard("unit-coverage-lcov-2-of-2", twins);
+			const out = join(work, "out", "lcov.info");
+			const result = mergeShards({ root, shardsDir: shards, out });
+			expect(result.unmapped).toEqual([
+				"clients/installer/managed-tool-refresh.js",
+				"clients/instance-reaper-state.js",
+			]);
+			expect(result.files).toBe(2);
+			const text = readFileSync(out, "utf8");
+			expect(text).not.toMatch(/^SF:.*\.js$/m);
+			// 15 hits from shard 1 alone: the twin's 14 are not filed under the .ts.
+			expect(text).toContain("DA:6,15");
+		});
+
+		// Recurrence: a `.js` with no `.ts` beside it is not a twin of anything, and
+		// the admission is opt-in per call, so every other caller still refuses.
+		it("still refuses a .js with no .ts twin, and every .js when the caller does not opt in", () => {
+			layout(["clients/a.ts", "clients/b.js"]);
+			const dropped: string[] = [];
+			expect(() =>
+				relativizeToRoot(parseLcov(record("clients/c.js")), root, dropped),
+			).toThrow(/name no file/);
+			expect(dropped).toEqual([]);
+			// A real `.js` file with no `.ts` beside it is a source, not a twin.
+			expect([
+				...relativizeToRoot(
+					parseLcov(record("clients/b.js")),
+					root,
+					dropped,
+				).keys(),
+			]).toEqual(["clients/b.js"]);
+			expect(() =>
+				relativizeToRoot(parseLcov(record("clients/a.js")), root),
+			).toThrow(/name no file/);
+		});
+
 		it("refuses a directory, which exists but is no source file", () => {
 			layout(["clients/a.ts"]);
 			expect(() =>
@@ -340,6 +397,7 @@ describe("merge-lcov (#6266)", () => {
 			shards: 5,
 			files: 2,
 			lines: { found: 3, hit: 2 },
+			unmapped: [],
 		});
 		expect(readFileSync(out, "utf8")).toContain(
 			"SF:clients/a.ts\nFNF:0\nFNH:0\nDA:1,1\nDA:2,0\nLF:2\nLH:1",

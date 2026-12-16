@@ -4,8 +4,8 @@
  *
  *   node scripts/merge-lcov.mjs --root <repo> --shards <dir> --out <file>
  *
- * The `SonarCloud scan (advisory)` job of ci.yml. Each Unit shard uploads its
- * lcov report as the artifact `unit-coverage-lcov-<k>-of-<n>`; the job
+ * The report job of .github/workflows/sonar-coverage.yml. Each Unit shard
+ * uploads its lcov report as the artifact `unit-coverage-lcov-<k>-of-<n>`; the job
  * downloads them into `--shards`, one subdirectory each, and this script writes
  * the one report `sonar.javascript.lcov.reportPaths` names.
  *
@@ -24,6 +24,14 @@
  * (`LF/LH/FNF/FNH/BRF/BRH`) are recomputed from the merged records. The same
  * compiled source runs in every shard, so its line, function and branch sets
  * agree.
+ *
+ * One real-report gap is admitted by name, never by pattern: vitest left a
+ * compiled twin (`clients/a.js`, no source map applied) in one shard's report
+ * for two files that the other shards report as `clients/a.ts` (run
+ * 49862997250). The twin's line numbers are the compiled file's, so they cannot
+ * be filed under the `.ts`; the record is dropped, counted, and named on the run
+ * page. That only lowers the figure. It applies to `<x>.js` with a `<x>.ts` in
+ * the checkout and nothing else: any other path that names no file still fails.
  *
  * One real-report quirk is read, not refused: vitest's V8 provider derives a
  * branch's else count by subtraction, so a real shard report holds negative
@@ -291,15 +299,25 @@ export function readShards(shardsDir) {
 	});
 }
 
+/** `<x>.js` whose `<x>.ts` is a file: the compiled twin of a source. */
+function isUnmappedTwin(full) {
+	if (!full.endsWith(".js")) return false;
+	const source = full.slice(0, -".js".length) + ".ts";
+	return existsSync(source) && statSync(source).isFile();
+}
+
 /**
  * Rewrite each `SF:` to a path relative to `root` and refuse a path the
  * checkout does not hold.
  *
  * @param {Map<string, FileRecord>} report
  * @param {string} root
+ * @param {string[]} [unmapped] when given, an unmapped compiled twin (`<x>.js`
+ *   beside a `<x>.ts` in the checkout) is dropped and its path pushed here;
+ *   when omitted it is refused like any path that names no file
  * @returns {Map<string, FileRecord>}
  */
-export function relativizeToRoot(report, root) {
+export function relativizeToRoot(report, root, unmapped) {
 	const base = path.resolve(root);
 	/** @type {Map<string, FileRecord>} */
 	const out = new Map();
@@ -316,6 +334,10 @@ export function relativizeToRoot(report, root) {
 			throw new LcovError(`${file} is outside ${base}`);
 		const posix = relative.split(path.sep).join("/");
 		const full = path.join(base, relative);
+		if (unmapped && isUnmappedTwin(full)) {
+			unmapped.push(posix);
+			continue;
+		}
 		if (!existsSync(full) || !statSync(full).isFile()) missing.push(posix);
 		out.set(posix, record);
 	}
@@ -328,17 +350,23 @@ export function relativizeToRoot(report, root) {
 
 /**
  * @param {{root: string, shardsDir: string, out: string}} options
- * @returns {{shards: number, files: number, lines: {found: number, hit: number}}}
+ * @returns {{shards: number, files: number, lines: {found: number, hit: number}, unmapped: string[]}}
  */
 export function mergeShards({ root, shardsDir, out }) {
 	const shards = readShards(shardsDir);
+	const dropped = [];
 	const merged = mergeLcov(
-		shards.map(({ report }) => relativizeToRoot(report, root)),
+		shards.map(({ report }) => relativizeToRoot(report, root, dropped)),
 	);
 	const { text, lines } = formatLcov(merged);
 	mkdirSync(path.dirname(path.resolve(out)), { recursive: true });
 	writeFileSync(out, text);
-	return { shards: shards.length, files: merged.size, lines };
+	return {
+		shards: shards.length,
+		files: merged.size,
+		lines,
+		unmapped: [...new Set(dropped)].sort(byText),
+	};
 }
 
 /** @param {string[]} argv */
@@ -366,11 +394,15 @@ function main() {
 		process.exit(2);
 	}
 	try {
-		const { shards, files, lines } = mergeShards(options);
+		const { shards, files, lines, unmapped } = mergeShards(options);
 		const percent = lines.found === 0 ? 0 : (100 * lines.hit) / lines.found;
 		console.log(
 			`merge-lcov: ${shards} shards, ${files} files, ${lines.hit}/${lines.found} lines (${percent.toFixed(1)}%) -> ${options.out}`,
 		);
+		if (unmapped.length > 0)
+			console.log(
+				`::warning::merge-lcov: dropped ${unmapped.length} unmapped compiled-twin record(s), so the figure is understated by their hits: ${unmapped.join(", ")}`,
+			);
 	} catch (error) {
 		if (!(error instanceof LcovError)) throw error;
 		console.error(`::error::merge-lcov: ${error.message}`);
