@@ -86,14 +86,14 @@ async function untilLateScanEnds(
 function stallPath(file: string, ms: number) {
 	const realStat = fs.promises.stat.bind(fs.promises);
 	const wanted = path.resolve(file);
-	return vi.spyOn(fs.promises, "stat").mockImplementation((async (
-		...args: Parameters<typeof realStat>
-	) => {
-		if (path.resolve(String(args[0])) === wanted) {
-			await new Promise((resolve) => setTimeout(resolve, ms));
-		}
-		return realStat(...args);
-	}) as typeof fs.promises.stat);
+	const slow = vi.fn(realStat as (...args: unknown[]) => Promise<fs.Stats>);
+	delayInside(slow, ms);
+	return vi
+		.spyOn(fs.promises, "stat")
+		.mockImplementation(((...args: Parameters<typeof realStat>) =>
+			path.resolve(String(args[0])) === wanted
+				? slow(...args)
+				: realStat(...args)) as typeof fs.promises.stat);
 }
 
 beforeEach(() => {
