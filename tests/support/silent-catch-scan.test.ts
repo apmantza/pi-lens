@@ -654,3 +654,84 @@ describe("reference by marker cross-product", () => {
 		});
 	}
 });
+
+describe("a site's enclosing function (#6207)", () => {
+	// The sweep pins the per-file set of `form@enclosing` keys, so a handler
+	// swapped under a level count reds (AGENTS.md shape 36, #4603 F3) while a
+	// line move or a body edit does not. Each row is one place a handler sits.
+	const cases: Array<[string, string, string]> = [
+		[
+			"a function declaration",
+			"function hasMarker() { try { go(); } catch { return false; } }",
+			"hasMarker",
+		],
+		[
+			"a const arrow",
+			"const hasMarker = () => { try { go(); } catch { return false; } };",
+			"hasMarker",
+		],
+		[
+			"a const function expression",
+			"const hasMarker = function () { try { go(); } catch {} };",
+			"hasMarker",
+		],
+		[
+			"a method of a class",
+			"class Probe { read() { try { go(); } catch {} } }",
+			"Probe.read",
+		],
+		[
+			"a class field arrow, which names only its class",
+			"class Probe { read = () => { try { go(); } catch {} }; }",
+			"Probe",
+		],
+		[
+			"an object-literal key",
+			"const api = { read: () => { try { go(); } catch {} } };",
+			"read",
+		],
+		[
+			"an anonymous callback inside a named function",
+			"function walk(xs) { xs.forEach((x) => { try { go(x); } catch {} }); }",
+			"walk",
+		],
+		[
+			"a nesting of named functions, outermost first",
+			"function outer() { function inner() { try { go(); } catch {} } }",
+			"outer.inner",
+		],
+		["module level", "try { go(); } catch {}", "<module>"],
+		[
+			"a module-level callback",
+			"xs.forEach((x) => { try { go(x); } catch {} });",
+			"<module>",
+		],
+		[
+			"a promise rejection handler",
+			"function send() { return go().catch(() => {}); }",
+			"send",
+		],
+	];
+
+	it.each(cases)("names %s", (_name, source, enclosing) => {
+		expect(only(source).enclosing).toBe(enclosing);
+	});
+
+	it("does not move when the handler body is edited or the line moves", () => {
+		const before = only(
+			"function f() {\n  try { go(); } catch { return false; }\n}",
+		);
+		const after = only(
+			"\n\n\nfunction f() {\n  try { go(); } catch { return true; /* edited */ }\n}",
+		);
+		expect(after.enclosing).toBe(before.enclosing);
+		expect(after.line).not.toBe(before.line);
+		expect(after.identity).not.toBe(before.identity);
+	});
+
+	it("moves when the handler moves to another function", () => {
+		const first = only("function f() { try { go(); } catch {} }");
+		const second = only("function g() { try { go(); } catch {} }");
+		expect(second.enclosing).not.toBe(first.enclosing);
+	});
+});

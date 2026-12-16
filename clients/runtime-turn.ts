@@ -158,15 +158,16 @@ import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
 import {
+	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	hasNewerLatePublication,
 	isAuxBacklogPublished,
+	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
-	rearmPendingAuxiliaryCoverage,
-	restorePendingAuxiliaryPair,
-	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
 	canRearmPendingAuxiliary,
+	settleDrainedPendingPair,
 } from "./lsp/pending-aux-coverage.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
@@ -6334,26 +6335,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				lateAuxCapEvicted: drainPendingAuxCapEvictedCount(),
 			})) ?? { drainedPairs: [], lateAuxCapEvicted: 0 });
 	const { drainedPairs, lateAuxCapEvicted } = lateAuxDrain;
+	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
+	// coordinator's telemetry identity (the form `turnSessionId` uses above).
+	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
 	/**
-	 * #4161: a re-arm after the probe's await lands only in this session.
-	 * True when it landed: a dropped one is the stale-write row's, never a
-	 * `rearmed` count (#4168 F2).
+	 * #6206: every write back to the store after the probe's await goes
+	 * through the store's one settle operation, which owns the order (a
+	 * foreign pair back verbatim, then the budget, then the live-entry
+	 * check). #4161: the write lands only in this session; a dropped one is
+	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
+	 * for the store (#4168 F3): the row's count carries how many.
 	 */
-	// One subject for the store (#4168 F3): the row's count carries how many.
-	const guardedStoreWrite = (write: () => boolean): boolean =>
-		isSecondarySession
-			? write()
-			: holdScope.guardedWrite("turn-end:late-aux-rearm", write) === true;
-	const rearmLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
-		guardedStoreWrite(() => rearmPendingAuxiliaryCoverage(pair));
-	/**
-	 * #6094 r4 (EHS3S): a foreign pair is restored verbatim — the producing
-	 * session's re-arm budget and TTL anchor are not this turn's to spend.
-	 */
-	const restoreLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
-		guardedStoreWrite(() => {
-			restorePendingAuxiliaryPair(pair);
-			return true;
+	const settleLateAux = (
+		pair: (typeof drainedPairs)[number],
+		deliveredBlockerAtMs?: number,
+	): DrainedPairSettlement =>
+		settleDrainedPendingPair(pair, {
+			drainSessionId,
+			deliveredBlockerAtMs,
+			guard: isSecondarySession
+				? undefined
+				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
 		});
 	/**
 	 * #6094 r13 (E8, Ez; Et): the drain changed this file's blocker record
@@ -6391,18 +6393,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			prunedReplayPaths.add(filePath);
 		}
 	};
-	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
-	// coordinator's telemetry identity (the form `turnSessionId` uses above).
-	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
-	const isForeignPrimaryPair = (pair: (typeof drainedPairs)[number]): boolean =>
-		pair.role === "primary" &&
-		pair.sessionId !== undefined &&
-		drainSessionId !== undefined &&
-		pair.sessionId !== drainSessionId;
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
 	let lateAuxRearmed = 0;
+	// #6206: delivered blockers' pairs kept for their release (the keep and
+	// each later turn end's re-keep); never in `rearmed` or `stuckPairs`.
+	let lateAuxPairsKept = 0;
 	// #3482: informational, like `probeFailed` — the pair still resolves
 	// through rearmed/expired/ceilingExhausted.
 	let lateAuxBacklogPending = 0;
@@ -6418,6 +6415,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxHoldRearmed = 0;
 	let lateAuxHoldExpired = 0;
 	let lateAuxHoldCeiling = 0;
+	// #6206: a delivered part's blocker pair kept once the delivery landed.
+	let lateAuxHoldKept = 0;
+	/** The drain's own buckets for a settled waiting pair. */
+	const countLateAuxSettlement = (settled: DrainedPairSettlement): void => {
+		if (settled === "rearmed") lateAuxRearmed += 1;
+		else if (settled === "kept") lateAuxPairsKept += 1;
+		else if (settled === "expired") lateAuxExpired += 1;
+		else if (settled === "ceiling") lateAuxCeilingExhausted += 1;
+	};
 	// #3102: dropped by the shared finding-policy stack (inline `pi-lens-ignore`
 	// / stored disposition / `.pi-lens.json` rule policy) and, separately, by the
 	// auxiliary profile's OWN native suppression inside `retagAuxiliaryDiagnostics`.
@@ -6468,21 +6474,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// since the pair itself still resolves through rearmed/
 					// ceilingExhausted/expired below.
 					lateAuxProbeFailed += pairs.length;
-					for (const pair of pairs) {
-						// CR ETUrf / EHS3S: a foreign primary pair is never this turn's to
-						// spend or expire — restore verbatim even when the probe rejects.
-						if (isForeignPrimaryPair(pair)) {
-							restoreLateAux(pair);
-							continue;
-						}
-						if (canRearmPendingAuxiliary(pair)) {
-							if (rearmLateAux(pair)) lateAuxRearmed += 1;
-						} else if (isPendingAuxiliaryPastRearmTtl(pair)) {
-							lateAuxExpired += 1;
-						} else {
-							lateAuxCeilingExhausted += 1;
-						}
-					}
+					// CR ETUrf / EHS3S: the settle restores a foreign primary pair
+					// verbatim even when the probe rejects.
+					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
 					continue;
 				}
 				const displayLateAuxPath = toRunnerDisplayPath(cwd, lateAuxPath);
@@ -6517,11 +6511,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const isPrimaryPair = pair.role === "primary";
 					// CR J9: another session's primary pair is not this turn's to
 					// consume — restore it verbatim for its producing session's turn end.
-					if (isForeignPrimaryPair(pair)) {
+					if (isForeignDrainedPair(pair, drainSessionId)) {
 						// EHS3S: restore verbatim, at any count/TTL — retirement is
 						// the producing session's turn end (or the session reset),
 						// never a bystander's drain.
-						restoreLateAux(pair);
+						settleLateAux(pair);
 						continue;
 					}
 					const cachedEntry = cached.get(pair.serverId);
@@ -6551,20 +6545,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// #2356: notify-stall teardown is a transient absence while the
 						// breaker cools down, but only for a pair marked before teardown.
 						lateAuxNotifyStallDemoted += 1;
-						const pastTtl = isPendingAuxiliaryPastRearmTtl(pair);
-						const atCeiling = (pair.rearmCount ?? 0) >= MAX_LATE_AUX_REARMS;
-						if (!pastTtl && !atCeiling) {
-							if (rearmLateAux(pair)) {
-								lateAuxRearmed += 1;
-								if (lateAuxStuckPairs.length < 20)
-									lateAuxStuckPairs.push({
-										filePath: pair.filePath,
-										serverId: pair.serverId,
-									});
-							}
-						} else {
-							if (pastTtl) lateAuxExpired += 1;
-							else lateAuxCeilingExhausted += 1;
+						const settled = settleLateAux(pair);
+						countLateAuxSettlement(settled);
+						if (settled === "rearmed") {
+							if (lateAuxStuckPairs.length < 20)
+								lateAuxStuckPairs.push({
+									filePath: pair.filePath,
+									serverId: pair.serverId,
+								});
+						} else if (settled === "expired" || settled === "ceiling") {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
@@ -6580,8 +6569,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const backlogPending = !isAuxBacklogPublished(pair);
 					if (backlogPending) lateAuxBacklogPending += 1;
 					if (
-						cachedEntry.publishedAt === undefined ||
-						cachedEntry.publishedAt <= pair.markedAtMs ||
+						// #6206: newer than the mark, and than the answer a kept
+						// primary pair already delivered (Ea6Y_).
+						!hasNewerLatePublication(pair, cachedEntry.publishedAt) ||
 						backlogPending ||
 						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
 						// absorb reads too — active progress, the begin window, or
@@ -6596,19 +6586,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// the delivery gate stats against — while the re-arm TTL is
 						// anchored on `lastRearmedAtMs`, advanced by every successful
 						// empty probe: the scanner is demonstrably alive, just slow.
-						if (canRearmPendingAuxiliary(pair)) {
-							if (rearmLateAux(pair)) {
-								lateAuxRearmed += 1;
-								if (lateAuxStuckPairs.length < 20)
-									lateAuxStuckPairs.push({
-										filePath: pair.filePath,
-										serverId: pair.serverId,
-									});
-							}
-						} else {
-							if (isPendingAuxiliaryPastRearmTtl(pair)) lateAuxExpired += 1;
-							else lateAuxCeilingExhausted += 1;
-						}
+						const settled = settleLateAux(pair);
+						countLateAuxSettlement(settled);
+						if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
+							lateAuxStuckPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+							});
 						continue;
 					}
 					// A demoted auxiliary still answers through this late path. Feed the
@@ -6740,13 +6724,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							// with the SAME baseline and carry the ceiling count (#3482:
 							// a refreshed baseline absorbed the edit, so an older queued
 							// scan that published later passed both gates).
-							if (canRearmPendingAuxiliary(pair)) {
-								if (rearmLateAux(pair)) lateAuxRearmed += 1;
-							} else if (isPendingAuxiliaryPastRearmTtl(pair)) {
-								lateAuxExpired += 1;
-							} else {
-								lateAuxCeilingExhausted += 1;
-							}
+							countLateAuxSettlement(settleLateAux(pair));
 						} else {
 							lateAuxAnswered += 1;
 						}
@@ -6782,6 +6760,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							content: lateAuxContent,
 						});
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
+					/**
+					 * #6206 (Ea6Y_): this answer recorded a blocker, so delivering it
+					 * keeps the pair, watermarked with this publication; a later
+					 * clean publish then has a pair to release the gate with.
+					 */
+					let deliveredBlockerAtMs: number | undefined;
 					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
 						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
 						// absorb calls — record the blocking survivors and retire the
@@ -6802,6 +6786,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 						if (outcome.recorded > 0 || outcome.retired > 0)
 							refreshLatePrimaryReplay(lateAuxPath);
+						if (lateAuxKept.some((f) => f.semantic === "blocking"))
+							deliveredBlockerAtMs = cachedEntry.publishedAt;
+					}
+					if (pair.deliveredAnswerAtMs !== undefined) {
+						// #6206 (6249 F1): this pair's answer was delivered already;
+						// a newer publication only settles it (the reconcile above
+						// retires or keeps the rows). Re-sending the advisory on
+						// every republish of the same answer is what base never did.
+						lateAuxAnswered += 1;
+						if (deliveredBlockerAtMs !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
+						continue;
 					}
 					if (lateAuxKept.length === 0) {
 						// Every late finding was suppressed. This is a PUSH surface:
@@ -6818,6 +6814,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						: lateAuxKept;
 					if (isPrimaryPair && advisoryKept.length === 0) {
 						lateAuxAnswered += 1;
+						if (deliveredBlockerAtMs !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
 						continue;
 					}
 					const lines = advisoryKept.map(
@@ -6848,12 +6846,35 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					}
 					// #3813: the drain cleared the pair. A cut part re-arms it under
 					// the pair's own TTL and ceiling, with its baseline unmoved, so
-					// the scanner's findings are probed and re-gated next turn.
+					// the scanner's findings are probed and re-gated next turn. The
+					// hold settles fenced by the session, so it passes no guard.
+					// #6206: a delivered part that carried a blocker's warnings keeps
+					// the pair, as the blocker-only branch above does.
+					const heldBlockerAtMs = deliveredBlockerAtMs;
+					// canHold judges the budget at the cap; onHeld settles at that
+					// same instant, so the two cannot disagree (6249 F3).
+					let holdJudgedAtMs: number | undefined;
 					deliveryHolds.push({
 						part: lateAuxPart,
-						canHold: () => canRearmPendingAuxiliary(pair),
+						canHold: () => {
+							holdJudgedAtMs = Date.now();
+							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
+						},
+						...(heldBlockerAtMs !== undefined && {
+							onDelivered: () => {
+								const settled = settleDrainedPendingPair(pair, {
+									drainSessionId,
+									deliveredBlockerAtMs: heldBlockerAtMs,
+								});
+								if (settled === "kept") lateAuxHoldKept += 1;
+							},
+						}),
 						onHeld: () => {
-							if (rearmPendingAuxiliaryCoverage(pair)) lateAuxHoldRearmed += 1;
+							const settled = settleDrainedPendingPair(pair, {
+								drainSessionId,
+								nowMs: holdJudgedAtMs,
+							});
+							if (settled === "rearmed") lateAuxHoldRearmed += 1;
 						},
 						onDropped: () => {
 							// The bound the drain's own branches count as expired or
@@ -6918,6 +6939,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				stale: lateAuxStale,
 				missing: lateAuxMissing,
 				rearmed: lateAuxRearmed,
+				kept: lateAuxPairsKept,
 				backlogPending: lateAuxBacklogPending,
 				clientGone: lateAuxClientGone,
 				probeFailed: lateAuxProbeFailed,
@@ -7138,7 +7160,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
 			});
 			heldSections = outcome.held;
-			if (lateAuxHoldRearmed + lateAuxHoldExpired + lateAuxHoldCeiling > 0) {
+			if (
+				lateAuxHoldRearmed +
+					lateAuxHoldExpired +
+					lateAuxHoldCeiling +
+					lateAuxHoldKept >
+				0
+			) {
 				// One row per turn: the `late_auxiliary_findings` row was logged
 				// before the cap ran, so a hold's re-arm (or loss) is only here.
 				logLatency({
@@ -7149,6 +7177,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					durationMs: 0,
 					metadata: {
 						rearmed: lateAuxHoldRearmed,
+						kept: lateAuxHoldKept,
 						expired: lateAuxHoldExpired,
 						ceilingExhausted: lateAuxHoldCeiling,
 						pendingAfter: pendingAuxiliaryCoverageSize(),
