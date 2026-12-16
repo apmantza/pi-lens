@@ -881,7 +881,7 @@ export function isPiLensInternalPath(
  * Directories to exclude from all scans (build outputs, dependencies, caches).
  * Used consistently across all scanners to avoid noise from generated files.
  */
-export const EXCLUDED_DIRS = [
+export const EXCLUDED_DIRS: readonly string[] = [
 	"node_modules",
 	".git",
 	"dist",
@@ -1941,7 +1941,6 @@ export function getProjectIgnoreGlobs(rootDir: string): string[] {
 }
 
 function globToRegExp(glob: string): RegExp {
-	// Directory names use the same `*`-only dialect as read-guard exemptions.
 	// Collapse adjacent stars before compiling to avoid nullable-group
 	// backtracking on a non-matching name (#2622).
 	const escaped = glob
@@ -1952,10 +1951,18 @@ function globToRegExp(glob: string): RegExp {
 	return new RegExp(`^${escaped}$`, "i");
 }
 
-/**
- * Match directory name against exclusion patterns.
- * Supports exact names and lightweight glob patterns (for example `*.dSYM`).
- */
+// Git checks every directory segment, even under project-ignored trees.
+const DIR_WILDCARD = /[*?]/;
+const excludedDirNames = new Set(
+	EXCLUDED_DIRS.filter((name) => !DIR_WILDCARD.test(name)).map((name) =>
+		name.toLowerCase(),
+	),
+);
+const excludedDirGlobs = EXCLUDED_DIRS.filter((name) =>
+	DIR_WILDCARD.test(name),
+).map(globToRegExp);
+
+/** Match built-in and caller-supplied directory names and globs. */
 export function isExcludedDirName(
 	dirName: string,
 	extraPatterns: string[] = [],
@@ -1963,18 +1970,20 @@ export function isExcludedDirName(
 	const candidate = dirName.trim();
 	if (!candidate) return false;
 
-	const patterns = [...EXCLUDED_DIRS, ...extraPatterns]
-		.map((p) => p.trim())
-		.filter((p) => p.length > 0);
 	const candidateLower = candidate.toLowerCase();
+	if (excludedDirNames.has(candidateLower)) return true;
+	for (const glob of excludedDirGlobs) {
+		if (glob.test(candidate)) return true;
+	}
 
-	for (const pattern of patterns) {
-		const patLower = pattern.toLowerCase();
-		if (!patLower.includes("*") && !patLower.includes("?")) {
-			if (candidateLower === patLower) return true;
-			continue;
-		}
-		if (globToRegExp(pattern).test(candidate)) return true;
+	for (const raw of extraPatterns) {
+		const pattern = raw.trim();
+		if (
+			DIR_WILDCARD.test(pattern)
+				? globToRegExp(pattern).test(candidate)
+				: pattern.toLowerCase() === candidateLower
+		)
+			return true;
 	}
 
 	return false;
