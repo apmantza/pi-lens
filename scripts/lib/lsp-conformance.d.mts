@@ -10,6 +10,11 @@ export type Cell =
 
 export const CELLS: Cell[];
 export const MATRIX_SCHEMA: number;
+export function probeSequence(texts: {
+	seed: string;
+	clean?: string;
+	edit: string;
+}): { texts: string[]; cleanVersion?: number; cleanAgainVersion?: number };
 
 export interface WireRow {
 	t: number;

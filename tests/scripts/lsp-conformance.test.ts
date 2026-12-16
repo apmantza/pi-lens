@@ -22,6 +22,9 @@
  *   - the rest: `scripts/probe-lsp-conformance.mjs` runs on 2026-12-16
  *     against the servers installed on the maintainer host (versions in the
  *     file names), through the real pi-lens spawn path and the wire tap.
+ *     `typescript-language-server-5.3.0-clean-to-clean.jsonl` and
+ *     `yaml-language-server-2.0.0.jsonl` were taken with the #6255 r4
+ *     sequence (`probeSequence`); the others with the earlier ones.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -39,6 +42,7 @@ import {
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
+	probeSequence,
 	serverRuleRows,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import {
@@ -337,35 +341,110 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		});
 	});
 
-	it("reads the clean-to-clean change on its own: silence after it is inconclusive, never yes (#6175)", () => {
-		// v3 lands the clean text and is answered empty; v4 adds a comment to
-		// the clean text and nothing answers it before the close.
-		const rows = [
-			send(0, "didOpen", 1),
-			publish(500, null, 1),
-			send(6000, "didChange", 2),
-			publish(6500, null, 1),
-			send(12000, "didChange", 3),
-			publish(12500, null, 0),
-			send(18000, "didChange", 4),
-			send(32000, "didClose"),
-		];
-		const ctx = { uri: DOC, cleanVersion: 3, cleanAgainVersion: 4 };
-		const row = classifyRepublishOnChange(rows, ctx);
-		expect(row.cell).toBe("inconclusive");
+	// #6255 r4 (R3-N1): the clean-to-clean change was the last one sent, so a
+	// silence on it could never read `no`, and typescript, terraform, cue,
+	// gleam, dart and tinymist read `inconclusive` on CI run 49772117565, the
+	// cell a crashed probe reads. The sequence now follows it with a change
+	// back to the seed.
+
+	/** The version roles of the driver's sequence for a fixture with clean text. */
+	const withClean = probeSequence({ seed: "seed", clean: "clean", edit: "+" });
+
+	it("follows the clean-to-clean change with a change back to the seed, so its silence can read no (R3-N1)", () => {
+		const { texts, cleanVersion, cleanAgainVersion } = withClean;
+		expect(texts[(cleanVersion as number) - 1]).toBe("clean");
+		expect(texts[(cleanAgainVersion as number) - 1]).toBe("clean+");
+		expect(texts.slice(cleanAgainVersion)).toEqual(["seed+"]);
+		// Without clean text there is no clean-to-clean change to read.
+		expect(probeSequence({ seed: "seed", edit: "+" })).toEqual({
+			texts: ["seed", "seed+"],
+		});
+	});
+
+	it("reads typescript's silence after the clean-to-clean change as no once the change back is answered (R3-N1)", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withClean,
+		}).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("no");
 		expect(row.raw).toMatchObject({
-			unconfirmedSilent: [4],
+			silentAfter: [withClean.cleanAgainVersion],
+			unconfirmedSilent: [],
 			emptyOnClean: "yes",
 			cleanToClean: "silent",
 		});
-		const answered = [
-			...rows.slice(0, -1),
-			publish(18500, null, 0),
-			send(32000, "didClose"),
+	});
+
+	it("passes yaml-language-server, which answers the clean-to-clean change with the empty set (R3-N1)", () => {
+		const rows = wire("yaml-language-server-2.0.0");
+		const uri = opened(rows);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri,
+			...withClean,
+		}).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("yes");
+		expect(row.raw).toMatchObject({ emptyOnClean: "yes", cleanToClean: "yes" });
+		// The server's own answers bear out the roles: both clean texts answer
+		// empty, and the change back to the seed brings its error back.
+		const counts = rows
+			.filter(
+				(r) => r.uri === uri && r.method === "textDocument/publishDiagnostics",
+			)
+			.map((r) => r.count);
+		expect(counts).toEqual([1, 0, 0, 1]);
+	});
+
+	it("reads a versioned server's clean-to-clean silence as no when the next change is answered, and inconclusive when nothing later is (R3-N1)", () => {
+		const head = [
+			send(0, "didOpen", 1),
+			publish(500, 1, 1),
+			send(6000, "didChange", 2),
+			publish(6500, 2, 0),
+			send(12000, "didChange", 3),
 		];
-		const passed = classifyRepublishOnChange(answered, ctx);
-		expect(passed.cell).toBe("yes");
-		expect(passed.raw).toMatchObject({ cleanToClean: "yes" });
+		const ctx = { uri: DOC, ...withClean };
+		const confirmed = classifyRepublishOnChange(
+			[
+				...head,
+				send(18000, "didChange", 4),
+				publish(18500, 4, 1),
+				send(32000, "didClose"),
+			],
+			ctx,
+		);
+		expect(confirmed.cell).toBe("no");
+		expect(confirmed.raw).toMatchObject({
+			silentAfter: [3],
+			unconfirmedSilent: [],
+			emptyOnClean: "yes",
+			cleanToClean: "silent",
+		});
+		// Nothing answers v3 or v4: a server that stopped publishing and a
+		// dead one look alike.
+		const cut = classifyRepublishOnChange(
+			[...head, send(18000, "didChange", 4), send(32000, "didClose")],
+			ctx,
+		);
+		expect(cut.cell).toBe("inconclusive");
+		expect(cut.raw).toMatchObject({
+			silentAfter: [],
+			unconfirmedSilent: [3, 4],
+		});
+		const answered = classifyRepublishOnChange(
+			[
+				...head,
+				publish(12500, 3, 0),
+				send(18000, "didChange", 4),
+				publish(18500, 4, 1),
+				send(32000, "didClose"),
+			],
+			ctx,
+		);
+		expect(answered.cell).toBe("yes");
+		expect(answered.raw).toMatchObject({ cleanToClean: "yes" });
 	});
 
 	it("does not count a publish after didClose as an answer", () => {

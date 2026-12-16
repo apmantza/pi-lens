@@ -34,7 +34,34 @@ export const CELLS = [
 ];
 
 /** Bump when a classifier or a sequence changes, so a diff can tell. */
-export const MATRIX_SCHEMA = 3;
+export const MATRIX_SCHEMA = 4;
+
+/**
+ * The document texts the driver sends, in order: the first opens the
+ * document as version 1, and each later one is a full-text didChange with
+ * the next version. With clean text (#6255 r4):
+ *
+ *   v1 seed (has the error)   the first publish
+ *   v2 clean                  dirty to clean, read as `emptyOnClean`
+ *   v3 clean + edit           clean to clean, an unchanged result, read as
+ *                             `cleanToClean`
+ *   v4 seed + edit            clean to dirty
+ *
+ * A silent change reads `no` only once a later change is answered, so every
+ * unchanged-result change is followed by a changed one: v4's answer turns
+ * v3's silence into `no`. Without clean text the sequence is v1 seed and v2
+ * seed + edit, and a silence on v2 stays `inconclusive`.
+ *
+ * @param {{ seed: string, clean?: string, edit: string }} texts
+ */
+export function probeSequence({ seed, clean, edit }) {
+	if (clean === undefined) return { texts: [seed, `${seed}${edit}`] };
+	return {
+		texts: [seed, clean, `${clean}${edit}`, `${seed}${edit}`],
+		cleanVersion: 2,
+		cleanAgainVersion: 3,
+	};
+}
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
@@ -332,12 +359,11 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 }
 
 /**
- * REPUBLISH_ON_CHANGE: "When a file changes, it is the server's
- * responsibility to re-compute diagnostics and push them to the client. If
- * the computed set is empty, the server has to push the empty array". Per
- * didChange the question is whether a publish answering it arrived (see
- * `answersTo`). didOpen windows are FIRST_PUBLISH's question and are only
- * reported.
+ * REPUBLISH_ON_CHANGE, as the rule's `expected` text in
+ * `clients/lsp/spec-contract.ts` reads the specification: every change owes
+ * a publish, also one whose result equals the last publish. Per didChange
+ * the question is whether a publish answering it arrived (see `answersTo`).
+ * didOpen windows are FIRST_PUBLISH's question and are only reported.
  *
  * A change nothing answered is `no` only when a later change was answered,
  * which shows the server was live and publishing (marksman: v2 silent, v3
@@ -350,8 +376,8 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
  *
  * `emptyOnClean` reads the answers to the send whose version is
  * `cleanVersion` (dirty to clean), and `cleanToClean` those to
- * `cleanAgainVersion` (clean to clean, the #6175 case): `yes` an empty one,
- * `silent` none, `nonempty` only non-empty ones.
+ * `cleanAgainVersion` (clean to clean, the #6175 case; `probeSequence` names
+ * both): `yes` an empty one, `silent` none, `nonempty` only non-empty ones.
  */
 export function classifyRepublishOnChange(
 	rows,

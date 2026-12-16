@@ -75,8 +75,15 @@ export const SPEC_RULES = [
 		section: "#textDocument_publishDiagnostics",
 		since: "3.0",
 		kind: "spec",
+		// The one statement of the reading the probe measures. The 3.18 text
+		// ("When a file changes, it is the server's responsibility to
+		// re-compute diagnostics and push them to the client") makes no
+		// exception for a result equal to the last push, so a server silent
+		// after a clean-to-clean change departs from the rule. A maintainer
+		// who overrules it edits this text and makes `classifyRepublishOnChange`
+		// leave the `cleanAgainVersion` change out of the cell.
 		expected:
-			"when a file changes the server re-computes diagnostics and pushes them; an empty set is pushed as the empty array",
+			"when a file changes the server re-computes diagnostics and pushes them, also when the result equals the last push; an empty set is pushed as the empty array",
 		defaultHandler: "COUNT_OWED_PUBLICATION",
 		probe: "republish-on-change",
 	},

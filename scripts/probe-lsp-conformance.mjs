@@ -11,14 +11,15 @@
  * drives the document sequence over the client's own connection with raw
  * notifications, never `touchFile`:
  *
- *   didOpen(seeded bytes) v1, wait; didChange(seeded bytes + a comment) v2,
- *   wait; when the fixture has clean text, didChange(the clean text) v3,
- *   wait, and didChange(the clean text + a comment) v4, wait; drain;
- *   didClose.
+ *   didOpen v1, then one full-text didChange per later text of
+ *   `probeSequence` (scripts/lib/lsp-conformance.mjs), waiting after each;
+ *   drain; didClose.
  *
- * v4 changes clean text to clean text, the spec's own case ("If the computed
- * set is empty, the server has to push the empty array"), which the #6175
- * warm-clean known-reds name for terraform, cue, gleam and dart.
+ * With clean text the texts are seed, clean, clean + a comment, seed + a
+ * comment. v3 changes clean text to clean text, the case the #6175
+ * warm-clean known-reds name for terraform, cue, gleam and dart, and v4's
+ * answer shows the server was still publishing, so a silence on v3 reads
+ * `no`.
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
@@ -54,6 +55,7 @@ import {
 	artifactRows,
 	carryNights,
 	MATRIX_SCHEMA,
+	probeSequence,
 	renderSummary,
 	serverRuleRows,
 	tallyCells,
@@ -375,32 +377,23 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
-		const seed = fs.readFileSync(absFile, "utf8");
-		const clean = fx.kit?.cleanText;
+		const sequence = probeSequence({
+			seed: fs.readFileSync(absFile, "utf8"),
+			clean: fx.kit?.cleanText,
+			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
+		});
 		const { connection } = client;
-		await connection.sendNotification("textDocument/didOpen", {
-			textDocument: { uri, languageId, version: 1, text: seed },
-		});
-		await bound.sleep(waitMs);
-		await connection.sendNotification("textDocument/didChange", {
-			textDocument: { uri, version: 2 },
-			contentChanges: [
-				{ text: `${seed}\n${commentFor(fx.file)} conformance probe edit\n` },
-			],
-		});
-		await bound.sleep(waitMs);
-		if (clean !== undefined) {
-			await connection.sendNotification("textDocument/didChange", {
-				textDocument: { uri, version: 3 },
-				contentChanges: [{ text: clean }],
-			});
-			await bound.sleep(waitMs);
-			await connection.sendNotification("textDocument/didChange", {
-				textDocument: { uri, version: 4 },
-				contentChanges: [
-					{ text: `${clean}\n${commentFor(fx.file)} conformance probe edit\n` },
-				],
-			});
+		for (const [i, text] of sequence.texts.entries()) {
+			const version = i + 1;
+			if (version === 1)
+				await connection.sendNotification("textDocument/didOpen", {
+					textDocument: { uri, languageId, version, text },
+				});
+			else
+				await connection.sendNotification("textDocument/didChange", {
+					textDocument: { uri, version },
+					contentChanges: [{ text }],
+				});
 			await bound.sleep(waitMs);
 		}
 		await bound.sleep(drainMs);
@@ -427,8 +420,8 @@ async function probeFixture(fx, entry, bound) {
 		entry.rows = serverRuleRows(rules, {
 			rows,
 			uri: relUri,
-			cleanVersion: clean !== undefined ? 3 : undefined,
-			cleanAgainVersion: clean !== undefined ? 4 : undefined,
+			cleanVersion: sequence.cleanVersion,
+			cleanAgainVersion: sequence.cleanAgainVersion,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;
