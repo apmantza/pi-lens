@@ -27,9 +27,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { Lang, parse } from "@ast-grep/napi";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
-import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
 import {
 	detectFileKind,
 	KIND_EXTENSIONS,
@@ -57,6 +56,11 @@ import {
 	FORMATTER_MARKERS,
 	resolveRunnerCwdWithReason,
 } from "../../clients/tool-cwd.js";
+import {
+	cookedIdentifier,
+	cookedString,
+	lenient,
+} from "../support/cooked-literal.js";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
@@ -125,8 +129,8 @@ const OXLINT_CONFIG_ANCHOR = deliberate(
 const FORMATTER_OWN_ROW = deliberate(
 	"clients/tool-cwd.ts FORMATTER_MARKERS: the formatter's cwd is the nearest directory with its own config files, else the git root",
 );
-const GRADLE_SETTINGS_ROOT = defect(
-	"#6086: jdtls roots at the nearest build.gradle or pom.xml, so it ignores the Kotlin-DSL build.gradle.kts the language table and every runner read; slice 2 folds it onto one rule",
+const MIXED_DSL_JDTLS_ROOT = defect(
+	"#6086: jdtls roots at the nearest build.gradle or pom.xml, here the Groovy root build.gradle above the Kotlin-DSL subproject, while the language table and every runner read build.gradle.kts; slice 2 folds it onto one rule",
 );
 
 const LAYOUTS: readonly Layout[] = [
@@ -276,6 +280,29 @@ const LAYOUTS: readonly Layout[] = [
 		},
 	},
 	{
+		// The config-versus-tooling arm of the TypeScript root: a tsconfig.json
+		// below the nearest package.json governs its own files (#1412).
+		name: "TypeScript package with a tsconfig below its package.json",
+		files: {
+			"package.json": '{ "private": true }\n',
+			"packages/web/package.json": '{ "name": "web" }\n',
+			"packages/web/src/feature/tsconfig.json": "{}\n",
+			"packages/web/src/feature/a.ts": "export const a = 1;\n",
+		},
+		file: "packages/web/src/feature/a.ts",
+		pkg: "packages/web/src/feature",
+		servers: ["typescript"],
+		runners: ["biome"],
+		formatters: ["prettier"],
+		configs: [],
+		grid: {
+			dispatch: { at: "packages/web/src/feature" },
+			"lsp:typescript": { at: "packages/web/src/feature" },
+			"runner:biome": { at: "packages/web/src/feature" },
+			"formatter:prettier": { at: "packages/web", why: FORMATTER_OWN_ROW },
+		},
+	},
+	{
 		name: "Go workspace",
 		files: {
 			"go.work": "go 1.22\nuse ./services/x\n",
@@ -404,7 +431,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 	},
 	{
-		name: "Gradle multi-project, Kotlin DSL subproject",
+		name: "Gradle multi-project, Groovy root over a Kotlin-DSL subproject",
 		files: {
 			"settings.gradle": "include 'app'\n",
 			"build.gradle": "\n",
@@ -419,7 +446,34 @@ const LAYOUTS: readonly Layout[] = [
 		configs: ["javaBuild"],
 		grid: {
 			dispatch: { at: "app" },
-			"lsp:java": { at: ".", why: GRADLE_SETTINGS_ROOT },
+			"lsp:java": { at: ".", why: MIXED_DSL_JDTLS_ROOT },
+			"runner:javac": { at: "app" },
+			"runner:spotbugs": { at: "app" },
+			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
+			"config:javaBuild": { at: "app" },
+		},
+	},
+	{
+		// jdtls cannot see a build.gradle.kts, so no marker names the subproject;
+		// its fallback climb finds the same directory the runners do. The cell
+		// agrees by that fallback, not by reading the Kotlin DSL (see the mixed
+		// layout above, where a Groovy file above it wins).
+		name: "Gradle multi-project, pure Kotlin DSL",
+		files: {
+			"settings.gradle.kts": 'include("app")\n',
+			"build.gradle.kts": "\n",
+			"app/build.gradle.kts": "\n",
+			"app/src/main/java/App.java": "class App {}\n",
+		},
+		file: "app/src/main/java/App.java",
+		pkg: "app",
+		servers: ["java"],
+		runners: ["javac", "spotbugs"],
+		formatters: ["google-java-format"],
+		configs: ["javaBuild"],
+		grid: {
+			dispatch: { at: "app" },
+			"lsp:java": { at: "app" },
 			"runner:javac": { at: "app" },
 			"runner:spotbugs": { at: "app" },
 			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
@@ -579,85 +633,184 @@ describe("project-root agreement grid (#6086)", () => {
 
 // ── The census: every resolver and marker list the grid must know ───────────
 
-/** Ids of the LSP servers some layout runs. */
-const GRIDDED_SERVERS: ReadonlySet<string> = new Set(
-	LAYOUTS.flatMap((layout) => layout.servers),
-);
-
-const GIT = [".git"] as const;
-const JS_LOCKS = [
-	"package-lock.json",
-	"bun.lockb",
-	"bun.lock",
-	"pnpm-lock.yaml",
-	"yarn.lock",
-] as const;
-const COMPOSE = [
-	"docker-compose.yml",
-	"docker-compose.yaml",
-	"compose.yml",
-	"compose.yaml",
-	".git",
-] as const;
+/**
+ * One LSP server's root rule as its row declares it: the marker list the
+ * nearest-marker climb reads, and the traits that decide what an empty or
+ * refused root means (`requiresProjectRoot`, `spawnNeedsProjectFile`,
+ * `looseFileRoot`) and who answers when it declines (`fallbackFor`). The
+ * workspace hoist (go.work, a cargo workspace, Maven modules, a solution, the
+ * Python checker config) and the config anchor are code, not data: each is one
+ * cell of a layout above, so a rule that changes shape moves a cell.
+ */
+interface ServerRootRule {
+	markers: readonly string[];
+	requiresProjectRoot?: true;
+	spawnNeedsProjectFile?: true;
+	looseFileRoot?: "decline";
+	fallbackFor?: string;
+}
 
 /**
- * The LSP servers no layout runs, each with the root marker list its server row
- * declares. A new server, or a server whose list changed, is red until it is
- * gridded or pinned here, so a new private marker list is a reviewed line.
+ * Every LSP server that declares a root marker list, gridded or not. A new
+ * server, or any change to a list or a trait, is red until this line changes
+ * with it, so a new private marker list is a reviewed line.
  */
-const UNGRIDDED_SERVER_MARKERS: Readonly<Record<string, readonly string[]>> = {
-	deno: ["deno.json", "deno.jsonc"],
-	ruby: ["Gemfile", ".ruby-version", ".git"],
-	php: ["composer.json", "composer.lock"],
-	powershell: GIT,
-	fish: GIT,
-	opengrep: GIT,
-	zizmor: GIT,
-	typos: GIT,
-	fallow: GIT,
-	fsharp: ["*.fsproj", "*.sln", "*.slnx"],
-	kotlin: ["build.gradle.kts", "build.gradle", "pom.xml"],
-	groovy: ["build.gradle", "settings.gradle"],
-	lean: ["lakefile.lean", "lakefile.toml", "lean-toolchain"],
-	swift: ["Package.swift", "buildServer.json"],
-	dart: ["pubspec.yaml"],
-	lua: [".luarc.json", ".luarc.jsonc", ".luacheckrc"],
-	cpp: ["compile_commands.json", ".clangd", "CMakeLists.txt", "Makefile"],
-	zig: ["build.zig"],
-	haskell: ["stack.yaml", "cabal.project", "*.cabal"],
-	elixir: ["mix.exs"],
-	expert: ["mix.exs"],
-	gleam: ["gleam.toml"],
-	tinymist: ["typst.toml", ".git"],
-	marksman: [".marksman.toml", ".git"],
-	ocaml: ["dune-project", "opam"],
-	clojure: ["deps.edn", "project.clj"],
-	cue: ["cue.mod", ".git"],
-	terraform: [".terraform.lock.hcl", ".terraform"],
-	nix: ["flake.nix"],
-	cmake: ["CMakeLists.txt", ".git"],
-	docker: COMPOSE,
-	"docker-official": COMPOSE,
-	yaml: [
-		".yamllint",
-		"yamllint.yml",
-		"yamllint.yaml",
-		"pyproject.toml",
-		".git",
-	],
-	json: ["package.json", "tsconfig.json", "jsconfig.json", ".git"],
-	html: ["package.json", "index.html", "vite.config.ts"],
-	toml: ["pyproject.toml", "Cargo.toml", "taplo.toml", ".git"],
-	prisma: ["prisma/schema.prisma", "schema.prisma"],
-	vue: ["package.json", ...JS_LOCKS],
-	svelte: ["package.json", ...JS_LOCKS],
-	css: [
-		"package.json",
-		"postcss.config.js",
-		"tailwind.config.js",
-		"vite.config.ts",
-	],
-	"ast-grep": ["sgconfig.yml", "sgconfig.yaml"],
+const SERVER_ROOT_RULES: Readonly<Record<string, ServerRootRule>> = {
+	typescript: {
+		markers: [
+			"tsconfig.json",
+			"jsconfig.json",
+			"package-lock.json",
+			"bun.lockb",
+			"bun.lock",
+			"pnpm-lock.yaml",
+			"yarn.lock",
+			"package.json",
+		],
+	},
+	deno: { markers: ["deno.json", "deno.jsonc"], fallbackFor: "typescript" },
+	python: {
+		markers: [
+			"pyrightconfig.json",
+			"ty.toml",
+			".git",
+			"pyproject.toml",
+			"setup.py",
+			"setup.cfg",
+			"requirements.txt",
+			"Pipfile",
+			"poetry.lock",
+		],
+	},
+	"python-jedi": {
+		markers: [
+			"pyrightconfig.json",
+			"ty.toml",
+			".git",
+			"pyproject.toml",
+			"setup.py",
+			"setup.cfg",
+			"requirements.txt",
+			"Pipfile",
+			"poetry.lock",
+		],
+		fallbackFor: "python",
+	},
+	go: { markers: ["go.work", "go.mod", "go.sum", ".git"] },
+	rust: { markers: ["Cargo.toml", "Cargo.lock"], requiresProjectRoot: true },
+	ruby: { markers: ["Gemfile", ".ruby-version", ".git"] },
+	php: { markers: ["composer.json", "composer.lock"] },
+	powershell: { markers: [".git"] },
+	csharp: {
+		markers: ["*.csproj", "*.sln", "*.slnx"],
+		requiresProjectRoot: true,
+		spawnNeedsProjectFile: true,
+	},
+	omnisharp: {
+		markers: ["*.csproj", "*.sln", "*.slnx"],
+		requiresProjectRoot: true,
+		fallbackFor: "csharp",
+	},
+	fsharp: {
+		markers: ["*.fsproj", "*.sln", "*.slnx"],
+		requiresProjectRoot: true,
+	},
+	java: { markers: ["pom.xml", "build.gradle", ".classpath"] },
+	kotlin: { markers: ["build.gradle.kts", "build.gradle", "pom.xml"] },
+	groovy: { markers: ["build.gradle", "settings.gradle"] },
+	lean: {
+		markers: ["lakefile.lean", "lakefile.toml", "lean-toolchain"],
+		requiresProjectRoot: true,
+	},
+	swift: { markers: ["Package.swift", "buildServer.json"] },
+	dart: { markers: ["pubspec.yaml"] },
+	lua: { markers: [".luarc.json", ".luarc.jsonc", ".luacheckrc"] },
+	cpp: {
+		markers: ["compile_commands.json", ".clangd", "CMakeLists.txt", "Makefile"],
+	},
+	zig: { markers: ["build.zig"] },
+	haskell: { markers: ["stack.yaml", "cabal.project", "*.cabal"] },
+	elixir: { markers: ["mix.exs"] },
+	expert: { markers: ["mix.exs"], fallbackFor: "elixir" },
+	gleam: { markers: ["gleam.toml"] },
+	tinymist: { markers: ["typst.toml", ".git"] },
+	marksman: { markers: [".marksman.toml", ".git"] },
+	ocaml: { markers: ["dune-project", "opam"] },
+	clojure: { markers: ["deps.edn", "project.clj"] },
+	cue: { markers: ["cue.mod", ".git"] },
+	terraform: { markers: [".terraform.lock.hcl", ".terraform"] },
+	nix: { markers: ["flake.nix"] },
+	fish: { markers: [".git"] },
+	cmake: { markers: ["CMakeLists.txt", ".git"] },
+	docker: {
+		markers: [
+			"docker-compose.yml",
+			"docker-compose.yaml",
+			"compose.yml",
+			"compose.yaml",
+			".git",
+		],
+	},
+	"docker-official": {
+		markers: [
+			"docker-compose.yml",
+			"docker-compose.yaml",
+			"compose.yml",
+			"compose.yaml",
+			".git",
+		],
+		fallbackFor: "docker",
+	},
+	yaml: {
+		markers: [
+			".yamllint",
+			"yamllint.yml",
+			"yamllint.yaml",
+			"pyproject.toml",
+			".git",
+		],
+	},
+	json: { markers: ["package.json", "tsconfig.json", "jsconfig.json", ".git"] },
+	html: { markers: ["package.json", "index.html", "vite.config.ts"] },
+	toml: { markers: ["pyproject.toml", "Cargo.toml", "taplo.toml", ".git"] },
+	prisma: { markers: ["prisma/schema.prisma", "schema.prisma"] },
+	vue: {
+		markers: [
+			"package.json",
+			"package-lock.json",
+			"bun.lockb",
+			"bun.lock",
+			"pnpm-lock.yaml",
+			"yarn.lock",
+		],
+		fallbackFor: "typescript",
+	},
+	svelte: {
+		markers: [
+			"package.json",
+			"package-lock.json",
+			"bun.lockb",
+			"bun.lock",
+			"pnpm-lock.yaml",
+			"yarn.lock",
+		],
+	},
+	css: {
+		markers: [
+			"package.json",
+			"postcss.config.js",
+			"tailwind.config.js",
+			"vite.config.ts",
+		],
+	},
+	opengrep: { markers: [".git"], looseFileRoot: "decline" },
+	"ast-grep": {
+		markers: ["sgconfig.yml", "sgconfig.yaml"],
+		looseFileRoot: "decline",
+	},
+	zizmor: { markers: [".git"], looseFileRoot: "decline" },
+	typos: { markers: [".git"], looseFileRoot: "decline" },
+	fallow: { markers: [".git"], looseFileRoot: "decline" },
 };
 
 /**
@@ -665,6 +818,89 @@ const UNGRIDDED_SERVER_MARKERS: Readonly<Record<string, readonly string[]>> = {
  * directory: no marker list to disagree with, and a new one is a new decision.
  */
 const SERVERS_WITHOUT_MARKERS: ReadonlySet<string> = new Set(["bash", "shuck"]);
+
+/**
+ * Every `FORMATTER_MARKERS` row (`clients/tool-cwd.ts`): the files a
+ * formatter's own cwd climb reads before it falls to the git root. A row that
+ * gains or loses a file, or a new row, is red here.
+ */
+const FORMATTER_ROWS: Readonly<Record<string, readonly string[]>> = {
+	biome: ["biome.json", "biome.jsonc", "package.json", ".gitignore"],
+	prettier: [
+		".prettierrc",
+		".prettierrc.json",
+		".prettierrc.yaml",
+		".prettierrc.yml",
+		".prettierrc.js",
+		".prettierrc.cjs",
+		".prettierrc.mjs",
+		"prettier.config.js",
+		"prettier.config.cjs",
+		"prettier.config.mjs",
+		".prettierignore",
+		"package.json",
+		".gitignore",
+	],
+	"php-cs-fixer": [".php-cs-fixer.php", ".php-cs-fixer.dist.php", ".gitignore"],
+	sqlfluff: [".sqlfluff", "pyproject.toml", "setup.cfg", ".gitignore"],
+	oxfmt: [
+		"oxfmt.toml",
+		".oxfmtrc.json",
+		"vite-plus.json",
+		"package.json",
+		".gitignore",
+	],
+	rustfmt: ["rustfmt.toml", ".rustfmt.toml", "Cargo.toml", ".gitignore"],
+	rubocop: [".rubocop.yml", ".rubocop.yaml", ".gitignore"],
+	standardrb: [".standard.yml", ".standard.yaml", ".gitignore"],
+	"clang-format": [".clang-format", "_clang-format", ".gitignore"],
+	stylua: ["stylua.toml", ".stylua.toml", ".gitignore"],
+	ocamlformat: [".ocamlformat", ".gitignore"],
+	"google-java-format": [".google-java-format", ".editorconfig", ".gitignore"],
+	cljfmt: [".cljfmt.edn", "cljfmt.edn", ".cljfmt", ".gitignore"],
+	"cmake-format": [
+		".cmake-format",
+		".cmake-format.yaml",
+		".cmake-format.yml",
+		".cmake-format.json",
+		".cmake-format.py",
+		"cmake-format.yaml",
+		"cmake-format.yml",
+		".editorconfig",
+		".gitignore",
+	],
+	"psscriptanalyzer-format": [
+		"PSScriptAnalyzerSettings.psd1",
+		"ScriptAnalyzerSettings.psd1",
+		".gitignore",
+	],
+	csharpier: [
+		".csharpierrc",
+		".csharpierrc.json",
+		".csharpierrc.yaml",
+		".csharpierrc.yml",
+		".gitignore",
+	],
+	ormolu: [".ormolu", ".gitignore"],
+	taplo: ["taplo.toml", ".taplo.toml", ".gitignore"],
+	terraform: [".terraform.lock.hcl", ".gitignore"],
+	swiftformat: [".swiftformat", ".gitignore"],
+	fantomas: [".fantomasignore", ".editorconfig", ".gitignore"],
+	mix: [".formatter.exs", ".gitignore"],
+	shfmt: [".editorconfig", ".gitignore"],
+	ktlint: [".editorconfig", ".gitignore"],
+	ktfmt: [
+		".editorconfig",
+		".ktfmt",
+		".ktfmt.kts",
+		"build.gradle",
+		"build.gradle.kts",
+		"settings.gradle",
+		"settings.gradle.kts",
+		".gitignore",
+	],
+	typstyle: [".gitignore"],
+};
 
 /** A formatter that reads no row of its own reads the language table. */
 const FORMATTERS_ON_LANGUAGE_TABLE: readonly string[] = [
@@ -744,7 +980,7 @@ const LANGUAGE_TABLE: Readonly<Record<string, readonly string[]>> = {
 	sql: [".sqlfluff", "pyproject.toml", "setup.cfg", "tox.ini"],
 	swift: ["Package.swift"],
 	terraform: [".terraform.lock.hcl"],
-	terragrunt: TERRAGRUNT_FILENAMES,
+	terragrunt: ["terragrunt.hcl", "root.hcl"],
 	toml: ["pyproject.toml", "Cargo.toml", "taplo.toml"],
 	yaml: [".yamllint", ".yamllint.yml", ".yamllint.yaml"],
 	zig: [],
@@ -762,16 +998,6 @@ const TOOL_MARKER_ROWS: Readonly<Record<string, readonly string[]>> = {
 	yamllint: ["yamllint.yaml", "yamllint.yml"],
 };
 
-/**
- * Tool names a resolver is asked for that are neither a registered runner id
- * nor a formatter name (`resolveRunnerCwd(ctx, "spellcheck/typos")` in
- * `clients/dispatch/runners/spellcheck.ts`). Named misses: a tool row keyed by
- * a name outside the registries and this list is not seen by the row census.
- */
-const TOOL_NAMES_OUTSIDE_THE_REGISTRIES: readonly string[] = [
-	"spellcheck/typos",
-];
-
 /** A file of `kind` that detects as it: the extension, else a named file. */
 function sampleFileFor(kind: string): string | undefined {
 	const candidates = [
@@ -783,23 +1009,19 @@ function sampleFileFor(kind: string): string | undefined {
 	return candidates.find((file) => detectFileKind(file) === kind);
 }
 
-function registeredRunnerIds(): string[] {
-	const registry = new RunnerRegistry();
-	registerDefaultRunners(registry);
-	return registry.list().map((runner) => runner.id);
-}
-
 /**
- * The tool names the runner modules hand the root seam, read from comment-
- * blanked source (a comment that quotes a call is not one).
+ * The tool names any shipped module hands the root seam, read from comment-
+ * blanked source (a comment that quotes a call is not one): the runner modules
+ * and the clients that resolve a cwd for one tool (`ruff-client.ts`).
  */
-function runnerToolNamesAtTheSeam(): Set<string> {
-	const dir = path.join(REPO_ROOT, "clients/dispatch/runners");
+function toolNamesAtTheSeam(): Set<string> {
 	const names = new Set<string>();
-	for (const file of listSourceFiles(dir, { skipTests: true })) {
+	for (const file of listSourceFiles(path.join(REPO_ROOT, "clients"), {
+		skipTests: true,
+	})) {
 		const code = stripSource(readWalkedFile(file) ?? "", { strings: "keep" });
 		for (const call of code.matchAll(
-			/resolve(?:Runner|Tool)Cwd\w*\(\s*(?:[\w.]+|"runner")\s*,\s*"([^"]+)"/g,
+			/resolve(?:Runner|Tool)Cwd\w*\(\s*(?:[\w.]+|"runner"|"formatter")\s*,\s*"([^"]+)"/g,
 		))
 			names.add(call[1] as string);
 	}
@@ -814,17 +1036,46 @@ const REPO_ROOT = path.resolve(
 /**
  * Does this source name `rootMarkers`, the field a caller-owned marker list
  * travels in to the seam (`ToolCwdContext.rootMarkers`,
- * `LSPServerInfo.rootMarkers`, a config's `rootMarkers`)? Comments are blanked,
- * so prose that quotes the name is not a carrier; strings are kept, so
- * `ctx["rootMarkers"]` is one, and so is a key split across a few characters
- * (`"root" + "Markers"`, `["root", "Markers"].join("")`). A key built any other
- * way is a named miss: no caller writes one, and `ToolCwdContext` does not see
- * a computed key either.
+ * `LSPServerInfo.rootMarkers`, a config's `rootMarkers`)? Two arms:
+ *
+ * - text: comments are blanked, so prose that quotes the name is not a
+ *   carrier; strings are kept, so `ctx["rootMarkers"]` is one, and so is a key
+ *   split across a few characters (`"root" + "Markers"`,
+ *   `["root", "Markers"].join("")`);
+ * - cooked: a name or string whose DECODED value is `rootMarkers` is one,
+ *   whatever its spelling (`{ "root\u004darkers": [...] }` is the same key to
+ *   the seam). Parsed only when the source holds an escape.
+ *
+ * A key built any other way is a named miss: no caller writes one, and
+ * `ToolCwdContext` does not see a computed key either.
  */
 function namesRootMarkers(source: string): boolean {
-	return /(?<![A-Za-z0-9_])root[^A-Za-z0-9_]{0,6}Markers(?![A-Za-z0-9_])/.test(
-		stripSource(source, { strings: "keep" }),
-	);
+	const code = stripSource(source, { strings: "keep" });
+	if (
+		/(?<![A-Za-z0-9_])root[^A-Za-z0-9_]{0,6}Markers(?![A-Za-z0-9_])/.test(code)
+	)
+		return true;
+	if (!/\\[ux0-9]/.test(code)) return false;
+	const root = parse(Lang.TypeScript, source).root();
+	const names = root.findAll({
+		rule: {
+			any: [
+				{ kind: "identifier" },
+				{ kind: "property_identifier" },
+				{ kind: "shorthand_property_identifier" },
+				{ kind: "shorthand_property_identifier_pattern" },
+				{ kind: "string" },
+			],
+		},
+	});
+	return names.some((node) => {
+		const text = node.text();
+		const cooked =
+			node.kind() === "string"
+				? (cookedString(text) ?? cookedString(lenient(text)))
+				: cookedIdentifier(text);
+		return cooked === "rootMarkers";
+	});
 }
 
 /** Every shipped module that {@link namesRootMarkers}. */
@@ -880,30 +1131,41 @@ function liveServerMarkers(id: string): readonly string[] | undefined {
 }
 
 describe("root resolver census (#6086)", () => {
-	it("every LSP server is gridded, pinned with its marker list, or marker-less", () => {
+	it("every LSP server is pinned with its root rule or marker-less", () => {
 		const ids = LSP_SERVERS.map((server) => server.id);
 		assertNonEmptyScan("LSP servers", ids.length, 41);
 		const known = [
-			...GRIDDED_SERVERS,
-			...Object.keys(UNGRIDDED_SERVER_MARKERS),
+			...Object.keys(SERVER_ROOT_RULES),
 			...SERVERS_WITHOUT_MARKERS,
 		];
-		// New server: in the table, in no layout and in no census list.
+		// New server: in the table and in no census list.
 		expect(ids.filter((id) => !known.includes(id))).toEqual([]);
 		// Stale row: names a server the table no longer holds.
 		expect(known.filter((id) => !ids.includes(id))).toEqual([]);
 		// One home per server.
 		expect(known.length).toBe(new Set(known).size);
+		// Every gridded server is in the table, so its rule is pinned too.
+		expect(
+			LAYOUTS.flatMap((layout) => layout.servers).filter(
+				(id) => !(id in SERVER_ROOT_RULES),
+			),
+		).toEqual([]);
 	});
 
-	it("every pinned LSP marker list is the live one", () => {
+	it("every pinned LSP root rule is the live one", () => {
 		const live = Object.fromEntries(
-			Object.keys(UNGRIDDED_SERVER_MARKERS).map((id) => [
-				id,
-				liveServerMarkers(id),
-			]),
+			Object.keys(SERVER_ROOT_RULES).map((id) => {
+				const server = serverById(id);
+				const rule: ServerRootRule = { markers: liveServerMarkers(id) ?? [] };
+				if (server?.requiresProjectRoot) rule.requiresProjectRoot = true;
+				if (server?.spawnNeedsProjectFile) rule.spawnNeedsProjectFile = true;
+				if (server?.looseFileRoot === "decline") rule.looseFileRoot = "decline";
+				if (server?.fallbackFor !== undefined)
+					rule.fallbackFor = server.fallbackFor;
+				return [id, rule];
+			}),
 		);
-		expect(live).toEqual(UNGRIDDED_SERVER_MARKERS);
+		expect(live).toEqual(SERVER_ROOT_RULES);
 	});
 
 	it("a marker-less server declares no list", () => {
@@ -923,6 +1185,10 @@ describe("root resolver census (#6086)", () => {
 		).toEqual([]);
 	});
 
+	it("every formatter's own marker row is the pinned one", () => {
+		expect(FORMATTER_MARKERS).toEqual(FORMATTER_ROWS);
+	});
+
 	it("every language kind's marker list is the pinned one", () => {
 		const live: Record<string, readonly string[]> = {};
 		for (const kind of Object.keys(KIND_EXTENSIONS)) {
@@ -933,21 +1199,26 @@ describe("root resolver census (#6086)", () => {
 		expect(live).toEqual(LANGUAGE_TABLE);
 	});
 
-	it("every tool-owned marker row is the pinned one", () => {
-		const runnerIds = registeredRunnerIds();
-		const names = new Set([
-			...runnerIds,
-			...ALL_FORMATTERS.map((formatter) => formatter.name),
-			...TOOL_NAMES_OUTSIDE_THE_REGISTRIES,
-		]);
-		// A kind-less file, so the answer is the tool's own markers alone.
-		const live: Record<string, readonly string[]> = {};
-		for (const name of [...names].sort()) {
-			const markers = rootMarkersForFile("x.no-such-kind", name);
-			if (markers.length) live[name] = markers;
-		}
-		expect(live).toEqual(TOOL_MARKER_ROWS);
-	});
+	it(
+		"every tool-owned marker row is the pinned one",
+		() => {
+			// The names a resolver is asked for: every tool a module hands the seam
+			// (a runner's tool name is not its id: `helm-lint` asks for `helm`), and
+			// every formatter name, which `formatFile` passes as a variable.
+			const names = new Set([
+				...toolNamesAtTheSeam(),
+				...ALL_FORMATTERS.map((formatter) => formatter.name),
+			]);
+			// A kind-less file, so the answer is the tool's own markers alone.
+			const live: Record<string, readonly string[]> = {};
+			for (const name of [...names].sort()) {
+				const markers = rootMarkersForFile("x.no-such-kind", name);
+				if (markers.length) live[name] = markers;
+			}
+			expect(live).toEqual(TOOL_MARKER_ROWS);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it(
 		"every module that carries a marker list to the seam is pinned",
@@ -962,7 +1233,8 @@ describe("root resolver census (#6086)", () => {
 	// Spellings the scan's author did not design for (an alias, an indirect
 	// read, a value reached through another binding): each must still read as a
 	// carrier, and prose must not. Recurrence: a scan that blanked strings missed
-	// `ctx["rootMarkers"]` and a key split as `"root" + "Markers"`.
+	// `ctx["rootMarkers"]` and a key split as `"root" + "Markers"`, and a text
+	// scan misses an escaped key the seam reads as `rootMarkers` (#6269 review).
 	it("the carrier scan reads every planted spelling of the key", () => {
 		const carriers = {
 			property: `resolveToolCwd("runner", "x", f, { rootMarkers: ["a"] });`,
@@ -971,6 +1243,9 @@ describe("root resolver census (#6086)", () => {
 			concatenatedKey: `const list = ctx["root" + "Markers"];`,
 			joinedKey: `const list = ctx[["root", "Markers"].join("")];`,
 			shorthandBinding: `const rootMarkers = table; call({ rootMarkers });`,
+			escapedStringKey: `call({ "root\\u004darkers": ["a"] });`,
+			escapedIdentifierKey: `call({ root\\u004darkers: ["a"] });`,
+			hexEscapedKey: `call({ "root\\x4darkers": ["a"] });`,
 		};
 		expect(
 			Object.entries(carriers)
@@ -985,6 +1260,7 @@ describe("root resolver census (#6086)", () => {
 			blockComment: `/* rootMarkers: the field */ const a = 1;`,
 			constantOfAnotherName: `const ROOT_MARKERS = ["a"]; use(ROOT_MARKERS);`,
 			longerName: `rootMarkersForFile(file);`,
+			escapedOtherName: `call({ "other\\u004darkers": ["a"] });`,
 		};
 		expect(
 			Object.entries(notCarriers)
@@ -999,7 +1275,7 @@ describe("root resolver census (#6086)", () => {
 			// A misspelt name would read the language table and agree with itself:
 			// a vacuous cell. A runner's tool name is the one its own module hands
 			// the seam (`resolveRunnerCwd(ctx, "biome")`; its id is `biome-check`).
-			const runnerTools = runnerToolNamesAtTheSeam();
+			const runnerTools = toolNamesAtTheSeam();
 			assertNonEmptyScan("runner tool names at the seam", runnerTools.size, 30);
 			const formatterNames = new Set(
 				ALL_FORMATTERS.map((formatter) => formatter.name),
