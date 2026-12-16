@@ -884,15 +884,15 @@ export function applyDispositions<T extends DispositionCandidate>(
 	filePath: string,
 	content: string,
 ): T[] {
-	const marks = disposingMarks(diagnostics, cwd, filePath, content);
-	return marks.size === 0
+	const matched = matchedDispositions(diagnostics, cwd, filePath, content);
+	return matched.size === 0
 		? diagnostics
-		: diagnostics.filter((d) => !marks.has(d));
+		: diagnostics.filter((d) => !matched.has(d));
 }
 
-/** The mark that drops one candidate in {@link disposingMarks}: the anchor it
+/** The mark that drops one candidate in {@link matchedDispositions}: the anchor it
  * is stored under and what it says. */
-export interface DisposingMark {
+export interface DispositionMatch {
 	anchor: string;
 	disposition: "false-positive" | "suppress" | "defer";
 }
@@ -904,18 +904,18 @@ export interface DisposingMark {
  * count, #5967) reads it here instead of re-deriving the anchors, so it sees
  * the same aliases and the same blocker rule the filter applies.
  */
-export function disposingMarks<T extends DispositionCandidate>(
+export function matchedDispositions<T extends DispositionCandidate>(
 	diagnostics: T[],
 	cwd: string,
 	filePath: string,
 	content: string,
-): Map<T, DisposingMark> {
-	const marks = new Map<T, DisposingMark>();
-	if (!diagnostics.length) return marks;
+): Map<T, DispositionMatch> {
+	const matched = new Map<T, DispositionMatch>();
+	if (!diagnostics.length) return matched;
 	const dispositions = readState(cwd).dispositions;
-	if (nothingToApply(dispositions, cwd)) return marks;
+	if (nothingToApply(dispositions, cwd)) return matched;
 	const deferred = deferredAnchorsFor(cwd);
-	// #5367, #5709: a mark spelled from a RENDERED line - see `messageAliases`.
+	// #5367, #5709: a match spelled from a RENDERED line - see `messageAliases`.
 	// Computed once for the batch, because its ambiguity test is over the
 	// batch's live findings, not over one candidate.
 	const aliases = messageAliases(diagnostics);
@@ -928,7 +928,7 @@ export function disposingMarks<T extends DispositionCandidate>(
 		const messages = [d.message, ...(aliases.get(d) ?? [])];
 		for (const message of messages) {
 			// The SAME shared derivation for every spelling: a second spelling of
-			// the anchor build is how a mark and a diagnostic stop converging in
+			// the anchor build is how a match and a diagnostic stop converging in
 			// the first place.
 			const { strict, weak } = anchorsForDiagnostic(
 				cwd,
@@ -936,11 +936,11 @@ export function disposingMarks<T extends DispositionCandidate>(
 				message === d.message ? d : { ...d, message },
 				content,
 			);
-			let mark: DisposingMark | undefined;
+			let match: DispositionMatch | undefined;
 			if (!isBlocking && deferred?.has(weak)) {
-				mark = { anchor: weak, disposition: "defer" };
+				match = { anchor: weak, disposition: "defer" };
 			} else if (dispositions?.[strict]?.disposition === "false-positive") {
-				mark = { anchor: strict, disposition: "false-positive" };
+				match = { anchor: strict, disposition: "false-positive" };
 			} else if (
 				// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
 				// suppress enforcement (see suppress-writer.ts) and normally already
@@ -952,15 +952,15 @@ export function disposingMarks<T extends DispositionCandidate>(
 				!isBlocking &&
 				dispositions?.[weak]?.disposition === "suppress"
 			) {
-				mark = { anchor: weak, disposition: "suppress" };
+				match = { anchor: weak, disposition: "suppress" };
 			}
-			if (mark) {
-				marks.set(d, mark);
+			if (match) {
+				matched.set(d, match);
 				break;
 			}
 		}
 	}
-	return marks;
+	return matched;
 }
 
 /**

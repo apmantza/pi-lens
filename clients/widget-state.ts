@@ -33,12 +33,12 @@ import {
 	type CachedAnchorMarks,
 	type Disposition,
 	type DispositionMarkTarget,
-	type DisposingMark,
+	type DispositionMatch,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
-	findingMarks,
-	renderedMarkIdentities,
+	findingDispositions,
+	renderedDispositionIdentities,
 } from "./dispatch/finding-policy.js";
 import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
@@ -523,21 +523,21 @@ export function clearWidgetChangeCallback(fn: () => void): void {
 
 /**
  * #5967: the mark that drops each row of one anchor group, from the finding
- * policy's own filter (`findingMarks`) with the identities a mark against a
+ * policy's own filter (`findingDispositions`) with the identities a mark against a
  * session-wide surface can carry, so the widget hides exactly what the gate
  * and the dispatcher hide, aliases included (#5709).
  */
-function groupMarks(
+function groupDispositions(
 	group: WidgetDiagnostic[],
 	cwd: string,
 	anchor: string,
 	content: string,
-): Map<WidgetDiagnostic, DisposingMark> {
-	return findingMarks(group, {
+): Map<WidgetDiagnostic, DispositionMatch> {
+	return findingDispositions(group, {
 		cwd,
 		filePath: anchor,
 		content,
-		identities: renderedMarkIdentities,
+		identities: renderedDispositionIdentities,
 	});
 }
 
@@ -558,8 +558,8 @@ export function countWidgetRowsNamedBy(
 	if (!rows) return undefined;
 	const own = rows.filter((row) => (row.citedFile ?? filePath) === filePath);
 	let named = 0;
-	for (const mark of groupMarks(own, cwd, filePath, content).values()) {
-		if (mark.anchor === markAnchor) named++;
+	for (const match of groupDispositions(own, cwd, filePath, content).values()) {
+		if (match.anchor === markAnchor) named++;
 	}
 	return named;
 }
@@ -616,7 +616,7 @@ export function reconcileWidgetDisposition(
 	//    identical line texts across a revision boundary are a coincidence, not
 	//    a finding's location — and hid a STOP-tier finding from the footer while
 	//    `lens_diagnostics mode=all` still listed it. A stale anchor now anchors
-	//    weak marks only, exactly as the cached reader has always done.
+	//    weak matched only, exactly as the cached reader has always done.
 	//  - F2: a cited anchor outside the project root on the identity axis, or one
 	//    this process cannot read, is refused outright — #5067's owner rule, which
 	//    `applyFindingPolicyByOwner` already fails closed. No mark of any kind is
@@ -646,13 +646,13 @@ export function reconcileWidgetDisposition(
 		citedMarks.set(anchor, decision);
 		return decision;
 	};
-	const marks = new Map<WidgetDiagnostic, DisposingMark>();
-	const keep = (found: Map<WidgetDiagnostic, DisposingMark>): void => {
-		for (const [row, mark] of found) marks.set(row, mark);
+	const matched = new Map<WidgetDiagnostic, DispositionMatch>();
+	const keep = (found: Map<WidgetDiagnostic, DispositionMatch>): void => {
+		for (const [row, match] of found) matched.set(row, match);
 	};
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			keep(groupMarks(group, cwd, anchor, source));
+			keep(groupDispositions(group, cwd, anchor, source));
 			continue;
 		}
 		const decision = citedAnchorMarks(anchor, group);
@@ -666,7 +666,7 @@ export function reconcileWidgetDisposition(
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
 		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		keep(groupMarks(group, cwd, anchor, anchorContent));
+		keep(groupDispositions(group, cwd, anchor, anchorContent));
 	}
 	const normalized: WidgetDiagnostic[] = current.flatMap((diagnostic) => {
 		const anchor = diagnostic.citedFile ?? target.filePath;
@@ -679,7 +679,7 @@ export function reconcileWidgetDisposition(
 				: decision.marks === "strict"
 					? decision.content
 					: "";
-		const entry = refused ? undefined : marks.get(diagnostic);
+		const entry = refused ? undefined : matched.get(diagnostic);
 		if (
 			entry?.disposition === "false-positive" ||
 			entry?.disposition === "suppress"
