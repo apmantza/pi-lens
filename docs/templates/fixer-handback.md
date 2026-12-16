@@ -24,7 +24,7 @@ Decide: <what the orchestrator must decide: merge order, deferred scope, follow-
 Report: <path of this file>.
 
 ## Self-attack
-Guards: <site> | mutation: <what> | red: <N> failed (<quoted failing test title>)
+Guards: <site> | mutation: <what> | red: <N> failed (`<failing test title>`)
 Acceptance: #<N> <criterion> | met: <evidence>
 Acceptance: Refs #<N> | remaining: <...>
 Siblings: grep: <cmd> | found: <...>

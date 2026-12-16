@@ -466,7 +466,7 @@ a block inside a code fence is not read.
 
 | Key | Line format | One line per |
 | --- | --- | --- |
-| `Guards:` | `<guard>, <path:line> \| mutation: <the edit> \| red: <N> failed (<one quoted failing line>)` | new guard, branch, filter, cap or fallback, and each relaxed assertion |
+| `Guards:` | `` <guard>, <path:line> \| mutation: <the edit> \| red: <N> failed (`<failing test title>`) `` | new guard, branch, filter, cap or fallback, and each relaxed assertion |
 | `Acceptance:` | `#<N> <criterion> \| met: <evidence>` or `... \| not met: <what is missing>`, then `Refs #<N> \| remaining: <the named remainder>` | acceptance criterion of each `Closes #N`, read from the issue and its comments; then each `Refs` |
 | `Siblings:` | `grep: <the command> \| found: <what it returned>` | sweep for same-shape sites, or for the dependents of a deletion |
 | `Fail closed:` | `<gate> \| inputs: <inputs tried> \| result: <what each did>` | gate, verdict or parser the diff adds or changes |
@@ -502,7 +502,7 @@ unfilled `<...>` placeholder is incomplete.
 
 ```
 ## Self-attack
-Guards: skip-empty filter `clients/x.ts:41` | mutation: drop the length check | red: 1 failed (FAIL x.test.ts > skips an empty row)
+Guards: skip-empty filter `clients/x.ts:41` | mutation: drop the length check | red: 1 failed (`skips an empty row`)
 Acceptance: #6001 a stale row is evicted | met: x.test.ts "evicts a stale row"
 Acceptance: Refs #6002 | remaining: the Windows path
 Siblings: grep: rg -n 'skipEmpty' clients tools | found: 3 callers, all call the new filter

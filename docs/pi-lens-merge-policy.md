@@ -44,7 +44,8 @@ fence at 20 lines (#5003).
    re-reads `ci-verdict` on the exact head before the verdict. Merge-ready needs
    exit 0, and `land.sh` still refuses non-green. A red that appears after a
    merge-ready verdict goes back to the same fixer as a fold, not to a fresh
-   round with a verify. A refused head is not briefed. `bin/review-settled.sh`
+   review; step 3 decides whether the fold gets a verify. A refused head is
+   not briefed. `bin/review-settled.sh`
    logs a degraded bot once per PR head to `state/review-degraded.log`. The
    override is `REVIEW_UNSETTLED_OK="<reason>"`; each use that has a pending item
    appends to `state/review-unsettled-ok.log`, and the orchestrator reads both logs.
@@ -52,9 +53,11 @@ fence at 20 lines (#5003).
    its worktree survives and its context is small; otherwise spawn
    `pi-lens-fixer` on the branch with the findings inlined. A resume replays
    the agent's whole context, so above about 150k tokens a fresh light agent
-   with a diff-only brief is cheaper: five resumes on 2026-12-01 cost 208k to
-   343k tokens each, for verifies and folds a fresh Haiku does in under 100k.
-   The orchestrator's `SendMessage` guard refuses those resumes.
+   with a diff-only brief is cheaper for a fold: five resumes on 2026-12-01 cost
+   208k to 343k tokens each, for work a fresh Haiku does in under 100k.
+   The orchestrator's `SendMessage` guard refuses those resumes. A verify is not
+   a fold: it stays with the same reviewer (step 3), and a resume over the cap
+   carries a line-leading `RESUME-OK: <reason>`.
    **Since #2486, `SubagentStop` REAPS the stopped agent's own worktree**
    (maintainer decision, 2026-09-02, reversing the earlier "never removes
    here" rule, which left ten stale trees in one afternoon). So by default an
@@ -79,15 +82,19 @@ fence at 20 lines (#5003).
    with route fix-then-green or merge-on-green, every open fold has a remedy and
    `addsMechanism` exactly false, and the record has no CRITICAL, HIGH or
    unrecognized finding of any class. A MEDIUM finding of file class does not block
-   the route. The orchestrator applies a description fold (body, changelog or docs)
-   as a trailing commit or a body edit, then merges on green. A code or test fold
+   the route. The orchestrator applies a description fold (PR body, changelog, or
+   a sentence in a doc or comment) as a trailing commit or a body edit, then
+   merges on green with no verify. A code or test fold
    costs one verify by the same reviewer (step 3), as Round routing requires, and a
    gate-file fold needs that verify before it lands. A fix round for such a record
    needs `--force-round "<why>"`. This is an explicit exception to the
    mechanical-only verdict below, which sends a finding that changes what code means
    to a fix round.
-3. **Verify.** The SAME reviewer verifies each fix round with its own probes.
-   A code or test trailing fold from step 2 gets one verify by that same reviewer.
+3. **Verify.** The SAME reviewer verifies, with its own probes, every round
+   that changes code or tests after a review: a fix round, a code or test
+   trailing fold from step 2, and a prescribed-remedy round that touches code
+   or tests. A round whose only change is description-class (PR body,
+   changelog, a sentence in a doc or comment) lands on green with no verify.
    Do not take the fixer's word; do not swap reviewers mid-PR. A reviewer's
    worktree is an `agent-*` tree too, so once its report lands the tree is
    clean+pushed and `SubagentStop` reaps it exactly like a fixer's — a
@@ -239,10 +246,11 @@ merged PRs for subset-shaped changes that lack a generalization verdict.
 
 Before filing a review follow-up, apply the standing fold rule: fold same-seam
 or same-file items that are about one commit and need no maintainer decision
-into the same PR. Contract-only folds are trailing commits with no
-re-verification; small code folds carry a red-first test and return to the same
-reviewer. File only different-seam, blocked, decision-dependent, untouched
-pre-existing, or risk-class-changing items, as one consolidated issue per PR.
+into the same PR. Description-class folds (PR body, changelog, a sentence in a
+doc or comment) are trailing commits that land on green with no verify; small
+code folds carry a red-first test, and every code or test fold gets one verify
+by the same reviewer (step 3). File only different-seam, blocked,
+decision-dependent, untouched pre-existing, or risk-class-changing items, as one consolidated issue per PR.
 
 Folds also decide the issue list itself, one step earlier than a review
 finding: `docs/pi-lens-orchestration.md` states that check.
@@ -399,18 +407,15 @@ operator's private notes, so a different orchestrator can run the same train.
   name; "no agents, foreground runs, one CI read, no monitors". Brief a
   reviewer with the PR number, the claims as the fixer stated them, and the
   attack angles that matter for THIS diff; ask for a verdict first.
-- **Round routing.** Fix rounds that only apply a reviewer-prescribed remedy
-  with quoted reds merge on green (CI read on the exact head, required PR
-  rollup, mergeable state). Rounds that add mechanism, touch session or
-  lifecycle semantics, or rewrite a guard get a fresh verify. Classify the
-  round by its worst finding, not its count: a round whose findings are all
-  contract (body text, docstrings, a record added WITH its test, a test
-  added for an existing behaviour) merges on green — #2647 r2 is that shape;
-  a round with one behaviour finding (a verdict, a guard direction, a
-  lifecycle hook, a failsafe) gets the same-reviewer verify — #2649 r2 and
-  #2654 r2. Say which in the fixer brief so the reviewer is not re-armed by
-  reflex. A code or test trailing fold from step 2 gets one verify by the same
-  reviewer; a description fold gets none. A verify that
+- **Round routing.** A round whose only change is description-class (PR body,
+  changelog, a sentence in a doc or comment) merges on green (CI read on the
+  exact head, required PR rollup, mergeable state) with no verify. Every round
+  that changes code or tests after a review gets one verify by the same
+  reviewer (step 3): a fix round, a code or test trailing fold, and a
+  prescribed-remedy round that touches code or tests. Classify the round by its
+  worst change, not its count: one code or test change makes it a verify round,
+  as a behaviour finding did in #2649 r2 and #2654 r2. Say which in the fixer
+  brief so the reviewer is not re-armed by reflex. A verify that
   reports a NEW defect triggers the round-count rail above.
 - **Retargeting a PR's base does not re-arm CI.** `ci.yml` fires on
   `opened`/`synchronize`/`reopened`; `gh pr edit --base` is an `edited`
@@ -425,15 +430,19 @@ operator's private notes, so a different orchestrator can run the same train.
   text-match the table for `failure`: advisory rows (PR body, Lint (advisory))
   print `failure` while the verdict is green, and on 2026-09-07 that stopped
   the #2692 loop on a green PR.
-- **Maintainer trailing commits** are for intent-free deltas only (a literal
-  NUL byte, a false comment, a missing PR-body heading); anything that changes
-  what code MEANS goes through a fix round.
+- **Maintainer trailing commits** with no verify are for description-class
+  deltas only (a false comment, a missing PR-body heading, a changelog line).
+  A code or test delta, even an intent-free one such as a literal NUL byte,
+  gets one verify by the same reviewer (step 3); anything that changes what
+  code MEANS goes through a fix round.
 - **Mechanical-only verdict (2026-09-07).** When EVERY finding in a review or
-  verify is intent-free — a PR-body census the reviewer corrected, an inverted
-  body sentence, a heading, a literal, a comment — the orchestrator applies
-  them as trailing commits and merges on green: no fixer resume, no re-verify.
-  That is one resume saved per such PR. One finding that changes what code
-  means, however small, makes it a fix round; a fix round that exists anyway
+  verify is description-class — a PR-body census the reviewer corrected, an
+  inverted body sentence, a heading, a changelog line, a doc or comment
+  sentence — the orchestrator applies them as trailing commits and merges on
+  green: no fixer resume, no verify.
+  That is one resume saved per such PR. One finding whose remedy touches code
+  or tests, however small, gets the same-reviewer verify (step 3), and one
+  that changes what code means makes it a fix round; a fix round that exists anyway
   carries the mechanical findings with it (#2693 r2 carried F3–F5). Borrowed
   from the auto-fix-mechanical rule in aromanarguello/roman-skills
   `final-review`; NOT borrowed from it: auto-fixing null checks, error
@@ -528,8 +537,8 @@ operator's private notes, so a different orchestrator can run the same train.
   master. (The misspelling is described rather than reproduced here: quoting
   it verbatim makes this file itself red the typos lane, which is the same
   detector-versus-prose problem the testing rules already name.) Gate on the exit code; read the advisory failures on the exact head
-  before the merge and dispose of each one (fix as a trailing commit, or say
-  why it is noise).
+  before the merge and dispose of each one (fix as a trailing commit routed by
+  "Round routing", or say why it is noise).
 - **`gh run rerun` replays the ORIGINAL merge commit; it does not pick up a
   moved base (2026-09-12).** A pull-request CI run tests `refs/pull/N/merge`,
   master merged into the branch. When master moves — say a fix for the very
@@ -652,15 +661,20 @@ operator's private notes, so a different orchestrator can run the same train.
     orchestrator then lands with `GATE_CHANGE_OK=<reason>`; `loosens-justified`
     (the reviewer's judgment, with a non-empty reason in the note) lands with no
     maintainer step. A missing row or an unknown verdict still refuses.
-  - **Tier C — no reviewer agent:** docs, comments, rename-only, data files.
-    Orchestrator read plus CI on the exact head.
+  - **Tier C — no reviewer agent:** other docs, comments, rename-only, data
+    files. Orchestrator read plus CI on the exact head. An edit to
+    `docs/pi-lens-*.md`, `docs/templates/` or AGENTS.md is not Tier C: it gets
+    one scoped reviewer pass (#4379, "Common mistakes").
   - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the
     depth the diff's tier sets, with `pi-lens-reviewer-light` for a Tier B
-    diff. No verify round unless the review finds MEDIUM or worse; LOW
-    findings fold as trailing commits or drop. The record: on 2026-11-30 and
+    diff. LOW findings fold as trailing commits or drop, and each round
+    follows "Round routing": a code or test change gets the same-reviewer
+    verify, a description-only change lands on green. The record: on 2026-11-30 and
     2026-12-01, six routine PRs spent about 0.5M to 1M tokens each across
     review, fix and verify for small cleanups (#5836, #5841 to #5844).
-  A prescribed-remedy fix round stays "merge on green" in every tier.
+  In every tier, a prescribed-remedy round merges on green only when its
+  change is description-class; one that touches code or tests gets the
+  same-reviewer verify.
 - **Same-seam siblings batch into the open PR (2026-09-06).** When a review
   finds a sibling of the same shape on the same seam, it goes into the current
   PR as another round — reusing the fixer's context and the reviewer's probes
@@ -819,7 +833,7 @@ Each row cost a lane at least once; the prose above carries the record.
 | Triggering CI on a bot PR before checking whether a run already exists | land.sh closed and reopened #4084 30 s after an update-branch, before the new run registered, which cancelled the run, and the cancelled aggregate read red (2026-10-07). Reopen only when no run exists for the head after a real wait |
 | Writing a closing keyword where GitHub does not honour it, or by accident | #4121's title said `closes #3873`, which fails the close-keyword check (titles are never honoured); #4094's body said "then fixed #4080", an accidental closing keyword (2026-10-07). Put closing keywords in the body only, and reread the body for `fix(es\|ed) #N` prose |
 | Quoting a closing keyword in a commit message | #4375's commit f40ac6c28 quoted `not fixed: #4346` and `Whether this closes #1513` as lint examples; GitHub acts on commit-message keywords that reach the default branch, so the merge closed both (2026-10-14). `closingIssuesReferences` omits them. Commit messages get the same keyword rules as the body; quote examples as `#N` without the keyword |
-| Merging a contract-doc edit on an orchestrator read alone | #4379's seven-line host-cap section used "read-only" for the opposite of its meaning in `docs/pi-lens-subagent.md`, and left probe-running investigators unclassified; a scoped review caught both (2026-10-14). An edit to `docs/pi-lens-*.md` or AGENTS.md gets one scoped reviewer pass |
+| Merging a contract-doc edit on an orchestrator read alone | #4379's seven-line host-cap section used "read-only" for the opposite of its meaning in `docs/pi-lens-subagent.md`, and left probe-running investigators unclassified; a scoped review caught both (2026-10-14). An edit to `docs/pi-lens-*.md`, `docs/templates/` or AGENTS.md gets one scoped reviewer pass |
 | Seeding a group list from the active queue instead of the tracker | The orchestrator's session group held 3 issues while `area:session` had 8 more open p2s, so "is the session group done?" was answered from an incomplete list (2026-10-08). Build a group from the label and the tracker, then subtract what is out of scope |
 | Filing every LOW review finding as an issue | Each review spawned about one follow-up, so the CI group stayed at about 36 open after 16 closures (2026-10-07). Fold or drop LOW findings; file only what the merge bar admits (p2 or higher that cannot ride the PR), and give each group a "done when" |
 | No cleanup when lanes end | 78 GB of finished lane trees and a 22 GB leaking test TMPDIR filled the root disk twice; two reviewers lost probe runs and one fixer's test file was truncated (2026-10-07). Remove a lane's trees and TMPDIR when its PR merges, and keep a disk alarm |
