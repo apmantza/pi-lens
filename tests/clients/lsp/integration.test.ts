@@ -2042,6 +2042,150 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			);
 			expect(answer).not.toHaveProperty("failedChange");
 		});
+
+		// #6247 RESOURCE_OPERATION_ORDER (#6276 r1 F2/C2): under the declared
+		// `abort`, the changes before `failedChange` are on disk and none
+		// after it. Recurrence: the planner deferred and merged text edits, so
+		// a write refused after a clean preflight left a later change applied
+		// (or an earlier one unwritten) while the answer named another index.
+		it.skipIf(process.getuid?.() === 0)(
+			"RESOURCE_OPERATION_ORDER: a write refused at change i leaves exactly the changes before i on disk (#6276 r1 F2/C2)",
+			async () => {
+				const cases = {
+					// A text edit deferred past a later create.
+					reorder: () => {
+						const locked = fileIn("reorder-locked.ts", "bbb");
+						const created = path.join(tmpDir, "reorder-created.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{ kind: "create", uri: uriOf(created) },
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ created: fs.existsSync(created) }),
+							expected: { created: false },
+						};
+					},
+					// Two entries for one file merged around a failing one.
+					coalesce: () => {
+						const a = fileIn("coalesce-a.ts", "aaa");
+						const locked = fileIn("coalesce-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [
+											{
+												range: {
+													start: { line: 0, character: 3 },
+													end: { line: 0, character: 3 },
+												},
+												newText: "Z",
+											},
+										],
+									},
+								],
+							},
+							failedChange: 1,
+							disk: () => ({ a: fs.readFileSync(a, "utf-8") }),
+							expected: { a: "Xaaa" },
+						};
+					},
+					// A text edit deferred past a later rename (CodeRabbit's variant).
+					rename: () => {
+						const locked = fileIn("rename-locked.ts", "aaa");
+						const from = fileIn("rename-b.ts", "bbb");
+						const to = path.join(tmpDir, "rename-c.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										kind: "rename",
+										oldUri: uriOf(from),
+										newUri: uriOf(to),
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({
+								from: fs.existsSync(from)
+									? fs.readFileSync(from, "utf-8")
+									: null,
+								to: fs.existsSync(to),
+							}),
+							expected: { from: "bbb", to: false },
+						};
+					},
+				};
+				for (const [name, build] of Object.entries(cases)) {
+					const c = build();
+					const before = fs.readFileSync(c.locked, "utf-8");
+					fs.chmodSync(c.locked, 0o444);
+					try {
+						const answer = await serverSends(c.edit);
+						expect(answer.applied, name).toBe(false);
+						expect(answer.failedChange, name).toBe(c.failedChange);
+						expect(c.disk(), name).toEqual(c.expected);
+						expect(fs.readFileSync(c.locked, "utf-8"), name).toBe(before);
+					} finally {
+						fs.chmodSync(c.locked, 0o644);
+					}
+				}
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: entries for one file around a resource op all apply against the file as the edit found it", async () => {
+			// Recurrence guard for the fix above: writing in document order must
+			// not change the positions. Both entries were computed against the
+			// same bytes, so the second does not shift by the first's insert.
+			const a = fileIn("positions-a.ts", "aaa");
+			const created = path.join(tmpDir, "positions-created.ts");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("X")],
+					},
+					{ kind: "create", uri: uriOf(created) },
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 3 },
+									end: { line: 0, character: 3 },
+								},
+								newText: "Z",
+							},
+						],
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(fs.readFileSync(created, "utf-8")).toBe("");
+		});
 	});
 });
 

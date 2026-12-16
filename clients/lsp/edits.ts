@@ -752,6 +752,12 @@ type TextEditOrigin =
 	| { kind: "changes"; uri: string; edits: LSPTextEdit[] }
 	| { kind: "documentChanges"; index: number; edits: LSPTextEdit[] };
 
+/** One change's text edits for a document, as the edit lists it. */
+interface TextEntry {
+	index: number;
+	edits: LSPTextEdit[];
+}
+
 type WorkspaceEditOp = (
 	| {
 			kind: "text";
@@ -761,6 +767,12 @@ type WorkspaceEditOp = (
 			/** The change `version` came from, once entries for one URI merge (#6276 r1 C4). */
 			versionIndex: number;
 			origins?: TextEditOrigin[];
+			/**
+			 * #6247 RESOURCE_OPERATION_ORDER: each change merged into this op, in
+			 * order, so the apply writes the file once per run of its changes in
+			 * document order (`edits` is these, flattened).
+			 */
+			entries: TextEntry[];
 	  }
 	| CreateFileOp
 	| RenameFileOp
@@ -1056,6 +1068,7 @@ function planWorkspaceEdit(
 			version?: number | null;
 			versionIndex: number;
 			origins?: TextEditOrigin[];
+			entries: TextEntry[];
 			index: number;
 		}
 	>();
@@ -1119,6 +1132,7 @@ function planWorkspaceEdit(
 				throw new Error(`conflicting text document versions for ${uri}`);
 			}
 			existing.edits.push(...edits);
+			existing.entries.push({ index, edits });
 			if (origin) (existing.origins ??= []).push(origin);
 			if (existingNumeric === undefined && incomingNumeric !== undefined) {
 				existing.version = version;
@@ -1133,6 +1147,7 @@ function planWorkspaceEdit(
 				version,
 				versionIndex: index,
 				origins: [origin],
+				entries: [{ index, edits }],
 				index,
 			});
 		} else {
@@ -1141,6 +1156,7 @@ function planWorkspaceEdit(
 				edits: [...edits],
 				version,
 				versionIndex: index,
+				entries: [{ index, edits }],
 				index,
 			});
 		}
@@ -1160,6 +1176,7 @@ function planWorkspaceEdit(
 				version: item.version,
 				versionIndex: item.versionIndex,
 				origins: item.origins,
+				entries: item.entries,
 				index: item.index,
 			});
 		} else {
@@ -1169,6 +1186,7 @@ function planWorkspaceEdit(
 				edits: item.edits,
 				version: item.version,
 				versionIndex: item.versionIndex,
+				entries: item.entries,
 				index: item.index,
 			});
 		}
@@ -1238,6 +1256,36 @@ function planWorkspaceEdit(
 	// defensive copy is needed.
 	for (const item of pending.values()) flushUri(item.uri);
 	return ops;
+}
+
+/**
+ * #6247 RESOURCE_OPERATION_ORDER: the writes of a planned edit in document
+ * order. A resource op is one step at its index. A text op is one step per
+ * run of its changes that no other change interrupts: `index` is the run's
+ * first change, the one a failed write names, and `through` counts the op's
+ * changes written once the step lands. The planner keeps every op that
+ * touches a path ahead of a later op on it, so this order only moves a text
+ * write back past ops on other paths.
+ */
+function applySteps(
+	planned: WorkspaceEditOp[],
+): Array<{ op: WorkspaceEditOp; index: number; through: number }> {
+	type Step = { op: WorkspaceEditOp; index: number; through: number };
+	const changes: Step[] = [];
+	for (const op of planned) {
+		if (op.kind !== "text") changes.push({ op, index: op.index, through: 1 });
+		else
+			for (const [k, entry] of op.entries.entries())
+				changes.push({ op, index: entry.index, through: k + 1 });
+	}
+	changes.sort((a, b) => a.index - b.index);
+	const steps: Step[] = [];
+	for (const change of changes) {
+		const last = steps.at(-1);
+		if (last?.op === change.op) last.through = change.through;
+		else steps.push(change);
+	}
+	return steps;
 }
 
 /** Test-only planning probe used by the scaled occupancy regression. */
@@ -1867,7 +1915,6 @@ async function applyPlannedWorkspaceEdit(
 	const fileDetails: AppliedWorkspaceFileDetail[] = [];
 	const appliedOperationIndexes: number[] = [];
 	let appliedOperationTotal = 0;
-	let operationIndex = 0;
 	const operationCounts = { textEdits: 0, create: 0, rename: 0, delete: 0 };
 	const resourceChanges: Array<{ filePath: string; type: number }> = [];
 	const planned = planWorkspaceEdit(edit);
@@ -1875,8 +1922,9 @@ async function applyPlannedWorkspaceEdit(
 	let prepared: Awaited<ReturnType<typeof preflightWorkspaceEdit>>;
 	const operationSize = (op: WorkspaceEditOp): number =>
 		op.kind === "text" ? (prepared.text.get(op)?.length ?? 0) : 1;
-	const markApplied = (op: WorkspaceEditOp): void => {
-		const count = operationSize(op);
+	// Operations are numbered in the order they are written.
+	let operationIndex = 0;
+	const markApplied = (count: number): void => {
 		for (let index = 0; index < count; index++) {
 			if (appliedOperationIndexes.length < 100) {
 				appliedOperationIndexes.push(operationIndex + index);
@@ -1884,9 +1932,6 @@ async function applyPlannedWorkspaceEdit(
 		}
 		appliedOperationTotal += count;
 		operationIndex += count;
-	};
-	const skipOperation = (op: WorkspaceEditOp): void => {
-		operationIndex += operationSize(op);
 	};
 	const makeResult = (): AppliedWorkspaceEdit => ({
 		descriptions,
@@ -1950,10 +1995,22 @@ async function applyPlannedWorkspaceEdit(
 				else operationCounts[op.kind]++;
 				operationTotal += size;
 			}
-			for (const op of planned) {
-				cursor.index = op.index;
+			// #6247 RESOURCE_OPERATION_ORDER: the writes run in document order,
+			// so a failure at change i leaves exactly the changes before i on
+			// disk, which is what `failedChange: i` says under the declared
+			// `abort`. The planner merges a document's text changes and may defer
+			// them past an unrelated resource op; the merged edits still apply
+			// against the file as the edit found it, but the file is written once
+			// per run of consecutive changes, each time with every change so far.
+			const textWrites = new Map<
+				WorkspaceEditOp,
+				{ base: string; content: string; applied: number }
+			>();
+			for (const step of applySteps(planned)) {
+				const { op } = step;
+				cursor.index = step.index;
 				if (prepared.ignored.has(op)) {
-					skipOperation(op);
+					operationIndex += operationSize(op);
 					continue;
 				}
 				if (op.kind === "text") {
@@ -1962,13 +2019,18 @@ async function applyPlannedWorkspaceEdit(
 					// on win32 (see uriToDiskPath).
 					const filePath = uriToPath(op.uri);
 					const diskPath = uriToDiskPath(op.uri);
-					const edits = prepared.text.get(op) ?? [];
-					if (edits.length === 0) {
-						skipOperation(op);
-						continue;
-					}
-					const content = await fs.readFile(diskPath, "utf-8");
-					const updated = applyTextEditsToString(content, edits, "utf-16");
+					const written = textWrites.get(op);
+					const base = written?.base ?? (await fs.readFile(diskPath, "utf-8"));
+					const all = normalizeTextEditsForContent(
+						base,
+						op.entries.slice(0, step.through).flatMap((e) => e.edits),
+						options.positionEncoding ?? "utf-16",
+					);
+					const before = written?.applied ?? 0;
+					const edits = all.slice(before);
+					if (edits.length === 0) continue;
+					const content = written?.content ?? base;
+					const updated = applyTextEditsToString(base, all, "utf-16");
 					const changesLineCount = edits.some((edit) => {
 						const removedLines = edit.range.end.line - edit.range.start.line;
 						const insertedLines = (edit.newText.match(/\r\n|\r|\n/g) ?? [])
@@ -1976,6 +2038,7 @@ async function applyPlannedWorkspaceEdit(
 						return removedLines !== insertedLines;
 					});
 					await fs.writeFile(diskPath, updated, "utf-8");
+					textWrites.set(op, { base, content: updated, applied: all.length });
 					const start = Math.min(
 						...edits.map((item) => item.range.start.line + 1),
 					);
@@ -2006,7 +2069,7 @@ async function applyPlannedWorkspaceEdit(
 						importsChanged:
 							importsSignature(content) !== importsSignature(updated),
 					});
-					markApplied(op);
+					markApplied(edits.length);
 					descriptions.push(
 						`Applied ${edits.length} edit(s) to ${relativeToCwd(filePath, cwd)}`,
 					);
@@ -2026,7 +2089,7 @@ async function applyPlannedWorkspaceEdit(
 						authorshipUnknown: true,
 						importsChanged: false,
 					});
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(`Created ${relativeToCwd(filePath, cwd)}`);
 				} else if (op.kind === "rename") {
 					// Rename on the decoded paths so the destination casing is honored (and a
@@ -2059,7 +2122,7 @@ async function applyPlannedWorkspaceEdit(
 							importsChanged: true,
 						},
 					);
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(
 						`Renamed ${relativeToCwd(oldPath, cwd)} → ${relativeToCwd(newPath, cwd)}`,
 					);
@@ -2078,7 +2141,7 @@ async function applyPlannedWorkspaceEdit(
 						authorshipUnknown: true,
 						importsChanged: true,
 					});
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(`Deleted ${relativeToCwd(filePath, cwd)}`);
 				}
 			}

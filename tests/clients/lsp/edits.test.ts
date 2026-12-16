@@ -354,14 +354,16 @@ describe("LSP workspace edits", () => {
 			expect(result.operationTotal).toBe(2);
 			expect(result.appliedOperationTotal).toBe(2);
 			expect(result.appliedOperationIndexes).toEqual([0, 1]);
-			expect(written).toEqual([createdPath, filePath]);
+			// #6247 RESOURCE_OPERATION_ORDER: written in the edit's order, the
+			// text change (0) before the create (1).
+			expect(written).toEqual([filePath, createdPath]);
 			const receipts = realRuntime.getMutationsSince(0);
 			expect(receipts.map((r) => r.filePath)).toEqual(
-				[createdPath, filePath].map((p) => normalizeMapKey(p)),
+				[filePath, createdPath].map((p) => normalizeMapKey(p)),
 			);
 			expect(receipts.every((r) => r.source === "lsp-edit")).toBe(true);
 			expect(realRuntime.getFilesChangedSince(0)).toEqual(
-				[createdPath, filePath].map((p) => normalizeMapKey(p)),
+				[filePath, createdPath].map((p) => normalizeMapKey(p)),
 			);
 			expect(ranges).toHaveLength(2);
 			expect(context.summaryEmitted).toBe(true);
