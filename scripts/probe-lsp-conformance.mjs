@@ -33,7 +33,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { execFileSync } from "node:child_process";
 import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
@@ -128,17 +127,6 @@ function withTimeout(promise, ms) {
 		);
 	});
 	return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
-}
-
-function piLensSha() {
-	try {
-		return execFileSync("git", ["rev-parse", "HEAD"], {
-			cwd: repoRoot,
-			encoding: "utf8",
-		}).trim();
-	} catch {
-		return "unknown";
-	}
 }
 
 fs.mkdirSync(outDir, { recursive: true });
@@ -296,7 +284,7 @@ const matrix = {
 	schema: MATRIX_SCHEMA,
 	date: new Date().toISOString(),
 	os: process.platform,
-	piLensSha: piLensSha(),
+	piLensSha: process.env.GITHUB_SHA ?? "unknown",
 	runner: process.env.CI ? "ci" : "dev",
 	waitMs,
 	rules: Object.fromEntries(

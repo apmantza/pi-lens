@@ -147,13 +147,27 @@ const PUB_DEBUG = Boolean(process.env.PILENS_PUB_DEBUG);
  */
 export type LspWireTap = (
 	client: { readonly serverId: string; readonly root: string },
-	record: unknown,
+	traced: unknown,
 ) => void;
 let wireTap: LspWireTap | undefined;
 
 /** Set or clear the wire tap for clients created from now on. */
 export function setLspWireTap(tap: LspWireTap | undefined): void {
 	wireTap = tap;
+}
+
+/** Attach the current wire tap, if any, to a new client's connection. */
+function attachWireTap(
+	connection: MessageConnection,
+	client: { readonly serverId: string; readonly root: string },
+): void {
+	const tap = wireTap;
+	if (!tap) return;
+	void connection.trace(
+		Trace.Messages,
+		{ log: (traced: unknown) => tap(client, traced) },
+		{ traceFormat: TraceFormat.JSON },
+	);
 }
 
 /**
@@ -8988,15 +9002,7 @@ export async function createLSPClient(options: {
 		reader,
 		new StreamMessageWriter(lspProcess.stdin),
 	);
-	const tap = wireTap;
-	if (tap) {
-		const tapped = { serverId, root };
-		void connection.trace(
-			Trace.Messages,
-			{ log: (record: unknown) => tap(tapped, record) },
-			{ traceFormat: TraceFormat.JSON },
-		);
-	}
+	attachWireTap(connection, { serverId, root });
 
 	// Local event emitter — signals waitForDiagnostics when new diagnostics arrive.
 	// Scoped to this client instance. setMaxListeners guards against Node.js warning
