@@ -163,7 +163,7 @@ function stripControlSequences(text: string): string {
  */
 function capCodeUnits(text: string, cap: number): string {
 	if (text.length <= cap) return text;
-	const last = text.charCodeAt(cap - 1); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+	const last = text.charCodeAt(cap - 1);
 	const splitsPair = last >= 0xd800 && last <= 0xdbff;
 	return text.slice(0, splitsPair ? cap - 1 : cap);
 }

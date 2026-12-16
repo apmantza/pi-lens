@@ -241,7 +241,7 @@ export function classifyMachineEmittedLineShape(
 	let nonEmptyLineCount = 0;
 	let currentLineLength = 0;
 	for (let i = 0; i < contentLength; i++) {
-		const code = content.charCodeAt(i); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		const code = content.charCodeAt(i);
 		if (code === 10 /* \n */) {
 			if (currentLineLength > 0) {
 				nonEmptyLineTotal += currentLineLength;

@@ -809,8 +809,6 @@ async function defaultStat(
 	return { size: st.size, mtimeMs: st.mtimeMs };
 }
 
-async function defaultRead(
-	filePath: string,
-): Promise<string> /* NOSONAR S7503 */ {
+async function defaultRead(filePath: string): Promise<string> {
 	return nodeFs.promises.readFile(filePath, "utf-8");
 }

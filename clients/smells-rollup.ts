@@ -157,8 +157,7 @@ function isAtOrAfterSessionStart(
 	entry: Record<string, unknown>,
 	sessionStartMs: number,
 ): boolean {
-	const timestamp =
-		typeof entry.ts === "string" ? Date.parse(entry.ts) : Number.NaN;
+	const timestamp = typeof entry.ts === "string" ? Date.parse(entry.ts) : NaN;
 	return Number.isFinite(timestamp) && timestamp >= sessionStartMs;
 }
 

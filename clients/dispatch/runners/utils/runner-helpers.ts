@@ -1377,14 +1377,14 @@ export function createAvailabilityChecker(
 			binDirWindowsExt: options.projectBinDirWindowsExt,
 		});
 	const findCommand = options.pathOnly
-		? async (): Promise<VenvResolution> => pathRung() // NOSONAR S7503: an async keeps a synchronous throw a rejection; the signature promises a Promise (#6253)
+		? async (): Promise<VenvResolution> => pathRung()
 		: pathFirst
-			? async (cwd: string): Promise<VenvResolution> => /* NOSONAR S7503 */ {
-						const project = allowProjectLocal
-							? localBinPath(projectRung(cwd))
-							: undefined;
-						return project ? { path: project, rung: "venv" } : pathRung();
-					}
+			? async (cwd: string): Promise<VenvResolution> => {
+					const project = allowProjectLocal
+						? localBinPath(projectRung(cwd))
+						: undefined;
+					return project ? { path: project, rung: "venv" } : pathRung();
+				}
 			: createVenvFinder(
 					command,
 					windowsExt,

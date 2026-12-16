@@ -498,7 +498,7 @@ export class TreeSitterQueryLoader {
 	 * without `force` the memo could hand back pre-edit rules to be persisted
 	 * under the fresh fingerprint (#878).
 	 */
-	async /* NOSONAR S7503 */ loadQueries(
+	async loadQueries(
 		rootDir = process.cwd(),
 		options: { force?: boolean } = {},
 	): Promise<Map<string, TreeSitterQuery[]>> {

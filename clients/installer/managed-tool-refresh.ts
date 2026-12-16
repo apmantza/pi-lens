@@ -1197,9 +1197,10 @@ async function validateOpengrepPack(
 		return `opengrep --validate failed: ${detail}`.slice(0, 240);
 	}
 	// Colour codes can sit between the count and `rule(s)` (AGENTS.md shape 63).
-	const count = /(?<!\d)(\d+) rule\(s\)/.exec(
-		stripAnsi(`${spawned.stdout}\n${spawned.stderr}`),
-	);
+	const count =
+		/* NOSONAR S8786: one `opengrep --validate` summary, bounded by the spawn output cap; no test reaches it (#6253) */ /(\d+) rule\(s\)/.exec(
+			stripAnsi(`${spawned.stdout}\n${spawned.stderr}`),
+		);
 	const rules = count ? Number(count[1]) : 0;
 	if (rules < PACK_MIN_RULES) {
 		return `opengrep --validate reported ${count ? rules : "no"} rules (floor ${PACK_MIN_RULES})`;
@@ -1284,12 +1285,12 @@ export async function refreshOpengrepRulePack(
 		// its 150 s bound (#4780 review).
 		const declined = async (
 			phase: string,
-		): Promise<OpengrepPackRefreshOutcome> => /* NOSONAR S7503 */ {
-				logSessionStart(
-					`managed-tool-refresh ${OPENGREP_PACK_STAMP_ID}: declined (${phase}) — no stamp written, retried next session`,
-				);
-				return "declined";
-			};
+		): Promise<OpengrepPackRefreshOutcome> => {
+			logSessionStart(
+				`managed-tool-refresh ${OPENGREP_PACK_STAMP_ID}: declined (${phase}) — no stamp written, retried next session`,
+			);
+			return "declined";
+		};
 		const pre = await acquireManagedInstallGate(
 			`managed tool refresh: ${OPENGREP_PACK_STAMP_ID}`,
 		);

@@ -2788,7 +2788,7 @@ const pathWalkMemo = new Map<string, boolean>();
 function hashSync(value: string): string {
 	let hash = 0x811c9dc5;
 	for (let i = 0; i < value.length; i += 1) {
-		hash ^= value.charCodeAt(i); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		hash ^= value.charCodeAt(i);
 		hash = Math.imul(hash, 0x01000193);
 	}
 	return (hash >>> 0).toString(16);
@@ -2803,7 +2803,7 @@ export function resetPathWalkMemo(): void {
  * verifying each candidate is a real file with non-zero size
  * (`findCommandOnPath`, shared with the markdownlint API loader, #5119).
  */
-export async function /* NOSONAR S7503 */ isCommandAvailable(
+export async function isCommandAvailable(
 	command: string,
 	_args?: string[],
 ): Promise<boolean> {
@@ -2876,7 +2876,7 @@ export function parsePinnedVersion(packageName: string): string | undefined {
 
 /** Extract the first semver-ish token (e.g. "3.5.10") from `--version` output. */
 function extractVersionToken(output: string): string | undefined {
-	return output.match(/(?<!\d)\d+\.\d+\.\d+(?:[-+][\w.]+)?/)?.[0];
+	return output.match(/\d+\.\d+\.\d+(?:[-+][\w.]+)?/)?.[0]; // NOSONAR S8786: one tool's --version output, bounded by the probe's output cap; no test reaches it (#6253)
 }
 
 /**
@@ -5424,7 +5424,7 @@ async function installMavenTool(
 	// value). A plain loop is unambiguously linear.
 	let base = spec.repoBaseUrl ?? MAVEN_CENTRAL_BASE;
 	while (base.endsWith("/")) base = base.slice(0, -1);
-	const groupPath = spec.groupId.replaceAll(".", "/");
+	const groupPath = spec.groupId.replace(/\./g, "/");
 	const jarFile = `${spec.artifactId}-${spec.version}${
 		spec.classifier ? `-${spec.classifier}` : ""
 	}.jar`;

@@ -146,11 +146,11 @@ export function scanDocumentContent(content: string): DocumentContentScan {
 	// slower on a 400 KiB LF document (0.716 vs 0.663 ms/scan), because every
 	// ordinary character pays a surrogate-pair check this loop never uses.
 	for (let i = 0; i < content.length; i++) {
-		const code = content.charCodeAt(i); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		const code = content.charCodeAt(i);
 		if (code !== 10 && code !== 13) continue;
 		// `\r\n` is ONE terminator; the `\n` it carries is already in the
 		// native count above, so only the terminator index moves here.
-		if (code === 13 && content.charCodeAt(i + 1) === 10) i++; // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		if (code === 13 && content.charCodeAt(i + 1) === 10) i++;
 		index++;
 		start = i + 1;
 	}

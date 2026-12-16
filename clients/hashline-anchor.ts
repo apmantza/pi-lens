@@ -138,19 +138,12 @@ function rotl32(value: number, bits: number): number {
 	return (value << bits) | (value >>> (32 - bits));
 }
 
-/**
- * Wraps `value` to a signed 32-bit integer, which is what XXH32's `+` needs
- * (`Math.trunc` keeps the high bits). Only a sum or a constant above 2^31
- * needs it: `Math.imul` and `^` already return int32.
- */
-function toInt32(value: number): number {
-	return value | 0; // NOSONAR: int32 wrap, not truncation (S7767)
-}
-
 function xxhRound(acc: number, input: number): number {
-	return Math.imul(
-		rotl32(toInt32(acc + Math.imul(input, XXH_PRIME2)), 13),
-		XXH_PRIME1,
+	return (
+		Math.imul(
+			rotl32((acc + Math.imul(input, XXH_PRIME2)) | 0, 13),
+			XXH_PRIME1,
+		) | 0
 	);
 }
 
@@ -164,10 +157,10 @@ export function xxh32Bytes(bytes: Uint8Array): number {
 	let hash: number;
 	if (length >= 16) {
 		const limit = length - 16;
-		let v1 = toInt32(XXH_PRIME1 + XXH_PRIME2);
-		let v2 = toInt32(XXH_PRIME2);
+		let v1 = (XXH_PRIME1 + XXH_PRIME2) | 0;
+		let v2 = XXH_PRIME2 | 0;
 		let v3 = 0;
-		let v4 = toInt32(-XXH_PRIME1);
+		let v4 = -XXH_PRIME1 | 0;
 		do {
 			v1 = xxhRound(v1, readU32(bytes, index));
 			v2 = xxhRound(v2, readU32(bytes, index + 4));
@@ -175,32 +168,33 @@ export function xxh32Bytes(bytes: Uint8Array): number {
 			v4 = xxhRound(v4, readU32(bytes, index + 12));
 			index += 16;
 		} while (index <= limit);
-		hash = toInt32(
-			rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18),
-		);
+		hash =
+			(rotl32(v1, 1) + rotl32(v2, 7) + rotl32(v3, 12) + rotl32(v4, 18)) | 0;
 	} else {
-		hash = toInt32(XXH_PRIME5);
+		hash = XXH_PRIME5 | 0;
 	}
-	hash = toInt32(hash + length);
+	hash = (hash + length) | 0;
 	while (index + 4 <= length) {
-		hash = Math.imul(
-			rotl32(toInt32(hash + Math.imul(readU32(bytes, index), XXH_PRIME3)), 17),
-			XXH_PRIME4,
-		);
+		hash =
+			Math.imul(
+				rotl32((hash + Math.imul(readU32(bytes, index), XXH_PRIME3)) | 0, 17),
+				XXH_PRIME4,
+			) | 0;
 		index += 4;
 	}
 	while (index < length) {
-		hash = Math.imul(
-			rotl32(toInt32(hash + Math.imul(bytes[index]!, XXH_PRIME5)), 11),
-			XXH_PRIME1,
-		);
+		hash =
+			Math.imul(
+				rotl32((hash + Math.imul(bytes[index]!, XXH_PRIME5)) | 0, 11),
+				XXH_PRIME1,
+			) | 0;
 		index += 1;
 	}
-	hash = hash ^ (hash >>> 15);
-	hash = Math.imul(hash, XXH_PRIME2);
-	hash = hash ^ (hash >>> 13);
-	hash = Math.imul(hash, XXH_PRIME3);
-	hash = hash ^ (hash >>> 16);
+	hash = (hash ^ (hash >>> 15)) | 0;
+	hash = Math.imul(hash, XXH_PRIME2) | 0;
+	hash = (hash ^ (hash >>> 13)) | 0;
+	hash = Math.imul(hash, XXH_PRIME3) | 0;
+	hash = (hash ^ (hash >>> 16)) | 0;
 	return hash >>> 0;
 }
 
@@ -209,7 +203,8 @@ function readU32(bytes: Uint8Array, offset: number): number {
 		bytes[offset]! |
 		(bytes[offset + 1]! << 8) |
 		(bytes[offset + 2]! << 16) |
-		(bytes[offset + 3]! << 24)
+		(bytes[offset + 3]! << 24) |
+		0
 	);
 }
 
@@ -217,7 +212,7 @@ function readU32(bytes: Uint8Array, offset: number): number {
 
 /** `canon` in `src/hashline/hash.ts`. */
 function canon(line: string): string {
-	return line.replace(/\r/g, "").trimEnd(); // NOSONAR S7781: the line-ending census exempts this regex (#6167, #6253)
+	return line.replace(/\r/g, "").trimEnd();
 }
 
 /** `splitLines` in `src/utils.ts`. An empty file is ONE empty line. */

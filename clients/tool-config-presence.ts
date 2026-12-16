@@ -633,7 +633,7 @@ function blankJsComments(source: string): string {
 			out += "\n";
 		} else if (ch === "/" && next === "*") {
 			const end = source.indexOf("*/", i + 2);
-			i = end === -1 ? source.length : end + 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+			i = end === -1 ? source.length : end + 1;
 			out += " ";
 		} else out += ch;
 	}

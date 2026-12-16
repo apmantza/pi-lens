@@ -478,7 +478,7 @@ export class SgRunner {
 		const installed = await resolveManagedToolClient({
 			toolId: "ast-grep",
 			cwd: process.cwd(),
-			probe: async () => ({ outcome: "missing" as const }), // NOSONAR S7503: an async keeps a synchronous throw a rejection; the signature promises a Promise (#6253)
+			probe: async () => ({ outcome: "missing" as const }),
 			acceptInstalled: async (installedPath) =>
 				(await this.probeCommand(installedPath, [])) ? installedPath : null,
 		});

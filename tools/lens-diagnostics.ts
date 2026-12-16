@@ -3851,20 +3851,12 @@ function blockerRecordsFor(
 	return { records, host: args.host };
 }
 
-// The defaults of `formatAllMode`, which only reads them (S7737).
-const ALL_MODE_DETAIL_OVERRIDES: Record<string, unknown> = { mode: "all" };
-const NO_FULL_MODE_DISPOSITION = {
-	dropped: [] as readonly WidgetDiagnostic[],
-	analyzers: 0,
-	analyzersByLane: {} as Record<string, number>,
-};
-
 // @delivery-surface: lens-diagnostics:mode-all
 async function formatAllMode(
 	cwd: string,
 	severity: string,
 	summaries: FileDiagnosticSummary[] = getFileDiagnosticSummaries(),
-	detailOverrides: Record<string, unknown> = ALL_MODE_DETAIL_OVERRIDES,
+	detailOverrides: Record<string, unknown> = { mode: "all" },
 	staleDropped = 0,
 	pathsScope?: PathsScope,
 	/**
@@ -3875,7 +3867,7 @@ async function formatAllMode(
 		dropped: readonly WidgetDiagnostic[];
 		analyzers: number;
 		analyzersByLane: Record<string, number>;
-	} = NO_FULL_MODE_DISPOSITION,
+	} = { dropped: [], analyzers: 0, analyzersByLane: {} },
 	sessionEvidence?: { stalePaths: readonly string[]; host: LensToolHost },
 	/**
 	 * mode=full only (#5258): the files this call's sweep fully confirmed, every

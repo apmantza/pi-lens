@@ -1112,16 +1112,16 @@ function sliceAtCodePointBoundaries(
 	if (
 		start > 0 &&
 		start < value.length &&
-		isLowSurrogate(value.charCodeAt(start)) && // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
-		isHighSurrogate(value.charCodeAt(start - 1)) // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		isLowSurrogate(value.charCodeAt(start)) &&
+		isHighSurrogate(value.charCodeAt(start - 1))
 	) {
 		start += 1;
 	}
 	if (
 		end > 0 &&
 		end < value.length &&
-		isLowSurrogate(value.charCodeAt(end)) && // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
-		isHighSurrogate(value.charCodeAt(end - 1)) // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		isLowSurrogate(value.charCodeAt(end)) &&
+		isHighSurrogate(value.charCodeAt(end - 1))
 	) {
 		end -= 1;
 	}

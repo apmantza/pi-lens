@@ -102,7 +102,7 @@ const UNBOUNDED_RECORD_CODES: ReadonlySet<ConfigDiagnosticCode> =
  * from its code point rather than written literally, so a literal NUL never
  * enters this source file.
  */
-const SUBJECT_SEPARATOR = String.fromCodePoint(0);
+const SUBJECT_SEPARATOR = String.fromCharCode(0);
 
 /** The ledger subject for a (file, key) pair; a bare file when there is no key. */
 export function migrationSubject(file: string, key: string): string {

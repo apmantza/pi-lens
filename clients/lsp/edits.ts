@@ -462,8 +462,8 @@ function utf16Position(
 	for (let offset = 0; offset <= line.length; offset++) {
 		// A UTF-32 position cannot split a UTF-16 surrogate pair.
 		if (encoding === "utf-32" && offset > 0 && offset < line.length) {
-			const previous = line.charCodeAt(offset - 1); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
-			const current = line.charCodeAt(offset); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+			const previous = line.charCodeAt(offset - 1);
+			const current = line.charCodeAt(offset);
 			if (
 				previous >= 0xd800 &&
 				previous <= 0xdbff &&

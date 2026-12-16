@@ -143,7 +143,7 @@ const BUSYBOX_SHELL_APPLETS: ReadonlySet<string> = new Set(["sh", "ash"]);
 
 /** A name without its trailing version digits: `python3.12` -> `python`. */
 function stripTrailingDigits(name: string): string {
-	return name.replace(/[\d.]+$/, ""); // NOSONAR
+	return name.replace(/[\d.]+$/, ""); // NOSONAR S8786: an interpreter name from one shebang line, at most quadratic at its size bound (#6253)
 }
 
 /**

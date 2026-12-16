@@ -1078,7 +1078,7 @@ export function getAmbientAbortSignal(): AbortSignal | undefined {
  */
 function cmdEscapeArg(arg: string): string {
 	if (!/[\s"&|<>^()]/.test(arg)) return arg;
-	return `"${arg.replaceAll('"', '""')}"`;
+	return `"${arg.replace(/"/g, '""')}"`;
 }
 
 /**

@@ -89,7 +89,7 @@ export function createActivateToolsTool(
 					: "Names of situational tools to activate.",
 			}),
 		}),
-		async /* NOSONAR S7503 */ execute(
+		async execute(
 			_toolCallId: string,
 			params: Record<string, unknown>,
 			_signal: AbortSignal | undefined,

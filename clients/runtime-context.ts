@@ -282,9 +282,6 @@ export function peekTurnEndFindings(
 	};
 }
 
-// The default of `consumeTurnEndFindings`' `repeat`, which only reads it (S7737).
-const ANY_READER_REPEAT = { atPromptTail: true, blockersLive: true };
-
 /**
  * #4943: `sessionId` is the reading request's session, and `address` the
  * address a message for it carries (`addressedElsewhere`). A message another
@@ -302,7 +299,10 @@ export function consumeTurnEndFindings(
 	// #5240: a repeat record waits for a request that opens a prompt, and is
 	// dropped once the reader's session holds no live blocker; every other
 	// reader takes it as any message. pi's context hook says which.
-	repeat: { atPromptTail: boolean; blockersLive: boolean } = ANY_READER_REPEAT,
+	repeat: { atPromptTail: boolean; blockersLive: boolean } = {
+		atPromptTail: true,
+		blockersLive: true,
+	},
 ): ContextResult | undefined {
 	const waiting = waitingTurnEnd(cacheManager, cwd, sessionId, address);
 	if (!waiting) return;

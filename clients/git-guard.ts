@@ -459,7 +459,7 @@ function canonicalizeGuardCommand(command: string): string {
 			while (command[next] === "\\" && command[next + 1] === "\n") next += 2;
 			if (command[next] === "#") {
 				result += " \\";
-				i = next - 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = next - 1;
 			} else {
 				result += " ";
 				i += length - 1;

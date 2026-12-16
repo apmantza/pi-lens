@@ -4116,7 +4116,7 @@ export async function dispatchLintDetailed(
  * is left out: the list is then the runners that would actually run (#5408),
  * decided by the same predicate the runner's own `run()` gates on.
  */
-export async function /* NOSONAR S7503 */ getAvailableRunners(
+export async function getAvailableRunners(
 	filePath: string,
 	options: { configCwd?: (runnerId: string) => string } = {},
 ): Promise<string[]> {

@@ -121,7 +121,7 @@ export function getScratchTreeFnmatchPatterns(
 	extraDirNames: readonly string[] = [],
 ): string[] {
 	const prefix = escapeFnmatchLiteral(realpathOrResolve(root))
-		.replaceAll(",", "?")
+		.replace(/,/g, "?")
 		.replace(/[/\\]+$/, ""); // NOSONAR S8786: one directory path, at most quadratic at its size bound (#6253)
 	return [...literalExcludedDirNames(), ...extraDirNames].flatMap((name) => [
 		`${prefix}/${name}/*`,

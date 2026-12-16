@@ -97,7 +97,7 @@ const ANSI_C_ESCAPES: ReadonlyMap<number, number> = new Map(
 		"'": 0x27,
 		'"': 0x22,
 		"?": 0x3f,
-	}).map(([escape, value]) => [escape.codePointAt(0)!, value]),
+	}).map(([escape, value]) => [escape.charCodeAt(0), value]),
 );
 
 /** Whether `byte` is an ASCII digit of `radix` (8 or 16). */
@@ -502,11 +502,11 @@ export function shellSubstitutions(
 				continue;
 			}
 			if (ch === "`") {
-				i = backtick(source, i, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = backtick(source, i, depth);
 				continue;
 			}
 			if (ch === "$" && next === "(") {
-				i = substitutionClose = substitution(source, i + 2, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = substitutionClose = substitution(source, i + 2, depth);
 				continue;
 			}
 			if (context === "double") {
@@ -524,16 +524,16 @@ export function shellSubstitutions(
 					complete = false;
 					return source.length;
 				}
-				i = close; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = close;
 				continue;
 			}
 			if (ch === '"') {
-				i = scan(source, i + 1, "double", depth, false); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = scan(source, i + 1, "double", depth, false);
 				if (i >= source.length) complete = false;
 				continue;
 			}
 			if ((ch === "<" || ch === ">") && next === "(") {
-				i = substitutionClose = substitution(source, i + 2, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = substitutionClose = substitution(source, i + 2, depth);
 				continue;
 			}
 			if (ch === "$" && next === "{") {
@@ -553,7 +553,7 @@ export function shellSubstitutions(
 				const parsed = parseHeredocDelimiter(source, i + 2);
 				if (parsed) {
 					heredocs.push(parsed.heredoc);
-					i = parsed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+					i = parsed.end;
 				} else i += 1;
 				continue;
 			}
@@ -570,12 +570,12 @@ export function shellSubstitutions(
 				if (!consumed.terminated) complete = false;
 				for (const body of consumed.expanding)
 					scan(body, 0, "heredoc", depth, false);
-				i = consumed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = consumed.end;
 				continue;
 			}
 			if (ch === "#" && startsWord(source, i, start, substitutionClose)) {
 				const lineEnd = source.indexOf("\n", i);
-				i = (lineEnd < 0 ? source.length : lineEnd) - 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = (lineEnd < 0 ? source.length : lineEnd) - 1;
 				continue;
 			}
 			if (ch === "(") parens += 1;
@@ -1003,7 +1003,7 @@ function tokenizeShellCommandWithRanges(command: string): ShellSegmentRange[] {
 							end: -1,
 						})),
 					);
-				i = consumed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+				i = consumed.end;
 				segmentStart = i + 1;
 				continue;
 			}
@@ -1056,7 +1056,7 @@ function tokenizeShellCommandWithRanges(command: string): ShellSegmentRange[] {
 				const parsed = parseHeredocDelimiter(command, i + 2);
 				if (parsed) {
 					pendingHeredocs.push(parsed.heredoc);
-					i = parsed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
+					i = parsed.end;
 					// The delimiter was this redirection's word.
 					redirectPending = false;
 				}
@@ -1660,7 +1660,7 @@ function extractRedirectTargets(
 		if (command[i + 1] === ">") i += 1;
 		while (i + 1 < command.length && /\s/.test(command[i + 1])) i += 1;
 		let target = "";
-		for (i += 1; i < command.length; i += 1) /* NOSONAR S2310 */ {
+		for (i += 1; i < command.length; i += 1) {
 			const next = command[i];
 			if (/\s/.test(next) || next === ";" || next === "|" || next === "&") {
 				i -= 1;

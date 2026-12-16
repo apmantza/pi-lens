@@ -51,24 +51,23 @@ function findMarkdownFiles(
 	dir: string,
 	baseDir: string,
 	depth = 0,
-	collected?: { count: number },
+	collected: { count: number } = { count: 0 },
 ): ProjectRule[] {
 	const results: ProjectRule[] = [];
-	// The walk mutates the counter and shares it down the recursion, so the
-	// top-level call makes its own rather than defaulting to a shared one.
-	const counter = collected ?? { count: 0 };
 
 	if (depth > RULES_SCAN_MAX_DEPTH) return results;
 	if (!fs.existsSync(dir)) return results;
 
 	const entries = fs.readdirSync(dir, { withFileTypes: true });
 	for (const entry of entries) {
-		if (counter.count >= RULES_SCAN_MAX_FILES) break;
+		if (collected.count >= RULES_SCAN_MAX_FILES) break;
 		const fullPath = path.join(dir, entry.name);
 		if (entry.isDirectory()) {
-			results.push(...findMarkdownFiles(fullPath, baseDir, depth + 1, counter));
+			results.push(
+				...findMarkdownFiles(fullPath, baseDir, depth + 1, collected),
+			);
 		} else if (entry.isFile() && entry.name.endsWith(".md")) {
-			counter.count += 1;
+			collected.count += 1;
 			results.push({
 				source: path.relative(baseDir, dir) || path.basename(baseDir),
 				name: entry.name,

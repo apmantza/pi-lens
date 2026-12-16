@@ -1711,7 +1711,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				if (!v.includes("\t") && !v.includes("\n")) continue;
 				if (countOldTextMatches(filePath, v, matchNormalizedContent) !== 0)
 					continue;
-				const escaped = v.replaceAll("\t", "\\t").replaceAll("\n", "\\n");
+				const escaped = v.replace(/\t/g, "\\t").replace(/\n/g, "\\n");
 				if (escaped === v) continue;
 				if (
 					countOldTextMatches(filePath, escaped, matchNormalizedContent) !== 1

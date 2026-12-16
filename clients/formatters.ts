@@ -906,9 +906,7 @@ export const FORMATTERS_WITH_EXPLICIT_CONFIG_CHECK = new Set<string>(
 
 // --- Formatter Definitions ---
 
-async function hasEditorConfig(
-	cwd: string,
-): Promise<boolean> /* NOSONAR S7503 */ {
+async function hasEditorConfig(cwd: string): Promise<boolean> {
 	return hasToolConfig("editorconfig", cwd);
 }
 
@@ -1751,9 +1749,9 @@ function psScriptAnalyzerCommand(
 	settingsPath?: string,
 ): string {
 	// PowerShell single-quoted strings escape an apostrophe by doubling it.
-	const quoted = filePath.replaceAll("'", "''");
+	const quoted = filePath.replace(/'/g, "''");
 	const settingsArg = settingsPath
-		? ` -Settings '${settingsPath.replaceAll("'", "''")}'`
+		? ` -Settings '${settingsPath.replace(/'/g, "''")}'`
 		: "";
 	return [
 		"$ErrorActionPreference = 'Stop'",

@@ -43,7 +43,7 @@ function lineCount(value: string): number {
 	if (!value) return 0;
 	let lines = 1;
 	for (let i = 0; i < value.length; i++) {
-		if (value.charCodeAt(i) === 10) lines++; // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		if (value.charCodeAt(i) === 10) lines++;
 	}
 	return lines;
 }
