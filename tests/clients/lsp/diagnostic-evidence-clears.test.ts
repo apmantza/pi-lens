@@ -290,7 +290,7 @@ const RUN: Readonly<Record<Clear, (s: LSPClientState) => Promise<void>>> = {
 			"cache",
 			"lsp-workspace-diagnostics.json",
 		);
-		expect(cacheFile.startsWith(``)).toBe(true);
+		expect(cacheFile.startsWith(`${scratch.data}${path.sep}`)).toBe(true);
 		expect(JSON.parse(fs.readFileSync(cacheFile, "utf8"))).toMatchObject({
 			entries: {},
 		});
