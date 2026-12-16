@@ -60,6 +60,7 @@ import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { pinFixtureHome, setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const FIXTURES = path.join(__dirname, "../../fixtures");
 
@@ -93,7 +94,7 @@ function answering(
 	runner: RunnerDefinition,
 	diagnostics: Diagnostic[],
 ): RunnerDefinition {
-	return {
+	return asRunner({
 		...runner,
 		run: async (): Promise<RunnerResult> => ({
 			status: "succeeded",
@@ -102,19 +103,19 @@ function answering(
 				? "blocking"
 				: "warning",
 		}),
-	};
+	});
 }
 
 /** The tool is not installed: the runner skips, as every runner does. */
 function absent(runner: RunnerDefinition): RunnerDefinition {
-	return {
+	return asRunner({
 		...runner,
 		run: async (): Promise<RunnerResult> => ({
 			status: "skipped",
 			diagnostics: [],
 			semantic: "none",
 		}),
-	};
+	});
 }
 
 async function dispatch(
@@ -145,10 +146,12 @@ describe("#5416: the blocking verdict does not depend on which JS linter answers
 
 	/** oxlint's captured warning-tier `no-unused-vars`, parsed by its runner. */
 	function oxlintUnused(file: string): Diagnostic[] {
-		return parseOxlintJson(
-			captured("oxlint", "warning-exit-zero").stdout,
-			file,
-			tmpDir,
+		return (
+			parseOxlintJson(
+				captured("oxlint", "warning-exit-zero").stdout,
+				file,
+				tmpDir,
+			) ?? []
 		);
 	}
 
@@ -250,20 +253,22 @@ describe("#5416: one undefined name is one blocker", () => {
 		const [item] = JSON.parse(captured("ruff-lint", "real").stdout) as Array<
 			Record<string, unknown>
 		>;
-		return parseRuffJson(
-			JSON.stringify([
-				{
-					...item,
-					code: "F821",
-					name: "undefined-name",
-					message: "Undefined name `undefined_name`",
-					location: { row: UNDEFINED_LINE, column: UNDEFINED_COLUMN },
-					filename: file,
-					fix: null,
-					severity: "error",
-				},
-			]),
-			file,
+		return (
+			parseRuffJson(
+				JSON.stringify([
+					{
+						...item,
+						code: "F821",
+						name: "undefined-name",
+						message: "Undefined name `undefined_name`",
+						location: { row: UNDEFINED_LINE, column: UNDEFINED_COLUMN },
+						filename: file,
+						fix: null,
+						severity: "error",
+					},
+				]),
+				file,
+			) ?? []
 		);
 	}
 
@@ -432,17 +437,19 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 	}
 
 	function ruffAt(file: string, code: string, message: string, row = 1) {
-		return parseRuffJson(
-			JSON.stringify([
-				{
-					code,
-					message,
-					filename: file,
-					location: { row, column: 8 },
-					severity: "error",
-				},
-			]),
-			file,
+		return (
+			parseRuffJson(
+				JSON.stringify([
+					{
+						code,
+						message,
+						filename: file,
+						location: { row, column: 8 },
+						severity: "error",
+					},
+				]),
+				file,
+			) ?? []
 		);
 	}
 
@@ -471,20 +478,22 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 	}
 
 	function oxlintAt(file: string, rule: string, message: string) {
-		return parseOxlintJson(
-			JSON.stringify({
-				diagnostics: [
-					{
-						message,
-						code: `eslint(${rule})`,
-						severity: "warning",
-						filename: file,
-						labels: [{ span: { line: 1, column: 7 } }],
-					},
-				],
-			}),
-			file,
-			tmpDir,
+		return (
+			parseOxlintJson(
+				JSON.stringify({
+					diagnostics: [
+						{
+							message,
+							code: `eslint(${rule})`,
+							severity: "warning",
+							filename: file,
+							labels: [{ span: { line: 1, column: 7 } }],
+						},
+					],
+				}),
+				file,
+				tmpDir,
+			) ?? []
 		);
 	}
 

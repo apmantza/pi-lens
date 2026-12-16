@@ -1,4 +1,7 @@
-import { normalizeForGuardMatch } from "./host-edit-normalize.js";
+import {
+	normalizeForGuardMatch,
+	normalizeToLF,
+} from "./host-edit-normalize.js";
 
 export interface TrailingWhitespacePatch {
 	oldText: string;
@@ -59,10 +62,6 @@ export function findUniqueMatchLineRange(
 	return { startLine, endLine: startLine + lineCount - 1 };
 }
 
-function normalizeLf(value: string): string {
-	return value.replace(/\r\n/g, "\n");
-}
-
 function countOccurrences(haystack: string, needle: string): number {
 	if (!needle) return 0;
 	let count = 0;
@@ -79,7 +78,7 @@ function countOccurrences(haystack: string, needle: string): number {
 export function stripTrailingWhitespaceDetailed(
 	value: string,
 ): TrailingWhitespaceStripResult {
-	const lines = normalizeLf(value).split("\n");
+	const lines = normalizeToLF(value).split("\n");
 	let removedLineTrailingWhitespace = false;
 	const strippedLines = lines.map((line) => {
 		const stripped = line.trimEnd();
@@ -108,7 +107,7 @@ function stripEquivalentTrailingEmptyLines(
 	maxCount: number,
 ): string {
 	if (maxCount <= 0) return value;
-	const lines = normalizeLf(value).split("\n");
+	const lines = normalizeToLF(value).split("\n");
 	let removed = 0;
 	while (removed < maxCount && lines.length > 1) {
 		const last = lines[lines.length - 1];
@@ -134,8 +133,8 @@ export function computeTrailingWhitespaceOldTextPatch(args: {
 	newText?: string;
 	fileContent: string;
 }): TrailingWhitespacePatch | undefined {
-	const fileContentLf = normalizeLf(args.fileContent);
-	const original = normalizeLf(args.oldText);
+	const fileContentLf = normalizeToLF(args.fileContent);
+	const original = normalizeToLF(args.oldText);
 	const stripped = stripTrailingWhitespaceDetailed(args.oldText);
 	if (stripped.text === original) return undefined;
 

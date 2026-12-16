@@ -317,11 +317,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "e9f923841e24738f",
 		reason: PRE_RULE,
 	}, // :119, :132, :144, :172, :183
+	// The commit-gate absorb's probe catch records `late-primary-probe-failed`
+	// (#6174 r14), so it is not a silent handler and the admission is master's.
 	"clients/deferred-runner-blockers.ts": {
 		silent: 1,
 		identities: "cf08efebeaedf178",
 		reason: PRE_RULE,
-	}, // :248
+	}, // :716
 	"clients/degradation-ledger.ts": {
 		silent: 4,
 		identities: "2ca4fdb81f73c17e",
@@ -385,11 +387,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "d1e59096f06aad20",
 		reason: PRE_RULE,
 	}, // :20
+	// #6205 r3 re-pins the identity, count unchanged: both try bodies lost
+	// their `otherFile()` call (actionlint is given one file, F32).
 	"clients/dispatch/runners/actionlint.ts": {
 		silent: 2,
-		identities: "63bbd1e86b73cec7",
+		identities: "15ed6e2d1c90e00f",
 		reason: PRE_RULE,
-	}, // :80, :89
+	}, // :89, :103
 	"clients/dispatch/runners/ast-grep-napi.ts": {
 		silent: 8,
 		identities: "dbd880cb0078760e",
@@ -407,9 +411,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :69
 	"clients/dispatch/runners/credo.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :75
+	}, // :87
 	"clients/dispatch/runners/cue-vet.ts": {
 		silent: 1,
 		identities: "4d60a71a5a96d6c7",
@@ -422,14 +426,14 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :122
 	"clients/dispatch/runners/golangci-lint.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :142
+	}, // :156
 	"clients/dispatch/runners/hadolint.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :62
+	}, // :70
 	"clients/dispatch/runners/helm-render.ts": {
 		silent: 6,
 		identities: "b3d28e0fde85e066",
@@ -447,14 +451,14 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :302, :486
 	"clients/dispatch/runners/oxlint.ts": {
 		silent: 2,
-		identities: "dde1c4039e54cc6c",
+		identities: "5d618a23814a9aec",
 		reason: PRE_RULE,
-	}, // :370, :462
+	}, // :402, :495
 	"clients/dispatch/runners/phpstan.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :119
+	}, // :147
 	"clients/dispatch/runners/psscriptanalyzer.ts": {
 		silent: 2,
 		identities: "c5d123c4d9fdb88e",
@@ -462,14 +466,14 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :309, :522
 	"clients/dispatch/runners/rubocop.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :98
+	}, // :100
 	"clients/dispatch/runners/ruff.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :70
+	}, // :77
 	"clients/dispatch/runners/rust-clippy.ts": {
 		silent: 2,
 		identities: "54f10366e74186a5",
@@ -477,9 +481,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :169, :374
 	"clients/dispatch/runners/shellcheck.ts": {
 		silent: 1,
-		identities: "ebc8ac6568c8a7ac",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :138; the dialect sniff moved to shell-dialect.ts with its fallback reason.
+	}, // :146
 	"clients/dispatch/runners/spellcheck.ts": {
 		silent: 1,
 		identities: "42c395aa7aedc46b",
@@ -487,19 +491,19 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :109
 	"clients/dispatch/runners/spotbugs.ts": {
 		silent: 4,
-		identities: "e4321d0e12805307",
+		identities: "583f3bc26755a98b",
 		reason: PRE_RULE,
-	}, // :60, :72, :269, :283
+	}, // :64, :76, :274, :300
 	"clients/dispatch/runners/sqlfluff.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :146
+	}, // :151
 	"clients/dispatch/runners/stylelint.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :156
+	}, // :152
 	"clients/dispatch/runners/swiftlint.ts": {
 		silent: 1,
 		identities: "e8e154dc40dff426",
@@ -507,14 +511,14 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :161; now `return null` (#5411): the unreadable verdict is finishParsedRun's.
 	"clients/dispatch/runners/terragrunt.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :78
+	}, // :77
 	"clients/dispatch/runners/tflint.ts": {
 		silent: 1,
-		identities: "53f0ed4e5a760b9e",
+		identities: "e8e154dc40dff426",
 		reason: PRE_RULE,
-	}, // :89
+	}, // :87
 	"clients/dispatch/runners/tree-sitter.ts": {
 		silent: 3,
 		identities: "f6b1fdb2bfb03582",
@@ -522,9 +526,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :74, :627, :717
 	"clients/dispatch/runners/trivy-config.ts": {
 		silent: 2,
-		identities: "5b5e416ca6eb2754",
+		identities: "4db50dfbb0ca65fc",
 		reason: PRE_RULE,
-	}, // :120, :196
+	}, // :121, :217
 	"clients/dispatch/runners/utils.ts": {
 		silent: 1,
 		identities: "cf08efebeaedf178",
@@ -1172,13 +1176,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :282, :525, :549, :934, :1095, :1101, :1306, :1565, :1963 (11 -> 10, #5120: the partial-apply rejection catch went with the in-tool_call writer; 10 -> 9, #5616: the pre-edit capture's catch moved to clients/pre-edit-capture.ts)
 	"clients/runtime-tool-result.ts": {
-		silent: 9,
-		identities: "b34b5e082d0b70b8",
+		silent: 8,
+		identities: "977535548e73835d",
 		reason: SHARP_TOOL_RESULT,
-	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507, :3731
+	}, // :399, :919, :1014, :1209, :1661, :2495, :2929, :3507 (9 -> 8, #5551: the side-effect loop's catch went with its fold onto recordPiLensWrite)
 	"clients/runtime-turn.ts": {
 		silent: 20,
-		identities: "d3c52ebe36413a9f",
+		identities: "b4ecc1c40c2804e8",
 		reason: PRE_RULE,
 	}, // :393, :413, :438, :696, :761, :773, :840, :1066, :3342, :3348, :3354, :4720, :4547, :4668, :4701, :4922, :5055, :5375, :5416, :5671
 	// #5699: same 18 handlers; the `/proc` read's handler now reads the held

@@ -250,7 +250,7 @@ async function dispatch(
 			(_runnerId, result) => {
 				status = result.status;
 				semantic = result.semantic;
-				diagnostics = result.diagnostics;
+				diagnostics = [...result.diagnostics];
 			},
 		);
 		if (safeSpawnAsync.mock.calls.length === 0) {

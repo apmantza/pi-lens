@@ -8,15 +8,20 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 interface TflintIssue {
 	rule: { name: string; severity: string };
@@ -32,26 +37,49 @@ interface TflintOutput {
 	errors: Array<{ message: string }>;
 }
 
+/**
+ * `null` is "no tflint report" (#5258), and so is a report that holds only
+ * tool errors (a plugin that did not load): neither says the file is clean.
+ * `[]` is a report that was read and holds nothing for this file.
+ */
 function parseTflintOutput(
 	raw: string,
 	filePath: string,
 	toolCwd: string,
-): Diagnostic[] {
+	sink?: ReportSink,
+): ReportAnswer<Diagnostic> {
+	if (!raw.trim()) return null;
 	try {
 		const parsed = JSON.parse(raw) as TflintOutput;
+		// A tflint report is an object with `issues` or `errors`; any other JSON
+		// (an array, a record of something else) is no report.
+		if (
+			typeof parsed !== "object" ||
+			parsed === null ||
+			Array.isArray(parsed) ||
+			(parsed.issues === undefined && parsed.errors === undefined)
+		)
+			return null;
 		const issues = parsed.issues ?? [];
+		if (issues.length === 0 && (parsed.errors?.length ?? 0) > 0) return null;
 
 		// #3295: tflint loads EVERY `*.tf` in its working directory — `--filter` is
 		// best-effort — and names each issue's own `range.filename`, relative to
 		// the directory it ran in (`toolCwd`, which is the file's dir, not the
 		// runner cwd).
 		const absTarget = path.resolve(toolCwd, filePath);
-		return issues.flatMap((issue) => {
+		const diagnostics = issues.flatMap((issue): Diagnostic[] => {
 			if (
 				issue.range?.filename &&
 				!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
-			)
+			) {
+				sink?.otherFile({
+					file: issue.range.filename,
+					line: issue.range.start?.line,
+					message: issue.message,
+				});
 				return [];
+			}
 			const severity = issue.rule.severity === "error" ? "error" : "warning";
 			return [
 				{
@@ -68,8 +96,10 @@ function parseTflintOutput(
 				},
 			];
 		});
+		// A tflint report object (checked above) naming nothing for this file.
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
@@ -79,7 +109,7 @@ const tflintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "tflint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "tflint");
@@ -120,7 +150,7 @@ const tflintRunner: RunnerDefinition = {
 				// EXIT TABLE (TFLint 0.52 measured fixture): 0 clean; 1 error; 2 findings; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseTflintOutput(out, absPath, fileDir),
+			(out, sink) => parseTflintOutput(out, absPath, fileDir, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -130,6 +160,7 @@ const tflintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

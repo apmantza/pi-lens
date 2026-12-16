@@ -75,6 +75,7 @@ import {
 	probeCommandNames,
 	WORKSPACE_TOKEN,
 } from "../../helpers/captured-runner-output.js";
+import { STATUS_VERDICT_RUNNERS } from "../../helpers/status-verdict-runners.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
 const { safeSpawnAsync } = vi.hoisted(() => ({ safeSpawnAsync: vi.fn() }));
@@ -382,6 +383,46 @@ const CELLS: Cell[] = [
 		answer: async () => usageError,
 	},
 	{
+		name: "malformed report (exit 0)",
+		expect: "no-verdict",
+		async answer(call, cmd, args, ctx) {
+			return call === "probe"
+				? probeOk(ctx, cmd, args)
+				: {
+						error: null,
+						status: 0,
+						stdout: "\u0000 {{{ not a report\n",
+						stderr: "",
+					};
+		},
+	},
+	{
+		// #6205 F11: a tool that prints a report on every run (eslint's
+		// document, ruff's `[]`, biome's JSON) and printed nothing wrote no
+		// report. Six JSON runners read it as a clean file.
+		name: "no output (exit 0)",
+		expect: "no-verdict",
+		async answer(call, cmd, args, ctx) {
+			return call === "probe"
+				? probeOk(ctx, cmd, args)
+				: { error: null, status: 0, stdout: "", stderr: "" };
+		},
+	},
+	{
+		// #6205 F1/F4: the tool's clean report at the exit code it gives for a
+		// finding. The report names nothing, so it does not explain the failure;
+		// it was read as clean (markdownlint-cli2's `Summary:` line, `[]`).
+		name: "empty report (nonzero exit)",
+		expect: "not-clean",
+		async answer(call, cmd, args, ctx) {
+			if (call === "probe") return probeOk(ctx, cmd, args);
+			return {
+				...cleanRun(ctx.fixture, ctx.workspace),
+				status: ctx.fixture.exitCode,
+			};
+		},
+	},
+	{
 		name: "unanswered (run exhausts its budget)",
 		expect: "no-verdict",
 		async answer(call, cmd, args, ctx) {
@@ -471,6 +512,47 @@ function verdictOf(
 const NOT_APPLICABLE: Readonly<Record<string, string>> = {
 	"cpp-check/wrong version (probe rejected)":
 		"MSVC `cl` has no version flag, so the runner probes it with no arguments and accepts any exit status as presence; a rejected-flag answer to an argument-less call is not an answer cl gives",
+	// #5258: a runner whose exit status is its verdict reads exit 0 as clean
+	// whatever it printed; the reason each is allowed is one table, shared with
+	// the clean-exit census.
+	...Object.fromEntries(
+		Object.entries(STATUS_VERDICT_RUNNERS)
+			// A runner with no captured fixture has no cell here (prisma-validate).
+			.filter(([id]) =>
+				listCapturedOutputs().some((c) => c.provenance.runner === id),
+			)
+			.flatMap(([id, reason]) => [
+				[
+					`${id}/malformed report (exit 0)`,
+					`exit status is the verdict: ${reason}`,
+				],
+				[`${id}/no output (exit 0)`, `exit status is the verdict: ${reason}`],
+			]),
+	),
+	// #6205: derived from each runner's own captured clean run (the fixture
+	// the cells replay), never listed.
+	...Object.fromEntries(
+		[...new Set(listCapturedOutputs().map((c) => c.provenance.runner))]
+			.filter((id) => !(id in STATUS_VERDICT_RUNNERS))
+			.flatMap((id) => {
+				const all = listCapturedOutputs().filter(
+					(c) => c.provenance.runner === id,
+				);
+				const c = all.find((o) => o.caseName === "real") ?? all[0];
+				const rows: [string, string][] = [];
+				if (c?.clean && !c.clean.stdout.trim() && !c.clean.stderr.trim())
+					rows.push([
+						`${id}/no output (exit 0)`,
+						"silent on clean, per its captured clean run (empty stdout and stderr at exit 0): no output IS its clean report",
+					]);
+				if (c && !c.exitCode)
+					rows.push([
+						`${id}/empty report (nonzero exit)`,
+						"its captured finding run exits 0, so there is no nonzero exit to replay the clean report at",
+					]);
+				return rows;
+			}),
+	),
 };
 
 const CAPTURES = listCapturedOutputs();

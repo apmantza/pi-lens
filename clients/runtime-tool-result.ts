@@ -39,6 +39,7 @@ import {
 	realpathOrResolve,
 	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
 import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
@@ -66,10 +67,12 @@ import {
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
 	type ReadGuard,
 	scanFileLines,
+	splitLines,
 } from "./read-guard.js";
 import {
 	expectationFromToolInput,
@@ -102,6 +105,7 @@ import {
 	pendingObservationPaths,
 	settleObservedMutation,
 } from "./observed-mutation.js";
+import { recordPiLensWrite } from "./mutation-bridge.js";
 import {
 	replayThroughMutationBridge,
 	storedLineHashesFor,
@@ -1192,12 +1196,15 @@ const DEFAULT_DEBOUNCE_MS = 0;
 const MAX_DEBOUNCE_MS = 1000;
 
 function getDebounceMs(): number {
-	const raw = Number(process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS);
-	if (!Number.isFinite(raw) || raw < 0) return DEFAULT_DEBOUNCE_MS;
 	// Cap at 1s so turn_end and agent_end don't block on the timer for
 	// pathologically long windows. flushDebouncedToolResults below also
-	// short-circuits at boundary events.
-	return Math.min(raw, MAX_DEBOUNCE_MS);
+	// short-circuits at boundary events. Zero is a value: it is the default and
+	// the switch that turns the debounce off.
+	return nonNegativeIntEnv(
+		"PI_LENS_TOOL_RESULT_DEBOUNCE_MS",
+		DEFAULT_DEBOUNCE_MS,
+		MAX_DEBOUNCE_MS,
+	);
 }
 
 /**
@@ -2355,11 +2362,12 @@ function ownEditEvidence(
 	filePath: string,
 	edit: { start: number; newText: string },
 ): ReturnType<typeof deliveredLineEvidence> {
-	const full = deliveredLineEvidence(edit.newText, edit.start);
-	if (!edit.newText.endsWith("\n")) return full;
-	const certain = deliveredLineEvidence(edit.newText.slice(0, -1), edit.start);
+	const newText = normalizeToLF(edit.newText);
+	const full = deliveredLineEvidence(newText, edit.start);
+	if (!newText.endsWith("\n")) return full;
+	const certain = deliveredLineEvidence(newText.slice(0, -1), edit.start);
 	try {
-		const next = nodeFs.readFileSync(filePath, "utf-8").split(/\r?\n/)[
+		const next = splitLines(nodeFs.readFileSync(filePath, "utf-8"))[
 			edit.start + certain.lineCount - 1
 		];
 		return next !== undefined && next.trim() === "" ? full : certain;
@@ -5205,51 +5213,46 @@ export async function handleToolResult(
 		invalidateFormatterCacheForPath(resolvedChanged);
 		invalidateLanguagePolicyCacheForPath(resolvedChanged);
 		if (!nodeFs.existsSync(resolvedChanged)) continue;
-		recordProjectChange({
-			runtime,
-			cwd: turnStateCwd,
-			analysisRootMode,
-			filePath: resolvedChanged,
-			source: "autofix",
-			dbg,
-			sessionId: deps.sessionId,
-		});
-		if (!resultLive) continue;
 		// Workspace-edit paths come from fileURLToPath and are normally absolute,
 		// so the turn-state cwd is inert for those values. Keep it in the resolve
 		// call because the producer's contract is cwd-relative URI resolution, and
 		// let pathsEqual ask the filesystem-aware path identity question (#3294).
+		// The dispatched file already holds the agent's own turn-state ranges and
+		// handled mark, so the pipeline's rewrite of it adds only its row.
 		if (
 			pathsEqual(
 				path.resolve(turnStateCwd, changedFile),
 				path.resolve(filePath),
 			)
-		)
-			continue;
-		// #5812 F2: no dispatch of its own follows this side-effect write.
-		noteCascadeWrite(resolvedChanged, []);
-		try {
-			const content = nodeFs.readFileSync(resolvedChanged, "utf-8");
-			const lineCount = content.split("\n").length;
-			const hasImports = /^import\s/m.test(content);
-			cacheManager.addModifiedRange(
-				resolvedChanged,
-				{ start: 1, end: lineCount },
-				hasImports,
-				turnStateCwd,
-				deps.sessionId ?? runtime.telemetrySessionId,
-				"pi",
-				undefined,
+		) {
+			recordProjectChange({
+				runtime,
+				cwd: turnStateCwd,
 				analysisRootMode,
-			);
-			dbg(
-				`tool_result: tracking pi-lens side-effect change for ${resolvedChanged}`,
-			);
-		} catch (err) {
-			dbg(
-				`tool_result: side-effect tracking failed for ${resolvedChanged}: ${err}`,
-			);
+				filePath: resolvedChanged,
+				source: "autofix",
+				dbg,
+				sessionId: deps.sessionId,
+			});
+			continue;
 		}
+		// #5551: a side-effect file records through the one writer body: its
+		// row and handled mark whatever the session, its whole-file turn-state
+		// range only while the session lives.
+		recordPiLensWrite({
+			writer: "pipeline",
+			runtime,
+			cacheManager,
+			session: writeSession,
+			filePath: resolvedChanged,
+			turnStateCwd,
+			source: "autofix",
+			sessionId: deps.sessionId,
+			getFlag,
+			dbg,
+		});
+		// #5812 F2: no dispatch of its own follows this side-effect write.
+		if (resultLive) noteCascadeWrite(resolvedChanged, []);
 	}
 
 	if (result.cascadePromise) {

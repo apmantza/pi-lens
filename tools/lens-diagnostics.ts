@@ -178,6 +178,7 @@ import {
 	createLspDiagnosticsTool,
 	LSP_SEVERITY_FILTERS,
 	renderBatchOutcomeLines,
+	unknownSeverityRefusal,
 	mergeWithheld,
 	withheldCompileNote,
 	type BatchOutcomeDetail,
@@ -850,18 +851,8 @@ export function createLensDiagnosticsTool(
 			// answer EVERY unknown tier as a match. Refuse before any finding is
 			// rendered. The `source=lsp` route returns above and is guarded by
 			// `createLspDiagnosticsTool`'s own check.
-			if (!(LSP_SEVERITY_FILTERS as readonly string[]).includes(severity)) {
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
-						},
-					],
-					isError: true,
-					details: {},
-				};
-			}
+			const refused = unknownSeverityRefusal(severity);
+			if (refused) return refused;
 			const refreshRunners = params.refreshRunners;
 			const parsePositiveInt = (value: unknown): number | undefined =>
 				typeof value === "number" && Number.isFinite(value) && value > 0

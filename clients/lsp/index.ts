@@ -59,7 +59,11 @@ import {
 	withDeadline,
 } from "../deadline-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "../hook-budgets.js";
-import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "../env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "../env-utils.js";
 import type { LedgerHookKey } from "../hook-budgets.js";
 import { getAmbientAbortSignal } from "../safe-spawn.js";
 import { abortDeferredLspWork } from "../deferred-lsp-work.js";
@@ -78,6 +82,7 @@ import { exceedsLspSyncLimits } from "./content-limits.js";
 import {
 	captureAuxPublicationBacklog,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
 	napiFallbackCoveredSince,
 } from "./pending-aux-coverage.js";
 import {
@@ -383,14 +388,12 @@ const SCOPED_DEPENDENCY_TOUCH_MAX = 32;
 // the notify — a negative override would silently disable rename propagation
 // instead of merely shortening its budget.
 // #4907: capped at the timer ceiling, which Node arms any longer delay as 1 ms.
-const RENAME_NOTIFY_TIMEOUT_MS = Math.min(
-	MAX_TIMER_DELAY_MS,
-	Math.max(
-		50,
-		Number.parseInt(
-			process.env.PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS ?? "1500",
-			10,
-		) || 1500,
+const RENAME_NOTIFY_TIMEOUT_MS = Math.max(
+	50,
+	positiveIntEnv(
+		"PI_LENS_LSP_RENAME_NOTIFY_TIMEOUT_MS",
+		1500,
+		MAX_TIMER_DELAY_MS,
 	),
 );
 
@@ -490,13 +493,11 @@ function tsserverSyncChannel(
 }
 
 function warmupTimeoutMs(): number {
-	const raw = Number.parseInt(
-		process.env.PI_LENS_LSP_WARMUP_TIMEOUT_MS ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_WARMUP_TIMEOUT_MS",
+		20_000,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 20_000;
 }
 
 // #744: short pause between the first warm-up round trip and the single retry
@@ -507,13 +508,11 @@ function warmupTimeoutMs(): number {
 // tests can drive the retry without waiting out a real backoff. 0 disables the
 // pause entirely (retry fires immediately).
 function warmupRetryBackoffMs(): number {
-	const raw = Number.parseInt(
-		process.env.PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS ?? "",
-		10,
+	return nonNegativeIntEnv(
+		"PI_LENS_LSP_WARMUP_RETRY_BACKOFF_MS",
+		500,
+		MAX_TIMER_DELAY_MS,
 	);
-	return Number.isFinite(raw) && raw >= 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 500;
 }
 
 /**
@@ -523,11 +522,11 @@ function warmupRetryBackoffMs(): number {
  * chain in {@link LSPService.touchFile}.
  */
 function readEnvDiagnosticsWaitMs(): number | undefined {
-	const raw = process.env.PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS;
-	if (raw === undefined) return undefined;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed <= 0) return undefined;
-	return Math.min(parsed, MAX_TIMER_DELAY_MS);
+	return positiveIntEnv(
+		"PI_LENS_LSP_DIAGNOSTICS_MAX_WAIT_MS",
+		undefined,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 /**
@@ -539,11 +538,11 @@ function readEnvDiagnosticsWaitMs(): number | undefined {
  * and users can tune without a rebuild.
  */
 function readTsserverSyncGraceMs(): number {
-	const raw = process.env.PI_LENS_TSSERVER_SYNC_GRACE_MS;
-	if (raw === undefined) return 300;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed < 0) return 300;
-	return Math.min(parsed, MAX_TIMER_DELAY_MS);
+	return nonNegativeIntEnv(
+		"PI_LENS_TSSERVER_SYNC_GRACE_MS",
+		300,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 /** Servers named in one no-client `lsp_touch_file` row (#3873 O9). */
 const MAX_TOUCH_CANDIDATES = 8;
@@ -826,6 +825,11 @@ export interface LSPTouchFileOptions {
 	 */
 	readStamp?: number | undefined;
 	/**
+	 * #6094 CR: the producing pi session for a late-primary pair this touch
+	 * marks, so turn end delivers and records it for that session.
+	 */
+	sessionId?: string | undefined;
+	/**
 	 * #645: per-sweep gate (see `createSweepIndexGate`/`SweepIndexGate`) that
 	 * lets a `workspaceIndexing`-strategy server (e.g. marksman) pay its full
 	 * `aggregateWaitMs` wait only once per `runWorkspaceDiagnostics` sweep
@@ -864,11 +868,26 @@ export interface LSPTouchFileOptions {
 	 * strategyWait)`, capped at `RUNTIME_CONFIG.pipeline.lspExplicitQueryMaxWaitMs`.
 	 * A cap below the aggregate does not shorten it: a push-only `silentOnClean`
 	 * server (lua) that publishes after a short cap would otherwise read as
-	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s
-	 * single-file route sets it: per-edit, dispatch, batch and sweep touches keep
-	 * their budgets.
+	 * confirmed clean. Only `tools/lsp-diagnostics.ts`'s single-file route
+	 * sets it: per-edit, dispatch, batch and sweep touches keep their
+	 * budgets (#5306: a batch query's `waitMs` never widens its touch).
 	 */
 	explicitQuery?: boolean;
+	/**
+	 * #6094 r5: this touch is a diagnostic query that asked for an answer
+	 * now, so when an empty answer lands inside a trait primary's
+	 * progress-begin window the touch waits out the window remainder
+	 * (bounded by what is left of `maxClientWaitMs`, counted from the touch
+	 * start, when set) before the verdict is taken,
+	 * instead of reading the warm empty answer as timed out. Kept separate
+	 * from `explicitQuery`: that flag also floors the per-server wait at
+	 * the caller's `waitMs` (#5306), which only the single-file route may
+	 * do, while every route of `tools/lsp-diagnostics.ts` needs the window
+	 * wait-out. Per-edit and dispatch touches leave it unset and keep the
+	 * no-inline-wait warm rule. An `explicitQuery` touch waits the window
+	 * out too.
+	 */
+	waitOutProgressBeginWindow?: boolean;
 	/**
 	 * #799: which `warmupOverride` attempt this touch is (1 = the first
 	 * round trip against a cold server, 2 = `ensureWarmForSweep`'s single
@@ -1137,10 +1156,10 @@ const WORKSPACE_DIAGNOSTICS_CONCURRENCY = 8;
 // original #608 bug pre-opened lazily one file at a time with a full
 // diagnostics wait in between, which is what defeated the debounce), while no
 // single burst ever exceeds this width regardless of total group size.
-const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = (() => {
-	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PREOPEN_CHUNK);
-	return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : 8;
-})();
+const WORKSPACE_SWEEP_PREOPEN_CHUNK_SIZE = positiveIntEnv(
+	"PI_LENS_LSP_WORKSPACE_PREOPEN_CHUNK",
+	8,
+);
 
 // #584: opengrep has no `workspace/diagnostic` pull support (push-only,
 // docs/servercapabilities.md) and `reopenOnResync: true` (wait-policy/strategies.ts)
@@ -1166,10 +1185,11 @@ const WORKSPACE_SWEEP_EXCLUDED_SERVER_IDS: ReadonlySet<string> = new Set([
 // edits), and the workspace sweep. Bounding it here degrades a wedged server to
 // "no fresh diagnostics" instead of hanging the edit, for ALL callers.
 function notifyWriteBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 2000;
+	return positiveIntEnv(
+		"PI_LENS_LSP_NOTIFY_BUDGET_MS",
+		2000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // #2239: the SAME effective per-server wait floor `getClientForFile` uses to
@@ -1212,10 +1232,11 @@ const NOTIFY_WEDGED_EWMA_MULTIPLIER = 2;
 const NOTIFY_WEDGED_CAP_MS = 60_000;
 
 function notifyWedgedCapMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: NOTIFY_WEDGED_CAP_MS;
+	return positiveIntEnv(
+		"PI_LENS_LSP_NOTIFY_WEDGED_CAP_MS",
+		NOTIFY_WEDGED_CAP_MS,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // #2358: how long the CPU-liveness discriminator watches the server between
@@ -1223,8 +1244,7 @@ function notifyWedgedCapMs(): number {
 // on a server whose write is already past its patience window — never on the
 // per-edit hot path.
 function notifyStallCpuSampleMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS);
-	return Number.isFinite(raw) && raw > 0 ? raw : 1200;
+	return positiveIntEnv("PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS", 1200);
 }
 
 // A server burning more than this percent of one core across the sample
@@ -1261,10 +1281,11 @@ export type NotifyStallDemotionReason =
 // than a per-file wait — it's a single request but scans the whole program —
 // yet bounded so a hung server still falls back to the per-file path.
 function workspacePullBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PULL_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 30_000;
+	return positiveIntEnv(
+		"PI_LENS_LSP_WORKSPACE_PULL_MS",
+		30_000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 // Hard cap on the workspace-diagnostics walk. Even though this is an explicit,
@@ -1274,13 +1295,10 @@ function workspacePullBudgetMs(): number {
 const DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES = 5000;
 
 function getMaxWorkspaceDiagnosticFiles(): number {
-	const override = Number.parseInt(
-		process.env.PI_LENS_LSP_WORKSPACE_MAX_FILES ?? "",
-		10,
+	return positiveIntEnv(
+		"PI_LENS_LSP_WORKSPACE_MAX_FILES",
+		DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES,
 	);
-	return Number.isFinite(override) && override > 0
-		? override
-		: DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES;
 }
 
 /**
@@ -3065,9 +3083,9 @@ export class LSPService {
 		 */
 		trustRefusedServerIds?: Set<string>,
 		/**
-		 * #6161: receives the served client's acquisition outcome, so a touch
-		 * that JOINED a spawn an earlier touch started can tell that apart from
-		 * a spawn it started itself (`cold-spawn-joined` vs `cold-spawn`).
+		 * Receives the served client's acquisition outcome, so a touch can tell
+		 * a spawn it started itself (`cold-spawn`, #6172) from one that joined a
+		 * spawn an earlier touch started (`cold-spawn-joined`, #6161).
 		 */
 		onAcquisitionOutcome?: (
 			serverId: string,
@@ -3734,6 +3752,10 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				/** CR Jh: the entry was answered while deferred-check progress was active. */
+				progressActive?: boolean;
+				/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
+				publishPending?: boolean;
 				/** The client was removed by notify-stall teardown and may be replaced. */
 				notifyStallDemoted?: boolean;
 				/** When the demoted client generation was removed. */
@@ -3746,6 +3768,8 @@ export class LSPService {
 			{
 				diags: import("./client.js").LSPDiagnostic[];
 				publishedAt?: number;
+				progressActive?: boolean;
+				publishPending?: boolean;
 				notifyStallDemoted?: boolean;
 				demotedAt?: number;
 			}
@@ -3783,6 +3807,11 @@ export class LSPService {
 			out.set(server.id, {
 				diags: unattributed ? [] : (entry?.diags ?? []),
 				publishedAt: unattributed ? undefined : entry?.ts,
+				// CR: an empty entry under active progress is the provisional
+				// native pull, not the deferred check's completion.
+				progressActive: client.hasActiveProgress?.() === true,
+				// #6094 r13 (Db3): the stored answer is about to be replaced.
+				publishPending: client.hasPendingPublication?.(filePath) === true,
 			});
 		}
 		return out;
@@ -4696,18 +4725,23 @@ export class LSPService {
 				coldAuxiliaryServerIds.add(serverId);
 			}
 		};
+		// #6172: primaries THIS touch spawned itself (`cold-spawn`). Only these
+		// get the racing tsserver sync confirm's extended cold-start deadline
+		// below; a joined or warm client keeps the push budget.
+		const spawnedByThisTouchServerIds = new Set<string>();
 		// #6161 bullet 2: primaries whose spawn an earlier touch (the tool_call
 		// auto-touch) started and this touch merely joined. Their initialize
 		// predates this touch, so the wait clock — which starts after the
 		// notify, post-initialize — sees warm publish latency, and the cold
-		// start is not charged to this touch's silence verdict. A spawn this
-		// touch started itself (`cold-spawn`) is not in this set.
+		// start is not charged to this touch's silence verdict.
 		const joinedSpawnServerIds = new Set<string>();
-		const noteJoinedSpawn = (
+		const noteAcquisitionOutcome = (
 			serverId: string,
 			outcome: LSPClientAcquisitionOutcome,
 		): void => {
-			if (outcome === "cold-spawn-joined") joinedSpawnServerIds.add(serverId);
+			if (outcome === "cold-spawn") spawnedByThisTouchServerIds.add(serverId);
+			else if (outcome === "cold-spawn-joined")
+				joinedSpawnServerIds.add(serverId);
 		};
 		let spawned: SpawnedServer[];
 		let serverCountAttempted: number;
@@ -4734,7 +4768,7 @@ export class LSPService {
 					resolvedPrimaryRoots,
 					waitSkipReasons,
 					trustRefusedServerIds,
-					noteJoinedSpawn,
+					noteAcquisitionOutcome,
 				),
 				this.getAuxiliaryClientsForFile(
 					filePath,
@@ -4771,7 +4805,7 @@ export class LSPService {
 				resolvedPrimaryRoots,
 				waitSkipReasons,
 				trustRefusedServerIds,
-				noteJoinedSpawn,
+				noteAcquisitionOutcome,
 			);
 			spawned = entry ? [entry] : [];
 			serverCountAttempted =
@@ -4910,6 +4944,10 @@ export class LSPService {
 					durationMs: Date.now() - startedAt,
 					metadata: {
 						serverCountReady: spawned.length,
+						// #6172: name the servers this touch waited on, as the
+						// `lsp_diagnostics_timeout` row does, so per-server touch
+						// latency is readable from the field log.
+						serverIds: spawned.map((e) => e.info.id),
 						clientScope,
 						diagnosticsMode,
 						source,
@@ -6374,10 +6412,26 @@ export class LSPService {
 								await withBudget(primaryPhase, readTsserverSyncGraceMs());
 								// Bounded by the raced primary's own budget (the touch takes no
 								// longer than it would have waited) and the hook's or the
-								// caller's reply deadline.
-								const primaryDeadlineAt =
-									waitArmedAt +
+								// caller's reply deadline. #6172: when THIS touch spawned the
+								// primary, a cold tsserver program build cannot answer inside
+								// that push budget (field: 1,000 ms timeout, then the
+								// end-of-wait retry confirmed at 1.6-3.7 s), so the race runs
+								// to its measured bound (the typescript row's
+								// `coldSpawnSyncConfirmMs`); the push wait still lapses at its
+								// own budget. Warm and joined touches keep the
+								// budget-to-budget bound above.
+								const primaryBudgetMs =
 									perServerWaitTimeouts[spawned.indexOf(primaryEntries[0]!)]!;
+								const coldSyncBoundMs = spawnedByThisTouchServerIds.has(
+									primaryClient.serverId,
+								)
+									? getStrategy(
+											primaryClient.serverId,
+											primaryClient.getLaunchVariant?.(),
+										).coldSpawnSyncConfirmMs
+									: undefined;
+								const primaryDeadlineAt =
+									waitArmedAt + Math.max(primaryBudgetMs, coldSyncBoundMs ?? 0);
 								const answer =
 									touchAbortSignal?.aborted === true
 										? undefined
@@ -7226,6 +7280,62 @@ export class LSPService {
 				}
 			}
 
+			// #6094 r4/r5: a diagnostic query (`explicitQuery`, or
+			// `waitOutProgressBeginWindow` on a route that must not take the
+			// #5306 floor) asked for an answer inside the caller's own wait
+			// budget, so it waits out the remainder of a trait primary's
+			// progress-begin window (bounded by what is left of that budget)
+			// before the merge below reads the caches. The pipeline touch keeps
+			// the no-inline-wait rule.
+			// #6094 r13 (R13-WIN): the wait sits HERE, before the one-tick
+			// merge snapshot (#1586, #5040, #6015), and ends on the first
+			// stored finding, so a check that publishes inside the window is
+			// the touch's answer. It slept blind after the merge before, and
+			// the tool printed "confirmed clean" with the error stored. An
+			// empty publication does not end it (the r3 grace rule reads an
+			// empty answer inside the window as unsettled); progress begun in
+			// the window reads inconclusive through the active-token arm of the
+			// verdict, a receipt still in the quiet window at the exit through
+			// its pending-publication arm, and an expired window settles clean
+			// instead of timing the query out.
+			if (
+				options.explicitQuery === true ||
+				options.waitOutProgressBeginWindow === true
+			) {
+				// #6174 CR FS: the caller's budget runs from the touch start, so
+				// the window wait gets only what the pull and the earlier waits
+				// left of it. One deadline for every primary, never a fresh
+				// `maxClientWaitMs` per wait.
+				const budgetEndsAt =
+					options.maxClientWaitMs !== undefined
+						? startedAt + options.maxClientWaitMs
+						: Infinity;
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					const strategy = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					);
+					const grace = strategy.progressBeginGraceMs;
+					if (grace === undefined || strategy.workDoneProgress !== true)
+						continue;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					if (changedAtMs === undefined) continue;
+					const stored = entry.client.waitForStoredFindings?.(
+						filePath,
+						Math.min(changedAtMs + grace, budgetEndsAt),
+					);
+					// CR fW: Escape ends this wait, not the window expiry
+					// (`untilAborted`, the file's abort-aware race). The primitive
+					// returns at once when the cache already holds a finding or
+					// the deadline has passed.
+					if (stored) await untilAborted(stored, touchAbortSignal);
+					if (touchAbortSignal?.aborted === true) break;
+				}
+			}
+
 			// #1586: THE coverage evaluation, taken ONCE, here — the last statement before
 			// the merge, with no `await` between it and the drop it authorizes. Everything
 			// that shares the merge's consequences reads this frozen set and never asks
@@ -7542,7 +7652,67 @@ export class LSPService {
 			// confirmation as proof of coverage still fails closed. What it no longer does
 			// is throw away the primary's answer, which is the #533 honesty doctrine
 			// cutting both ways.
+			// #6094: a primary whose strategy declares `workDoneProgress` and
+			// whose client still holds an active progress token has answered
+			// only its native half (rust-analyzer's pull is empty while
+			// flycheck runs): the empty answer is not settled, so the touch
+			// is inconclusive (`server-progress`), never clean — and it
+			// returns now, at the pull answer, not at progress end (no extra
+			// wait on a clean edit). Every empty answer from such a trait
+			// primary also marks its pending pair, because progress can begin
+			// after this verdict (the measured #6094 order); the one drain
+			// and the commit-gate absorb retire it when the check's publish
+			// lands. A finding present means the answer speaks; no mark.
+			const progressPrimaryServerIds = spawned
+				.filter((entry) => {
+					if (isAuxiliary(entry.info)) return false;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						return false;
+					if (entry.client.hasActiveProgress?.() === true) return true;
+					// #6094 r13 (state table P3): the check published and ended
+					// its progress, but the client has not stored the publish yet
+					// (rust: 150 ms quiet window); the empty answer read here is
+					// the earlier pull, not the check's. Trait-gated in the client.
+					if (entry.client.hasPendingPublication?.(filePath) === true)
+						return true;
+					// #6094 r3: the warm order — the pull answered before the
+					// server's checking work even began. Inside the trait's
+					// measured begin window since this document's bytes last
+					// changed on the server, an empty answer is unsettled
+					// (the work may still begin); a completed progress cycle
+					// whose answer is stamped at/after its begin settles it.
+					const grace = getStrategy(
+						entry.info.id,
+						entry.client.getLaunchVariant?.(),
+					).progressBeginGraceMs;
+					if (grace === undefined) return false;
+					const changedAtMs =
+						entry.client.getDocumentChangedAtMs?.(filePath) ??
+						entry.client.getSentContent?.(filePath)?.changedAtMs;
+					return changedAtMs !== undefined && Date.now() - changedAtMs < grace;
+				})
+				.map((entry) => entry.info.id);
+			if (options.collectDiagnostics === true) {
+				for (const entry of spawned) {
+					if (isAuxiliary(entry.info)) continue;
+					if (
+						!getStrategy(entry.info.id, entry.client.getLaunchVariant?.())
+							.workDoneProgress
+					)
+						continue;
+					if ((entry.client.getDiagnostics?.(filePath)?.length ?? 0) > 0)
+						continue;
+					markPendingLatePrimaryCoverage(
+						filePath,
+						[entry.info.id],
+						startedAt,
+						captureAuxPublicationBacklog(entry.client, filePath),
+						options.sessionId,
+					);
+				}
+			}
 			const verdict = resolveTouchVerdict({
+				progressServerIds: progressPrimaryServerIds,
 				unavailablePrimaryServerIds,
 				disabledPrimaryServerIds: unanswered.disabledServerIds,
 				primaryUnavailableCause: unanswered.cause,
@@ -7982,6 +8152,10 @@ export class LSPService {
 				durationMs: Date.now() - startedAt,
 				metadata: {
 					serverCountReady: spawned.length,
+					// #6172: name the servers this touch waited on, as the
+					// `lsp_diagnostics_timeout` row does, so per-server touch
+					// latency is readable from the field log.
+					serverIds: spawned.map((e) => e.info.id),
 					clientScope,
 					diagnosticsMode,
 					source,
@@ -10084,12 +10258,11 @@ export class LSPService {
 		// diagnostic wait is bounded, but client acquisition here is not) — the root
 		// of an observed multi-hour hang. Budget each file so the worker always
 		// returns to the loop (and its abort check). Env-tunable.
-		const perFileMs = (() => {
-			const raw = Number(process.env.PI_LENS_LSP_WORKSPACE_PER_FILE_MS);
-			return Number.isFinite(raw) && raw > 0
-				? Math.min(raw, MAX_TIMER_DELAY_MS)
-				: 15_000;
-		})();
+		const perFileMs = positiveIntEnv(
+			"PI_LENS_LSP_WORKSPACE_PER_FILE_MS",
+			15_000,
+			MAX_TIMER_DELAY_MS,
+		);
 		const results: LSPWorkspaceDiagnosticResult[] = [];
 		let completed = 0;
 		let timedOutFiles = 0;

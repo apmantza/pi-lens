@@ -19,11 +19,12 @@ name: install-smoke
 #            (`get_commands` lists its lens-* commands; `extension_error` would
 #            fire on failure). Also model-free.
 #
-# - npm-strict: the release-blocking npm cell (#1185). Packs the current repo and
-#            installs the tarball through the PINNED npm under
-#            --strict-allow-scripts into a root modelled on pi's generated one,
-#            then runs the selftest with NO soft allowance and runs the ast-grep
-#            executable.
+# - install-cells: calls install-cells.yml, the strict cells release.yml also
+#            runs before it tags (#1185, #6189, #6193): `npm-strict` installs
+#            the packed tarball through the PINNED npm under
+#            --strict-allow-scripts, and `git-install` clones the head and
+#            installs it under npm, Bun and pnpm as pi's `git:` install does,
+#            ending in pi loading the clone.
 #
 # - scope / lsp-handshake: the deep pull-request run (#4291). `scope` reads the PR's
 #            changed files through scripts/ci-changed-files.mjs and says whether
@@ -119,7 +120,41 @@ on:
       # Review F3: invoked directly as its own step now (T2 restructure),
       # not just transitively through the `prepare` lifecycle script.
       - "scripts/download-grammars.js"
+      # #6189: the git-install cells. The verdict script and the file pnpm 11
+      # reads its approved builds from decide whether they pass, so an edit to
+      # either must run them before merge, not only on master.
+      - "scripts/git-install-smoke.mjs"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/install-smoke.yml"
+      - ".github/workflows/install-cells.yml"
+      # #6193: the rest of INSTALL_PATHS (scripts/ci-changed-files.mjs). A Bun
+      # git install died in the root `prepare` (build-dist-tsc.mjs refused Bun)
+      # while no PR touching that chain started this workflow, so the cells that
+      # judge it never ran before merge. Every install surface but ci.yml, which
+      # holds `Install test` and runs on every PR anyway; tests/config/
+      # pr-smoke-paths.test.ts pins the difference. About 2 of 313 merges in the
+      # 30 days to 2026-12-15 touched only these.
+      - "bin/**"
+      - "tsconfig.build.json"
+      - "tsconfig.dist.json"
+      - "scripts/build-dist-tsc.mjs"
+      - "scripts/lib/exec-isolation.mjs"
+      - "scripts/lib/process-scan.mjs"
+      - "scripts/grammars.lock.json"
+      - "scripts/setup-git-hooks.mjs"
+      - "scripts/stamp-package-lock.mjs"
+      - "scripts/warm-loader-cache.mjs"
+      - "scripts/lib/warm-loader-cache.mjs"
+      - "scripts/strip-dev-deps-for-pack.mjs"
+      - "scripts/analyze-pi-lens-logs.mjs"
+      - "scripts/lib/is-main-module.mjs"
+      - "scripts/lib/scratch-home-env.mjs"
+      - "scripts/lib/skills-predicate.mjs"
+      - "scripts/check-extensions.mjs"
+      - "scripts/check-prod-install-shape.mjs"
+      - "scripts/supply-host-provided-deps.mjs"
+      - "scripts/lib/host-provided-deps.mjs"
+      - "scripts/assert-evaluated.mjs"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
   # mise-repro -- because the lane a change edits must be a lane some
@@ -345,119 +380,20 @@ jobs:
           echo "running: bun $SELFTEST"
           bun "$SELFTEST" --allow-soft
 
-  # #1185: the release-blocking STRICT npm cell. The `smoke` cells above soft-
-  # allow what pnpm/bun block (`--allow-soft`) and the npm cell installs through
-  # the runner's bundled npm, which neither enforces nor even knows
-  # `allowScripts`. This job packs the current repo and installs the tarball
-  # through the PINNED npm under --strict-allow-scripts, with no soft allowance
-  # for a required artifact, so a lifecycle script the policy does not decide
-  # (or a required native asset that did not materialize) fails here.
-  #
-  # npm's root-policy semantics decide the fixture: `allowScripts` is read from
-  # the install ROOT's package.json, never from an installed dependency's. pi
-  # installs `npm:pi-lens` into a generated root, `{"name":"pi-extensions",
-  # "private":true}` (`PackageManager#ensureNpmProject`), with `npm install
-  # <spec> --prefix <root> --legacy-peer-deps --no-audit --no-fund`
-  # (`getNpmInstallArgs`), and writes
-  # no `allowScripts` there. The first step pins that consequence: strict
-  # install into pi's unmodified root FAILS CLOSED on @ast-grep/cli. The second
-  # installs into a root that carries pi-lens's own declared approvals, which is
-  # what pi's installer would have to materialize; that gap is an upstream pi
-  # follow-up (named in #1185), not something this repo can fix.
-  #
-  # The `file:<tarball>: false` entry is a fixture artifact: npm treats the
-  # `prepare` of a tarball-installed dependency as an unreviewed script, which a
-  # registry install (what users get) never runs.
-  npm-strict:
-    name: npm strict lifecycle policy · packed tarball
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
-    # master history to measure yet; the 10 min floor is the repo minimum.
-    # Local probe of the same sequence: install 8 s, pack and installs under 60 s.
-    timeout-minutes: 10
+  # #6189, #6193: the strict install cells (`git install · npm|bun|pnpm
+  # (strict)` and `npm strict lifecycle policy · packed tarball`) live in the
+  # reusable install-cells.yml, which release.yml also calls on the release
+  # commit before it tags. Same trigger as `smoke`: a pull request runs them
+  # when its diff touches an install path (this file included), every other
+  # event runs them. GitHub names the checks `install-cells / <job name>`.
+  install-cells:
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      - name: Build + pack the current repo (pinned npm, strict policy)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          test "$(npx -y "npm@${npm_pin}" --version)" = "${npm_pin}"
-          # OUR OWN install: `prepare` (dist build + grammar download) must run
-          # for the pack below, and strict mode must still accept it.
-          npx -y "npm@${npm_pin}" ci --strict-allow-scripts --no-audit --no-fund
-          TARBALL="$(npx -y "npm@${npm_pin}" pack --silent | tail -1)"
-          echo "TARBALL=$PWD/$TARBALL" >> "$GITHUB_ENV"
-
-      - name: Strict install into pi's unmodified root fails closed
-        shell: bash
-        run: |
-          set -uxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          ROOT="$RUNNER_TEMP/pi-extensions-unapproved"
-          mkdir -p "$ROOT"
-          printf '{"name":"pi-extensions","private":true}\n' > "$ROOT/package.json"
-          # `shell: bash` runs with -e, so capture the expected failure explicitly.
-          STATUS=0
-          OUT="$(npx -y "npm@${npm_pin}" install "$TARBALL" --prefix "$ROOT" --legacy-peer-deps --strict-allow-scripts --no-audit --no-fund 2>&1)" || STATUS=$?
-          echo "$OUT"
-          test "$STATUS" -ne 0 || { echo "::error::strict install into a root with no allowScripts policy succeeded"; exit 1; }
-          grep -q "ESTRICTALLOWSCRIPTS" <<<"$OUT" || { echo "::error::strict install failed, but not with ESTRICTALLOWSCRIPTS"; exit 1; }
-          grep -q "@ast-grep/cli@" <<<"$OUT" || { echo "::error::the strict failure does not name @ast-grep/cli"; exit 1; }
-
-      - name: Install the tarball under strict policy (root carries the declared approvals)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          ROOT="$RUNNER_TEMP/pi-extensions"
-          mkdir -p "$ROOT"
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const fs = require("node:fs");
-            const tarball = process.env.TARBALL;
-            const shipped = JSON.parse(
-              execFileSync("tar", ["xzOf", tarball, "package/package.json"], { encoding: "utf8" }),
-            );
-            const root = {
-              name: "pi-extensions",
-              private: true,
-              allowScripts: { ...shipped.allowScripts, ["file:" + tarball]: false },
-            };
-            fs.writeFileSync(process.argv[1], JSON.stringify(root, null, 2));
-          ' "$ROOT/package.json"
-          npx -y "npm@${npm_pin}" install "$TARBALL" --prefix "$ROOT" --legacy-peer-deps --strict-allow-scripts --no-audit --no-fund
-
-      # No --allow-soft: a missing ast-grep binary or core grammar is a hard
-      # failure here, which is the point of this cell.
-      - name: Selftest the installed tarball (no soft allowances)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          node "$RUNNER_TEMP/pi-extensions/node_modules/pi-lens/scripts/install-selftest.mjs"
-
-      # The selftest line for a tool that is not a dependency of the install is
-      # a PASS ("skipped"), so the executable is asserted here as well, against
-      # the exact version the tarball pins.
-      - name: Positively verify the ast-grep executable
-        shell: bash
-        run: |
-          set -euxo pipefail
-          ROOT="$RUNNER_TEMP/pi-extensions"
-          pinned="$(node -p "require('$ROOT/node_modules/pi-lens/package.json').dependencies['@ast-grep/cli']")"
-          test "$("$ROOT/node_modules/.bin/ast-grep" --version)" = "ast-grep ${pinned}"
+    uses: ./.github/workflows/install-cells.yml
+    with:
+      ref: ${{ github.sha }}
 
   # Faithful end-to-end: install pi the way users do, then `pi install npm:pi-lens`
   # through pi's own installer + npmCommand, and positively confirm it loaded via

@@ -14,9 +14,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, findingsResult } from "../types.js";
+import {
+	cleanResult,
+	faultSkip,
+	findingsResult,
+	hasEntries,
+} from "../types.js";
+import { EMPTY_REPORT, type ReportAnswer } from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 import {
 	type AvailabilityCause,
@@ -271,8 +277,8 @@ async function resolvePowerShellCmd(
 	psCmd = null;
 	const verdict = transient ??
 		rejected ?? {
-			outcome: "missing" as AvailabilityOutcome,
-			cause: "not-found" as AvailabilityCause,
+			outcome: "missing" as const,
+			cause: "not-found" as const,
 		};
 	notePsDecision(psCmdLatch, "powershell", searchBudgetMs, {
 		available: false,
@@ -367,28 +373,29 @@ async function checkModuleAvailable(
 }
 
 /**
- * `null` means "unreadable" (#1598): empty stdout, or stdout that fails to
- * parse as JSON. `PS_SCRIPT` always writes either the literal `[]` marker or
- * a `ConvertTo-Json` array/object on a genuine run, so anything else on an
- * exit-0 run is not a clean-file answer -- it is a lost or truncated write
- * between the child and us. The caller must not read `null` the same way it
- * reads a real `[]`.
+ * `null` means "unreadable" (#1598): empty stdout, or stdout that is no
+ * `PS_SCRIPT` report. `PS_SCRIPT` writes either the literal `[]` marker or a
+ * `ConvertTo-Json` object or array of objects, each carrying the `RuleName`
+ * and `Severity` strings its `Select-Object` names. Anything else on an exit-0
+ * run is not a clean-file answer: a lost or truncated write between the child
+ * and us, or JSON of another shape (`{}`, `123`, `[1]`, #6205 F19).
  */
-function parsePSAnalyzerOutput(
+export function parsePSAnalyzerOutput(
 	raw: string,
 	filePath: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
-	if (trimmed === "[]") return [];
-	let parsed: PSAnalyzerResult | PSAnalyzerResult[];
+	if (trimmed === "[]") return EMPTY_REPORT;
+	let parsed: unknown;
 	try {
-		parsed = JSON.parse(trimmed);
+		parsed = JSON.parse(trimmed) as unknown;
 	} catch {
 		return null;
 	}
-	const items = Array.isArray(parsed) ? parsed : [parsed];
-	return items
+	const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
+	if (!hasEntries(items) || !items.every(isPSAnalyzerResult)) return null;
+	const diagnostics = (items as PSAnalyzerResult[])
 		.filter((item) => item.Message && item.Line)
 		.map((item) => {
 			const sev = (item.Severity ?? "Warning").toLowerCase();
@@ -412,6 +419,16 @@ function parsePSAnalyzerOutput(
 				fixable: false,
 			};
 		});
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+}
+
+/** One `PS_SCRIPT` record: an object with the two strings it always selects. */
+function isPSAnalyzerResult(item: unknown): boolean {
+	if (typeof item !== "object" || item === null) return false;
+	const fields = item as Record<string, unknown>;
+	return (
+		typeof fields.RuleName === "string" && typeof fields.Severity === "string"
+	);
 }
 
 const psScriptAnalyzerRunner: RunnerDefinition = {
@@ -420,7 +437,7 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// #6130 R3b: ONE wall deadline for the whole serial availability
 		// search (pwsh, then powershell, then the module probe), drawn once
 		// and passed down through safe-spawn's `deadlineAt` — the dart-analyze
@@ -599,12 +616,10 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 				return faultSkip("report-missing");
 			}
 
-			if (diagnostics.length === 0) {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			}
+			if (diagnostics === EMPTY_REPORT) return cleanResult();
 
 			const hasErrors = diagnostics.some((d) => d.severity === "error");
-			return findingsResult(diagnostics, {
+			return findingsResult([...diagnostics], {
 				status: hasErrors ? "failed" : "succeeded",
 				semantic: hasErrors ? "blocking" : "warning",
 			});

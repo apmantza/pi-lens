@@ -2,11 +2,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	_resetAgentNudgeForTests,
 	consumeAgentNudge,
-	isAgentNudgeEnabled,
 	noteAuthoritativeContentAttachment,
 	recordCrossProcessTouches,
 	wireAgentNudgeSubscriber,
 } from "../../clients/agent-nudge.js";
+import { isAgentNudgeEnabled } from "../../clients/env-utils.js";
 import { createReadGuard, type ReadRecord } from "../../clients/read-guard.js";
 import { logReadGuardEvent } from "../../clients/read-guard-logger.js";
 

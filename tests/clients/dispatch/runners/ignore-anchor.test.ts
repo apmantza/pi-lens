@@ -35,7 +35,7 @@ import {
 	phpstanConfigMayExclude,
 } from "../../../../clients/dispatch/runners/phpstan.js";
 import yaml from "../../../../clients/deps/js-yaml.js";
-import type { RunnerResult } from "../../../../clients/dispatch/types.js";
+import { cleanResult } from "../../../../clients/dispatch/types.js";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { setProjectTrustState } from "../../../../clients/project-trust.js";
 import { setupTestEnvironment } from "../../test-utils.js";
@@ -580,11 +580,7 @@ describe("markUnanchored", () => {
 		const summary = await ledger();
 		const { markUnanchored: mark } =
 			await import("../../../../clients/dispatch/runners/utils/ignore-anchor.js");
-		const clean: RunnerResult = {
-			status: "succeeded",
-			diagnostics: [],
-			semantic: "none",
-		};
+		const clean = cleanResult();
 		expect(mark("detekt", "an ignore it cannot anchor", clean)).toMatchObject({
 			status: "succeeded",
 			inconclusive: true,

@@ -3,7 +3,11 @@
  * Keep these values in one place so behavior is consistent and easy to tune.
  */
 
-import { MAX_TIMER_DELAY_MS, toPositiveFinite } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+	toPositiveFinite,
+} from "./env-utils.js";
 import { loadPiLensGlobalConfig } from "./lens-config.js";
 
 let _runnerTimeoutFloorCache: number | undefined;
@@ -34,8 +38,11 @@ export function getRunnerTimeoutFloorMs(): number {
 	if (_runnerTimeoutFloorCache !== undefined) return _runnerTimeoutFloorCache;
 	const config = loadPiLensGlobalConfig();
 	const configFloor = toPositiveFinite(config?.dispatch?.runnerTimeoutFloorMs);
-	const envFloor = toPositiveFinite(
-		process.env.PI_LENS_RUNNER_TIMEOUT_FLOOR_MS,
+	const envFloor = positiveIntEnv(
+		"PI_LENS_RUNNER_TIMEOUT_FLOOR_MS",
+		0,
+		MAX_TIMER_DELAY_MS,
+		"max",
 	);
 	// Capped at the timer ceiling: the floor raises a runner's spawn timeout, and
 	// Node arms a longer delay as 1 ms (#4907).

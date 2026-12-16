@@ -12,7 +12,7 @@ import {
 	describeInstallAttempt,
 	logAvailabilityDecision,
 } from "../dispatch/runners/utils/availability-policy.js";
-import { isLspInstallDisabled } from "../env-utils.js";
+import { isLspInstallDisabled, positiveIntEnv } from "../env-utils.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import {
 	createGenerationSource,
@@ -62,10 +62,7 @@ export function canInstall(allowInstall?: boolean): boolean {
 
 const DIRECT_LSP_NEGATIVE_TTL_MS = Math.max(
 	30_000,
-	Number.parseInt(
-		process.env.PI_LENS_DIRECT_LSP_NEGATIVE_TTL_MS ?? "600000",
-		10,
-	) || 600_000,
+	positiveIntEnv("PI_LENS_DIRECT_LSP_NEGATIVE_TTL_MS", 600_000),
 );
 
 const directLspCommandUnavailableUntil = new Map<string, number>();

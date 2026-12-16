@@ -62,7 +62,7 @@ import {
 	recordDegradation,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { toPositiveFinite } from "./env-utils.js";
+import { positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import { compareOrdinal } from "./string-utils.js";
 
@@ -216,8 +216,8 @@ function resolveProviderCacheTtl(previousCacheWrite1h: number | undefined): {
 	ms: number;
 	basis: CacheTtlBasis;
 } {
-	const override = toPositiveFinite(process.env[PROVIDER_CACHE_TTL_ENV]);
-	if (override > 0) return { ms: override, basis: "env-override" };
+	const override = positiveIntEnv(PROVIDER_CACHE_TTL_ENV, undefined);
+	if (override !== undefined) return { ms: override, basis: "env-override" };
 	if (previousCacheWrite1h !== undefined && previousCacheWrite1h > 0) {
 		return { ms: PROVIDER_CACHE_TTL_MS_1H, basis: "inferred-1h" };
 	}

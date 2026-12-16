@@ -17,8 +17,13 @@ import {
 	incrementDegradationCount,
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
-import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "./env-utils.js";
 import { createFileTime, type FileTime } from "./file-time.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { hashContentBytes, hashFileBytes } from "./content-stamp.js";
 import { normalizeEphemeralMapKey, normalizeFilePath } from "./path-utils.js";
 import {
@@ -247,12 +252,9 @@ const DEFAULT_CONFIG: ReadGuardConfig = {
 };
 
 /** Avoid hashing very large reads in the hot path. */
-const READ_HASH_MAX_LINES = Math.max(
-	0,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_HASH_MAX_LINES ?? "3000",
-		10,
-	) || 3000,
+const READ_HASH_MAX_LINES = positiveIntEnv(
+	"PI_LENS_READ_GUARD_HASH_MAX_LINES",
+	3000,
 );
 
 /**
@@ -592,30 +594,27 @@ const currentContentMatchesBinding = _currentContentMatchesBindingForTests;
 // widens with edits already applied to the file (accumulated line drift) —
 // floor + per-edit growth, capped — the analog of pi-hashline-readmap's
 // edits-scaled relocation window.
-const RELOCATION_WINDOW_MIN = Math.max(
-	1,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_MIN ?? "40",
-		10,
-	) || 40,
+const RELOCATION_WINDOW_MIN = positiveIntEnv(
+	"PI_LENS_READ_GUARD_RELOCATION_WINDOW_MIN",
+	40,
 );
-const RELOCATION_WINDOW_PER_EDIT = Math.max(
-	0,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_PER_EDIT ?? "20",
-		10,
-	) || 20,
+// Zero is a value here: no per-edit growth, a fixed window at the floor.
+const RELOCATION_WINDOW_PER_EDIT = nonNegativeIntEnv(
+	"PI_LENS_READ_GUARD_RELOCATION_WINDOW_PER_EDIT",
+	20,
 );
 const RELOCATION_WINDOW_MAX = Math.max(
 	RELOCATION_WINDOW_MIN,
-	Number.parseInt(
-		process.env.PI_LENS_READ_GUARD_RELOCATION_WINDOW_MAX ?? "400",
-		10,
-	) || 400,
+	positiveIntEnv("PI_LENS_READ_GUARD_RELOCATION_WINDOW_MAX", 400),
 );
 
-function splitLines(text: string): string[] {
-	return text.split(/\r?\n/);
+/**
+ * The file's lines in the owner's fold space (#6167): a line ends at LF, CRLF
+ * or a lone CR, the same text `normalizeToLF` hands the touched-line math, so
+ * a recorded read, a line total and a touched line are numbered alike.
+ */
+export function splitLines(text: string): string[] {
+	return normalizeToLF(text).split("\n");
 }
 
 /** The file's lines now; none when it cannot be read, so no hash matches. */
@@ -628,22 +627,24 @@ function readLinesOrNone(filePath: string): string[] {
 	}
 }
 
-/** `splitLines` semantics, but without scanning/allocating beyond `maxLines`. */
+/**
+ * `splitLines` semantics for the first `maxLines` lines. The whole text is
+ * folded first; only the split stops early.
+ */
 function splitLinesThrough(text: string, maxLines: number): string[] {
 	if (maxLines <= 0) return [];
+	const folded = normalizeToLF(text);
 	const lines: string[] = [];
 	let start = 0;
 	while (lines.length < maxLines) {
-		const newline = text.indexOf("\n", start);
+		const newline = folded.indexOf("\n", start);
 		if (newline === -1) {
-			lines.push(text.slice(start));
+			lines.push(folded.slice(start));
 			break;
 		}
-		const end =
-			newline > start && text[newline - 1] === "\r" ? newline - 1 : newline;
-		lines.push(text.slice(start, end));
+		lines.push(folded.slice(start, newline));
 		start = newline + 1;
-		if (start === text.length && lines.length < maxLines) {
+		if (start === folded.length && lines.length < maxLines) {
 			lines.push("");
 			break;
 		}
@@ -710,6 +711,13 @@ function hashLines(
 const SCAN_CHUNK_BYTES = 64 * 1024;
 
 /**
+ * The two terminator bytes {@link scanFileLines} breaks lines at. Neither
+ * occurs inside a UTF-8 multi-byte sequence, so a break never splits one.
+ */
+const LF_BYTE = 0x0a;
+const CR_BYTE = 0x0d;
+
+/**
  * #1649: the byte gate, checked on the open file before any byte is read.
  * Past V8's string limit the `readFileSync(path, "utf-8")` this scan replaced
  * threw (`ERR_STRING_TOO_LONG`, or `ERR_FS_FILE_TOO_LARGE` past 2 GiB), so
@@ -732,8 +740,8 @@ function hashedWindow(
 /** One pass of {@link scanFileLines}. */
 export interface FileLineScan {
 	/**
-	 * `text.split(/\r?\n/).length` of the file's UTF-8 text (1 for an empty
-	 * file). Undefined when the scan was asked not to count.
+	 * `normalizeToLF(text).split("\n").length` of the file's UTF-8 text (1 for
+	 * an empty file). Undefined when the scan was asked not to count.
 	 */
 	readonly totalLines: number | undefined;
 	/**
@@ -752,11 +760,12 @@ export interface FileLineScan {
  * line count and the text of the lines `ranges` will hash; no other line is
  * decoded or kept. The file is read in {@link SCAN_CHUNK_BYTES} chunks after
  * the {@link SCAN_MAX_BYTES} gate on its size, and `count: false` stops at the
- * end of the last range. Lines end at `\n`, so the count and the hashes are
- * those of `split(/\r?\n/)` over the decoded text: byte 0x0A never occurs
- * inside a UTF-8 sequence, so a line decoded alone is the text the whole-file
- * decode gave it. Undefined when the file cannot be read (a directory
- * included) or is over the gate.
+ * end of the last range. Lines end at LF, CRLF or a lone CR (#6167), so the
+ * count and the hashes are those of `normalizeToLF(text).split("\n")` over the
+ * decoded text: bytes 0x0A and 0x0D never occur inside a UTF-8 sequence, so a
+ * line decoded alone is the text the whole-file decode gave it, and a CRLF
+ * split across two chunks is one terminator. Undefined when the file cannot be
+ * read (a directory included) or is over the gate.
  */
 export function scanFileLines(
 	filePath: string,
@@ -802,8 +811,11 @@ export function scanFileLines(
 		let lineNo = 1;
 		let keep = wanted(lineNo);
 		let parts: Buffer[] = [];
-		// A `\r` before the `\n` stays on the line: `lineContentHash` drops
-		// whitespace, so the hash is the one the released `split(/\r?\n/)` gave.
+		// A CR that ended the last chunk ended its line: an LF opening the next
+		// chunk is the second half of that CRLF, not a second break.
+		let crEndedChunk = false;
+		// The terminator is no part of its line: `lineContentHash` drops
+		// whitespace, so the hash is the one the released split gave.
 		const keepLine = () =>
 			lines.set(lineNo, Buffer.concat(parts).toString("utf8"));
 		while (consumed < byteBudget && !done(lineNo)) {
@@ -817,27 +829,40 @@ export function scanFileLines(
 			if (n === 0) break;
 			consumed += n;
 			if (consumed > SCAN_MAX_BYTES) return overByteGate(filePath, consumed);
-			let start = 0;
+			const filled = chunk.subarray(0, n);
+			let start = crEndedChunk && filled[0] === LF_BYTE ? 1 : 0;
+			crEndedChunk = false;
+			// Where the last terminator of this chunk began; -1 before the first.
+			let lastBreak = -1;
+			// The next LF and CR at or after `start`, found again only when
+			// `start` passes them, so a chunk is scanned once whatever its mix.
+			let lf = filled.indexOf(LF_BYTE, start);
+			let cr = filled.indexOf(CR_BYTE, start);
 			// Wanted lines that start and end inside this chunk are decoded as
-			// one run and split at "\n", which gives each the text it decodes to
-			// alone (0x0A ends any partial sequence before it).
+			// one run and folded then split at "\n", which gives each the text it
+			// decodes to alone (0x0A and 0x0D end any partial sequence before them).
 			let runStart = -1;
 			let runLine = 0;
 			const flushRun = (end: number) => {
 				if (runStart < 0) return;
-				chunk
-					.toString("utf8", runStart, end)
+				normalizeToLF(chunk.toString("utf8", runStart, end))
 					.split("\n")
 					.forEach((text, i) => lines.set(runLine + i, text));
 				runStart = -1;
 			};
 			while (!done(lineNo)) {
-				const newline = chunk.indexOf(0x0a, start);
-				if (newline === -1 || newline >= n) {
+				if (lf !== -1 && lf < start) lf = filled.indexOf(LF_BYTE, start);
+				if (cr !== -1 && cr < start) cr = filled.indexOf(CR_BYTE, start);
+				const crFirst = cr !== -1 && (lf === -1 || cr < lf);
+				const newline = crFirst ? cr : lf;
+				if (newline === -1) {
 					if (keep) parts.push(Buffer.from(chunk.subarray(start, n)));
 					break;
 				}
-				if (!keep) flushRun(start - 1);
+				// A CR with an LF right behind it is one CRLF terminator.
+				const width = crFirst && lf === cr + 1 ? 2 : 1;
+				if (crFirst && cr === n - 1) crEndedChunk = true;
+				if (!keep) flushRun(lastBreak);
 				else if (parts.length > 0) {
 					parts.push(chunk.subarray(start, newline));
 					keepLine();
@@ -848,10 +873,11 @@ export function scanFileLines(
 				}
 				lineNo += 1;
 				keep = wanted(lineNo);
-				start = newline + 1;
+				lastBreak = newline;
+				start = newline + width;
 			}
 			// The chunk is refilled next: decode the open run first.
-			flushRun(start - 1);
+			flushRun(lastBreak);
 		}
 		// The text after the last newline is the last line ("" after a trailing
 		// newline).

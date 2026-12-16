@@ -27,7 +27,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -35,7 +35,13 @@ import {
 } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -61,7 +67,7 @@ function parseTyposOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A line that parsed as a JSON object is a typos record, whatever file it
 	// names; none at all means the output was not typos JSONL.
@@ -69,7 +75,7 @@ function parseTyposOutput(
 	const absTarget = path.resolve(cwd, filePath);
 
 	if (!raw.trim()) {
-		return diagnostics;
+		return null;
 	}
 
 	const lines = raw
@@ -80,6 +86,7 @@ function parseTyposOutput(
 	for (const line of lines) {
 		try {
 			const parsed = JSON.parse(line) as {
+				type?: string;
 				path?: string;
 				line_num?: number;
 				byte_offset?: number;
@@ -87,12 +94,22 @@ function parseTyposOutput(
 				corrections?: string[];
 			};
 
-			if (parsed && typeof parsed === "object") readRecords += 1;
+			// Only a typos record (it names its `type`) is a report line.
+			if (
+				parsed &&
+				typeof parsed === "object" &&
+				typeof parsed.type === "string"
+			)
+				readRecords += 1;
 			if (!parsed.typo || !parsed.line_num) continue;
 			// #3295: every typos JSONL record names its own `path`; a `typos.toml`
 			// `files.extend-exclude` or a directory argv makes that a second file.
-			if (parsed.path && !pathsEqual(path.resolve(cwd, parsed.path), absTarget))
+			if (
+				parsed.path &&
+				!pathsEqual(path.resolve(cwd, parsed.path), absTarget)
+			) {
 				continue;
+			}
 
 			const corrections = parsed.corrections?.join(", ") || "no suggestions";
 			const message = `Typo: "${parsed.typo}" → ${corrections}`;
@@ -117,7 +134,9 @@ function parseTyposOutput(
 		}
 	}
 
-	return diagnostics.length > 0 || readRecords > 0 ? diagnostics : null;
+	if (hasEntries(diagnostics)) return diagnostics;
+	// typos JSONL records were read, every one about another file.
+	return readRecords > 0 ? EMPTY_REPORT : null;
 }
 
 const spellcheckRunner: RunnerDefinition = {
@@ -126,7 +145,7 @@ const spellcheckRunner: RunnerDefinition = {
 	priority: PRIORITY.DOC_QUALITY,
 	skipTestFiles: false, // Check docs in test files too
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "spellcheck/typos");
 		// Skip if typos-cli is not installed
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "typos");
@@ -155,7 +174,12 @@ const spellcheckRunner: RunnerDefinition = {
 			"spellcheck",
 			{ result, exitCodes: TYPOS_EXIT_CODES },
 			(out) => parseTyposOutput(out, ctx.filePath, cwd),
-			{ parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}` },
+			// typos prints nothing for a clean file (fixture spellcheck/real,
+			// clean run).
+			{
+				parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+				silentWhenClean: true,
+			},
 		);
 		if (run.skipped) return run.skipped;
 
@@ -164,7 +188,7 @@ const spellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

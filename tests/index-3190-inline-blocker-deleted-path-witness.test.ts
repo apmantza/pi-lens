@@ -111,7 +111,10 @@ const spawnRouter = vi.hoisted(() => {
 			};
 		if (args[0] === "lint")
 			return {
-				stdout: state.helmLintStdout,
+				// A clean helm run prints its summary line (fixture helm-lint/real,
+				// clean): an exit-0 run with no summary is no helm report (#5258).
+				stdout:
+					state.helmLintStdout || "1 chart(s) linted, 0 chart(s) failed\n",
 				stderr: state.helmLintStdout
 					? "Error: 1 chart(s) linted, 1 chart(s) failed"
 					: "",

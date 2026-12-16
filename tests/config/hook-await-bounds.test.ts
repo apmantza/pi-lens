@@ -2421,6 +2421,12 @@ const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
 	// in BOUNDED_CALL_SITES with the turn_end budget and `deps.signal`.
 	"clients/cache-manager.ts": 2,
 	"clients/cooperative-budget.ts": 3,
+	// #6094: 0 -> 1. `absorbLatePrimaryBlockers` awaits the read-only
+	// cache probe (`readCachedDiagnosticsForServers`); the bound belongs at
+	// its caller (`runtime-tool-call.ts` wraps the whole absorb in
+	// `bounded()` with `ctx.signal`), because the hook signal does not
+	// reach this module without the #2523 AC4 deps threading.
+	"clients/deferred-runner-blockers.ts": 1,
 	"clients/dead-code-client.ts": 4,
 	// #4535 slice 2: the publisher and its subscriber registry became
 	// one-hop helpers when the HEAD look and the bash write path stopped
@@ -3447,6 +3453,15 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"read-only tool_result budget (500 ms) the session root's look borrows; " +
 			"that wall bound is always live.",
 	},
+	"call:clients/runtime-tool-call.ts#handleToolCallImpl:c06d5cf4~0c2beb6d": {
+		work: "outlives:late-primary absorb recording (a cut absorb may still record; turn end still owns delivery)",
+		signal:
+			"The commit gate's late-primary absorb (#6094) uses the tool_call's " +
+			"ctx.signal, absent only in a harness. #2523 gives tool_call no budget " +
+			"of its own, so the absorb borrows the agent_end wall (1000 ms); the " +
+			"probe is a read-only client-cache read, so the bound is almost always " +
+			"live, and a cut absorb loses nothing turn end would not deliver.",
+	},
 	"call:clients/runtime-tool-call.ts#handleToolCallImpl:c06d5cf4~a6535d16": {
 		work: "outlives:resyncHeadMove head record (the record update lives inside the work)",
 		signal:
@@ -3603,6 +3618,16 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"`TurnEndDeps.signal`; it is optional only in direct unit harnesses, " +
 			"where the wall-clock half still bounds the drain. The drain is the " +
 			"session-partitioned runner delivery seam and must not wait indefinitely.",
+	},
+	"call:clients/runtime-turn.ts#handleTurnEnd:cce1d054~67c7ff0d": {
+		work: "outlives:late-primary absorb recording (a cut absorb may still record blockers, retire rows and clear pairs after the bound releases; the drain re-probe does not make it read-only)",
+		signal:
+			"`absorbSignal` is the live `turn_end` ctx.signal from " +
+			"`TurnEndDeps.signal`, aliased so this site keys apart from the " +
+			"scanner-cache read's registered site; optional only in direct " +
+			"unit harnesses, where the turn_end wall budget still bounds the " +
+			"#6094 late-primary absorb. The lane re-probes at drain if the " +
+			"absorb is abandoned, so an expiry here loses no answer.",
 	},
 	"call:clients/runtime-turn.ts#handleTurnEnd:e5344cbe~67c7ff0d": {
 		work: "outlives:DependencyChecker.ensureInFlight (a shared single flight whose install must run to completion; off by default, #766)",

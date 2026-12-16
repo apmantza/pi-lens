@@ -43,7 +43,7 @@
  * (session-lifecycle.ts / runtime-config.ts).
  */
 
-import { toPositiveFinite } from "./env-utils.js";
+import { positiveIntEnv } from "./env-utils.js";
 import {
 	type InstanceEntry,
 	isInstanceRegistryEnabled,
@@ -68,22 +68,22 @@ export function isCrossProcessBudgetEnabled(): boolean {
  *  clients/runtime-config.ts) — falls back to the default rather than
  *  silently producing a ceiling of 0 (which would degrade every session). */
 export function getLspBudgetCeiling(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_LSP_BUDGET_CEILING) ||
-		DEFAULT_LSP_BUDGET_CEILING
+	return positiveIntEnv(
+		"PI_LENS_LSP_BUDGET_CEILING",
+		DEFAULT_LSP_BUDGET_CEILING,
 	);
 }
 
 /** Optional aggregate host + LSP-child RSS ceiling. Undefined means disabled. */
 export function getLspBudgetRssCeilingBytes(): number | undefined {
-	const rssMb = toPositiveFinite(process.env.PI_LENS_LSP_BUDGET_RSS_MB);
-	return rssMb > 0 ? rssMb * 1024 * 1024 : undefined;
+	const rssMb = positiveIntEnv("PI_LENS_LSP_BUDGET_RSS_MB", undefined);
+	return rssMb === undefined ? undefined : rssMb * 1024 * 1024;
 }
 
 export function getLspBudgetIdleTimeoutMs(): number {
-	return (
-		toPositiveFinite(process.env.PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS) ||
-		DEFAULT_LSP_BUDGET_IDLE_TIMEOUT_MS
+	return positiveIntEnv(
+		"PI_LENS_LSP_BUDGET_IDLE_TIMEOUT_MS",
+		DEFAULT_LSP_BUDGET_IDLE_TIMEOUT_MS,
 	);
 }
 

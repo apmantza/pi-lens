@@ -268,7 +268,12 @@ export type TouchInconclusiveReason =
 	| "server-loading"
 	| "server-load-failed"
 	| "mixed"
-	| "primary-unavailable";
+	| "primary-unavailable"
+	// #6094: the primary answered empty while server-announced checking
+	// work (`$/progress` under a `workDoneProgress` strategy trait) was
+	// still running, so the empty answer is a progress report, not a
+	// verdict: the file reads not-finished, never clean.
+	| "server-progress";
 
 /** Human-facing cause for an inconclusive touch, owned with its touch taxonomy. */
 export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
@@ -281,6 +286,7 @@ export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
 	"server-load-failed": "the language server failed to load",
 	mixed: "the document write and diagnostics wait did not both finish",
 	"primary-unavailable": "no primary language server answered",
+	"server-progress": "the language server is still checking",
 };
 
 /** The inputs {@link resolveTouchVerdict} decides a touch's honesty verdict from. */
@@ -327,6 +333,13 @@ export interface TouchVerdictInput {
 	 */
 	loadFailedServerIds?: readonly string[];
 	loadFailureDetail?: string;
+	/**
+	 * #6094: PRIMARY-role servers whose empty answer was given while
+	 * server-announced checking work was still active. The caller passes
+	 * only servers with no finding in the collected answer; an active
+	 * token beside a finding changes nothing (a finding stands).
+	 */
+	progressServerIds?: readonly string[];
 }
 
 /** The verdict fields {@link resolveTouchVerdict} produces. */
@@ -375,6 +388,14 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 			...(input.primaryUnavailableCause !== undefined && {
 				primaryUnavailableCause: input.primaryUnavailableCause,
 			}),
+		};
+	}
+	const progressIds = [...new Set(input.progressServerIds ?? [])];
+	if (progressIds.length > 0) {
+		return {
+			inconclusive: true,
+			inconclusiveServerIds: progressIds,
+			inconclusiveReason: "server-progress",
 		};
 	}
 	const notifyIds = [...new Set(input.primaryNotifyWriteTimedOutServerIds)];

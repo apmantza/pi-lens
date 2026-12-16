@@ -193,7 +193,7 @@ Dependabot bump of a script-bearing package needs that maintainer commit.
 A consumer's own `allowScripts` is read from the install root, never from an
 installed dependency. pi's generated root declares none, so under
 `--strict-allow-scripts` an install of `pi-lens` there fails closed on
-`@ast-grep/cli`; the `npm-strict` job in `install-smoke.yml` pins that and the
+`@ast-grep/cli`; the `npm-strict` job in `install-cells.yml` pins that and the
 approved-root install.
 
 Bun never reads `allowScripts`: it runs a dependency's script only when the
@@ -201,6 +201,13 @@ install root lists the name in `trustedDependencies`. A git install
 (`pi install git:github.com/apmantza/pi-lens` with Pi's `npmCommand` set to
 Bun) makes this checkout the root, so `trustedDependencies` names exactly the
 approved packages, and an approval change edits both fields in the same PR.
+pnpm 11 and 12 read only `allowBuilds` in the root's `pnpm-workspace.yaml` (they
+ignore a package.json `pnpm.onlyBuiltDependencies`) and block every other
+script, so that map holds the same names and moves in the same PR
+(**pnpm-builds-missing** / **pnpm-builds-unapproved**). The `git-install` job in
+`install-smoke.yml` runs a Bun and a pnpm git install of the head and fails if
+the package manager reports a blocked script or the ast-grep binary is the
+placeholder.
 
 ## How the codebase is organized
 

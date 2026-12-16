@@ -48,7 +48,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	// Spawning runners that already consult the spawn outcome with their own
 	// per-tool check. Correct today, not yet unified. #1737.
 	"psscriptanalyzer.ts": "reads its own exit status; #1737 strangler",
-	"spotbugs.ts": "reads its own exit status; #1737 strangler",
 };
 
 function runnerFiles(): string[] {
@@ -1814,6 +1813,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:2]",
 	"scripts/download-test-history-artifacts.mjs":
 		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
+	"scripts/git-install-smoke.mjs":
+		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6189 [blind] [open-sites:1]",
 	"scripts/guard-bash-probe.mjs":
 		"spawn reads close,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/install-selftest.mjs":

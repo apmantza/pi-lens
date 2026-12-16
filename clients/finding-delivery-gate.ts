@@ -897,6 +897,19 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
 		['"late-auxiliary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
 	),
+	// #6094: a primary server's late answer rides the SAME drain as its
+	// auxiliary twin (one population in the pending store, one loop), but
+	// it is a distinct surface: primary findings record blockers for the
+	// commit gate, and the wording says the clean verdict was superseded,
+	// not that a grace window expired. Same two gate seams, same evidence
+	// shape as the auxiliary entry above.
+	"runtime-turn:late-primary-findings": gated(
+		RUNTIME_TURN_FILE,
+		"Turn-end late primary LSP findings (collect-later probe of primary " +
+			"client caches whose checking work published after a clean verdict).",
+		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
+		['"late-primary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
+	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end CLI runner findings collected after the post-write path.",

@@ -225,12 +225,25 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the defect is wall-clock only (super-linear ast-grep rule YAML language extraction); a fake clock measures nothing",
 	},
+	// 2026-12-15 (#6166, CodeRabbit on #6202): the numeric knob rule's quadratic
+	// backtracking on a 64000-space value; the answer was always right and only
+	// the time was wrong.
+	"elapsed-time-assertion:clients/env-knob-text-nonbacktracking-6166.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"the defect is wall-clock only (quadratic backtracking in the numeric knob text rule); a fake clock measures nothing",
+	},
 	"elapsed-time-assertion:clients/instance-registry-quit.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
 			"#6081 distinguishes natural exit from a referenced 2s inner timer; fake clocks cannot measure the child process lifetime",
 	},
 
+	"elapsed-time-assertion:clients/lsp/late-primary-findings.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"#6094: a still-checking or clean Rust edit must return before the fixture's 1200 ms check publishes (no extra wait on an edit), an aborted window wait must settle before the grace expires, the begin-window wait must add no time once the pull spent the touch budget (CR FS) and must end at the check's publish, not at the window's end (r13), and the mark must carry the touch start, not the time after a delayed pull (CR FG); the bound is the behaviour and a fake clock cannot time a child process's publish.",
+	},
 	"elapsed-time-assertion:clients/lsp/partial-message-timer.test.ts": {
 		detector: "elapsed-time-assertion",
 		reason:
@@ -408,6 +421,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"a language server is a spawned process; the subject is the drift and heartbeat producers above the client, which need a client that accepts a document and nothing else. The service, the logger, the sink and the report are real",
+		},
+	// 2026-12-15 (#6167): the analyzer load is the boundary the tool_call
+	// handler reaches for lint clients; the real one spawns git through the
+	// handler-verdict harness, and the cases below only read the edit repairs.
+	"in-process-mock:clients/line-ending-owner-consumers.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the analyzer bootstrap would start real git children for lint clients the edit-repair cases never read; it is doubled through the shared bootstrapSeamMock while handleToolCall, the read guard and the autopatches run for real",
 		},
 	// 2026-10-22 (#4760): the launched language-server process is the boundary;
 	// the subject is the registry's root choice and its five-attempt failure
@@ -736,6 +758,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	// 2026-09-07 (#2703 review r1): an unhandled derived-promise rejection is
 	// only observable through Node's `unhandledRejection` event, which fires
 	// on a real macrotask; the file drains one real `setImmediate` tick.
+	"raw-timer-wait:clients/lsp/late-primary-findings.test.ts": {
+		detector: "raw-timer-wait",
+		reason:
+			"#6094: the re-touch polls on the real clock until the fixture's check publishes and progress ends, the abort case fires a real timer mid-wait, the CR FB case sleeps past the real 1500 ms begin grace while the check stays open, and the r13 quiet-window cases sleep to just before the check's publish and poll the commit-gate absorb across it (the gap between progress end and the client storing the publish is 150 ms of real time); a fake clock cannot advance the child's checking window, and assertions are on the verdict/elapsed bound the publish produces.",
+	},
 	"raw-timer-wait:clients/lsp/push-wait-settle-rejection.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
@@ -1158,6 +1185,11 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		detector: "real-process-spawn",
 		reason:
 			"a real, live direct child is the only pid whose /proc PPid is this process, so the Linux ownership arm of the kill-by-pid predicate cannot be observed through any double",
+	},
+	"real-process-spawn:clients/lsp/late-primary-findings.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"#6094: the $/progress begin, the empty pull and the late flycheck publish arrive over a real fixture-server stdio stream in that order; a stub cannot send that sequence, and the verdict under test is decided by it.",
 	},
 	"real-process-spawn:clients/lsp/lean-real-smoke.test.ts": {
 		detector: "real-process-spawn",

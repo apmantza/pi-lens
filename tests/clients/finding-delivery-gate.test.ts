@@ -81,6 +81,9 @@ const EXPECTED_SURFACE_IDS = [
 	"runtime-turn:code-quality-warnings-advisory",
 	"runtime-turn:disposition-suppressed-notice",
 	"runtime-turn:late-auxiliary-findings",
+	// #6094: a primary late answer rides the same drain, on its own
+	// surface, and records blockers the commit gate reads.
+	"runtime-turn:late-primary-findings",
 	"runtime-turn:late-runner-findings",
 	"runtime-turn:cascade-blocker",
 	// #4487: earlier-turn cascade errors not re-checked this turn.

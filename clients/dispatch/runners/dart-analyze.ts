@@ -4,12 +4,16 @@ import { safeSpawnAsync } from "../../safe-spawn.js";
 import { pathsEqual } from "../../path-utils.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { semanticFor } from "../types.js";
@@ -166,7 +170,7 @@ const dartAnalyzeRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "dart-analyze");
 		const absPath = path.resolve(cwd, ctx.filePath);
 		const availabilityDeadlineAt =
@@ -203,7 +207,7 @@ const dartAnalyzeRunner: RunnerDefinition = {
 				// read as a rejected invocation and its findings were dropped.
 				exitCodes: { ran: [1, 2, 3] },
 			},
-			(out) => parseDartMachineOutput(out, ctx.filePath, cwd),
+			(out) => entriesOnly(parseDartMachineOutput(out, ctx.filePath, cwd)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
@@ -211,6 +215,10 @@ const dartAnalyzeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			// #5258 known-good form: dart's exit status is its severity verdict (0
+			// none, 1 infos, 2 warnings, 3 errors); a clean run's stderr banner is
+			// free-form (pinned by secondary-language-runners.test.ts).
+			statusIsVerdict: true,
 		});
 	},
 };

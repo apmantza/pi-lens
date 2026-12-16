@@ -41,6 +41,7 @@ import type {
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { useConfigPath } from "../../support/global-config.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const setConfigPath = useConfigPath();
 
@@ -76,18 +77,20 @@ async function dispatchTemplate(
 	edited: string = template,
 ): Promise<string[]> {
 	const registry = new RunnerRegistry();
-	registry.register({
-		id: "helm-lint",
-		appliesTo: ["yaml", "helm-template"],
-		priority: 10,
-		async run() {
-			return {
-				status: "succeeded",
-				diagnostics: diagnostics(),
-				semantic: "blocking",
-			};
-		},
-	});
+	registry.register(
+		asRunner({
+			id: "helm-lint",
+			appliesTo: ["yaml", "helm-template"],
+			priority: 10,
+			async run() {
+				return {
+					status: "succeeded",
+					diagnostics: diagnostics(),
+					semantic: "blocking",
+				};
+			},
+		}),
+	);
 	const facts = new FactStore();
 	const ctx = createDispatchContext(
 		edited,

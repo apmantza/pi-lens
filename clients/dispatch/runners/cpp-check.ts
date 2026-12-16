@@ -10,11 +10,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
 import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 
 type CompilerSpec =
 	| { command: string; args: string[]; flavor: "gcc" | "msvc" }
@@ -239,7 +243,7 @@ const cppCheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "cpp-check");
 		const absPath = path.resolve(cwd, ctx.filePath);
 		const compiler = await resolveCompiler(absPath, cwd);
@@ -261,13 +265,17 @@ const cppCheckRunner: RunnerDefinition = {
 				exitCodes: { ran: [1, 2] },
 			},
 			(output) =>
-				compiler.flavor === "msvc"
-					? parseMsvcOutput(output, ctx.filePath, cwd)
-					: parseGccLikeOutput(output, ctx.filePath, cwd),
+				entriesOnly(
+					compiler.flavor === "msvc"
+						? parseMsvcOutput(output, ctx.filePath, cwd)
+						: parseGccLikeOutput(output, ctx.filePath, cwd),
+				),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "cpp-check",
+			// #5258 known-good form: a compiler: exit 0 is "it compiled"; warnings and notes at exit 0 are free-form.
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

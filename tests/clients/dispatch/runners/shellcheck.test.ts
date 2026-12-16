@@ -188,10 +188,11 @@ describe("shellcheck runner", () => {
 				serverId: "bash",
 				gateCommands: ["bash-language-server"],
 			});
+			// shellcheck's clean report (fixture shellcheck/real, clean run).
 			safeSpawn.mockReturnValue({
 				error: null,
 				status: 0,
-				stdout: "",
+				stdout: "[]\n",
 				stderr: "",
 			});
 

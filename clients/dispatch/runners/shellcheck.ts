@@ -34,7 +34,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	coveringLaneAvailable,
@@ -43,8 +43,13 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 // EXIT TABLE (ShellCheck v0.11.0 documents these codes, pinned at
 // https://github.com/koalaman/shellcheck/blob/b12c2a6a0834a5b8c12b1c0eb36704f698de5bac/shellcheck.1.md#return-values):
@@ -71,16 +76,17 @@ const SHELLCHECK_EXIT_CODES: ToolExitCodes = { ran: [1] };
  *
  * Levels: "error", "warning", "info", "style"
  */
+/** `null` is "no shellcheck report" (#5258); `[]` is a report holding nothing. */
 function parseShellcheckOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 
 	if (!raw.trim()) {
-		return diagnostics;
+		return null;
 	}
 
 	try {
@@ -96,14 +102,26 @@ function parseShellcheckOutput(
 			fix?: unknown;
 		}>;
 
-		if (!Array.isArray(parsed)) {
-			return diagnostics;
+		// An array of records none of which is a shellcheck comment is no report.
+		if (
+			!Array.isArray(parsed) ||
+			!parsed.every(
+				(item) =>
+					typeof item === "object" &&
+					item !== null &&
+					(typeof item.level === "string" ||
+						typeof item.code === "number" ||
+						typeof item.message === "string"),
+			)
+		) {
+			return null;
 		}
 
 		for (const item of parsed) {
 			if (!item.message || !item.line) continue;
-			if (!item.file || !pathsEqual(path.resolve(cwd, item.file), absTarget))
+			if (!item.file || !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
 				continue;
+			}
 
 			// Map shellcheck levels to our severity
 			const severityMap: Record<string, "error" | "warning" | "info"> = {
@@ -132,11 +150,11 @@ function parseShellcheckOutput(
 			});
 		}
 	} catch {
-		// JSON parse failed, return empty
-		return diagnostics;
+		return null;
 	}
 
-	return diagnostics;
+	// A JSON array of shellcheck comments (checked above), none for this file.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const shellcheckRunner: RunnerDefinition = {
@@ -145,7 +163,7 @@ const shellcheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false, // Shell scripts in test directories should still be checked
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "shellcheck");
 
 		// #233, generalized (#3968): when the file's selected primary LSP
@@ -228,10 +246,6 @@ const shellcheckRunner: RunnerDefinition = {
 		const result = await safeSpawnAsync(cmd, args, { cwd, timeout: 15000 });
 
 		// shellcheck exits with code 1 if issues found, 0 if clean
-		if (result.status === 0 && !result.stdout?.trim()) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
 		// A shellcheck that was killed, timed out, or exited without a word did
 		// not analyse the file; `finishParsedRun` alone reads that as clean
 		// (#4522: the tool-state matrix's crashed and unanswered cells).
@@ -248,6 +262,7 @@ const shellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 		});
 	},
 };

@@ -1,6 +1,6 @@
 // Pins the CI half of the lifecycle-script policy (#1185): the pinned-npm
 // `--strict-allow-scripts` installs, the `check:allow-scripts` step, and the
-// release-blocking `npm-strict` packed-tarball job in install-smoke.yml.
+// release-blocking `npm-strict` packed-tarball job in install-cells.yml.
 // The checker itself is tests/scripts/check-allow-scripts.test.ts.
 //
 // Shell is scanned comment-blanked (a full-line `#` comment is dropped), so a
@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hostPackageDir } from "../support/pi-session.js";
 import yaml from "../../clients/deps/js-yaml.js";
+import { INSTALL_PATHS } from "../../scripts/ci-changed-files.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
@@ -118,7 +119,9 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	// Recurrence (#5112): the strict install left ci.yml's pull_request trigger,
 	// so a PR that adds a dependency with an unreviewed lifecycle script is
 	// refused only by `npm-strict`. That job is the substitute, and it is
-	// reachable on a pull request only through install-smoke.yml's `paths`.
+	// reachable on a pull request only through install-smoke.yml's `paths` and
+	// its call of install-cells.yml, which runs when the diff touches
+	// INSTALL_PATHS (both manifests are in it, #6193).
 	it("a pull request that changes the manifests still reaches npm-strict (#5112)", () => {
 		const on = (
 			yaml.load(
@@ -131,7 +134,17 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		expect(on.pull_request.paths).toEqual(
 			expect.arrayContaining(["package.json", "package-lock.json"]),
 		);
-		expect(load("install-smoke.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
+		const caller = load("install-smoke.yml").jobs?.["install-cells"] as
+			| (Job & { uses?: string })
+			| undefined;
+		expect(caller?.uses).toBe("./.github/workflows/install-cells.yml");
+		expect(caller?.if).toBe(
+			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
+		);
+		expect(INSTALL_PATHS).toEqual(
+			expect.arrayContaining(["package.json", "package-lock.json"]),
+		);
+		expect(load("install-cells.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
 	});
 
 	it.each(["actionlint-markdownlint", "oxfmt", "knip"])(
@@ -170,13 +183,16 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	});
 
 	// Recurrence: the from-source `--omit=dev` installs (the git: path) are the
-	// production tree; a script landing there must be a reviewed one.
+	// production tree; a script landing there must be a reviewed one. The
+	// clean-clone install now runs pi's own npm arguments through
+	// scripts/git-install-smoke.mjs (#6193), so the workspace install is the one
+	// pinned-npm install left here.
 	it("ci.yml prod-install-build: every pinned-npm install is --strict-allow-scripts", () => {
 		const installs = pinnedInstalls(
 			load("ci.yml"),
 			"prod-install-build",
 		).filter((l) => / install\b/.test(l));
-		expect(installs).toHaveLength(2);
+		expect(installs).toHaveLength(1);
 		for (const line of installs) {
 			expect(line, line).toContain("--strict-allow-scripts");
 		}
@@ -184,7 +200,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 });
 
 describe("npm-strict packed-tarball job (#1185)", () => {
-	const workflow = load("install-smoke.yml");
+	const workflow = load("install-cells.yml");
 	// Lazy, so a missing job reds each test legibly instead of aborting collection.
 	const job = () => workflow.jobs?.["npm-strict"];
 	const all = () =>
@@ -242,8 +258,11 @@ describe("npm-strict packed-tarball job (#1185)", () => {
 	// load-bearing for the selftest this job runs; a PR touching only it ran no
 	// npm-strict. Every path the job's selftest imports must be in the filter.
 	it("runs on a change to the selftest's own helper modules", () => {
+		// install-smoke.yml's triggers start the call of install-cells.yml.
 		const on = (
-			workflow as unknown as { on: Record<string, { paths?: string[] }> }
+			load("install-smoke.yml") as unknown as {
+				on: Record<string, { paths?: string[] }>;
+			}
 		).on;
 		for (const event of ["push", "pull_request"]) {
 			expect(on[event]?.paths, event).toEqual(

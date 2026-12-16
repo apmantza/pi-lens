@@ -25,10 +25,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, semanticFor } from "../types.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
+import { faultSkip, hasEntries, semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	readReport,
+} from "./utils/tool-failure.js";
 
 const pyrightRunner: RunnerDefinition = {
 	id: "pyright",
@@ -36,7 +40,7 @@ const pyrightRunner: RunnerDefinition = {
 	priority: PRIORITY.LSP_FALLBACK,
 	timeoutMs: 75_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// Always allow pyright CLI fallback even when LSP is enabled.
 		// LSP can be present but still fail transiently for a file; in that case,
 		// pyright provides a resilient second signal path.
@@ -69,50 +73,46 @@ const pyrightRunner: RunnerDefinition = {
 			return faultSkip("did-not-run");
 		}
 
-		const output = (result.stdout || "").trim();
-		if (!output) {
-			// Empty stdout with a nonzero exit and stderr chatter is an unreadable
-			// report of problems, never clean (#1839). The helper turns that into
-			// failed + parse-error; exit 0 stays clean.
-			return finishParsedRun({
-				tool: "pyright",
-				ctx,
-				result,
-				diagnostics: [],
-			});
-		}
-
-		try {
-			const data = JSON.parse(output);
+		// Only a pyright report (an object with its `generalDiagnostics` array)
+		// is read; other JSON, text that is no JSON, and an empty stdout are no
+		// report (#1839, #5258, #6205 F10/F11): pyright prints its JSON document
+		// on every run (fixture pyright/real, clean run), so `finishParsedRun`
+		// reads each of them as a parse error at a nonzero exit and as not
+		// checked (with its record) at exit 0.
+		const read = readReport(result.stdout || "", (out) => {
+			let data: { generalDiagnostics?: unknown } | null;
+			try {
+				data = JSON.parse(out.trim()) as {
+					generalDiagnostics?: unknown;
+				} | null;
+			} catch {
+				logExtension({
+					subsystem: "runner:pyright",
+					message: `JSON parse failed for ${ctx.filePath} — raw output: ${out.trim().slice(0, 200)}`,
+					metadata: { filePath: ctx.filePath },
+				});
+				return null;
+			}
+			if (!Array.isArray(data?.generalDiagnostics)) return null;
 			const diagnostics = parsePyrightOutput(data, ctx.filePath);
+			// A pyright document with its `generalDiagnostics` array, empty here.
+			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+		});
 
-			return finishParsedRun({
-				tool: "pyright",
-				ctx,
-				result,
-				diagnostics,
-				classify: (diagnostics) => {
-					const hasErrors = diagnostics.some((d) => d.severity === "error");
-					return {
-						status: hasErrors ? "failed" : "succeeded",
-						semantic: hasErrors ? "blocking" : "warning",
-					};
-				},
-			});
-			// pi-lens-ignore: missing-error-propagation
-		} catch {
-			logExtension({
-				subsystem: "runner:pyright",
-				message: `JSON parse failed for ${ctx.filePath} — raw output: ${output.slice(0, 200)}`,
-				metadata: { filePath: ctx.filePath },
-			});
-			return {
-				status: "failed",
-				diagnostics: [],
-				semantic: "none",
-				rawOutput: output.slice(0, 500),
-			};
-		}
+		return finishParsedRun({
+			tool: "pyright",
+			ctx,
+			result,
+			diagnostics: read.diagnostics,
+			report: read.report,
+			classify: (diagnostics) => {
+				const hasErrors = diagnostics.some((d) => d.severity === "error");
+				return {
+					status: hasErrors ? "failed" : "succeeded",
+					semantic: hasErrors ? "blocking" : "warning",
+				};
+			},
+		});
 	},
 };
 
@@ -161,11 +161,16 @@ export function normalizePyrightSeverity(
 	}
 }
 
-export function parsePyrightOutput(data: any, _filePath: string): Diagnostic[] {
+export function parsePyrightOutput(
+	data: { generalDiagnostics?: unknown },
+	_filePath: string,
+): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 
 	// Pyright JSON output has generalDiagnostics array
-	const generalDiags: PyrightDiagnostic[] = data.generalDiagnostics || [];
+	const generalDiags = (
+		Array.isArray(data.generalDiagnostics) ? data.generalDiagnostics : []
+	) as PyrightDiagnostic[];
 
 	for (const diag of generalDiags) {
 		// Skip if not for this file (pyright may output diagnostics for imports)

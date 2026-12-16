@@ -187,6 +187,31 @@ export interface DiagnosticStrategy {
 	 */
 	silentOnClean?: boolean;
 	/**
+	 * #6094: this server announces its checking work through `$/progress`
+	 * when the client advertises `window.workDoneProgress` (measured:
+	 * rust-analyzer sends `rust-analyzer/flycheck/0` begin ~0.3 s after a
+	 * save and end ~150 ms after the publish, while its pull/native answer
+	 * is already empty). Declaring it does two things and no more: the
+	 * client advertises the capability for this server, and an empty
+	 * answer given while a progress token is active does not stand as
+	 * clean. The client tracks tokens generically; this row is the measured
+	 * fact that the signal exists and brackets the server's real answer.
+	 * Absent = the server's empty answer is its measured complete answer.
+	 */
+	workDoneProgress?: boolean;
+	/**
+	 * #6094 r3: with `workDoneProgress`, the measured delay after a save
+	 * before the server's checking work even begins (warm rust-analyzer:
+	 * `$/progress` begin ~0.3 s after the save, while its pull already
+	 * answered empty). An empty answer inside this window since the
+	 * document bytes last changed on the server is unsettled — the work
+	 * may still begin — so the touch reads not-finished and marks its
+	 * pair, with no inline wait. The window expires harmlessly: a clean
+	 * file with no cycle settles clean once it passes. Absent = no such
+	 * measured delay; the empty answer is settled at once.
+	 */
+	progressBeginGraceMs?: number;
+	/**
 	 * #6161: the MEASURED warm publish latency bound (ms) for a `silentOnClean`
 	 * server whose client was running before the touch (or whose spawn a
 	 * previous touch started and this touch joined). Bounded to the measured
@@ -205,6 +230,21 @@ export interface DiagnosticStrategy {
 	 * the next touch surfaces it; the findings are not lost.
 	 */
 	silentQuietWindowMs?: number;
+	/**
+	 * #6172: the MEASURED bound (ms) on the racing tsserver sync confirm when
+	 * THIS touch spawned the `silentOnClean` primary itself (`cold-spawn`, not
+	 * a joined or warm client). The sync's answer needs the project's program
+	 * built, and a cold build does not fit the push budget (`aggregateWaitMs`),
+	 * so `touchFile` lets the race run to this bound while the push wait still
+	 * lapses at its own budget. Measured through the production `touchFile`
+	 * path on the catalog classic server (tests/fixtures/lsp-wait-measurements/
+	 * typescript-6172.json: cold-spawn sync answers over a copy of this
+	 * repository's sources, idle and under bounded CPU load); the bound is the
+	 * loaded p99 x 1.5, rounded up. Absent is the fail-safe default: the race
+	 * keeps the push budget. Residual: a build slower than the bound times the
+	 * race out and the end-of-wait retry confirms, as before #6172.
+	 */
+	coldSpawnSyncConfirmMs?: number | undefined;
 	/**
 	 * #3310 — the MEASURED first-publish class of a push server, the
 	 * `first-publish` column of docs/lsp-capability-matrix.md.
@@ -377,6 +417,11 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			// classifier checks the live snapshot's launchVariant, so neither
 			// applies this flag to a native-ts7 instance.
 			silentOnClean: true,
+			// #6172: loaded p99 8,772 ms x 1.5, rounded up to 100 ms (60 cold
+			// touches, idle host contention included); the 120-sample table is
+			// tests/fixtures/lsp-wait-measurements/typescript-6172.json, pinned by
+			// tests/clients/lsp/server-strategies.test.ts.
+			coldSpawnSyncConfirmMs: 13_200,
 		},
 		// rust (rust-analyzer) has NO row on purpose (#5485). The row that stood
 		// here was keyed `rust-analyzer`, the display name, not the registry id, so
@@ -397,6 +442,24 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 		// `experimental/serverStatus` and holds a pull to its `quiescent` flag, so
 		// a cold touch is inconclusive (`server-loading`), never clean. Raw numbers:
 		// tests/fixtures/lsp-wait-measurements/rust-5485.json.
+		// #6094: the row below moves NO timing field — every value is
+		// DEFAULT_STRATEGY's, the values #5485 measured. It exists only to
+		// declare the progress trait: rust-analyzer's flycheck publishes the
+		// cargo-check error 2.4-7.6 s after the pull already answered empty
+		// (12/12 runs without clippy), bracketed by `$/progress`
+		// `rust-analyzer/flycheck/0` begin/end. Declaring the trait makes an
+		// empty answer under an active token read not-finished instead of
+		// clean, and marks the pair for the one late-primary reader; it adds
+		// no inline wait (the #5485 trade above stays refused).
+		rust: {
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			workDoneProgress: true,
+			progressBeginGraceMs: 1500,
+		},
 		// PythonServer (pyright / basedpyright) — openFilesOnly mode: lazy per-file
 		// analysis, startup similar to jedi. seedFirstPush: true because pyright's
 		// first publishDiagnostics after didOpen is the complete result for that file.
@@ -848,6 +911,9 @@ const NATIVE_TS7_DIAGNOSTIC_STRATEGY: DiagnosticStrategy = {
 	// also its) are pull servers, so the marker is not read for them today (see
 	// `silentOnClean`).
 	silentOnClean: false,
+	// #6172: the cold sync bound was measured on the classic server only; the
+	// shared server id must not carry it to a typescript-go launch (#5348 shape).
+	coldSpawnSyncConfirmMs: undefined,
 };
 
 /** Fallback for unknown servers. Conservative defaults. */
@@ -948,9 +1014,21 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 		keep: "reset",
 		why: "True skips the in-lane wait on a clean transition (optimistic); the default waits in full.",
 	},
+	workDoneProgress: {
+		keep: "reset",
+		why: "True advertises window.workDoneProgress and holds an empty answer under an active token; an override binary was never measured to send that signal, so it gets the default (no advertisement).",
+	},
+	progressBeginGraceMs: {
+		keep: "reset",
+		why: "Read only with workDoneProgress, so it resets with it; an override binary was never measured for its begin delay, so its empty answer keeps the default settled reading.",
+	},
 	silentQuietWindowMs: {
 		keep: "reset",
 		why: "Shortens a silent server's wait on a warm latency measured on the catalog binary; an override binary pays the full aggregate.",
+	},
+	coldSpawnSyncConfirmMs: {
+		keep: "reset",
+		why: "Lengthens a cold-spawn confirm on a bound measured on the catalog binary; an override binary keeps the push budget.",
 	},
 	workspaceIndexing: {
 		keep: "reset",

@@ -318,6 +318,10 @@ const NON_OPENERS: Record<string, string> = {
 		"updates labels and comments on an existing PR; opens none",
 	"close-keyword-verification.yml:verify":
 		"comments on a merged PR when a closing keyword did not close its issue",
+	"install-smoke.yml:install-cells":
+		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
+	"release.yml:install-cells":
+		"calls install-cells.yml, whose jobs clone, install and probe with contents: read; opens none",
 	"greetings.yml:greeting":
 		"posts a first-contribution comment on a PR or issue someone else opened",
 	"stale.yml:stale":

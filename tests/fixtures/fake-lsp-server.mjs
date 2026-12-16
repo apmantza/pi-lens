@@ -308,6 +308,74 @@ function pushThenRefresh(uri, version) {
 	}, 40).unref?.();
 }
 
+// #6094: rust-analyzer's flycheck shape. `FAKE_LSP_PROGRESS_CHECK=1` makes
+// every didOpen/didChange announce `$/progress` begin for `fake-check/0`
+// (only when the client advertised `window.workDoneProgress`, as measured:
+// rust-analyzer sends it only then), answer pulls at once (pair with
+// `FAKE_LSP_RESPOND_PULL_WITH=empty`), then after
+// `FAKE_LSP_PROGRESS_PUBLISH_MS` (default 1200) publish the check's result —
+// one FAKE6094 finding when `FAKE_LSP_PROGRESS_DIRTY=1`, an empty set
+// otherwise — and end the progress token ~5 ms later.
+const PROGRESS_CHECK = process.env.FAKE_LSP_PROGRESS_CHECK === "1";
+const PROGRESS_PUBLISH_MS = Number(
+	process.env.FAKE_LSP_PROGRESS_PUBLISH_MS ?? "1200",
+);
+const PROGRESS_DIRTY = process.env.FAKE_LSP_PROGRESS_DIRTY === "1";
+// #6094 round 3: the warm rust-analyzer order — the pull answers empty
+// before flycheck even begins (~0.3 s after the save). Begin delay after
+// the change; the publish follows the begin by FAKE_LSP_PROGRESS_PUBLISH_MS.
+const PROGRESS_BEGIN_MS = Number(
+	process.env.FAKE_LSP_PROGRESS_BEGIN_MS ?? "0",
+);
+let clientWorkDoneProgress = false;
+function progressCheck(uri, version) {
+	if (!PROGRESS_CHECK || !clientWorkDoneProgress) return;
+	const begin = () =>
+		send({
+			jsonrpc: "2.0",
+			method: "$/progress",
+			params: {
+				token: "fake-check/0",
+				value: { kind: "begin", title: "fake check" },
+			},
+		});
+	if (PROGRESS_BEGIN_MS > 0) setTimeout(begin, PROGRESS_BEGIN_MS).unref?.();
+	else begin();
+	setTimeout(() => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				...(Number.isInteger(version) ? { version } : {}),
+				diagnostics: PROGRESS_DIRTY
+					? [
+							{
+								severity: 1,
+								source: "rustc",
+								code: "FAKE6094",
+								message: "borrow of moved value: `s` (fake flycheck)",
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 5 },
+								},
+							},
+						]
+					: [],
+			},
+		});
+		setTimeout(
+			() =>
+				send({
+					jsonrpc: "2.0",
+					method: "$/progress",
+					params: { token: "fake-check/0", value: { kind: "end" } },
+				}),
+			5,
+		).unref?.();
+	}, PROGRESS_BEGIN_MS + PROGRESS_PUBLISH_MS).unref?.();
+}
+
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured
 // against the real intelephense 1.18.5 (see docs/lsp-capability-matrix.md's
 // `first-publish` column): it answers `didOpen` with an EMPTY set while its
@@ -1474,6 +1542,8 @@ function handle(raw) {
 		const clientCapabilities = data.params?.capabilities;
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
+		clientWorkDoneProgress =
+			clientCapabilities?.window?.workDoneProgress === true;
 		clientDeclaresPull =
 			typeof clientCapabilities?.textDocument?.diagnostic === "object" &&
 			clientCapabilities.textDocument.diagnostic !== null;
@@ -1876,6 +1946,10 @@ function handle(raw) {
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.version,
 		);
+		progressCheck(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		replayTraceFor(
 			data.params?.textDocument?.uri,
@@ -1967,6 +2041,10 @@ function handle(raw) {
 		if (slowMarker && typeof text === "string" && text.includes(slowMarker))
 			burnCpu(Number(process.env.FAKE_LSP_SLOW_CHANGE_MS ?? "400"));
 		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		progressCheck(
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.version,
 		);

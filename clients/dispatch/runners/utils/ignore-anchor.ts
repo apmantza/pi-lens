@@ -38,7 +38,7 @@ import * as path from "node:path";
 import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { toPosix } from "../../../path-utils.js";
 import { scannerReportParentDir } from "../../../scanner-temp-root.js";
-import type { RunnerResult } from "../../types.js";
+import { type RunnerVerdict, withVerdictFields } from "../../types.js";
 
 /**
  * The two glob dialects the three tools speak. `java-glob` is
@@ -224,15 +224,15 @@ export async function withOverlayFile<T>(
 export function markUnanchored(
 	tool: string,
 	reason: string,
-	result: RunnerResult,
-): RunnerResult {
+	result: RunnerVerdict,
+): RunnerVerdict {
 	incrementDegradationCount({
 		kind: "runner-ignore-unanchored",
 		subject: tool,
 		reason: `${tool} ran on the project's own config: ${reason}`,
 	});
 	if (result.status === "succeeded" && result.diagnostics.length === 0) {
-		return { ...result, inconclusive: true };
+		return withVerdictFields(result, { inconclusive: true });
 	}
 	return result;
 }

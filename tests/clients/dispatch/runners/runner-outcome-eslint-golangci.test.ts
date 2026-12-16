@@ -143,7 +143,10 @@ async function dispatchOutcome(
 			[{ mode: "all", runnerIds: [tool] }],
 			registry,
 			(_id, value) => {
-				observed = { status: value.status, diagnostics: value.diagnostics };
+				observed = {
+					status: value.status,
+					diagnostics: [...value.diagnostics],
+				};
 			},
 		);
 		return {
@@ -206,10 +209,17 @@ describe("JSON runner outcome seam (#1816)", () => {
 		safeSpawnAsync.mockReset();
 		available = true;
 	});
+	// Each tool's own clean report (fixtures eslint/real and golangci-lint/real,
+	// clean run): both print a JSON document on every run, so an empty stdout is
+	// no clean run (#6205 F11; the tool-state matrix cell pins that reading).
+	const CLEAN_REPORT = { eslint: "[]", "golangci-lint": '{"Issues":[]}' };
 	for (const tool of ["eslint", "golangci-lint"] as const) {
 		it.each([
-			["status 0 clean", { status: 0, stdout: "", stderr: "" }],
-			["status 0 stderr noise", { status: 0, stdout: "", stderr: "banner" }],
+			["status 0 clean", { status: 0, stdout: CLEAN_REPORT[tool], stderr: "" }],
+			[
+				"status 0 stderr noise",
+				{ status: 0, stdout: CLEAN_REPORT[tool], stderr: "banner" },
+			],
 		])(`${tool}: %s stays clean`, async (_name, result) => {
 			const observed = await dispatchOutcome(tool, { error: null, ...result });
 			expect(observed.status).toBe("succeeded");

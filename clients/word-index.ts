@@ -25,7 +25,7 @@ import {
 import {
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
-	toPositiveFinite,
+	positiveIntEnv,
 } from "./env-utils.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import { isTestFileName } from "./file-role.js";
@@ -2019,12 +2019,12 @@ export function recordPersistedWordIndexWireBytes(
 const DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS = 10 * 60_000;
 
 function wordIndexMemoBackstopMs(): number {
-	const backstopMs = toPositiveFinite(
-		process.env.PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS,
+	return positiveIntEnv(
+		"PI_LENS_WORD_INDEX_MEMO_BACKSTOP_MS",
+		DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS,
+		MAX_TIMER_DELAY_MS,
+		"max",
 	);
-	return backstopMs > 0
-		? Math.min(backstopMs, MAX_TIMER_DELAY_MS)
-		: DEFAULT_WORD_INDEX_MEMO_BACKSTOP_MS;
 }
 
 /**

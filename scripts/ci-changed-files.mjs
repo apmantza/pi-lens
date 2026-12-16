@@ -159,6 +159,8 @@ export const HOT_PATH_PATHS = [
 export const INSTALL_PATHS = [
 	"package.json",
 	"package-lock.json",
+	// pnpm's approved build scripts for a git install (#6189).
+	"pnpm-workspace.yaml",
 	"bin/**",
 	"clients/installer/**",
 	"clients/bootstrap.ts",
@@ -188,14 +190,17 @@ export const INSTALL_PATHS = [
 	"scripts/lib/web-tree-sitter-dir.mjs",
 	// Run by the job's own steps against the packed tarball.
 	"scripts/install-selftest.mjs",
+	"scripts/git-install-smoke.mjs",
 	"scripts/check-extensions.mjs",
 	"scripts/check-prod-install-shape.mjs",
 	"scripts/supply-host-provided-deps.mjs",
 	"scripts/lib/host-provided-deps.mjs",
 	"scripts/assert-evaluated.mjs",
-	// The workflows that hold the two jobs.
+	// The workflows that hold the two jobs, and the strict cells install-smoke
+	// and release.yml call (#6193).
 	".github/workflows/ci.yml",
 	".github/workflows/install-smoke.yml",
+	".github/workflows/install-cells.yml",
 ];
 
 /** Label that forces `trust=true` on a PR or its linked issue (#5855). */

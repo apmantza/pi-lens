@@ -42,6 +42,8 @@ import {
 	createMockRunner,
 	createWarningRunner,
 } from "../../mocks/runner-factory.js";
+import { asRunner } from "../../support/runner-double.js";
+import { reportEntries } from "../../support/runner-double.js";
 
 describe("Dispatch Flow", () => {
 	let registry: RunnerRegistry;
@@ -74,12 +76,14 @@ describe("Dispatch Flow", () => {
 				diagnostics: [],
 				semantic: "none" as const,
 			}));
-			registerRunner({
-				id: "adopted-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run,
-			});
+			registerRunner(
+				asRunner({
+					id: "adopted-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run,
+				}),
+			);
 			const ctx = createDispatchContext(
 				"test.ts",
 				"/project",
@@ -289,14 +293,16 @@ describe("Dispatch Flow", () => {
 					return { status: "skipped", diagnostics: [], semantic: "none" };
 				},
 			});
-			registerRunner({
-				id: "tree-sitter",
-				appliesTo: ["go"],
-				priority: 20,
-				async run() {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "tree-sitter",
+					appliesTo: ["go"],
+					priority: 20,
+					async run() {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("main.go");
 			const groups: RunnerGroup[] = [
@@ -346,14 +352,16 @@ describe("Dispatch Flow", () => {
 					return { status: "skipped", diagnostics: [], semantic: "none" };
 				},
 			});
-			registerRunner({
-				id: "tree-sitter",
-				appliesTo: ["go"],
-				priority: 20,
-				async run() {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "tree-sitter",
+					appliesTo: ["go"],
+					priority: 20,
+					async run() {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("main.go");
 			const groups: RunnerGroup[] = [
@@ -417,14 +425,16 @@ describe("Dispatch Flow", () => {
 					return { status: "skipped", diagnostics: [], semantic: "none" };
 				},
 			});
-			registerRunner({
-				id: "tree-sitter",
-				appliesTo: ["go"],
-				priority: 20,
-				async run() {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "tree-sitter",
+					appliesTo: ["go"],
+					priority: 20,
+					async run() {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("main.go");
 			const groups: RunnerGroup[] = [
@@ -462,14 +472,16 @@ describe("Dispatch Flow", () => {
 					return { status: "skipped", diagnostics: [], semantic: "none" };
 				},
 			});
-			registerRunner({
-				id: "eslint",
-				appliesTo: ["jsts"],
-				priority: 15,
-				async run() {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "eslint",
+					appliesTo: ["jsts"],
+					priority: 15,
+					async run() {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("main.go");
 			const groups: RunnerGroup[] = [
@@ -582,53 +594,57 @@ describe("Dispatch Flow", () => {
 		});
 
 		it("suppresses overlapping non-blocking lint warnings when LSP reports same span/class", async () => {
-			registerRunner({
-				id: "lsp",
-				appliesTo: ["jsts"],
-				priority: 4,
-				async run() {
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: "lsp-dup-1",
-								message: "Unused variable",
-								filePath: "test.ts",
-								line: 12,
-								severity: "warning",
-								semantic: "warning",
-								tool: "lsp",
-								defectClass: "unused-value",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "lsp",
+					appliesTo: ["jsts"],
+					priority: 4,
+					async run() {
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: "lsp-dup-1",
+									message: "Unused variable",
+									filePath: "test.ts",
+									line: 12,
+									severity: "warning",
+									semantic: "warning",
+									tool: "lsp",
+									defectClass: "unused-value",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 
-			registerRunner({
-				id: "eslint",
-				appliesTo: ["jsts"],
-				priority: 12,
-				async run() {
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: "eslint-dup-1",
-								message: "no-unused-vars: Unused variable",
-								filePath: "test.ts",
-								line: 12,
-								severity: "warning",
-								semantic: "warning",
-								tool: "eslint",
-								defectClass: "unused-value",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "eslint",
+					appliesTo: ["jsts"],
+					priority: 12,
+					async run() {
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: "eslint-dup-1",
+									message: "no-unused-vars: Unused variable",
+									filePath: "test.ts",
+									line: 12,
+									severity: "warning",
+									semantic: "warning",
+									tool: "eslint",
+									defectClass: "unused-value",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 
 			const ctx = createMockContext("test.ts");
 			const groups: RunnerGroup[] = [
@@ -656,27 +672,29 @@ describe("Dispatch Flow", () => {
 		});
 
 		it("normalizes code-like diagnostic file paths to current file", async () => {
-			registerRunner({
-				id: "code-path",
-				appliesTo: ["jsts"],
-				priority: 10,
-				async run() {
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: "diag-1",
-								message: "code-like path should be normalized",
-								filePath: "lsp:80007",
-								severity: "warning",
-								semantic: "warning",
-								tool: "code-path",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "code-path",
+					appliesTo: ["jsts"],
+					priority: 10,
+					async run() {
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: "diag-1",
+									message: "code-like path should be normalized",
+									filePath: "lsp:80007",
+									severity: "warning",
+									semantic: "warning",
+									tool: "code-path",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 
 			const ctx = createMockContext("src/main.ts");
 			const groups: RunnerGroup[] = [{ mode: "all", runnerIds: ["code-path"] }];
@@ -701,27 +719,29 @@ describe("Dispatch Flow", () => {
 			"treats the runner diagnostic path %j as code-like: %s",
 			async (rawPath, codeLike) => {
 				const logs: string[] = [];
-				registerRunner({
-					id: "code-path-backslash",
-					appliesTo: ["jsts"],
-					priority: 10,
-					async run() {
-						return {
-							status: "succeeded",
-							diagnostics: [
-								{
-									id: "diag-bs",
-									message: "backslash code-like path",
-									filePath: rawPath,
-									severity: "warning",
-									semantic: "warning",
-									tool: "code-path-backslash",
-								},
-							],
-							semantic: "warning",
-						};
-					},
-				});
+				registerRunner(
+					asRunner({
+						id: "code-path-backslash",
+						appliesTo: ["jsts"],
+						priority: 10,
+						async run() {
+							return {
+								status: "succeeded",
+								diagnostics: [
+									{
+										id: "diag-bs",
+										message: "backslash code-like path",
+										filePath: rawPath,
+										severity: "warning",
+										semantic: "warning",
+										tool: "code-path-backslash",
+									},
+								],
+								semantic: "warning",
+							};
+						},
+					}),
+				);
 
 				const ctx = createMockContext("src/main.ts");
 				const baseLog = ctx.log.bind(ctx);
@@ -769,38 +789,42 @@ describe("Dispatch Flow", () => {
 				},
 			});
 
-			registerRunner({
-				id: "second-success",
-				appliesTo: ["jsts"],
-				priority: 11,
-				async run() {
-					calls.push("second-success");
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: "warn-2",
-								message: "second ran",
-								filePath: "test.ts",
-								severity: "warning",
-								semantic: "warning",
-								tool: "second-success",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "second-success",
+					appliesTo: ["jsts"],
+					priority: 11,
+					async run() {
+						calls.push("second-success");
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: "warn-2",
+									message: "second ran",
+									filePath: "test.ts",
+									severity: "warning",
+									semantic: "warning",
+									tool: "second-success",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 
-			registerRunner({
-				id: "third-skipped",
-				appliesTo: ["jsts"],
-				priority: 12,
-				async run() {
-					calls.push("third-skipped");
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "third-skipped",
+					appliesTo: ["jsts"],
+					priority: 12,
+					async run() {
+						calls.push("third-skipped");
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("test.ts");
 			const groups: RunnerGroup[] = [
@@ -1196,16 +1220,18 @@ describe("Dispatch Flow", () => {
 		// back two rows for one and the added blocker never showed. Each pair of
 		// writes runs both ways: the added row is new, then it is fixed.
 		const mypy = (...names: Array<[column: number, name: string]>) =>
-			parseMypyOutput(
-				names
-					.map(
-						([column, name]) =>
-							`test.ts:3:${column}: error: Name "${name}" is not defined  [name-defined]`,
-					)
-					.join("\n"),
-				"test.ts",
-				"/project",
-			);
+			reportEntries(
+				parseMypyOutput(
+					names
+						.map(
+							([column, name]) =>
+								`test.ts:3:${column}: error: Name "${name}" is not defined  [name-defined]`,
+						)
+						.join("\n"),
+					"test.ts",
+					"/project",
+				),
+			) ?? [];
 		const clippy = (...found: Array<[line: number, expected: string]>) =>
 			parseClippyOutput(
 				found
@@ -1243,21 +1269,23 @@ describe("Dispatch Flow", () => {
 				() => ({ filePath: "test.ts", detail: "d.yaml" }),
 			).diagnostics;
 		const phpstan = (...names: string[]) =>
-			parsePhpstanJson(
-				JSON.stringify({
-					files: {
-						"test.ts": {
-							messages: names.map((name) => ({
-								message: `Undefined variable: ${name}`,
-								line: 3,
-								identifier: "variable.undefined",
-							})),
+			reportEntries(
+				parsePhpstanJson(
+					JSON.stringify({
+						files: {
+							"test.ts": {
+								messages: names.map((name) => ({
+									message: `Undefined variable: ${name}`,
+									line: 3,
+									identifier: "variable.undefined",
+								})),
+							},
 						},
-					},
-				}),
-				"test.ts",
-				"/project",
-			);
+					}),
+					"test.ts",
+					"/project",
+				),
+			) ?? [];
 		const elsewhere = (tool: string): Diagnostic => ({
 			...byMessage("zulu", tool),
 			line: 9,
@@ -1508,11 +1536,9 @@ describe("Dispatch Flow", () => {
 			// delta holds it back as already seen. That is the second caller of the
 			// promotion seam (`heldBackPromoted`), which must leave the fault a warning.
 			const facts = new FactStore();
-			setBaselineFacts(
-				facts,
-				"/project/test.ts",
-				unusedNamingFault().diagnostics,
-			);
+			setBaselineFacts(facts, "/project/test.ts", [
+				...unusedNamingFault().diagnostics,
+			]);
 
 			registerRunner(
 				createMockRunner({
@@ -1681,50 +1707,52 @@ describe("Dispatch Flow", () => {
 			// over its lifetime, real `createDispatchContext` + `dispatchForFile`
 			// call path throughout — no hand-fed context.
 			const facts = new FactStore();
-			registerRunner({
-				id: "reporter",
-				appliesTo: ["jsts"],
-				priority: 10,
-				async run(ctx): Promise<RunnerResult> {
-					// Project A and project B each have their own `src/index.ts`;
-					// the runner reports issue ids specific to whichever absolute
-					// file it was actually invoked on.
-					const diagnostics: Diagnostic[] = ctx.cwd.includes("projecta")
-						? [
-								{
-									id: "issue-1",
-									message: "A's issue",
-									filePath: "src/index.ts",
-									severity: "warning",
-									semantic: "warning",
-									tool: "reporter",
-								},
-							]
-						: [
-								{
-									id: "issue-1",
-									message: "B's issue (id collides with A's by coincidence)",
-									filePath: "src/index.ts",
-									severity: "warning",
-									semantic: "warning",
-									tool: "reporter",
-								},
-								{
-									id: "issue-2",
-									message: "B's second issue",
-									filePath: "src/index.ts",
-									severity: "warning",
-									semantic: "warning",
-									tool: "reporter",
-								},
-							];
-					return {
-						status: "succeeded",
-						diagnostics,
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "reporter",
+					appliesTo: ["jsts"],
+					priority: 10,
+					async run(ctx): Promise<RunnerResult> {
+						// Project A and project B each have their own `src/index.ts`;
+						// the runner reports issue ids specific to whichever absolute
+						// file it was actually invoked on.
+						const diagnostics: Diagnostic[] = ctx.cwd.includes("projecta")
+							? [
+									{
+										id: "issue-1",
+										message: "A's issue",
+										filePath: "src/index.ts",
+										severity: "warning",
+										semantic: "warning",
+										tool: "reporter",
+									},
+								]
+							: [
+									{
+										id: "issue-1",
+										message: "B's issue (id collides with A's by coincidence)",
+										filePath: "src/index.ts",
+										severity: "warning",
+										semantic: "warning",
+										tool: "reporter",
+									},
+									{
+										id: "issue-2",
+										message: "B's second issue",
+										filePath: "src/index.ts",
+										severity: "warning",
+										semantic: "warning",
+										tool: "reporter",
+									},
+								];
+						return {
+							status: "succeeded",
+							diagnostics,
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 			const groups: RunnerGroup[] = [{ mode: "all", runnerIds: ["reporter"] }];
 
 			// Project A's first-ever delta-mode dispatch of its `src/index.ts`
@@ -1839,15 +1867,17 @@ describe("Dispatch Flow", () => {
 		it("widens only the owing runner's range", async () => {
 			const seen = new Map<string, unknown>();
 			for (const id of ["owed", "settled"]) {
-				registerRunner({
-					id,
-					appliesTo: ["jsts"],
-					priority: 1,
-					run: async (ctx) => {
-						seen.set(id, ctx.modifiedRanges);
-						return { status: "succeeded", diagnostics: [], semantic: "none" };
-					},
-				});
+				registerRunner(
+					asRunner({
+						id,
+						appliesTo: ["jsts"],
+						priority: 1,
+						run: async (ctx) => {
+							seen.set(id, ctx.modifiedRanges);
+							return { status: "succeeded", diagnostics: [], semantic: "none" };
+						},
+					}),
+				);
 			}
 			const ctx = createDispatchContext(
 				"test.ts",
@@ -1924,29 +1954,33 @@ describe("Dispatch Flow", () => {
 			...over,
 		});
 		const register = (laneAnswers: boolean, lane: Partial<Diagnostic> = {}) => {
-			registerRunner({
-				id: "lane",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => ({
-					status: "succeeded",
-					// A silent server delivers none of its copies.
-					diagnostics: laneAnswers ? [finding(3, "srv", lane)] : [],
-					semantic: "blocking",
-					...(!laneAnswers && { unconfirmedServerIds: ["srv"] }),
+			registerRunner(
+				asRunner({
+					id: "lane",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => ({
+						status: "succeeded",
+						// A silent server delivers none of its copies.
+						diagnostics: laneAnswers ? [finding(3, "srv", lane)] : [],
+						semantic: "blocking",
+						...(!laneAnswers && { unconfirmedServerIds: ["srv"] }),
+					}),
 				}),
-			});
-			registerRunner({
-				id: "peer",
-				appliesTo: ["jsts"],
-				priority: 2,
-				run: async () => ({
-					status: "succeeded",
-					diagnostics: [finding(3), finding(5)],
-					semantic: "blocking",
-					coveredBy: { runnerId: "lane", serverId: "srv" },
+			);
+			registerRunner(
+				asRunner({
+					id: "peer",
+					appliesTo: ["jsts"],
+					priority: 2,
+					run: async () => ({
+						status: "succeeded",
+						diagnostics: [finding(3), finding(5)],
+						semantic: "blocking",
+						coveredBy: { runnerId: "lane", serverId: "srv" },
+					}),
 				}),
-			});
+			);
 		};
 		const run = async (withSemantic = false) => {
 			const ctx = createDispatchContext(
@@ -2004,27 +2038,31 @@ describe("Dispatch Flow", () => {
 		// optional). Reading every finding as that lane's copy would drop the
 		// run's own findings that no lane delivers.
 		it("reads only the lane runner's copies when the cover names no server", async () => {
-			registerRunner({
-				id: "lane",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => ({
-					status: "succeeded",
-					diagnostics: [finding(3)],
-					semantic: "blocking",
+			registerRunner(
+				asRunner({
+					id: "lane",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => ({
+						status: "succeeded",
+						diagnostics: [finding(3)],
+						semantic: "blocking",
+					}),
 				}),
-			});
-			registerRunner({
-				id: "peer",
-				appliesTo: ["jsts"],
-				priority: 2,
-				run: async () => ({
-					status: "succeeded",
-					diagnostics: [finding(3), finding(5)],
-					semantic: "blocking",
-					coveredBy: { runnerId: "lane" },
+			);
+			registerRunner(
+				asRunner({
+					id: "peer",
+					appliesTo: ["jsts"],
+					priority: 2,
+					run: async () => ({
+						status: "succeeded",
+						diagnostics: [finding(3), finding(5)],
+						semantic: "blocking",
+						coveredBy: { runnerId: "lane" },
+					}),
 				}),
-			});
+			);
 			expect(await run()).toEqual(["lane@3", "peer@5"]);
 		});
 	});
@@ -2167,27 +2205,29 @@ describe("Dispatch Flow", () => {
 
 	describe("Per-runner result sink (onRunnerResult)", () => {
 		it("fires once per executed runner with its exact result incl. failureKind", async () => {
-			registerRunner({
-				id: "ok",
-				appliesTo: ["jsts"],
-				priority: 10,
-				async run() {
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: "d1",
-								message: "m",
-								filePath: "test.ts",
-								severity: "warning",
-								semantic: "warning",
-								tool: "ok",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "ok",
+					appliesTo: ["jsts"],
+					priority: 10,
+					async run() {
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: "d1",
+									message: "m",
+									filePath: "test.ts",
+									severity: "warning",
+									semantic: "warning",
+									tool: "ok",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 			registerRunner({
 				id: "boom",
 				appliesTo: ["jsts"],
@@ -2224,15 +2264,17 @@ describe("Dispatch Flow", () => {
 		});
 
 		it("does not fire for when-skipped or unregistered runners", async () => {
-			registerRunner({
-				id: "skipme",
-				appliesTo: ["jsts"],
-				priority: 10,
-				when: async () => false,
-				async run() {
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registerRunner(
+				asRunner({
+					id: "skipme",
+					appliesTo: ["jsts"],
+					priority: 10,
+					when: async () => false,
+					async run() {
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 
 			const ctx = createMockContext("test.ts");
 			const ids: string[] = [];

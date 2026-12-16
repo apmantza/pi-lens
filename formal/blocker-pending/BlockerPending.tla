@@ -511,7 +511,12 @@ WriteStep ==
 \* An unauthored write that changes F's bytes but introduces no blocker. Its
 \* run withholds the blocker channel: it never records. Before #4484 it
 \* cleared on new bytes whatever it observed; after, only on an empty
-\* observation. It delivers nothing, so it discharges no owed line.
+\* observation. It delivers nothing, so it discharges no owed line. A run that
+\* still observes a blocker keeps the record and, when one exists, re-arms it
+\* at the run's own read (`rearmOnReobservation`, #5998): the record then holds
+\* what that run observed. It never creates a record, so an empty one stays.
+\* The commit gate that refuses on a re-armed row names it, so the row counts as
+\* reported from then on.
 OpaqueStep ==
     /\ nO < OpaqueWrites
     /\ \E bytes \in SUBSET disk, o \in Outcomes :
@@ -528,14 +533,16 @@ OpaqueStep ==
            /\ hasBase' = TRUE
            /\ obsF' = obs \cup ub
            /\ IF clears THEN RecordVerb({}, Gone(new, fail) \ ph)
-                        ELSE UNCHANGED <<rec, noted, cleared, clearOk>>
+                        ELSE /\ rec' = IF rec # {} THEN keep ELSE rec
+                             /\ UNCHANGED <<noted, cleared, clearOk>>
            /\ unpos' = IF clears THEN {} ELSE unpos
            /\ owed' = OwedAfter(new, fail) \cup (owed \cap ph)
            /\ owe' = IF fail \/ ph # {} THEN owe \cup touched ELSE owe
            /\ dState' = IF Deferred THEN "flight" ELSE "idle"
+           /\ reported' = reported \cup (IF ~clears /\ rec # {} THEN keep \ rec ELSE {})
     /\ nO' = nO + 1
     /\ claim' = FALSE
-    /\ UNCHANGED <<ln, wobs, toolClean, claimSet, claimOk, cleanOk, reported,
+    /\ UNCHANGED <<ln, wobs, toolClean, claimSet, claimOk, cleanOk,
                    lost, held, adopted, pinned, nW, nT>>
 
 \* The collect-later run of the current bytes settles. A conclusive run's

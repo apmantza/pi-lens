@@ -12,10 +12,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // Per-cwd cached `--version` probes (#120). Before this, each dispatch
@@ -161,7 +165,7 @@ const elixirCheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "elixir-check");
 		const absPath = path.resolve(cwd, ctx.filePath);
 
@@ -209,20 +213,24 @@ const elixirCheckRunner: RunnerDefinition = {
 				exitCodes: { ran: [1, 2] },
 			},
 			(out) =>
-				parseElixirOutput(out, ctx.filePath, cwd).map((d) =>
-					hasProjectContext
-						? d
-						: {
-								...d,
-								// A direct elixirc invocation cannot resolve Mix dependencies.
-								// Standalone findings inform the agent, but cannot block it.
-								semantic: "warning" as const,
-							},
+				entriesOnly(
+					parseElixirOutput(out, ctx.filePath, cwd).map((d) =>
+						hasProjectContext
+							? d
+							: {
+									...d,
+									// A direct elixirc invocation cannot resolve Mix dependencies.
+									// Standalone findings inform the agent, but cannot block it.
+									semantic: "warning" as const,
+								},
+					),
 				),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "elixir-check",
+			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean run prints `Compiling...` lines (fixture elixir-check/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

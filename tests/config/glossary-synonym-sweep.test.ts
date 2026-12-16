@@ -383,11 +383,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/ast-grep-client.ts": 1,
 		"clients/io-bridge-contract.ts": 1,
 		"clients/lsp-mutation.ts": 1,
+		// 0 -> 1 (#5551): `recordPiLensWrite` names a drain's or the pipeline's
+		// write in the frozen field; the drain's own use moved here with it.
+		"clients/mutation-bridge.ts": 1,
 		"clients/mutating-tool.ts": 2,
 		"clients/observed-mutation.ts": 3,
-		// 0 -> 1 (#5551): the drain names its write in the frozen field when it
-		// records through `recordMutationOutcome`.
-		"clients/runtime-agent-end.ts": 1,
 		"tools/lens-diagnostic-mark.ts": 1,
 		"clients/read-bridge.ts": 5,
 		"clients/zizmor-config.ts": 13,
@@ -706,7 +706,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/ast-grep-literal-anchors.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 2,
 		"clients/dispatch/runners/cue-vet.ts": 2,
-		"clients/dispatch/runners/go-vet.ts": 2,
+		"clients/dispatch/runners/go-vet.ts": 1,
 		"clients/dispatch/runners/golangci-lint.ts": 1,
 		"clients/dispatch/runners/helm-lint.ts": 1,
 		"clients/dispatch/runners/helm-render.ts": 3,
@@ -714,7 +714,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// ast-grep LSP blocker on an unchanged line into `outOfEditScope` instead
 		// of dropping it, so the scope decides delivery only.
 		"clients/dispatch/runners/lsp.ts": 4,
-		"clients/dispatch/runners/oxlint.ts": 1,
 		"clients/dispatch/runners/prisma-validate.ts": 3,
 		"clients/dispatch/runners/psscriptanalyzer.ts": 1,
 		"clients/dispatch/runners/rust-clippy.ts": 2,
@@ -808,7 +807,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `dropExcludedServers` (`clients/dispatch/auxiliary-lsp.ts`).
 		// 50 -> 51 (#5775): the with-auxiliary clean-confirm gate selects the
 		// primaries the touch has no answer from.
-		"clients/lsp/index.ts": 51,
+		// 51 -> 52 (#6094): the progress-primary selection over spawned
+		// clients, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/index.ts": 52,
 		"clients/lsp/inferred-project.ts": 2,
 		"clients/lsp/jvm-runtime.ts": 3,
 		"clients/lsp/language.ts": 1,
@@ -817,6 +818,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 1 -> 2 (#5694): `parseNpmCmdShim` drops a shim's blank lines, an
 		// `Array.prototype.filter` call, not a delivery filter.
 		"clients/lsp/launch.ts": 2,
+		// 0 -> 1 (#6094): peekPendingLatePrimaryCoverage selects the primary
+		// pairs, an `Array.prototype.filter`, not a delivery filter.
+		"clients/lsp/pending-aux-coverage.ts": 1,
 		"clients/lsp/ruby-drive-dirs.ts": 1,
 		"clients/lsp/server-launch.ts": 1,
 		"clients/lsp/server-roots.ts": 2,
@@ -951,7 +955,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 33 -> 34 (#5055): the unresolved-reference advisory bucket selects its
 		// runs with one `Array.prototype.filter`, like the binding and budget buckets.
 		// 34 -> 35 (#5257): the empty-batch clear list filters on `isCompletedPassResult`.
-		"clients/runtime-turn.ts": 35,
+		// 35 -> 36 (#6094 r3): the late-primary advisory bucket filters
+		// its blocking survivors with one `Array.prototype.filter`.
+		"clients/runtime-turn.ts": 36,
 		"clients/safe-spawn.ts": 5,
 		"clients/scratch-tree-policy.ts": 2,
 		"clients/session-repository.ts": 1,
@@ -1727,7 +1733,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the tool declares, in its condition and its return.
 		// 22 -> 23 (#5553): `namedWriterPaths` resolves the `path` field of an
 		// unclassified foreign tool the net arms for.
-		"clients/runtime-tool-call.ts": 21,
+		// 21 -> 22 (#6094 r3): the commit-gate absorb scope resolves
+		// targets with `path.resolve` beside the committing checkout.
+		"clients/runtime-tool-call.ts": 22,
 		// 22 -> 20 (#3650): the tool_result path read is routed through
 		// readToolResultPathField; the open-coded input.path cast is gone.
 		// 19 -> 18 (#4576): the tool_result path resolves through
@@ -2078,20 +2086,21 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/pending-runner-findings.ts": 1,
 		"clients/dispatch/runners/actionlint.ts": 1,
 		"clients/dispatch/runners/ast-grep-napi.ts": 11,
-		"clients/dispatch/runners/biome-check.ts": 6,
+		// 6 -> 8 (#6205 F22): the shape-error record reads the exit `status`.
+		"clients/dispatch/runners/biome-check.ts": 8,
 		"clients/dispatch/runners/cpp-check.ts": 2,
-		"clients/dispatch/runners/cue-vet.ts": 5,
+		"clients/dispatch/runners/cue-vet.ts": 3,
 		// 6 -> 5 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/detekt.ts": 2,
 		"clients/dispatch/runners/dotnet-build.ts": 2,
 		"clients/dispatch/runners/elixir-check.ts": 1,
 		// 3 -> 2 (#5411): `parseStreams` replaces the stdout-else-stderr status test.
-		"clients/dispatch/runners/fact-rules.ts": 2,
+		"clients/dispatch/runners/fact-rules.ts": 1,
 		// #4309: folded unavailable/absent-command exits remove one status use.
 		// 5 -> 6 (#4522): the exitless-run guard reads the exit status once.
-		"clients/dispatch/runners/fish-indent.ts": 5,
-		"clients/dispatch/runners/gleam-check.ts": 4,
-		"clients/dispatch/runners/go-vet.ts": 4,
+		"clients/dispatch/runners/fish-indent.ts": 4,
+		"clients/dispatch/runners/gleam-check.ts": 3,
+		"clients/dispatch/runners/go-vet.ts": 1,
 		// 4 -> 3 (#5411): `parseStreams` replaces the stdout-else-stderr status test.
 		"clients/dispatch/runners/hadolint.ts": 1,
 		"clients/dispatch/runners/helm-lint.ts": 5,
@@ -2111,17 +2120,18 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// as the file's analyse run.
 		"clients/dispatch/runners/phpstan.ts": 4,
 		// 4 -> 3 (#5411): the plain skip leaves; `finishParsedRun` owns that verdict.
-		"clients/dispatch/runners/prisma-validate.ts": 3,
-		"clients/dispatch/runners/psscriptanalyzer.ts": 9,
-		"clients/dispatch/runners/pyright.ts": 2,
-		"clients/dispatch/runners/rust-clippy.ts": 8,
+		"clients/dispatch/runners/prisma-validate.ts": 2,
+		"clients/dispatch/runners/psscriptanalyzer.ts": 8,
+		"clients/dispatch/runners/pyright.ts": 1,
+		"clients/dispatch/runners/rust-clippy.ts": 6,
 		// 4 -> 5 (#3968): one more skip branch (`covered-by-primary`) beside the
 		// existing skipped/no-cmd returns — the same `status:` member sense.
-		"clients/dispatch/runners/shellcheck.ts": 4,
-		"clients/dispatch/runners/shfmt.ts": 5,
+		"clients/dispatch/runners/shellcheck.ts": 2,
+		"clients/dispatch/runners/shfmt.ts": 4,
 		// 3 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/spellcheck.ts": 1,
-		"clients/dispatch/runners/spotbugs.ts": 6,
+		// 7 -> 8 (#6205 F25): the report-missing record reads the exit `status`.
+		"clients/dispatch/runners/spotbugs.ts": 8,
 		"clients/dispatch/runners/sqlfluff.ts": 1,
 		// 3 -> 1 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		// 5 -> 4 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
@@ -2130,9 +2140,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/tflint.ts": 1,
 		// 14 -> 15 (#4226): the early-return runner result preserves the existing
 		// status field while disclosing a fully path-excluded query set.
-		"clients/dispatch/runners/tree-sitter.ts": 15,
+		"clients/dispatch/runners/tree-sitter.ts": 12,
 		// 10 -> 9 (#4130 r2): the shared classifier replaces a status test.
-		"clients/dispatch/runners/trivy-config.ts": 7,
+		"clients/dispatch/runners/trivy-config.ts": 5,
 		"clients/dispatch/runners/utils/availability-policy.ts": 5,
 		"clients/dispatch/runners/utils/candidate-probe.ts": 1,
 		// #5594: the `status` of the `RunnerResult` `markUnanchored` withholds a
@@ -2144,7 +2154,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 9 -> 10 (#4130 r2): `processCutShort` reads the exit status once.
 		"clients/dispatch/runners/utils/spawn-outcome.ts": 10,
 		// 19 -> 20 (#4130 r2): `faultIfCutShort` builds the one partial-findings `failed` result.
-		"clients/dispatch/runners/utils/tool-failure.ts": 20,
+		"clients/dispatch/runners/utils/tool-failure.ts": 22,
 		// 4 -> 2 (#5411): `finishParsedRun` replaces the inline clean/findings branch.
 		"clients/dispatch/runners/zig-check.ts": 1,
 		// 5 -> 6 (#4484 r2): `reachedNoVerdict` reads the runner result's status.
@@ -2152,7 +2162,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 7 -> 8 (#4130): `faultResult` builds the one `failed` runner result.
 		// 9 -> 10 (#5258): `checkedVerdict` reads each row's runner status through
 		// `hasUsableResult`.
-		"clients/dispatch/types.ts": 11,
+		// 11 -> 17 (#6205): `RunnerVerdict` restates the `RunnerResult.status`
+		// member per arm, and `withVerdictFields` copies a verdict's own status.
+		"clients/dispatch/types.ts": 17,
 		"clients/file-utils.ts": 3,
 		"clients/finding-delivery-gate.ts": 3,
 		"clients/formatters.ts": 5,

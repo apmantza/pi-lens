@@ -43,6 +43,7 @@ import {
 } from "../../clients/runtime-turn.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { setupTestEnvironment } from "./test-utils.js";
+import { asRunner } from "../support/runner-double.js";
 
 const SESSION_ID = "turn-end-deferred-skip-cause-session";
 
@@ -148,12 +149,15 @@ describe("a deferred runner that settles skipped names its cause at turn end (#6
 		});
 		let settleRun!: (result: RunnerResult) => void;
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: () => new Promise<RunnerResult>((resolve) => (settleRun = resolve)),
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: () =>
+					new Promise<RunnerResult>((resolve) => (settleRun = resolve)),
+			}),
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			cwd,

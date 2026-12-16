@@ -7,17 +7,22 @@ import { scannerReportParentDir } from "../../scanner-temp-root.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { findCompiledClassesDir } from "../../tool-policy.js";
 import { PRIORITY } from "../priorities.js";
-import type {
-	DefectClass,
-	Diagnostic,
-	DispatchContext,
-	RunnerDefinition,
-	RunnerResult,
+import {
+	type DefectClass,
+	type Diagnostic,
+	type DispatchContext,
+	cleanResult,
+	faultSkip,
+	findingsResult,
+	hasEntries,
+	type RunnerDefinition,
+	type RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
+import { recordParsedNothing } from "./utils/tool-failure.js";
 
 // SpotBugs is a JVM tool installed via the archive strategy (#133); java gates
 // it (no JRE → skip). It analyzes the *bytecode tree*, not the edited source.
@@ -215,7 +220,7 @@ const spotbugsRunner: RunnerDefinition = {
 	priority: PRIORITY.DEEP_LANGUAGE_ANALYSIS,
 	timeoutMs: 120_000,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "spotbugs");
 
 		const classesDir = findCompiledClassesDir(cwd);
@@ -237,11 +242,7 @@ const spotbugsRunner: RunnerDefinition = {
 		const signature = classesSignature(classesDir);
 		const cached = scanCache.get(classesDir);
 		if (cached && cached.signature === signature) {
-			return {
-				status: "succeeded",
-				diagnostics: cached.diagnostics,
-				semantic: cached.diagnostics.length > 0 ? "warning" : "none",
-			};
+			return verdictOf(cached.diagnostics);
 		}
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "spotbugs");
@@ -280,22 +281,62 @@ const spotbugsRunner: RunnerDefinition = {
 					rawOutput: (result.stderr || "").slice(0, 500),
 				};
 			}
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #6205 F6: SpotBugs writes its `-output` file on every run that got as
+			// far as analysis, a clean one included (an empty BugCollection). No
+			// file at exit 0 or 1 is no report, never a clean class tree. F25: the
+			// withheld verdict leaves the owner's one record, as the unreadable one.
+			recordParsedNothing({
+				tool: "spotbugs",
+				status: result.status ?? null,
+				output: "",
+				parsedCount: 0,
+				unreadable: true,
+				fields: { outcome: "report-missing" },
+			});
+			return faultSkip("report-missing");
 		} finally {
 			try {
 				fs.rmSync(tmpXml, { force: true });
 			} catch {}
 		}
 
+		// #5258: SpotBugs' report is an XML document rooted at `BugCollection`; a
+		// file that is no such document is an unreadable report. It is neither
+		// clean nor worth caching against this class tree. #6205 F21: the whole
+		// document, closing tag included; a header alone or a report cut off
+		// mid-bug holds no verdict.
+		if (
+			!/<BugCollection[\s>]/.test(xml) ||
+			!/<\/BugCollection>\s*$/.test(xml)
+		) {
+			// #6205 F12: the withheld verdict leaves the owner's one record.
+			recordParsedNothing({
+				tool: "spotbugs",
+				status: result.status ?? null,
+				output: xml,
+				parsedCount: 0,
+				unreadable: true,
+			});
+			return faultSkip("report-unreadable");
+		}
+
 		const diagnostics = parseSpotbugsXml(xml);
 		scanCache.set(classesDir, { signature, diagnostics });
 
-		return {
-			status: "succeeded",
-			diagnostics,
-			semantic: diagnostics.length > 0 ? "warning" : "none",
-		};
+		return verdictOf(diagnostics);
 	},
 };
+
+/**
+ * The verdict of a complete BugCollection document, read now or cached from
+ * one: no BugInstance in it is a clean class tree.
+ */
+function verdictOf(diagnostics: Diagnostic[]): RunnerVerdict {
+	if (!hasEntries(diagnostics)) return cleanResult();
+	return findingsResult(diagnostics, {
+		status: "succeeded",
+		semantic: "warning",
+	});
+}
 
 export default spotbugsRunner;
