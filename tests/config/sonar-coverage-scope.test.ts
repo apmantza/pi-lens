@@ -10,7 +10,7 @@
 //     scanned),
 //   - ci.yml (which carries none of it).
 // scripts/merge-lcov.mjs's own cases are tests/scripts/merge-lcov.test.ts.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
@@ -312,33 +312,14 @@ describe("vitest coverage config (#6266)", () => {
 });
 
 describe("sonar-project.properties (#6266)", () => {
-	// Recurrence (#6266 F11): deleting .sonarcloud.properties before automatic
-	// analysis is switched off dropped sonar.test.inclusions from the live
-	// analysis (two CRITICAL typescript:S5443 on vitest.config.ts, gate D). Until
-	// a maintainer switches it off the two files must agree key for key; the
-	// retirement note in the old file names the step that deletes it.
-	it("keeps the automatic-analysis file in step with its keys until it is retired", () => {
-		const legacy: Record<string, string> = {};
-		for (const line of readFileSync(
-			resolve(ROOT, ".sonarcloud.properties"),
-			"utf8",
-		).split("\n")) {
-			const text = line.trim();
-			if (text === "" || text.startsWith("#")) continue;
-			legacy[text.slice(0, text.indexOf("="))] = text.slice(
-				text.indexOf("=") + 1,
-			);
-		}
+	// Recurrence (#6266 F11): deleting .sonarcloud.properties dropped
+	// sonar.test.inclusions from the live analysis (two CRITICAL typescript:S5443
+	// on vitest.config.ts, gate D). Automatic analysis is off and the file is
+	// gone, so its two keys live here alone; a file that returns would be read by
+	// nothing and drift from this one.
+	it("holds the keys the retired automatic-analysis file carried, and that file stays gone", () => {
+		expect(existsSync(resolve(ROOT, ".sonarcloud.properties"))).toBe(false);
 		const keys = properties();
-		for (const [key, value] of Object.entries(legacy))
-			expect(keys[key], key).toBe(value);
-		expect(Object.keys(legacy).sort()).toEqual([
-			"sonar.cpd.exclusions",
-			"sonar.test.inclusions",
-		]);
-		expect(
-			readFileSync(resolve(ROOT, ".sonarcloud.properties"), "utf8"),
-		).toContain("Delete this file in");
 		expect(keys["sonar.test.inclusions"]).toBe("vitest.config.ts");
 		expect(keys["sonar.cpd.exclusions"]).toBe("clients/lsp/spec-contract.ts");
 		expect(keys["sonar.projectKey"]).toBe("apmantza_pi-lens");
