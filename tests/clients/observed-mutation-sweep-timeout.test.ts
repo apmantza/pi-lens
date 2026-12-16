@@ -553,6 +553,10 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(b, REWRITTEN);
 
 			const stat = stallPath(b, 450);
+			const realRead = fs.promises.readFile.bind(fs.promises);
+			const read = vi
+				.spyOn(fs.promises, "readFile")
+				.mockImplementation(realRead as typeof fs.promises.readFile);
 			const first = sink();
 			const timedOut = await runObservedSettledSweep({
 				turnIndex: 1,
@@ -566,9 +570,10 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			// Past b, to c.
 			expect(timedOut.cursor).toBe(2);
 			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
-			await Promise.all(stat.mock.results.map((result) => result.value));
-			await new Promise<void>((resolve) => setImmediate(resolve));
+			// The stalled scan resumes, finds b changed and keeps going.
+			await untilLateScanEnds(stat, read);
 			stat.mockRestore();
+			read.mockRestore();
 			expect(timedOut.drifted).toEqual([keyOf(a)]);
 			// b and c were not measured; the record names the file that stalled.
 			const [record] = await skipRecords();
