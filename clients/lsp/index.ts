@@ -42,6 +42,7 @@ import {
 	dropExcludedServers,
 } from "../dispatch/auxiliary-lsp.js";
 import { detectFileRole } from "../file-role.js";
+import { publishDiskChangeChunked } from "../disk-changes.js";
 import { emitBounded } from "../bounded-telemetry.js";
 import { logLatency, phaseFinished, phaseStarted } from "../latency-logger.js";
 import {
@@ -4419,6 +4420,15 @@ export class LSPService {
 				// #4503: the tracker's own `holdsDocument` answers this same question
 				// (wired once, where the tracker is built), so the pass does not repeat
 				// the wiring here.
+				onChangedOnDisk: (filePaths) => {
+					void this.publishDriftHeartbeat(filePaths).catch((cause: unknown) =>
+						recordDegradationOnce({
+							kind: "disk-change-heartbeat-publish-failed",
+							subject: "drift-heartbeat",
+							reason: `a drift pass found ${filePaths.length} document(s) changed on disk and could not publish them, so the diagnostics cache was not told: ${cause instanceof Error ? cause.message : String(cause)}`,
+						}),
+					);
+				},
 				onDrift: (event) => {
 					// A clean re-stamp, a deleted file and a closed document are all
 					// normal bookkeeping, not degradations. Only a real resync — or a
@@ -4460,6 +4470,48 @@ export class LSPService {
 			},
 			options,
 		);
+	}
+
+	/**
+	 * #4535 D5: the drift heartbeat's publish. A pass read these held documents
+	 * and found bytes no server was given, which is a change pi-lens did not
+	 * author, so it goes out as one `drift-heartbeat` change per root of the
+	 * live clients holding it. The LSP consumer is not delivered this origin
+	 * (the pass IS the resync); the diagnostics cache is, and refuses the
+	 * entries whose dependency scope holds a changed path. That reaches a
+	 * change the cache's own stat check misses: an mtime-preserving rewrite
+	 * (`cp -p`) of an import, or an ambient file in an entry's implicit scope.
+	 *
+	 * The subscribers module is imported lazily: a static edge would close the
+	 * cycle `lsp/index -> disk-change-subscribers -> lsp/capabilities ->
+	 * lsp/index`. Registering here keeps one registration path
+	 * (`ensureDiskChangeSubscribers`) for the pi host and the MCP host alike,
+	 * and a pass that runs before any other detector still reaches the cache.
+	 * No runtime: the service holds none, so the publish allocates no sequence.
+	 */
+	private async publishDriftHeartbeat(
+		filePaths: readonly string[],
+	): Promise<void> {
+		const byRoot = new Map<string, Set<string>>();
+		for (const filePath of filePaths) {
+			for (const client of this.state.clients.values()) {
+				if (!client.isAlive() || !documentIsOpenOn(client, filePath)) continue;
+				const paths = byRoot.get(client.root) ?? new Set<string>();
+				paths.add(filePath);
+				byRoot.set(client.root, paths);
+			}
+		}
+		if (byRoot.size === 0) return;
+		const { ensureDiskChangeSubscribers } =
+			await import("../disk-change-subscribers.js");
+		ensureDiskChangeSubscribers();
+		for (const [root, paths] of byRoot)
+			await publishDiskChangeChunked({
+				root,
+				origin: "drift-heartbeat",
+				kind: "observed",
+				paths: [...paths],
+			});
 	}
 
 	/** #1783: tracked drift-record count. Test seam for the reset conformance. */

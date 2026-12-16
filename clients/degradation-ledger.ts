@@ -488,6 +488,15 @@ export type DegradationKind =
 	 */
 	| "disk-change-lsp-consumer-missing"
 	/**
+	 * `disk-change-heartbeat-publish-failed`: #4535 D5: a drift pass found held
+	 * documents changed on disk and its `drift-heartbeat` publish rejected
+	 * (the subscriber registration failed to load or threw), so the
+	 * diagnostics cache was not told about the change
+	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * itself is unaffected. Subject: the origin; one row per session.
+	 */
+	| "disk-change-heartbeat-publish-failed"
+	/**
 	 * `disk-change-paths-truncated`: #4535: one publish carried more paths than
 	 * `DISK_CHANGE_MAX_RECORDED_PATHS`, so the tail got no sequence and the
 	 * record is reported as unenumerable (clients/disk-changes.ts). Once per

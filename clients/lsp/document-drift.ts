@@ -274,6 +274,14 @@ export interface DriftSweepDeps {
 		syncedSize: number;
 		diskSize: number;
 	}): void;
+	/**
+	 * #4535 D5: called once per pass, inside the single flight, with the
+	 * documents the stat backstop read and found changed (`resynced` or
+	 * `failed`: the bytes moved either way). Never with a queued target: the
+	 * detector that queued it already published its change. Not called when
+	 * the pass found none.
+	 */
+	onChangedOnDisk?(filePaths: readonly string[]): void;
 	now?(): number;
 	stat?(filePath: string): Promise<{ size: number; mtimeMs: number }>;
 	read?(filePath: string): Promise<string>;
@@ -627,6 +635,8 @@ export class DocumentDriftTracker {
 		let unchanged = 0;
 		let deferred = 0;
 		const resyncedKeys = new Set<string>();
+		/** Stat-found documents whose bytes this pass read and found changed. */
+		const changedOnDisk: string[] = [];
 		for (const key of queued) {
 			if (!this.pendingResync.has(key)) continue;
 			if (resynced >= resyncBatch) {
@@ -737,6 +747,7 @@ export class DocumentDriftTracker {
 			// a push that then threw, which is exactly the lie a bounded record
 			// exists to prevent.
 			const diskSize = Buffer.byteLength(content, "utf8");
+			changedOnDisk.push(key);
 			let landed = false;
 			try {
 				landed = await deps.resync(key, content, driftAgeMs, readStamp);
@@ -775,6 +786,7 @@ export class DocumentDriftTracker {
 			});
 		}
 
+		if (changedOnDisk.length > 0) deps.onChangedOnDisk?.(changedOnDisk);
 		return {
 			checked: batch.length,
 			candidates,
