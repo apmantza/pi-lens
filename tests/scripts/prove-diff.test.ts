@@ -8,6 +8,7 @@ import {
 	decideExit,
 	isTestFile,
 	parseNameStatus,
+	proofVerdict,
 	survivorsOf,
 	summarizeMutation,
 	verdictOf,
@@ -162,6 +163,12 @@ const T = {
 		"tests/env-record.test.ts",
 		'import { appendFileSync, existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("records its env", () => { appendFileSync(process.env.PROVE_MARKER!, `${JSON.stringify([process.env.TMPDIR, process.env.HOME, process.env.PILENS_DATA_DIR])}\\n`); expect(existsSync("src/added.mjs")).toBe(true); });\n',
 	],
+	// Records the token the proof child sees, red only where the PR's added
+	// module is absent (#6254: the tool reads the PR with it, children must not).
+	tokenRecord: [
+		"tests/token-record.test.ts",
+		'import { appendFileSync, existsSync } from "node:fs";\nimport { expect, it } from "vitest";\nit("records its token", () => { appendFileSync(process.env.PROVE_MARKER!, `token=${process.env.GITHUB_TOKEN ?? ""}\\n`); expect(existsSync("src/added.mjs")).toBe(true); });\n',
+	],
 	// A case titled "x" the reverted tree fails, beside a passing case of the
 	// same title (#5870 S6, CR SrkA). `twin`: both cases exist in both runs,
 	// the failing one skipped at HEAD. `twinAtHead`: the passing one exists only
@@ -309,7 +316,29 @@ function childEnv(repo: Repo, extra: Record<string, string> = {}) {
 	});
 	const env = mergeWindowsEnvironment(base, extra);
 	delete env.PI_LENS_TEST_NO_LOCK;
+	// Recurrence (#6254): CI runs this suite inside a pull_request job, whose
+	// event payload the tool now reads. A fixture run that inherited it would be
+	// judged as the real PR and no case here would mean what it says; each case
+	// that wants a PR writes its own (`prEvent`).
+	for (const name of PR_ENV) if (!(name in extra)) delete env[name];
 	return env;
+}
+
+const PR_ENV = [
+	"GITHUB_EVENT_PATH",
+	"GITHUB_TOKEN",
+	"GITHUB_API_URL",
+	"GITHUB_REPOSITORY",
+] as const;
+
+/** A `pull_request` event payload for the fixture run, as the CI job carries it. */
+function prEvent(repo: Repo, pr: { title: string; body?: string }) {
+	const file = path.join(path.dirname(repo.out), "event.json");
+	fs.writeFileSync(
+		file,
+		JSON.stringify({ pull_request: { number: 7, body: "", ...pr } }),
+	);
+	return { GITHUB_EVENT_PATH: file };
 }
 
 function run(repo: Repo, argv: string[], extra: Record<string, string> = {}) {
@@ -541,13 +570,28 @@ describe("prove-diff mutation summary reuses the renderer's classification", () 
 
 describe("prove-diff exit decision", () => {
 	const test = (verdict: string, accepted?: string) => ({ verdict, accepted });
-	it("a tool failure in either half outranks a finding; survivors never change it", () => {
+	// Recurrence (#6254): a Stryker dry-run failure on files that pass outside
+	// Stryker read exit 1 on #6148, #6157, #6200 and #6209, and on the last two
+	// it outranked a real `still_passes` finding.
+	it("a revert-half tool failure outranks a finding; a mutate-half one moves no exit; survivors never change it", () => {
+		expect(
+			decideExit({
+				revert: { status: "tool_failure", tests: [test("still_passes")] },
+				mutate: { status: "ok" },
+			}),
+		).toBe(1);
 		expect(
 			decideExit({
 				revert: { status: "ok", tests: [test("still_passes")] },
 				mutate: { status: "tool_failure" },
 			}),
-		).toBe(1);
+		).toBe(2);
+		expect(
+			decideExit({
+				revert: { status: "ok", tests: [test("failed")] },
+				mutate: { status: "tool_failure" },
+			}),
+		).toBe(0);
 		expect(
 			decideExit({
 				revert: { status: "ok", tests: [test("failed")] },
@@ -564,6 +608,134 @@ describe("prove-diff exit decision", () => {
 				revert: { status: "ok", tests: [test("compile_only")] },
 			}),
 		).toBe(2);
+	});
+
+	// Recurrence (#6254): `Prove diff` read red on test-only and governance PRs
+	// (#6221: 11 `still_passes`, no source to revert). A PR known not to be a bug
+	// fix has no red-first verdict to fail, whatever the revert half found; a
+	// report that never said (no `pr`) is judged.
+	it("a PR that is not judged exits 0 whatever the halves found; no `pr` is judged", () => {
+		const findings = {
+			revert: { status: "tool_failure", tests: [test("still_passes")] },
+			mutate: { status: "tool_failure" },
+		};
+		expect(decideExit({ ...findings, pr: { judged: false } })).toBe(0);
+		expect(decideExit({ ...findings, pr: { judged: true } })).toBe(1);
+		expect(decideExit(findings)).toBe(1);
+	});
+});
+
+describe("prove-diff verdict and cause (#6254)", () => {
+	const test = (verdict: string, accepted?: string) => ({ verdict, accepted });
+	const judged = { judged: true, via: "title", source: "live" };
+	const verdictOfRun = (report: Record<string, unknown>) => {
+		const withOutcome = { ...report, outcome: decideExit(report as never) };
+		const { verdict, cause, counts } = proofVerdict(withOutcome as never);
+		return { verdict, cause, counts };
+	};
+
+	it.each([
+		[
+			"red: the first finding kind names the cause, every kind is counted",
+			{
+				pr: judged,
+				revert: {
+					status: "ok",
+					tests: [test("compile_only"), test("red_at_head"), test("failed")],
+				},
+				mutate: { status: "ok" },
+			},
+			"red",
+			"red_at_head",
+		],
+		[
+			"red: a mutate tool failure does not hide a finding",
+			{
+				pr: judged,
+				revert: { status: "ok", tests: [test("still_passes")] },
+				mutate: { status: "tool_failure" },
+			},
+			"red",
+			"still_passes",
+		],
+		[
+			"tool_failure: the revert half could not run",
+			{
+				pr: judged,
+				revert: { status: "tool_failure", tests: [] },
+				mutate: { status: "ok" },
+			},
+			"tool_failure",
+			"revert_tool_failure",
+		],
+		[
+			"inconclusive: only the mutate half failed",
+			{
+				pr: judged,
+				revert: { status: "ok", tests: [test("failed")] },
+				mutate: { status: "tool_failure" },
+			},
+			"inconclusive",
+			"mutate_tool_failure",
+		],
+		[
+			"not_judged: no verdict, whatever the halves hold",
+			{
+				pr: { judged: false, via: "not_a_fix", source: "live" },
+				revert: { status: "ok", tests: [test("still_passes")] },
+				mutate: { status: "tool_failure" },
+			},
+			"not_judged",
+			"not_a_fix",
+		],
+		[
+			"not_clean: a control is accepted, not proved",
+			{
+				pr: judged,
+				revert: {
+					status: "ok",
+					tests: [test("still_passes", "pins the unchanged path")],
+				},
+				mutate: { status: "ok" },
+			},
+			"not_clean",
+			"caveats",
+		],
+		[
+			"clean: every half conclusive",
+			{
+				pr: judged,
+				revert: { status: "ok", tests: [test("failed")] },
+				mutate: { status: "ok" },
+			},
+			"clean",
+			"proved",
+		],
+	])("%s", (_, report, verdict, cause) => {
+		expect(verdictOfRun(report)).toMatchObject({ verdict, cause });
+	});
+
+	it("counts every finding kind and the accepted files", () => {
+		expect(
+			verdictOfRun({
+				pr: judged,
+				revert: {
+					status: "ok",
+					tests: [
+						test("still_passes"),
+						test("still_passes", "a reason for it"),
+						test("compile_only"),
+						test("failed"),
+					],
+				},
+			}).counts,
+		).toEqual({
+			failed: 1,
+			still_passes: 2,
+			red_at_head: 0,
+			compile_only: 1,
+			accepted: 1,
+		});
 	});
 });
 
@@ -1668,9 +1840,13 @@ describe("prove-diff mutate half on a fixture repo", () => {
 				}),
 			);
 			const result = run(repo, ["--base", "HEAD~1", "--mutate-only"]);
-			expect(result.status).toBe(1);
+			// Not `clean`, and no longer red either: a report that describes no run
+			// is no evidence about the diff (#6254).
+			expect(result.status).toBe(0);
 			expect(readReport(repo).mutate.status).toBe("tool_failure");
-			expect(result.stdout).toContain("prove-diff: exit 1 (tool failure)");
+			expect(result.stdout).toContain(
+				"prove-diff: exit 0 (inconclusive: mutate tool_failure)",
+			);
 		},
 	);
 
@@ -1786,7 +1962,12 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			"--mutate-slack-minutes",
 			"0.05",
 		]);
-		expect(result.status).toBe(1);
+		// Inconclusive, not `partial` and not red: the leftover report is no
+		// verdict, and neither is a driver the backstop had to kill (#6254).
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain(
+			"exit 0 (inconclusive: mutate tool_failure)",
+		);
 		// The partial report was on disk before the backstop fired (#5870 M4).
 		expect(fs.readFileSync(repo.marker, "utf8")).toBe("report written");
 		expect(readReport(repo).mutate).toMatchObject({
@@ -1850,7 +2031,10 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		});
 	});
 
-	it("a driver crash, and a driver that wrote no report, are exit 1 with the reason", () => {
+	// Recurrence (#6254): Stryker's dry run failed on files that pass outside
+	// Stryker (#6148, #6157, #6200, #6209) and the job read red: the exit said
+	// nothing about the diff. It is `inconclusive`, with the reason on the line.
+	it("a driver crash, and a driver that wrote no report, read inconclusive: exit 0 with the reason", () => {
 		const crash = makeRepo(
 			driver({
 				exit: 1,
@@ -1858,17 +2042,50 @@ describe("prove-diff mutate half on a fixture repo", () => {
 			}),
 		);
 		const crashed = run(crash, ["--base", "HEAD~1", "--mutate-only"]);
-		expect(crashed.status).toBe(1);
+		expect(crashed.status).toBe(0);
+		expect(crashed.stdout).toContain("mutate: tool_failure (dry run failed)");
+		expect(crashed.stdout).toContain(
+			"prove-diff: exit 0 (inconclusive: mutate tool_failure)",
+		);
 		expect(readReport(crash).mutate).toMatchObject({
 			status: "tool_failure",
 			reason: "dry run failed",
 		});
+		expect(readReport(crash).verdict).toMatchObject({
+			verdict: "inconclusive",
+			cause: "mutate_tool_failure",
+			exit: 0,
+		});
 		expectCleanedUp(crash);
 		const silent = makeRepo(driver({}));
 		const none = run(silent, ["--base", "HEAD~1", "--mutate-only"]);
-		expect(none.status).toBe(1);
+		expect(none.status).toBe(0);
 		expect(readReport(silent).mutate.status).toBe("tool_failure");
+		expect(none.stdout).toContain("(inconclusive: mutate tool_failure)");
 		expectCleanedUp(silent);
+	});
+
+	// Recurrence (#6254): on #6200 and #6209 the dry-run failure's exit 1 hid
+	// four and two real `still_passes` findings behind "tool failure".
+	it("a driver crash does not hide a finding of the revert half", () => {
+		const repo = makeRepo({
+			tests: [T.still],
+			extra: {
+				"driver.json": JSON.stringify({
+					exit: 1,
+					report: report([], { zeroMutants: { reason: "dry run failed" } }),
+				}),
+			},
+		});
+		const result = run(repo, ["--base", "HEAD~1"]);
+		expect(result.status).toBe(2);
+		expect(result.stdout).toContain("prove-diff: exit 2 (finding)");
+		expect(readReport(repo).verdict).toMatchObject({
+			verdict: "red",
+			cause: "still_passes",
+			mutate: "tool_failure",
+		});
+		expectCleanedUp(repo);
 	});
 
 	// Recurrence: this PR's own Prove diff ended `tool failure` at the 60-minute
@@ -1899,6 +2116,313 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		expect(readReport(fine).mutate.status).toBe("ok");
 		expect(readReport(fine).mutate.driverOutput).toBeUndefined();
 		expectCleanedUp(fine);
+	});
+});
+
+// #6254: red-first proves a bug fix, so only a bug-fix PR is judged by it, and a
+// still-passing file the PR body declares as `Control: <file>: <reason>` is not a
+// finding. The pure parts (every title type, every control spelling, the API
+// reads) are tests/scripts/prove-diff-pr.test.ts; these drive the CLI over a
+// fixture repo with a real `pull_request` event file.
+describe("prove-diff judges a bug fix and honours the body's controls (#6254)", () => {
+	const VERDICT = "prove-diff-verdict: ";
+	const verdictLines = (stdout: string) =>
+		stdout
+			.split("\n")
+			.filter((line) => line.startsWith(VERDICT))
+			.map((line) => JSON.parse(line.slice(VERDICT.length)));
+	const REASON = "guards the unchanged path against the refactor";
+	// A PR over the `still` fixture: its file passes on the reverted source.
+	const stillPr = (
+		title: string,
+		body = "",
+		tests: readonly (readonly [string, string])[] = [T.still],
+	) => {
+		const repo = makeRepo({ tests });
+		const result = run(
+			repo,
+			["--base", "HEAD~1", "--revert-only"],
+			prEvent(repo, { title, body }),
+		);
+		return { repo, result };
+	};
+
+	// Recurrence (#6254): #6221 and #6215 read red on `test:` PRs whose changed
+	// tests are meant to pass on both sides; there is no source to revert.
+	it.each([
+		["test: stop pinning counts (refs #6207)"],
+		["refactor(fixtures): fold the helpers (refs #6207)"],
+	])(
+		"%s: a PR that is not a bug fix is not judged: report printed, exit 0, one `not_judged` verdict",
+		(title) => {
+			const { repo, result } = stillPr(title);
+			expect(result.status).toBe(0);
+			// The finding is still in the report; only the judgement is withheld.
+			expect(result.stdout).toContain("  still_passes tests/still.test.ts");
+			expect(result.stdout).toContain(
+				'pr: not judged: the title type is "' +
+					title.split(/[:(]/)[0] +
+					'" and the body closes no issue labelled bug',
+			);
+			expect(result.stdout).toMatch(
+				/prove-diff: exit 0 \(not judged: the title/,
+			);
+			expect(verdictLines(result.stdout)).toEqual([
+				expect.objectContaining({
+					verdict: "not_judged",
+					cause: "not_a_fix",
+					exit: 0,
+					judged: false,
+					via: "not_a_fix",
+				}),
+			]);
+			expect(readReport(repo).outcome).toBe(0);
+			expectCleanedUp(repo);
+		},
+	);
+
+	// The red fixture the issue's acceptance names: a bug-fix PR whose regression
+	// test passes on the reverted source reds.
+	it("a `fix:` PR whose changed test passes on the reverted source is red: exit 2, cause `still_passes`", () => {
+		const { repo, result } = stillPr(
+			"fix(roots): one rule per tool (refs #6086)",
+		);
+		expect(result.status).toBe(2);
+		expect(result.stdout).toContain(
+			'pr: judged: the title starts with "fix" (title, payload metadata)',
+		);
+		expect(result.stdout).toContain("prove-diff: exit 2 (finding)");
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "red",
+				cause: "still_passes",
+				exit: 2,
+				judged: true,
+				via: "title",
+				counts: expect.objectContaining({ still_passes: 1, accepted: 0 }),
+			}),
+		]);
+		expect(readReport(repo).verdict.verdict).toBe("red");
+		expectCleanedUp(repo);
+	});
+
+	// Gates fail closed: a PR whose kind cannot be read is judged as a bug fix.
+	it.each([
+		["no event payload at all (a local run)", undefined],
+		["an event payload that is not JSON", "{ not json"],
+		["an event payload with no pull_request", JSON.stringify({ push: {} })],
+	])("%s is judged: exit 2, via `undetermined`", (_, payload) => {
+		const repo = makeRepo({ tests: [T.still] });
+		const extra: Record<string, string> = {};
+		if (payload !== undefined) {
+			const file = path.join(path.dirname(repo.out), "event.json");
+			fs.writeFileSync(file, payload);
+			extra.GITHUB_EVENT_PATH = file;
+		}
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], extra);
+		expect(result.status).toBe(2);
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "red",
+				judged: true,
+				via: "undetermined",
+				source: "none",
+			}),
+		]);
+		expectCleanedUp(repo);
+	});
+
+	it.each([
+		["a title that is no conventional type", "Update the thing (refs #1)", ""],
+		[
+			"a non-fix title whose closed issue's label cannot be read",
+			"refactor: fold the helpers (refs #1)",
+			"Closes #9",
+		],
+	])("%s is judged: exit 2, via `undetermined`", (_, title, body) => {
+		const { repo, result } = stillPr(title, body);
+		expect(result.status).toBe(2);
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({ verdict: "red", via: "undetermined" }),
+		]);
+		expectCleanedUp(repo);
+	});
+
+	it("a control with a reason clears its still-passing file; the closing line says `not clean: 1 accepted`", () => {
+		const { repo, result } = stillPr(
+			"fix(roots): one rule per tool (refs #6086)",
+			`Fixes the roots.\n\nControl: tests/still.test.ts: ${REASON}\n`,
+		);
+		expect(result.status).toBe(0);
+		expect(result.stdout).toContain(
+			"prove-diff: exit 0 (not clean: 1 accepted)",
+		);
+		expect(readReport(repo).revert.tests).toEqual([
+			expect.objectContaining({
+				file: "tests/still.test.ts",
+				verdict: "still_passes",
+				accepted: REASON,
+				acceptedBy: "pr-body",
+			}),
+		]);
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "not_clean",
+				counts: expect.objectContaining({ still_passes: 1, accepted: 1 }),
+			}),
+		]);
+		expectCleanedUp(repo);
+	});
+
+	// Recurrence: the template's own line is the only form; a control that gives
+	// no reason, or names a file the PR did not change, excuses nothing.
+	it.each([
+		["no reason", "Control: tests/still.test.ts:\n"],
+		["a reason of under 8 characters", "Control: tests/still.test.ts: n/a\n"],
+		["another file", `Control: tests/other.test.ts: ${REASON}\n`],
+		[
+			"the parenthesised spelling",
+			`Control: tests/still.test.ts (${REASON})\n`,
+		],
+		[
+			"a fenced example",
+			`\`\`\`\nControl: tests/still.test.ts: ${REASON}\n\`\`\`\n`,
+		],
+	])("a control with %s stays a finding: exit 2", (_, body) => {
+		const { repo, result } = stillPr("fix(x): the fix (refs #1)", body);
+		expect(result.status).toBe(2);
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({ verdict: "red", cause: "still_passes" }),
+		]);
+		expectCleanedUp(repo);
+	});
+
+	it("names a `Control:` line it cannot read, with the syntax it accepts", () => {
+		const { result } = stillPr(
+			"fix(x): the fix (refs #1)",
+			"Control: tests/still.test.ts:\n",
+		);
+		expect(result.stdout).toContain(
+			"pr: 1 Control: line(s) are not `Control: <test file>: <reason of 8+ characters>` and count for nothing: Control: tests/still.test.ts:",
+		);
+	});
+
+	// A control excuses a file that still passes, nothing else: a file that did
+	// not load on the reverted tree proves nothing a reason can supply.
+	it("a control does not clear a `compile_only` file", () => {
+		const { repo, result } = stillPr(
+			"fix(x): the fix (refs #1)",
+			`Control: tests/load.test.ts: ${REASON}\n`,
+			[T.load],
+		);
+		expect(result.status).toBe(2);
+		expect(verdicts(repo)).toEqual({ "tests/load.test.ts": "compile_only" });
+		expect(verdictLines(result.stdout)).toEqual([
+			expect.objectContaining({ verdict: "red", cause: "compile_only" }),
+		]);
+		expectCleanedUp(repo);
+	});
+
+	it("a control beside a `failed` file leaves that file's proof alone", () => {
+		const { repo, result } = stillPr(
+			"fix(x): the fix (refs #1)",
+			`Control: tests/still.test.ts: ${REASON}\n`,
+			[T.failed, T.still],
+		);
+		expect(result.status).toBe(0);
+		expect(verdicts(repo)).toEqual({
+			"tests/failed.test.ts": "failed",
+			"tests/still.test.ts": "still_passes",
+		});
+		expect(readReport(repo).verdict.counts).toMatchObject({
+			failed: 1,
+			accepted: 1,
+		});
+		expectCleanedUp(repo);
+	});
+
+	// Recurrence: the tool reads the PR with the job's token, and then runs the
+	// PR's own code (build, tests, the mutation driver) under its environment.
+	it("reads the PR with the token and keeps it out of every proof child", () => {
+		const repo = makeRepo({ tests: [T.tokenRecord] });
+		const result = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			...prEvent(repo, { title: "fix(x): the fix (refs #1)" }),
+			GITHUB_TOKEN: "ghs_fixture",
+		});
+		// The token was there for the PR read: the read got past the token check to
+		// the API address, which this fixture does not set, and used the payload.
+		expect(result.stderr).toContain(
+			"GITHUB_API_URL or GITHUB_REPOSITORY is missing",
+		);
+		// The reverted tree and the HEAD control each ran the recording test.
+		expect(fs.readFileSync(repo.marker, "utf8").trim().split("\n")).toEqual([
+			"token=",
+			"token=",
+		]);
+		expect(readReport(repo).revert.tests[0].verdict).toBe("failed");
+		expectCleanedUp(repo);
+	});
+
+	// A revert-half tool failure is a red only where there is a verdict to fail.
+	it("a revert-half tool failure is exit 1 for a bug fix and exit 0 for a PR that is not judged", () => {
+		const base = withDist(
+			'process.exit(existsSync("src/added.mjs") ? 6 : 0);\n',
+		);
+		const fix = makeRepo({ tests: [T.failed] }, base);
+		const judged = run(
+			fix,
+			["--base", "HEAD~1", "--revert-only"],
+			prEvent(fix, { title: "fix(x): the fix (refs #1)" }),
+		);
+		expect(judged.status).toBe(1);
+		expect(verdictLines(judged.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "tool_failure",
+				cause: "revert_tool_failure",
+				exit: 1,
+			}),
+		]);
+		const other = makeRepo({ tests: [T.failed] }, base);
+		const skipped = run(
+			other,
+			["--base", "HEAD~1", "--revert-only"],
+			prEvent(other, { title: "chore: tidy the helpers (refs #1)" }),
+		);
+		expect(skipped.status).toBe(0);
+		expect(readReport(other).revert.status).toBe("tool_failure");
+		expect(verdictLines(skipped.stdout)).toEqual([
+			expect.objectContaining({ verdict: "not_judged", exit: 0 }),
+		]);
+		expectCleanedUp(fix);
+		expectCleanedUp(other);
+	});
+
+	// Recurrence: a verdict nobody can count is not a record. Every run says one,
+	// the ones that end before a report exists too.
+	it("every run prints exactly one verdict line, and names a setup failure's cause", () => {
+		const repo = makeRepo({ tests: [T.still] });
+		const usage = run(repo, ["--bogus"]);
+		expect(usage.status).toBe(1);
+		expect(verdictLines(usage.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "tool_failure",
+				cause: "usage",
+				exit: 1,
+				reason: "unknown argument --bogus",
+			}),
+		]);
+		const unknown = run(repo, ["--base", "no-such-ref"]);
+		expect(unknown.status).toBe(1);
+		expect(verdictLines(unknown.stdout)).toEqual([
+			expect.objectContaining({ verdict: "tool_failure", cause: "setup" }),
+		]);
+		const ran = run(repo, ["--base", "HEAD~1", "--revert-only"]);
+		expect(verdictLines(ran.stdout)).toHaveLength(1);
+		// The verdict precedes the closing line, which stays last.
+		expect(ran.stdout.trim().split("\n").at(-1)).toBe(
+			"prove-diff: exit 2 (finding)",
+		);
+		expectCleanedUp(repo);
 	});
 });
 
