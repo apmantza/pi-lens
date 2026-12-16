@@ -22,7 +22,13 @@ import {
 	findingsResult,
 	hasEntries,
 } from "../types.js";
-import { EMPTY_REPORT, type ReportAnswer } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	readReport,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { PRIORITY } from "../priorities.js";
 import {
 	type AvailabilityCause,
@@ -34,14 +40,6 @@ import {
 	startHostStallSampler,
 } from "./utils/availability-policy.js";
 import { semanticFor } from "../types.js";
-
-interface PSAnalyzerResult {
-	RuleName?: string;
-	Severity?: string;
-	Line?: number;
-	Column?: number;
-	Message?: string;
-}
 
 // The PS script written to a temp file each run. `-File` with a temp script
 // keeps the analysis argv free of embedded script text; safe-spawn itself never
@@ -373,62 +371,60 @@ async function checkModuleAvailable(
 }
 
 /**
+ * One `PS_SCRIPT` record: its `Select-Object` always writes the `RuleName` and
+ * `Severity` strings, and a finding carries its `Message` and `Line`. A record
+ * without one makes the report unreadable (#6205 F19, #6216).
+ */
+const PS_RESULT = {
+	fields: {
+		RuleName: "string",
+		Severity: "string",
+		Message: "nonempty",
+		Line: "line",
+		Column: { optional: "number" },
+	},
+} as const satisfies ReportShape;
+
+/**
  * `null` means "unreadable" (#1598): empty stdout, or stdout that is no
  * `PS_SCRIPT` report. `PS_SCRIPT` writes either the literal `[]` marker or a
- * `ConvertTo-Json` object or array of objects, each carrying the `RuleName`
- * and `Severity` strings its `Select-Object` names. Anything else on an exit-0
- * run is not a clean-file answer: a lost or truncated write between the child
- * and us, or JSON of another shape (`{}`, `123`, `[1]`, #6205 F19).
+ * `ConvertTo-Json` object or array of objects (`PS_RESULT`). Anything else on
+ * an exit-0 run is not a clean-file answer: a lost or truncated write between
+ * the child and us, or JSON of another shape (`{}`, `123`, `[1]`, #6205 F19).
  */
 export function parsePSAnalyzerOutput(
 	raw: string,
 	filePath: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const trimmed = raw.trim();
-	if (!trimmed) return null;
 	if (trimmed === "[]") return EMPTY_REPORT;
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(trimmed) as unknown;
-	} catch {
-		return null;
-	}
-	const items: unknown[] = Array.isArray(parsed) ? parsed : [parsed];
-	if (!hasEntries(items) || !items.every(isPSAnalyzerResult)) return null;
-	const diagnostics = (items as PSAnalyzerResult[])
-		.filter((item) => item.Message && item.Line)
-		.map((item) => {
-			const sev = (item.Severity ?? "Warning").toLowerCase();
-			const severity: "error" | "warning" | "info" =
-				sev === "error" || sev === "parseerror"
-					? "error"
-					: sev === "information"
-						? "info"
-						: "warning";
-			const rule = item.RuleName ?? "PSScriptAnalyzer";
-			return {
-				id: `psscriptanalyzer-${rule}-${item.Line}`,
-				message: `[${rule}] ${item.Message}`,
-				filePath,
-				line: item.Line!,
-				column: item.Column ?? 1,
-				severity,
-				semantic: semanticFor(severity),
-				tool: "psscriptanalyzer",
-				rule,
-				fixable: false,
-			};
-		});
+	const single = sink.json(trimmed, PS_RESULT);
+	const items = single ? [single] : sink.json(trimmed, { list: PS_RESULT });
+	if (!items || !hasEntries(items)) return null;
+	const diagnostics = items.map((item) => {
+		const sev = item.Severity.toLowerCase();
+		const severity: "error" | "warning" | "info" =
+			sev === "error" || sev === "parseerror"
+				? "error"
+				: sev === "information"
+					? "info"
+					: "warning";
+		const rule = item.RuleName;
+		return {
+			id: `psscriptanalyzer-${rule}-${item.Line}`,
+			message: `[${rule}] ${item.Message}`,
+			filePath,
+			line: item.Line,
+			column: item.Column ?? 1,
+			severity,
+			semantic: semanticFor(severity),
+			tool: "psscriptanalyzer",
+			rule,
+			fixable: false,
+		};
+	});
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-}
-
-/** One `PS_SCRIPT` record: an object with the two strings it always selects. */
-function isPSAnalyzerResult(item: unknown): boolean {
-	if (typeof item !== "object" || item === null) return false;
-	const fields = item as Record<string, unknown>;
-	return (
-		typeof fields.RuleName === "string" && typeof fields.Severity === "string"
-	);
 }
 
 const psScriptAnalyzerRunner: RunnerDefinition = {
@@ -584,9 +580,11 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 				});
 			}
 
-			const diagnostics = parsePSAnalyzerOutput(result.stdout, ctx.filePath);
+			const { diagnostics, report } = readReport(result.stdout, (out, sink) =>
+				parsePSAnalyzerOutput(out, ctx.filePath, sink),
+			);
 
-			if (diagnostics === null) {
+			if (report.kind === "not-a-report") {
 				// Exit 0 proves `-File` itself ran, so this does NOT reuse the
 				// exec latch above -- one bad read says nothing durable about the
 				// interpreter (mirrors the nonzero-exit branch's own guard against
@@ -616,10 +614,10 @@ const psScriptAnalyzerRunner: RunnerDefinition = {
 				return faultSkip("report-missing");
 			}
 
-			if (diagnostics === EMPTY_REPORT) return cleanResult();
+			if (!hasEntries(diagnostics)) return cleanResult();
 
 			const hasErrors = diagnostics.some((d) => d.severity === "error");
-			return findingsResult([...diagnostics], {
+			return findingsResult(diagnostics, {
 				status: hasErrors ? "failed" : "succeeded",
 				semantic: hasErrors ? "blocking" : "warning",
 			});

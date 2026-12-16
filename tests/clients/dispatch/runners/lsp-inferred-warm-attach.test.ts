@@ -139,6 +139,54 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 		expect(service.getAdvertisedCommands).not.toHaveBeenCalled();
 	});
 
+	// #6222 F4 (CodeRabbit PRRT_kwDORt8rec7E0V2U): a row past the end on this
+	// path sent the file to the LOCAL service's openFile. Warm attach has no
+	// local client for the file, so that open starts a second language server
+	// beside the incumbent and re-syncs the wrong owner.
+	it("withholds a row past the end without opening the file locally (#6218)", async () => {
+		const file = path.join(cwd, "short.ts");
+		fs.writeFileSync(file, "export const x = 1;\n");
+		mocked.attachedDiagnostics.mockResolvedValue({
+			available: true,
+			response: {
+				binding: { boundToCurrentDisk: true },
+				confirmation: "confirmed",
+				diagnostics: [
+					{
+						severity: 1,
+						message: "Cannot find name 'other'.",
+						range: {
+							start: { line: 40, character: 0 },
+							end: { line: 40, character: 5 },
+						},
+						source: "ts",
+						serverId: "typescript",
+						code: 2304,
+					},
+				],
+			},
+		});
+
+		const result = await lspRunner.run({
+			filePath: file,
+			cwd,
+			fileRole: "source",
+			pi: { getFlag: () => undefined },
+		} as never);
+
+		expect(result.diagnostics).toEqual([]);
+		const service = mocked.service as ReturnType<typeof makeService>;
+		// The resync is a detached task that awaits the service module and the
+		// file's bytes before it opens the file; await the same two, then one
+		// macrotask for its continuation, so an unguarded resync has called.
+		await Promise.all([
+			import("../../../../clients/lsp/service-singleton.js"),
+			fs.promises.readFile(file, "utf-8"),
+		]);
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(service.openFile).not.toHaveBeenCalled();
+	});
+
 	// #4532 round 4 (M2): the environment-gap demotion used to inherit #1645
 	// F2's reason as well, and kept the reported `🔴 STOP` on this route while
 	// the per-edit route was fixed. It asks ONE filesystem question about the
@@ -146,7 +194,9 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 	// the membership probe stays gated.
 	it("still demotes an ambient-declaration gap on the warm-attach path (#4532)", async () => {
 		const file = path.join(cwd, "orphan.ts");
-		fs.writeFileSync(file, "export const x = 1;\n");
+		// #6218: the rows cite lines 0-5, so the file has them; a row past the end is
+		// the answer of other bytes and the runner withholds it.
+		fs.writeFileSync(file, "export const x = 1;\n".repeat(10));
 		mocked.attachedDiagnostics.mockResolvedValue({
 			available: true,
 			response: {
@@ -203,7 +253,8 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 
 		beforeEach(() => {
 			file = path.join(cwd, "orphan.ts");
-			fs.writeFileSync(file, "export const x: string = 1;\n");
+			// #6218: as above, the file holds the lines the rows cite.
+			fs.writeFileSync(file, "export const x: string = 1;\n".repeat(10));
 		});
 
 		async function run() {

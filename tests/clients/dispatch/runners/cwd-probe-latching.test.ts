@@ -550,3 +550,31 @@ describe("rust-clippy runner: a stalled probe does not disable the runner (#1494
 		]);
 	});
 });
+
+// #6216: a `compiler-message` line without its `message`, beside cargo's own
+// `build-finished`, was skipped and the run read as a clean crate. The owner
+// reads each line against what the parser builds a finding from.
+describe("rust-clippy runner: a message line it cannot read is no clean crate (#6216)", () => {
+	it("reads a compiler-message without its message as unparsable, and cargo's clean stream as clean", async () => {
+		const cwd = tempDir("pi-lens-clippy-latch-");
+		fs.writeFileSync(path.join(cwd, "Cargo.toml"), "[package]\nname='a'\n");
+		const filePath = path.join(cwd, "a.rs");
+		fs.writeFileSync(filePath, "fn main() {}\n");
+		const finished = '{"reason":"build-finished","success":true}';
+		let stream = "";
+		safeSpawnAsync.mockImplementation(async (_cmd: string, args: string[]) =>
+			args.includes("--version") ? okResult() : okResult(stream),
+		);
+		const runner = (
+			await import("../../../../clients/dispatch/runners/rust-clippy.js")
+		).default;
+		const ctx = { cwd, filePath } as never;
+
+		stream = ['{"reason":"compiler-message"}', finished, ""].join("\n");
+		const bad = await runner.run(ctx);
+		expect([bad.status, bad.diagnostics]).toEqual(["failed", []]);
+
+		stream = [finished, ""].join("\n");
+		expect((await runner.run(ctx)).status).toBe("succeeded");
+	});
+});

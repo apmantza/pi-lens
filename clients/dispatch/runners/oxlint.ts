@@ -35,6 +35,8 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -206,7 +208,7 @@ const oxlintRunner: RunnerDefinition = {
 				// EXIT TABLE (oxlint 0.8 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			() => {
+			(_output, sink) => {
 				if (noFilesDecision.kind === "expected-no-files") {
 					return [OXLINT_NO_FILES];
 				}
@@ -216,7 +218,7 @@ const oxlintRunner: RunnerDefinition = {
 				) {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
-				const json = parseOxlintJson(stdout, ctx.filePath, cwd);
+				const json = parseOxlintJson(stdout, ctx.filePath, cwd, sink);
 				if (json !== null && hasEntries(json)) return json;
 				const unix =
 					stdout.length > 0
@@ -305,24 +307,6 @@ const oxlintRunner: RunnerDefinition = {
 		});
 	},
 };
-
-interface OxlintLabel {
-	span?: { offset?: number; length?: number; line?: number; column?: number };
-}
-
-interface OxlintJsonDiagnostic {
-	message?: string;
-	code?: string;
-	severity?: string;
-	help?: string;
-	filename?: string;
-	labels?: OxlintLabel[];
-}
-
-interface OxlintJsonReport {
-	diagnostics?: OxlintJsonDiagnostic[];
-	number_of_files?: number;
-}
 
 interface OxlintProcessEvidence {
 	status?: number | null;
@@ -488,28 +472,59 @@ function extractOxlintRule(code: string | undefined): string {
 	return code.slice(open + 1, close);
 }
 
+// An oxlint JSON report carries its `diagnostics` array; a diagnostic with no
+// `filename` is no finding the parser can place, so it makes the report
+// unreadable (#6216). The fields the parser defaults stay optional.
+const OXLINT_REPORT = {
+	fields: {
+		diagnostics: {
+			list: {
+				fields: {
+					filename: "text",
+					message: { optional: "string" },
+					code: { optional: "string" },
+					severity: { optional: "string" },
+					help: { optional: "string" },
+					labels: {
+						optional: {
+							list: {
+								fields: {
+									span: {
+										optional: {
+											fields: {
+												line: { optional: "number" },
+												column: { optional: "number" },
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
+
 /** `null` is "this is no oxlint JSON report" (#5258); `[]` is a report holding nothing. */
 export function parseOxlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): Diagnostic[] | null {
 	const trimmed = raw.trim();
 	if (!trimmed.startsWith("{")) return null;
-	let parsed: OxlintJsonReport;
-	try {
-		parsed = JSON.parse(trimmed) as OxlintJsonReport;
-	} catch {
-		return null;
-	}
-	if (!Array.isArray(parsed.diagnostics)) return null;
+	const parsed = sink.json(trimmed, OXLINT_REPORT);
+	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {
-		if (!d.filename || !pathsEqual(path.resolve(cwd, d.filename!), absTarget)) {
+		if (!pathsEqual(path.resolve(cwd, d.filename), absTarget)) {
 			continue;
 		}
-		const rule = extractOxlintRule(d.code);
+		const rule = extractOxlintRule(d.code ?? undefined);
 		const label = d.labels?.[0]?.span;
 		const lineNum = label?.line ?? 1;
 		const colNum = label?.column ?? 1;

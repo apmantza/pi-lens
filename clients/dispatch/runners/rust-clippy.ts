@@ -21,7 +21,16 @@ import { PRIORITY } from "../priorities.js";
 import { resolveRunnerCwdWithReason } from "../../tool-cwd.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
-import { faultIfCutShort, skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	faultIfCutShort,
+	readReport,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+	type ShapedReport,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // Cached per-cwd `cargo clippy --version` probe (#120). Before this, the
@@ -124,21 +133,11 @@ const rustClippyRunner: RunnerDefinition = {
 
 		// Parse JSON output. span.file is relative to the package root, so pass
 		// the cargo dir to resolve diagnostics to absolute paths for filtering.
-		const allDiagnostics = parseClippyOutput(raw, ctx.filePath, cargoDir);
-		const hasRecognizedCargoOutput = raw.split("\n").some((line) => {
-			try {
-				const reason = (JSON.parse(line) as { reason?: unknown } | null)
-					?.reason;
-				return (
-					reason === "build-finished" ||
-					reason === "compiler-artifact" ||
-					reason === "compiler-message" ||
-					reason === "build-script-executed"
-				);
-			} catch {
-				return false;
-			}
-		});
+		const { diagnostics: allDiagnostics, report } = readReport(
+			raw,
+			(output, sink) => parseClippyOutput(output, ctx.filePath, cargoDir, sink),
+		);
+		const hasRecognizedCargoOutput = report.kind !== "not-a-report";
 
 		// Lint-style policy (#265 B1): `cargo clippy` compiles the whole crate, so
 		// a crate-mate's pre-existing diagnostic must NOT fail the edited file's
@@ -210,25 +209,60 @@ const rustClippyRunner: RunnerDefinition = {
 	},
 };
 
-interface ClippySpan {
-	file?: string;
-	file_name?: string;
-	line_start?: number;
-	column_start?: number;
-	suggested_replacement?: string;
-	suggestion_applicability?:
-		| "MachineApplicable"
-		| "MaybeIncorrect"
-		| "HasPlaceholders"
-		| "Unspecified";
-}
+/**
+ * A JSON object line of the run's output. cargo names each one's `reason`;
+ * stderr shares the stream, so an object without one is read past, as before.
+ */
+const CARGO_RECORD = {
+	fields: { reason: { optional: "unknown" } },
+} as const satisfies ReportShape;
 
-interface ClippyMessage {
-	code?: { code?: string };
-	message?: string;
-	level?: string;
-	spans?: ClippySpan[];
-}
+/** The `reason`s cargo prints on every run, a clean one included. */
+const CARGO_REASONS = new Set([
+	"build-finished",
+	"compiler-artifact",
+	"compiler-message",
+	"build-script-executed",
+]);
+
+/**
+ * A `compiler-message` line: it carries the rustc diagnostic as `message`,
+ * whose own `message` text a finding is never built without. A line without
+ * them makes the stream unreadable (#6216); it was skipped, or read as a
+ * finding with a made-up message, so a stream of only such lines read as a
+ * clean crate. The fields the parser defaults stay optional: a `failure-note`
+ * has no spans, and `code` is null for a plain rustc message.
+ */
+const CLIPPY_MESSAGE = {
+	fields: {
+		reason: "string",
+		message: {
+			fields: {
+				code: { optional: { fields: { code: { optional: "string" } } } },
+				message: "nonempty",
+				level: { optional: "string" },
+				spans: {
+					optional: {
+						list: {
+							fields: {
+								file: { optional: "string" },
+								file_name: { optional: "string" },
+								line_start: { optional: "number" },
+								column_start: { optional: "number" },
+								suggested_replacement: { optional: "string" },
+								suggestion_applicability: { optional: "string" },
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
+
+type ClippySpan = NonNullable<
+	ShapedReport<typeof CLIPPY_MESSAGE>["message"]["spans"]
+>[number];
 
 /**
  * #1802 fix round: the original review claimed rustc/clippy's top-level
@@ -285,7 +319,7 @@ export function normalizeClippyLevel(
  * human review.
  */
 function findMachineApplicableSpan(
-	spans: ClippySpan[],
+	spans: readonly ClippySpan[],
 ): ClippySpan | undefined {
 	return spans.find(
 		(s) =>
@@ -294,68 +328,74 @@ function findMachineApplicableSpan(
 	);
 }
 
+/**
+ * Every finding in cargo's JSON stream, whatever file it names. `null` is a
+ * stream with no line cargo prints on every run (#6205 F11: a clean run prints
+ * `compiler-artifact` and `build-finished` too), or one holding a
+ * `compiler-message` the owner rejects; `EMPTY_REPORT` is a stream that names
+ * no finding.
+ */
 export function parseClippyOutput(
 	raw: string,
 	fallbackPath: string,
-	cargoDir?: string,
-): Diagnostic[] {
+	cargoDir: string | undefined,
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	const lines = raw.split("\n").filter((l) => l.trim());
+	let cargoLines = 0;
+	for (const line of raw.split("\n").filter((l) => l.trim())) {
+		const entry = sink.json(line, CARGO_RECORD);
+		if (!entry) continue;
+		if (typeof entry.reason !== "string") continue;
+		if (CARGO_REASONS.has(entry.reason)) cargoLines += 1;
+		if (entry.reason !== "compiler-message") continue;
+		const msg = sink.json(line, CLIPPY_MESSAGE);
+		// A compiler-message the owner rejected makes the whole stream unreadable
+		// (#6250 r5). Skipped, it left a crate-mate's message to keep the stream
+		// readable, and the runner's filter to the edited file read it clean.
+		if (!msg) return null;
+		const message = msg.message;
 
-	for (const line of lines) {
-		try {
-			const msg = JSON.parse(line) as {
-				reason?: unknown;
-				message?: ClippyMessage;
-			} | null;
-			if (msg?.reason !== "compiler-message") continue;
+		// Only include messages for this file or project-wide
+		const spans = message.spans ?? [];
+		const span = spans[0];
+		if (!span) continue;
 
-			const message = msg.message;
-			if (!message) continue;
+		const fixableSpan = findMachineApplicableSpan(spans);
 
-			// Only include messages for this file or project-wide
-			const spans = message.spans ?? [];
-			const span = spans[0];
-			if (!span) continue;
+		// span.file is relative to the package root; resolve to absolute when
+		// the cargo dir is known so callers can filter by edited file (#265 B1).
+		const rawFile = span.file || span.file_name;
+		const filePath = rawFile
+			? cargoDir && !isAbsolute(rawFile)
+				? resolve(cargoDir, rawFile)
+				: rawFile
+			: fallbackPath;
 
-			const fixableSpan = findMachineApplicableSpan(spans);
-
-			// span.file is relative to the package root; resolve to absolute when
-			// the cargo dir is known so callers can filter by edited file (#265 B1).
-			const rawFile = span.file || span.file_name;
-			const filePath = rawFile
-				? cargoDir && !isAbsolute(rawFile)
-					? resolve(cargoDir, rawFile)
-					: rawFile
-				: fallbackPath;
-
-			// #1802: preserve clippy's real six-level vocabulary instead of
-			// collapsing it. See `normalizeClippyLevel` above for the verified
-			// mapping and the repro that falsified the original "two-valued"
-			// claim. Blocking is derived from the NORMALIZED severity so an ICE
-			// (`"error: internal compiler error"`) is blocking too, not just an
-			// exact-match `"error"` string.
-			const normalizedSeverity = normalizeClippyLevel(message.level);
-			diagnostics.push({
-				id: `clippy-${message.code?.code || "unknown"}`,
-				message: message.message || "Clippy warning",
-				filePath,
-				line: span.line_start || 0,
-				column: span.column_start || 0,
-				severity: normalizedSeverity,
-				semantic: semanticFor(normalizedSeverity),
-				tool: "rust-clippy",
-				rule: message.code?.code,
-				defectClass: "correctness",
-				fixable: fixableSpan !== undefined,
-				fixSuggestion: fixableSpan?.suggested_replacement,
-			});
-		} catch {
-			// Not a JSON line, skip
-		}
+		// #1802: preserve clippy's real six-level vocabulary instead of
+		// collapsing it. See `normalizeClippyLevel` above for the verified
+		// mapping and the repro that falsified the original "two-valued"
+		// claim. Blocking is derived from the NORMALIZED severity so an ICE
+		// (`"error: internal compiler error"`) is blocking too, not just an
+		// exact-match `"error"` string.
+		const normalizedSeverity = normalizeClippyLevel(message.level ?? undefined);
+		diagnostics.push({
+			id: `clippy-${message.code?.code || "unknown"}`,
+			message: message.message,
+			filePath,
+			line: span.line_start || 0,
+			column: span.column_start || 0,
+			severity: normalizedSeverity,
+			semantic: semanticFor(normalizedSeverity),
+			tool: "rust-clippy",
+			rule: message.code?.code ?? undefined,
+			defectClass: "correctness",
+			fixable: fixableSpan !== undefined,
+			fixSuggestion: fixableSpan?.suggested_replacement ?? undefined,
+		});
 	}
-
-	return diagnostics;
+	if (hasEntries(diagnostics)) return diagnostics;
+	return cargoLines > 0 ? EMPTY_REPORT : null;
 }
 
 export default rustClippyRunner;

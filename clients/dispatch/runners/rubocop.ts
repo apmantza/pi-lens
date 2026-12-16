@@ -29,28 +29,36 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
-interface RubocopOffense {
-	severity: string;
-	message: string;
-	cop_name: string;
-	correctable: boolean;
-	location: {
-		line: number;
-		column: number;
-	};
-}
-
-interface RubocopFile {
-	path: string;
-	offenses: RubocopOffense[];
-}
-
-interface RubocopOutput {
-	files: RubocopFile[];
-}
+// A rubocop report is an object whose `files` each carry `offenses` (fixture
+// runner-output/rubocop/real); a file or offense that misses a field the finding
+// is built from makes the report unreadable (#6216).
+const RUBOCOP_REPORT = {
+	fields: {
+		files: {
+			list: {
+				fields: {
+					path: { optional: "string" },
+					offenses: {
+						list: {
+							fields: {
+								severity: "string",
+								message: "string",
+								cop_name: "string",
+								correctable: { optional: "boolean" },
+								location: { fields: { line: "number", column: "number" } },
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 const SEVERITY_MAP: Record<string, "error" | "warning" | "info"> = {
 	fatal: "error",
@@ -60,54 +68,50 @@ const SEVERITY_MAP: Record<string, "error" | "warning" | "info"> = {
 	refactor: "info",
 };
 
-/** `null` is "no rubocop report" (#5258); `[]` is a report holding nothing. */
+/** `null` is "no rubocop report" (#5258); `EMPTY_REPORT` is a report holding nothing. */
 function parseRubocopJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const output: RubocopOutput = JSON.parse(raw);
-		// A rubocop report is an object whose `files` is an array.
-		if (!Array.isArray(output?.files)) return null;
-		const autofix = getAutofixCapability("rubocop");
-		const diagnostics: Diagnostic[] = [];
-		const absTarget = path.resolve(cwd, filePath);
+	const output = sink.json(raw, RUBOCOP_REPORT);
+	if (!output) return null;
+	const autofix = getAutofixCapability("rubocop");
+	const diagnostics: Diagnostic[] = [];
+	const absTarget = path.resolve(cwd, filePath);
 
-		for (const file of output.files) {
-			// #3295: `.rubocop.yml` `Include:`/`inherit_from` can widen the run past
-			// the argv, and each result carries its own `path`.
-			if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget)) {
-				continue;
-			}
-			for (const offense of file.offenses) {
-				const severity = SEVERITY_MAP[offense.severity] ?? "warning";
-				diagnostics.push({
-					id: `rubocop:${offense.cop_name}:${offense.location.line}`,
-					message: `${offense.cop_name}: ${offense.message}`,
-					filePath,
-					line: offense.location.line,
-					column: offense.location.column,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "rubocop",
-					rule: offense.cop_name,
-					fixable: offense.correctable,
-					autoFixAvailable:
-						offense.correctable && (autofix?.safePipelineAutofix ?? false),
-					fixKind:
-						offense.correctable && autofix?.fixKind !== "none"
-							? autofix?.fixKind
-							: undefined,
-				});
-			}
+	for (const file of output.files) {
+		// #3295: `.rubocop.yml` `Include:`/`inherit_from` can widen the run past
+		// the argv, and each result carries its own `path`.
+		if (file.path && !pathsEqual(path.resolve(cwd, file.path), absTarget)) {
+			continue;
 		}
-
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
+		for (const offense of file.offenses) {
+			const severity = SEVERITY_MAP[offense.severity] ?? "warning";
+			const correctable = offense.correctable === true;
+			diagnostics.push({
+				id: `rubocop:${offense.cop_name}:${offense.location.line}`,
+				message: `${offense.cop_name}: ${offense.message}`,
+				filePath,
+				line: offense.location.line,
+				column: offense.location.column,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "rubocop",
+				rule: offense.cop_name,
+				fixable: correctable,
+				autoFixAvailable:
+					correctable && (autofix?.safePipelineAutofix ?? false),
+				fixKind:
+					correctable && autofix?.fixKind !== "none"
+						? autofix?.fixKind
+						: undefined,
+			});
+		}
 	}
+
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const rubocopRunner: RunnerDefinition = {
@@ -134,7 +138,7 @@ const rubocopRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"rubocop",
 			{ result, exitCodes: { ran: [1, 2] } },
-			(output) => parseRubocopJson(output, ctx.filePath, cwd),
+			(output, sink) => parseRubocopJson(output, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;

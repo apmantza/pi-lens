@@ -670,9 +670,13 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// `documentVersion` and keeps `version` only as the wire field.
 		// 37 -> 39 (#6050): `fsharp/documentAnalyzed` names the document it checked
 		// by the same wire field, declared once and read once.
-		// 39 -> 37 (#6234): the push binding's two reads of the `version` field
+		// 39 -> 40 (#6218): a held save is released by the publish stamped with
+		// the sent document's existing `version` field, read once.
+		// 40 -> 41 (#6222 r4): the didChange sender marks its own record in
+		// flight only when that record carries the version it sent.
+		// 41 -> 39 (#6234): the push binding's two reads of the `version` field
 		// moved to the evidence store with the write that makes them.
-		"clients/lsp/client.ts": 37,
+		"clients/lsp/client.ts": 39,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).
