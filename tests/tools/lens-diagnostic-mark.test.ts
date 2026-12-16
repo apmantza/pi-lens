@@ -420,6 +420,33 @@ describe("lens_diagnostic_mark tool (#690)", () => {
 		expect((result.details as { named?: number }).named).toBe(1);
 	});
 
+	it("a first-line mark after a whole-message mark of one blocker answers marked (#5967 review r2 F5)", async () => {
+		// RECURRENCE GUARDED: #5967 review r2 F5, within one spelling of the
+		// finding. Both marks name the same STOP-form spelling, through its
+		// whole message and through its first line; the second mark's anchor
+		// must stay on the decision or it answers "hides none".
+		const absPath = writeFile("a.ts", "const target = bad();\n");
+		const raw = "No overload matches this call.\n  Overload 1 of 2 failed.";
+		recordDiagnostics(absPath, [
+			{
+				tool: "lsp",
+				message: raw,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		for (const message of [raw, "No overload matches this call."]) {
+			const result = await run({
+				filePath: "a.ts",
+				line: 1,
+				message,
+				disposition: "false-positive",
+			});
+			expect(String(result.content[0]?.text)).toMatch(/marked false-positive/);
+		}
+	});
+
 	it("disposition=flagged records the disposition and getDisposition shows flagged with fix context", async () => {
 		writeFile("a.ts", "const target = bad();\n");
 		const result = await run({

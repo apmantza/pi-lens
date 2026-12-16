@@ -541,6 +541,51 @@ describe("a mark spelled from a multi-line blocker's first line (#5967 review r2
 		expect(blocking()).toBe(0);
 	});
 
+	it("does not call a one-line row this build saved flattened", () => {
+		// The snapshot marker is what tells a row this build saved (no
+		// `rawMessage`, because flattening changed nothing) from a row an older
+		// build saved. Without it every resumed one-line row would read as
+		// degraded and leave a record on the next mark.
+		recordFinding();
+		const saved = JSON.parse(JSON.stringify(exportWidgetState()));
+		clearWidgetState();
+		expect(importWidgetState(saved)).toBe(true);
+		expect(getFileDiagnostics(filePath)?.[0]).not.toHaveProperty(
+			"messageFlattened",
+		);
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+		expect(getDegradationSummary()).toEqual([]);
+	});
+
+	it("tags a first-line false-positive on a row whose whole message is deferred", () => {
+		// RECURRENCE GUARDED: PR #6271 thread PRRT_kwDORt8rec7FGIBn, across
+		// spellings. The whole message is matched before its first line, so a
+		// defer on the whole message was the first match; the false-positive on
+		// the first line must still take the decision, or the row loses its tag
+		// and counts as blocking.
+		recordDiagnostics(filePath, [
+			{ ...targetBase, message: raw, severity: "error" },
+		]);
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, message: raw, cwd: process.cwd(), filePath, content },
+			"defer",
+		);
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, ...firstLine, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+		expect(blocking()).toBe(0);
+		expect(getFileDiagnostics(filePath)).toEqual([
+			expect.objectContaining({ disposition: "false-positive" }),
+		]);
+	});
+
 	describe("a row saved by v4.6.2, before the raw message was kept", () => {
 		// Fixture: what 4.6.2's exportWidgetState wrote for this blocker. It has
 		// only the flattened message, and no `rawMessages` marker.
