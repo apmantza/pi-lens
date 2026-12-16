@@ -53,9 +53,11 @@
   another session's record and the latch alone.
 - A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
   was proven fixed. The gate and the session read retire a record whose file
-  changed on disk (#5932), so a pi-lens writer whose file no dispatch checks
-  afterwards takes `holdBlockersOverOwnWrite` (`clients/own-write-blockers.ts`)
-  right before its first byte and settles it once the writer has ended, late
+  changed on disk (#5932); the gate first refuses once and names the re-check
+  (D1 of #5999), and a look that still finds the blocker re-arms the record at
+  the bytes it read instead (#5998). So a pi-lens writer whose file no
+  dispatch checks afterwards takes `holdBlockersOverOwnWrite`
+  (`clients/own-write-blockers.ts`) right before its first byte and settles it once the writer has ended, late
   children included. While a writer runs, its file's record stays. At the
   settle the record moves to the new bytes only when the bytes before the write
   were the recorded ones; an outside edit keeps its own rule.

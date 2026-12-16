@@ -503,6 +503,13 @@ export interface PipelineResult {
 	 */
 	inlineBlockerFileContent?: { size: number; sha256: string };
 	/**
+	 * #5998: for a run without authorship (#3226), the blocking rows it still
+	 * holds (its observation and the recorded rows it carried), stamped like
+	 * `inlineBlockerDiagnostics`. It births no record; a refused clear re-arms
+	 * the file's existing record at these rows (`rearmOnReobservation`).
+	 */
+	reobservedBlockerDiagnostics?: Diagnostic[];
+	/**
 	 * #4484: how many blockers this run's observation still holds after the
 	 * deleted-path gate, new or held back by the delta, whether or not the run
 	 * may deliver them. `clearInlineBlockers` refuses a clear while it is
@@ -2943,11 +2950,9 @@ async function analysePipeline(
 	// The record's blockers: every live one, withheld like the STOP block from
 	// a run without authorship (#3226). G2: and the quiet ones, which the
 	// record keeps but no surface reports.
-	const recordBlockers = allowAutonomousWriters
-		? quietBlockers.size > 0
-			? [...liveBlockers, ...quietBlockers]
-			: liveBlockers
-		: [];
+	const heldBlockers =
+		quietBlockers.size > 0 ? [...liveBlockers, ...quietBlockers] : liveBlockers;
+	const recordBlockers = allowAutonomousWriters ? heldBlockers : [];
 	const stillUnfixed = recordBlockers.filter(
 		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
 	);
@@ -3304,6 +3309,17 @@ async function analysePipeline(
 							!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
 					)
 				: undefined,
+		// #5998: a run without authorship records nothing, but what it still
+		// holds re-arms a record the file already has (`rearmOnReobservation`).
+		...(!allowAutonomousWriters &&
+			heldBlockers.length > 0 && {
+				reobservedBlockerDiagnostics: stampLineHashes(
+					heldBlockers,
+					fileContent,
+					(d) =>
+						!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
+				),
+			}),
 		// #4484: what a clear must find empty, whatever the authorship.
 		currentBlockerCount: liveBlockers.length,
 		...(withheldBlockerLine !== undefined && { withheldBlockerLine }),

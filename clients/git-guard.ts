@@ -2711,17 +2711,11 @@ export function unknown(
  * Retire one file's inline blocker on a confirmed-clean verdict, then bring the
  * commit gate back in line with the map (#1561 F2).
  *
- * Retiring the map entry alone is not enough and claiming otherwise was wrong:
- * the gate reads a LATCH (`gitGuardHasBlockers`) and a PERSISTED record, and
- * `evaluateGitGuard` short-circuits on the latch before it ever looks at the
- * record. A retire that touched neither left the commit blocked and quoted the
- * retired blocker back as the reason.
- *
- * Both are recomputed exactly the way a clean dispatch recomputes them:
- * `updateGitGuardStatus(false, "")` re-derives the latch from the blocker map
- * — it cannot clear a latch another file's live blocker still justifies,
- * because that file's entry is still in the map — and `syncGitGuardRecord`
- * rewrites the persisted record from the same source of truth.
+ * Retiring the map entry alone is not enough: the gate also reads a PERSISTED
+ * record. A retire that left it in place left the commit blocked and quoted
+ * the retired blocker back as the reason. `syncGitGuardRecord` rewrites it
+ * from the map; the gate's own view of the map is read at each ask (#5999),
+ * so another file's live blocker still counts.
  *
  * Colocated with the gate rather than inlined at the wiring site so the claim
  * is testable without booting the extension.
@@ -2753,11 +2747,12 @@ export function retireInlineBlockerAndResyncGuard(args: {
 }
 
 /**
- * The gate half of a retirement: the latch re-derived from the map, then the
- * persisted record rewritten without `filePath`'s section, speaking as the
- * record's `owner`. Shared by every retire that leaves the map (the confirmed
- * clean above, and #5020's rows of other files, whose cited file was fixed or
- * deleted), so none of them can retire a record and leave the gate quoting it.
+ * The gate half of a retirement: the persisted record rewritten without
+ * `filePath`'s section, speaking as the record's `owner`. Shared by every
+ * retire that leaves the map (the confirmed clean above, and #5020's rows of
+ * other files, whose cited file was fixed or deleted), so none of them can
+ * retire a record and leave the persisted record quoting it. The gate's view
+ * of the map needs nothing: it reads the store when it asks (#5999).
  */
 export function resyncGitGuardAfterRetire(args: {
 	runtime: RuntimeCoordinator;
@@ -2770,7 +2765,6 @@ export function resyncGitGuardAfterRetire(args: {
 	/** #5052 r2: the commit gate's checkout scope (see `syncGitGuardRecord`). */
 	inCheckout?: ((filePath: string) => boolean) | undefined;
 }): void {
-	args.runtime.updateGitGuardStatus(false, "");
 	if (args.lensGuardEnabled) {
 		syncGitGuardRecord(
 			args.runtime,
@@ -2783,59 +2777,6 @@ export function resyncGitGuardAfterRetire(args: {
 			args.inCheckout,
 		);
 	}
-}
-
-/**
- * Bring the commit-gate LATCH back in line with the turn-end disposition
- * policy (#3248), at the point where the post-policy survivor set per file is
- * final.
- *
- * The defect this exists for: the agent marks every blocker on a file
- * `false-positive`, the turn-end composer renders no `Unresolved from this
- * turn` section and no `🔴 STOP` — and `lens-guard` still blocks the commit,
- * because `evaluateGitGuard` reads the LATCH first and the latch counted the
- * still-present map entry. The blocker record stays in the map on purpose: the
- * policy is content-bound and re-derived every turn end, so retiring the entry
- * would be silencing rather than filtering (AGENTS.md shape 10). It carries
- * the verdict instead, and the two gate derivations honor it — this latch, and
- * `syncGitGuardRecord`'s persisted `blockerContent` below.
- *
- * The persisted record needs no third writer here. The composer that calls
- * this rewrites it later in the SAME turn end from the same survivor set —
- * `writeGitGuardRecord` with `hasBlockers` derived from the surviving blocker
- * sections (`clients/runtime-turn.ts:4287`, and the dedupe path at `:4231`),
- * or `clearCache("turn-end-findings")` when nothing survives
- * (`clients/runtime-turn.ts:4379`) — and that clear is itself gated on the
- * latch this call just recomputed. Adding a second durable writer between them
- * would only race the one that already owns the record.
- *
- * Colocated with the gate rather than inlined at the wiring site, for the same
- * reason `retireInlineBlockerAndResyncGuard` is: the claim is testable without
- * booting the extension.
- */
-export function resyncGitGuardAfterInlinePolicy(args: {
-	runtime: RuntimeCoordinator;
-	/** Files whose EVERY inline blocker the turn-end policy suppressed. */
-	suppressedFilePaths: readonly string[];
-	/**
-	 * #4921: the turn session whose policy pass this is: only its records were
-	 * judged, so only theirs take a verdict.
-	 */
-	sessionId: string | undefined;
-}): void {
-	const changed = args.runtime.applyInlineBlockerPolicyVerdicts(
-		args.suppressedFilePaths,
-		{ sessionId: args.sessionId },
-	);
-	// Nothing left the gate's view of the map and nothing rejoined it. This is
-	// what keeps the recompute off every ordinary turn end: `updateGitGuardStatus`
-	// re-derives the latch from the map, and a turn that changed no verdict has
-	// no business re-deriving anything.
-	if (args.suppressedFilePaths.length === 0 && changed === 0) return;
-	// Exactly as the retire path re-derives it: `false` is this caller's own
-	// contribution, never a blanket clear — a sibling file's surviving blocker
-	// is still in the map and still sets the latch.
-	args.runtime.updateGitGuardStatus(false, "");
 }
 
 /**
@@ -3282,6 +3223,8 @@ export function evaluateGitGuard(
 	const inspectLine = diagnosticsTool
 		? `Run ${diagnosticsTool} mode=all for full details, then commit again.`
 		: "Inspect the full diagnostics, then commit again.";
+	/** #5999 D1: files whose record this gate keeps for one refusal. */
+	let outsideChanged: string[] = [];
 	// #3814: a collect-later runner's answer that settled since the last turn
 	// end has not been drained yet, so the latch below cannot know it. Feeding it
 	// into the blocker map first makes the latch the one verdict. A failure here
@@ -3331,10 +3274,17 @@ export function evaluateGitGuard(
 		// owner's cache (PR #5033 round 3 item 4).
 		// #5932: a record whose own file changed on disk after its verdict read
 		// it is no longer a live blocker, and nothing else would retire it while
-		// the file's re-check cannot confirm clean. Same session, same resync.
+		// the file's re-check cannot confirm clean. #5999 D1: the first gate to
+		// find it changed refuses once instead, and asks for the re-check. Same
+		// session, same resync.
+		const changed = runtime.retireInlineBlockersChangedOnDisk({
+			sessionId,
+			gate: { inScope },
+		});
+		outsideChanged = changed.refused;
 		for (const retired of [
 			...runtime.retireForeignRowsOfMissingFiles({ sessionId }),
-			...runtime.retireInlineBlockersChangedOnDisk({ sessionId }),
+			...changed.retired,
 		]) {
 			resyncGitGuardAfterRetire({
 				runtime,
@@ -3352,6 +3302,21 @@ export function evaluateGitGuard(
 			subject: "commit_gate",
 			reason: failure instanceof Error ? failure.message : String(failure),
 		});
+	}
+	if (outsideChanged.length > 0) {
+		logDecision(cwd, "blocked", "outside_change", {
+			files: outsideChanged.length,
+		});
+		const shown = outsideChanged
+			.slice(0, 3)
+			.map((file) => shownLatchFile(file, cwd))
+			.join(", ");
+		// Only a write re-arms the record from what it finds: the LSP probe
+		// reaches the store on a confirmed clean alone (#6200 F2).
+		return {
+			block: true,
+			reason: `🔴 COMMIT BLOCKED (--lens-guard): ${shown} changed outside pi-lens after pi-lens recorded a blocker in it, and pi-lens has not checked it since. To re-check it, write it again, then commit again. A commit without a re-check is not refused for this again.`,
+		};
 	}
 	const held = runtime.gitGuardStatus(inScope);
 	if (held.hasBlockers) {

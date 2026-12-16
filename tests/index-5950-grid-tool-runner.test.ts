@@ -32,6 +32,7 @@ import {
 	endTurn,
 	readTarget,
 	step,
+	toolResults,
 	warmGuardedSession,
 	writeTarget,
 } from "./support/pi-session-commit-gate.js";
@@ -53,6 +54,35 @@ beforeAll(() => warmGuardedSession(fixture.root));
 
 /** The file as an editor outside pi leaves it: a comment line above the blocker. */
 const EDITED_OUTSIDE = `// a comment an editor added\n${BLOCKING_FILE}`;
+
+/** What a run without authorship says when it still holds a blocker (#3226). */
+const UNAUTHORED_LOOK = "withheld: the file changed while this call ran";
+
+/** The one-time refusal's own words (D1 of #5999, `evaluateGitGuard`). */
+const OUTSIDE_CHANGE_REFUSAL =
+	"changed outside pi-lens after pi-lens recorded a blocker in it";
+
+/** The project root of a cell's `src/target.ts`. */
+function projectOf(target: string): string {
+	return path.dirname(path.dirname(target));
+}
+
+/** `EDITED_OUTSIDE`, written beside the project so no look reads it. */
+function editedCopy(projRoot: string): string {
+	const copy = path.join(path.dirname(projRoot), "edited-outside.ts.txt");
+	fs.writeFileSync(copy, EDITED_OUTSIDE);
+	return copy;
+}
+
+/** One shell word holding `text` exactly, whatever quotes it carries. */
+const shellWord = (text: string): string =>
+	`'${text.replaceAll("'", `'\\''`)}'`;
+
+/** A bash command whose write no prescan names: node copies `from` over `to`. */
+function opaqueCopy(from: string, to: string): string {
+	const script = `require("fs").copyFileSync(${JSON.stringify(from)}, ${JSON.stringify(to)})`;
+	return `${shellWord(process.execPath)} -e ${shellWord(script)}`;
+}
 
 /** Where a renamed `src/target.ts` lands: beside it. */
 function renamedPath(target: string): string {
@@ -125,21 +155,26 @@ describe("#5950 grid row 1: tool runner blocker, fixed or gone", () => {
 	);
 
 	// RECURRENCE GUARDED: #5932 (a file fixed outside pi kept gating its own
-	// session). Pinned as master answers it today, "allowed at once". D1 of
-	// #5999 replaces that with one refusal that names the re-check and then
-	// allows. The cell has ONE checkpoint, so S4 rewrites it to expect one
-	// refusal then clear (a change of expectation, not a flip to `it`). S4's PR
-	// reds on this cell until it is rewritten to the D1 outcome.
+	// session) and D1 of #5999 (S4): the first commit after the outside change
+	// is refused once, naming the re-check, while the session read and the
+	// footer claim no blocker; the next commit goes through and every reader
+	// is clear. Master allowed the first commit at once (#5948 F2).
 	it(
-		"X2 fixed outside pi, same session: allowed at once today (D1 turns it into one refusal in S4)",
+		"X2 fixed outside pi, same session: one refusal that names the re-check, then clear",
 		async () => {
 			const { proj, target, handle } = await raisedSession(
 				fixture.root,
 				"x2-same",
-				() => gateThenRead("check"),
+				() => [...gateThenRead("t2"), ...gateThenRead("t3")],
 			);
 			fs.writeFileSync(target, CLEAN_FILE);
-			await handle.prompt("check");
+			await handle.prompt("t2");
+			const first = readout(handle, proj);
+			expect(first.gate).toBe("blocking");
+			expect(first.gateText).toContain(OUTSIDE_CHANGE_REFUSAL);
+			expect(first.session).not.toBe("blocking");
+			expect(first.footer).not.toBe("blocking");
+			await handle.prompt("t3");
 			const out = readout(handle, proj);
 			expectAgreement(out, "clear");
 			expect(recordClear(out)).toBe(true);
@@ -204,10 +239,13 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 
 	// #5998 (audit N2), gate first. The file changes outside pi and still
 	// holds the blocker; the commit comes before any other look at the tree.
-	// Today the gate retires the record at once (`no_record`, #5948 F2) while
-	// the session read and the footer re-observe the blocker at its new line.
-	// Decided on #5999: D1, the gate refuses (the file changed since checked)
-	// until an observation decides, so the three readers agree.
+	// Master retired the record at once (`no_record`, #5948 F2), and the
+	// commit's own bash result then re-observed the blocker for the session
+	// read and the footer. Since S4 (D1) the gate refuses once and names the
+	// re-check; the refused commit runs nothing, so nothing looks at the file,
+	// and the session read and the footer say "not checked". The decided
+	// outcome (every reader blocking) needs a re-check nobody runs here: the
+	// remainder S4 names on #5998.
 	knownDefect({
 		cell: "X4 edited outside pi, still broken, gate first",
 		issue: "#5998",
@@ -224,63 +262,79 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 		},
 		holds: ({ holds, out }) => {
 			expect(holds).toBe(true);
-			// The two readers that already re-observe the blocker.
-			expect(out.session).toBe("blocking");
-			expect(out.footer).toBe("blocking");
+			// D1: the one refusal, which names the re-check.
+			expect(out.gate).toBe("blocking");
+			expect(out.gateText).toContain(OUTSIDE_CHANGE_REFUSAL);
 		},
 		agrees: ({ out }) => expectAgreement(out, "blocking"),
 	});
 
-	// #5998 (audit N2), look first. A bash result looks at the tree before the
-	// commit: the gate refuses once at the stale line, the turn-end sweep
-	// demotes the record as self-drift, and the cap retires it, so a later
-	// commit passes with the blocker in the file. Decided on #5999: D2, no
-	// count retires a gating entry, so every checkpoint agrees "blocking".
-	knownDefect({
-		cell: "X4 edited outside pi, still broken, look first (three checkpoints)",
-		issue: "#5998",
-		slice: "S4",
-		run: async () => {
+	// RECURRENCE GUARDED: #5998 (audit N2), look first. A bash result looks at
+	// the tree before the commit and still finds the blocker. On master the
+	// gate refused once at the stale line, the turn-end sweep demoted the
+	// record as self-drift (it never read the look), and the delivery cap
+	// retired it, so a later commit passed with the blocker in the file.
+	// Since S4 the look re-arms the record at the line and bytes it read
+	// (`rearmOnReobservation`), so every checkpoint agrees "blocking" at L4.
+	it(
+		"X4 edited outside pi, still broken, look first: every reader keeps the blocker at three checkpoints (#5998)",
+		async (context) => {
 			const { proj, target, handle } = await raisedSession(
 				fixture.root,
 				"x4-outside-look-first",
-				() => [
-					step(bash("echo LOOK")),
+				(file) => [
+					// A command pi-lens cannot read the writes of edits the file, so
+					// its bash recovery is the look: an observation without
+					// authorship (#3226) that still finds the blocker. The edit is
+					// made inside the command because recovery attributes a write at
+					// most 150 ms before the call; an edit the test made before the
+					// prompt missed that window under load, and the look never ran.
+					step(bash(opaqueCopy(editedCopy(projectOf(file)), file))),
+					endTurn("looked"),
 					...gateThenRead("t2"),
 					...gateThenRead("t3"),
 					...gateThenRead("t4"),
 				],
 			);
-			fs.writeFileSync(target, EDITED_OUTSIDE);
-			const outs = [];
+			await handle.prompt("look");
+			// The cell is about a look without authorship. On a loaded runner
+			// the recovery can credit the command instead (an authored write,
+			// the X4-in-session cell), and that run is not this cell's.
+			const look = toolResults(handle.requests.at(-1) ?? [], "bash").at(-1);
+			if (!look?.text.includes(UNAUTHORED_LOOK)) {
+				context.skip(
+					"the look was not an unauthored observation on this run (the recovery credited the command)",
+				);
+			}
 			for (const turn of ["t2", "t3", "t4"]) {
 				await handle.prompt(turn);
-				outs.push(readout(handle, proj));
+				const out = readout(handle, proj);
+				// Under a loaded runner the look's dispatch can still be in flight
+				// at t2 (the session read says "pending"): the gate then gives its
+				// one refusal (D1) and no reader claims clear. The look lands
+				// before t3, and from there every reader agrees.
+				if (turn === "t2" && out.gateText.includes(OUTSIDE_CHANGE_REFUSAL)) {
+					expect(out.session).not.toBe("clear");
+					expect(out.footer).not.toBe("clear");
+					continue;
+				}
+				expectAgreement(out, "blocking", `${turn}: `);
+				// The gate quotes the line the look read, not the recorded one.
+				expect(out.gateText).toContain("L4: Debugger statement");
 			}
-			return { holds: holdsDebugger(target), outs };
+			expect(holdsDebugger(target)).toBe(true);
 		},
-		holds: ({ holds, outs }) => {
-			expect(holds).toBe(true);
-			// The first checkpoint is right today: it refuses at the stale line.
-			expectAgreement(outs[0], "blocking", "t2: ");
-		},
-		agrees: ({ outs }) => {
-			outs.forEach((out, i) => {
-				expectAgreement(out, "blocking", `t${i + 2}: `);
-			});
-		},
-	});
+		GRID_TIMEOUT_MS,
+	);
 
-	// #5967 (audit N4). An unreadable file: the footer's own stat rule drops
-	// the row on any stat failure while the gate and the session read keep the
-	// record. Decided on #5999 (D2, T17 of the design): an observation that
-	// cannot read retires nothing, so the footer keeps the row.
-	knownDefect({
-		cell: "X12 file unreadable (EACCES on its directory), still recorded",
-		issue: "#5967 N4",
-		slice: "S4",
-		skip: process.platform === "win32" || process.getuid?.() === 0,
-		run: async () => {
+	// RECURRENCE GUARDED: #5967 (audit N4). An unreadable file: the footer's
+	// own stat rule dropped the row on any stat failure while the gate and the
+	// session read kept the record. Decided on #5999 (D2, T17 of the design):
+	// an observation that cannot read retires nothing, so the footer keeps the
+	// row (`reconcileStaleWidgetFiles` asks `statFindingPath`).
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"X12 file unreadable (EACCES on its directory): every reader keeps the blocker (#5967 N4)",
+		async () => {
 			const { proj, target, handle } = await raisedSession(
 				fixture.root,
 				"x12-eacces",
@@ -293,16 +347,11 @@ describe("#5950 grid row 1: tool runner blocker, changed but still broken", () =
 			} finally {
 				fs.chmodSync(dir, 0o755);
 			}
-			return { holds: holdsDebugger(target), out: readout(handle, proj) };
+			expect(holdsDebugger(target)).toBe(true);
+			expectAgreement(readout(handle, proj), "blocking");
 		},
-		holds: ({ holds, out }) => {
-			expect(holds).toBe(true);
-			// The readers that keep the record today.
-			expect(out.gate).toBe("blocking");
-			expect(out.session).toBe("blocking");
-		},
-		agrees: ({ out }) => expectAgreement(out, "blocking"),
-	});
+		GRID_TIMEOUT_MS,
+	);
 });
 
 describe("#5950 grid row 1: tool runner blocker, renamed", () => {

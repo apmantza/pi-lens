@@ -239,6 +239,7 @@ describe("MCP turn-end adapter honors inline-blocker dispositions (#3246)", () =
 		ctx.runtime.updateGitGuardStatus(
 			true,
 			"🔴 STOP — 1 issue(s) must be fixed",
+			filePath,
 		);
 		expect(evaluateGitGuard(ctx.runtime, ctx.cacheManager, tmpDir).block).toBe(
 			true,

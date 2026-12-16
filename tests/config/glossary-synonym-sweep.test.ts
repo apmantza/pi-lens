@@ -911,7 +911,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 5 -> 6 -> 5 (#5020): `retireForeignRows` first kept the rows no retire
 		// judged with this array call; it now splits retired from kept in one
 		// loop, because the widget store takes the retired half.
-		"clients/runtime-coordinator.ts": 5,
+		// 5 -> 4 (#5999 S2): `gitGuardEntries` and its policy `.filter` moved to
+		// `gateCountedRecords` (the BlockerLedger rules module, a `flatMap`).
+		"clients/runtime-coordinator.ts": 4,
 		"clients/runtime-session.ts": 4,
 		// 3 -> 5 -> 3 (#4187): round 4's tool-call authorship retirement filtered
 		// the owned in-process mutation paths; round 5 folds two of its three
