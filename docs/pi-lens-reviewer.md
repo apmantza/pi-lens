@@ -353,7 +353,16 @@ instead of rebuilding the probe.
   each such change in the review and judge whether it loosens the gate (a
   raised ceiling, a new exemption, a narrowed scan, a removed row); a review
   that does not name it is incomplete. Record the verdict in `gateChanges`
-  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches.
+  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches. Only a
+  loosening blocks the land step (#6244):
+  - `neutral` and `tightens` land with no maintainer step.
+  - `loosens` blocks the land step until the maintainer accepts the loosening.
+    Record it as `loosens` and name what the gate now admits.
+  - `loosens-justified` records a loosening the maintainer has accepted. Its
+    `note` starts with `maintainer-accepted: ` and says where the maintainer
+    accepted it (an issue or PR comment). Write it only after that acceptance
+    exists; a reviewer's own judgment is `loosens`, never `loosens-justified`.
+  - A gate file with no row, and any other verdict, still refuses.
 - **Hot-path timing.** When the diff touches dispatch, `session_start`, LSP
   diagnostics, a cache lookup or turn-end, re-run the body's before/after
   timing on the real path, at a small and a large input (file size, file
@@ -472,7 +481,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -481,7 +490,8 @@ remedy adds a guard, branch, state, record, or lifecycle step, rather than a
 fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
-without a row. `source` is `reviewer` for your blind pass, `blind-adversarial`
+without a row, a row with a `loosens` or unknown verdict, and a
+`loosens-justified` row whose note does not start with `maintainer-accepted: `. `source` is `reviewer` for your blind pass, `blind-adversarial`
 for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins

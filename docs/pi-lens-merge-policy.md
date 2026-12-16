@@ -620,7 +620,13 @@ operator's private notes, so a different orchestrator can run the same train.
     guard is production for the train). A review of a diff that touches a
     ratchet baseline, a governance test, a shape scanner or a gate script names
     that change and judges whether it loosens the gate that judges the PR
-    (`docs/pi-lens-reviewer.md` "Standing probes", #5753).
+    (`docs/pi-lens-reviewer.md` "Standing probes", #5753). The review records
+    one `gateChanges` verdict per gate file, and only a loosening blocks the
+    land step (#6244): `neutral` and `tightens` land without a maintainer
+    step; `loosens` blocks until the maintainer accepts it; `loosens-justified`
+    (note `maintainer-accepted: <where>`) lands as an accepted loosening. A
+    missing row or an unknown verdict still refuses. The orchestrator may also
+    land with `GATE_CHANGE_OK=<reason>` naming the maintainer's acceptance.
   - **Tier C — no reviewer agent:** docs, comments, rename-only, data files.
     Orchestrator read plus CI on the exact head.
   - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the
