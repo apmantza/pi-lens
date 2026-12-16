@@ -477,7 +477,6 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 			};
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
-		await new Promise((resolve) => setTimeout(resolve, 50));
 
 		await handleNotifyChange(state, TEST_FILE, "changed");
 
@@ -491,7 +490,6 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 			return { kind: "full", resultId: "fresh", items: [] };
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
-		await new Promise((resolve) => setTimeout(resolve, 50));
 
 		expect(Object.fromEntries(echoed)).toEqual({
 			bare: undefined,
