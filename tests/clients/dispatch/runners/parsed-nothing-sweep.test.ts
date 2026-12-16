@@ -222,7 +222,8 @@ describe("parsed-nothing sweep (#1948)", () => {
 			ratchetDeclared.size,
 			"the ratchet registry scraper matched nothing",
 			// 7 -> 6 (#6216): psscriptanalyzer reads through readReport now.
-		).toBeGreaterThanOrEqual(6);
+			// 6 -> 3 (#5258): fact-rules, lsp and tree-sitter take finishLaneRun.
+		).toBeGreaterThanOrEqual(3);
 
 		const doubleDeclared = Object.keys(EXEMPT).filter((name) =>
 			ratchetDeclared.has(name),
