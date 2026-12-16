@@ -85,7 +85,12 @@ function diagnosticsCacheSubscriber(change: DiskChange): void {
 		noteWorkspaceDependenciesChanged(change.at);
 	if (change.paths === "unknown") return;
 	if (change.paths.length === 0) return;
-	noteWorkspaceFilesChangedOnDisk(change.root, change.paths, change.at);
+	noteWorkspaceFilesChangedOnDisk(
+		change.root,
+		change.paths,
+		change.at,
+		change.origin === "drift-heartbeat" ? true : undefined,
+	);
 }
 
 /**

@@ -1206,12 +1206,11 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			expect(refusedAt()).toBe(0);
 		});
 
-		it("skips a same-content touch after a healed pass, and still sends new bytes and refuses dependents", async () => {
-			// Review r2 C2.1: the heartbeat records the healed file's own path, and
-			// the #4320 clock in the skip gate read that record as a reason to
-			// re-send identical bytes, which clears the client's diagnostics (and a
-			// server that does not republish unchanged bytes leaves the read
-			// inconclusive). The content hash already decides the file's own bytes.
+		/**
+		 * A service whose client reports its landed payload, holding `file` and
+		 * `peers` at ORIGINAL, so the real skip gate decides each touch.
+		 */
+		async function primeReportingService(peers: readonly string[]) {
 			const { LSPService } = await import("../../../clients/lsp/index.js");
 			const service = new LSPService();
 			const client = makeClient(new Set<string>(), {
@@ -1220,67 +1219,123 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			});
 			getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
 			createLSPClient.mockResolvedValue(client);
-			// A held dependent, pushed before the heal.
-			const dependent = path.join(dir, "dependent.ts");
-			await fs.writeFile(dependent, ORIGINAL, "utf-8");
-			await service.touchFile(dependent, ORIGINAL, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
-			await service.touchFile(file, ORIGINAL, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
+			for (const target of [...peers, file]) {
+				await fs.writeFile(target, ORIGINAL, "utf-8");
+				await service.touchFile(target, ORIGINAL, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+			}
+			const touch = (target: string, content: string) =>
+				service.touchFile(target, content, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+			return { service, client, touch };
+		}
+
+		it("feeds the diagnostics cache and not the touch-skip clock, so no held file re-sends its same bytes", async () => {
+			// Review r2 C2.1 and r3 F1: the heal's record reached the root-wide
+			// #4320 clock in the skip gate, so after any heal every held file in
+			// the root (the healed one, and one with no import relation to it)
+			// re-sent identical bytes and cleared its client's answer. The heal
+			// already sent the new bytes to every holding server, so the clock
+			// leaves its record out; the cache still refuses dependents.
+			const peer = path.join(dir, "peer.ts");
+			const { service, client, touch } = await primeReportingService([peer]);
 			const { seen, refusedAt } = await heartbeat();
 			await bulkEditOnDisk();
 			await service.sweepDocumentDrift({ force: true });
 			expect(client.received).toEqual([ORIGINAL, ORIGINAL, BULK_EDITED]);
 			expect(seen).toHaveLength(1);
 
-			// The dependent's same bytes: re-sent, because the healed file's record
-			// is a change in its scope (the #4320 rule the guard keeps).
-			await service.touchFile(dependent, ORIGINAL, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
-			expect(client.received).toEqual([
-				ORIGINAL,
-				ORIGINAL,
-				BULK_EDITED,
-				ORIGINAL,
-			]);
+			await touch(peer, ORIGINAL);
+			await touch(file, BULK_EDITED);
 
-			await service.touchFile(file, BULK_EDITED, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
-
-			// The healed file's same bytes: skipped.
-			expect(client.received).toEqual([
-				ORIGINAL,
-				ORIGINAL,
-				BULK_EDITED,
-				ORIGINAL,
-			]);
-			// The dependents' refusal is the record, and it stays.
+			expect(client.received).toEqual([ORIGINAL, ORIGINAL, BULK_EDITED]);
 			expect(refusedAt()).toBeGreaterThan(0);
-			// New bytes: still sent.
-			await service.touchFile(file, SAME_LENGTH_EDIT, {
-				diagnostics: "none",
-				clientScope: "primary",
-				source: "lsp_sync",
-			});
+			// New bytes still send.
+			await touch(file, SAME_LENGTH_EDIT);
 			expect(client.received).toEqual([
 				ORIGINAL,
 				ORIGINAL,
 				BULK_EDITED,
-				ORIGINAL,
 				SAME_LENGTH_EDIT,
 			]);
+		});
+
+		it("re-sends neither file after one pass heals two", async () => {
+			const other = path.join(dir, "other.ts");
+			const { service, client, touch } = await primeReportingService([other]);
+			await heartbeat();
+			const future = new Date(Date.now() + 5_000);
+			for (const target of [file, other]) {
+				await fs.writeFile(target, BULK_EDITED, "utf-8");
+				await fs.utimes(target, future, future);
+			}
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+			expect(pass?.resynced).toBe(2);
+			const healed = client.received.length;
+
+			await touch(file, BULK_EDITED);
+			await touch(other, BULK_EDITED);
+
+			expect(client.received).toHaveLength(healed);
+		});
+
+		it("keeps another origin's change to a file from being hidden by a later heal of that file", async () => {
+			// One record per path would let the heal's flag overwrite the
+			// out-of-band record for the same file, and the clock would lose a
+			// change the server was never sent: the peer would skip, unlike master.
+			const peer = path.join(dir, "peer.ts");
+			const { service, client, touch } = await primeReportingService([peer]);
+			await heartbeat();
+			const disk = await import("../../../clients/disk-changes.js");
+			const { ensureDiskChangeSubscribers } =
+				await import("../../../clients/disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			await disk.publishDiskChange({
+				root: dir,
+				origin: "out-of-band",
+				sources: ["declarations"],
+				paths: [file],
+			});
+			await bulkEditOnDisk();
+			const pass = await service.sweepDocumentDrift({ force: true });
+			expect(pass?.resynced).toBe(1);
+			const before = client.received.length;
+
+			await touch(peer, ORIGINAL);
+
+			expect(client.received).toHaveLength(before + 1);
+		});
+
+		it("still re-sends a held file's same bytes after another origin's change in its root (#4320, as on master)", async () => {
+			// The heal's exclusion is by origin: an out-of-band change was never
+			// sent to the server by pi-lens, so the clock still asks for a re-check.
+			const peer = path.join(dir, "peer.ts");
+			const { client, touch } = await primeReportingService([peer]);
+			await heartbeat();
+			const disk = await import("../../../clients/disk-changes.js");
+			const { ensureDiskChangeSubscribers } =
+				await import("../../../clients/disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			const declaration = path.join(dir, "types.d.ts");
+			await fs.writeFile(declaration, "export {};\n", "utf-8");
+			await disk.publishDiskChange({
+				root: dir,
+				origin: "out-of-band",
+				sources: ["declarations"],
+				paths: [declaration],
+			});
+			const before = client.received.length;
+
+			await touch(peer, ORIGINAL);
+
+			expect(client.received).toHaveLength(before + 1);
 		});
 
 		it("does not publish a target queued for resync", async () => {

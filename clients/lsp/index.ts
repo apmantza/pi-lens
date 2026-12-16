@@ -1940,16 +1940,14 @@ export class LSPService {
 		// #4320: a Created this client sent since that push can change the answer
 		// for the same bytes (an import that failed now resolves), and the stored
 		// diagnostics predate it. Push again so the server re-checks the file.
-		// A record for this file's OWN path is not such a change: the content
-		// check below decides its bytes. #4535 r2 C2.1: the drift heartbeat
-		// records the file it healed, and reading that as a dependency change
-		// re-sent identical bytes and cleared the client's diagnostics.
-		const ownPath = normalizeMapKey(filePath);
+		// A drift heal's record is not such a change (#4535 r3 F1): the heal
+		// already sent its bytes to the server, and counting it re-sent every
+		// held file in the root and cleared each client's answer.
 		if (
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
 				(root) => root === client.root,
-				(creation) => creation.path !== ownPath,
+				(creation) => !creation.sentByHeal,
 			) >= previous.touchedAt
 		) {
 			return false;
