@@ -882,20 +882,23 @@ export function sendPlan({ texts, resendVersion }) {
 }
 
 /**
- * #6279 F4: the matrix's completeness. `expected` counts the servers it
- * reached and the fixtures the budget left (`notReached`), so a cut night
- * reads "N of M" with M over N, and `complete` is false.
+ * #6279 F4, F15: the matrix's completeness. `measured` of `expected` counts
+ * servers (the ones the night reached; two fixtures can share one server),
+ * and `fixtures` counts fixtures: `total` the night was given, `reached`
+ * those the budget did not leave (`notReached`). A cut night reads
+ * `complete: false`.
  *
  * @param {{ servers: Record<string, { status: string }>, notReached: string[],
- *   budgetExhausted: boolean }} input
+ *   budgetExhausted: boolean, fixtures: number }} input
  */
-export function evaluation({ servers, notReached, budgetExhausted }) {
+export function evaluation({ servers, notReached, budgetExhausted, fixtures }) {
 	const all = Object.values(servers);
 	return {
 		complete: !budgetExhausted,
 		evaluated: {
 			measured: all.filter((s) => s.status === "measured").length,
-			expected: all.length + notReached.length,
+			expected: all.length,
+			fixtures: { reached: fixtures - notReached.length, total: fixtures },
 			budgetExhausted,
 			notReached,
 		},
@@ -996,15 +999,50 @@ export function serverRuleRows(rules, input) {
  * A flag on a probed rule says what that probe measures of the flag's own
  * subject (`measures`), or why it measures none of it (`unprobed`): an
  * unprobed flag reads `not-exercised` on every server, so no `conforms`
- * stands for a subject nobody measured (#6279 F2, F6).
+ * stands for a subject nobody measured (#6279 F2, F6). A measured flag reads
+ * its subject from the field of the raw record its `measures` names
+ * (`subject`): `yes` conforms, `no` departs, null is not exercised
+ * (#6279 F14). The row keeps the whole rule's verdict.
  */
 const BUDGET = "a budget";
+
+/**
+ * #6279 F14: `silentAfter` read as a subject: a confirmed silence departs; no
+ * silence at all holds; a silence no later answer confirms is not exercised.
+ */
+function silenceSubject(raw) {
+	if (!Array.isArray(raw.silentAfter)) return null;
+	if (raw.silentAfter.length > 0) return "no";
+	const open = [
+		...(raw.unconfirmedSilent ?? []),
+		...(raw.versionlessOnly ?? []),
+	];
+	return open.length > 0 ? null : "yes";
+}
+
+/** #6279 F14: `cleanToClean` and `emptyOnClean` answers, read as a subject. */
+const answerSubject = (value) =>
+	value === "yes" || value === "nonempty"
+		? "yes"
+		: value === "silent"
+			? "no"
+			: null;
 export const FLAG_RULES = [
 	{
 		flag: "resendRecheck",
 		rules: ["RESEND_IDENTICAL_ANSWERED"],
 		measures:
-			"whether an identical re-send of the probed document, nothing else pending, is answered; not a re-check against other documents' bytes",
+			"whether an identical re-send of the probed document, nothing else pending, is answered (`answers`); not a re-check against other documents' bytes",
+		subject: {
+			field: "answers",
+			// Only once the last change was answered, as the cell reads it.
+			read: (raw) =>
+				raw.lastAnswered !== true || typeof raw.answers !== "number"
+					? null
+					: raw.answers > 0
+						? "yes"
+						: "no",
+		},
 	},
 	{
 		flag: "diagnosticsFence",
@@ -1016,6 +1054,10 @@ export const FLAG_RULES = [
 		flag: "silentOnClean",
 		rules: ["REPUBLISH_ON_CHANGE"],
 		measures: "whether a clean-to-clean change is answered (`cleanToClean`)",
+		subject: {
+			field: "cleanToClean",
+			read: (raw) => answerSubject(raw.cleanToClean),
+		},
 	},
 	{
 		flag: "silentQuietWindowMs",
@@ -1026,7 +1068,11 @@ export const FLAG_RULES = [
 		flag: "reopenOnResync",
 		rules: ["REPUBLISH_ON_CHANGE"],
 		measures:
-			"whether each didChange is answered; a server that answers none reads inconclusive",
+			"whether each didChange is answered (`silentAfter`); a change no later answer confirms is not exercised",
+		subject: {
+			field: "silentAfter",
+			read: (raw) => silenceSubject(raw),
+		},
 	},
 	{ flag: "seedFirstPush", rules: ["FIRST_PUBLISH"] },
 	{ flag: "emptyFirstPublish", rules: ["FIRST_PUBLISH"] },
@@ -1085,46 +1131,71 @@ export const FLAG_RULES = [
  */
 export function flagEvidence(servers, ruleProbes, notReached = []) {
 	const unreached = notReached.map((fixture) => `${fixture} (not reached)`);
-	return FLAG_RULES.map(({ flag, rules, why, measures, unprobed }) => ({
-		flag,
-		...(why ? { why } : {}),
-		...(measures ? { measures } : {}),
-		...(unprobed ? { unprobed } : {}),
-		carriers: Object.entries(servers)
-			.filter(([, server]) => server.flags?.includes(flag))
-			.map(([id]) => id),
-		rules: Object.fromEntries(
-			rules.map((rule) => {
-				if ((ruleProbes[rule]?.probe ?? "pending") === "pending")
-					return [rule, "pending"];
-				const lists = {
-					conforms: [],
-					contradicts: [],
-					policyUnmet: [],
-					notDeclared: [],
-					unjudged: [],
-					notExercised: [],
-				};
-				for (const [id, server] of Object.entries(servers)) {
-					const row = server.rows?.[rule];
-					const agreement = unprobed
-						? "not-exercised"
-						: (row?.verdict?.agreement ?? "not-exercised");
-					if (agreement === "conforms")
-						lists.conforms.push({ server: id, observed: row.verdict.observed });
-					else if (agreement === "contradicts")
-						lists.contradicts.push({ server: id, row });
-					else if (agreement === "policy-unmet")
-						lists.policyUnmet.push({ server: id, row });
-					else if (agreement === "not-declared") lists.notDeclared.push(id);
-					else if (agreement === "unjudged") lists.unjudged.push(id);
-					else lists.notExercised.push(id);
-				}
-				lists.notExercised.push(...unreached);
-				return [rule, lists];
-			}),
-		),
-	}));
+	return FLAG_RULES.map(
+		({ flag, rules, why, measures, unprobed, subject }) => ({
+			flag,
+			...(why ? { why } : {}),
+			...(measures ? { measures } : {}),
+			...(unprobed ? { unprobed } : {}),
+			carriers: Object.entries(servers)
+				.filter(([, server]) => server.flags?.includes(flag))
+				.map(([id]) => id),
+			rules: Object.fromEntries(
+				rules.map((rule) => {
+					if ((ruleProbes[rule]?.probe ?? "pending") === "pending")
+						return [rule, "pending"];
+					const lists = {
+						conforms: [],
+						contradicts: [],
+						policyUnmet: [],
+						notDeclared: [],
+						unjudged: [],
+						notExercised: [],
+					};
+					for (const [id, server] of Object.entries(servers)) {
+						const row = server.rows?.[rule];
+						const agreement = unprobed
+							? "not-exercised"
+							: subject
+								? subjectAgreement(subject, row)
+								: (row?.verdict?.agreement ?? "not-exercised");
+						if (agreement === "conforms")
+							lists.conforms.push({
+								server: id,
+								observed: subject
+									? { [subject.field]: row.raw[subject.field] }
+									: row.verdict.observed,
+							});
+						else if (agreement === "contradicts")
+							lists.contradicts.push({ server: id, row });
+						else if (agreement === "policy-unmet")
+							lists.policyUnmet.push({ server: id, row });
+						else if (agreement === "not-declared") lists.notDeclared.push(id);
+						else if (agreement === "unjudged") lists.unjudged.push(id);
+						else lists.notExercised.push(id);
+					}
+					lists.notExercised.push(...unreached);
+					return [rule, lists];
+				}),
+			),
+		}),
+	);
+}
+
+/**
+ * #6279 F14: a flag's agreement from its own subject. A row outside any
+ * promise or unjudged keeps that verdict; otherwise the subject decides:
+ * `yes` conforms, null is not exercised, and `no` departs the way the
+ * rule's verdict departs (`policy-unmet` on a policy rule, else
+ * `contradicts`).
+ */
+function subjectAgreement(subject, row) {
+	const whole = row?.verdict?.agreement ?? "not-exercised";
+	if (whole === "not-declared" || whole === "unjudged") return whole;
+	const value = row.raw ? subject.read(row.raw) : null;
+	if (value === "yes") return "conforms";
+	if (value !== "no") return "not-exercised";
+	return whole === "policy-unmet" ? "policy-unmet" : "contradicts";
 }
 
 /** The cells that are a measurement, so the only ones that can reproduce. */
@@ -1195,17 +1266,23 @@ export function tallyCells(servers) {
 	return tally;
 }
 
+/** #6279 F16: one step-summary line saying what a measured flag's probe measures. */
+const caveatLine = ({ flag, measures }) => `- ${flag} measures ${measures}.`;
+
 /** A Markdown summary: one line per server, one column per probed rule. */
 export function renderSummary(matrix) {
 	const probed = Object.entries(matrix.rules)
 		.filter(([, rule]) => rule.probe !== "pending")
 		.map(([id]) => id);
 	const pending = Object.keys(matrix.rules).length - probed.length;
-	const { measured, expected, notReached = [] } = matrix.evaluated;
+	const { measured, expected, fixtures, notReached = [] } = matrix.evaluated;
+	const reached = fixtures
+		? `; ${fixtures.reached} of ${fixtures.total} fixtures reached`
+		: "";
 	const lines = [
 		`## LSP conformance matrix (schema ${matrix.schema})`,
 		"",
-		`${measured} of ${expected} servers measured; ${pending} rule(s) pending a probe.`,
+		`${measured} of ${expected} servers measured${reached}; ${pending} rule(s) pending a probe.`,
 	];
 	// #6279 F4: a budget-cut night says so and names what it did not reach.
 	if (matrix.complete === false)
@@ -1257,5 +1334,8 @@ export function renderSummary(matrix) {
 			);
 		}
 	}
+	// #6279 F16: what each measured flag's probe measures, and what it does not.
+	const caveats = (matrix.flags ?? []).filter((f) => f.measures);
+	if (caveats.length > 0) lines.push("", ...caveats.map(caveatLine));
 	return `${lines.join("\n")}\n`;
 }

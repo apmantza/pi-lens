@@ -173,6 +173,7 @@ export function sendPlan(sequence: {
 export interface Evaluated {
 	measured: number;
 	expected: number;
+	fixtures?: { reached: number; total: number };
 	budgetExhausted?: boolean;
 	notReached?: string[];
 }
@@ -180,6 +181,7 @@ export function evaluation(input: {
 	servers: Record<string, { status: string }>;
 	notReached: string[];
 	budgetExhausted: boolean;
+	fixtures: number;
 }): { complete: boolean; evaluated: Required<Evaluated> };
 export function serverFlags(
 	info: object | undefined,
@@ -194,6 +196,11 @@ export interface FlagRules {
 	measures?: string;
 	/** Why the rule's probe measures none of it: every server reads not exercised. */
 	unprobed?: string;
+	/** #6279 F14: the raw field `measures` names, read as yes, no or null. */
+	subject?: {
+		field: string;
+		read: (raw: Record<string, unknown>) => "yes" | "no" | null;
+	};
 }
 export const FLAG_RULES: FlagRules[];
 export interface FlagRuleEvidence {

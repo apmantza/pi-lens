@@ -29,6 +29,9 @@
  *     run on the same host, with the edit-command probe
  *     (`EDIT_COMMAND_PROBES`): its organizeImports applyEdit and the
  *     client's answer.
+ *   - `ast-grep-ci-49848293687.jsonl`, `zizmor-1.33.1.jsonl`,
+ *     `typos-lsp-0.1.59.jsonl` and `docker-language-server-0.20.1.jsonl`: the
+ *     CI artifact of tool-smoke run 49848293687, byte for byte (#6279 F14).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -1510,34 +1513,209 @@ describe("per-flag evidence (#6279)", () => {
 	it("says a budget-cut night is incomplete and names what it did not reach (#6279 F4)", () => {
 		// Recurrence: a 30 s budget run printed "1 of 1 servers measured" with
 		// complete true and dropped the cut servers from the flag table.
+		const cut = evaluation({
+			servers,
+			notReached: ["json"],
+			budgetExhausted: true,
+			fixtures: 5,
+		});
 		const summary = renderSummary({
 			schema: MATRIX_SCHEMA,
 			rules: matrixRules,
 			servers,
-			evaluated: {
-				measured: 4,
-				expected: 5,
-				budgetExhausted: true,
-				notReached: ["json"],
-			},
-			complete: false,
+			...cut,
 			client: { rows: {} },
 			flags: evidence,
 		});
-		expect(summary).toContain("4 of 5 servers measured");
+		expect(summary).toContain(
+			"4 of 4 servers measured; 4 of 5 fixtures reached",
+		);
 		expect(summary).toContain(
 			"Incomplete: the budget ran out; not reached: json.",
 		);
-		expect(
-			evaluation({ servers, notReached: ["json"], budgetExhausted: true }),
-		).toEqual({
+		expect(cut).toEqual({
 			complete: false,
 			evaluated: {
 				measured: 4,
-				expected: 5,
+				expected: 4,
+				fixtures: { reached: 4, total: 5 },
 				budgetExhausted: true,
 				notReached: ["json"],
 			},
 		});
+	});
+
+	it("counts servers over servers and fixtures over fixtures (#6279 F15)", () => {
+		// Recurrence: `ast-grep ast-grep-baseline typescript cpp` with a 5 s
+		// budget printed "1 of 4 servers measured" for 3 servers: the two
+		// ast-grep fixtures share one server, and unreached fixtures were
+		// counted as servers.
+		const one = { "ast-grep": servers.cpp };
+		const cut = evaluation({
+			servers: one,
+			notReached: ["typescript", "cpp"],
+			budgetExhausted: true,
+			fixtures: 4,
+		});
+		const summary = renderSummary({
+			schema: MATRIX_SCHEMA,
+			rules: matrixRules,
+			servers: one,
+			...cut,
+			client: { rows: {} },
+			flags: [],
+		});
+		expect(summary).toContain(
+			"1 of 1 servers measured; 2 of 4 fixtures reached",
+		);
+		expect(summary).not.toContain("1 of 4 servers");
+	});
+
+	it("prints what each measured flag's probe measures in the step summary (#6279 F16)", () => {
+		const summary = renderSummary({
+			schema: MATRIX_SCHEMA,
+			rules: matrixRules,
+			servers,
+			evaluated: { measured: 4, expected: 4 },
+			client: { rows: {} },
+			flags: evidence,
+		});
+		for (const { flag, measures } of FLAG_RULES)
+			if (measures)
+				expect(summary, flag).toContain(`- ${flag} measures ${measures}.`);
+	});
+});
+
+describe("per-flag subjects over real CI records (#6279 F14)", () => {
+	// Recurrence: round 2 listed a flag's servers by the whole rule's verdict.
+	// silentOnClean said it measures `cleanToClean` and never read it, so
+	// ast-grep, zizmor and typos (no clean text sent, cleanToClean null)
+	// read conforms, and docker-official (cleanToClean nonempty) read
+	// contradicts, in run 49848293687.
+	const matrixRules = Object.fromEntries(
+		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
+	);
+	function server(name: string): MatrixServer {
+		const rows = wire(name);
+		const uri = opened(rows);
+		const changes = rows.filter(
+			(r) => r.uri === uri && r.method === "textDocument/didChange",
+		).length;
+		// The driver's sequence: with clean text, v2 is clean and v3 clean again.
+		const clean = changes >= 3;
+		return {
+			status: "measured",
+			rows: serverRuleRows(rules, {
+				rows,
+				uri,
+				cleanVersion: clean ? 2 : undefined,
+				cleanAgainVersion: clean ? 3 : undefined,
+			}),
+		};
+	}
+	const servers = {
+		"ast-grep": server("ast-grep-ci-49848293687"),
+		zizmor: server("zizmor-1.33.1"),
+		typos: server("typos-lsp-0.1.59"),
+		"docker-official": server("docker-language-server-0.20.1"),
+		// #6175: its clean-to-clean change is silent, a confirmed silence.
+		typescript: server("typescript-language-server-5.3.0-clean-to-clean"),
+	};
+	const evidence = flagEvidence(servers, matrixRules);
+	const lists = (flag: string, rule: string) => {
+		const found = evidence.find((e) => e.flag === flag)?.rules[rule];
+		if (found === undefined || found === "pending")
+			throw new Error(`${flag} ${rule}`);
+		return found;
+	};
+
+	it("reads silentOnClean from cleanToClean: null is not exercised, nonempty conforms", () => {
+		const of = lists("silentOnClean", "REPUBLISH_ON_CHANGE");
+		for (const id of ["ast-grep", "zizmor", "typos"])
+			expect(
+				servers[id as keyof typeof servers].rows.REPUBLISH_ON_CHANGE.raw
+					?.cleanToClean,
+				id,
+			).toBe(null);
+		expect(of.conforms).toEqual([
+			{ server: "docker-official", observed: { cleanToClean: "nonempty" } },
+		]);
+		expect(of.contradicts.map((e) => e.server)).toEqual(["typescript"]);
+		expect(of.contradicts[0].row.raw?.cleanToClean).toBe("silent");
+		expect(of.notExercised).toEqual(["ast-grep", "zizmor", "typos"]);
+	});
+
+	it("keeps the aggregate verdict on the row while the flag reads its subject", () => {
+		expect(
+			servers["docker-official"].rows.REPUBLISH_ON_CHANGE.verdict,
+		).toMatchObject({
+			observed: { silentAfter: [2], cleanToClean: "nonempty" },
+			agreement: "contradicts",
+		});
+		expect(
+			servers["ast-grep"].rows.REPUBLISH_ON_CHANGE.verdict?.agreement,
+		).toBe("conforms");
+	});
+
+	it("reads reopenOnResync from silentAfter: docker's silent v2 contradicts, ast-grep's answered change conforms", () => {
+		const of = lists("reopenOnResync", "REPUBLISH_ON_CHANGE");
+		expect(of.contradicts.map((e) => e.server)).toEqual([
+			"docker-official",
+			"typescript",
+		]);
+		expect(of.contradicts[0].row.raw?.silentAfter).toEqual([2]);
+		expect(of.conforms).toContainEqual({
+			server: "ast-grep",
+			observed: { silentAfter: [] },
+		});
+		// rust-analyzer's real log: two silences no later answer confirms.
+		const rust = server("rust-analyzer-1.100.0");
+		expect(rust.rows.REPUBLISH_ON_CHANGE.raw).toMatchObject({
+			silentAfter: [],
+			unconfirmedSilent: [2, 3],
+		});
+		const rustOf = flagEvidence({ rust }, matrixRules).find(
+			(e) => e.flag === "reopenOnResync",
+		)?.rules.REPUBLISH_ON_CHANGE;
+		expect(rustOf).toMatchObject({ conforms: [], notExercised: ["rust"] });
+	});
+
+	it("reads resendRecheck's answers only once the last change was answered", () => {
+		// The real typescript re-send log with the last change's publishes
+		// dropped: the re-send's one answer may be that change's late answer.
+		const rows = wire("typescript-language-server-5.3.0-resend");
+		const lastChange = rows.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 4,
+		);
+		const resend = rows.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 5,
+		);
+		const cut = rows.filter(
+			(r, i) => !(i > lastChange && i < resend && r.method === PUBLISH_METHOD),
+		);
+		const row = serverRuleRows(rules, {
+			rows: cut,
+			uri: opened(cut),
+			cleanVersion: 2,
+			cleanAgainVersion: 3,
+			resendVersion: 5,
+		});
+		expect(row.RESEND_IDENTICAL_ANSWERED.raw).toMatchObject({
+			answers: 1,
+			lastAnswered: false,
+		});
+		const of = flagEvidence(
+			{ typescript: { status: "measured", rows: row } },
+			matrixRules,
+		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
+		expect(of).toMatchObject({ conforms: [], notExercised: ["typescript"] });
+	});
+
+	it("gives every flag that measures something a subject read naming its field", () => {
+		for (const { flag, measures, subject } of FLAG_RULES) {
+			if (!measures) continue;
+			expect(subject?.field, flag).toBeTruthy();
+			expect(measures, flag).toContain(`\`${subject?.field}\``);
+		}
 	});
 });

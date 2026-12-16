@@ -263,6 +263,7 @@ function writeMatrix(finished) {
 		servers,
 		notReached,
 		budgetExhausted,
+		fixtures: fixtures.length,
 	});
 	const matrix = {
 		schema: MATRIX_SCHEMA,
