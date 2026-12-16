@@ -228,15 +228,15 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 	it("keeps a mix failure row followed by a long blank run linear", async () => {
 		// `\s+(.+?)\s*\(` overlapped three ways: 2000 blanks took about 1.5 s, 3000 about 5 s.
 		// The row keeps `\s{1,32}(.+?)\s{0,32}`: each cap alone still leaves a
-		// quadratic scan (10_000 blanks: 1.4 s with only `{0,32}`, 3.7 s with only
-		// `{1,32}`), so 10_000 blanks reds when either cap is reverted by itself.
+		// quadratic scan, which 3000 blanks hid (20_000 blanks: 14.9 s with only
+		// `{0,32}`, 5.5 s with only `{1,32}`, against a 1 s budget).
 		await expectWithinBudget([
 			{
-				name: "mix N) then 10000 blanks",
+				name: "mix N) then 20000 blanks",
 				parse: (client) =>
 					parseMix(
 						client,
-						"  1) " + " ".repeat(10_000) + "\n1 test, 1 failure",
+						"  1) " + " ".repeat(20_000) + "\n1 test, 1 failure",
 					),
 				location: undefined,
 			},
