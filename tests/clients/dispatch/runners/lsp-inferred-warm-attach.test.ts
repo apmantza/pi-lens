@@ -146,7 +146,9 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 	// the membership probe stays gated.
 	it("still demotes an ambient-declaration gap on the warm-attach path (#4532)", async () => {
 		const file = path.join(cwd, "orphan.ts");
-		fs.writeFileSync(file, "export const x = 1;\n");
+		// #6218: the rows cite lines 0-5, so the file has them; a row past the end is
+		// the answer of other bytes and the runner withholds it.
+		fs.writeFileSync(file, "export const x = 1;\n".repeat(10));
 		mocked.attachedDiagnostics.mockResolvedValue({
 			available: true,
 			response: {
@@ -203,7 +205,8 @@ describe("LSP dispatch runner — warm attach reader (#1645 F2, #4645)", () => {
 
 		beforeEach(() => {
 			file = path.join(cwd, "orphan.ts");
-			fs.writeFileSync(file, "export const x: string = 1;\n");
+			// #6218: as above, the file holds the lines the rows cite.
+			fs.writeFileSync(file, "export const x: string = 1;\n".repeat(10));
 		});
 
 		async function run() {

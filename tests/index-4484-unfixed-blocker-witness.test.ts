@@ -63,6 +63,24 @@ const boundary = vi.hoisted(() => {
 		 *  warning 7027 on each `WARN_ME` line (#5910). */
 		diagnose: (content: string): unknown[] =>
 			content.split("\n").flatMap((line, i, lines): unknown[] => {
+				// #6218: a server that checked other bytes than these: its one row
+				// cites `rowAtLine` (0-based) whatever the text holds.
+				if (lsp.rowAtLine !== undefined)
+					return i === 0
+						? [
+								{
+									severity: 1,
+									message: "#endif has no matching #if in definition.",
+									code: "10",
+									source: "ts",
+									serverId: "typescript",
+									range: {
+										start: { line: lsp.rowAtLine, character: 0 },
+										end: { line: lsp.rowAtLine, character: 6 },
+									},
+								},
+							]
+						: [];
 				const range = {
 					start: { line: i, character: 0 },
 					end: { line: i, character: 8 },
@@ -178,6 +196,8 @@ const boundary = vi.hoisted(() => {
 				return [];
 			}),
 		enabled: false,
+		/** #6218: see `diagnose`; undefined answers from the text. */
+		rowAtLine: undefined as number | undefined,
 		/** #5910: the LSP severity of the `BAD_CALL` error; 2 reports it as a
 		 *  warning, as a server whose rule config changed would. */
 		badCallSeverity: 1,
@@ -608,6 +628,7 @@ beforeEach(async () => {
 	boundary.lsp.badCallSeverity = 1;
 	boundary.lsp.mode = "answer";
 	boundary.lsp.code = 2304;
+	boundary.lsp.rowAtLine = undefined;
 	boundary.lsp.auxGap = undefined;
 	boundary.lsp.silentAux = false;
 	boundary.lsp.primarySilent = undefined;
@@ -4774,6 +4795,102 @@ describe("#5910 witness: a promoted warning stays pending until it is fixed", ()
 		expect(s.widgetBlocking()).toBe(0);
 		expect(await s.commitReason()).toBe("");
 		await fixAndDrain(s);
+	}, 120_000);
+});
+
+/**
+ * #6218: a language server that checked other bytes than the file now holds
+ * (a mid-write snapshot it was last sent) publishes a row past the end of the
+ * file. The write reported it as a blocker and the commit gate held it, while
+ * the widget and `lens_diagnostics` already demoted the same row as past EOF.
+ *
+ * Recurrence it prevents: an F# edit was refused for a whole session on
+ * `L250: #endif has no matching #if` in a file of 249 lines whose directives
+ * balance; `dotnet build` and the tests passed on the same bytes. The double
+ * answers a confirmed, current-bound row at a fixed line whatever the text
+ * holds, which is what a server holding other bytes does.
+ */
+describe("#6218 witness: a row past the end of the file is the answer of other bytes", () => {
+	const ROW = "#endif has no matching #if";
+	/** `V_FIXED` holds two lines and a final newline: three addressable lines. */
+	const PAST_EOF_ROW = 6;
+	const pastEofRows = async () => {
+		await flushLatencyLog();
+		const read = readNdjsonRows(getLatencyLogPath());
+		expect(read.skipped).toBe(0);
+		return read.rows.filter(
+			(row) =>
+				row.phase === "diagnostic_past_eof" &&
+				(row.metadata as Record<string, unknown>)?.store === "lsp-runner",
+		);
+	};
+
+	it("withholds the row: no STOP block, no blocker, and the write is not called clean", async () => {
+		boundary.lsp.enabled = true;
+		boundary.lsp.rowAtLine = PAST_EOF_ROW;
+		const s = await openSession("p6218a", "src/p6218-a.ts", V_FIXED_OTHER);
+		const w = await s.write(V_FIXED);
+		expect(w).not.toContain("STOP");
+		expect(w).not.toContain(ROW);
+		expect(w).not.toContain("✓ JavaScript/TypeScript clean");
+		expect(w).toContain("not fully checked");
+		expect(await s.commitBlocked()).toBe(false);
+		boundary.lsp.rowAtLine = undefined;
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("records the withheld answer once and sends the server the file's real bytes", async () => {
+		boundary.lsp.enabled = true;
+		boundary.lsp.rowAtLine = PAST_EOF_ROW;
+		const s = await openSession("p6218b", "src/p6218-b.ts", V_FIXED_OTHER);
+		const before = (await pastEofRows()).length;
+		(lspDouble.openFile as { mockClear(): void }).mockClear();
+		await s.write(V_FIXED);
+		expect((await pastEofRows()).length - before).toBe(1);
+		await waitFor(
+			() =>
+				(
+					lspDouble.openFile as { mock: { calls: unknown[][] } }
+				).mock.calls.some(
+					(call) => call[0] === s.target && call[1] === V_FIXED,
+				),
+			(sent) => sent,
+		);
+		boundary.lsp.rowAtLine = undefined;
+		await fixAndDrain(s);
+	}, 120_000);
+
+	it("keeps a blocker the file really has pending when the next answer is past the end", async () => {
+		boundary.lsp.enabled = true;
+		const s = await openSession("p6218c", "src/p6218-c.ts", V_FIXED);
+		expect(await s.write(V1)).toContain("🔴 STOP");
+		boundary.lsp.rowAtLine = PAST_EOF_ROW;
+		const w2 = await s.write(V2_OTHER_LINE);
+		expect(w2).not.toContain("✓");
+		expect(w2).toContain("Still unfixed");
+		expect(w2).not.toContain(ROW);
+		expect(await s.commitBlocked()).toBe(true);
+		boundary.lsp.rowAtLine = undefined;
+		await fixAndDrain(s);
+	}, 120_000);
+
+	// Fail closed on the line a server may really cite: an unfinished construct
+	// is reported at the end of the file, the empty line after the final newline.
+	it("still reports a row on the last addressable line and on a line inside the file", async () => {
+		boundary.lsp.enabled = true;
+		for (const [name, rowAtLine] of [
+			["p6218d", 2],
+			["p6218e", 1],
+		] as const) {
+			boundary.lsp.rowAtLine = rowAtLine;
+			const s = await openSession(name, `src/${name}.ts`, V_FIXED_OTHER);
+			const w = await s.write(V_FIXED);
+			expect(w).toContain("🔴 STOP");
+			expect(w).toContain(`L${rowAtLine + 1}: ${ROW}`);
+			expect(await s.commitBlocked()).toBe(true);
+			boundary.lsp.rowAtLine = undefined;
+			await fixAndDrain(s);
+		}
 	}, 120_000);
 });
 

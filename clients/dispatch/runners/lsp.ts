@@ -12,6 +12,10 @@
  * unified runner that delegates to the LSP service.
  */
 
+import {
+	findingsPastEof,
+	resyncDocumentOnPastEof,
+} from "../../diagnostic-line-freshness.js";
 import { logExtension } from "../../extension-log.js";
 import { getLspCapableKinds } from "../../language-policy.js";
 import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
@@ -387,7 +391,24 @@ const lspRunner: RunnerDefinition = {
 				answeredServerIds = touched.answeredServerIds ?? [];
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
-				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
+				// #6218: a row citing a line this file does not have is the answer's
+				// own proof that its server checked other bytes (a mid-write snapshot
+				// it was last sent), whatever the binding could say: the answer is
+				// withheld as a stale-bound one is, so the run reaches no verdict
+				// instead of reporting the row or reading clean.
+				primaryAnswerStale =
+					readBoundToCurrentDisk(touched) === false ||
+					findingsPastEof({
+						store: "lsp-runner",
+						cwd: ctx.cwd,
+						filePath: ctx.filePath,
+						findings: lspDiags,
+						lineOf: (d) =>
+							d.range?.start?.line === undefined
+								? undefined
+								: d.range.start.line + 1,
+						resync: resyncDocumentOnPastEof,
+					}).length > 0;
 				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
