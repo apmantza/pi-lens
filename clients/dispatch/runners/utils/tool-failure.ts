@@ -301,8 +301,8 @@ declare class OwnedReading {
  *   nothing.
  * - `nothing`: a report that holds no entry at all, or blank output from a tool
  *   that prints nothing on a clean run.
- * - `entries`: a report that holds at least one entry, for this file or for
- *   another one (the #3295 filters drop the others).
+ * - `entries`: a report that holds at least one finding, for this file or,
+ *   in a run over more than the target, for another file ({@link ReportSink}).
  */
 export type ReportReading = OwnedReading & {
 	readonly kind: "not-a-report" | "nothing" | "entries";
@@ -331,12 +331,40 @@ export const EMPTY_REPORT: unique symbol = Symbol("empty report");
 export type ReportAnswer<D> = readonly [D, ...D[]] | typeof EMPTY_REPORT | null;
 
 /**
+ * One entry a tool printed about another file, its fields as printed (#6205
+ * F32). The owner counts it only when it is a finding: `file` a non-empty
+ * path, `line` a positive integer and `message` non-empty text. An entry with
+ * less (an error that names no file, a wrapper's `{filepath, error}`) is no
+ * finding about any file, so it never turns a failing run into a clean one.
+ */
+export interface OtherFileFinding {
+	readonly file: unknown;
+	readonly line: unknown;
+	readonly message: unknown;
+}
+
+function isOtherFileFinding(finding: OtherFileFinding): boolean {
+	return (
+		typeof finding.file === "string" &&
+		finding.file.trim() !== "" &&
+		Number.isInteger(finding.line) &&
+		Number(finding.line) >= 1 &&
+		typeof finding.message === "string" &&
+		finding.message.trim() !== ""
+	);
+}
+
+/**
  * Handed to a parser with the output: the parser calls `otherFile()` for each
- * entry it read and dropped because it names another file (#3295), so the
- * reading can tell a report of other files from an empty one.
+ * finding it read and dropped because it names another file (#3295), so the
+ * reading can tell a report of other files from an empty one, and a nonzero
+ * exit with only such findings reads clean. Only a runner whose tool runs over
+ * more than the target (a package, a unit, a directory) calls it: a tool given
+ * one file has no other file to report on, so its failing run with nothing
+ * for the target is no verdict (#6205 F32).
  */
 export interface ReportSink {
-	otherFile(): void;
+	otherFile(finding: OtherFileFinding): void;
 }
 
 /**
@@ -384,8 +412,8 @@ export function readReport<D>(
 		};
 	let otherFiles = 0;
 	const parsed = parse(output, {
-		otherFile: () => {
-			otherFiles += 1;
+		otherFile: (finding) => {
+			if (isOtherFileFinding(finding)) otherFiles += 1;
 		},
 	});
 	if (parsed === EMPTY_REPORT)
@@ -399,9 +427,11 @@ export function readReport<D>(
 	return { diagnostics: [...parsed], report: reading("entries") };
 }
 
-/** A line of a line-oriented report that names another file (#3295). */
-export const OTHER_FILE_LINE: unique symbol = Symbol("other-file line");
-/** A line of the tool's report that is no finding (a `Summary:` or `note` line). */
+/**
+ * A line of the tool's report that is no finding for the target: a `Summary:`
+ * or `note` line, or a finding about another file (#3295), which a tool given
+ * one file never owes (#6205 F32).
+ */
 export const REPORT_LINE: unique symbol = Symbol("report line");
 
 /**
@@ -412,18 +442,15 @@ const FINDING_SHAPED = /^\s*(?:[A-Za-z]:)?[^\s:][^:]*:\d+(?::\d+)?[:\s]/;
 
 /**
  * Reads a line-oriented report (#6205 F1). `readLine` answers a finding for
- * this file, {@link OTHER_FILE_LINE}, {@link REPORT_LINE}, or `undefined` for a
- * line its grammar cannot read. The output is no report (`null`) when a
+ * this file, {@link REPORT_LINE}, or `undefined` for a line its grammar cannot
+ * read. The output is no report (`null`) when a
  * finding-shaped line went unread (a finding the grammar does not know, such
  * as a custom rule, must never vanish into a clean file) or when no line was
  * read at all. Other lines (banners, progress) are skipped.
  */
 export function readReportLines<D>(
 	raw: string,
-	sink: ReportSink | undefined,
-	readLine: (
-		line: string,
-	) => D | typeof OTHER_FILE_LINE | typeof REPORT_LINE | undefined,
+	readLine: (line: string) => D | typeof REPORT_LINE | undefined,
 ): ReportAnswer<D> {
 	const diagnostics: D[] = [];
 	let read = 0;
@@ -435,12 +462,11 @@ export function readReportLines<D>(
 			continue;
 		}
 		read += 1;
-		if (answer === OTHER_FILE_LINE) sink?.otherFile();
-		else if (answer !== REPORT_LINE) diagnostics.push(answer as D);
+		if (answer !== REPORT_LINE) diagnostics.push(answer as D);
 	}
 	if (read === 0) return null;
 	// The lines read were report lines the runner's grammar names: the claim
-	// sits at its `REPORT_LINE` / `OTHER_FILE_LINE` answers.
+	// sits at its `REPORT_LINE` answers.
 	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
@@ -563,8 +589,10 @@ function stdoutElseStderr(result: SpawnResult): string {
  *   | nothing       | clean `succeeded`/`none`      | failed/parser_error: a |
  *   |               |                               | tool that failed and   |
  *   |               |                               | reported no entry      |
- *   | entries       | clean                         | clean: a report of     |
- *   |               |                               | OTHER files (#3295)    |
+ *   | entries       | clean                         | clean: findings about  |
+ *   |               |                               | OTHER files (#3295) in |
+ *   |               |                               | a run over more than   |
+ *   |               |                               | the target (F32)       |
  *   | omitted       | not-a-report (only a `statusIsVerdict` runner may omit it) |
  *
  *   failed/parser_error is `failed` + one parse-error warning diagnostic,

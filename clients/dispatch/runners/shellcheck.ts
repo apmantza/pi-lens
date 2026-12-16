@@ -48,7 +48,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
@@ -82,7 +81,6 @@ function parseShellcheckOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -122,7 +120,6 @@ function parseShellcheckOutput(
 		for (const item of parsed) {
 			if (!item.message || !item.line) continue;
 			if (!item.file || !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
-				sink?.otherFile();
 				continue;
 			}
 
@@ -255,7 +252,7 @@ const shellcheckRunner: RunnerDefinition = {
 		const parsed = parseToolRun(
 			"shellcheck",
 			{ result, exitCodes: SHELLCHECK_EXIT_CODES },
-			(output, sink) => parseShellcheckOutput(output, ctx.filePath, cwd, sink),
+			(output) => parseShellcheckOutput(output, ctx.filePath, cwd),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;

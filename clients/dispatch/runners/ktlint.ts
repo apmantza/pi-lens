@@ -22,7 +22,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 
 // KtLint's exit contract, declared HERE rather than in the shared classifier:
@@ -99,7 +98,6 @@ function parseKtlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	try {
 		const parsed = parseReporterDocument(raw);
@@ -115,7 +113,6 @@ function parseKtlintOutput(
 				result.file &&
 				!pathsEqual(path.resolve(cwd, result.file), absTarget)
 			) {
-				if (result.errors?.length) sink?.otherFile();
 				continue;
 			}
 			for (const err of result.errors ?? []) {
@@ -194,9 +191,9 @@ const ktlintRunner: RunnerDefinition = {
 		const run = parseToolRun<Diagnostic>(
 			"ktlint",
 			{ result, exitCodes: KTLINT_EXIT_CODES },
-			(output, sink) =>
+			(output) =>
 				// #5258: text that is no reporter document is `null`, not `[]`.
-				parseKtlintOutput(output, ctx.filePath, cwd, sink),
+				parseKtlintOutput(output, ctx.filePath, cwd),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;

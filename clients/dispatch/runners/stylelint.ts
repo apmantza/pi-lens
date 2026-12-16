@@ -17,7 +17,6 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
@@ -119,7 +118,6 @@ function parseStylelintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	try {
 		const results: StylelintResult[] = JSON.parse(raw);
@@ -133,7 +131,6 @@ function parseStylelintJson(
 				result.source &&
 				!pathsEqual(path.resolve(cwd, result.source), absTarget)
 			) {
-				if (result.warnings?.length) sink?.otherFile();
 				continue;
 			}
 			for (const w of result.warnings) {
@@ -205,7 +202,7 @@ const stylelintRunner: RunnerDefinition = {
 			// `stylelintReport` is empty when neither stream opens a JSON array:
 			// stylelint prints a report on every run (fixture stylelint/real, clean
 			// run on stderr), so that is no report (#5258, #6205), never a clean one.
-			(out, sink) => parseStylelintJson(out, ctx.filePath, cwd, sink),
+			(out) => parseStylelintJson(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

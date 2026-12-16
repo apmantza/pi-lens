@@ -40,7 +40,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
 
@@ -68,7 +67,6 @@ function parseTyposOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A line that parsed as a JSON object is a typos record, whatever file it
@@ -110,7 +108,6 @@ function parseTyposOutput(
 				parsed.path &&
 				!pathsEqual(path.resolve(cwd, parsed.path), absTarget)
 			) {
-				sink?.otherFile();
 				continue;
 			}
 
@@ -176,7 +173,7 @@ const spellcheckRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"spellcheck",
 			{ result, exitCodes: TYPOS_EXIT_CODES },
-			(out, sink) => parseTyposOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseTyposOutput(out, ctx.filePath, cwd),
 			// typos prints nothing for a clean file (fixture spellcheck/real,
 			// clean run).
 			{

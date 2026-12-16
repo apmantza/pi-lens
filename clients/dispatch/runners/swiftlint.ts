@@ -16,7 +16,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
@@ -119,7 +118,6 @@ function parseSwiftLintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	if (!raw.trim()) return null;
@@ -143,7 +141,6 @@ function parseSwiftLintOutput(
 			if (!item.reason) continue;
 			// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
 			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
-				sink?.otherFile();
 				continue;
 			}
 
@@ -217,7 +214,7 @@ const swiftlintRunner: RunnerDefinition = {
 				// error (failed/parser_error), never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(out, sink) => parseSwiftLintOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseSwiftLintOutput(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

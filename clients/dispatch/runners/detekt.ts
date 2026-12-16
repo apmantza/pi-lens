@@ -20,7 +20,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 import yaml from "../../deps/js-yaml.js";
@@ -116,7 +115,6 @@ function parseDetektOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	if (!raw.trim()) return null;
@@ -130,7 +128,6 @@ function parseDetektOutput(
 		located += 1;
 		// #3278: one seam for reported-path attribution — see javac.ts.
 		if (!pathsEqual(path.resolve(cwd, file.trim()), absTarget)) {
-			sink?.otherFile();
 			continue;
 		}
 
@@ -359,7 +356,7 @@ const detektRunner: RunnerDefinition = {
 				// exit is rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out, sink) => parseDetektOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseDetektOutput(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

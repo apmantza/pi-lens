@@ -46,7 +46,7 @@
  * | EXT   | a `.ts` source (a `.js` only as a `.ts` twin)  | any other extension    |
  *
  * Claim tokens: `cleanResult` (the one clean verdict), `EMPTY_REPORT`,
- * `REPORT_LINE`, `OTHER_FILE_LINE` (a report read that holds nothing),
+ * `REPORT_LINE` (a report read that holds nothing),
  * `silentWhenClean` (blank output is a clean run) and `statusIsVerdict` (exit
  * 0 is clean whatever was printed). Each use is a judgement about one tool,
  * so each site is registered with its reason; a site the scan no longer
@@ -92,7 +92,6 @@ const OWNER_NAMES = new Set([
 	"withVerdictFields",
 	"EMPTY_REPORT",
 	"REPORT_LINE",
-	"OTHER_FILE_LINE",
 	"ReportAnswer",
 	"ReportReading",
 	"ReportParser",
@@ -102,12 +101,7 @@ const OWNER_NAMES = new Set([
 	"finishParsedRun",
 	"entriesOnly",
 ]);
-const CLAIM_IDS = new Set([
-	"cleanResult",
-	"EMPTY_REPORT",
-	"REPORT_LINE",
-	"OTHER_FILE_LINE",
-]);
+const CLAIM_IDS = new Set(["cleanResult", "EMPTY_REPORT", "REPORT_LINE"]);
 const CLAIM_KEYS = new Set(["silentWhenClean", "statusIsVerdict"]);
 
 /** Generic types whose arguments are judged like any other type. */
@@ -569,7 +563,7 @@ const OTHER_FILES_ONLY =
 const LINE_GRAMMAR =
 	"a line the tool's own grammar names as its report (a summary, a note, a finding about another file); readReportLines refuses the whole output when a finding-shaped line fails the grammar";
 const GOLANGCI =
-	"a golangci-lint report always carries `Issues`; the key present and null is a clean run, its absence answers null";
+	"a golangci-lint report always carries `Issues`; the key present and null is a clean run, its absence or any value but null or an array answers null (#6205 F35: a non-array throws at `.filter` and the catch answers null)";
 const TRIVY =
 	"trivy leaves `Results` out when it found nothing and prints `SchemaVersion` either way: the key present is the report, its absence answers null";
 const PS_EMPTY =
@@ -633,12 +627,12 @@ const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/helm-lint.ts#lintChart:f2a7b250": LINE_GRAMMAR,
 	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:811fa57d":
 		LINE_GRAMMAR,
-	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:5c7971f2":
+	"clients/dispatch/runners/markdownlint.ts#parseMarkdownlintOutput:f1c3ca19":
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/mypy.ts#parseMypyOutput:2ffec87b": LINE_GRAMMAR,
-	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:5c7971f2":
+	"clients/dispatch/runners/yamllint.ts#parseYamllintParsable:f1c3ca19":
 		LINE_GRAMMAR,
-	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:c202e4ec":
+	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a941558f":
 		GOLANGCI,
 	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:dbe2bb94":
 		TRIVY,

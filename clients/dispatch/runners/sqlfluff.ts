@@ -17,7 +17,6 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
@@ -106,7 +105,6 @@ function parseSqlfluffOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	if (!raw.trim()) return null;
 	try {
@@ -132,7 +130,6 @@ function parseSqlfluffOutput(
 				item.filepath &&
 				!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
 			) {
-				if (item.violations?.length) sink?.otherFile();
 				continue;
 			}
 			for (const v of item.violations ?? []) {
@@ -215,7 +212,7 @@ const sqlfluffRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"sqlfluff",
 			{ result, exitCodes: SQLFLUFF_EXIT_CODES },
-			(out, sink) => parseSqlfluffOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseSqlfluffOutput(out, ctx.filePath, cwd),
 			{ parseOutput: result.stdout ?? "" },
 		);
 		if (run.skipped) return run.skipped;

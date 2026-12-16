@@ -73,7 +73,11 @@ function parseTflintOutput(
 				issue.range?.filename &&
 				!pathsEqual(path.resolve(toolCwd, issue.range.filename), absTarget)
 			) {
-				sink?.otherFile();
+				sink?.otherFile({
+					file: issue.range.filename,
+					line: issue.range.start?.line,
+					message: issue.message,
+				});
 				return [];
 			}
 			const severity = issue.rule.severity === "error" ? "error" : "warning";

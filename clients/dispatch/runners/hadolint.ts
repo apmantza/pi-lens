@@ -15,7 +15,6 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
@@ -34,7 +33,6 @@ function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	if (!raw.trim()) return null;
 	try {
@@ -56,7 +54,6 @@ function parseHadolintOutput(
 			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
 			// own `file`.
 			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
-				sink?.otherFile();
 				return [];
 			}
 			const severity = item.level === "error" ? "error" : "warning";
@@ -113,7 +110,7 @@ const hadolintRunner: RunnerDefinition = {
 				// EXIT TABLE (Hadolint 2.12 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out, sink) => parseHadolintOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseHadolintOutput(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

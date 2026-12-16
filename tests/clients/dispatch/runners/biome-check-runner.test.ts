@@ -142,6 +142,8 @@ describe("biome-check runner", () => {
 				expect(group?.latestReasons.map((row) => row.subject)).toEqual([
 					"biome",
 				]);
+				// F40: once, not once per path that reached the record.
+				expect(group?.count).toBe(1);
 			} finally {
 				env.cleanup();
 			}

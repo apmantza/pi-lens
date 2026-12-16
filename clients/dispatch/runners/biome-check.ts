@@ -34,7 +34,6 @@ import {
 	finishParsedRun,
 	readReport,
 	recordParsedNothing,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -107,7 +106,6 @@ export function parseBiomeJson(
 	filePath: string,
 	cwd: string,
 	fixKindByRule?: ReadonlyMap<string, BiomeFixKind>,
-	sink?: ReportSink,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
 		const result = JSON.parse(raw) as { diagnostics?: unknown } | null;
@@ -129,7 +127,6 @@ export function parseBiomeJson(
 					d.location?.path &&
 					!pathsEqual(path.resolve(cwd, d.location.path), absTarget)
 				) {
-					sink?.otherFile();
 					return [];
 				}
 				{
@@ -370,14 +367,8 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			checkResult.status === 0 || checkResult.status === 1
 				? checkResult.stdout || ""
 				: "",
-			(out, sink) => {
-				const parsed = parseBiomeJson(
-					out,
-					ctx.filePath,
-					cwd,
-					fixKindByRule,
-					sink,
-				);
+			(out) => {
+				const parsed = parseBiomeJson(out, ctx.filePath, cwd, fixKindByRule);
 				parseError = parsed.parseError;
 				if (parseError !== undefined) return null;
 				// A JSON object carrying biome's `diagnostics` array (the F3 shape

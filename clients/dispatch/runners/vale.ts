@@ -19,7 +19,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -75,7 +74,6 @@ export function parseValeOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 
@@ -98,7 +96,6 @@ export function parseValeOutput(
 		for (const [reported, alerts] of Object.entries(parsed)) {
 			if (!Array.isArray(alerts)) continue;
 			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget)) {
-				if (alerts.length) sink?.otherFile();
 				continue;
 			}
 
@@ -185,7 +182,7 @@ const valeRunner: RunnerDefinition = {
 				// error, never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw, sink) => parseValeOutput(raw, ctx.filePath, cwd, sink),
+			(raw) => parseValeOutput(raw, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

@@ -27,7 +27,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
@@ -85,7 +84,6 @@ export function parseTaploOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A located codespan for ANY file is a taplo report; a header with no
@@ -122,7 +120,6 @@ export function parseTaploOutput(
 			if (!location) continue;
 			located += 1;
 			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget)) {
-				sink?.otherFile();
 				continue;
 			}
 			line = Number.parseInt(location[2]!, 10) || 1;
@@ -232,7 +229,7 @@ const taploRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"taplo",
 			{ result, output: raw, exitCodes: TAPLO_EXIT_CODES },
-			(out, sink) => parseTaploOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseTaploOutput(out, ctx.filePath, cwd),
 		);
 		if (run.skipped) return run.skipped;
 

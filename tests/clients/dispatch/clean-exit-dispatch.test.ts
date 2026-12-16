@@ -167,6 +167,7 @@ async function dispatchRunner(
 	inconclusive: readonly string[];
 }> {
 	const filePath = path.join(env.tmpDir, file);
+	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	fs.writeFileSync(filePath, content);
 	for (const [name, text] of Object.entries(project))
 		fs.writeFileSync(path.join(env.tmpDir, name), text);
@@ -330,7 +331,7 @@ describe.skipIf(POSIX_ONLY)(
 			);
 		});
 
-		it("reads a yamllint report that names only another file at exit 1 as clean (F4 pin)", async () => {
+		it("reads a yamllint report that names only another file at exit 1 as no verdict (F32: yamllint is given one file)", async () => {
 			plantShim(
 				"yamllint",
 				"other.yaml:1:4: [error] too many spaces after colon (colons)\n",
@@ -341,7 +342,8 @@ describe.skipIf(POSIX_ONLY)(
 				"a.yaml",
 				"key: value\n",
 			);
-			expect(verdictOf(outcome, inconclusive, "yamllint")).toBe("clean");
+			expect(verdictOf(outcome, inconclusive, "yamllint")).toBe("no-verdict");
+			expect(outcome?.failureKind).toBe("parser_error");
 		});
 
 		it("reads an empty shellcheck report at exit 1 as no verdict (F4: no entry explains the exit)", async () => {
@@ -406,5 +408,170 @@ describe.skipIf(POSIX_ONLY)(
 				]);
 			}
 		});
+	},
+);
+
+// #6205 r3 F32: a nonzero exit reads clean only when the tool was run over more
+// than the target (a package, a unit, a directory) and its report holds a
+// finding about another file, read whole: a path, a line and a message. A tool
+// given one file has no other file to report on, so a failing run with nothing
+// for the target is no verdict. Recurrence: real oxlint 1.97.0 on an unreadable
+// target exits 1 with one error that names no file; the head before this round
+// read it as a clean file (master: parser_error), because every record that was
+// not the target's counted as another file's.
+describe.skipIf(POSIX_ONLY)(
+	"a nonzero exit reads clean only from another file's finding in a run over more than the target (#6205 F32)",
+	() => {
+		/** What real oxlint 1.97.0 printed for `oxlint --format json a.js` with a.js chmod 000 (exit 1). */
+		const OXLINT_UNREADABLE_TARGET = `{ "diagnostics": [{"message": "Failed to open file a.js with error \\"Permission denied (os error 13)\\"","severity": "error","labels": []}],
+              "number_of_files": 1,
+              "number_of_rules": 96,
+              "threads_count": 32,
+              "start_time": 0.032713291
+            }
+`;
+		const ESLINT_PROJECT = { "eslint.config.js": "export default [];\n" };
+		const TFLINT_ISSUE = {
+			rule: { name: "terraform_unused_declarations", severity: "warning" },
+			message: "variable declared but not used",
+			range: { filename: "other.tf", start: { line: 1, column: 1 } },
+		};
+
+		it.each([
+			{
+				label: "oxlint: real bytes for an unreadable target (no filename)",
+				runner: "oxlint",
+				tool: "oxlint",
+				file: "a.js",
+				content: "debugger;\n",
+				body: OXLINT_UNREADABLE_TARGET,
+				exit: 1,
+				project: { "package.json": "{}\n", ".oxlintrc.json": "{}\n" },
+			},
+			{
+				label:
+					"actionlint: a wrapper's {filepath, error} (no message, no line)",
+				runner: "actionlint",
+				tool: "actionlint",
+				file: ".github/workflows/ci.yml",
+				content: "on: push\n",
+				body: '[{"filepath":"other.yml","error":"wrapper failure"}]',
+				exit: 1,
+			},
+			{
+				label: "actionlint: the same record bare",
+				runner: "actionlint",
+				tool: "actionlint",
+				file: ".github/workflows/ci.yml",
+				content: "on: push\n",
+				body: '{"filepath":"other.yml","error":"wrapper failure"}',
+				exit: 1,
+			},
+			{
+				label: "eslint: another file's result whose messages is a string",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				content: "export const a = 1;\n",
+				body: '[{"filePath":"/nowhere/other.js","messages":"x"}]',
+				exit: 1,
+				project: ESLINT_PROJECT,
+			},
+			{
+				label:
+					"eslint: a well-formed finding about another file (eslint is given one file)",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				content: "export const a = 1;\n",
+				body: '[{"filePath":"/nowhere/other.js","messages":[{"ruleId":"no-undef","severity":2,"message":"x is not defined","line":1,"column":1}]}]',
+				exit: 1,
+				project: ESLINT_PROJECT,
+			},
+			{
+				label: "tflint: another file's issue with no line and no message",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				content: 'variable "a" {}\n',
+				body: JSON.stringify({
+					issues: [
+						{
+							rule: TFLINT_ISSUE.rule,
+							range: { filename: "other.tf" },
+						},
+					],
+					errors: [],
+				}),
+				exit: 2,
+			},
+		])("$label reads as no verdict", async (row) => {
+			plantShim(row.tool, row.body, { exit: row.exit });
+			const { outcome, inconclusive } = await dispatchRunner(
+				row.runner,
+				row.file,
+				row.content,
+				row.project,
+			);
+			expect(verdictOf(outcome, inconclusive, row.runner)).toBe("no-verdict");
+			expect(outcome?.failureKind).toBe("parser_error");
+		});
+
+		it("reads a tflint run whose one finding is another file's as clean (tflint runs over the directory)", async () => {
+			plantShim(
+				"tflint",
+				JSON.stringify({ issues: [TFLINT_ISSUE], errors: [] }),
+				{ exit: 2 },
+			);
+			const { outcome, inconclusive } = await dispatchRunner(
+				"tflint",
+				"main.tf",
+				'variable "a" {}\n',
+			);
+			expect(verdictOf(outcome, inconclusive, "tflint")).toBe("clean");
+		});
+	},
+);
+
+// #6205 r3 F35: golangci-lint prints `Issues` as null or an array; any other
+// value is no report of it, not a clean file.
+describe.skipIf(POSIX_ONLY)(
+	"a golangci-lint report reads clean only with Issues null or an array (#6205 F35)",
+	() => {
+		const GO_PROJECT = {
+			"go.mod": "module demo\n\ngo 1.21\n",
+			".golangci.yml": 'version: "2"\n',
+		};
+
+		it.each(["false", "0", '""'])(
+			"reads Issues: %s at exit 0 as not checked",
+			async (value) => {
+				plantShim("golangci-lint", `{"Issues":${value}}`);
+				const { outcome, inconclusive } = await dispatchRunner(
+					"golangci-lint",
+					"a.go",
+					"package main\n",
+					GO_PROJECT,
+				);
+				expect(verdictOf(outcome, inconclusive, "golangci-lint")).toBe(
+					"no-verdict",
+				);
+				expect(outcome?.skipFault).toBe("report-unreadable");
+			},
+		);
+
+		it.each(["null", "[]"])(
+			"reads Issues: %s at exit 0 as clean (the control)",
+			async (value) => {
+				plantShim("golangci-lint", `{"Issues":${value}}`);
+				const { outcome, inconclusive } = await dispatchRunner(
+					"golangci-lint",
+					"a.go",
+					"package main\n",
+					GO_PROJECT,
+				);
+				expect(verdictOf(outcome, inconclusive, "golangci-lint")).toBe("clean");
+			},
+		);
 	},
 );

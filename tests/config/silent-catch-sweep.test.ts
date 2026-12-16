@@ -385,11 +385,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "d1e59096f06aad20",
 		reason: PRE_RULE,
 	}, // :20
+	// #6205 r3 re-pins the identity, count unchanged: both try bodies lost
+	// their `otherFile()` call (actionlint is given one file, F32).
 	"clients/dispatch/runners/actionlint.ts": {
 		silent: 2,
-		identities: "186ab35136e7303a",
+		identities: "15ed6e2d1c90e00f",
 		reason: PRE_RULE,
-	}, // :92, :107
+	}, // :89, :103
 	"clients/dispatch/runners/ast-grep-napi.ts": {
 		silent: 8,
 		identities: "dbd880cb0078760e",

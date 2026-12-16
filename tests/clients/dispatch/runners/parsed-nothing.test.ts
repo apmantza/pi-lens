@@ -777,7 +777,7 @@ describe("finishParsedRun reads exit 0 plus an unread report as not checked (#52
 			nothing: () => readReport("x", () => failure.EMPTY_REPORT).report,
 			entries: () =>
 				readReport("x", (_out, sink) => {
-					sink.otherFile();
+					sink.otherFile({ file: "other.txt", line: 1, message: "m" });
 					return failure.EMPTY_REPORT;
 				}).report,
 			silent: () =>
@@ -986,38 +986,56 @@ describe("readReport and readReportLines (#6205)", () => {
 		);
 		expect(readReport("x", () => ["finding"]).report.kind).toBe("entries");
 		const others = readReport("x", (_out, sink) => {
-			sink.otherFile();
+			sink.otherFile({ file: "other.go", line: 3, message: "unused x" });
 			return failure.EMPTY_REPORT;
 		});
 		expect(others).toEqual({ diagnostics: [], report: { kind: "entries" } });
 	});
 
+	// #6205 r3 F32: a record counts as another file's finding only when it is one:
+	// a path, a positive line and a message. Recurrence: real oxlint's error for
+	// an unreadable target names no file, a wrapper's `{filepath, error}` has no
+	// line or message, and each turned a failing run into a clean file.
+	it.each([
+		["no path", { file: undefined, line: 1, message: "m" }],
+		["an empty path", { file: "", line: 1, message: "m" }],
+		["a blank path", { file: "  ", line: 1, message: "m" }],
+		["a path that is no string", { file: 3, line: 1, message: "m" }],
+		["no line", { file: "o.go", line: undefined, message: "m" }],
+		["line 0", { file: "o.go", line: 0, message: "m" }],
+		["a fractional line", { file: "o.go", line: 1.5, message: "m" }],
+		["a line that is a string", { file: "o.go", line: "3", message: "m" }],
+		["no message", { file: "o.go", line: 1, message: undefined }],
+		["a blank message", { file: "o.go", line: 1, message: " " }],
+		["a message that is no string", { file: "o.go", line: 1, message: {} }],
+	])(
+		"never counts a record with %s as another file's finding",
+		async (_label, record) => {
+			const failure = await owner();
+			const read = failure.readReport("x", (_out, sink) => {
+				sink.otherFile(record);
+				return failure.EMPTY_REPORT;
+			});
+			expect(read.report.kind).toBe("nothing");
+		},
+	);
+
 	it("refuses a finding-shaped line its grammar cannot read, wherever it sits", async () => {
-		const { readReportLines, OTHER_FILE_LINE, REPORT_LINE } = await owner();
+		const { readReportLines, REPORT_LINE } = await owner();
 		const readLine = (line: string) =>
-			line.startsWith("Summary:")
+			line.startsWith("Summary:") || line.startsWith("other.md:")
 				? REPORT_LINE
-				: line.startsWith("other.md:")
-					? OTHER_FILE_LINE
-					: line.startsWith("a.md:1 MD001")
-						? "finding"
-						: undefined;
+				: line.startsWith("a.md:1 MD001")
+					? "finding"
+					: undefined;
 		expect(
 			reportEntries(
-				readReportLines(
-					"other.md:1 MD001 x\na.md:3 error\n",
-					undefined,
-					readLine,
-				),
+				readReportLines("other.md:1 MD001 x\na.md:3 error\n", readLine),
 			),
 		).toBeNull();
 		expect(
 			reportEntries(
-				readReportLines(
-					"C:\\w\\a.md:3:1 custom\nSummary: 1\n",
-					undefined,
-					readLine,
-				),
+				readReportLines("C:\\w\\a.md:3:1 custom\nSummary: 1\n", readLine),
 			),
 		).toBeNull();
 		// Banner and progress lines are no finding and are skipped.
@@ -1025,39 +1043,24 @@ describe("readReport and readReportLines (#6205)", () => {
 			reportEntries(
 				readReportLines(
 					"markdownlint-cli2 v0.24.2\nLinting: 1 file\na.md:1 MD001 x\nSummary: 1\n",
-					undefined,
 					readLine,
 				),
 			),
 		).toEqual(["finding"]);
 	});
 
-	it("reads output with no line the grammar read as no report, and counts other-file lines", async () => {
-		const { readReportLines, OTHER_FILE_LINE, REPORT_LINE } = await owner();
+	it("reads output with no line the grammar read as no report", async () => {
+		const { readReportLines, REPORT_LINE } = await owner();
 		expect(
 			reportEntries(
 				readReportLines(
 					"Traceback (most recent call last):\n",
-					undefined,
 					() => undefined,
 				),
 			),
 		).toBeNull();
 		expect(
-			reportEntries(
-				readReportLines("Summary: 0 issues\n", undefined, () => REPORT_LINE),
-			),
+			reportEntries(readReportLines("Summary: 0 issues\n", () => REPORT_LINE)),
 		).toEqual([]);
-		let others = 0;
-		expect(
-			reportEntries(
-				readReportLines(
-					"o.md:1 x\no.md:2 y\n",
-					{ otherFile: () => (others += 1) },
-					() => OTHER_FILE_LINE,
-				),
-			),
-		).toEqual([]);
-		expect(others).toBe(2);
 	});
 });

@@ -35,7 +35,6 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -207,7 +206,7 @@ const oxlintRunner: RunnerDefinition = {
 				// EXIT TABLE (oxlint 0.8 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(_output, sink) => {
+			() => {
 				if (noFilesDecision.kind === "expected-no-files") {
 					return [OXLINT_NO_FILES];
 				}
@@ -217,11 +216,11 @@ const oxlintRunner: RunnerDefinition = {
 				) {
 					return [OXLINT_NO_FILES_UNCONFIRMED];
 				}
-				const json = parseOxlintJson(stdout, ctx.filePath, cwd, sink);
+				const json = parseOxlintJson(stdout, ctx.filePath, cwd);
 				if (json !== null && hasEntries(json)) return json;
 				const unix =
 					stdout.length > 0
-						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd, sink)
+						? parseOxlintUnix(parsedOutput, ctx.filePath, cwd)
 						: [];
 				if (hasEntries(unix)) return unix;
 				// #5258: a JSON report holding nothing is clean; output that is
@@ -494,7 +493,6 @@ export function parseOxlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): Diagnostic[] | null {
 	const trimmed = raw.trim();
 	if (!trimmed.startsWith("{")) return null;
@@ -509,7 +507,6 @@ export function parseOxlintJson(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const d of parsed.diagnostics) {
 		if (!d.filename || !pathsEqual(path.resolve(cwd, d.filename!), absTarget)) {
-			sink?.otherFile();
 			continue;
 		}
 		const rule = extractOxlintRule(d.code);
@@ -542,7 +539,6 @@ function parseOxlintUnix(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
@@ -553,7 +549,6 @@ function parseOxlintUnix(
 			const [, reportedPath, lineStr, _col, message, rule] = match;
 			if (!reportedPath || !lineStr || !message || !rule) continue;
 			if (!pathsEqual(path.resolve(cwd, reportedPath), absTarget)) {
-				sink?.otherFile();
 				continue;
 			}
 			diagnostics.push({

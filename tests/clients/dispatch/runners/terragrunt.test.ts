@@ -639,7 +639,7 @@ describe("parseTerragruntOutput", () => {
 	async function parseOrNull(
 		raw: string,
 		filePath = "/repo/terragrunt.hcl",
-		sink?: { otherFile(): void },
+		sink?: { otherFile(finding: unknown): void },
 	) {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
@@ -710,7 +710,7 @@ describe("parseTerragruntOutput", () => {
 	// (`[]` plus one other-file entry, which keeps a nonzero exit clean), not
 	// an unread one (`null`, which `parse` hid as []).
 	it("drops a same-basename diagnostic from the parent unit", async () => {
-		let otherFiles = 0;
+		const otherFiles: unknown[] = [];
 		const diagnostics = await parseOrNull(
 			JSON.stringify([
 				{
@@ -723,10 +723,13 @@ describe("parseTerragruntOutput", () => {
 				},
 			]),
 			"/repo/infra/stack/terragrunt.hcl",
-			{ otherFile: () => (otherFiles += 1) },
+			{ otherFile: (finding) => otherFiles.push(finding) },
 		);
 		expect(diagnostics).toEqual([]);
-		expect(otherFiles).toBe(1);
+		// #6205 r3 F32: the record as printed, for the owner to validate.
+		expect(otherFiles).toEqual([
+			{ file: "../terragrunt.hcl", line: 9, message: "parent problem" },
+		]);
 	});
 
 	it("keeps a diagnostic reported by absolute path for the edited file", async () => {

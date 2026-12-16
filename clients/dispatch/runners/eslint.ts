@@ -30,7 +30,6 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	parseToolRun,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -89,7 +88,6 @@ function parseEslintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): { diagnostics: Diagnostic[]; parseError?: string } {
 	try {
 		const parsed = JSON.parse(raw) as unknown;
@@ -109,7 +107,6 @@ function parseEslintJson(
 				fileResult.filePath &&
 				!pathsEqual(path.resolve(cwd, fileResult.filePath), absTarget)
 			) {
-				if (fileResult.messages?.length) sink?.otherFile();
 				continue;
 			}
 			for (const msg of fileResult.messages) {
@@ -210,8 +207,8 @@ const eslintRunner: RunnerDefinition = {
 				// EXIT TABLE (ESLint 9.10 docs https://eslint.org/docs/latest/use/command-line-interface): 0 clean; 1 findings; 2 fatal findings/error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(rawOutput, sink) => {
-				const read = parseEslintJson(rawOutput, ctx.filePath, cwd, sink);
+			(rawOutput) => {
+				const read = parseEslintJson(rawOutput, ctx.filePath, cwd);
 				// #5258: a report that did not parse (or is no results array) is no
 				// report, not an empty one.
 				if (read.parseError !== undefined) return null;

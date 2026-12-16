@@ -18,7 +18,6 @@ import {
 	readReportLines,
 	type ReportAnswer,
 	REPORT_LINE,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -53,9 +52,8 @@ export function parseMypyOutput(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	return readReportLines<Diagnostic>(raw, sink, (line) => {
+	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
 			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/,
 		);
@@ -153,7 +151,7 @@ const mypyRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"mypy",
 			{ result, output: result.stdout, exitCodes: MYPY_EXIT_CODES },
-			(out, sink) => parseMypyOutput(out, ctx.filePath, cwd, sink),
+			(out) => parseMypyOutput(out, ctx.filePath, cwd),
 			// mypy prints nothing for a clean file (fixture mypy/real, clean run).
 			{ parseOutput: raw, silentWhenClean: true },
 		);

@@ -104,7 +104,11 @@ export function parseTerragruntOutput(
 		if (!d || typeof d !== "object") continue;
 		const diagFile = d.range?.filename;
 		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath)) {
-			sink?.otherFile();
+			sink?.otherFile({
+				file: diagFile,
+				line: d.range?.start?.line,
+				message: d.summary ?? d.detail,
+			});
 			continue;
 		}
 		const line = d.range?.start?.line ?? 1;

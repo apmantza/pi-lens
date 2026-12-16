@@ -242,13 +242,14 @@ describe("one run-outcome verdict (#5411)", () => {
 		},
 	);
 
-	// Recurrence (#5426 review F1): moving these runners onto `finishParsedRun`
-	// read a VALID report that names only another file (the #3295 filters: a
-	// `.swiftlint.yml` `included:`, a `.vale.ini` glob, a typos or taplo or
-	// detekt argv that widens the run) as "its output could not be parsed",
-	// `failed/parser_error`. The report parsed; it holds nothing for THIS file,
-	// which is a clean run exactly as before. Only unreadable output is a parse
-	// error, so the parser, which alone knows the difference, says so.
+	// #6205 r3 F32 supersedes #5426 review F1, which read a valid report naming
+	// only another file as clean at a nonzero exit. Each of these runners hands
+	// its tool exactly one file (#3295: "the tool is asked about one file, so it
+	// names one file"), so such a report says nothing about the target, and the
+	// only way to read it as another file's is the runner's own path
+	// resolution. Recurrence: real oxlint 1.97.0 on an unreadable target exited
+	// 1 with one error naming no file, and this rule read it as a clean file.
+	// The failing run is no verdict; exit 0 with the same report stays clean.
 	it.each([
 		[
 			"vale",
@@ -291,7 +292,7 @@ describe("one run-outcome verdict (#5411)", () => {
 		["taplo", "error: invalid TOML\n  \u250c\u2500 other.toml:2:9\n"],
 		["detekt", "/elsewhere/Other.kt:3:5: Some message [RuleName]\n"],
 	] as const)(
-		"%s: a valid report naming only another file is a clean run",
+		"%s: a valid report naming only another file at a nonzero exit is failed/parser_error",
 		async (name, report) => {
 			const result = await runTool(name, {
 				status: TOOLS[name].ranStatus,
@@ -301,11 +302,11 @@ describe("one run-outcome verdict (#5411)", () => {
 			expect({
 				status: result.status,
 				failureKind: result.failureKind,
-				diagnostics: result.diagnostics,
+				diagnosticIds: result.diagnostics.map((d) => d.id),
 			}).toEqual({
-				status: "succeeded",
-				failureKind: undefined,
-				diagnostics: [],
+				status: "failed",
+				failureKind: "parser_error",
+				diagnosticIds: [`${name}:parse-error:1`],
 			});
 		},
 	);

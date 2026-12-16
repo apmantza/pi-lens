@@ -32,7 +32,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -102,20 +101,20 @@ function describeReplacement(
 }
 
 /**
- * `null` is "this output is no golangci-lint report" (#5258); `[]` is a report
- * that was read and holds nothing for this file. An empty string is the second.
+ * `null` is "this output is no golangci-lint report" (#5258); `EMPTY_REPORT`
+ * is a report that was read and holds nothing for this file.
  */
 function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	if (!raw.trim()) return null;
 	try {
 		const output: GolangciOutput = JSON.parse(raw);
-		// A golangci-lint report always carries an `Issues` key (`null` or an
-		// array when clean); anything else is no report.
+		// A golangci-lint report always carries an `Issues` key, `null` or an
+		// array; anything else is no report (#6205 F35: `false`, `0` or `""`
+		// has no `filter`, and the catch below answers null).
 		if (
 			typeof output !== "object" ||
 			output === null ||
@@ -123,7 +122,7 @@ function parseGolangciJson(
 			!("Issues" in output)
 		)
 			return null;
-		if (!output.Issues) return EMPTY_REPORT;
+		if (output.Issues === null) return EMPTY_REPORT;
 
 		const absFile = path.resolve(cwd, filePath);
 
@@ -135,12 +134,9 @@ function parseGolangciJson(
 		// `path_relativity.go:43`), so the spelling is relative to the child's
 		// base path — the `cwd` we spawned it in — and `path.resolve` with no
 		// base resolved it against the EXTENSION's cwd instead.
-		const diagnostics = output.Issues.filter((issue) => {
-			if (pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile))
-				return true;
-			sink?.otherFile();
-			return false;
-		}).map((issue) => {
+		const diagnostics = output.Issues.filter((issue) =>
+			pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
+		).map((issue) => {
 			const severity = issue.Severity === "error" ? "error" : "warning";
 			// golangci-lint's JSON output emits a Replacement object per
 			// issue when `golangci-lint run --fix` would deterministically
@@ -230,7 +226,7 @@ const golangciRunner: RunnerDefinition = {
 				// EXIT TABLE (golangci-lint v2 docs https://golangci-lint.run/docs/welcome/quick-start/; 2.14.0 exits 1 on findings and 3 on an unknown flag): 0 clean; 1 findings; 2 error; 3 error; 4 error; 5 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2, 3, 4, 5] },
 			},
-			(raw, sink) => parseGolangciJson(raw, ctx.filePath, cwd, sink),
+			(raw) => parseGolangciJson(raw, ctx.filePath, cwd),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;

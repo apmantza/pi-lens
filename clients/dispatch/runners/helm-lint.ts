@@ -202,8 +202,8 @@ async function lintChart(
 	// with its `N chart(s) linted, M chart(s) failed` summary (fixture
 	// helm-lint/real, clean run), so output without it is no helm report (#5258).
 	if (!hasEntries(diagnostics)) {
-		const read = readReport(output, (out, sink) =>
-			readReportLines(out, sink, (line) =>
+		const read = readReport(output, (out) =>
+			readReportLines(out, (line) =>
 				/chart\(s\) linted/.test(line) ? REPORT_LINE : undefined,
 			),
 		);

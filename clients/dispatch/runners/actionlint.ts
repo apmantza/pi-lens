@@ -16,7 +16,6 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
-	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
 
@@ -69,7 +68,6 @@ export function parseActionlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
@@ -85,7 +83,6 @@ export function parseActionlintJson(
 		const issues = Array.isArray(parsed) ? parsed : [parsed];
 		const diagnostics = issues.flatMap((issue) => {
 			if (isTarget(issue)) return [toDiagnostic(issue, filePath)];
-			sink?.otherFile();
 			return [];
 		});
 		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
@@ -100,7 +97,6 @@ export function parseActionlintJson(
 				if (typeof parsed !== "object" || parsed === null) continue;
 				readLines += 1;
 				if (!isTarget(parsed)) {
-					sink?.otherFile();
 					continue;
 				}
 				diagnostics.push(toDiagnostic(parsed, filePath));
@@ -153,7 +149,7 @@ const actionlintRunner: RunnerDefinition = {
 				// EXIT TABLE (actionlint 1.7.7 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw, sink) => parseActionlintJson(raw, ctx.filePath, cwd, sink),
+			(raw) => parseActionlintJson(raw, ctx.filePath, cwd),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;

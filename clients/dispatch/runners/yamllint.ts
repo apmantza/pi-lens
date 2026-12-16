@@ -13,11 +13,10 @@ import type {
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import {
-	OTHER_FILE_LINE,
 	parseToolRun,
 	readReportLines,
 	type ReportAnswer,
-	type ReportSink,
+	REPORT_LINE,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
@@ -32,16 +31,15 @@ function parseYamllintParsable(
 	raw: string,
 	filePath: string,
 	cwd: string,
-	sink?: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const absTarget = path.resolve(cwd, filePath);
-	return readReportLines<Diagnostic>(raw, sink, (line) => {
+	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
 			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i,
 		);
 		if (!match) return undefined;
 		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget))
-			return OTHER_FILE_LINE;
+			return REPORT_LINE;
 		const severity = match[4]!.toLowerCase() === "error" ? "error" : "warning";
 		return {
 			id: `yamllint-${match[2]}-${match[3]}-${match[6]}`,
@@ -128,7 +126,7 @@ const yamllintRunner: RunnerDefinition = {
 			},
 			// ADR 0009: the finding is attributed to the dispatched path; the parser
 			// resolves the tool's project-relative report against the spawn cwd.
-			(out, sink) => parseYamllintParsable(out, ctx.filePath, cwd, sink),
+			(out) => parseYamllintParsable(out, ctx.filePath, cwd),
 			// yamllint's parsable format prints nothing for a clean file (fixture
 			// yamllint/real, clean run).
 			{ parseOutput: raw, silentWhenClean: true },
