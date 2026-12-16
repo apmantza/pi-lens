@@ -2,7 +2,7 @@
 
 SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253), because that file takes only single-value keys. The rule ignores therefore live in the SonarCloud project settings, which a maintainer enters. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
 
-Since #6266 the `SonarCloud scan (advisory)` job of `ci.yml` also scans from CI, reading `sonar-project.properties`. The project settings apply to both routes. SonarCloud refuses the CI scan while automatic analysis is on, so a maintainer switches automatic analysis off (Administration, Analysis Method) and then deletes `.sonarcloud.properties`; until then the two properties files carry the same keys. The scan runs only when the repository secret `SONAR_TOKEN` is present; a fork or Dependabot pull request has none and skips it.
+Since #6266 the nightly workflow `sonar-coverage.yml` also scans, reading `sonar-project.properties`, after it measures the Unit suite under coverage. The project settings apply to both routes. SonarCloud refuses the CI scan while automatic analysis is on, so a maintainer switches automatic analysis off (Administration, Analysis Method) and then deletes `.sonarcloud.properties`; until then the two properties files carry the same keys. After the switch the only analysis is the nightly one on master: no pull request is analysed. The scan runs only when the repository secret `SONAR_TOKEN` is present, on the schedule or on master.
 
 ## Why whole-project ignores
 

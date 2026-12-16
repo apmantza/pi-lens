@@ -1,0 +1,182 @@
+name: SonarCloud coverage scan (nightly, advisory)
+
+# #6266: SonarCloud's automatic analysis cannot import coverage, so the quality
+# gate's new-code coverage condition never ran. This workflow measures coverage
+# and runs the CI scan instead. It is its own workflow, off ci.yml, because V8
+# coverage slows the suite enough to break the budgets the required Unit shards
+# keep (check-pr-body.test.ts 31.7 s to 56.6 s a file, word-index-persist 18 s to
+# 37 s; run 49847578499 on the forced push path was red in three of five
+# shards). ci.yml stays exactly what it was on every event.
+#
+# Schedule and manual only, so no pull request check exists and nothing gates on
+# it: a red run notifies nobody and blocks nothing. A pull request scan, and
+# with it a pull request coverage figure, does not exist; the coverage condition
+# runs on the nightly master analysis.
+#
+# Shape:
+#   coverage  five shards of the Unit suite (the same `--shard=k/5` split as
+#             ci.yml) under vitest.coverage.config.ts, each uploading its lcov
+#             report. The config writes the report even when a test fails
+#             (`reportOnFailure`), so one timeout costs that test's coverage, not
+#             the night's figure; the report job says so.
+#   report    merges the five reports (scripts/merge-lcov.mjs, which refuses a
+#             missing, repeated or re-counted shard and any record the checkout
+#             cannot back), prints the figure on the run page, and runs the
+#             pinned scan action. Only the schedule and master write to
+#             SonarCloud (#4053): a branch dispatch stops after the merge, and a
+#             run with no SONAR_TOKEN (the secret is unset) skips the scan with a
+#             notice.
+#
+# SonarCloud refuses the scan while its automatic analysis is on (a project
+# setting the maintainer switches off); until then the scan step is red with the
+# scanner's own message and nothing else is affected.
+
+on:
+  schedule:
+    - cron: "10 3 * * *" # daily 03:10 UTC, ahead of the 04:00 to 06:30 nightly band
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: sonar-coverage
+  cancel-in-progress: false
+
+env:
+  # #5420: one transient registry 5xx must not red npm install (npm's default is
+  # 2 retries); the gate is tests/config/release-download-helper-workflow.test.ts.
+  npm_config_fetch_retries: 5
+  npm_config_fetch_retry_maxtimeout: 120000
+
+jobs:
+  coverage:
+    name: Coverage shard ${{ matrix.shard }}/${{ strategy.job-total }}
+    runs-on: ubuntu-latest
+    strategy:
+      # A red shard must not cancel its siblings: their reports are still wanted.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5]
+    # The Unit shards take 12 to 17 minutes plain; V8 coverage measured 1.0x to
+    # 2.1x on single files, and the slowest shard job of the forced run was 18
+    # minutes (run 49847578499). 45 leaves room for a 2x-slow runner.
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    env:
+      PI_LENS_TMP_HYGIENE_RUN_ID: sonar-coverage-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
+      # The Unit shards' own multiplier, doubled: the lane's explicit budgets
+      # (scaledTestTimeout) widen with it. The default 5 s and 10 s budgets are
+      # widened in vitest.coverage.config.ts.
+      PI_LENS_TEST_TIMEOUT_SCALE: "6"
+      PI_LENS_TEST_NO_LOCK: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Cache npm cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.npm
+          key: npm-${{ runner.os }}-node-22-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        run: npm install --no-audit --no-fund
+
+      - name: Verify ast-grep CLI is on PATH
+        run: node_modules/.bin/ast-grep --version
+
+      # The superset build with the source maps inline: the coverage report needs
+      # them to name the `.ts` sources, and external `.js.map` files would put 590
+      # entries into trees the clean-exit census walks.
+      # tsconfig.mutation.json leaves the one checked-in build exception,
+      # scripts/download-grammars.js, alone.
+      - name: Build with inline source maps
+        run: node_modules/.bin/tsc --project tsconfig.mutation.json --sourceMap false --inlineSourceMap
+
+      - name: Run tests with coverage
+        run: npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --config=vitest.coverage.config.ts --coverage.reportsDirectory=${{ runner.temp }}/unit-coverage
+
+      # One report per shard, named by shard and shard count so the report job
+      # can tell a missing shard from a re-sharded suite (scripts/merge-lcov.mjs
+      # reads the two numbers off the name).
+      - name: Upload coverage report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unit-coverage-lcov-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ${{ runner.temp }}/unit-coverage/lcov.info
+          if-no-files-found: error
+          retention-days: 3
+
+  report:
+    name: Merge coverage and scan
+    needs: coverage
+    # A red shard still wrote its report, so the merge runs; a cancelled run has
+    # none.
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      # Full history: Sonar's new-code period and blame read it.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22'
+          package-manager-cache: false
+
+      - name: Download the shard coverage reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: unit-coverage-lcov-*
+          path: ${{ runner.temp }}/unit-coverage-shards
+
+      # The one report `sonar.javascript.lcov.reportPaths` names
+      # (sonar-project.properties; tests/config/sonar-coverage-scope.test.ts pins
+      # that the two agree). It refuses a missing shard, so a lost report is never
+      # published as low coverage.
+      - name: Merge the shard reports
+        run: |
+          set -o pipefail
+          node scripts/merge-lcov.mjs --root . --shards "$RUNNER_TEMP/unit-coverage-shards" --out coverage/lcov.info | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # A shard with a failing test still wrote its report, understated by that
+      # test's own coverage. Say so beside the figure.
+      - name: Name the shards with failing tests
+        if: needs.coverage.result != 'success'
+        run: echo "::warning::at least one coverage shard ended ${{ needs.coverage.result }}; its failing tests cover nothing in this report, so the figure is understated"
+
+      # A secret cannot be read in an `if`, so this step turns it into an output.
+      # The scan writes to SonarCloud, so it needs the token AND a run that may
+      # write: the schedule, or master (#4053). Neither: the job ends green
+      # after the merge, with the notice.
+      - name: Check for SONAR_TOKEN and a run that may write
+        id: token
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          MAY_WRITE: ${{ github.event_name == 'schedule' || github.ref == 'refs/heads/master' }}
+        run: |
+          if [ -n "$SONAR_TOKEN" ] && [ "$MAY_WRITE" = "true" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::The SonarCloud scan is skipped: SONAR_TOKEN is unset, or this run is a branch dispatch."
+          fi
+
+      - name: SonarCloud scan
+        if: steps.token.outputs.present == 'true'
+        uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}

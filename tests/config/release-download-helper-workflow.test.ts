@@ -441,7 +441,7 @@ const ACTION_VERDICTS: Record<string, { registry?: true; why: string }> = {
 		why: "runs the bundle init selected and uploads results; downloads no release asset itself",
 	},
 	"SonarSource/sonarqube-scan-action": {
-		why: "downloads the SonarScanner CLI from binaries.sonarsource.com and does not expose a retry knob; the one job that runs it is advisory (#6266), so a transient 5xx is a red advisory row, a p3 residual of #5420",
+		why: "downloads the SonarScanner CLI from binaries.sonarsource.com and does not expose a retry knob; the one step that runs it is in the nightly advisory workflow sonar-coverage.yml (#6266), so a transient 5xx reds that run only, a p3 residual of #5420",
 	},
 	"actions/setup-node": {
 		why: "hosted toolcache covers node 22 (run 42532399145: 'Found in cache @ /opt/hostedtoolcache/node/22.23.4'); a miss reads actions/node-versions on github.com, a p3 residual of #5420",
