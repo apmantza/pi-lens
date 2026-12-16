@@ -388,7 +388,15 @@ describe("sonar-project.properties (#6266)", () => {
 			const vitestOut = (
 				coverageConfig as { test: { coverage: { exclude: string[] } } }
 			).test.coverage.exclude;
-			for (const glob of ["tests/**", "scripts/**"]) {
+			// Run 49870909315's report held `.claude/` scenario scripts and two root
+			// tooling files the scanner could not resolve (7 unresolved paths).
+			for (const glob of [
+				"tests/**",
+				"scripts/**",
+				".claude/**",
+				".dependency-cruiser.cjs",
+				"extension-build-guard.mjs",
+			]) {
 				expect(vitestOut).toContain(glob);
 				expect(
 					matchesAny(glob.replace("**", "x.ts"), [...coverageOut, ...notMain]),

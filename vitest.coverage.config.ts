@@ -30,8 +30,10 @@ import base, { resolveVitestCacheDir } from "./vitest.config.js";
  * the source maps the workflow's build inlines. A file no test loads is absent,
  * and Sonar counts an absent source as uncovered. `coverageConfigDefaults.exclude`
  * is empty on 5.1.2, so `exclude` names what is left out: `tests/` and
- * `scripts/` load under test but ship nothing (sonar.coverage.exclusions in
- * sonar-project.properties is the same boundary), and `dist/` and `*.json` are
+ * `scripts/`, `.claude/` and the two root tooling files load under test but ship
+ * nothing (sonar.coverage.exclusions in sonar-project.properties is the same
+ * boundary; the scanner could not resolve the `.claude/` paths in run
+ * 49870909315's report), and `dist/` and `*.json` are
  * what tests import but no source map explains (the first shard report held
  * three `dist/*.js` records and `package.json`). `lcovonly` skips the HTML report
  * nothing reads. The report directory comes from `--coverage.reportsDirectory`.
@@ -72,7 +74,15 @@ export default defineConfig({
 			provider: "v8",
 			reporter: ["lcovonly"],
 			reportOnFailure: true,
-			exclude: ["tests/**", "scripts/**", "dist/**", "**/*.json"],
+			exclude: [
+				"tests/**",
+				"scripts/**",
+				".claude/**",
+				".dependency-cruiser.cjs",
+				"extension-build-guard.mjs",
+				"dist/**",
+				"**/*.json",
+			],
 		},
 	},
 });
