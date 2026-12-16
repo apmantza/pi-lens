@@ -103,7 +103,10 @@ const DEFERRED_COUNT = 147;
 // starts with, a scenario bound like `SkippedWait`).
 // #6055: +3, lsp-diagnostics-freshness `MaxEdits` (a scenario bound) and
 // `PublishesChanges`, `Late` (server and host behaviour, environment).
-const NOT_CODE_CHOICE_COUNT = 277;
+// #6230: +3, lsp-diagnostics-freshness `PreOwed` (a burst's earlier answer is
+// still owed, a scenario bound) and `OncePerRead`, `Coalesce` (how the server
+// answers the contents it reads, environment).
+const NOT_CODE_CHOICE_COUNT = 280;
 
 interface PinTest {
 	test: string;
