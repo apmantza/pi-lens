@@ -54,7 +54,10 @@ const CHECKOUT = {
 describe("release.yml witnesses the published package (#6239)", () => {
 	it("runs after publish-npm, and nothing but the notifier waits on it", () => {
 		expect(check, "release.yml has no post-publish job").toBeDefined();
-		expect([...needsOf(check)].sort()).toEqual(["prepare", "publish-npm"]);
+		expect([...needsOf(check)].sort((a, b) => a.localeCompare(b))).toEqual([
+			"prepare",
+			"publish-npm",
+		]);
 		// No `if`: it runs exactly when publish-npm succeeded (the implicit
 		// success() over `needs`), so a skipped publish skips it too.
 		expect(check.if).toBeUndefined();
@@ -113,7 +116,7 @@ describe("release.yml witnesses the published package (#6239)", () => {
 describe("release.yml files the p1 issue on a red check (#6239)", () => {
 	it("runs after the publish, on a check that did not pass, from master or a schedule only", () => {
 		expect(notify, "release.yml has no post-publish-notify job").toBeDefined();
-		expect([...needsOf(notify)].sort()).toEqual([
+		expect([...needsOf(notify)].sort((a, b) => a.localeCompare(b))).toEqual([
 			"post-publish",
 			"prepare",
 			"publish-npm",

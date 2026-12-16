@@ -79,6 +79,8 @@ it reads SKIPPED, the publish path was NOT witnessed for this candidate.
 ```
 git status --porcelain                # must be empty; the runner packs a commit
 node scripts/release-qa.mjs --pi <path-to-pi>
+# the run that decides a release (a SKIPPED git-install row is then exit 3):
+node scripts/release-qa.mjs --pi <path-to-pi> --mode release --git-ref <sha>
 ```
 
 Useful flags:

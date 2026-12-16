@@ -1254,7 +1254,7 @@ describe("release-QA run modes (#6239)", () => {
 	// string, an explicit undefined or null must not fall through to the
 	// working-tree reading and ship with caveats.
 	it.each([
-		["a typo", "relese"],
+		["a near miss", "release2"],
 		["a different case", "Release"],
 		["the empty string", ""],
 		["undefined", undefined],
@@ -1275,8 +1275,8 @@ describe("release-QA run modes (#6239)", () => {
 	it("parses --mode and refuses a value the runner does not list", () => {
 		expect(parseArgs(["--mode", "release"]).mode).toBe("release");
 		expect(parseArgs(["--mode", "working-tree"]).mode).toBe("working-tree");
-		expect(() => parseArgs(["--mode", "relese"])).toThrow(
-			/--mode must be one of working-tree, release, got relese/,
+		expect(() => parseArgs(["--mode", "release2"])).toThrow(
+			/--mode must be one of working-tree, release, got release2/,
 		);
 		expect(() => parseArgs(["--mode"])).toThrow(/--mode requires a value/);
 		expect([...RUN_MODES]).toEqual(["working-tree", "release"]);
@@ -2136,6 +2136,26 @@ describe("release-QA host-provided peer args (#2586 recombination)", () => {
 	});
 });
 
+/**
+ * The real CLI out of a throwaway tree, with a fake `npm` first on PATH. One
+ * spawn site for the call-site cells below (the ratchets count sites, not cells).
+ */
+function spawnReleaseQa(root: string, binDir: string, args: string[]) {
+	return spawnSync(
+		process.execPath,
+		[path.join(root, "scripts", "release-qa.mjs"), ...args],
+		{
+			cwd: root,
+			encoding: "utf8",
+			timeout: 120_000,
+			env: {
+				...process.env,
+				PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+			},
+		},
+	);
+}
+
 describe("release-QA pack call site (#3887 F1)", () => {
 	it("parses lifecycle noise through main()'s npm pack call", () => {
 		// F1 mutation (a): reverting main() to
@@ -2222,37 +2242,155 @@ describe("release-QA pack call site (#3887 F1)", () => {
 			);
 			fs.chmodSync(fakePi, 0o755);
 
-			const result = spawnSync(
-				process.execPath,
-				[
-					path.join(root, "scripts", "release-qa.mjs"),
-					"--pi",
-					fakePi,
-					"--from",
-					"tree",
-					"--baseline",
-					BASELINE_PATH,
-					"--scratch-root",
-					scratchRoot,
-					"--out",
-					path.join(parent, "out"),
-				],
-				{
-					cwd: root,
-					encoding: "utf8",
-					timeout: 120_000,
-					env: {
-						...process.env,
-						PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
-					},
-				},
-			);
+			const result = spawnReleaseQa(root, binDir, [
+				"--pi",
+				fakePi,
+				"--from",
+				"tree",
+				"--baseline",
+				BASELINE_PATH,
+				"--scratch-root",
+				scratchRoot,
+				"--out",
+				path.join(parent, "out"),
+			]);
 			expect(result.error, String(result.error)).toBeUndefined();
 			expect(result.stdout).toContain("pi-lens-4.3.0.tgz");
 		} finally {
 			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
 		}
 	}, 150_000);
+});
+
+describe("release-QA --mode call site (#6239 review F1)", () => {
+	// Recurrence: `main` hands `opts.mode` to `shipVerdict`. Deleting that one
+	// line left every pure `shipVerdict` cell green, and `--mode release` then
+	// shipped with caveats (exit 2) on a SKIPPED git-install row, the defect the
+	// flag exists to end. The real CLI runs out of a throwaway tree with a fake
+	// npm and pi and a two-row baseline: `pack-skills-payload` PASSes (a run with
+	// no witnessed row is INCONCLUSIVE in either mode) and `git-install-loads` is
+	// SKIPPED without `--git-ref`, so the two modes must disagree on the exit code.
+	it("carries --mode release from the CLI into the verdict", () => {
+		const parent = fs.mkdtempSync(
+			path.join(REPO_ROOT, ".probe-home", "release-qa-modecall-"),
+		);
+		const root = path.join(parent, "tree");
+		const binDir = path.join(parent, "bin");
+		const fakePi = path.join(parent, "fake-pi.mjs");
+		const baseline = path.join(parent, "baseline.md");
+		try {
+			fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
+			fs.mkdirSync(binDir, { recursive: true });
+			for (const rel of [
+				"scripts/release-qa.mjs",
+				"scripts/rpc-load-check.mjs",
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
+				"scripts/lib/is-main-module.mjs",
+				"scripts/lib/latency-log-phases.mjs",
+				"scripts/lib/scratch-home-env.mjs",
+				"scripts/lib/md-matrix.mjs",
+				"scripts/lib/mcp-stdio-client.mjs",
+				"scripts/supply-host-provided-deps.mjs",
+				"scripts/lib/host-provided-deps.mjs",
+				"package.json",
+			]) {
+				fs.copyFileSync(path.join(REPO_ROOT, rel), path.join(root, rel));
+			}
+			copyFixtureGitHelper(root);
+			gitInit(root, true);
+
+			fs.writeFileSync(
+				baseline,
+				[
+					"| row id | feature | modality | entry point | pass criterion | witness | reuse | umbrella |",
+					"| --- | --- | --- | --- | --- | --- | --- | --- |",
+					"| pack-skills-payload | the pack carries the skills | pack | npm pack | present | listing | none | — |",
+					"| git-install-loads | a git: install loads | git-install | pi install | loads | log | none | — |",
+					"",
+				].join("\n"),
+			);
+
+			// `npm install` lays down the package directory the runner looks for;
+			// nothing else is called on the `--from npm:` path.
+			const fakeNpm = path.join(binDir, "npm");
+			fs.writeFileSync(
+				fakeNpm,
+				[
+					"#!/usr/bin/env node",
+					'import fs from "node:fs";',
+					'import path from "node:path";',
+					"const args = process.argv.slice(2);",
+					'if (args[0] === "install") {',
+					'\tconst dir = path.join(process.cwd(), "node_modules", "pi-lens");',
+					"\tfs.mkdirSync(dir, { recursive: true });",
+					'\tfs.writeFileSync(path.join(dir, "package.json"), "{}");',
+					'\tfs.mkdirSync(path.join(dir, "dist"), { recursive: true });',
+					'\tfs.writeFileSync(path.join(dir, "dist", "index.js"), "");',
+					'\tfor (const n of ["a", "b", "c", "d"]) {',
+					'\t\tfs.mkdirSync(path.join(dir, "skills", n), { recursive: true });',
+					'\t\tfs.writeFileSync(path.join(dir, "skills", n, "SKILL.md"), "x");',
+					"\t}",
+					"\tprocess.exit(0);",
+					"}",
+					"process.exit(1);",
+					"",
+				].join("\n"),
+			);
+			fs.chmodSync(fakeNpm, 0o755);
+
+			fs.writeFileSync(
+				fakePi,
+				[
+					"#!/usr/bin/env node",
+					"const args = process.argv.slice(2);",
+					'if (args[0] === "install") process.exit(0);',
+					'process.stdin.setEncoding("utf8");',
+					'let buf = "";',
+					'process.stdin.on("data", (chunk) => {',
+					"\tbuf += chunk;",
+					'\tif (buf.includes("get_commands")) {',
+					'\t\tprocess.stdout.write(JSON.stringify({ type: "response", command: "get_commands", data: { commands: [] } }) + "\\n");',
+					'\t\tbuf = "";',
+					"\t}",
+					"});",
+					"process.stdin.resume();",
+					"",
+				].join("\n"),
+			);
+			fs.chmodSync(fakePi, 0o755);
+
+			const drive = (extra: string[], label: string) => {
+				const result = spawnReleaseQa(root, binDir, [
+					"--pi",
+					fakePi,
+					"--from",
+					"npm:pi-lens@4.3.0",
+					"--baseline",
+					baseline,
+					"--scratch-root",
+					path.join(parent, `scratch-${label}`),
+					"--out",
+					path.join(parent, `out-${label}`),
+					...extra,
+				]);
+				expect(result.error, String(result.error)).toBeUndefined();
+				return result;
+			};
+
+			const workingTree = drive([], "wt");
+			expect(workingTree.stdout, workingTree.stderr).toContain(
+				"verdict: SHIP-WITH-CAVEATS",
+			);
+			expect(workingTree.status).toBe(2);
+
+			const release = drive(["--mode", "release"], "rel");
+			expect(release.stdout, release.stderr).toContain("verdict: INCONCLUSIVE");
+			expect(release.status).toBe(3);
+		} finally {
+			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
+		}
+	}, 280_000);
 });
 
 describe("release-QA dirty-checkout refusal (#2619 review F1)", () => {

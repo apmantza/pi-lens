@@ -381,7 +381,7 @@ jobs:
       - name: Setup bun
         if: matrix.pm == 'bun'
         shell: bash
-        run: npm install --global bun@latest
+        run: npm install --global bun@latest # NOSONAR the bun package needs its postinstall and the latest version is the point
 
       # `latest`, not the lockfile's pin: this job answers whether a user on the
       # newest pi can load what was published. Installed outside the workspace.
