@@ -78,15 +78,20 @@ async function dispatchAfterAbort(
 	return outcomes.get(lane);
 }
 
+async function expectFault(lane: "tree-sitter" | "fact-rules") {
+	const outcome = await dispatchAfterAbort(lane);
+	expect(outcome?.status).toBe("skipped");
+	expect(outcome?.skipFault).toBe("did-not-run");
+	expect(outcome?.diagnostics).toEqual([]);
+	expect(outcome && reachedNoVerdict(outcome)).toBe(true);
+}
+
 describe("in-process lanes after a WASM abort", () => {
-	it.each(["tree-sitter", "fact-rules"] as const)(
-		"%s: aborted is a fault that reaches no verdict, never a clean file",
-		async (lane) => {
-			const outcome = await dispatchAfterAbort(lane);
-			expect(outcome?.status).toBe("skipped");
-			expect(outcome?.skipFault).toBe("did-not-run");
-			expect(outcome?.diagnostics).toEqual([]);
-			expect(outcome && reachedNoVerdict(outcome)).toBe(true);
-		},
-	);
+	it("tree-sitter: aborted is a fault that reaches no verdict", async () => {
+		await expectFault("tree-sitter");
+	});
+
+	it("fact-rules: aborted is a fault that reaches no verdict", async () => {
+		await expectFault("fact-rules");
+	});
 });

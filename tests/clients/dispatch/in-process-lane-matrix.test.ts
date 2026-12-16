@@ -344,22 +344,24 @@ describe("language server lane", () => {
 		expect(touchFile).not.toHaveBeenCalled();
 	});
 
-	it.each([
-		[
-			"a stale-bound answer",
-			{
-				diags: [],
-				confirmation: "confirmed",
-				binding: { boundToCurrentDisk: false },
-			},
-		],
-		["an answer with no confirmation", { diags: [] }],
-	] as const)("stale answer: %s is not a clean file", async (_label, touch) => {
+	async function staleCell(touch: Record<string, unknown>) {
 		touchFile.mockResolvedValue(touch);
 		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
 		expect(cell.outcome?.status).toBe("skipped");
 		expect(cell.noVerdict).toBe(true);
 		expect(cell.result.verdict.checked).toBe(false);
+	}
+
+	it("stale answer: a stale-bound answer is not a clean file", async () => {
+		await staleCell({
+			diags: [],
+			confirmation: "confirmed",
+			binding: { boundToCurrentDisk: false },
+		});
+	});
+
+	it("stale answer: an answer with no confirmation is not a clean file", async () => {
+		await staleCell({ diags: [] });
 	});
 
 	it("unconfirmed auxiliary: the primary's answer stands, the coverage claim is withdrawn", async () => {
