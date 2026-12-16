@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -74,13 +75,23 @@ function makeClient(
 		onOpen?: (filePath: string, content: string) => Promise<void> | void;
 		/** The client's project root, as a launched client carries it. */
 		root?: string;
+		/**
+		 * Report the landed payload and an idle queue, as a real client does, so
+		 * the service's skip gate decides instead of failing closed.
+		 */
+		reportsSent?: boolean;
 	} = {},
 	serverId = "typescript",
 ) {
 	const received: string[] = [];
+	const sent = new Map<string, { hash: string }>();
 	return {
 		received,
 		root: behaviour.root,
+		getSentContent: behaviour.reportsSent
+			? (filePath: string) => sent.get(path.resolve(filePath))
+			: undefined,
+		hasNotifyInFlight: behaviour.reportsSent ? () => false : undefined,
 		serverId,
 		isAlive: () => true,
 		shutdown: vi.fn(async () => {}),
@@ -102,6 +113,9 @@ function makeClient(
 				await behaviour.onOpen?.(filePath, content);
 				openDocuments.add(path.resolve(filePath));
 				received.push(content);
+				sent.set(path.resolve(filePath), {
+					hash: hashDiagnosticContent(content),
+				});
 			}),
 			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
@@ -1190,6 +1204,54 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			expect(client.received).toEqual([ORIGINAL]);
 			expect(seen).toHaveLength(0);
 			expect(refusedAt()).toBe(0);
+		});
+
+		it("skips a same-content touch after a healed pass, and still sends new bytes and refuses dependents", async () => {
+			// Review r2 C2.1: the heartbeat records the healed file's own path, and
+			// the #4320 clock in the skip gate read that record as a reason to
+			// re-send identical bytes, which clears the client's diagnostics (and a
+			// server that does not republish unchanged bytes leaves the read
+			// inconclusive). The content hash already decides the file's own bytes.
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const client = makeClient(new Set<string>(), {
+				root: dir,
+				reportsSent: true,
+			});
+			getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
+			createLSPClient.mockResolvedValue(client);
+			await service.touchFile(file, ORIGINAL, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk();
+			await service.sweepDocumentDrift({ force: true });
+			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			expect(seen).toHaveLength(1);
+
+			await service.touchFile(file, BULK_EDITED, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
+
+			// Same bytes: skipped.
+			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			// The dependents' refusal is the record, and it stays.
+			expect(refusedAt()).toBeGreaterThan(0);
+			// New bytes: still sent.
+			await service.touchFile(file, SAME_LENGTH_EDIT, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
+			expect(client.received).toEqual([
+				ORIGINAL,
+				BULK_EDITED,
+				SAME_LENGTH_EDIT,
+			]);
 		});
 
 		it("does not publish a target queued for resync", async () => {
