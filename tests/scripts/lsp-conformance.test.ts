@@ -348,10 +348,11 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 	// back to the seed.
 
 	/** The version roles of the driver's sequence for a fixture with clean text. */
-	const withClean = probeSequence({ seed: "seed", clean: "clean", edit: "+" });
+	const withClean = () =>
+		probeSequence({ seed: "seed", clean: "clean", edit: "+" });
 
 	it("follows the clean-to-clean change with a change back to the seed, so its silence can read no (R3-N1)", () => {
-		const { texts, cleanVersion, cleanAgainVersion } = withClean;
+		const { texts, cleanVersion, cleanAgainVersion } = withClean();
 		expect(texts[(cleanVersion as number) - 1]).toBe("clean");
 		expect(texts[(cleanAgainVersion as number) - 1]).toBe("clean+");
 		expect(texts.slice(cleanAgainVersion)).toEqual(["seed+"]);
@@ -366,11 +367,11 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		const row = serverRuleRows(rules, {
 			rows,
 			uri: opened(rows),
-			...withClean,
+			...withClean(),
 		}).REPUBLISH_ON_CHANGE;
 		expect(row.cell).toBe("no");
 		expect(row.raw).toMatchObject({
-			silentAfter: [withClean.cleanAgainVersion],
+			silentAfter: [withClean().cleanAgainVersion],
 			unconfirmedSilent: [],
 			emptyOnClean: "yes",
 			cleanToClean: "silent",
@@ -383,7 +384,7 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		const row = serverRuleRows(rules, {
 			rows,
 			uri,
-			...withClean,
+			...withClean(),
 		}).REPUBLISH_ON_CHANGE;
 		expect(row.cell).toBe("yes");
 		expect(row.raw).toMatchObject({ emptyOnClean: "yes", cleanToClean: "yes" });
@@ -405,7 +406,7 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 			publish(6500, 2, 0),
 			send(12000, "didChange", 3),
 		];
-		const ctx = { uri: DOC, ...withClean };
+		const ctx = { uri: DOC, ...withClean() };
 		const confirmed = classifyRepublishOnChange(
 			[
 				...head,
