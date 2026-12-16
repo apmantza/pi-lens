@@ -17,9 +17,12 @@
  * and the retraction through `noteServerShowMessage`'s config-failure path.
  */
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { inspect } from "node:util";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { getProjectDataDir } from "../../../clients/file-utils.js";
 import {
 	clearDiagnosticsForPath,
 	type LSPClientState,
@@ -36,6 +39,14 @@ const P = normalizeMapKey("/project/p.ts");
 const Q = normalizeMapKey("/project/q.ts");
 const SOURCE = "analyzers";
 const SEP = "\u0000";
+
+/**
+ * #6259 review Zp: the refresh row runs the real handler, which writes an
+ * empty workspace cache at `state.root`. Under the mock's `/project` root and
+ * the developer's data directory that overwrote a real cache, so every case
+ * gets its own root and a test-scoped `PILENS_DATA_DIR`.
+ */
+let scratch = { dir: "", root: "", data: "" };
 
 type Clear = "resync" | "refresh" | "retract" | "retainedClose";
 /** keep: unchanged; drop: the path's entry goes; bump: the number rises. */
@@ -129,6 +140,7 @@ function seed(options: { openQ: boolean }): Seeded {
 	const state = createMockState({
 		serverId: "zizmor",
 		serverRole: "auxiliary",
+		root: scratch.root,
 	});
 	const fired = vi.fn();
 	const answers = new Map<
@@ -197,6 +209,19 @@ function seed(options: { openQ: boolean }): Seeded {
 	return { state, answers, fired };
 }
 
+/**
+ * A retained entry's value: `keep` means the value is unchanged, not only the
+ * key (#6259 review Zl: a close replacing P's binding with `{version: 0}`
+ * read `has:true` before and after). The stored answers are compared by
+ * identity, since the WeakMaps are keyed by them.
+ */
+function valueOf(seeded: Seeded, p: string, entry: unknown): string {
+	const answers = seeded.answers.get(p);
+	if (entry === answers?.push) return "<push answer>";
+	if (entry === answers?.pull) return "<pull answer>";
+	return inspect(entry, { depth: 4, sorted: true });
+}
+
 /** One field's entry for a path, as a comparable string. */
 function view(seeded: Seeded, field: string, p: string): string {
 	const value = (seeded.state.evidence as unknown as Record<string, unknown>)[
@@ -205,15 +230,21 @@ function view(seeded: Seeded, field: string, p: string): string {
 	const answers = seeded.answers.get(p);
 	if (value instanceof WeakMap) {
 		const key = field === "answeredUnder" ? answers?.push : answers?.pull;
-		return `weak:${String(key !== undefined && value.has(key))}`;
+		if (key === undefined || !value.has(key)) return "weak:false";
+		return `weak:true ${valueOf(seeded, p, value.get(key))}`;
 	}
 	if (value instanceof Map) {
-		if (field === "pullResultIds")
-			return `ids:${String(value.has(p))},${String(value.has(`${p}${SEP}${SOURCE}`))}`;
+		if (field === "pullResultIds") {
+			const named = `${p}${SEP}${SOURCE}`;
+			const ids = `ids:${String(value.has(p))},${String(value.has(named))}`;
+			return ids === "ids:false,false"
+				? ids
+				: `${ids} ${String(value.get(p))}|${String(value.get(named))}`;
+		}
 		const entry = value.get(p);
-		return typeof entry === "number"
-			? `n:${entry}`
-			: `has:${String(value.has(p))}`;
+		if (typeof entry === "number") return `n:${entry}`;
+		if (!value.has(p)) return "has:false";
+		return `has:true ${valueOf(seeded, p, entry)}`;
 	}
 	if (value instanceof Set) return `has:${String(value.has(p))}`;
 	return `v:${String(value)}`;
@@ -245,6 +276,8 @@ function handler<T>(calls: unknown[][], method: string): T {
 
 const RUN: Readonly<Record<Clear, (s: LSPClientState) => Promise<void>>> = {
 	resync: async (state) => clearDiagnosticsForPath(state, P),
+	// The real handler also clears the on-disk workspace cache at
+	// `state.root`; it must land in this test's data directory (Zp).
 	refresh: async (state) => {
 		setupIncomingHandlers(state, {});
 		const requests = vi.mocked(state.connection.onRequest).mock.calls;
@@ -252,6 +285,15 @@ const RUN: Readonly<Record<Clear, (s: LSPClientState) => Promise<void>>> = {
 			requests,
 			"workspace/diagnostic/refresh",
 		)();
+		const cacheFile = path.join(
+			getProjectDataDir(state.root),
+			"cache",
+			"lsp-workspace-diagnostics.json",
+		);
+		expect(cacheFile.startsWith(``)).toBe(true);
+		expect(JSON.parse(fs.readFileSync(cacheFile, "utf8"))).toMatchObject({
+			entries: {},
+		});
 	},
 	retract: async (state) =>
 		noteServerShowMessage(state, {
@@ -273,9 +315,19 @@ const ownerSource = fs.readFileSync(
 describe("the evidence store's clears drop their named subsets (#6234)", () => {
 	beforeEach(() => {
 		vi.useFakeTimers();
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6259-clears-"));
+		scratch = {
+			dir,
+			root: path.join(dir, "project"),
+			data: path.join(dir, "data"),
+		};
+		fs.mkdirSync(scratch.root);
+		vi.stubEnv("PILENS_DATA_DIR", scratch.data);
 	});
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.unstubAllEnvs();
+		fs.rmSync(scratch.dir, { recursive: true, force: true });
 	});
 
 	it("has one row per DiagnosticEvidence field", () => {
@@ -288,8 +340,9 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 		const seeded = seed({ openQ: true });
 		for (const field of Object.keys(ROWS)) {
 			for (const p of [P, Q]) {
+				// The presence prefix only: a retained value may hold `false`.
 				expect(view(seeded, field, p), `${field} ${p}`).not.toMatch(
-					/false|undefined/,
+					/^(?:has:false|weak:false|v:undefined|ids:(?!true,true ))/,
 				);
 			}
 		}
