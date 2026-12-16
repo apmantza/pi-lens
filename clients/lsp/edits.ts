@@ -1766,7 +1766,7 @@ export async function applyWorkspaceEdit(
 
 /** #6247: the op a preflight or apply pass is on, so a failure names its change. */
 interface WorkspaceEditCursor {
-	op?: WorkspaceEditOp;
+	op?: WorkspaceEditOp | undefined;
 }
 
 /** LSP 3.18 `ApplyWorkspaceEditResult`, the answer to `workspace/applyEdit`. */

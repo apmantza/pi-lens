@@ -90,6 +90,17 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		of: "the negotiated position encoding, read by negotiatePositionEncoding",
 	},
 
+	// #6247 slice 3: the client answers a server's edits, and says how.
+	"workspace.applyEdit": { kind: "consumes", method: "workspace/applyEdit" },
+	"workspace.workspaceEdit": { kind: "namespace" },
+	"workspace.workspaceEdit.documentChanges": {
+		kind: "modifier",
+		of: "workspace/applyEdit",
+	},
+	"workspace.workspaceEdit.resourceOperations": {
+		kind: "modifier",
+		of: "workspace/applyEdit",
+	},
 	"workspace.workspaceFolders": {
 		kind: "sends",
 		method: "workspace/workspaceFolders",

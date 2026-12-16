@@ -681,9 +681,12 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "87d3431cc7f32995",
 		reason: PRE_RULE,
 	}, // :513, :823, :813, :860, :1120, :1624, :1941
+	// #6247 slice 3: the workspace/applyEdit handler's catch moved to
+	// edits.ts's `answerWorkspaceEdit`; client.ts's row dropped it and
+	// edits.ts's gained it, so the total is unchanged.
 	"clients/lsp/client.ts": {
-		silent: 31,
-		sites: "864eda12fd1b82ff",
+		silent: 30,
+		sites: "8fc93ac6baf36679",
 		reason: PRE_RULE,
 	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
 	"clients/lsp/config.ts": {
@@ -715,10 +718,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :537, :619, :634, :684, :712
 	"clients/lsp/edits.ts": {
-		silent: 2,
-		sites: "0c67bd33fc9a2904",
+		silent: 3,
+		sites: "2d710c456b4f8b44",
 		reason: PRE_RULE,
-	}, // :1248, :1280
+	}, // :1317, :1349, :1796
 	// 42, re-pinned (#3734 r3, #5216): the willRenameFiles timeout result and
 	// diagnostic timeout classification moved later handlers without changing
 	// the admitted population.
