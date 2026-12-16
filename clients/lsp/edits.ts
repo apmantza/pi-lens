@@ -1400,11 +1400,15 @@ export function isSameFsIdentity(
 	return a.dev === b.dev && a.ino !== 0n && b.ino !== 0n && a.ino === b.ino;
 }
 
+/** `follow`: stat through a symlink to its target (#6276 r2 V2). */
 async function bigintLstatOrMissing(
 	filePath: string,
+	follow = false,
 ): Promise<BigIntStats | undefined> {
 	try {
-		return await fs.lstat(filePath, { bigint: true });
+		return follow
+			? await fs.stat(filePath, { bigint: true })
+			: await fs.lstat(filePath, { bigint: true });
 	} catch (err) {
 		if ((err as { code?: string }).code === "ENOENT") return undefined;
 		throw err;
@@ -1440,29 +1444,27 @@ async function isSameFsEntry(a: string, b: string): Promise<boolean> {
  * - `alias`: one entry under another spelling (a case or Unicode-normalization
  *   alias the filesystem folds): one parent whose listing lacks one of the
  *   names. The rename runs, and clearing the destination would clear the
- *   source. Anything that cannot be read also answers `alias`, the reading
- *   that never clears the destination.
+ *   source. A parent not on disk yet (created earlier in this edit), or one
+ *   the filesystem gives no inode for, also answers `alias`, the reading that
+ *   never clears the destination. A listing that cannot be read throws, so
+ *   the edit is refused rather than guessed.
  */
 async function directoryEntries(
 	oldDisk: string,
 	newDisk: string,
 ): Promise<"one" | "two" | "alias"> {
-	try {
-		const [oldParent, newParent] = await Promise.all([
-			fs.stat(path.dirname(oldDisk), { bigint: true }),
-			fs.stat(path.dirname(newDisk), { bigint: true }),
-		]);
-		if (!isSameFsIdentity(oldParent, newParent))
-			return oldParent.ino !== 0n && newParent.ino !== 0n ? "two" : "alias";
-		const oldName = path.basename(oldDisk);
-		const newName = path.basename(newDisk);
-		if (oldName === newName) return "one";
-		const names = await fs.readdir(path.dirname(oldDisk));
-		return names.includes(oldName) && names.includes(newName) ? "two" : "alias";
-	} catch {
-		// none: an unreadable parent or listing reads as `alias` (see above).
-		return "alias";
-	}
+	const [oldParent, newParent] = await Promise.all([
+		bigintLstatOrMissing(path.dirname(oldDisk), true),
+		bigintLstatOrMissing(path.dirname(newDisk), true),
+	]);
+	if (!oldParent || !newParent) return "alias";
+	if (!isSameFsIdentity(oldParent, newParent))
+		return oldParent.ino !== 0n && newParent.ino !== 0n ? "two" : "alias";
+	const oldName = path.basename(oldDisk);
+	const newName = path.basename(newDisk);
+	if (oldName === newName) return "one";
+	const names = await fs.readdir(path.dirname(oldDisk));
+	return names.includes(oldName) && names.includes(newName) ? "two" : "alias";
 }
 
 /**
@@ -1477,7 +1479,7 @@ async function isLinkToDestination(
 	const link = await bigintLstatOrMissing(source);
 	if (!link?.isSymbolicLink()) return false;
 	const [target, entry] = await Promise.all([
-		fs.stat(source, { bigint: true }).catch(() => undefined),
+		bigintLstatOrMissing(source, true),
 		bigintLstatOrMissing(destination),
 	]);
 	return Boolean(target && entry && isSameFsIdentity(target, entry));
@@ -1916,9 +1918,10 @@ export interface ApplyWorkspaceEditAnswer {
  * answer it. The client declares `failureHandling: "abort"` because it never
  * rolls back. A failure that belongs to one change names it in
  * `failedChange`: its `documentChanges` index, or its key's position in
- * `changes`. That index says nothing about which other changes ran: a
- * validation failure applied none, and a write failure after the preflight
- * keeps the writes that landed. A failure that belongs to no single change (a
+ * `changes`. A validation failure applied none of the changes; a write
+ * failure after the preflight leaves exactly the changes before the named one
+ * on disk, because the writes follow the edit's order (#6247
+ * RESOURCE_OPERATION_ORDER). A failure that belongs to no single change (a
  * malformed edit, a path outside the writable roots) carries the reason only.
  */
 export async function answerWorkspaceEdit(

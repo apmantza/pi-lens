@@ -2305,6 +2305,27 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				expect(fs.existsSync(cased.from)).toBe(false);
 				expect(fs.readFileSync(cased.to, "utf-8")).toBe("PRECIOUS");
 			}
+
+			// A listing the client cannot read decides nothing: the edit is
+			// refused, never guessed as an alias (which left the source name).
+			if (process.platform !== "win32" && process.getuid?.() !== 0) {
+				const dir = path.join(tmpDir, "v1-unlisted");
+				fs.mkdirSync(dir);
+				const from = path.join(dir, "a.ts");
+				const to = path.join(dir, "b.ts");
+				fs.writeFileSync(from, "PRECIOUS");
+				fs.linkSync(from, to);
+				fs.chmodSync(dir, 0o311);
+				try {
+					const answer = await rename(from, to, { overwrite: true });
+					expect(answer.applied).toBe(false);
+					expect(answer.failureReason).toContain("EACCES");
+				} finally {
+					fs.chmodSync(dir, 0o755);
+				}
+				expect(fs.readFileSync(from, "utf-8")).toBe("PRECIOUS");
+				expect(fs.readFileSync(to, "utf-8")).toBe("PRECIOUS");
+			}
 		});
 	});
 });
