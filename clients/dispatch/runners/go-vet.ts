@@ -122,11 +122,7 @@ const goVetRunner: RunnerDefinition = {
 					if (pathsEqual(resolve(cwd, m[1].trim()), absTarget))
 						relevant.push(line);
 					else
-						sink.otherFile({
-							file: m[1].trim(),
-							line: Number(m[2]),
-							message: m[4],
-						});
+						sink.otherFile({ file: m[1], line: Number(m[2]), message: m[4] });
 				}
 				if (vetLines === 0) return null;
 				const diagnostics = parseGoVetOutput(
