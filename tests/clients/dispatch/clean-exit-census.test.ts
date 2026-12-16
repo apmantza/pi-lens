@@ -718,6 +718,23 @@ function keyed(
 	});
 }
 
+/** A `.ts` source `tsc` checks (a `.d.ts` declares, it builds nothing). */
+function isTypeChecked(file: string): boolean {
+	return file.endsWith(".ts") && !file.endsWith(".d.ts");
+}
+
+/**
+ * EXT: a file under the runners that `tsc` does not check. A `.js` is admitted
+ * only as the build's twin of a `.ts`; every other file escapes the brand.
+ */
+export function escapesTypeCheck(
+	file: string,
+	exists: (candidate: string) => boolean,
+): boolean {
+	if (isTypeChecked(file)) return false;
+	return !(file.endsWith(".js") && exists(file.replace(/\.js$/, ".ts")));
+}
+
 function scan(): {
 	forged: Array<{ key: string; detail: string }>;
 	claimed: Array<{ key: string; detail: string }>;
@@ -727,20 +744,15 @@ function scan(): {
 	const forged: Array<{ key: string; detail: string }> = [];
 	const claimed: Array<{ key: string; detail: string }> = [];
 	const statusVerdictRunners: string[] = [];
+	// Every file under the runners, whatever its extension.
 	const all = listSourceFiles(ROOT, {
 		skipTests: true,
-		extensions: [".ts", ".js", ".mjs", ".cjs", ".mts", ".cts", ".tsx", ".jsx"],
+		extensions: [""],
 		skipDeclarations: false,
 	});
-	const files = all.filter(
-		(file) => file.endsWith(".ts") && !file.endsWith(".d.ts"),
-	);
+	const files = all.filter(isTypeChecked);
 	for (const file of all) {
-		if (files.includes(file)) continue;
-		// A `.js` is the build's twin of a `.ts`; anything else escapes `tsc`.
-		const twin =
-			file.endsWith(".js") && fs.existsSync(file.replace(/\.js$/, ".ts"));
-		if (!twin)
+		if (escapesTypeCheck(file, fs.existsSync))
 			forged.push({
 				key: relativePosix(REPO, file),
 				detail: `${relativePosix(REPO, file)} [EXT] a runner source \`tsc\` does not check`,
@@ -867,6 +879,10 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			],
 			["a cast to any", `export const r = x as any;`],
 			["a cast to never", `export const r = x as never;`],
+			[
+				"a cast whose method returns never",
+				`export const r = (x as unknown as { v(): never }).v();`,
+			],
 			["an angle-bracket cast", `export const r = <any>x;`],
 			[
 				"a cast to a type parameter",
@@ -1012,6 +1028,10 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			],
 			["as const", `export const r = ["a"] as const;`],
 			["an errno cast", `export const r = e as NodeJS.ErrnoException;`],
+			[
+				"never as a parameter type",
+				`export const r = x as { findAll(config: never): unknown[] };`,
+			],
 			["a satisfies check", `export const r = x satisfies unknown;`],
 			[
 				"JSON.parse cast to unknown",
@@ -1028,6 +1048,19 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			],
 		])("admits %s", (_name, source) => {
 			expect(hitsOf(source)).toEqual([]);
+		});
+
+		it.each([
+			["a .mjs runner", "x/runner.mjs", false],
+			["a .js file with no .ts twin", "x/runner.js", false],
+			["a .d.ts declaration", "x/runner.d.ts", false],
+			["a .tsx runner", "x/runner.tsx", false],
+			["a .js twin of a .ts", "x/runner.js", true],
+		])("judges %s by whether tsc checks it", (_name, file, twin) => {
+			expect(escapesTypeCheck(file, () => twin)).toBe(!twin);
+		});
+		it("admits a .ts source", () => {
+			expect(escapesTypeCheck("x/runner.ts", () => false)).toBe(false);
 		});
 
 		it("finds an owner name outside the owners and the runners", () => {

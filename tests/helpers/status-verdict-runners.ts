@@ -5,7 +5,7 @@
  * unreadable report as "not checked" (`report-unreadable`).
  *
  * Keyed by runner id (the module basename). One table for both consumers: the
- * clean-exit census (`clients/dispatch/clean-exit-census.test.ts`) fails a
+ * clean-exit census (`tests/clients/dispatch/clean-exit-census.test.ts`) fails a
  * runner that sets `statusIsVerdict` without a row here, and a row whose
  * runner no longer sets it; the tool-state matrix (`tool-state-matrix.test.ts`)
  * skips its `malformed report (exit 0)` cell for these runners, since a run
