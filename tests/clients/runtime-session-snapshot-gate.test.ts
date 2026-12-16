@@ -229,10 +229,12 @@ describe("session_start snapshot meta-gate (#947)", () => {
 		previousDataDir = process.env.PILENS_DATA_DIR;
 		prevSequenceBudget = process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS;
 		// CI shard 1 went red on the full-mode dropMeta cell and the quick
-		// folded cell in run 49691750660 (master 90c330c84), #6174 and #6212.
-		// A starved runner missed the default 250 ms sequence-read budget, and
-		// the abandoned read folded into the next cell's counter (#6214). 5000
-		// is the session_start cap, so no read in this file can expire.
+		// folded cell in CI run 49691750660 (master 90c330c84). The same shard 1
+		// went red in run 49682899625 (#6174) and in run 49685570323 (#6212,
+		// attempt 1). A starved runner missed the default 250 ms sequence-read
+		// budget, and the abandoned read folded into the next cell's counter
+		// (#6214). The pin lifts the budget to 5000 ms, the session_start product
+		// cap that positiveIntEnv clamps to, so a read has to stall 5 s to expire.
 		process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS = "5000";
 		// Deterministic quick mode, warmup timer suppressed.
 		globals.__piLensFirstSessionDone = true;
