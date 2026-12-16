@@ -3152,7 +3152,12 @@ function measureSyncHookReads(): Record<string, number> {
  * 6, its three turn-end reads fold onto `waitingTurnEnd`, and
  * `clients/runtime-turn.ts` 7 to 6, the last-delivery record moved to the
  * addressee's slot. That slot read is synchronous too (`readDurableStore`),
- * so the 1 is a move out of this scan, not a migration.
+ * so the 1 is a move out of this scan, not a migration. #6208 folded three
+ * more onto one: the live reads behind the turn-end list merge
+ * (`clients/runtime-turn.ts` 6 to 5), the retire (`clients/runtime-context.ts`
+ * 6 to 5) and the eligible mark (`clients/test-runner-delivery.ts` 4 to 3) are
+ * now the one read inside `commitTestRunRecord` (`clients/test-run-record.ts`,
+ * 1), which reads the live record in the same synchronous step as its write.
  *
  * One of `runtime-agent-end.ts`'s two is `typeof cacheManager.readCache ===
  * "function"` — a capability probe, not a read. It is counted on purpose:
@@ -3163,10 +3168,11 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
 	"clients/actionable-warnings.ts": 1,
 	"clients/git-guard.ts": 1,
 	"clients/runtime-agent-end.ts": 2,
-	"clients/runtime-context.ts": 6,
+	"clients/runtime-context.ts": 5,
 	"clients/runtime-session.ts": 8,
-	"clients/runtime-turn.ts": 6,
-	"clients/test-runner-delivery.ts": 4,
+	"clients/runtime-turn.ts": 5,
+	"clients/test-run-record.ts": 1,
+	"clients/test-runner-delivery.ts": 3,
 	"tools/lens-diagnostics.ts": 2,
 };
 
@@ -3175,7 +3181,7 @@ const SYNC_HOOK_READS: Readonly<Record<string, number>> = {
  * `origin/master` before this slice. #3300 lowers it per migrated population;
  * nothing raises it.
  */
-const SYNC_HOOK_READ_CEILING = 30;
+const SYNC_HOOK_READ_CEILING = 28;
 
 /** `auditRegistry` takes flat strings; the structure is folded in here. */
 function exemptionReasons(): Record<string, string> {
