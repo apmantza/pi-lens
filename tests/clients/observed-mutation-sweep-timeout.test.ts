@@ -192,7 +192,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names at most five files and counts them all, and names none when the scan never started", async () => {
+	it("caps the named files at five and names none before the scan starts", async () => {
 		// RECURRENCE GUARDED: #6213. The record's file list is bounded like the
 		// other sweep records (five names), the count is not; a sweep aborted
 		// before its scan started has no window to name.
@@ -238,7 +238,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("counts only the files of the pass's window when the tracked set is larger", async () => {
+	it("counts only the window of a larger tracked set", async () => {
 		// RECURRENCE GUARDED: #6213. `unscanned` is the pass's window (the stat
 		// window), not the whole tracked set: counting the set would report files
 		// the pass never meant to reach as unscanned.
@@ -274,7 +274,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names the window from the resume cursor, not from the head of the list", async () => {
+	it("names the window from the resume cursor", async () => {
 		// RECURRENCE GUARDED: #6213. After a parked pass the next window starts at
 		// the carried cursor and wraps; the record must name those files in that
 		// order, or it points a reader at files the pass never meant to reach.
@@ -330,7 +330,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("still carries a window-parked pass: the reached files commit and the next sweep resumes at the cursor", async () => {
+	it("carries a window-parked pass to the next sweep", async () => {
 		// RECURRENCE GUARDED: #6213's fix commits nothing on a timeout; a fix that
 		// went on to drop a PARKED pass too would turn the review's probe P1 (the
 		// parked pass whose cursor carries) into the same lost drift. The first
