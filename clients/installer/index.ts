@@ -94,6 +94,7 @@ const _installerRequire = createRequire(import.meta.url);
 import { createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { downloadInstallerFile as streamDownloadInstallerFile } from "./download.js";
+import { extractVersionToken } from "./version-token.js";
 import { TRANSIENT_MAX_COOLDOWN_MS } from "../dispatch/runners/utils/availability-policy.js";
 import {
 	getDegradationLedgerGeneration,
@@ -2872,11 +2873,6 @@ export function parsePinnedVersion(packageName: string): string | undefined {
 	const at = packageName.lastIndexOf("@");
 	if (at <= 0) return undefined;
 	return packageName.slice(at + 1) || undefined;
-}
-
-/** Extract the first semver-ish token (e.g. "3.5.10") from `--version` output. */
-function extractVersionToken(output: string): string | undefined {
-	return output.match(/\d+\.\d+\.\d+(?:[-+][\w.]+)?/)?.[0];
 }
 
 /**

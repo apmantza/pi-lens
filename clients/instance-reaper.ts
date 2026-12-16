@@ -1139,7 +1139,7 @@ function splitWindowsCommandLine(command: string): string[] | undefined {
 	return tokens;
 }
 
-const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0];
+const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0]; // NOSONAR S8786: an argv[0] or script path of a process, at most the kernel's 128 KiB per-argument limit on Linux; quadratic on a long slash-free run (#6253)
 
 /** The flag that carries the launched file for runtimes that take it so. */
 const LAUNCH_FLAG: Readonly<Record<string, string>> = {

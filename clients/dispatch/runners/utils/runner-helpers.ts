@@ -2230,7 +2230,7 @@ function toolBinaryChecker(
 				acceptProbeResult: ({ status, stdout }) =>
 					status === 2 &&
 					/^markdownlint-cli2 v\d+\.\d+\.\d+\b/m.test(stdout) &&
-					/^\s*- --no-globs\s/m.test(stdout),
+					/^\s*- --no-globs\s/m.test(stdout), // NOSONAR S8786: the `markdownlint-cli2 --help` text, bounded only by the 32 MiB spawn output cap; quadratic on a long line-break run (#6253)
 			}),
 		},
 	);

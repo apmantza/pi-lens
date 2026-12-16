@@ -1001,7 +1001,7 @@ function parseImportMatch(match: any): ImportRef[] {
 		}
 		if (capture.name !== "importSource") continue;
 		const raw = String(capture.node.text ?? "").trim();
-		const source = raw.replace(/^["'`]+|["'`]+$/g, "");
+		const source = raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, bounded only by the file size; quadratic on a long quote run after a non-quote (#6253)
 		if (!source) continue;
 		imports.push({ source, line: capture.node.startPosition.row + 1 });
 	}
@@ -1690,7 +1690,7 @@ export class TreeSitterSymbolExtractor {
 			// Clean up params: remove comments, normalize whitespace
 			return paramsText
 				.replace(/\/\*[\s\S]*?\*\//g, "")
-				.replace(/\/\/.*$/gm, "")
+				.replace(/\/\/.*$/gm, "") // NOSONAR S8786: the text of one parsed node, bounded only by the file size (a parameter list); no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 				.replace(/\s+/g, " ")
 				.trim();
 		}

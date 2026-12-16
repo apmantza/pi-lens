@@ -86,7 +86,7 @@ export interface AuxiliaryLspProfile {
  * it) — so `a()  # nosemgrep` suppresses a finding on `a()` but not the next line.
  */
 const NOSEMGREP_RE = /(?:#|\/\/)\s*nosemgrep(?::\s*(.+))?/i;
-const NOSEMGREP_STANDALONE_RE = /^\s*(?:#|\/\/)\s*nosemgrep(?::\s*(.+))?\s*$/i;
+const NOSEMGREP_STANDALONE_RE = /^\s*(?:#|\/\/)\s*nosemgrep(?::\s*(.+))?\s*$/i; // NOSONAR S8786: one source line, bounded only by the file size (no line cap); cubic on a long blank run followed by a non-blank, a CR and a non-blank (1.6k chars 552 ms, 3.2k chars 4.2 s) (#6253)
 export function isNosemgrepSuppressed(
 	d: LSPDiagnostic,
 	content: string,

@@ -14,7 +14,7 @@ case "${1:-}" in
 	pyrefly)
 		# Pyrefly (the #4320 server) and ruff (the python formatter) share one venv.
 		venv="$VERIFY_ROOT/py-venv"
-		if [ ! -x "$venv/bin/pyrefly" ]; then
+		if [[ ! -x "$venv/bin/pyrefly" ]]; then
 			uv venv "$venv"
 			uv pip install --python "$venv/bin/python" "pyrefly==${PYREFLY_VERSION:-1.3.2}" ruff
 		fi
@@ -25,7 +25,7 @@ case "${1:-}" in
 		repo="$(git rev-parse --show-toplevel)"
 		sha="$(git -C "$repo" rev-parse --verify "$rev^{commit}")"
 		dest="$VERIFY_ROOT/trees/$sha"
-		if [ ! -f "$dest/mcp/server.js" ]; then
+		if [[ ! -f "$dest/mcp/server.js" ]]; then
 			rm -rf "$dest"
 			mkdir -p "$dest"
 			git -C "$repo" archive "$sha" | tar -x -C "$dest"

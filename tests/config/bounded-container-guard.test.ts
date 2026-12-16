@@ -457,7 +457,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// that call settles and cleared by the test reset. The Set is empty when idle.
 		"clients/installer/index.ts#_probeCacheChangeVersions:119f05be",
 		"clients/installer/index.ts#_probeCacheChanges:509e90ff",
-		"clients/installer/index.ts#extractVersionToken:e8cefebf",
+		"clients/installer/index.ts#parsePinnedVersion:e8cefebf",
 		"clients/installer/index.ts#resolvePlatformPackageBinary:0c6ca0e4",
 		"clients/installer/index.ts#lastResolveTransient:9af2cc3b",
 		"clients/lsp/config.ts#EMPTY_CONFIG:2b5f72b0",
