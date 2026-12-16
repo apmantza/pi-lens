@@ -2065,6 +2065,61 @@ describe("Dispatch Flow", () => {
 			);
 			expect(await run()).toEqual(["lane@3", "peer@5"]);
 		});
+
+		// #6201 r8 (V7-1): a covered skip defers to its lane's answer, and a
+		// skip is never an answer, whatever its reason. The r7 head read a lane
+		// that skipped `no-files-matched` as answered, so a skip that deferred
+		// to it stood as a verdict on bytes nothing read.
+		it.each([
+			["answered", { status: "succeeded" as const }, false],
+			[
+				"skipped as no-files-matched",
+				{ status: "skipped" as const, skipReason: "no-files-matched" as const },
+				true,
+			],
+		])(
+			"voids a covered skip only when its lane did not answer: lane %s",
+			async (_how, laneResult, voided) => {
+				registerRunner(
+					asRunner({
+						id: "lane",
+						appliesTo: ["jsts"],
+						priority: 1,
+						run: async () => ({
+							...laneResult,
+							diagnostics: [],
+							semantic: "none",
+						}),
+					}),
+				);
+				registerRunner(
+					asRunner({
+						id: "peer",
+						appliesTo: ["jsts"],
+						priority: 2,
+						run: async () => ({
+							status: "skipped",
+							diagnostics: [],
+							semantic: "none",
+							skipReason: "covered-by-primary",
+							coveredBy: { runnerId: "lane" },
+						}),
+					}),
+				);
+				const ctx = createDispatchContext(
+					"test.ts",
+					"/project",
+					{ getFlag: () => false },
+					new FactStore(),
+				);
+				const result = await dispatchForFile(ctx, [
+					{ mode: "all", runnerIds: ["lane", "peer"] },
+				]);
+				expect(
+					result.inconclusiveSources?.runnerIds?.includes("peer") ?? false,
+				).toBe(voided);
+			},
+		);
 	});
 
 	// #2337: ast-grep-napi declares skipTestFiles: true, but that flag was only
