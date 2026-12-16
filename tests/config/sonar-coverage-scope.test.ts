@@ -2,16 +2,17 @@
 // quality gate's new-code coverage condition can run. Three seams must agree,
 // and each case below names the drift that breaks it:
 //   - sonar-project.properties (what Sonar reads),
-//   - vitest.config.ts resolveShardCoverage (what the shards measure),
+//   - vitest.coverage.config.ts (what the shards measure, on a push only),
 //   - ci.yml (where the report is written, uploaded, merged and scanned).
 // scripts/merge-lcov.mjs's own cases are tests/scripts/merge-lcov.test.ts.
-import { existsSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { minimatch } from "../../clients/deps/minimatch.js";
 import yaml from "../../clients/deps/js-yaml.js";
 import { SHARD_ARTIFACT_RE } from "../../scripts/merge-lcov.mjs";
-import { resolveShardCoverage } from "../../vitest.config.js";
+import baseConfig from "../../vitest.config.js";
+import coverageConfig from "../../vitest.coverage.config.js";
 import {
 	assertNonEmptyScan,
 	listSourceFiles,
@@ -29,7 +30,7 @@ type Step = {
 	run?: string;
 	"continue-on-error"?: boolean;
 	env?: Record<string, string>;
-	with?: Record<string, string>;
+	with?: Record<string, string | boolean>;
 };
 type Job = {
 	name?: string;
@@ -65,6 +66,7 @@ function properties(): Record<string, string> {
 }
 const csv = (value: string | undefined) =>
 	(value ?? "").split(",").filter((entry) => entry !== "");
+const byText = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const matchesAny = (file: string, globs: string[]) =>
 	globs.some((glob) => minimatch(file, glob, { dot: true }));
 
@@ -92,13 +94,43 @@ describe("SonarCloud scan job (#6266)", () => {
 		const steps = sonar.steps ?? [];
 		expect(steps[0].id).toBe("token");
 		expect(steps[0].env).toEqual({ SONAR_TOKEN: "${{ secrets.SONAR_TOKEN }}" });
-		expect(steps[0].run).toContain("::notice::SONAR_TOKEN is not available");
+		// The whole script, not a fragment: inverting the test (`-n` to `-z`)
+		// would skip every scan that has a token and run every one that has none.
+		expect(steps[0].run).toBe(
+			[
+				'if [ -n "$SONAR_TOKEN" ]; then',
+				'  echo "present=true" >> "$GITHUB_OUTPUT"',
+				"else",
+				'  echo "present=false" >> "$GITHUB_OUTPUT"',
+				'  echo "::notice::SONAR_TOKEN is not available to this run (a fork or Dependabot pull request, or the secret is unset); the SonarCloud scan is skipped."',
+				"fi",
+				"",
+			].join("\n"),
+		);
 		expect(steps[0].if).toBeUndefined();
+		// Only the two report steps are push-only: a pull request scans without
+		// a coverage report.
+		const pushOnly = [
+			"Download the shard coverage reports",
+			"Merge the shard reports",
+		];
 		for (const step of steps.slice(1))
 			expect(step.if, step.name ?? step.uses).toBe(
-				"steps.token.outputs.present == 'true'",
+				pushOnly.includes(step.name ?? "")
+					? "steps.token.outputs.present == 'true' && github.event_name == 'push'"
+					: "steps.token.outputs.present == 'true'",
 			);
 		expect(steps.length).toBeGreaterThan(4);
+	});
+
+	// Recurrence (#6266 F7): the checkout runs beside the token step; a
+	// persisted GITHUB_TOKEN would sit in the workspace the scanner reads.
+	it("checks out without persisting credentials, with full history", () => {
+		const checkout = (sonar.steps ?? []).find((step) =>
+			step.uses?.startsWith("actions/checkout@"),
+		);
+		expect(checkout?.with?.["persist-credentials"]).toBe(false);
+		expect(checkout?.with?.["fetch-depth"]).toBe(0);
 	});
 
 	// Recurrence: a floating tag on a third-party action that sees the token.
@@ -123,11 +155,17 @@ describe("SonarCloud scan job (#6266)", () => {
 		const upload = (shardJob.steps ?? []).find(
 			(step) => step.name === "Upload coverage report",
 		);
-		const dir = run?.env?.PI_LENS_TEST_COVERAGE_DIR;
-		expect(dir).toBe("${{ runner.temp }}/unit-coverage");
-		expect(upload?.with?.path).toBe(`${dir}/lcov.info`);
+		const dir = String(run?.run).match(
+			/--coverage\.reportsDirectory=\{0\}\/(\S+?)'/,
+		)?.[1];
+		expect(dir).toBe("unit-coverage");
+		expect(upload?.with?.path).toBe(
+			"${{ runner.temp }}/unit-coverage/lcov.info",
+		);
 		expect(upload?.["continue-on-error"]).toBe(true);
 		expect(upload?.if).toBe("always()");
+		// A pull request run has no report: silent, not a warning on every run.
+		expect(upload?.with?.["if-no-files-found"]).toBe("ignore");
 		const name = String(upload?.with?.name)
 			.replace("${{ matrix.shard }}", "3")
 			.replace("${{ strategy.job-total }}", "5");
@@ -148,36 +186,114 @@ describe("SonarCloud scan job (#6266)", () => {
 		);
 	});
 
-	// Recurrence: coverage on every vitest start is a cost on runs that read it
-	// nowhere (the hygiene owner re-run, the Windows subset, the mutation and
-	// diff-coverage probes, which pass their own `--coverage.*` flags).
-	it("measures the Run tests step only", () => {
-		const withEnv = (shardJob.steps ?? []).filter(
-			(step) => step.env?.PI_LENS_TEST_COVERAGE_DIR !== undefined,
+	// Recurrence (#6266 round 1, CI run 49825026778): coverage on every shard run
+	// reds required checks. The `PI_LENS_TEST_COVERAGE_DIR` variable it used was
+	// inherited by the vitest runs tests start (22 red), the external source maps
+	// tripped the clean-exit census (62 flagged), and v8 doubled two tests past
+	// their budgets. So the pull request shards keep the plain build and the plain
+	// config; only a push to master takes the coverage config and the inline-map
+	// build, and neither is an environment variable.
+	it("measures on a push to master only, by flag, and builds plain for a pull request", () => {
+		const steps = shardJob.steps ?? [];
+		const run = steps.find((step) => step.name === "Run tests");
+		const coverageFlags =
+			"${{ github.event_name == 'push' && format('--config=vitest.coverage.config.ts --coverage.reportsDirectory={0}/unit-coverage', runner.temp) || '' }}";
+		expect(String(run?.run)).toMatch(
+			/ --outputFile=\$\{\{ runner\.temp \}\}\/vitest-results\.json /,
 		);
-		expect(withEnv.map((step) => step.name)).toEqual(["Run tests"]);
-		expect(resolveShardCoverage({})).toEqual({});
-		const on = resolveShardCoverage({ PI_LENS_TEST_COVERAGE_DIR: "/x" });
-		expect(on.coverage?.reportsDirectory).toBe("/x");
-		expect(on.coverage?.reporter).toEqual(["lcovonly"]);
-		// Recurrence: a `.ts` include measured nothing (vitest.config.ts comment).
-		expect(on.coverage).not.toHaveProperty("include");
+		expect(String(run?.run).endsWith(` ${coverageFlags}`)).toBe(true);
+		// No step puts a coverage setting in the environment a nested vitest reads.
+		const text = readFileSync(
+			resolve(ROOT, ".github/workflows/ci.yml"),
+			"utf8",
+		);
+		expect(text).not.toContain("PI_LENS_TEST_COVERAGE_DIR");
+		const plain = steps.find((step) => step.name === "Build");
+		expect(plain?.run).toBe("npm run build");
+		expect(plain?.if).toBe("github.event_name != 'push'");
+		const inline = steps.find(
+			(step) => step.name === "Build with inline source maps",
+		);
+		expect(inline?.if).toBe("github.event_name == 'push'");
+		// Inline, never external: `.js.map` files sit beside the runner sources
+		// the clean-exit census walks.
+		expect(inline?.run).toBe(
+			"node_modules/.bin/tsc --project tsconfig.mutation.json --sourceMap false --inlineSourceMap",
+		);
+		// The two builds are the only steps keyed on the event; the flags ride
+		// the Run tests command line.
+		expect(
+			steps
+				.filter((step) => String(step.if).includes("'push'"))
+				.map((step) => step.name),
+		).toEqual(["Build", "Build with inline source maps"]);
+	});
+
+	// Recurrence (#6266 F1): the coverage setting reached a nested vitest through
+	// the default config. The default config must carry none, and the coverage
+	// config must add exactly the coverage block on top of it.
+	it("keeps coverage out of the default vitest config", () => {
+		const defaults = (baseConfig as { test?: { coverage?: unknown } }).test;
+		expect(defaults?.coverage).toBeUndefined();
+		const test = (coverageConfig as { test: Record<string, unknown> }).test;
+		const coverage = test.coverage as Record<string, unknown>;
+		expect(coverage.enabled).toBe(true);
+		expect(coverage.provider).toBe("v8");
+		expect(coverage.reporter).toEqual(["lcovonly"]);
+		// Recurrence: a `.ts` include measured nothing (the config's comment).
+		expect(coverage).not.toHaveProperty("include");
+		// Recurrence (#6266 F4): the first shard report held `dist/*.js` and
+		// `package.json` records, which the merge refuses (no `.ts` file backs them).
+		expect(coverage.exclude).toEqual(
+			expect.arrayContaining(["dist/**", "**/*.json"]),
+		);
+		// The report directory is a flag, so a stray local run cannot collide.
+		expect(coverage).not.toHaveProperty("reportsDirectory");
+		// Everything else is the default config: same sharding sequencer.
+		const sequence = (test.sequence ?? {}) as Record<string, unknown>;
+		expect(sequence.sequencer).toBe(
+			(defaults as { sequence?: { sequencer?: unknown } })?.sequence?.sequencer,
+		);
+		expect(sequence.sequencer).toBeDefined();
 	});
 });
 
 describe("sonar-project.properties (#6266)", () => {
-	// Recurrence: two analysis-config homes. Automatic analysis read
-	// .sonarcloud.properties; a CI scan reads sonar-project.properties. Keeping
-	// both lets one drift from the other and says nothing about which is live.
-	it("is the one home: the automatic-analysis file is gone and its keys moved", () => {
-		expect(existsSync(resolve(ROOT, ".sonarcloud.properties"))).toBe(false);
+	// Recurrence (#6266 F11): deleting .sonarcloud.properties before automatic
+	// analysis is switched off dropped sonar.test.inclusions from the live
+	// analysis (two CRITICAL typescript:S5443 on vitest.config.ts, gate D). Until
+	// a maintainer switches it off the two files must agree key for key; the
+	// retirement note in the old file names the step that deletes it.
+	it("keeps the automatic-analysis file in step with its keys until it is retired", () => {
+		const legacy: Record<string, string> = {};
+		for (const line of readFileSync(
+			resolve(ROOT, ".sonarcloud.properties"),
+			"utf8",
+		).split("\n")) {
+			const text = line.trim();
+			if (text === "" || text.startsWith("#")) continue;
+			legacy[text.slice(0, text.indexOf("="))] = text.slice(
+				text.indexOf("=") + 1,
+			);
+		}
 		const keys = properties();
+		for (const [key, value] of Object.entries(legacy))
+			expect(keys[key], key).toBe(value);
+		expect(Object.keys(legacy).sort()).toEqual([
+			"sonar.cpd.exclusions",
+			"sonar.test.inclusions",
+		]);
+		expect(
+			readFileSync(resolve(ROOT, ".sonarcloud.properties"), "utf8"),
+		).toContain("Delete this file in");
 		expect(keys["sonar.test.inclusions"]).toBe("vitest.config.ts");
 		expect(keys["sonar.cpd.exclusions"]).toBe("clients/lsp/spec-contract.ts");
 		expect(keys["sonar.projectKey"]).toBe("apmantza_pi-lens");
 		expect(keys["sonar.organization"]).toBe("apmantza");
 		// The test file is out of main sources, or the scanner indexes it twice.
-		expect(csv(keys["sonar.exclusions"])).toContain("vitest.config.ts");
+		expect(csv(keys["sonar.exclusions"])).toEqual(
+			expect.arrayContaining(["vitest.config.ts", "vitest.coverage.config.ts"]),
+		);
 	});
 
 	// Recurrence (#6266): Sonar counts a source the lcov omits as uncovered, so a
@@ -198,7 +314,7 @@ describe("sonar-project.properties (#6266)", () => {
 			const shippedScripts = dist.include.filter((glob) =>
 				glob.startsWith("scripts/"),
 			);
-			expect(shippedScripts.sort()).toEqual([
+			expect([...shippedScripts].sort(byText)).toEqual([
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/process-scan.mjs",
 				"scripts/lib/skills-predicate.mjs",
@@ -235,9 +351,9 @@ describe("sonar-project.properties (#6266)", () => {
 			}
 			expect(wrong.slice(0, 20)).toEqual([]);
 			// What the shard report leaves out is what the properties exclude.
-			const vitestOut = resolveShardCoverage({
-				PI_LENS_TEST_COVERAGE_DIR: "/x",
-			}).coverage?.exclude;
+			const vitestOut = (
+				coverageConfig as { test: { coverage: { exclude: string[] } } }
+			).test.coverage.exclude;
 			for (const glob of ["tests/**", "scripts/**"]) {
 				expect(vitestOut).toContain(glob);
 				expect(

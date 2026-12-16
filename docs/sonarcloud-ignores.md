@@ -1,8 +1,8 @@
 # SonarCloud rule ignores
 
-SonarCloud analysis runs from CI since #6266: the `SonarCloud scan (advisory)` job of `ci.yml` reads `sonar-project.properties`, which replaced `.sonarcloud.properties`. Automatic analysis read only that file and took only single-value keys, so it could not read `sonar.issue.ignore.multicriteria` (#6253). The CI scan can, but the rule ignores still live in the SonarCloud project settings, which a maintainer enters, and those settings apply to the CI scan. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
+SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253), because that file takes only single-value keys. The rule ignores therefore live in the SonarCloud project settings, which a maintainer enters. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
 
-The properties file overrides a project setting of the same key. It restates `sonar.exclusions` (adding `vitest.config.ts`), so the file's value is the live one. The scan runs only when the repository secret `SONAR_TOKEN` is present; a fork or Dependabot pull request has none and skips it.
+Since #6266 the `SonarCloud scan (advisory)` job of `ci.yml` also scans from CI, reading `sonar-project.properties`. The project settings apply to both routes. SonarCloud refuses the CI scan while automatic analysis is on, so a maintainer switches automatic analysis off (Administration, Analysis Method) and then deletes `.sonarcloud.properties`; until then the two properties files carry the same keys. The scan runs only when the repository secret `SONAR_TOKEN` is present; a fork or Dependabot pull request has none and skips it.
 
 ## Why whole-project ignores
 
@@ -12,7 +12,7 @@ The first choice was a custom quality profile that turns these rules off. SonarC
 
 In SonarCloud, open the project, then **Administration**, then **General Settings**, then **Analysis Scope**, then the **Issues** group. Under **Ignore Issues on Multiple Criteria**, add one row per entry in the tables below. Put the rule key in **Rule Key Pattern** and the path in **File Path Pattern**, both exactly as the tables write them.
 
-Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and the scanner reads it. The rules in the first table stay off for the whole project. S3923 and S7767 stay off in one file each, as the second table shows.
+Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and automatic analysis reads it. The rules in the first table stay off for the whole project. S3923 and S7767 stay off in one file each, as the second table shows.
 
 ## Whole-project ignores
 

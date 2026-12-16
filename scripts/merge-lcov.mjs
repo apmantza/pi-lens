@@ -25,6 +25,13 @@
  * compiled source runs in every shard, so its line, function and branch sets
  * agree.
  *
+ * One real-report quirk is read, not refused: vitest's V8 provider derives a
+ * branch's else count by subtraction, so a real shard report holds negative
+ * `BRDA` counts (945 in one shard, `-1` to `-190`). A branch cannot run fewer
+ * than zero times; the count is read as 0 (not taken), and that is the only
+ * record this merge rewrites. Every other count must be a plain
+ * non-negative integer: `DA:5,` or `DA:0x10,1` is refused, not coerced.
+ *
  * Exit codes: 0 report written, 1 unproven (nothing written), 2 usage.
  */
 
@@ -46,6 +53,12 @@ export const SHARD_REPORT = "lcov.info";
 const MISSING_SAMPLE = 5;
 
 export class LcovError extends Error {}
+
+/** Plain decimal digits only: `Number("")` is 0 and `Number("0x10")` is 16. */
+const uint = (text) => (/^\d+$/.test(text ?? "") ? Number(text) : Number.NaN);
+
+/** Code-unit order, so the report does not depend on the runner's locale. */
+const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
 
 /**
  * @typedef {{
@@ -99,34 +112,36 @@ export function parseLcov(text, label = "lcov") {
 		const { record } = current;
 		if (key === "DA") {
 			const [lineText, hitsText] = body.split(",");
-			const n = Number(lineText);
-			const hits = Number(hitsText);
-			if (!Number.isInteger(n) || !Number.isInteger(hits) || hits < 0)
-				fail(lineNo, `bad DA ${body}`);
+			const n = uint(lineText);
+			const hits = uint(hitsText);
+			if (Number.isNaN(n) || Number.isNaN(hits)) fail(lineNo, `bad DA ${body}`);
 			record.lines.set(n, (record.lines.get(n) ?? 0) + hits);
 		} else if (key === "FN") {
 			const comma = body.indexOf(",");
-			const n = Number(body.slice(0, comma));
+			const n = uint(body.slice(0, comma));
 			const name = body.slice(comma + 1);
-			if (comma < 0 || !Number.isInteger(n) || name === "")
+			if (comma < 0 || Number.isNaN(n) || name === "")
 				fail(lineNo, `bad FN ${body}`);
 			if (!record.functions.has(name))
 				record.functions.set(name, { line: n, hits: 0 });
 		} else if (key === "FNDA") {
 			const comma = body.indexOf(",");
-			const hits = Number(body.slice(0, comma));
+			const hits = uint(body.slice(0, comma));
 			const name = body.slice(comma + 1);
 			const fn = record.functions.get(name);
-			if (comma < 0 || !Number.isInteger(hits) || hits < 0 || !fn)
+			if (comma < 0 || Number.isNaN(hits) || !fn)
 				fail(lineNo, `bad FNDA ${body}`);
 			fn.hits += hits;
 		} else if (key === "BRDA") {
 			const parts = body.split(",");
-			const hits = parts[3] === "-" ? null : Number(parts[3]);
+			// `-` is a branch never reached; `-<digits>` is the V8 provider's
+			// subtraction artifact (header), read as 0.
+			const negative = /^-\d+$/.test(parts[3] ?? "");
+			const hits = parts[3] === "-" ? null : negative ? 0 : uint(parts[3]);
 			if (
 				parts.length !== 4 ||
 				!parts.slice(0, 3).every((part) => /^\d+$/.test(part)) ||
-				(hits !== null && (!Number.isInteger(hits) || hits < 0))
+				(hits !== null && Number.isNaN(hits))
 			)
 				fail(lineNo, `bad BRDA ${body}`);
 			const id = parts.slice(0, 3).join(",");
@@ -186,7 +201,7 @@ export function formatLcov(files) {
 	const out = [];
 	let found = 0;
 	let hit = 0;
-	for (const file of [...files.keys()].sort()) {
+	for (const file of [...files.keys()].sort(byText)) {
 		const { lines, functions, branches } = files.get(file);
 		out.push("TN:", `SF:${file}`);
 		const fns = [...functions].sort((a, b) => a[1].line - b[1].line);
@@ -226,7 +241,7 @@ export function formatLcov(files) {
 export function readShards(shardsDir) {
 	let names;
 	try {
-		names = readdirSync(shardsDir).sort();
+		names = readdirSync(shardsDir).sort(byText);
 	} catch (error) {
 		throw new LcovError(`cannot read ${shardsDir}: ${error.message}`);
 	}

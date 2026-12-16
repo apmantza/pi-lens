@@ -47,12 +47,7 @@ describe("#3753 sharded Unit tests workflow contract", () => {
 		const shard = CI().test;
 		expect(asList(shard.needs)).toEqual([]);
 		expect(step(shard, "Install dependencies").run).toContain("npm install");
-		// #6266: the superset build. Recurrence: a shard built without source maps
-		// reports coverage in compiled `.js` lines, which name no file in the
-		// checkout the SonarCloud scan reads (merge-lcov.mjs refuses the report).
-		expect(step(shard, "Build").run).toBe(
-			"node_modules/.bin/tsc --project tsconfig.mutation.json",
-		);
+		expect(step(shard, "Build").run).toBe("npm run build");
 		const cache = step(shard, "Cache npm cache");
 		expect(cache.with?.key).toContain("hashFiles('package-lock.json')");
 		expect(cache.with?.path).toBe("~/.npm");

@@ -26,7 +26,7 @@ import {
 
 const FIXTURE = resolve(
 	import.meta.dirname,
-	"../fixtures/lcov/vitest-5.1.2-lcovonly.info",
+	"../fixtures/lcov/vitest-5.1.2-ci-shard-4.info",
 );
 
 const record = (
@@ -121,28 +121,70 @@ describe("merge-lcov (#6266)", () => {
 		expect(text).toContain("BRDA:3,0,0,-\nBRF:1\nBRH:0");
 	});
 
-	// Recurrence: the report a real vitest 5.1.2 `lcovonly` writes must parse and
-	// round-trip; a parser fitted to hand-made records would pass these cases and
-	// fail on the first real shard.
-	it("reads a real vitest report and doubles its hits when merged with itself", () => {
+	// Recurrence (#6266 F4): the first version read only hand-made records and a
+	// two-file report, and refused the first real shard (945 negative BRDA
+	// counts). The fixture is 13 records copied unchanged from the Unit shard 4
+	// report of CI run 49825026778: the first 8 source files, in report order, that
+	// hold a negative count, plus the three `dist/` records, `package.json`
+	// and `extension-build-guard.mjs` the unscoped config also reported.
+	describe("a real vitest 5.1.2 shard report", () => {
 		const real = readFileSync(FIXTURE, "utf8");
-		const once = parseLcov(real, "fixture");
-		expect([...once.keys()]).toEqual([
-			"clients/bounded-cache.ts",
-			"clients/env-utils.ts",
-		]);
-		const twice = mergeLcov([once, parseLcov(real, "fixture")]);
-		const sum = (map: typeof once) =>
-			[...map.values()].reduce(
-				(total, file) =>
-					total + [...file.lines.values()].reduce((a, b) => a + b, 0),
-				0,
+		const negativeIds = [...real.matchAll(/^BRDA:(\d+,\d+,\d+),-\d+$/gm)].map(
+			(match) => match[1],
+		);
+		const records = (text: string) =>
+			text.split("end_of_record\n").filter((block) => block.trim() !== "");
+		const withoutDist = records(real)
+			.filter((block) => !/^SF:dist\//m.test(block))
+			.map((block) => `${block}end_of_record\n`)
+			.join("");
+		/** A checkout holding every source the report names but `dist/`. */
+		const checkoutOf = (text: string) =>
+			layout(
+				[...text.matchAll(/^SF:(.*)$/gm)]
+					.map((match) => match[1])
+					.filter((file) => !file.startsWith("dist/")),
 			);
-		expect(sum(twice)).toBe(2 * sum(once));
-		const out = formatLcov(once).text;
-		expect(out).toContain("LF:40\nLH:4");
-		expect(out).toContain("BRF:45\nBRH:8");
-		expect(formatLcov(parseLcov(out)).text).toBe(out);
+
+		it("reads every negative branch count as 0 and sums two copies", () => {
+			expect(negativeIds.length).toBe(17);
+			const once = parseLcov(withoutDist, "fixture");
+			const twice = mergeLcov([once, parseLcov(withoutDist, "fixture")]);
+			const out = formatLcov(twice).text;
+			expect(out).not.toMatch(/^BRDA:.*,-\d+$/m);
+			for (const id of negativeIds)
+				expect(out).toMatch(new RegExp(`^BRDA:${id},0$`, "m"));
+			const sum = (map: typeof once) =>
+				[...map.values()].reduce(
+					(total, file) =>
+						total + [...file.lines.values()].reduce((a, b) => a + b, 0),
+					0,
+				);
+			expect(sum(twice)).toBe(2 * sum(once));
+			// The written report parses back to itself.
+			expect(formatLcov(parseLcov(out)).text).toBe(out);
+		});
+
+		// The exclusion in vitest.coverage.config.ts keeps `dist/` out of the shard
+		// report; this is the proof the merge still refuses one that gets through,
+		// naming the paths (the scanner would drop them and read the files as
+		// uncovered).
+		it("still refuses the `dist/` records the unscoped config reported", () => {
+			checkoutOf(real);
+			expect(() => relativizeToRoot(parseLcov(real, "fixture"), root)).toThrow(
+				/3 report paths name no file in .*: dist\/clients\/bounded-cache\.js, dist\/clients\/env-utils\.js, dist\/clients\/lsp\/server-traits\.js/,
+			);
+		});
+
+		it("writes the one report from a real shard, end to end", () => {
+			checkoutOf(real);
+			shard("unit-coverage-lcov-1-of-1", withoutDist);
+			const out = join(work, "out", "lcov.info");
+			const result = mergeShards({ root, shardsDir: shards, out });
+			expect(result.shards).toBe(1);
+			expect(result.files).toBe(10);
+			expect(readFileSync(out, "utf8")).not.toMatch(/^BRDA:.*,-\d+$/m);
+		});
 	});
 
 	describe("a report the scanner would take silently is refused", () => {
@@ -214,6 +256,24 @@ describe("merge-lcov (#6266)", () => {
 			["a bad BRDA", "SF:a.ts\nBRDA:1,0,1\nend_of_record\n", /bad BRDA/],
 			["an FNDA for no FN", "SF:a.ts\nFNDA:1,f\nend_of_record\n", /bad FNDA/],
 			["an unclosed record", "SF:a.ts\nDA:1,1\n", /not closed/],
+			// Recurrence (#6266 F8, F13): `Number()` read an empty field as 0 and
+			// `0x10` as 16, so a truncated record became a valid uncovered line.
+			["an empty DA line", "SF:a.ts\nDA:,3\nend_of_record\n", /bad DA/],
+			["an empty DA hit count", "SF:a.ts\nDA:5,\nend_of_record\n", /bad DA/],
+			["a negative DA count", "SF:a.ts\nDA:-4,1\nend_of_record\n", /bad DA/],
+			["a hex DA line", "SF:a.ts\nDA:0x10,1\nend_of_record\n", /bad DA/],
+			["an exponent DA line", "SF:a.ts\nDA:1e1,1\nend_of_record\n", /bad DA/],
+			[
+				"an empty BRDA count",
+				"SF:a.ts\nBRDA:1,0,0,\nend_of_record\n",
+				/bad BRDA/,
+			],
+			["an empty FN line", "SF:a.ts\nFN:,f\nend_of_record\n", /bad FN /],
+			[
+				"a negative FNDA count",
+				"SF:a.ts\nFN:1,f\nFNDA:-1,f\nend_of_record\n",
+				/bad FNDA/,
+			],
 			["a line outside a record", "DA:1,1\n", /outside a record/],
 		])("refuses %s", (_name, text, message) => {
 			expect(() => parseLcov(text, "r")).toThrow(message);

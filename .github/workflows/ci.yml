@@ -681,7 +681,7 @@ jobs:
 
       # A superset of `npm run build` that also writes the `.js.map` files the
       # coverage remap needs.
-      - name: Build
+      - name: Build with source maps
         run: node_modules/.bin/tsc --project tsconfig.mutation.json
 
       # A selected test that imports dist/ fails without it (see the shuffled
@@ -857,13 +857,21 @@ jobs:
       - name: Verify ast-grep CLI is on PATH
         run: node_modules/.bin/ast-grep --version
 
-      # #6266: the superset build, `npm run build` plus the `.js.map` files the
-      # shard's coverage report needs to name the `.ts` sources. It leaves the one
-      # checked-in build exception, scripts/download-grammars.js, alone
-      # (tsconfig.mutation.json excludes it). The `Diff coverage (advisory)` job
-      # builds the same way.
+      # #6266: coverage runs on a push to master only (the `Run tests` step), so
+      # a pull request keeps this build, its time and its failure surface as they
+      # were. The push build is the same compile with the source maps inline: the
+      # shard's coverage report needs them to name the `.ts` sources, and
+      # external `.js.map` files would put 590 entries into trees the
+      # clean-exit census walks. tsconfig.mutation.json leaves the one
+      # checked-in build exception, scripts/download-grammars.js, alone; the
+      # flags swap its external map for an inline one.
       - name: Build
-        run: node_modules/.bin/tsc --project tsconfig.mutation.json
+        if: github.event_name != 'push'
+        run: npm run build
+
+      - name: Build with inline source maps
+        if: github.event_name == 'push'
+        run: node_modules/.bin/tsc --project tsconfig.mutation.json --sourceMap false --inlineSourceMap
 
       # #3684: the advisory registry-subset rule reports only in files the PR
       # changed. The checkout is the PR merge commit at depth 1, so fetch the
@@ -941,16 +949,20 @@ jobs:
           # lines at teardown (tests/support/dead-owner-census.ts); empty on
           # every other shard, which turns the census off.
           PI_LENS_DEAD_OWNER_CENSUS_FILE: ${{ matrix.shard == 5 && format('{0}/dead-owner-census.log', runner.temp) || '' }}
-          # #6266: this shard's lcov report for the SonarCloud scan job
-          # (resolveShardCoverage in vitest.config.ts). Set on this step only: the
-          # hygiene owner re-run below and every other vitest start measure nothing.
-          PI_LENS_TEST_COVERAGE_DIR: ${{ runner.temp }}/unit-coverage
+        # #6266: on a push to master only, the run takes vitest.coverage.config.ts,
+        # which turns v8 coverage on, and writes this shard's lcov report for the
+        # SonarCloud scan job. It is a command-line flag, not an environment
+        # variable: the vitest runs some tests start themselves (mutate.mjs,
+        # pi-mock) inherit the environment, and vitest refuses a second process in
+        # one coverage directory. Nothing else is affected: the hygiene owner
+        # re-run below, the Windows subset and the pull request runs measure
+        # nothing.
         # #2042: the wrapper changes nothing about what runs and forwards the
         # child's exit code unchanged. It prints the host's memory low-water
         # mark and a verdict line, so the next `Killed npm test` / exit 137 —
         # which carries no failing assertion and reads as infrastructure noise —
         # arrives with a number attached.
-        run: node scripts/with-memory-watch.mjs -- npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=json --outputFile=${{ runner.temp }}/vitest-results.json
+        run: node scripts/with-memory-watch.mjs -- npm test -- --shard=${{ matrix.shard }}/${{ strategy.job-total }} --reporter=default --reporter=json --outputFile=${{ runner.temp }}/vitest-results.json ${{ github.event_name == 'push' && format('--config=vitest.coverage.config.ts --coverage.reportsDirectory={0}/unit-coverage', runner.temp) || '' }}
 
       # #3753: tmp-fixture-hygiene is the serialized owner that reds on tmp
       # entries any OTHER file leaked during the run. `--shard` hands it to
@@ -1043,11 +1055,14 @@ jobs:
 
       # #6266: the shard's lcov report, named by shard and shard count so the
       # scan job (`sonar-scan`) can tell a missing shard from a re-sharded suite
-      # (scripts/merge-lcov.mjs reads the two numbers off the name). Coverage
-      # plumbing must never red a required shard, so a failed upload is a step
-      # annotation, and a shard with no report (a red run writes none) uploads
-      # nothing. The scan job runs only when every shard passed and reds on a
-      # missing report, so a lost upload is never published as low coverage.
+      # (scripts/merge-lcov.mjs reads the two numbers off the name). Only a push
+      # to master writes one (`Run tests`), so a pull request run finds no file
+      # and uploads nothing, silently: `ignore`, not `warn`. Coverage plumbing
+      # must never red a required shard, so a failed upload is a step
+      # annotation. A push shard with no report (a red run writes none) also
+      # uploads nothing; the scan job runs only when every shard passed and reds
+      # on a missing shard, naming it, so a lost upload is never published as low
+      # coverage.
       - name: Upload coverage report
         if: always()
         continue-on-error: true
@@ -1055,7 +1070,7 @@ jobs:
         with:
           name: unit-coverage-lcov-${{ matrix.shard }}-of-${{ strategy.job-total }}
           path: ${{ runner.temp }}/unit-coverage/lcov.info
-          if-no-files-found: warn
+          if-no-files-found: ignore
           retention-days: 3
 
       # #2042 2026-09-15: the wrapper's console line is a step-crossing summary
@@ -1197,13 +1212,18 @@ jobs:
             --repository "${GITHUB_REPOSITORY}" \
             --run "${GITHUB_RUN_ID}"
 
-  # #6266: SonarCloud analysis runs here, with the Unit shards' coverage, instead
-  # of as SonarCloud's automatic analysis (which cannot import coverage, so the
-  # gate's new-code coverage condition never ran). Advisory by every route
-  # ci-verdict reads: the name suffix, `continue-on-error`, and no entry in CI
-  # gate's `needs`. It needs `test` (every shard green: a failed shard's report
-  # is partial) and never starts on a workflow_dispatch run, which must not
-  # write to SonarCloud (#4053).
+  # #6266: SonarCloud analysis runs here instead of as SonarCloud's automatic
+  # analysis, which cannot import coverage, so the gate's new-code coverage
+  # condition never ran. Advisory by every route ci-verdict reads: the name
+  # suffix, `continue-on-error`, and no entry in CI gate's `needs`. It needs
+  # `test` (every shard green: a failed shard's report is partial) and never
+  # starts on a workflow_dispatch run, which must not write to SonarCloud
+  # (#4053).
+  #
+  # Coverage exists on a push to master only: the shards measure it there and
+  # nowhere else (see `Run tests`). A pull request run scans without a coverage
+  # report; the scanner reads a missing report path as no coverage data, so a
+  # pull request's own coverage condition does not run (#6266 round 2).
   #
   # No token, no scan: a fork pull request and a Dependabot run get no
   # SONAR_TOKEN, and a secret cannot be read in a job-level `if`, so the first
@@ -1252,7 +1272,7 @@ jobs:
           package-manager-cache: false
 
       - name: Download the shard coverage reports
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' && github.event_name == 'push'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: unit-coverage-lcov-*
@@ -1262,7 +1282,7 @@ jobs:
       # (sonar-project.properties; tests/config/sonar-coverage-scope.test.ts pins
       # that the two agree).
       - name: Merge the shard reports
-        if: steps.token.outputs.present == 'true'
+        if: steps.token.outputs.present == 'true' && github.event_name == 'push'
         run: node scripts/merge-lcov.mjs --root . --shards "$RUNNER_TEMP/unit-coverage-shards" --out coverage/lcov.info
 
       - name: SonarCloud scan
