@@ -129,7 +129,7 @@ describe("a runner path keys the file's identity (#4689 batch 7)", () => {
 		// The record the edit's own pipeline wrote, keyed by identity.
 		const runtime = new RuntimeCoordinator();
 		expect(
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				fx.sharedFile,
 				"inline blocker",
 				1,
@@ -174,7 +174,7 @@ describe("a runner path keys the file's identity (#4689 batch 7)", () => {
 		// One record for one file: the late blocker joined the inline one, read
 		// back through the handler that names it.
 		expect(
-			runtime
+			runtime.blockers
 				.getInlineBlockerDiagnostics(spelled)
 				?.map((finding) => finding.runnerId),
 		).toEqual([INLINE_RUNNER_ID, RUNNER_ID]);

@@ -50,7 +50,7 @@ function record(
 	diagnostics: Diagnostic[],
 	sources?: string[],
 ): void {
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		filePath,
 		formatDiagnostics(diagnostics, "blocking").trim(),
 		runtime.nextWriteIndex(),
@@ -74,18 +74,18 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 				diagnostic(filePath, 1, "lsp", "Cannot find name 'setCached'."),
 				diagnostic(filePath, 2, "oxlint", "no-eval is banned"),
 			]);
-			const before = runtime.getInlineBlockersSnapshot()[0];
+			const before = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(before?.sources).toEqual(["lsp", "oxlint"]);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
 					filePath,
 					runtime.nextWriteIndex(),
 					["lsp"],
 				),
 			).toBe(true);
 
-			const after = runtime.getInlineBlockersSnapshot();
+			const after = runtime.blockers.getInlineBlockersSnapshot();
 			expect(after).toHaveLength(1);
 			// The row the language server just disproved is gone…
 			expect(after[0]?.summary).not.toContain("setCached");
@@ -96,7 +96,7 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			expect(after[0]?.lines).toEqual([2]);
 			// A narrowed record is not a resolved file: the oxlint finding still
 			// gates, so turn end must not claim the file was cleared.
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 		} finally {
 			env.cleanup();
 		}
@@ -118,14 +118,14 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
 					filePath,
 					runtime.nextWriteIndex(),
 					["lsp"],
 				),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 		} finally {
 			env.cleanup();
 		}
@@ -139,7 +139,7 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			const runtime = new RuntimeCoordinator();
 			// A legacy/hand-authored record: sources but no diagnostics, so there
 			// is no honest per-source split. It must fail closed, as before.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP — 1 issue(s) must be fixed:",
 				runtime.nextWriteIndex(),
@@ -147,13 +147,13 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
 					filePath,
 					runtime.nextWriteIndex(),
 					["lsp"],
 				),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -170,13 +170,13 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			]);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
 					filePath,
 					runtime.nextWriteIndex(),
 					["lsp"],
 				),
 			).toBe(false);
-			const snapshot = runtime.getInlineBlockersSnapshot();
+			const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]?.sources).toEqual(["ast-grep"]);
 		} finally {
@@ -197,11 +197,13 @@ describe("#4990 gap 1 — a clean verdict retires the source rows it covers", ()
 			]);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(filePath, token, ["lsp"]),
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(filePath, token, [
+					"lsp",
+				]),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				2,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(2);
 		} finally {
 			env.cleanup();
 		}

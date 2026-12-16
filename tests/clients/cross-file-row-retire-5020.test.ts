@@ -55,7 +55,7 @@ function record(
 	filePath: string,
 	diagnostics: Diagnostic[],
 ): void {
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		filePath,
 		formatDiagnostics(diagnostics, "blocking").trim(),
 		runtime.nextWriteIndex(),
@@ -79,14 +79,14 @@ describe("#5020 retireForeignRows", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime, a, [row(a, 1, "yamllint"), row(b, 2, "helm-lint")]);
 
-			const changed = runtime.retireForeignRows(
+			const changed = runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(r) => r.filePath === b,
 				runtime.nextWriteIndex(),
 			);
 
 			expect(changed.map((c) => c.filePath)).toEqual([a]);
-			const [after] = runtime.getInlineBlockersSnapshot();
+			const [after] = runtime.blockers.getInlineBlockersSnapshot();
 			expect(after?.diagnostics?.map((d) => d.tool)).toEqual(["yamllint"]);
 			// The retired row's source and line leave with it, so the next verdict
 			// that covers the rest can retire the rest.
@@ -94,7 +94,7 @@ describe("#5020 retireForeignRows", () => {
 			expect(after?.lines).toEqual([1]);
 			expect(after?.summary).not.toContain("helm-lint finding");
 			// A narrowed record is not a resolved file.
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 		} finally {
 			env.cleanup();
 		}
@@ -108,12 +108,12 @@ describe("#5020 retireForeignRows", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime, a, [row(a, 1, "yamllint")]);
 
-			expect(runtime.retireForeignRows("cited-file-clean", () => true)).toEqual(
-				[],
-			);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				1,
-			);
+			expect(
+				runtime.blockers.retireForeignRows("cited-file-clean", () => true),
+			).toEqual([]);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -147,14 +147,14 @@ describe("#5020 retireForeignRows", () => {
 			} as unknown as Diagnostic;
 			record(runtime, a, [noCite, row(b, 2, "helm-lint")]);
 
-			const changed = runtime.retireForeignRows(
+			const changed = runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(r) => r.filePath === b,
 				runtime.nextWriteIndex(),
 			);
 
 			expect(changed.map((c) => c.filePath)).toEqual([a]);
-			const [after] = runtime.getInlineBlockersSnapshot();
+			const [after] = runtime.blockers.getInlineBlockersSnapshot();
 			expect(after?.diagnostics).toEqual([noCite]);
 			// Read as the record's own, so its line is placed in this file — the
 			// same reading `clients/pipeline.ts` gives such a row when it stamps a
@@ -174,14 +174,14 @@ describe("#5020 retireForeignRows", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime, a, [row(b, 2, "helm-lint")]);
 
-			runtime.retireForeignRows(
+			runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				() => true,
 				runtime.nextWriteIndex(),
 			);
 
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 		} finally {
 			env.cleanup();
 		}
@@ -198,9 +198,13 @@ describe("#5020 retireForeignRows", () => {
 			record(runtime, a, [row(b, 2, "helm-lint")]);
 
 			expect(
-				runtime.retireForeignRows("cited-file-clean", () => true, older),
+				runtime.blockers.retireForeignRows(
+					"cited-file-clean",
+					() => true,
+					older,
+				),
 			).toEqual([]);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -212,17 +216,17 @@ describe("#5020 retireForeignRows", () => {
 			const a = path.join(env.tmpDir, "a.yaml");
 			fs.writeFileSync(a, "a: 1\n");
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				a,
 				"🔴 STOP — 1 issue(s) must be fixed:",
 				runtime.nextWriteIndex(),
 				["helm-lint"],
 			);
 
-			expect(runtime.retireForeignRows("cited-file-clean", () => true)).toEqual(
-				[],
-			);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(
+				runtime.blockers.retireForeignRows("cited-file-clean", () => true),
+			).toEqual([]);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -244,17 +248,19 @@ describe("#5020 retireForeignRowsOfMissingFiles", () => {
 				row(gone, 2, "helm-lint"),
 			]);
 
-			const changed = runtime.retireForeignRowsOfMissingFiles({
+			const changed = runtime.blockers.retireForeignRowsOfMissingFiles({
 				sessionId: undefined,
 			});
 
 			expect(changed.map((c) => c.filePath)).toEqual([a]);
-			const [after] = runtime.getInlineBlockersSnapshot();
+			const [after] = runtime.blockers.getInlineBlockersSnapshot();
 			expect(after?.diagnostics?.map((d) => d.filePath)).toEqual([kept]);
 			// A deletion is not a clean verdict: no "Resolved" claim.
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 			expect(
-				runtime.retireForeignRowsOfMissingFiles({ sessionId: undefined }),
+				runtime.blockers.retireForeignRowsOfMissingFiles({
+					sessionId: undefined,
+				}),
 			).toEqual([]);
 		} finally {
 			env.cleanup();
@@ -274,11 +280,13 @@ describe("#5020 retireForeignRowsOfMissingFiles", () => {
 			record(runtime, a, [row("a.yaml", 1, "helm-lint")]);
 
 			expect(
-				runtime.retireForeignRowsOfMissingFiles({ sessionId: undefined }),
+				runtime.blockers.retireForeignRowsOfMissingFiles({
+					sessionId: undefined,
+				}),
 			).toEqual([]);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -453,13 +461,13 @@ describe("#5020 a missing-file sweep acts on its own session's records", () => {
 			runtime.beginTurn(SECONDARY);
 			changed(path.join(projB, "b.yaml"), projB, SECONDARY);
 			await handleTurnEnd(turnEndDeps(runtime, cacheManager, projB, SECONDARY));
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(1);
 
 			changed(path.join(projA, "a.yaml"), projA, PRIMARY);
 			await handleTurnEnd(turnEndDeps(runtime, cacheManager, projA));
-			expect(runtime.getInlineBlockersSnapshot()).toEqual([]);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
 		} finally {
 			env.cleanup();
 		}
@@ -476,9 +484,9 @@ describe("#5020 a missing-file sweep acts on its own session's records", () => {
 			);
 
 			evaluateGitGuard(runtime, cacheManager, projB, "pi", SECONDARY, COMMIT);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(1);
 
 			const owner = evaluateGitGuard(
 				runtime,
@@ -489,7 +497,7 @@ describe("#5020 a missing-file sweep acts on its own session's records", () => {
 				COMMIT,
 			);
 			expect(owner).toEqual({ block: false });
-			expect(runtime.getInlineBlockersSnapshot()).toEqual([]);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
 			expect(cacheManager.inspectCache("turn-end-findings", projA)).toBe(
 				"missing",
 			);

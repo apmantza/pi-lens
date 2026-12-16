@@ -290,7 +290,13 @@ describe("turn-end demoted blocker (#1944)", () => {
 		// 3 lines now; the record cites 310 and 376.
 		fs.writeFileSync(target, "const a = 1;\nconst b = 2;\nexport { a, b };\n");
 		runtime.bumpFileSeq(target);
-		runtime.recordInlineBlockers(target, summary, 1, ["lsp"], [310, 376]);
+		runtime.blockers.recordInlineBlockers(
+			target,
+			summary,
+			1,
+			["lsp"],
+			[310, 376],
+		);
 		return target;
 	}
 
@@ -358,7 +364,9 @@ describe("turn-end demoted blocker (#1944)", () => {
 				runtime.beginTurn();
 				markTurnModified(cacheManager, target, env.tmpDir, "s-1944-retire");
 				await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, env.tmpDir));
-				survivingAfterTurn.push(runtime.getInlineBlockersSnapshot().length);
+				survivingAfterTurn.push(
+					runtime.blockers.getInlineBlockersSnapshot().length,
+				);
 			}
 
 			// AC2 — served once, then gone. Pre-fix this reads [1,1,1,1,1].
@@ -464,7 +472,7 @@ describe("turn-end demoted blocker (#1944)", () => {
 				`${Array.from({ length: 20 }, (_, i) => `const v${i} = ${i};`).join("\n")}\n`,
 			);
 			runtime.bumpFileSeq(target);
-			runtime.recordInlineBlockers(target, summary, 1, ["lsp"], [12]);
+			runtime.blockers.recordInlineBlockers(target, summary, 1, ["lsp"], [12]);
 			markTurnModified(cacheManager, target, env.tmpDir, "s-3748-live");
 
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, env.tmpDir));
@@ -495,18 +503,24 @@ describe("turn-end demoted blocker (#1944)", () => {
 				"const a = 1;\nconst b = 2;\nexport { a, b };\n",
 			);
 			runtime.bumpFileSeq(target);
-			runtime.recordInlineBlockers(target, BLOCKER_SUMMARY, 1, ["lsp"], [2]);
-			// The drift gate's own demotion, on an IN-BOUNDS cited line.
-			expect(runtime.markInlineBlockerStale(target, "dependency-drift")).toBe(
-				true,
+			runtime.blockers.recordInlineBlockers(
+				target,
+				BLOCKER_SUMMARY,
+				1,
+				["lsp"],
+				[2],
 			);
+			// The drift gate's own demotion, on an IN-BOUNDS cited line.
+			expect(
+				runtime.blockers.markInlineBlockerStale(target, "dependency-drift"),
+			).toBe(true);
 			markTurnModified(cacheManager, target, env.tmpDir, "s-1944-drift");
 
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, env.tmpDir));
 
 			// Still in the store: a re-run CAN confirm line 2, so #1419's
 			// demote-not-drop rule stands for this gate.
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 			expect(retiredCountsPerTurn()).toEqual([0]);
 
 			// It DOES get the body degradation — that half of the rule applies to
@@ -549,7 +563,13 @@ describe("retireDemotedPastEofBlocker guards (#1944)", () => {
 		const runtime = new RuntimeCoordinator();
 		const target = path.join(tmpDir, "guard.ts");
 		fs.writeFileSync(target, "const a = 1;\n");
-		runtime.recordInlineBlockers(target, BLOCKER_SUMMARY, 1, ["lsp"], [310]);
+		runtime.blockers.recordInlineBlockers(
+			target,
+			BLOCKER_SUMMARY,
+			1,
+			["lsp"],
+			[310],
+		);
 		return { runtime, target };
 	}
 
@@ -557,9 +577,13 @@ describe("retireDemotedPastEofBlocker guards (#1944)", () => {
 		const env = setupTestEnvironment("pi-lens-1944-guard-ok-");
 		try {
 			const { runtime, target } = seed(env.tmpDir);
-			expect(runtime.setInlineBlockerPastEofStale(target, true)).toBe(true);
-			expect(runtime.retireDemotedPastEofBlocker(target, [310])).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.setInlineBlockerPastEofStale(target, true)).toBe(
+				true,
+			);
+			expect(runtime.blockers.retireDemotedPastEofBlocker(target, [310])).toBe(
+				true,
+			);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -569,9 +593,11 @@ describe("retireDemotedPastEofBlocker guards (#1944)", () => {
 		const env = setupTestEnvironment("pi-lens-1944-guard-lines-");
 		try {
 			const { runtime, target } = seed(env.tmpDir);
-			runtime.setInlineBlockerPastEofStale(target, true);
-			expect(runtime.retireDemotedPastEofBlocker(target, [])).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			runtime.blockers.setInlineBlockerPastEofStale(target, true);
+			expect(runtime.blockers.retireDemotedPastEofBlocker(target, [])).toBe(
+				false,
+			);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -582,9 +608,13 @@ describe("retireDemotedPastEofBlocker guards (#1944)", () => {
 		try {
 			const { runtime, target } = seed(env.tmpDir);
 			// Never demoted: a LIVE blocker must never be retired by this path.
-			expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBeFalsy();
-			expect(runtime.retireDemotedPastEofBlocker(target, [310])).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.stale,
+			).toBeFalsy();
+			expect(runtime.blockers.retireDemotedPastEofBlocker(target, [310])).toBe(
+				false,
+			);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -594,11 +624,13 @@ describe("retireDemotedPastEofBlocker guards (#1944)", () => {
 		const env = setupTestEnvironment("pi-lens-1944-guard-drift-");
 		try {
 			const { runtime, target } = seed(env.tmpDir);
-			expect(runtime.markInlineBlockerStale(target, "dependency-drift")).toBe(
-				true,
+			expect(
+				runtime.blockers.markInlineBlockerStale(target, "dependency-drift"),
+			).toBe(true);
+			expect(runtime.blockers.retireDemotedPastEofBlocker(target, [310])).toBe(
+				false,
 			);
-			expect(runtime.retireDemotedPastEofBlocker(target, [310])).toBe(false);
-			const survivor = runtime.getInlineBlockersSnapshot()[0];
+			const survivor = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(survivor?.staleReason).toBe("dependency-drift");
 		} finally {
 			env.cleanup();

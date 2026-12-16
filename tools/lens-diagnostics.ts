@@ -882,9 +882,11 @@ export function createLensDiagnosticsTool(
 			// leaves the store and the commit gate before the all-clear reads it.
 			const sessionRuntime = getRuntime?.();
 			if (sessionRuntime) {
-				for (const retired of sessionRuntime.retireInlineBlockersChangedOnDisk({
-					sessionId: ctx.sessionManager?.getSessionId?.(),
-				}).retired) {
+				for (const retired of sessionRuntime.blockers.retireInlineBlockersChangedOnDisk(
+					{
+						sessionId: ctx.sessionManager?.getSessionId?.(),
+					},
+				).retired) {
 					// The write that recorded the blocker persisted it in the
 					// project root's guard record (`turnStateCwd`), which this read's
 					// cwd need not be (PR #5948 review CR3).
@@ -935,7 +937,7 @@ export function createLensDiagnosticsTool(
 					undefined,
 					{ stalePaths: scopedStalePaths, host: ctx.host ?? "pi" },
 					undefined,
-					blockerRecordsFor(getRuntime?.(), {
+					blockerRecordsFor(getRuntime?.()?.blockers, {
 						host: ctx.host ?? "pi",
 						cwd,
 						sessionId: ctx.sessionManager?.getSessionId?.(),
@@ -3273,7 +3275,7 @@ async function formatFullMode(
 				...(extracted.aborted ? ["aborted"] : []),
 			],
 		},
-		blockerRecordsFor(options.runtime, {
+		blockerRecordsFor(options.runtime?.blockers, {
 			host: options.host ?? "pi",
 			cwd,
 			sessionId: options.sessionId,
@@ -3828,16 +3830,16 @@ function uncheckedFilesLine(
  * stays held.
  */
 function blockerRecordsFor(
-	runtime:
+	blockers:
 		| Pick<
-				import("../clients/runtime-coordinator.js").RuntimeCoordinator,
+				import("../clients/blocker-ledger.js").BlockerLedger,
 				"getInlineBlockersSnapshot"
 		  >
 		| undefined,
 	args: { host: LensToolHost; cwd: string; sessionId: string | undefined },
 ): NonNullable<Parameters<typeof formatAllMode>[9]> {
 	const records = (
-		runtime?.getInlineBlockersSnapshot({ sessionId: args.sessionId }) ?? []
+		blockers?.getInlineBlockersSnapshot({ sessionId: args.sessionId }) ?? []
 	).flatMap((held) => {
 		const policy = applyInlineBlockerPolicy(held, args.cwd);
 		if (policy.body === undefined) return [];
@@ -3884,7 +3886,7 @@ async function formatAllMode(
 	},
 	/**
 	 * #5788 review F6: the commit gate's blocker records
-	 * (`RuntimeCoordinator.getInlineBlockersSnapshot`) and the host that words
+	 * (`BlockerLedger.getInlineBlockersSnapshot`) and the host that words
 	 * them. A scan can clear the session cache while a record still holds a
 	 * blocker, so the delivery gate withholds the all-clear over one.
 	 */

@@ -4,7 +4,7 @@
  *
  * Two writers build `InlineBlockerRecord`s: the pipeline's per-edit verdict
  * (`clients/pipeline.ts`) and the collect-later merge
- * (`RuntimeCoordinator.recordDeferredInlineBlockers`, #3814). The deferred
+ * (`BlockerLedger.recordDeferredInlineBlockers`, #3814). The deferred
  * writer once re-derived `lines` without the own-file filter, and a foreign line
  * number retired the whole record at the past-EOF sweep (AGENTS.md shape 24: a
  * second writer that skipped the first writer's normalization). Both writers

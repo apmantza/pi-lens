@@ -6,8 +6,8 @@
   Unknown wrappers and indirect guarded verbs fail closed. Text-consumer
   allowances recurse through command substitutions and execution contexts. A
   substitution's output is read both empty and opaque (shape 61).
-- The commit gate reads two states: the inline-blocker map's latch
-  (`RuntimeCoordinator`), then the persisted `turn-end-findings` record. A
+- The commit gate reads two states: the inline-blocker records
+  (`BlockerLedger`, `runtime.blockers`), then the persisted `turn-end-findings` record. A
   collect-later runner's blocking findings join the map through
   `clients/deferred-runner-blockers.ts`, never a second store: the turn-end
   late-runner lane records them before the blocker replay (so the replay is

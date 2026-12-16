@@ -338,7 +338,7 @@ export function consumeTurnEndFindings(
 	// MCP turn end's, lists none.
 	if (Array.isArray(message.blockerDeliveries))
 		for (const delivery of message.blockerDeliveries)
-			runtime?.recordBlockerDelivery(
+			runtime?.blockers.recordBlockerDelivery(
 				delivery.filePath,
 				delivery.shown,
 				delivery.displayPath,

@@ -200,7 +200,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 		// read's all-clear and the commit gate see them.
 		id: "inline-blocker-own-file-reads",
 		anchor: {
-			file: "clients/runtime-coordinator.ts",
+			file: "clients/blocker-ledger.ts",
 			symbol: "retireInlineBlockersChangedOnDisk",
 		},
 		kind: "marker",

@@ -1,0 +1,42 @@
+{
+	"version": 3,
+	"sessionLanguages": [],
+	"files": [
+		{
+			"filePath": "/repo/overload.ts",
+			"runners": [],
+			"formatters": [],
+			"diagnostics": [
+				{
+					"severity": "error",
+					"semantic": "blocking",
+					"message": "No overload matches this call. Overload 1 of 2 failed.",
+					"line": 1,
+					"col": 1,
+					"tool": "lsp",
+					"uri": "file:///repo/overload.ts#L1:1",
+					"observedAt": 1797438106457
+				}
+			],
+			"allDiagnostics": [
+				{
+					"severity": "error",
+					"semantic": "blocking",
+					"message": "No overload matches this call. Overload 1 of 2 failed.",
+					"line": 1,
+					"col": 1,
+					"tool": "lsp",
+					"uri": "file:///repo/overload.ts#L1:1",
+					"observedAt": 1797438106457
+				}
+			],
+			"diagnosticCounts": {
+				"blocking": 1,
+				"errors": 1,
+				"warnings": 0
+			},
+			"hasFinalDiagnosticsSnapshot": true,
+			"touchedAt": 1797438106457
+		}
+	]
+}

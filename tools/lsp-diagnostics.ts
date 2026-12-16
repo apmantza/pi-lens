@@ -587,7 +587,7 @@ export function createLspDiagnosticsTool(
 	// the same dispatch verdict, and nothing retired it — so pi-lens kept
 	// injecting "Unresolved from this turn" for three more turns after answering
 	// "confirmed clean" for the same file. index.ts injects
-	// `runtime.retireInlineBlockerOnConfirmedClean`. Optional/undefined in tests.
+	// `runtime.blockers.retireInlineBlockerOnConfirmedClean`. Optional/undefined in tests.
 	onConfirmedNoBlockers?: (info: ConfirmedNoBlockersInfo) => void,
 	getService: () => ReturnType<typeof getLSPService> = getLSPService,
 	// #4323: the write-time runner leaves an auxiliary the operator turned off

@@ -794,7 +794,9 @@ describe("secondary language fallback runners", () => {
 			await pendingStore.settlePendingRunnerFindingsForTests();
 
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics(filePath) ?? []).toEqual([]);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(filePath) ?? [],
+			).toEqual([]);
 		} finally {
 			pendingStore.resetPendingRunnerFindings();
 			env.cleanup();

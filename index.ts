@@ -5217,7 +5217,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// fix drops the record and a mark sets `policySuppressed`. Not the
 					// commit-gate latch, which another session's blocker keeps true
 					// (#5254 r1 F1).
-					blockersLive: runtime
+					blockersLive: runtime.blockers
 						.getInlineBlockersSnapshot({ sessionId: readerSessionId })
 						.some((entry) => entry.policySuppressed !== true),
 				},

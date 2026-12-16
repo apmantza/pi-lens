@@ -356,6 +356,10 @@
     "clients/blocker-freshness.ts": [
       "store-freshness"
     ],
+    "clients/blocker-ledger.ts": [
+      "blocker-pending",
+      "store-freshness"
+    ],
     "clients/lsp/workspace-diagnostics-cache.ts": [
       "store-freshness"
     ],

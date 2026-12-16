@@ -232,7 +232,7 @@ function scriptDispatch(verdicts: Record<string, "clean" | "blocker">) {
 }
 
 function inlineSummaries(runtime: RuntimeCoordinator) {
-	return runtime.getInlineBlockersSnapshot().map((r) => ({
+	return runtime.blockers.getInlineBlockersSnapshot().map((r) => ({
 		writeIndex: r.writeIndex,
 		blocker: r.summary.match(/BLOCKER-FROM-v\d/)?.[0],
 	}));

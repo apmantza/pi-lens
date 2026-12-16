@@ -1618,7 +1618,7 @@ function publishInlineVerdict(args: {
 		// confirmed-clean result can be ordered against it instead of racing it.
 		inlineVerdictApplied =
 			writeSession.guardedWrite(filePath, () =>
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					filePath,
 					inlineBlockerSummary,
 					// #3506: the token of the bytes the pipeline analysed.
@@ -1644,7 +1644,8 @@ function publishInlineVerdict(args: {
 		// `clearInlineBlockers` applies with no entry too, so the entry is read
 		// before it.
 		// Optional: a runtime double without the accessor never retires.
-		const hadOwnBlocker = runtime.hasInlineBlocker?.(filePath) ?? false;
+		const hadOwnBlocker =
+			runtime.blockers.hasInlineBlocker?.(filePath) ?? false;
 		// #5834: a newer write of the file (one pi aborted before it analysed,
 		// which reaches no blocker record) outdates this run's clean verdict, so
 		// it retires nothing and the file keeps its blocker. The claim was taken
@@ -1655,7 +1656,7 @@ function publishInlineVerdict(args: {
 				filePath,
 				() =>
 					cascadeWrite.handle.guardedWrite(filePath, () =>
-						runtime.clearInlineBlockers(
+						runtime.blockers.clearInlineBlockers(
 							filePath,
 							result.writeIndex ?? writeIndex,
 							result.orderTurn ?? writeOrderTurn,
@@ -1683,7 +1684,7 @@ function publishInlineVerdict(args: {
 	// #4484 round 3: the anchor follows the record, so it moves only with a
 	// verdict that applied.
 	if (inlineVerdictApplied)
-		runtime.setAnalysisAnchor(filePath, result.analysisAnchor);
+		runtime.blockers.setAnalysisAnchor(filePath, result.analysisAnchor);
 
 	// A superseded verdict must not latch the commit gate either (#3507).
 	if (resultLive) {
@@ -1709,7 +1710,7 @@ function publishInlineVerdict(args: {
 						: [],
 				),
 			);
-			for (const retired of runtime.retireForeignRows(
+			for (const retired of runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(row) =>
 					!isCrossFileBlocker(row, filePath) &&
@@ -1925,9 +1926,10 @@ async function dispatchPipelineAnalysis(args: {
 			modifiedRanges,
 			// #4484 r2: read when the dispatch returns, so a collect-later answer
 			// absorbed meanwhile is part of what the run carries forward.
-			priorInlineBlockers: () => runtime.getInlineBlockerDiagnostics(filePath),
+			priorInlineBlockers: () =>
+				runtime.blockers.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
-			priorAnalysisAnchor: () => runtime.getAnalysisAnchor(filePath),
+			priorAnalysisAnchor: () => runtime.blockers.getAnalysisAnchor(filePath),
 			ownWrite: holdBlockersOverOwnWrite(runtime),
 			telemetry: {
 				model: runtime.telemetryModel,

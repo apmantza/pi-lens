@@ -135,7 +135,7 @@ function editDispatch(
 	const summary = formatDiagnostics(diagnostics, "blocking").trim();
 	const bytes = fs.readFileSync(filePath);
 	if (diagnostics.length > 0) {
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			filePath,
 			summary,
 			runtime.nextWriteIndex(),
@@ -150,7 +150,7 @@ function editDispatch(
 			diagnostics,
 		);
 	} else {
-		runtime.clearInlineBlockers(filePath);
+		runtime.blockers.clearInlineBlockers(filePath);
 	}
 	runtime.updateGitGuardStatus(diagnostics.length > 0, summary, filePath);
 	syncGitGuardRecord(runtime, cacheManager, cwd, filePath);
@@ -452,9 +452,9 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const cacheManager = new CacheManager(false);
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			editDispatch(runtime, cacheManager, cwd, filePath, [diagnostic]);
-			expect(runtime.markInlineBlockerStale(filePath, "dependency-drift")).toBe(
-				true,
-			);
+			expect(
+				runtime.blockers.markInlineBlockerStale(filePath, "dependency-drift"),
+			).toBe(true);
 			registerEdit(cacheManager, cwd, filePath);
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
@@ -635,7 +635,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				blockingDiagnostic(filePath, 1, "alpha is unsafe"),
 			);
 			fs.rmSync(filePath);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			expect(runtime.gitGuardHasBlockers).toBe(false);
 
 			registerEdit(cacheManager, cwd, other);
@@ -729,7 +729,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const runtime = newRuntime();
 			runtime.projectRoot = cwd;
 			const cacheManager = new CacheManager(false);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP L1",
 				1,
@@ -740,13 +740,13 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				undefined,
 				t0,
 			);
-			runtime.applyInlineBlockerPolicyVerdicts([filePath]);
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([filePath]);
 			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(false);
 
 			fs.writeFileSync(filePath, added);
 			fs.utimesSync(filePath, (t0 + 2_000) / 1000, (t0 + 2_000) / 1000);
 			expect(
-				runtime.clearInlineBlockers(filePath, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(filePath, 2, undefined, {
 					authored: false,
 					...stamp(added),
 					blocking: 2,
@@ -755,7 +755,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				}),
 			).toBe(false);
 
-			const record = runtime.getInlineBlockersSnapshot()[0];
+			const record = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(record?.recordedHash).toBe(stamp(added).sha256);
 			expect(record?.policySuppressed).not.toBe(true);
 			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(true);
@@ -936,9 +936,9 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const cacheManager = new CacheManager(false);
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			editDispatch(runtime, cacheManager, cwd, filePath, [diagnostic]);
-			expect(runtime.markInlineBlockerStale(filePath, "dependency-drift")).toBe(
-				true,
-			);
+			expect(
+				runtime.blockers.markInlineBlockerStale(filePath, "dependency-drift"),
+			).toBe(true);
 			markFalsePositive(cwd, diagnostic);
 
 			// A turn that writes nothing at all: the mark-only shape.
@@ -1001,7 +1001,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			// Recorded exactly as `handleToolResult` records it when the pipeline
 			// had no readable content to fingerprint: no `contentBaseline`.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				formatDiagnostics([diagnostic], "blocking").trim(),
 				runtime.nextWriteIndex(),

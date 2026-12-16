@@ -126,10 +126,8 @@ import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { isSubagentSession } from "./subagent-mode.js";
-import type {
-	ResolvedBlockerFile,
-	RuntimeCoordinator,
-} from "./runtime-coordinator.js";
+import type { BlockerLedger, ResolvedBlockerFile } from "./blocker-ledger.js";
+import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
 import { formatRunDurationMs } from "./run-duration.js";
@@ -1224,7 +1222,7 @@ function resyncCommitGateForReadOnlyTurn(args: {
 	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
 	const policySuppressedPaths: string[] = [];
 	const inlinePolicyStart = Date.now();
-	for (const entry of args.runtime.getInlineBlockersSnapshot({
+	for (const entry of args.runtime.blockers.getInlineBlockersSnapshot({
 		sessionId: args.sessionId,
 	})) {
 		const tally = {
@@ -1246,9 +1244,12 @@ function resyncCommitGateForReadOnlyTurn(args: {
 	const guardLatchBefore = args.runtime.gitGuardHasBlockers;
 	// The gate reads the store when it asks (#5999), so the verdicts are all
 	// it needs.
-	args.runtime.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
-		sessionId: args.sessionId,
-	});
+	args.runtime.blockers.applyInlineBlockerPolicyVerdicts(
+		policySuppressedPaths,
+		{
+			sessionId: args.sessionId,
+		},
+	);
 	// The SAME per-turn record the edit turn's pass writes, through the same
 	// summarizer and with the same guard fields: one phase literal carries one
 	// semantic — the turn-end disposition policy pass, on either turn shape — so
@@ -1291,11 +1292,11 @@ function driftAxisOf(
  * advances it.
  */
 function driftCapNote(
-	runtime: Pick<RuntimeCoordinator, "peekInlineBlockerStaleDeliveryCount">,
+	blockers: Pick<BlockerLedger, "peekInlineBlockerStaleDeliveryCount">,
 	bPath: string,
 	axis: "dependency-drift" | "self-drift",
 ): string | undefined {
-	const staleDeliveries = runtime.peekInlineBlockerStaleDeliveryCount(bPath);
+	const staleDeliveries = blockers.peekInlineBlockerStaleDeliveryCount(bPath);
 	return admitBlockerReplay({
 		surface: "turn-end-demoted",
 		axis,
@@ -1572,8 +1573,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const quietSessionId = sessionId ?? runtime.telemetrySessionId;
 		if (
 			pendingRunnerFindingsSize() === 0 &&
-			!runtime.hasResolvedBlockerFiles() &&
-			(runtime.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
+			!runtime.blockers.hasResolvedBlockerFiles() &&
+			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
 		)
@@ -2038,7 +2039,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const observation = settledRunnerObservation(
 			pending,
 			verdict,
-			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 		);
 		// #4484 r2: a settled run of a recorded blocker's own runner that no
 		// longer observes it retires it, before the replay below reads the map.
@@ -2208,7 +2209,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// persists this session's survivors into this cwd, so another session's row
 	// is its own turn end's to retire, against its own cwd (#4921; PR #5033
 	// round 3 F1).
-	runtime.retireForeignRowsOfMissingFiles({ sessionId });
+	runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId });
 
 	// #1641: past-EOF gate. Runs BEFORE the dependency-drift sweep below — a
 	// cheap statSync per cited file is worth paying first so the pricier
@@ -2248,7 +2249,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const retirePastEofOnDelivery =
 		(bPath: string, deadLines: readonly number[], displayPath: string) =>
 		(): void => {
-			if (!runtime.retireDemotedPastEofBlocker(bPath, deadLines)) return;
+			if (!runtime.blockers.retireDemotedPastEofBlocker(bPath, deadLines))
+				return;
 			demotedFindingsRetired += 1;
 			// Bounded by the ledger's own per-kind/subject tally, and the subject
 			// keeps the discriminating identity (which store, which file).
@@ -2265,7 +2267,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			reason: "dependency-drift" | "self-drift",
 		) =>
 		(): void => {
-			const deliveryCount = runtime.incrementInlineBlockerStaleDelivery(bPath);
+			const deliveryCount =
+				runtime.blockers.incrementInlineBlockerStaleDelivery(bPath);
 			// The gate's rule, asked about the delivery just counted.
 			if (
 				admitBlockerReplay({
@@ -2275,7 +2278,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				}).shown !== "retire-note"
 			)
 				return;
-			if (!runtime.retireDemotedDriftBlocker(bPath, reason)) return;
+			if (!runtime.blockers.retireDemotedDriftBlocker(bPath, reason)) return;
 			demotedFindingsRetired += 1;
 			incrementDegradationCount({
 				kind: "demoted-finding-retired",
@@ -2369,7 +2372,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (
 			admitBlockerReplay({
 				surface: "turn-end-replay",
-				fullDeliveries: runtime.peekBlockerFullDeliveryCount(bPath),
+				fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(bPath),
 			}).shown === "collapse"
 		)
 			cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
@@ -2379,7 +2382,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// These were shown inline during write/edit but the agent moved on without resolving them.
 	// #4921: only this turn session's: a concurrent in-process session shares
 	// the coordinator's map, and its blockers are its own turn end's to say.
-	const unresolvedBlockers = runtime.getInlineBlockersSnapshot({ sessionId });
+	const unresolvedBlockers = runtime.blockers.getInlineBlockersSnapshot({
+		sessionId,
+	});
 	/** #3246: one bounded record per TURN for the policy pass, never per finding. */
 	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
 	/**
@@ -2419,7 +2424,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const degraded = degradeDemotedFindingBody(policy.body, { deadLines });
 			// #3813: asked, not retired. The retire runs once the cap has let
 			// this part through (the hold below); a cut part leaves it pending.
-			const retires = runtime.wouldRetireDemotedPastEofBlocker(
+			const retires = runtime.blockers.wouldRetireDemotedPastEofBlocker(
 				bPath,
 				deadLines,
 			);
@@ -2428,7 +2433,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			if (retires) {
 				retirementNote = formatRetirementNote(deadLines);
 			} else if (driftAxis !== undefined) {
-				retirementNote = driftCapNote(runtime, bPath, driftAxis);
+				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
 			const advisoryPart =
 				`${STALE_LINE_MARKER} ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
@@ -2481,7 +2486,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// further down by the writer that already owns it, from the same survivor
 	// set, and that clear reads the gate's view as it stands after this.
 	const guardLatchBefore = runtime.gitGuardHasBlockers;
-	runtime.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
+	runtime.blockers.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
 		sessionId,
 	});
 	if (inlinePolicyEntries.length > 0) {
@@ -6329,7 +6334,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				pruned = true;
 			}
 		}
-		const held = runtime
+		const held = runtime.blockers
 			.getInlineBlockersSnapshot({ sessionId })
 			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
 		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
@@ -6339,7 +6344,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				toRunnerDisplayPath(cwd, held.filePath),
 				{ ...policy, body: policy.body },
 			);
-		} else if (pruned && !runtime.getInlineBlockerDiagnostics?.(filePath)) {
+		} else if (
+			pruned &&
+			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
+		) {
 			prunedReplayPaths.add(filePath);
 		}
 	};
@@ -6979,7 +6987,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const {
 		files: resolvedBlockerFileList,
 		dropped: resolvedBlockerFilesDropped,
-	} = runtime.consumeResolvedBlockerFiles(
+	} = runtime.blockers.consumeResolvedBlockerFiles(
 		(entry) => {
 			if (unresolvedKeys.has(normalizeMapKey(path.resolve(entry.filePath))))
 				return true;

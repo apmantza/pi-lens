@@ -71,7 +71,7 @@ function recordBoth(
 	written: string,
 	rows: Diagnostic[],
 ): void {
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		written,
 		formatDiagnostics(rows, "blocking").trim(),
 		runtime.nextWriteIndex(),
@@ -127,7 +127,7 @@ describe("#5020 the widget row leaves with the gate's", () => {
 			recordBoth(runtime, a, [row(a, 1, "own finding"), row(b, 2)]);
 			expect(getFileDiagnosticSummaries()[0]).toMatchObject({ blocking: 2 });
 
-			runtime.retireForeignRows(
+			runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(r) => r.filePath === b,
 				runtime.nextWriteIndex(),
@@ -141,9 +141,9 @@ describe("#5020 the widget row leaves with the gate's", () => {
 				errors: 1,
 				warnings: 0,
 			});
-			expect(runtime.getInlineBlockersSnapshot()[0]?.diagnostics).toHaveLength(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
+			).toHaveLength(1);
 			expect((getFileDiagnostics(a) ?? []).map((d) => d.message)).toEqual([
 				"own finding",
 			]);
@@ -163,7 +163,7 @@ describe("#5020 the widget row leaves with the gate's", () => {
 		const { env, a, b, runtime } = setup("pi-lens-5020-widget-twin-");
 		try {
 			recordBoth(runtime, a, [row(a, 2), row(b, 2)]);
-			runtime.retireForeignRows(
+			runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(r) => r.filePath === b,
 				runtime.nextWriteIndex(),
@@ -179,7 +179,7 @@ describe("#5020 the widget row leaves with the gate's", () => {
 		try {
 			const c = path.join(env.tmpDir, "c.yaml");
 			recordBoth(runtime, a, [row(b, 2), row(c, 2), row(b, 9)]);
-			runtime.retireForeignRows(
+			runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(r) => r.filePath === b && r.line === 2,
 				runtime.nextWriteIndex(),
@@ -203,14 +203,18 @@ describe("#5020 the widget row leaves with the gate's", () => {
 			recordBoth(runtime, a, [row(b, 2)]);
 			const before = runtime.nextWriteIndex();
 			// Not strictly newer than the record: the gate keeps it.
-			runtime.retireForeignRows("cited-file-clean", () => true, before - 1);
+			runtime.blockers.retireForeignRows(
+				"cited-file-clean",
+				() => true,
+				before - 1,
+			);
 			// The predicate refuses it.
-			runtime.retireForeignRows(
+			runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				() => false,
 				runtime.nextWriteIndex(),
 			);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 			expect(cites(a)).toEqual([b]);
 		} finally {
 			env.cleanup();
@@ -222,13 +226,17 @@ describe("#5020 the widget row leaves with the gate's", () => {
 		try {
 			recordBoth(runtime, a, [row(a, 1, "own finding"), row(b, 2)]);
 			expect(
-				runtime.retireForeignRowsOfMissingFiles({ sessionId: undefined }),
+				runtime.blockers.retireForeignRowsOfMissingFiles({
+					sessionId: undefined,
+				}),
 			).toEqual([]);
 			expect(cites(a)).toEqual([undefined, b]);
 
 			fs.rmSync(b);
 			expect(
-				runtime.retireForeignRowsOfMissingFiles({ sessionId: undefined }),
+				runtime.blockers.retireForeignRowsOfMissingFiles({
+					sessionId: undefined,
+				}),
 			).toHaveLength(1);
 			expect(cites(a)).toEqual([undefined]);
 		} finally {

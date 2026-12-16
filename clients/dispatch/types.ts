@@ -1159,7 +1159,7 @@ export function checkedWholeFile(
  * `inconclusiveSources`. A runner that skipped, broke, is still in flight or
  * answered for part of the file speaks for nothing, which is why this is the
  * evidence a retire of another file's row asks for
- * (`RuntimeCoordinator.retireForeignRows`). A run that failed on findings
+ * (`BlockerLedger.retireForeignRows`). A run that failed on findings
  * speaks only through the caller's own guard: the retire also needs the run to
  * hold no blocker of its own on the file (`stillReported` in
  * `publishInlineVerdict`), so mypy answering `b.py` while reporting `c.py`

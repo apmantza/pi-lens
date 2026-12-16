@@ -105,7 +105,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 				env.tmpDir,
 				"past-eof-session",
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				"🔴 L999 something no longer at this coordinate",
 				1,
@@ -158,7 +158,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 				env.tmpDir,
 				"keep-session",
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				"🔴 L2 a real blocker",
 				1,
@@ -222,7 +222,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 			// file below to re-arm the PAST-EOF gate doesn't also trip the OTHER
 			// gate's own (also correct, but not what this test isolates) drift
 			// check on the file's own mtime moving.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				"🔴 L5 cited past current EOF",
 				1,
@@ -238,7 +238,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 			);
 
 			// #1944: the record was retired by the delivery above.
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 
 			// The file grows back past the cited line, out of band. Re-touch the
 			// turn-modified bookkeeping too: `handleTurnEnd` early-returns (and
@@ -266,7 +266,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 			// No resurrection: the retired verdict does not come back at full
 			// authority just because the coordinates exist again. Only a fresh
 			// dispatch of the file can put a blocker back in the store.
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			const healedContent = readTurnEndContent(cacheManager, env.tmpDir);
 			expect(healedContent).not.toContain("Unresolved from this turn");
 		} finally {
@@ -283,7 +283,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 
 			const target = path.join(env.tmpDir, "composed.ts");
 			fs.writeFileSync(target, "export const a = 1;\nexport const b = 2;\n");
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				"🔴 L2 a real blocker",
 				1,
@@ -292,9 +292,9 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 			);
 			// Simulate the dependency-drift gate having already demoted this
 			// entry this turn — the past-EOF gate must leave it alone.
-			runtime.markInlineBlockerStale(target, "dependency-drift");
+			runtime.blockers.markInlineBlockerStale(target, "dependency-drift");
 
-			const before = runtime.getInlineBlockersSnapshot()[0];
+			const before = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(before.stale).toBe(true);
 			expect(before.staleReason).toBe("dependency-drift");
 
@@ -303,7 +303,7 @@ describe("turn-end past-EOF gate for inline blockers (#1641)", () => {
 			const counts = sweepInlineBlockerPastEof(runtime, env.tmpDir);
 			expect(counts.checked).toBe(0);
 
-			const after = runtime.getInlineBlockersSnapshot()[0];
+			const after = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(after.stale).toBe(true);
 			expect(after.staleReason).toBe("dependency-drift");
 		} finally {

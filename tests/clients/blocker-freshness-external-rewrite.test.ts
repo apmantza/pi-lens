@@ -55,7 +55,7 @@ function recordAllLspWithBaseline(
 ): number {
 	fs.writeFileSync(filePath, before);
 	const content = fs.readFileSync(filePath);
-	const recordedAtMs = runtime.recordInlineBlockers(
+	const recordedAtMs = runtime.blockers.recordInlineBlockers(
 		filePath,
 		summary,
 		1,
@@ -102,7 +102,7 @@ describe("all-LSP own-file freshness via the content axis (#2982 remainder)", ()
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		const entry = runtime.getInlineBlockersSnapshot()[0];
+		const entry = runtime.blockers.getInlineBlockersSnapshot()[0];
 		expect(entry?.stale).toBe(true);
 		expect(entry?.staleReason).toBe("self-drift");
 	});
@@ -126,7 +126,7 @@ describe("all-LSP own-file freshness via the content axis (#2982 remainder)", ()
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(0);
 		expect(counts.kept).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// HIGH F1: an all-LSP baseline must force content confirmation even when mtime
@@ -148,7 +148,7 @@ describe("all-LSP own-file freshness via the content axis (#2982 remainder)", ()
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	// No baseline (the bounded read never landed): the content axis cannot decide,
@@ -160,12 +160,14 @@ describe("all-LSP own-file freshness via the content axis (#2982 remainder)", ()
 		const runtime = new RuntimeCoordinator();
 		fs.writeFileSync(target, "export const a = 1;\n");
 		// No `setInlineBlockerContentBaseline`: the record has no baseline.
-		runtime.recordInlineBlockers(target, "🔴 L1: some issue", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(target, "🔴 L1: some issue", 1, [
+			"lsp",
+		]);
 		// The own file drifted (mtime advanced past the baseline).
 		driftIntoFuture(target);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 });

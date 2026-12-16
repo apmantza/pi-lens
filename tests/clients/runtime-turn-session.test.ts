@@ -1621,7 +1621,7 @@ describe("unresolved inline blocker re-surfacing", () => {
 			"session-A",
 		);
 
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			filePath,
 			"🔴 STOP — 1 issue(s) must be fixed:\n  L1: unused variable 'x'",
 		);
@@ -1660,11 +1660,11 @@ describe("unresolved inline blocker re-surfacing", () => {
 			"session-A",
 		);
 
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			filePath,
 			"🔴 STOP — 1 issue(s) must be fixed:\n  L1: unused",
 		);
-		runtime.clearInlineBlockers(filePath);
+		runtime.blockers.clearInlineBlockers(filePath);
 
 		await handleTurnEnd(
 			makeTurnEndDeps(runtime, cacheManager, { ctxCwd: env.tmpDir }),
@@ -1693,11 +1693,11 @@ describe("unresolved inline blocker re-surfacing", () => {
 			const c = path.join(env.tmpDir, "c.ts");
 			fs.writeFileSync(a, "x\n");
 			fs.writeFileSync(c, "x\n");
-			runtime.recordInlineBlockers(a, "🔴 STOP");
-			runtime.recordInlineBlockers(c, "🔴 STOP 2");
-			const first = runtime.consumeInlineBlockers();
+			runtime.blockers.recordInlineBlockers(a, "🔴 STOP");
+			runtime.blockers.recordInlineBlockers(c, "🔴 STOP 2");
+			const first = runtime.blockers.consumeInlineBlockers();
 			expect(first).toHaveLength(2);
-			const second = runtime.consumeInlineBlockers();
+			const second = runtime.blockers.consumeInlineBlockers();
 			expect(second).toHaveLength(0);
 		} finally {
 			env.cleanup();
@@ -1710,9 +1710,9 @@ describe("unresolved inline blocker re-surfacing", () => {
 			const runtime = new RuntimeCoordinator();
 			const file = path.join(env.tmpDir, "x.ts");
 			fs.writeFileSync(file, "x\n");
-			runtime.recordInlineBlockers(file, "🔴 STOP");
+			runtime.blockers.recordInlineBlockers(file, "🔴 STOP");
 			runtime.beginTurn();
-			const entries = runtime.getInlineBlockersSnapshot();
+			const entries = runtime.blockers.getInlineBlockersSnapshot();
 			expect(entries).toHaveLength(1);
 		} finally {
 			env.cleanup();

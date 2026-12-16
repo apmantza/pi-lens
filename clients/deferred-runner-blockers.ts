@@ -214,7 +214,7 @@ export function recordDeferredRunnerBlockers(
 	const blocking = stampLineHashes(
 		withoutLaneCopies(
 			pending,
-			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 			survivors,
 		).flatMap((d) =>
 			d.semantic === "blocking"
@@ -225,7 +225,7 @@ export function recordDeferredRunnerBlockers(
 		(d) => !d.filePath || pathsEqual(d.filePath, pending.filePath),
 	);
 	if (blocking.length === 0) return 0;
-	const recorded = runtime.recordDeferredInlineBlockers(
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
 		pending.filePath,
 		blocking,
 		{
@@ -386,22 +386,25 @@ export function retireSettledRunnerBlockers(
 		settledRunnerObservation(
 			pending,
 			verdict,
-			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 		);
 	if (!obs.mayRetire) return 0;
 	const bytes = readBytes(pending.filePath);
-	const retired = runtime.retireUnobservedRunnerBlockers(pending.filePath, {
-		runnerId: pending.runnerId,
-		observed: obs.observed,
-		markedAtMs: pending.markedAtMs,
-		sha256: bytes ? hashContentBytes(bytes) : undefined,
-		...(obs.answeredServerIds !== undefined && {
-			answeredServerIds: obs.answeredServerIds,
-		}),
-		...(obs.unconfirmedServerIds !== undefined && {
-			unconfirmedServerIds: obs.unconfirmedServerIds,
-		}),
-	});
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(
+		pending.filePath,
+		{
+			runnerId: pending.runnerId,
+			observed: obs.observed,
+			markedAtMs: pending.markedAtMs,
+			sha256: bytes ? hashContentBytes(bytes) : undefined,
+			...(obs.answeredServerIds !== undefined && {
+				answeredServerIds: obs.answeredServerIds,
+			}),
+			...(obs.unconfirmedServerIds !== undefined && {
+				unconfirmedServerIds: obs.unconfirmedServerIds,
+			}),
+		},
+	);
 	return retired;
 }
 
@@ -467,7 +470,7 @@ export function recordLatePrimaryBlockers(
 		(d) => !d.filePath || pathsEqual(d.filePath, filePath),
 	);
 	if (blocking.length === 0) return 0;
-	const recorded = runtime.recordDeferredInlineBlockers(
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
 		filePath,
 		blocking,
 		{
@@ -543,7 +546,7 @@ export function reconcileLatePrimaryAnswer(
 	// CR: a conclusive current answer reconciles every row this server
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
-	const retired = runtime.retireUnobservedRunnerBlockers(filePath, {
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
 		runnerId: serverId,
 		observed: kept.flatMap((d) =>
 			d.semantic === "blocking"

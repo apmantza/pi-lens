@@ -571,7 +571,7 @@ describe("round 2 (CodeRabbit threads on the widget fold)", () => {
 		);
 		const header = "🔴 STOP — filler blocker";
 		const summary = [header, "x".repeat(900)].join("\n");
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			fillerPath,
 			summary,
 			runtime.nextWriteIndex(),
@@ -614,7 +614,7 @@ describe("round 2 (CodeRabbit threads on the widget fold)", () => {
 			"the warning",
 		]);
 		// The advisory holding the warning was cut by the cap and requeued; clear the filler and drain again.
-		runtime.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
+		runtime.blockers.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
 		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 		expect(
 			summaryOf(filePath)
@@ -1254,7 +1254,7 @@ describe("round 3 state table (F1/F2 and the D4r* threads)", () => {
 			cwd,
 			SESSION_ID,
 		);
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			fillerPath,
 			["🔴 STOP — filler blocker", "x".repeat(900)].join("\n"),
 			runtime.nextWriteIndex(),
@@ -1281,7 +1281,7 @@ describe("round 3 state table (F1/F2 and the D4r* threads)", () => {
 		await settle();
 		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 		expect(summaryOf(filePath)?.hasFinalSnapshot).toBe(true);
-		runtime.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
+		runtime.blockers.clearInlineBlockers(fillerPath, runtime.nextWriteIndex());
 		await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 		expect(summaryOf(filePath)?.hasFinalSnapshot).toBe(true);
 		expect(summaryOf(filePath)?.diagnostics.map((d) => d.message)).toEqual([
