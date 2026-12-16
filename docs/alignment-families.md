@@ -20,29 +20,38 @@ The family name is the text before the first colon in the Family column. Names c
 
 ## Machine-readable start-from rules
 
-Each rule gives path globs and a positive JavaScript regular expression over
-comment-and-string-blanked source. A match must touch an added line.
-Template literal text is blanked, but its substitution expressions are code. References used as aliases or arguments
-match; differently named concepts outside these selectors do not. These are
-start-from rules, not a complete semantic census of each family.
+Each rule gives path globs and, for a family whose globs are broad, a `seam`:
+a JavaScript regular expression over the source with comments blanked. String,
+template and regular-expression text stay visible. A seam match whose span
+touches an added line is a hit unless the whole match fits the rule's `admit`
+expression. A rule with no seam counts every added token, so any code or string
+added to a start-from file touches that family.
+
+The check fails closed. A form it cannot resolve to an admitted literal, such
+as a computed key, an alias, or a renamed member, is a hit. Env tunables reads
+the environment seam: any `PI_LENS` text, and any `process` reference other
+than `process.<member>` or `process.env.<NAME>` with a literal name outside
+`PI_LENS_*`. Known gaps: an env helper called with a name bound on an
+unchanged line, a name built from pieces that never spell `PI_LENS`, and a
+change that only deletes lines.
 
 ```json
 [
-  {"family":"Path globs and their anchors","globs":["clients/file-utils.ts","clients/dispatch/rule-policy.ts","clients/dispatch/runners/yaml-rule-parser.ts","clients/tree-sitter-query-loader.ts"],"needle":"\\b(ignore|ignorePaths|ignores|ignore_paths)\\b"},
-  {"family":"Turn-off and deny keys","globs":["clients/config-core/deny.ts","clients/config-schema.ts","clients/tool-config.ts"],"needle":"\\b(disabled[A-Za-z0-9_]*|enabled|disable|select)\\b"},
-  {"family":"Config tiers and nested owners","globs":["clients/analysis-root.ts","clients/config-core/resolve.ts","clients/config-core/merge.ts"],"needle":"\\b(resolveSessionConfigRoot|mergeConfig|configOwner|merge)\\b"},
-  {"family":"Verdict and coverage wording","globs":["clients/dispatch/dispatcher.ts","clients/dispatch/runners/lsp.ts","tools/lens-diagnostics.ts","tools/lsp-diagnostics.ts"],"needle":"\\b(buildCoverageNotice|unconfirmed|unavailablePrimaries|unavailable)\\b"},
-  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/**/*.ts","clients/mcp/**/*.ts"],"needle":"\\b(path|paths|scope|severity|wait)\\s*:"},
-  {"family":"Closed vocabularies","globs":["clients/config-diagnostic-codes.ts","clients/degradation-ledger.ts","tests/support/session-state-registry.ts"],"needle":"\\b(RUNNER_SKIP_REASONS|PILENS_CFG_[A-Z0-9_]+|DEGRADATION_CODES|kind)\\b"},
-  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"needle":"\\bPI_LENS_[A-Z0-9_]+\\b"},
-  {"family":"One object with different keys","globs":["clients/path-keyed-map.ts","clients/path-utils.ts","clients/finding-identity.ts"],"needle":"\\b(PathKeyedMap|normalizeMapKey|normalizeEphemeralMapKey|findingIdentity)\\b"},
-  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/dispatch/runners/**/*.ts","clients/formatters.ts","clients/effective-config.ts"],"needle":"\\b(has[A-Za-z]+Config|getLinterPolicyForCwd)\\b"}
+  {"family":"Path globs and their anchors","globs":["clients/file-utils.ts","clients/dispatch/rule-policy.ts","clients/dispatch/runners/yaml-rule-parser.ts","clients/tree-sitter-query-loader.ts"]},
+  {"family":"Turn-off and deny keys","globs":["clients/config-core/deny.ts","clients/config-schema.ts","clients/tool-config.ts"]},
+  {"family":"Config tiers and nested owners","globs":["clients/analysis-root.ts","clients/config-core/resolve.ts","clients/config-core/merge.ts"]},
+  {"family":"Verdict and coverage wording","globs":["clients/dispatch/dispatcher.ts","clients/dispatch/runners/lsp.ts","tools/lens-diagnostics.ts","tools/lsp-diagnostics.ts"]},
+  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/**/*.ts","clients/mcp/**/*.ts"]},
+  {"family":"Closed vocabularies","globs":["clients/config-diagnostic-codes.ts","clients/degradation-ledger.ts","tests/support/session-state-registry.ts"]},
+  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"seam":"PI_LENS|(?<![.$/-])\\bprocess\\b(?![-$])(?:\\s*\\??\\.\\s*env\\b)?(?:\\s*(?:\\?\\.)?\\[|\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)?","admit":"process\\s*\\??\\.\\s*(?!env\\b)[A-Za-z_$][\\w$]*|process\\s*\\??\\.\\s*env\\s*\\??\\.\\s*(?!PI_LENS)[A-Za-z_$][\\w$]*"},
+  {"family":"One object with different keys","globs":["clients/path-keyed-map.ts","clients/path-utils.ts","clients/finding-identity.ts"]},
+  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/dispatch/runners/**/*.ts","clients/formatters.ts","clients/effective-config.ts"]}
 ]
 ```
 
 ## What touches means
 
-A change touches a family when it adds or edits a member of that family. Naming a family does not ask for a fix; it tells the reviewer and the alignment routine which meanings this change could move. Moving a member to the meaning its siblings already use still counts as touching it. A change that touches no member writes `none: <reason>`, with a reason of at least 12 characters.
+A change touches a family when it adds or edits a member of that family. Naming a family does not ask for a fix; it tells the reviewer and the alignment routine which meanings this change could move. Moving a member to the meaning its siblings already use still counts as touching it. Adding code or text to a family's start-from file counts too, because the check cannot tell a renamed member from an unrelated line. A change that touches no member writes `none: <reason>`, with a reason of at least 12 characters.
 
 1. **Path globs and their anchors.** Touched when the change adds or edits one of these: `ignore`, `rules.<id>.ignorePaths`, rule-file `ignores` / `ignore_paths`, scanner directory exclusions, any include/exclude list.
 2. **Turn-off and deny keys.** Touched when the change adds or edits one of these: `lsp.disabledServers`, `dispatch.disabledRunners`, `tools.<name>.enabled`, `rules.<id>.disable` / `select`, env kill switches.

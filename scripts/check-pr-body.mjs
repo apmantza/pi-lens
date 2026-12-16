@@ -355,10 +355,11 @@ function blankCommentsAndStrings(source) {
 	return blankJavaScript(source);
 }
 
-function blankJavaScript(source, includeTemplateExpressions = false) {
-	// Alignment examines expressions inside templates, but other consumers
-	// rely on the legacy whole-template masking and string locations.
-	const expressionBraces = includeTemplateExpressions ? [] : null;
+function blankJavaScript(source, commentsOnly = false) {
+	// Alignment blanks comments only and lexes template substitutions as code;
+	// other consumers rely on whole-string masking and string locations.
+	const expressionBraces = commentsOnly ? [] : null;
+	const hide = (char) => (char === "\n" ? "\n" : commentsOnly ? char : " ");
 	let state = "code";
 	let result = "";
 	const strings = [];
@@ -411,13 +412,13 @@ function blankJavaScript(source, includeTemplateExpressions = false) {
 			continue;
 		}
 		if (state === "regex" || state === "regex-class") {
-			result += char === "\n" ? "\n" : " ";
+			result += hide(char);
 			if (char === "\\") {
 				if (next === "\n") {
 					result += "\n";
 					if (expressionBraces) index++;
 				} else {
-					result += " ";
+					result += hide(next ?? " ");
 					index += 1;
 				}
 			} else if (state === "regex" && char === "[") state = "regex-class";
@@ -430,20 +431,20 @@ function blankJavaScript(source, includeTemplateExpressions = false) {
 		}
 		if (expressionBraces && state === "`" && char === "$" && next === "{") {
 			expressionBraces.push(0);
-			result += " {";
+			result += "${";
 			index++;
 			state = "code";
 			previousToken = "{";
 			continue;
 		}
 		if (state !== "code") {
-			result += char === "\n" ? "\n" : " ";
+			result += hide(char);
 			if (char === "\\") {
 				if (next === "\n") {
 					result += "\n";
 					if (expressionBraces) index++;
 				} else {
-					result += " ";
+					result += hide(next ?? " ");
 					index += 1;
 				}
 			} else if (char === state) {
@@ -487,10 +488,10 @@ function blankJavaScript(source, includeTemplateExpressions = false) {
 			index += 1;
 			state = "block-comment";
 		} else if (char === "/" && regexMayStart(previousToken)) {
-			result += " ";
+			result += hide(char);
 			state = "regex";
 		} else if (char === "'" || char === '"' || char === "`") {
-			result += " ";
+			result += hide(char);
 			stringStart = index;
 			stringPrefixEnd = result.length;
 			state = char;
@@ -4912,7 +4913,8 @@ function notesAdmitted(tokens) {
 }
 
 /**
- * Every name in the Family column must have exactly one diff selector.
+ * Every name in the Family column must have exactly one diff selector. A
+ * selector without a seam counts every added token in its globs (#5076).
  */
 export function parseAlignmentRules(source) {
 	const tokens = markdownTokens(source).map(({ token }) => token);
@@ -4950,14 +4952,17 @@ export function parseAlignmentRules(source) {
 			!Array.isArray(rule.globs) ||
 			!rule.globs.length ||
 			rule.globs.some((glob) => typeof glob !== "string" || !glob) ||
-			typeof rule.needle !== "string" ||
-			!rule.needle
+			(rule.seam !== undefined &&
+				(typeof rule.seam !== "string" || !rule.seam)) ||
+			(rule.admit !== undefined &&
+				(typeof rule.admit !== "string" || !rule.admit || !rule.seam))
 		)
 			throw new Error("Invalid alignment rule");
 		return {
 			name: rule.family,
 			globs: rule.globs,
-			needle: new RegExp(rule.needle),
+			seam: new RegExp(rule.seam ?? "[\\w$]+", "g"),
+			admit: rule.admit ? new RegExp(`^(?:${rule.admit})$`) : null,
 		};
 	});
 	if (
@@ -5005,26 +5010,26 @@ function lintAlignmentLine(sweepLines, options = {}) {
 			errors.push(`Alignment: cannot read or verify ${file.post}`);
 			continue;
 		}
-		const blanked = blankJavaScript(source, true).text;
+		const visible = blankJavaScript(source, true).text;
 		for (const rule of applicable) {
 			if (listed.includes(rule.name)) continue;
 			let line = 1;
 			// Consume newlines in source order; a selector may span added and
 			// unchanged lines. Only report the first added line it touches.
-			let newline = blanked.indexOf("\n");
-			for (const match of blanked.matchAll(new RegExp(rule.needle, "g"))) {
+			let newline = visible.indexOf("\n");
+			for (const match of visible.matchAll(rule.seam)) {
 				while (newline !== -1 && newline < match.index) {
 					line++;
-					newline = blanked.indexOf("\n", newline + 1);
+					newline = visible.indexOf("\n", newline + 1);
 				}
 				const end = match.index + match[0].length - 1;
 				let added = file.added.has(line) ? line : undefined;
 				while (newline !== -1 && newline < end) {
 					line++;
-					newline = blanked.indexOf("\n", newline + 1);
+					newline = visible.indexOf("\n", newline + 1);
 					if (added === undefined && file.added.has(line)) added = line;
 				}
-				if (added === undefined) continue;
+				if (added === undefined || rule.admit?.test(match[0])) continue;
 				errors.push(
 					`Alignment: ${rule.name} required by ${file.post}:${added}: ${file.added.get(added)}`,
 				);

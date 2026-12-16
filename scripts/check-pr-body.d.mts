@@ -47,9 +47,12 @@ export declare function lintRefsRemainders(
 	fullBody: string,
 	options?: { title?: string; trackerIssues?: number[] },
 ): string[];
-export declare function parseAlignmentRules(
-	source: string,
-): Array<{ name: string; globs: string[]; needle: RegExp }>;
+export declare function parseAlignmentRules(source: string): Array<{
+	name: string;
+	globs: string[];
+	seam: RegExp;
+	admit: RegExp | null;
+}>;
 export declare function lintClassSweep(
 	body?: string,
 	options?: { diff?: string },

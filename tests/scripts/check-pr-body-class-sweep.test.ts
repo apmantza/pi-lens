@@ -30,11 +30,7 @@ const section = (sweep: string) =>
 // #5076: self-reported none must not hide a new configuration deny key.
 describe("alignment diff truth (#5076)", () => {
 	const catalog = "| # | Family |\n| --- | --- |\n| 1 | Keys: deny keys |\n";
-	const rule = {
-		family: "Keys",
-		globs: ["clients/**/*.ts"],
-		needle: "disabled",
-	};
+	const rule = { family: "Keys", globs: ["clients/**/*.ts"] };
 	const fenced = (value: string) => `${catalog}\n~~~json\n${value}\n~~~\n`;
 	it.each([
 		["no selector block", catalog, /Missing alignment rules/],
@@ -61,8 +57,13 @@ describe("alignment diff truth (#5076)", () => {
 			/Invalid alignment rule/,
 		],
 		[
-			"empty needle",
-			fenced(JSON.stringify([{ ...rule, needle: "" }])),
+			"empty seam",
+			fenced(JSON.stringify([{ ...rule, seam: "" }])),
+			/Invalid alignment rule/,
+		],
+		[
+			"admit without seam",
+			fenced(JSON.stringify([{ ...rule, admit: "x" }])),
 			/Invalid alignment rule/,
 		],
 	] as const)("refuses a catalog with %s", (_label, source, reason) => {
@@ -83,6 +84,114 @@ describe("alignment diff truth (#5076)", () => {
 		});
 		expect(result.errors.join("\n")).toContain("Turn-off and deny keys");
 		expect(result.errors.join("\n")).toContain("clients/config-schema.ts:2");
+	});
+
+	// #5076 review: the gate fails closed. Every added token in a family's
+	// start-from file is a hit; Env tunables admits only resolved env reads.
+	const alignmentErrors = (
+		file: string,
+		added: string[],
+		before: string[] = [],
+		after: string[] = [],
+	) => {
+		const rows = [...before, ...added, ...after];
+		const diff = [
+			`diff --git a/${file} b/${file}`,
+			`@@ -1,${before.length + after.length} +1,${rows.length} @@`,
+			...before.map((row) => ` ${row}`),
+			...added.map((row) => `+${row}`),
+			...after.map((row) => ` ${row}`),
+		].join("\n");
+		return lintPrBody("## Class sweep\nAlignment: none: no alignment changes", {
+			workingTree: true,
+			diff,
+			headFiles: new Map([[file, `${rows.join("\n")}\n`]]),
+		}).errors.filter((error) => error.startsWith("Alignment:"));
+	};
+
+	it.each([
+		[
+			"computed member key",
+			"clients/config-schema.ts",
+			[
+				'const key = ["dis", "abled"].join("");',
+				"const config = { [key]: true };",
+			],
+			"Turn-off and deny keys",
+		],
+		[
+			"renamed member",
+			"clients/config-schema.ts",
+			["const config = { turnedOffService: true };"],
+			"Turn-off and deny keys",
+		],
+		[
+			"env alias",
+			"clients/example.ts",
+			["const env = process.env;"],
+			"Env tunables",
+		],
+		[
+			"env helper call",
+			"clients/example.ts",
+			['const ms = positiveIntEnv("PI_LENS_NEW_MS", 5);'],
+			"Env tunables",
+		],
+		[
+			"env name through a binding",
+			"clients/example.ts",
+			['const NAME = "PI_LENS_NEW_MS";'],
+			"Env tunables",
+		],
+		[
+			"env computed member key",
+			"clients/example.ts",
+			["const raw = process.env[name];"],
+			"Env tunables",
+		],
+		[
+			"process computed member key",
+			"clients/example.ts",
+			['const raw = process["env"].HOME;'],
+			"Env tunables",
+		],
+		[
+			"destructured env",
+			"clients/example.ts",
+			["const { env } = process;"],
+			"Env tunables",
+		],
+		[
+			"env module import",
+			"clients/example.ts",
+			['import { env } from "node:process";'],
+			"Env tunables",
+		],
+	])("refuses none for an unresolved %s", (_label, file, added, family) => {
+		expect(alignmentErrors(file, added).join("\n")).toContain(
+			`${family} required by ${file}:1`,
+		);
+	});
+
+	it.each([
+		[
+			"a literal env read",
+			"clients/example.ts",
+			"const home = process.env.HOME;",
+		],
+		[
+			"a process member",
+			"clients/example.ts",
+			'const win = process.platform === "win32";',
+		],
+		["unrelated code", "clients/example.ts", "const total = a + b;"],
+		[
+			"a comment in a start-from file",
+			"clients/config-core/deny.ts",
+			"// disabledServers note",
+		],
+	])("admits %s", (_label, file, added) => {
+		expect(alignmentErrors(file, [added])).toEqual([]);
 	});
 
 	it.each([
@@ -118,8 +227,8 @@ describe("alignment diff truth (#5076)", () => {
 		],
 		[
 			"Env tunables",
-			"clients/agent-nudge.ts",
-			'\t\t_enabledCache = process.env.PI_LENS_AGENT_NUDGE !== "0";',
+			"clients/env-utils.ts",
+			'\tagentNudgeEnabled ??= process.env.PI_LENS_AGENT_NUDGE !== "0";',
 		],
 		[
 			"One object with different keys",
@@ -148,29 +257,19 @@ describe("alignment diff truth (#5076)", () => {
 	});
 
 	it.each([
-		["  : string;", true],
-		["  other: number;", false],
+		["\t.env[name];", true],
+		["\t.env.HOME;", false],
 	] as const)(
-		"checks whether an added line completes a selector: %s",
-		(added, completesSelector) => {
-			const file = "tools/example.ts";
-			const context = completesSelector
-				? ["interface Options {", "  path", "}"]
-				: ["interface Options {", "  path: string;", "}"];
-			const source = [...context.slice(0, 2), added, context[2]].join("\n");
-			const diff = [
-				`diff --git a/${file} b/${file}`,
-				"@@ -1,3 +1,4 @@",
-				...context.slice(0, 2).map((row) => ` ${row}`),
-				`+${added}`,
-				` ${context[2]}`,
-			].join("\n");
-			const result = lintPrBody(
-				"## Class sweep\nAlignment: none: no alignment changes",
-				{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
-			).errors.join("\n");
-			const required = `Tool parameter shapes across pi tools and MCP tools required by ${file}:3`;
-			expect(result.includes(required)).toBe(completesSelector);
+		"reads an env chain that spans an unchanged line: %s",
+		(added, required) => {
+			const errors = alignmentErrors(
+				"clients/example.ts",
+				[added],
+				["const raw = process"],
+			).join("\n");
+			expect(
+				errors.includes("Env tunables required by clients/example.ts:2"),
+			).toBe(required);
 		},
 	);
 
@@ -183,7 +282,7 @@ describe("alignment diff truth (#5076)", () => {
 		],
 		[
 			"object and quoted brace",
-			"const label = `Mode: ${({ brace: \"}\", value: process.env.PI_LENS_DEMO }).value}`;",
+			'const label = `Mode: ${({ brace: "}", value: process.env.PI_LENS_DEMO }).value}`;',
 			true,
 		],
 		[
@@ -191,9 +290,10 @@ describe("alignment diff truth (#5076)", () => {
 			"const label = `Mode: ${ /* } */ process.env.PI_LENS_DEMO }`;",
 			true,
 		],
-		["nested text", "const label = `Mode: ${`PI_LENS_DEMO`}`;", false],
-		["plain text", "const label = `PI_LENS_DEMO`;", false],
-		["quoted text", "const label = `Mode: ${\"PI_LENS_DEMO\"}`;", false],
+		["nested text", "const label = `Mode: ${`PI_LENS_DEMO`}`;", true],
+		["plain text", "const label = `PI_LENS_DEMO`;", true],
+		["quoted text", 'const label = `Mode: ${"PI_LENS_DEMO"}`;', true],
+		["no env text", "const label = `Mode: ${mode}`;", false],
 		[
 			"comment text",
 			"const label = `Mode: ${ /* PI_LENS_DEMO */ mode }`;",
@@ -202,12 +302,12 @@ describe("alignment diff truth (#5076)", () => {
 		[
 			"escaped interpolation",
 			"const label = `Mode: \\${process.env.PI_LENS_DEMO}`;",
-			false,
+			true,
 		],
 		[
 			"regexp text",
 			"const label = `Mode: ${/PI_LENS_DEMO/.test(mode)}`;",
-			false,
+			true,
 		],
 		[
 			"multiple substitutions",
@@ -293,14 +393,14 @@ describe("alignment diff truth (#5076)", () => {
 	);
 
 	it("ignores an existing matching line when another line is added", () => {
-		const file = "clients/config-schema.ts";
-		const source = "const disabledServers = [];\nconst unrelated = 1;\n";
-		const diff = `diff --git a/${file} b/${file}\n@@ -1 +1,2 @@\n const disabledServers = [];\n+const unrelated = 1;\n`;
+		const file = "clients/example.ts";
+		const source = "const raw = process.env[name];\nconst unrelated = 1;\n";
+		const diff = `diff --git a/${file} b/${file}\n@@ -1 +1,2 @@\n const raw = process.env[name];\n+const unrelated = 1;\n`;
 		const errors = lintPrBody(
 			"## Class sweep\nAlignment: none: no alignment changes",
 			{ workingTree: true, diff, headFiles: new Map([[file, source]]) },
 		).errors.join("\n");
-		expect(errors).not.toContain("Turn-off and deny keys required");
+		expect(errors).not.toContain("Env tunables required");
 	});
 
 	it.each([
@@ -320,21 +420,15 @@ describe("alignment diff truth (#5076)", () => {
 	});
 
 	it.each([
-		["unrelated code", "const unrelated = 1;"],
-		["comment", "/*\ndisabledServers\n*/"],
-		["string", "const text = `\ndisabledServers\n`;"],
-	])("ignores %s", (_label, source) => {
-		const file = "clients/config-core/deny.ts";
-		const added = source
-			.split("\n")
-			.map((line) => `+${line}`)
-			.join("\n");
-		const diff = `diff --git a/${file} b/${file}\n@@ -0,0 +1,3 @@\n${added}\n`;
-		const errors = lintPrBody(
-			"## Class sweep\nAlignment: none: no alignment changes",
-			{ workingTree: true, diff, headFiles: new Map([[file, `${source}\n`]]) },
-		).errors.join("\n");
-		expect(errors).not.toContain("Turn-off and deny keys required");
+		["unrelated code", "const unrelated = 1;", true],
+		["comment", "/*\ndisabledServers\n*/", false],
+		["string", "const text = `\nturned off\n`;", true],
+	] as const)("counts %s in a start-from file", (_label, source, required) => {
+		const errors = alignmentErrors(
+			"clients/config-core/deny.ts",
+			source.split("\n"),
+		).join("\n");
+		expect(errors.includes("Turn-off and deny keys required")).toBe(required);
 	});
 });
 
