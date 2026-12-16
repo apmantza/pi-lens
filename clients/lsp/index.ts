@@ -4420,15 +4420,7 @@ export class LSPService {
 				// #4503: the tracker's own `holdsDocument` answers this same question
 				// (wired once, where the tracker is built), so the pass does not repeat
 				// the wiring here.
-				onChangedOnDisk: (filePaths) => {
-					void this.publishDriftHeartbeat(filePaths).catch((cause: unknown) =>
-						recordDegradationOnce({
-							kind: "disk-change-heartbeat-publish-failed",
-							subject: "drift-heartbeat",
-							reason: `a drift pass found ${filePaths.length} document(s) changed on disk and could not publish them, so the diagnostics cache was not told: ${cause instanceof Error ? cause.message : String(cause)}`,
-						}),
-					);
-				},
+				onChangedOnDisk: (filePaths) => this.publishDriftHeartbeat(filePaths),
 				onDrift: (event) => {
 					// A clean re-stamp, a deleted file and a closed document are all
 					// normal bookkeeping, not degradations. Only a real resync — or a
@@ -4487,6 +4479,12 @@ export class LSPService {
 	 * (`ensureDiskChangeSubscribers`) for the pi host and the MCP host alike,
 	 * and a pass that runs before any other detector still reaches the cache.
 	 * No runtime: the service holds none, so the publish allocates no sequence.
+	 *
+	 * The pass awaits this, so a caller that awaits the sweep before it reads
+	 * (the MCP route's forced full pass) reads a cache that already refused the
+	 * stale entries. It never rejects: a publish that fails costs the cache its
+	 * refusal, never the pass its result (a HEAD move's drift answer awaits the
+	 * same pass), and is recorded once.
 	 */
 	private async publishDriftHeartbeat(
 		filePaths: readonly string[],
@@ -4500,16 +4498,24 @@ export class LSPService {
 				byRoot.set(client.root, paths);
 			}
 		}
-		const { ensureDiskChangeSubscribers } =
-			await import("../disk-change-subscribers.js");
-		ensureDiskChangeSubscribers();
-		for (const [root, paths] of byRoot)
-			await publishDiskChangeChunked({
-				root,
-				origin: "drift-heartbeat",
-				kind: "observed",
-				paths: [...paths],
+		try {
+			const { ensureDiskChangeSubscribers } =
+				await import("../disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			for (const [root, paths] of byRoot)
+				await publishDiskChangeChunked({
+					root,
+					origin: "drift-heartbeat",
+					kind: "observed",
+					paths: [...paths],
+				});
+		} catch (cause) {
+			recordDegradationOnce({
+				kind: "disk-change-heartbeat-publish-failed",
+				subject: "drift-heartbeat",
+				reason: `a drift pass found ${filePaths.length} document(s) changed on disk and could not publish them, so the diagnostics cache was not told: ${cause instanceof Error ? cause.message : String(cause)}`,
 			});
+		}
 	}
 
 	/** #1783: tracked drift-record count. Test seam for the reset conformance. */

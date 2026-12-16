@@ -72,12 +72,15 @@ function makeClient(
 	openDocuments: Set<string>,
 	behaviour: {
 		onOpen?: (filePath: string, content: string) => Promise<void> | void;
+		/** The client's project root, as a launched client carries it. */
+		root?: string;
 	} = {},
 	serverId = "typescript",
 ) {
 	const received: string[] = [];
 	return {
 		received,
+		root: behaviour.root,
 		serverId,
 		isAlive: () => true,
 		shutdown: vi.fn(async () => {}),
@@ -140,7 +143,7 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 		const openDocuments = new Set<string>();
-		const client = makeClient(openDocuments);
+		const client = makeClient(openDocuments, { root: dir });
 		getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
 		loadReverseDependencyIndexFromSnapshot.mockReturnValue(null);
 		getReverseDepsFromIndex.mockReturnValue([]);
@@ -1085,5 +1088,189 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const next = await service.sweepDocumentDrift({ force: true });
 		expect(next?.resynced).toBe(1);
 		expect(client.received).toHaveLength(before + 5);
+	});
+
+	// #4535 D5: the drift heartbeat publishes what it healed. Recurrence:
+	// `drift-heartbeat` was a declared origin and the consumer census marked the
+	// diagnostics cache `subscriber` for it, but no production code published
+	// it. The census checks registration against the row and the cell's own
+	// test published by hand, so a held document rewritten outside pi was
+	// healed on its server while every cached entry depending on it kept
+	// serving. The consumer below is the real diagnostics-cache clock.
+	describe("the drift heartbeat's disk-change publish (#4535 D5)", () => {
+		type Seen = { root: string; paths: unknown; kind: string };
+		const unsubscribe: Array<() => void> = [];
+
+		afterEach(() => {
+			for (const stop of unsubscribe.splice(0)) stop();
+		});
+
+		async function heartbeat() {
+			const session =
+				await import("../../../clients/lsp/workspace-diagnostics-session.js");
+			const disk = await import("../../../clients/disk-changes.js");
+			const ledger = await import("../../../clients/degradation-ledger.js");
+			session.resetWorkspaceDiagnosticsCacheSession();
+			ledger.resetDegradationLedger();
+			const seen: Seen[] = [];
+			unsubscribe.push(
+				disk.subscribeDiskChange(
+					"test-heartbeat-observer",
+					(change) => {
+						seen.push({
+							root: change.root,
+							paths: change.paths,
+							kind: change.kind,
+						});
+					},
+					["drift-heartbeat"],
+				),
+			);
+			/** When the cache last refused entries depending on `file` under `dir`. */
+			const refusedAt = () =>
+				session.workspaceFileCreatedAtFor(
+					() => false,
+					(root) => root === normalizeMapKey(dir),
+					(creation) => creation.path === normalizeMapKey(file),
+				);
+			return { seen, refusedAt, ledger };
+		}
+
+		it("refuses the diagnostics-cache entries depending on a held document rewritten outside pi", async () => {
+			const { service, client } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk();
+			expect(refusedAt()).toBe(0);
+			const before = Date.now();
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+
+			expect(pass?.resynced).toBe(1);
+			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			// Awaited inside the pass: a caller that awaits the sweep reads a
+			// cache that already refused the entry.
+			expect(refusedAt()).toBeGreaterThanOrEqual(before);
+			expect(seen).toEqual([
+				{
+					root: normalizeMapKey(dir),
+					paths: [normalizeMapKey(file)],
+					kind: "observed",
+				},
+			]);
+		});
+
+		it("publishes nothing for a touch that left the bytes as the server holds them", async () => {
+			const { service } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			const future = new Date(Date.now() + 5_000);
+			await fs.utimes(file, future, future);
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+
+			expect(pass?.unchanged).toBe(1);
+			expect(seen).toEqual([]);
+			expect(refusedAt()).toBe(0);
+		});
+
+		it("does not republish a target another detector queued and published", async () => {
+			// The queued path is the HEAD look's and the bash path's: their own
+			// publish already told every subscriber.
+			const { service, client } = await primeService();
+			const { seen } = await heartbeat();
+			const original = await fs.stat(file);
+			await fs.writeFile(file, SAME_LENGTH_EDIT, "utf-8");
+			await fs.utimes(file, original.atime, original.mtime);
+
+			await service.resyncGitChangedFiles([file]);
+
+			expect(client.received).toEqual([ORIGINAL, SAME_LENGTH_EDIT]);
+			expect(seen).toEqual([]);
+		});
+
+		it("publishes once for a pass two callers joined", async () => {
+			const { service } = await primeService();
+			const { seen } = await heartbeat();
+			await bulkEditOnDisk();
+
+			await Promise.all([
+				service.sweepDocumentDrift({ force: true }),
+				service.sweepDocumentDrift({ force: true }),
+			]);
+
+			expect(seen).toHaveLength(1);
+		});
+
+		it("publishes under the root of the client holding the document and no other", async () => {
+			// Two live clients, one per root. A root whose client never opened the
+			// document names no entry that depends on its bytes.
+			const otherDir = await fs.mkdtemp(
+				path.join(os.tmpdir(), "pi-lens-drift-b-"),
+			);
+			try {
+				const otherFile = path.join(otherDir, "other.ts");
+				await fs.writeFile(otherFile, ORIGINAL, "utf-8");
+				const { service, client } = await primeService();
+				const other = makeClient(new Set<string>(), { root: otherDir });
+				getServersForFileWithConfig.mockImplementation((filePath: string) => [
+					makeServer(filePath.startsWith(otherDir) ? otherDir : dir),
+				]);
+				createLSPClient.mockResolvedValue(other);
+				await service.touchFile(otherFile, ORIGINAL, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+				expect(other.received).toEqual([ORIGINAL]);
+				const { seen } = await heartbeat();
+				await bulkEditOnDisk();
+
+				await service.sweepDocumentDrift({ force: true });
+
+				expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+				expect(seen.map((change) => change.root)).toEqual([
+					normalizeMapKey(dir),
+				]);
+			} finally {
+				await fs.rm(otherDir, { recursive: true, force: true });
+			}
+		});
+
+		it("records one bounded row when the publish fails, and keeps the pass's own heal", async () => {
+			// A registry cell another build left under the same version but with
+			// another shape: adoptable, so registration and fan-out throw on it.
+			const singletons = await import("../../../clients/process-singletons.js");
+			const { service, client } = await primeService();
+			const { refusedAt, ledger } = await heartbeat();
+			singletons._seedProcessSingletonCellForTests("disk-changes.subscribers", {
+				schema: "pi-lens.process-singletons",
+				version: 1,
+				value: {},
+			});
+			try {
+				await bulkEditOnDisk();
+
+				const pass = await service.sweepDocumentDrift({ force: true });
+
+				expect(pass?.resynced).toBe(1);
+				expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+				expect(
+					ledger
+						.getDegradationSummary()
+						.filter(
+							(group) => group.kind === "disk-change-heartbeat-publish-failed",
+						),
+				).toHaveLength(1);
+				expect(refusedAt()).toBe(0);
+			} finally {
+				singletons._seedProcessSingletonCellForTests(
+					"disk-changes.subscribers",
+					{
+						schema: "pi-lens.process-singletons",
+						version: 1,
+						value: new Map(),
+					},
+				);
+			}
+		});
 	});
 });

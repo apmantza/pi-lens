@@ -279,9 +279,11 @@ export interface DriftSweepDeps {
 	 * documents the stat backstop read and found changed (`resynced` or
 	 * `failed`: the bytes moved either way). Never with a queued target: the
 	 * detector that queued it already published its change. Not called when
-	 * the pass found none.
+	 * the pass found none. The pass awaits it before it settles, so every
+	 * caller of the pass, joined ones included, sees its effect; it must not
+	 * reject.
 	 */
-	onChangedOnDisk?(filePaths: readonly string[]): void;
+	onChangedOnDisk?(filePaths: readonly string[]): Promise<void> | void;
 	now?(): number;
 	stat?(filePath: string): Promise<{ size: number; mtimeMs: number }>;
 	read?(filePath: string): Promise<string>;
@@ -786,7 +788,7 @@ export class DocumentDriftTracker {
 			});
 		}
 
-		if (changedOnDisk.length > 0) deps.onChangedOnDisk?.(changedOnDisk);
+		if (changedOnDisk.length > 0) await deps.onChangedOnDisk?.(changedOnDisk);
 		return {
 			checked: batch.length,
 			candidates,
