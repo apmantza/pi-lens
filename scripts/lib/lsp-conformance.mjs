@@ -34,7 +34,7 @@ export const CELLS = [
 ];
 
 /** Bump when a classifier or a sequence changes, so a diff can tell. */
-export const MATRIX_SCHEMA = 1;
+export const MATRIX_SCHEMA = 2;
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
@@ -174,13 +174,16 @@ function syncKind(capabilities) {
 /**
  * INITIALIZE_RAW: did the server answer `initialize` with capabilities, and
  * what did it announce. `yes` with the raw record; `no` when the reply carried
- * none or an error; `inconclusive` when no reply is in the log.
+ * an error or no capabilities object (`InitializeResult.capabilities` is
+ * required; `{}` is a valid empty one); `inconclusive` when no reply is in
+ * the log.
  */
 export function classifyInitializeRaw(rows) {
 	const reply = initializeReply(rows);
 	if (!reply)
 		return { cell: "inconclusive", raw: { reason: "no initialize reply" } };
-	if (!reply.result) {
+	const announced = reply.result?.capabilities;
+	if (!announced || typeof announced !== "object" || Array.isArray(announced)) {
 		return {
 			cell: "no",
 			raw: { reason: "reply without capabilities", errorCode: reply.errorCode },
@@ -208,12 +211,15 @@ export function classifyInitializeRaw(rows) {
 
 /**
  * The document sends on `uri` and the publishes on `uri` that arrived after
- * each one and before the next: one window per send.
+ * each one and before the next: one window per send. The last window runs
+ * to the didClose (the driver drains before it); a publish after the close
+ * answers no send, so none is kept.
  */
 export function sendWindows(rows, uri) {
 	const windows = [];
 	for (const row of rows) {
 		if (row.uri !== uri) continue;
+		if (row.dir === "send" && row.method === "textDocument/didClose") break;
 		if (row.dir === "send" && DOC_SENDS.has(row.method)) {
 			windows.push({
 				method: row.method,
@@ -245,13 +251,19 @@ function pushPrerequisite(windows, rows, capabilities) {
 }
 
 /**
- * PUBLISH_VERSION: every publish carries the version of the content it
- * answers. Per window the last publish is the server's answer to that send;
- * it conforms when it carries the sent version.
+ * PUBLISH_VERSION. The 3.18 text makes the field optional ("Optionally, the
+ * version number of the document the diagnostics are published for"), so a
+ * server that never sends it conforms (`shape: absent`, cell `yes`). A sent
+ * version names the document the set was computed for, so two shapes depart:
+ * `mixed` (some publishes carry a version, some do not) and `lagging`.
  *
- * `shape` names the departure: `absent` (no publish carries a version),
- * `mixed` (some do), `lagging` (versioned, but some window's answer carries an
- * older version, the #6222 FSAC `v1 []` for v2 bytes).
+ * A send is `lagging` when the last publish in its window carries an older
+ * version and no publish stamped with the sent version arrives later in the
+ * capture (the #6222 FSAC `v1 []` after v2 bytes, never followed by a `v2`).
+ * Arrival order alone is not the verdict: a slow server whose v1 answer lands
+ * after the v2 send, and whose v2 answer lands later still, conforms. A send
+ * whose window is empty is FIRST_PUBLISH's or REPUBLISH_ON_CHANGE's question,
+ * not this rule's.
  */
 export function classifyPublishVersion(rows, { uri, capabilities }) {
 	const windows = sendWindows(rows, uri);
@@ -262,7 +274,8 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 	const answered = windows.filter((w) => w.publishes.length > 0);
 	const lagging = answered.filter((w) => {
 		const last = w.publishes.at(-1).version;
-		return last !== null && last !== w.version;
+		if (last === null || last >= w.version) return false;
+		return !publishes.some((p) => p.t > w.t && p.version === w.version);
 	});
 	const staleInWindow = windows.reduce(
 		(n, w) =>
@@ -280,7 +293,7 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 					? "lagging"
 					: "versioned";
 	return {
-		cell: shape === "versioned" ? "yes" : "no",
+		cell: shape === "absent" || shape === "versioned" ? "yes" : "no",
 		raw: {
 			shape,
 			publishes: publishes.length,
@@ -296,11 +309,33 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 }
 
 /**
- * REPUBLISH_ON_CHANGE: after each didChange the server publishes, the empty
- * array included. didOpen windows are FIRST_PUBLISH's question and are only
- * reported. `emptyOnClean` reads the window of the send whose version is
- * `cleanVersion`: `yes` an empty publish, `silent` none, `nonempty` only
- * non-empty ones.
+ * Whether a publish answers the send that opened window `w`. A versioned
+ * publish answers it when it carries that version or a later one (a server
+ * may answer two quick changes once), wherever it lands before the close; an
+ * older version is never the answer. A version-less publish answers the send
+ * whose window it lands in, as nothing else ties it to a send.
+ */
+function answersSend(publish, w, windows) {
+	if (publish.t <= w.t) return false;
+	if (publish.version !== null) return publish.version >= w.version;
+	return windows.find((x) => x.publishes.includes(publish)) === w;
+}
+
+/**
+ * REPUBLISH_ON_CHANGE: "When a file changes, it is the server's
+ * responsibility to re-compute diagnostics and push them to the client. If
+ * the computed set is empty, the server has to push the empty array". Per
+ * didChange the question is whether a publish answering it arrived (see
+ * `answersSend`). didOpen windows are FIRST_PUBLISH's question and are only
+ * reported.
+ *
+ * A change nothing answered is `no` only when a later change was answered,
+ * which shows the server was live and publishing (marksman: v2 silent, v3
+ * answered). Otherwise the silence may be the capture's edge or a server that
+ * answers through pull, so the cell is `inconclusive` and the change is
+ * listed under `unconfirmedSilent`. `emptyOnClean` reads the answers to the
+ * send whose version is `cleanVersion`: `yes` an empty one, `silent` none,
+ * `nonempty` only non-empty ones.
  */
 export function classifyRepublishOnChange(
 	rows,
@@ -312,21 +347,30 @@ export function classifyRepublishOnChange(
 	const changes = windows.filter((w) => w.method === "textDocument/didChange");
 	if (changes.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
-	const silentAfter = changes
-		.filter((w) => w.publishes.length === 0)
-		.map((w) => w.version);
+	const publishes = windows.flatMap((w) => w.publishes);
+	const answersOf = (w) => publishes.filter((p) => answersSend(p, w, windows));
+	const silent = changes.filter((w) => answersOf(w).length === 0);
+	const confirmed = silent.filter((w) =>
+		changes.some((later) => later.t > w.t && answersOf(later).length > 0),
+	);
 	const clean = windows.find(
 		(w) => cleanVersion !== undefined && w.version === cleanVersion,
 	);
+	const cleanAnswers = clean ? answersOf(clean) : [];
 	const emptyOnClean = !clean
 		? null
-		: clean.publishes.some((p) => p.count === 0)
+		: cleanAnswers.some((p) => p.count === 0)
 			? "yes"
-			: clean.publishes.length === 0
+			: cleanAnswers.length === 0
 				? "silent"
 				: "nonempty";
 	return {
-		cell: silentAfter.length === 0 ? "yes" : "no",
+		cell:
+			silent.length === 0
+				? "yes"
+				: confirmed.length > 0
+					? "no"
+					: "inconclusive",
 		raw: {
 			// A pull server that also publishes may push only part of its
 			// answer (rust-analyzer pushes cargo check, pulls the rest).
@@ -336,8 +380,12 @@ export function classifyRepublishOnChange(
 				method: w.method,
 				version: w.version,
 				publishes: w.publishes.length,
+				answers: answersOf(w).length,
 			})),
-			silentAfter,
+			silentAfter: confirmed.map((w) => w.version),
+			unconfirmedSilent: silent
+				.filter((w) => !confirmed.includes(w))
+				.map((w) => w.version),
 			emptyOnClean,
 		},
 	};
@@ -393,12 +441,16 @@ export const PROBES = {
  * server was not measured (`rows` undefined). `declared` is the server's
  * deviation for the rule, so a reader sees claim and measurement side by side.
  *
+ * A server whose probe ran past its per-server bound (`timedOut`) reads
+ * `inconclusive` on every probed rule: it started, so `unavailable` would
+ * hide it, and a cut capture proves nothing either way.
+ *
  * @param {ReadonlyArray<{ id: string, probe: string }>} rules
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
- *   deviationFor?: (ruleId: string) => unknown }} input
+ *   timedOut?: boolean, deviationFor?: (ruleId: string) => unknown }} input
  */
 export function serverRuleRows(rules, input) {
-	const { rows, uri, cleanVersion, deviationFor } = input;
+	const { rows, uri, cleanVersion, timedOut, deviationFor } = input;
 	const init = rows ? classifyInitializeRaw(rows) : undefined;
 	const ctx = { uri, capabilities: init?.capabilities, cleanVersion };
 	const out = {};
@@ -406,6 +458,12 @@ export function serverRuleRows(rules, input) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
+		else if (timedOut)
+			entry = {
+				probe: rule.probe,
+				cell: "inconclusive",
+				raw: { reason: "per-server timeout" },
+			};
 		else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
@@ -417,6 +475,43 @@ export function serverRuleRows(rules, input) {
 		out[rule.id] = declared ? { ...entry, declared } : entry;
 	}
 	return out;
+}
+
+/**
+ * Stamp each cell with how many nights in a row it has read the same, so the
+ * design's two-night rule (a cell is trusted once it reproduces) is a count.
+ * `previous` is the last night's matrix, or undefined. A cell reads
+ * `reproduced: true` with `nights` one more than last night's when the
+ * previous matrix has the same cell for the same server and rule,
+ * `reproduced: false` with `nights: 1` when it differs or is missing, and
+ * `reproduced: null` when there is no comparable previous matrix (absent, or
+ * another schema, whose cells mean other things). Returns that status.
+ *
+ * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
+ * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
+ * @returns {"absent" | "schema-mismatch" | "compared"}
+ */
+export function carryNights(servers, previous) {
+	const status = !previous
+		? "absent"
+		: previous.schema !== MATRIX_SCHEMA
+			? "schema-mismatch"
+			: "compared";
+	for (const [id, server] of Object.entries(servers)) {
+		for (const [rule, row] of Object.entries(server.rows)) {
+			if (status !== "compared") {
+				row.reproduced = null;
+				row.nights = 1;
+				continue;
+			}
+			const before = previous.servers?.[id]?.rows?.[rule];
+			const same = before?.cell === row.cell;
+			row.reproduced = same;
+			row.nights =
+				same && Number.isInteger(before.nights) ? before.nights + 1 : 1;
+		}
+	}
+	return status;
 }
 
 /** Cell counts over every server row, for the run summary. */

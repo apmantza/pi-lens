@@ -26,9 +26,12 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	type Cell,
+	type MatrixServer,
 	PROBES,
 	type WireRow,
 	artifactRows,
+	carryNights,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
@@ -62,6 +65,62 @@ function opened(rows: WireRow[]): string {
 /** The rule list as the driver builds it. */
 const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
 
+/**
+ * Synthetic wire rows on one document, for timings no installed server
+ * reproduces on demand. Same row shape `wireRow` writes.
+ */
+const DOC = "file:///workspace/doc.txt";
+function send(t: number, method: string, version?: number): WireRow {
+	return {
+		t,
+		dir: "send",
+		kind: "notification",
+		method: `textDocument/${method}`,
+		uri: DOC,
+		...(version === undefined ? {} : { version }),
+	};
+}
+function publish(t: number, version: number | null, count = 0): WireRow {
+	return {
+		t,
+		dir: "recv",
+		kind: "notification",
+		method: "textDocument/publishDiagnostics",
+		uri: DOC,
+		...(version === null ? {} : { version }),
+		count,
+	};
+}
+
+/**
+ * Review r1 case A: a slow server whose every answer carries the version it
+ * answers, landing 7 s after each send on 6 s windows. The drain keeps the
+ * capture open until v3's answer arrives.
+ */
+const slowCorrect = [
+	send(0, "didOpen", 1),
+	send(6000, "didChange", 2),
+	publish(7000, 1, 1),
+	send(12000, "didChange", 3),
+	publish(13000, 2, 1),
+	publish(19000, 3, 0),
+	send(26000, "didClose"),
+];
+
+/**
+ * Review r1 case B: the server answers didOpen, then only re-sends that v1
+ * answer after each change, never computing v2 or v3.
+ */
+const staleOnly = [
+	send(0, "didOpen", 1),
+	publish(500, 1, 1),
+	send(6000, "didChange", 2),
+	publish(6500, 1, 1),
+	send(12000, "didChange", 3),
+	publish(12500, 1, 1),
+	send(26000, "didClose"),
+];
+
 /** Every cell of a server's row, as the nightly computes it. */
 function cells(rows: WireRow[], cleanVersion?: number) {
 	return serverRuleRows(rules, { rows, uri: opened(rows), cleanVersion });
@@ -91,10 +150,38 @@ describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 		]);
 	});
 
-	it("reads typescript-language-server's version-less publishes as absent", () => {
+	it("passes typescript-language-server's version-less publishes: the spec makes the version optional", () => {
 		const row = cells(wire("typescript-language-server-5.3.0")).PUBLISH_VERSION;
-		expect(row.cell).toBe("no");
+		expect(row.cell).toBe("yes");
 		expect(row.raw).toMatchObject({ shape: "absent", versioned: 0 });
+	});
+
+	it("reads a server that versions some publishes and not others as mixed", () => {
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, 1, 1),
+			send(6000, "didChange", 2),
+			publish(6500, null, 0),
+			send(12000, "didClose"),
+		];
+		const row = classifyPublishVersion(rows, { uri: DOC });
+		expect(row.cell).toBe("no");
+		expect(row.raw).toMatchObject({ shape: "mixed" });
+	});
+
+	it("passes a slow server whose answers arrive after the next send but carry their own version (review r1 case A)", () => {
+		const row = classifyPublishVersion(slowCorrect, { uri: DOC });
+		expect(row.cell).toBe("yes");
+		expect(row.raw).toMatchObject({ shape: "versioned", laggingSends: [] });
+	});
+
+	it("names each change only ever answered with the opened version (review r1 case B)", () => {
+		const row = classifyPublishVersion(staleOnly, { uri: DOC });
+		expect(row.cell).toBe("no");
+		expect(row.raw?.laggingSends).toEqual([
+			{ sent: 2, answeredAs: 1 },
+			{ sent: 3, answeredAs: 1 },
+		]);
 	});
 
 	it("passes rust-analyzer, whose push publishes are versioned", () => {
@@ -120,16 +207,46 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		expect(row.raw).toMatchObject({ silentAfter: [2] });
 	});
 
-	it("marks rust-analyzer's push channel as one half of a pull server", () => {
+	it("leaves rust-analyzer's silent changes unconfirmed: nothing later shows its push channel answering", () => {
+		// A pull server whose push half published once, after didOpen; a second
+		// run published at a different moment, so `no` here was one night's noise.
 		const row = cells(wire("rust-analyzer-1.100.0"), 3).REPUBLISH_ON_CHANGE;
-		expect(row.cell).toBe("no");
-		expect(row.raw).toMatchObject({ alsoPulls: true, silentAfter: [2, 3] });
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({
+			alsoPulls: true,
+			silentAfter: [],
+			unconfirmedSilent: [2, 3],
+		});
 	});
 
-	it("passes FSAC, which published after every change in the #6222 A run", () => {
-		expect(
-			cells(wire("fsautocomplete-0.87.0-A")).REPUBLISH_ON_CHANGE.cell,
-		).toBe("yes");
+	it("never counts FSAC's re-sent v1 answer as its answer to v2 (#6222 A)", () => {
+		const row = cells(wire("fsautocomplete-0.87.0-A")).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ unconfirmedSilent: [2] });
+	});
+
+	it("never counts a re-sent older answer as an answer to a change (review r1 case B)", () => {
+		const row = classifyRepublishOnChange(staleOnly, { uri: DOC });
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ unconfirmedSilent: [2, 3] });
+	});
+
+	it("credits a versioned answer to its own change wherever it lands (review r1 case A)", () => {
+		const row = classifyRepublishOnChange(slowCorrect, { uri: DOC });
+		expect(row.cell).toBe("yes");
+	});
+
+	it("does not count a publish after didClose as an answer", () => {
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, null, 1),
+			send(6000, "didChange", 2),
+			send(12000, "didClose"),
+			publish(12500, null, 0),
+		];
+		const row = classifyRepublishOnChange(rows, { uri: DOC });
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({ unconfirmedSilent: [2] });
 	});
 });
 
@@ -151,6 +268,22 @@ describe("prerequisites and unmeasured logs (#6247)", () => {
 				textDocumentSync: "incremental",
 			},
 		});
+	});
+
+	it("reads an initialize reply whose capabilities are null as no", () => {
+		const rows: WireRow[] = [
+			{ t: 0, dir: "send", kind: "request", method: "initialize", id: 0 },
+			{
+				t: 5,
+				dir: "recv",
+				kind: "response",
+				id: 0,
+				result: { capabilities: null as never },
+			},
+		];
+		expect(classifyInitializeRaw(rows).cell).toBe("no");
+		const empty = [rows[0], { ...rows[1], result: { capabilities: {} } }];
+		expect(classifyInitializeRaw(empty).cell).toBe("yes");
 	});
 
 	it("reads a log with no initialize reply and no publish as inconclusive, never no", () => {
@@ -198,6 +331,14 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
+	it("reads a server cut by its per-server bound as inconclusive, never unavailable", () => {
+		const row = serverRuleRows(rules, { timedOut: true });
+		for (const rule of SPEC_RULES)
+			expect(row[rule.id].cell, rule.id).toBe(
+				rule.probe === "pending" ? "pending" : "inconclusive",
+			);
+	});
+
 	it("reads an unreached server's probed rules as unavailable", () => {
 		const row = serverRuleRows(rules, {});
 		for (const rule of SPEC_RULES)
@@ -243,5 +384,56 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		expect(declaredOn).toEqual(["PUBLISH_VERSION"]);
 		// The claim and the measurement sit side by side: here they agree.
 		expect(row.PUBLISH_VERSION.cell).toBe("no");
+	});
+});
+
+describe("the two-night count (#6247)", () => {
+	// Recurrence: rust-analyzer's republish cell flipped between two runs on
+	// one host, and a single night's cell was the artifact's whole answer.
+	function night(cell: Cell, nights?: number): Record<string, MatrixServer> {
+		return {
+			x: {
+				status: "measured",
+				rows: {
+					PUBLISH_VERSION: {
+						probe: "publish-version",
+						cell,
+						...(nights ? { nights } : {}),
+					},
+				},
+			},
+		};
+	}
+
+	it("counts a cell that reads the same as last night as reproduced, one night more", () => {
+		const today = night("yes");
+		expect(carryNights(today, { schema: 2, servers: night("yes", 3) })).toBe(
+			"compared",
+		);
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: true,
+			nights: 4,
+		});
+	});
+
+	it("restarts the count when the cell flips", () => {
+		const today = night("no");
+		carryNights(today, { schema: 2, servers: night("yes", 3) });
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: false,
+			nights: 1,
+		});
+	});
+
+	it("compares nothing across a schema change, whose cells meant other things", () => {
+		const today = night("yes");
+		expect(carryNights(today, { schema: 1, servers: night("yes", 5) })).toBe(
+			"schema-mismatch",
+		);
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
+		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 });

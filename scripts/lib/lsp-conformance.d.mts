@@ -85,6 +85,10 @@ export interface RuleRow {
 	cell: Cell;
 	raw?: Record<string, unknown>;
 	declared?: unknown;
+	/** Same cell as last night's matrix; null when none was comparable. */
+	reproduced?: boolean | null;
+	/** Consecutive nights this cell has read the same. */
+	nights?: number;
 }
 
 export function serverRuleRows(
@@ -93,6 +97,7 @@ export function serverRuleRows(
 		rows?: WireRow[];
 		uri?: string;
 		cleanVersion?: number;
+		timedOut?: boolean;
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;
@@ -111,6 +116,12 @@ export interface Matrix {
 	[key: string]: unknown;
 }
 
+export function carryNights(
+	servers: Record<string, MatrixServer>,
+	previous:
+		| { schema?: number; servers?: Record<string, MatrixServer> }
+		| undefined,
+): "absent" | "schema-mismatch" | "compared";
 export function tallyCells(
 	servers: Record<string, MatrixServer>,
 ): Record<Cell, number>;
