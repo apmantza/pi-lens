@@ -115,6 +115,10 @@ interface World {
 	prs: PrFixture[];
 	jobs: Job[];
 	logThrows?: boolean;
+	/** check-run annotations by check-run id (recorded payloads, #6282). */
+	annotations?: Record<number, unknown[]>;
+	/** check-run ids whose annotation read throws (#6282). */
+	annotationsThrow?: number[];
 	listThrows?: boolean;
 	listTransientFailures?: number;
 	prStateThrows?: boolean;
@@ -272,6 +276,12 @@ function ghFor(w: World) {
 				check_suites: suites,
 			});
 		}
+		m = /\/check-runs\/(\d+)\/annotations$/.exec(endpoint);
+		if (m) {
+			if (w.annotationsThrow?.includes(Number(m[1])))
+				throw new Error("HTTP 502: annotations unreadable");
+			return JSON.stringify(w.annotations?.[Number(m[1])] ?? []);
+		}
 		m = /\/actions\/jobs\/(\d+)\/logs$/.exec(endpoint);
 		if (m) {
 			w.logCalls.push({ args, options });
@@ -314,6 +324,7 @@ async function cli(
 	hooks: {
 		onSleep?: (index: number) => void;
 		gitExec?: (bin: string, args: string[], options?: unknown) => string;
+		onVerdict?: (info: { verdict: { kind: string } }) => void;
 	} = {},
 ) {
 	const time = clock(hooks);
@@ -323,6 +334,7 @@ async function cli(
 		argv,
 		ghExec: ghFor(w),
 		...(hooks.gitExec ? { gitExec: hooks.gitExec } : {}),
+		...(hooks.onVerdict ? { onVerdict: hooks.onVerdict } : {}),
 		now: time.now,
 		sleepImpl: time.sleepImpl,
 		stdout: (line: string) => lines.push(line),
@@ -2601,5 +2613,307 @@ describe("run — FAIL and assertion lines beyond vitest's .test.ts (#3722)", ()
 		expect(out).toContain(
 			"  AssertionError [ERR_ASSERTION]: expected 1 to equal 2",
 		);
+	});
+});
+
+// #6282: on 2026-12-16 GitHub cancelled `Install test (macos-latest)` for lack
+// of a runner on three heads (#6281 run 49882537164, #6276 run 49889058453,
+// #6280 run 49887378197). ci-verdict read each as "superseded run cancelled and
+// not replaced", which refused the review start and hinted a rerun of the whole
+// run. Every payload below is recorded off those runs (attempt 1) and off a
+// genuinely superseded run (#6268, run 49835869401, pushed again six minutes
+// later), under tests/fixtures/ci-verdict/no-runner. The superseded macOS job
+// is the load-bearing control: its job object is as empty as the no-runner
+// one (no runner name, no steps), so only GitHub's annotation tells them apart.
+describe("run — a job no runner took is not a superseded run (#6282)", () => {
+	interface Recorded {
+		source: { pull: number; run: number; head: string };
+		check_runs: { id: number; name: string }[];
+		job: { id: number } & Record<string, unknown>;
+		annotations: { annotation_level: string; message: string }[];
+	}
+	const recorded = (name: string): Recorded =>
+		JSON.parse(
+			readFileSync(
+				join(FIXTURES, "ci-verdict/no-runner", `${name}.json`),
+				"utf8",
+			),
+		);
+	const NO_RUNNER_RUNS = [
+		"pr-6281-run-49882537164",
+		"pr-6276-run-49889058453",
+		"pr-6280-run-49887378197",
+	];
+	const MACOS = "Install test (macos-latest)";
+	const worldOf = (
+		fixtures: { f: Recorded; checkRuns?: unknown[] }[],
+		extra: Partial<World> = {},
+	) =>
+		world({
+			required: ["CI gate"],
+			prs: [
+				{
+					number: fixtures[0].f.source.pull,
+					login: "apmantza",
+					sha: fixtures[0].f.source.head,
+					checkRuns: fixtures.flatMap(
+						({ f, checkRuns }) => checkRuns ?? f.check_runs,
+					),
+				},
+			],
+			jobs: fixtures.map(({ f }) => ({
+				id: f.job.id,
+				json: f.job as never,
+				log: "",
+			})),
+			annotations: Object.fromEntries(
+				fixtures.map(({ f }) => [f.job.id, f.annotations]),
+			),
+			...extra,
+		});
+	const read = async (w: World, argv: string[]) => {
+		let verdictKind = "";
+		const result = await cli(argv, w, {
+			onVerdict: (info) => {
+				verdictKind = info.verdict.kind;
+			},
+		});
+		return { ...result, verdictKind };
+	};
+	const supersededReason = (f: Recorded) =>
+		`superseded run cancelled and not replaced: rerun ${f.source.run} (gh run rerun ${f.source.run})`;
+
+	it.each(NO_RUNNER_RUNS)(
+		"reads the recorded %s macOS cancel as no-runner and reruns that job alone",
+		async (name) => {
+			const f = recorded(name);
+			const w = worldOf([{ f }]);
+			const { exitCode, kind, verdictKind, reason, out, errors } = await read(
+				w,
+				[String(f.source.pull)],
+			);
+			expect(verdictKind).toBe("no-runner");
+			expect(exitCode).toBe(EXIT_PENDING);
+			// The printed kind stays the coarse exit-table word (every pending is one).
+			expect(kind).toBe("pending");
+			expect(reason).toBe(
+				`no runner took the job and GitHub cancelled it: ${MACOS}: rerun ${f.job.id} (gh run rerun --job ${f.job.id})`,
+			);
+			expect(reason).not.toContain(`gh run rerun ${f.source.run}`);
+			// The orchestrator's review-start reading reads this line: the red
+			// `CI gate` the cancel caused is the only failing gating row.
+			expect(out).toMatch(/Gating: \d+ checks, 1 failing: CI gate/);
+			// Proven evidence is silent, and both reads are the gh api calls.
+			expect(errors).toEqual([]);
+			expect(w.calls).toContain(
+				`api repos/apmantza/pi-lens/check-runs/${f.job.id}/annotations`,
+			);
+			expect(w.calls).toContain(
+				`api repos/apmantza/pi-lens/actions/jobs/${f.job.id}`,
+			);
+		},
+	);
+
+	it("names every job in one no-runner reason", async () => {
+		const f = base();
+		const other = recorded("pr-6276-run-49889058453");
+		const otherRow = other.check_runs.find((r) => r.name === MACOS);
+		const w = worldOf([
+			{ f },
+			{
+				f: other,
+				checkRuns: [{ ...otherRow, name: "Install test (windows-latest)" }],
+			},
+		]);
+		const { verdictKind, reason } = await read(w, [String(f.source.pull)]);
+		expect(verdictKind).toBe("no-runner");
+		expect(reason).toBe(
+			`no runner took the job and GitHub cancelled it: ${MACOS}: rerun ${f.job.id} (gh run rerun --job ${f.job.id}), Install test (windows-latest): rerun ${other.job.id} (gh run rerun --job ${other.job.id})`,
+		);
+	});
+
+	it("keeps the recorded superseded macOS cancel on the superseded reading, though its job is as empty as a no-runner job", async () => {
+		const f = recorded("superseded-pr-6268-run-49835869401");
+		expect(f.job).toMatchObject({ runner_name: "", steps: [] });
+		const w = worldOf([{ f }]);
+		const { verdictKind, reason, errors } = await read(w, [
+			String(f.source.pull),
+		]);
+		expect(verdictKind).toBe("cancelled");
+		expect(reason).toBe(supersededReason(f));
+		expect(errors).toEqual([]);
+		// The annotation decided it: the macOS job itself was never read.
+		expect(
+			w.calls.some((call) => call.endsWith(`/actions/jobs/${f.job.id}`)),
+		).toBe(false);
+	});
+
+	// Each variant changes one recorded field, so the verdict can only move on
+	// the condition named: a job that started, a step that began, a job that did
+	// not end cancelled, and an annotation that is not GitHub's failure for an
+	// unacquired job.
+	const base = () => recorded("pr-6281-run-49882537164");
+	it.each([
+		[
+			"the job had a runner",
+			(f: Recorded) => {
+				f.job.runner_name = "GitHub Actions 1000424114";
+			},
+		],
+		[
+			"a step began",
+			(f: Recorded) => {
+				f.job.steps = [
+					{ name: "Set up job", started_at: "2026-12-16T19:18:50Z" },
+				];
+			},
+		],
+		[
+			"a step is listed though none began",
+			(f: Recorded) => {
+				f.job.steps = [{ name: "Set up job", started_at: null }];
+			},
+		],
+		[
+			"the job did not conclude cancelled",
+			(f: Recorded) => {
+				f.job.conclusion = "failure";
+			},
+		],
+		[
+			"the job is not completed",
+			(f: Recorded) => {
+				f.job.status = "queued";
+			},
+		],
+		[
+			"the no-runner message is only a notice",
+			(f: Recorded) => {
+				f.annotations[0].annotation_level = "notice";
+			},
+		],
+		[
+			"the failure message is another one",
+			(f: Recorded) => {
+				f.annotations[0].message =
+					"The job was acquired by Runner of type hosted";
+			},
+		],
+		[
+			"the message only quotes the no-runner one",
+			(f: Recorded) => {
+				f.annotations[0].message = `Retrying: ${f.annotations[0].message}`;
+			},
+		],
+		[
+			"the annotations are empty",
+			(f: Recorded) => {
+				f.annotations = [];
+			},
+		],
+	])("keeps the superseded reading when %s", async (_label, edit) => {
+		const f = base();
+		edit(f);
+		const { verdictKind, reason } = await read(worldOf([{ f }]), [
+			String(f.source.pull),
+		]);
+		expect(verdictKind).toBe("cancelled");
+		expect(reason).toBe(supersededReason(f));
+	});
+
+	it("keeps the whole head on the superseded reading when one cancelled row is not a no-runner cancel, and hints each its own rerun", async () => {
+		const f = base();
+		const other = recorded("superseded-pr-6268-run-49835869401");
+		const otherRow = other.check_runs.find((r) => r.name === MACOS);
+		const w = worldOf([
+			{ f },
+			{
+				f: other,
+				checkRuns: [{ ...otherRow, name: "Install test (ubuntu-latest)" }],
+			},
+		]);
+		const { verdictKind, reason } = await read(w, [String(f.source.pull)]);
+		expect(verdictKind).toBe("cancelled");
+		expect(reason).toBe(
+			`superseded run cancelled and not replaced: rerun ${f.job.id} (gh run rerun --job ${f.job.id}), rerun ${other.source.run} (gh run rerun ${other.source.run})`,
+		);
+	});
+
+	// A row that is not an Actions job (a third-party check, or a details URL
+	// whose job segment is not the row's id) has no annotation to read.
+	it("reads nothing for a cancelled row that is not an Actions job", async () => {
+		const f = base();
+		const row = f.check_runs.find((r) => r.name === MACOS);
+		const w = worldOf([
+			{
+				f,
+				checkRuns: [{ ...row, details_url: "https://example.com/checks/1" }],
+			},
+		]);
+		const { verdictKind, reason } = await read(w, [String(f.source.pull)]);
+		expect(verdictKind).toBe("cancelled");
+		expect(reason).toContain("cannot be rerun via gh");
+		expect(w.calls.filter((call) => call.includes("/annotations"))).toEqual([]);
+	});
+
+	it("keeps the superseded reading and says so once when the evidence cannot be read", async () => {
+		const f = base();
+		const w = worldOf([{ f }], { annotationsThrow: [f.job.id] });
+		const { verdictKind, errors, reason } = await read(w, [
+			String(f.source.pull),
+			"--wait",
+			"100",
+		]);
+		expect(verdictKind).toBe("cancelled");
+		expect(reason).toBe(supersededReason(f));
+		// `--wait 100` polls several times; the unreadable row is reported once.
+		expect(
+			errors.filter((line) => line.startsWith("no-runner evidence unreadable")),
+		).toEqual([
+			`no-runner evidence unreadable for ${MACOS}: HTTP 502: annotations unreadable; keeping the superseded reading`,
+		]);
+		expect(w.calls.filter((call) => call.includes("/annotations"))).toEqual([
+			`api repos/apmantza/pi-lens/check-runs/${f.job.id}/annotations`,
+		]);
+	});
+
+	describe("--watch-open", () => {
+		let dirs: string[] = [];
+		afterEach(() => {
+			for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+			dirs = [];
+		});
+		const stateFile = () => {
+			const dir = mkdtempSync(join(tmpdir(), "pi-lens-ci-verdict-norunner-"));
+			dirs.push(dir);
+			return join(dir, "state.json");
+		};
+
+		// Recurrence: the event the old `cancelled` kind raised must not vanish
+		// when the kind splits, or a head stuck on a missing runner goes silent.
+		it("raises a NO-RUNNER event and, with --rerun-cancelled, reruns the job alone", async () => {
+			const f = base();
+			const w = worldOf([{ f }]);
+			const { lines } = await cli(
+				[
+					"--watch-open",
+					"--stream",
+					"--rerun-cancelled",
+					"--state-file",
+					stateFile(),
+					"--wait",
+					"0",
+				],
+				w,
+			);
+			const head = f.source.head.slice(0, 9);
+			expect(lines[0]).toBe(
+				`NO-RUNNER #${f.source.pull}@${head}: no runner took the job and GitHub cancelled it: ${MACOS}: rerun ${f.job.id} (gh run rerun --job ${f.job.id})`,
+			);
+			expect(w.mutations).toEqual([`run rerun --job ${f.job.id}`]);
+			expect(lines).toContain(
+				`RERUN #${f.source.pull}@${head}: gh run rerun --job ${f.job.id}`,
+			);
+		});
 	});
 });

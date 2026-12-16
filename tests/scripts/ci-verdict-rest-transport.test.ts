@@ -855,6 +855,70 @@ describe("run() — REST transport end to end (#3497)", () => {
 		expect(stdoutLines.join("\n")).not.toContain("could not read the job");
 	});
 
+	// #6282: the REST transport has no annotation read, so the recorded
+	// no-runner cancel keeps the superseded reading there, and no annotation or
+	// job URL is requested.
+	it("keeps a recorded no-runner cancel on the superseded reading and requests no annotation", async () => {
+		const recorded = JSON.parse(
+			readFileSync(
+				join(
+					process.cwd(),
+					"tests/fixtures/ci-verdict/no-runner/pr-6281-run-49882537164.json",
+				),
+				"utf8",
+			),
+		);
+		const requested: string[] = [];
+		const fetchImpl = async (url: string) => {
+			requested.push(url);
+			if (url.includes("/pulls/6281")) {
+				return new Response(
+					JSON.stringify({
+						head: { sha: recorded.source.head },
+						mergeable: true,
+						mergeable_state: "clean",
+					}),
+				);
+			}
+			if (url.includes("/branches/master/protection")) {
+				return new Response("", { status: 403 });
+			}
+			return new Response(
+				JSON.stringify({
+					total_count: recorded.check_runs.length,
+					check_runs: recorded.check_runs,
+				}),
+			);
+		};
+		let verdictKind = "";
+		let reason = "";
+		const stderrLines: string[] = [];
+		await withEmptyPathAndToken(async () => {
+			await run({
+				argv: ["6281"],
+				gitExec: () => "https://github.com/apmantza/pi-lens.git\n",
+				fetchImpl,
+				onVerdict: (info: { verdict: { kind: string; reason: string } }) => {
+					verdictKind = info.verdict.kind;
+					reason = info.verdict.reason;
+				},
+				stdout: () => {},
+				stderr: (line: string) => stderrLines.push(line),
+			});
+		});
+		expect(verdictKind).toBe("cancelled");
+		// No attempted gh read either: that would print its unreadable note.
+		expect(stderrLines).toEqual([]);
+		expect(reason).toBe(
+			`superseded run cancelled and not replaced: rerun 49882537164 (gh run rerun 49882537164)`,
+		);
+		expect(
+			requested.filter(
+				(url) => url.includes("/annotations") || url.includes("/actions/jobs/"),
+			),
+		).toEqual([]);
+	});
+
 	it("still exits 70 when gh is missing and NO token is set (unchanged acceptance case)", async () => {
 		const originalPath = process.env.PATH;
 		const originalGhToken = process.env.GH_TOKEN;

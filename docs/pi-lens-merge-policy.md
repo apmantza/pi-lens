@@ -501,11 +501,14 @@ operator's private notes, so a different orchestrator can run the same train.
     it with `run_in_background: true`; it replaces the session-local
     `watch-automerge.sh`. Events also include `dirty` (merge-conflicted) and
     `cancelled` (a superseded run nobody replaced, with its rerun command),
-    and a `merged` PR lists its closing issues' states.
+    `no-runner` (a job GitHub cancelled because no runner took it, with a
+    `gh run rerun --job <id>` hint) and a `merged` PR lists its closing issues'
+    states.
   - `--watch-open --stream` — does not exit on an event: it prints one line per
     event per head (`FAIL #N@sha: ...` plus the failing test names,
     `DIRTY #N@sha`, `CANCELLED-NOT-REPLACED #N@sha: ... (gh run rerun <id>)`,
-    `MERGED #N` plus `closes #M: <state>`, `CLOSED #N`) until the window ends
+    `NO-RUNNER #N@sha: ... (gh run rerun --job <id>)`, `MERGED #N` plus
+    `closes #M: <state>`, `CLOSED #N`) until the window ends
     (exit 0 if any line was printed, 3 if none).
   - `--rerun-cancelled` (with `--watch-open`, and REQUIRING `--state-file`:
     without it every re-armed watch would re-run the same head, so it is a
