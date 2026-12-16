@@ -600,8 +600,7 @@ function markOnRow(
 /**
  * #5967: how many of `filePath`'s widget rows the mark stored under
  * `markAnchor` names, through the matcher the reconcile uses; `undefined`
- * when the widget holds no record for the file, so nothing can be counted. A
- * row citing another file anchors there, never here (#5044).
+ * when the widget holds no record for the file, so nothing can be counted.
  */
 export function countWidgetRowsNamedBy(
 	cwd: string,
@@ -611,10 +610,8 @@ export function countWidgetRowsNamedBy(
 ): number | undefined {
 	const rows = getFileDiagnostics(filePath);
 	if (!rows) return undefined;
-	return rows.filter(
-		(row) =>
-			(row.citedFile ?? filePath) === filePath &&
-			markAnchorsOf(cwd, filePath, row, content).includes(markAnchor),
+	return rows.filter((row) =>
+		markAnchorsOf(cwd, filePath, row, content).includes(markAnchor),
 	).length;
 }
 
