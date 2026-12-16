@@ -4478,9 +4478,8 @@ export class LSPService {
 	 * author, so it goes out as one `drift-heartbeat` change per root of the
 	 * live clients holding it. The LSP consumer is not delivered this origin
 	 * (the pass IS the resync); the diagnostics cache is, and refuses the
-	 * entries whose dependency scope holds a changed path. That reaches a
-	 * change the cache's own stat check misses: an mtime-preserving rewrite
-	 * (`cp -p`) of an import, or an ambient file in an entry's implicit scope.
+	 * entries scanned before the publish whose dependency scope holds a
+	 * changed path.
 	 *
 	 * The subscribers module is imported lazily: a static edge would close the
 	 * cycle `lsp/index -> disk-change-subscribers -> lsp/capabilities ->
@@ -4501,7 +4500,6 @@ export class LSPService {
 				byRoot.set(client.root, paths);
 			}
 		}
-		if (byRoot.size === 0) return;
 		const { ensureDiskChangeSubscribers } =
 			await import("../disk-change-subscribers.js");
 		ensureDiskChangeSubscribers();

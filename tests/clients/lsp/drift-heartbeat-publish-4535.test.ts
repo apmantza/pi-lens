@@ -10,6 +10,7 @@
  * pass; only the language-server process is faked (`createLSPClient`, the
  * host boundary), and the consumer is the real diagnostics-cache clock.
  */
+import fsSync from "node:fs";
 import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
@@ -38,13 +39,14 @@ function makeFakeProcess() {
 	};
 }
 
-function makeServer(root: string) {
+/** One server; each file's root is its directory, so two dirs are two clients. */
+function makeServer() {
 	return {
 		id: "typescript",
 		name: "typescript",
 		role: "language" as const,
 		extensions: [".ts"],
-		root: async () => root,
+		root: async (filePath: string) => path.dirname(filePath),
 		spawn: vi.fn(async () => ({ process: makeFakeProcess(), source: "test" })),
 	};
 }
@@ -138,7 +140,7 @@ async function primeService() {
 	const service = new mods.index.LSPService();
 	const openDocuments = new Set<string>();
 	const client = makeClient(openDocuments, dir);
-	getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
+	getServersForFileWithConfig.mockReturnValue([makeServer()]);
 	createLSPClient.mockResolvedValue(client);
 	await service.touchFile(file, ORIGINAL, {
 		diagnostics: "none",
@@ -164,13 +166,19 @@ function cacheRefusedAt(): number {
 }
 
 /** Every heartbeat publish, read back from the real registry. */
-function heartbeatPublishes(): Array<{ root: string; paths: unknown }> {
-	const seen: Array<{ root: string; paths: unknown }> = [];
+type Seen = { root: string; paths: unknown; kind: string };
+
+function heartbeatPublishes(): Seen[] {
+	const seen: Seen[] = [];
 	cleanups.push(
 		mods.disk.subscribeDiskChange(
 			"test-heartbeat-observer",
 			(change) => {
-				seen.push({ root: change.root, paths: change.paths });
+				seen.push({
+					root: change.root,
+					paths: change.paths,
+					kind: change.kind,
+				});
 			},
 			["drift-heartbeat"],
 		),
@@ -203,7 +211,44 @@ describe("the drift heartbeat publishes a change it healed", () => {
 			{
 				root: mods.paths.normalizeMapKey(dir),
 				paths: [mods.paths.normalizeMapKey(file)],
+				kind: "observed",
 			},
+		]);
+	});
+
+	it("publishes under the root of the client holding the document and no other", async () => {
+		// Two live clients of one server, one per root. Only the client holding
+		// the rewritten document names its root: a second root's entries do not
+		// depend on a document their client never opened.
+		const { service, client } = await primeService();
+		const otherDir = await fs.mkdtemp(
+			path.join(os.tmpdir(), "pi-lens-heartbeat-b-"),
+		);
+		cleanups.push(() =>
+			fsSync.rmSync(otherDir, { recursive: true, force: true }),
+		);
+		const otherFile = path.join(otherDir, "other.ts");
+		await fs.writeFile(otherFile, ORIGINAL, "utf-8");
+		const other = makeClient(new Set<string>(), otherDir);
+		createLSPClient.mockResolvedValue(other);
+		await service.touchFile(otherFile, ORIGINAL, {
+			diagnostics: "none",
+			clientScope: "primary",
+			source: "lsp_sync",
+		});
+		expect(other.received).toEqual([ORIGINAL]);
+		const seen = heartbeatPublishes();
+		await fs.writeFile(file, REWRITTEN, "utf-8");
+		const future = new Date(Date.now() + 5_000);
+		await fs.utimes(file, future, future);
+
+		await service.sweepDocumentDrift({ force: true });
+		await vi.waitFor(() => expect(seen).toHaveLength(1));
+		await settle();
+
+		expect(client.received).toEqual([ORIGINAL, REWRITTEN]);
+		expect(seen.map((change) => change.root)).toEqual([
+			mods.paths.normalizeMapKey(dir),
 		]);
 	});
 
