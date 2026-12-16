@@ -100,9 +100,9 @@ function countLines(
 		if (!commentLineSet.has(i)) return true;
 		// Line has a comment — keep it only if code remains after stripping it.
 		const stripped = line
-			.replace(/\/\/.*$/, "")
+			.replace(/\/\/.*$/, "") // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `/` run followed by a lone CR or U+2028 (20k chars 140 ms) (#6253)
 			.replace(/\/\*[\s\S]*?\*\//g, "")
-			.replace(/#.*$/, "") // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `#` run (#6253)
+			.replace(/#.*$/, "") // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `#` run followed by a lone CR or U+2028 (20k chars 150 ms) (#6253)
 			.trim();
 		return stripped.length > 0;
 	}).length;

@@ -492,7 +492,7 @@ interface TomlEntry {
 
 const TOML_TABLE_HEADING = /^[ \t]*\[([^[\]]+)\][ \t]*$/;
 const TOML_KEY_LINE =
-	/^[ \t]*("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)$/; // NOSONAR S8786: one line of a project config file, bounded only by the file size; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+	/^[ \t]*("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)$/; // NOSONAR S8786: one line of a project config file, bounded only by the file size; quadratic on a long blank run followed by a CR (20k chars 190 ms) (#6253)
 
 /** Net `[`/`]` depth change of `text`, ignoring brackets inside strings. */
 function bracketDelta(text: string): number {

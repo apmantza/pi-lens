@@ -103,7 +103,7 @@ function resolveGitDir(cwd: string): ResolvedGitDir | null {
 			// Linked worktree: ".git" is a file with a single "gitdir: <path>" line.
 			try {
 				const contents = fs.readFileSync(gitPath, "utf-8").trim();
-				const match = contents.match(/^gitdir:\s*(.+)$/); // NOSONAR S8786: the one `gitdir:` line of a .git pointer file git wrote, a path; quadratic on a long blank run (#6253)
+				const match = contents.match(/^gitdir:\s*(.+)$/); // NOSONAR S8786: the whole .git pointer file, read in full and bounded only by its size; quadratic on a long blank run followed by a non-blank, a line break and a non-blank (20k chars 134 ms) (#6253)
 				if (!match) return null;
 				const linkedGitDir = path.isAbsolute(match[1])
 					? match[1]
@@ -289,7 +289,7 @@ export function resolveGitIdentity(cwd: string): GitIdentity | undefined {
 		const headRaw = fs
 			.readFileSync(path.join(resolved.gitDir, "HEAD"), "utf-8")
 			.trim();
-		const refMatch = headRaw.match(/^ref:\s*(.+)$/); // NOSONAR S8786: the one `ref:` line of a HEAD file git wrote, a ref name; quadratic on a long blank run (#6253)
+		const refMatch = headRaw.match(/^ref:\s*(.+)$/); // NOSONAR S8786: the whole HEAD file, read in full and bounded only by its size; quadratic on a long blank run followed by a non-blank, a line break and a non-blank (20k chars 130 ms) (#6253)
 		let headCommit: string | null;
 		if (refMatch) {
 			headCommit = resolveRefToSha(resolved.commonDir, refMatch[1].trim());

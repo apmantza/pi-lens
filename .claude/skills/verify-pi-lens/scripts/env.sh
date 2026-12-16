@@ -10,11 +10,12 @@
 # (survives cleanup), plus HOME, PI_LENS_HOME, PILENS_DATA_DIR and the XDG and
 # uv cache dirs pinned inside RUN.
 
-if [[ -z "${TMPDIR:-}" ]]; then
-	echo "verify-pi-lens: TMPDIR is unset; export the lane TMPDIR first" >&2
-	return 1 2>/dev/null || exit 1
-fi
-case "$TMPDIR" in
+# POSIX case, not [[ ]]: a script sourced from dash or sh must still refuse.
+case "${TMPDIR:-}" in
+	"")
+		echo "verify-pi-lens: TMPDIR is unset; export the lane TMPDIR first" >&2
+		return 1 2>/dev/null || exit 1
+		;;
 	/tmp | /tmp/* | /var/tmp | /var/tmp/*)
 		echo "verify-pi-lens: TMPDIR=$TMPDIR is tmpfs; use the lane directory" >&2
 		return 1 2>/dev/null || exit 1

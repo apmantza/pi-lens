@@ -52,9 +52,9 @@ const gleam = createAvailabilityChecker("gleam", ".exe");
  * unless the gutter is out of the capture — which is why PR #3284 reverted its
  * own fold here and filed #3285.
  */
-const GLEAM_LOCUS = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of gleam output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+const GLEAM_LOCUS = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of gleam output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a non-blank (20k chars 161 ms) (#6253)
 const GLEAM_HEADER = /^\s*(error|warning):\s*(.+?)\s*$/; // NOSONAR S8786: one line of gleam output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
-const GLEAM_LABEL = /^\s*│\s*\^+\s*(.*?)\s*$/; // NOSONAR S8786: one line of gleam output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+const GLEAM_LABEL = /^\s*│\s*\^+\s*(.*?)\s*$/; // NOSONAR S8786: one line of gleam output, bounded only by the 32 MiB spawn output cap; cubic on a long blank run followed by a non-blank, a CR and a non-blank (1.6k chars 595 ms, 3.2k chars 4.7 s) (#6253)
 
 /** One codespan diagnostic: its title line, and every line up to the next title. */
 type GleamBlock = { header: RegExpMatchArray; body: string[] };

@@ -173,7 +173,7 @@ function parseGccLikeOutput(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
-			/^(.*?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning|note):\s+(.+)$/i, // NOSONAR S8786: one line of a C/C++ compiler output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+			/^(.*?):(\d+):(?:(\d+):)?\s*(fatal error|error|warning|note):\s+(.+)$/i, // NOSONAR S8786: one line of a C/C++ compiler output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 146 ms) (#6253)
 		);
 		if (!match) continue;
 		const [, sourcePath, lineStr, colStr, severityLabel, message] = match;
@@ -210,7 +210,7 @@ function parseMsvcOutput(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
-			/^(.*)\((\d+)(?:,(\d+))?\):\s*(fatal error|error|warning)\s+([A-Z]+\d+):\s+(.+)$/i, // NOSONAR S8786: one line of MSVC output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+			/^(.*)\((\d+)(?:,(\d+))?\):\s*(fatal error|error|warning)\s+([A-Z]+\d+):\s+(.+)$/i, // NOSONAR S8786: one line of MSVC output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 129 ms) (#6253)
 		);
 		if (!match) continue;
 		const [, sourcePath, lineStr, colStr, severityLabel, rule, message] = match;

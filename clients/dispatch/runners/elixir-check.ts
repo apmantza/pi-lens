@@ -75,7 +75,7 @@ function parseElixirOutput(
 
 		// Legacy one-line compile error: ** (CompileError) path:line:col: message
 		const syntax = line.match(
-			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/, // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
+			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/, // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 126 ms) (#6253)
 		);
 		if (syntax) {
 			const [, kind, sourcePath, lineStr, colStr, message] = syntax;
