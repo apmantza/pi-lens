@@ -36,6 +36,7 @@ export interface ProbeContext {
 	uri?: string;
 	capabilities?: Record<string, unknown>;
 	cleanVersion?: number;
+	cleanAgainVersion?: number;
 }
 
 export function relativizeUri(
@@ -55,8 +56,15 @@ export function wireRow(
 export interface SendWindow {
 	method: string;
 	version?: number;
+	/** The send's row position in the log. */
+	index: number;
 	t: number;
-	publishes: Array<{ t: number; version: number | null; count: number }>;
+	publishes: Array<{
+		index: number;
+		t: number;
+		version: number | null;
+		count: number;
+	}>;
 }
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
@@ -89,6 +97,8 @@ export interface RuleRow {
 	reproduced?: boolean | null;
 	/** Consecutive nights this cell has read the same. */
 	nights?: number;
+	/** Last night's server name and version, when they differ from tonight's. */
+	serverChanged?: { from: string; to: string };
 }
 
 export function serverRuleRows(
@@ -97,7 +107,8 @@ export function serverRuleRows(
 		rows?: WireRow[];
 		uri?: string;
 		cleanVersion?: number;
-		timedOut?: boolean;
+		cleanAgainVersion?: number;
+		interrupted?: "timeout" | "crash";
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;

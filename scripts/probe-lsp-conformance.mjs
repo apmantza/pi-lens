@@ -12,8 +12,13 @@
  * notifications, never `touchFile`:
  *
  *   didOpen(seeded bytes) v1, wait; didChange(seeded bytes + a comment) v2,
- *   wait; didChange(the fixture's clean text) v3, wait, when the fixture has
- *   one; drain; didClose.
+ *   wait; when the fixture has clean text, didChange(the clean text) v3,
+ *   wait, and didChange(the clean text + a comment) v4, wait; drain;
+ *   didClose.
+ *
+ * v4 changes clean text to clean text, the spec's own case ("If the computed
+ * set is empty, the server has to push the empty array"), which the #6175
+ * warm-clean known-reds name for terraform, cue, gleam and dart.
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
@@ -276,8 +281,11 @@ for (const fx of fixtures) {
 	const entry = { fixture: fx.lang };
 	const bound = serverBound();
 	const running = probeFixture(fx, entry, bound).catch((e) => {
-		if (!(e instanceof ProbeAborted))
-			entry.detail = `error: ${e?.message ?? e}`;
+		if (e instanceof ProbeAborted) return;
+		entry.detail = `error: ${e?.message ?? e}`;
+		// Thrown with the server spawned (a server that died mid-sequence
+		// throws "Connection is disposed."): it started, so not unavailable.
+		if (entry.client !== undefined) entry.crashed = true;
 	});
 	if ((await settleWithin(running, perServerMs)) === "timeout") {
 		// The bound passed: wake the probe so it stops at its next checkpoint,
@@ -293,15 +301,20 @@ for (const fx of fixtures) {
 	tapped = [];
 	if (!entry.serverId || servers[entry.serverId]?.status === "measured")
 		continue;
+	const interrupted = entry.timedOut
+		? "timeout"
+		: entry.crashed
+			? "crash"
+			: undefined;
 	servers[entry.serverId] = {
-		status: entry.timedOut ? "timeout" : (entry.status ?? "unavailable"),
+		status: interrupted ?? entry.status ?? "unavailable",
 		fixture: fx.lang,
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		rows:
-			(!entry.timedOut && entry.rows) ||
+			(!interrupted && entry.rows) ||
 			serverRuleRows(rules, {
-				timedOut: entry.timedOut === true && entry.client !== undefined,
+				interrupted: entry.client !== undefined ? interrupted : undefined,
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
@@ -382,6 +395,13 @@ async function probeFixture(fx, entry, bound) {
 				contentChanges: [{ text: clean }],
 			});
 			await bound.sleep(waitMs);
+			await connection.sendNotification("textDocument/didChange", {
+				textDocument: { uri, version: 4 },
+				contentChanges: [
+					{ text: `${clean}\n${commentFor(fx.file)} conformance probe edit\n` },
+				],
+			});
+			await bound.sleep(waitMs);
 		}
 		await bound.sleep(drainMs);
 		await connection.sendNotification("textDocument/didClose", {
@@ -408,6 +428,7 @@ async function probeFixture(fx, entry, bound) {
 			rows,
 			uri: relUri,
 			cleanVersion: clean !== undefined ? 3 : undefined,
+			cleanAgainVersion: clean !== undefined ? 4 : undefined,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;

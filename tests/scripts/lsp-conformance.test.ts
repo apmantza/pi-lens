@@ -16,6 +16,9 @@
  *     converted line for line from the review's text form. Their
  *     `initialize` line carried no reply, so their INITIALIZE_RAW is
  *     `inconclusive`; every publish kept its version and ranges.
+ *   - `sumneko-lua-3.18.2-dev.jsonl` and `tinymist-0.15.14.jsonl`: the CI
+ *     artifact of tool-smoke run 49756051744, byte for byte except lua's one
+ *     scratch-directory glob in its capabilities, rewritten to `/workspace`.
  *   - the rest: `scripts/probe-lsp-conformance.mjs` runs on 2026-12-16
  *     against the servers installed on the maintainer host (versions in the
  *     file names), through the real pi-lens spawn path and the wire tap.
@@ -28,6 +31,7 @@ import { describe, expect, it } from "vitest";
 import {
 	type Cell,
 	type MatrixServer,
+	MATRIX_SCHEMA,
 	PROBES,
 	type WireRow,
 	artifactRows,
@@ -184,6 +188,22 @@ describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 		]);
 	});
 
+	it("passes a send whose own-version answer came in its send's millisecond, before a stale re-send (#6255 r3, row order)", () => {
+		// The v2 answer shares t6000 with the v2 send; a v1 re-send follows.
+		// v2 was answered, so the stale tail is counted, never lagging.
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, 1, 1),
+			send(6000, "didChange", 2),
+			publish(6000, 2, 1),
+			publish(6400, 1, 1),
+			send(20000, "didClose"),
+		];
+		const row = classifyPublishVersion(rows, { uri: DOC });
+		expect(row.cell).toBe("yes");
+		expect(row.raw).toMatchObject({ shape: "versioned", staleInWindow: 1 });
+	});
+
 	it("passes rust-analyzer, whose push publishes are versioned", () => {
 		expect(cells(wire("rust-analyzer-1.100.0")).PUBLISH_VERSION.cell).toBe(
 			"yes",
@@ -234,6 +254,118 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 	it("credits a versioned answer to its own change wherever it lands (review r1 case A)", () => {
 		const row = classifyRepublishOnChange(slowCorrect, { uri: DOC });
 		expect(row.cell).toBe("yes");
+	});
+
+	// The #6255 r3 state table, one row per wire pattern after change N. Each
+	// row's recurrence is named in its case: two operators (`>=` on the
+	// version, `<=` on the timestamp) survived mutation in r2 and gave CI
+	// run 49756051744 a false `yes` (lua) and a false `no` (tinymist).
+
+	it("counts an answer in the same millisecond as its send: row order decides, not the clock (tinymist, CI run 49756051744)", () => {
+		// tinymist's v2 publish carries t6011, the same as the v2 send; the
+		// timestamp rule dropped it and read `no`, silentAfter [2].
+		const row = cells(wire("tinymist-0.15.14"), 3).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("yes");
+		expect(row.raw).toMatchObject({
+			silentAfter: [],
+			unconfirmedSilent: [],
+			emptyOnClean: "yes",
+		});
+	});
+
+	it("counts a versioned answer in the same millisecond as its send (ast-grep, CI run 49756051744)", () => {
+		const rows = [
+			send(2, "didOpen", 1),
+			publish(3, 1, 1),
+			send(6006, "didChange", 2),
+			publish(6006, 2, 1),
+			send(20015, "didClose"),
+		];
+		const row = classifyRepublishOnChange(rows, { uri: DOC });
+		expect(row.cell).toBe("yes");
+	});
+
+	it("never takes a publish that precedes its send as the answer, even stamped with the sent version", () => {
+		// Same millisecond, but the publish row comes first: whatever it
+		// carries, the server cannot have computed it from the v2 bytes.
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, 1, 1),
+			publish(6000, 2, 1),
+			send(6000, "didChange", 2),
+			send(12000, "didChange", 3),
+			publish(12500, 3, 0),
+			send(26000, "didClose"),
+		];
+		const row = classifyRepublishOnChange(rows, { uri: DOC });
+		expect(row.cell).toBe("no");
+		expect(row.raw).toMatchObject({ silentAfter: [2] });
+	});
+
+	it("never takes a later version's publish as the answer to an earlier change (lua, CI run 49756051744)", () => {
+		// sumneko lua published nothing in its v2 window and answered v3; the
+		// `>=` rule credited that v3 publish to v2 as well and read `yes`.
+		const row = cells(wire("sumneko-lua-3.18.2-dev"), 3).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("no");
+		expect(row.raw).toMatchObject({ silentAfter: [2], unconfirmedSilent: [] });
+	});
+
+	it("reads FSAC's v1-stamped answers to v2 and v3 as silence once v4 is answered (#6222 H)", () => {
+		const row = cells(wire("fsautocomplete-0.87.0-H")).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("no");
+		expect(row.raw).toMatchObject({ silentAfter: [2, 3] });
+	});
+
+	it("takes a version-less publish as no answer from a server that stamps versions, so the change is inconclusive", () => {
+		// v2 is followed only by a version-less publish; v3 is answered with
+		// its version. The version-less one may be another source's push.
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, 1, 1),
+			send(6000, "didChange", 2),
+			publish(6500, null, 0),
+			send(12000, "didChange", 3),
+			publish(12500, 3, 0),
+			send(26000, "didClose"),
+		];
+		const row = classifyRepublishOnChange(rows, { uri: DOC });
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({
+			silentAfter: [],
+			unconfirmedSilent: [],
+			versionlessOnly: [2],
+		});
+	});
+
+	it("reads the clean-to-clean change on its own: silence after it is inconclusive, never yes (#6175)", () => {
+		// v3 lands the clean text and is answered empty; v4 adds a comment to
+		// the clean text and nothing answers it before the close.
+		const rows = [
+			send(0, "didOpen", 1),
+			publish(500, null, 1),
+			send(6000, "didChange", 2),
+			publish(6500, null, 1),
+			send(12000, "didChange", 3),
+			publish(12500, null, 0),
+			send(18000, "didChange", 4),
+			send(32000, "didClose"),
+		];
+		const ctx = { uri: DOC, cleanVersion: 3, cleanAgainVersion: 4 };
+		const row = classifyRepublishOnChange(rows, ctx);
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw).toMatchObject({
+			unconfirmedSilent: [4],
+			emptyOnClean: "yes",
+			cleanToClean: "silent",
+		});
+		const answered = [
+			...rows.slice(0, -1),
+			publish(18500, null, 0),
+			send(32000, "didClose"),
+		];
+		const passed = classifyRepublishOnChange(answered, ctx);
+		expect(passed.cell).toBe("yes");
+		expect(passed.raw).toMatchObject({ cleanToClean: "yes" });
 	});
 
 	it("does not count a publish after didClose as an answer", () => {
@@ -331,12 +463,17 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		}
 	});
 
-	it("reads a server cut by its per-server bound as inconclusive, never unavailable", () => {
-		const row = serverRuleRows(rules, { timedOut: true });
-		for (const rule of SPEC_RULES)
-			expect(row[rule.id].cell, rule.id).toBe(
-				rule.probe === "pending" ? "pending" : "inconclusive",
-			);
+	it("reads a server cut by its per-server bound, or one that died mid-probe, as inconclusive, never unavailable", () => {
+		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
+		// read `unavailable` (the driver's "error: Connection is disposed."),
+		// the cell for a server that never started (#6255 r3 state table).
+		for (const interrupted of ["timeout", "crash"] as const) {
+			const row = serverRuleRows(rules, { interrupted });
+			for (const rule of SPEC_RULES)
+				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
+					rule.probe === "pending" ? "pending" : "inconclusive",
+				);
+		}
 	});
 
 	it("reads an unreached server's probed rules as unavailable", () => {
@@ -390,10 +527,15 @@ describe("the matrix row covers the rule list (#6247)", () => {
 describe("the two-night count (#6247)", () => {
 	// Recurrence: rust-analyzer's republish cell flipped between two runs on
 	// one host, and a single night's cell was the artifact's whole answer.
-	function night(cell: Cell, nights?: number): Record<string, MatrixServer> {
+	function night(
+		cell: Cell,
+		nights?: number,
+		version = "1.0",
+	): Record<string, MatrixServer> {
 		return {
 			x: {
 				status: "measured",
+				serverInfo: { name: "x-ls", version },
 				rows: {
 					PUBLISH_VERSION: {
 						probe: "publish-version",
@@ -407,9 +549,9 @@ describe("the two-night count (#6247)", () => {
 
 	it("counts a cell that reads the same as last night as reproduced, one night more", () => {
 		const today = night("yes");
-		expect(carryNights(today, { schema: 2, servers: night("yes", 3) })).toBe(
-			"compared",
-		);
+		expect(
+			carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) }),
+		).toBe("compared");
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: true,
 			nights: 4,
@@ -418,11 +560,32 @@ describe("the two-night count (#6247)", () => {
 
 	it("restarts the count when the cell flips", () => {
 		const today = night("no");
-		carryNights(today, { schema: 2, servers: night("yes", 3) });
+		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: false,
 			nights: 1,
 		});
+	});
+
+	it("compares nothing across a server upgrade: the same cell from another version is not a reproduction (R2-N4)", () => {
+		const today = night("yes", undefined, "2.0");
+		carryNights(today, { schema: MATRIX_SCHEMA, servers: night("yes", 3) });
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: null,
+			nights: 1,
+			serverChanged: { from: "x-ls 1.0", to: "x-ls 2.0" },
+		});
+	});
+
+	it("never counts a non-measurement as reproduced, however many nights it repeats (R2-N4)", () => {
+		for (const cell of ["unavailable", "inconclusive", "pending"] as const) {
+			const today = night(cell);
+			carryNights(today, { schema: MATRIX_SCHEMA, servers: night(cell, 2) });
+			expect(today.x.rows.PUBLISH_VERSION, cell).toMatchObject({
+				reproduced: null,
+				nights: 1,
+			});
+		}
 	});
 
 	it("compares nothing across a schema change, whose cells meant other things", () => {
