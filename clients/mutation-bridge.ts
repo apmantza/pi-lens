@@ -51,7 +51,7 @@
  * at call time, so a replaced runtime or cache manager is picked up without
  * re-registration — the same live-getter discipline the read bridge uses.
  */
-import type { CacheManager } from "./cache-manager.js";
+import type { CacheManager, ModifiedRange } from "./cache-manager.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { readFileContent } from "./dispatch/runners/utils.js";
 import {
@@ -309,9 +309,10 @@ function resolveReadGuardBranchEpoch(
 }
 
 /**
- * The one range the change log records for this mutation. A multi-range edit
- * records its bounding box, matching how `runtime-tool-result.ts` collapses a
- * multi-hunk diff (`singleRange`) — the change log carries one range per entry.
+ * The one range a producer's entry records, in turn state and the change
+ * log. A multi-range edit records its bounding box: the change log carries one
+ * range per entry. The classified chain states its hunks instead
+ * ({@link recordedRanges}).
  */
 function resolveChangedRange(
 	classification: MutatingToolClassification,
@@ -399,12 +400,33 @@ function rejectedOutcome(
  *   mark land as an agent's do. They are pi-lens's, so no fix-run capture.
  *   No read-guard stamp: the dispatch that wrote them re-stamps its changed
  *   files under its own authority (`dispatchPipelineAnalysis`). No deferred
- *   pass (`recordPiLensWrite` offers no `deferMutation`): the pipeline was
- *   the pass.
+ *   pass: the pipeline was the pass.
+ * - `tool-result`: the classified chain's record of its own call's write
+ *   (`handleToolResult`, the writer table's `tool-result` routes). It states
+ *   one range per changed hunk (`hunks`). The receipt lands whatever the
+ *   session, as an agent's does; turn state only while it lives. The chain
+ *   keeps the stages whose timing or inputs only it has: the fix-run capture
+ *   and the handled mark before its first await, its own-write stamp, and the
+ *   deferral after its pipeline.
  */
-export type MutationWriter = "agent" | "drain" | "pipeline";
+export type MutationWriter = "agent" | "drain" | "pipeline" | "tool-result";
 
-export interface MutationRecordOptions {
+/**
+ * The stages each writer takes from this body ({@link MutationWriter}). No
+ * writer but an agent's queues a deferred pass: their deps offer no
+ * `deferMutation` (`coordinatorDeps`).
+ */
+const WRITER_STAGES: Record<
+	MutationWriter,
+	{ capture: boolean; stamp: boolean; handled: boolean }
+> = {
+	agent: { capture: true, stamp: true, handled: true },
+	drain: { capture: false, stamp: true, handled: true },
+	pipeline: { capture: false, stamp: false, handled: true },
+	"tool-result": { capture: false, stamp: false, handled: false },
+};
+
+export type MutationRecordOptions = {
 	/**
 	 * v2 reports a retired lineage as `accepted:false` (see
 	 * {@link recordMutationOutcome}).
@@ -412,8 +434,19 @@ export interface MutationRecordOptions {
 	rejectStaleLineage?: boolean;
 	/** The change-log row's label. Defaults to `agent-tool:<consumer>`. */
 	source?: ProjectChangeSource;
-	writer?: MutationWriter;
-}
+} & (
+	| { writer?: "agent" | "drain" | "pipeline"; hunks?: never }
+	| {
+			writer: "tool-result";
+			/**
+			 * One range per changed hunk, possibly none (an edit whose ranges
+			 * nothing names). Turn state records each one, never their bounding
+			 * box, which would widen the turn-end scope to lines the write never
+			 * touched (maintainer decision on #5551, 2026-12-15).
+			 */
+			hunks: readonly ModifiedRange[];
+	  }
+);
 
 /** Everything the bookkeeping stages share once an entry is admitted. */
 interface MutationBookkeepingContext {
@@ -421,6 +454,8 @@ interface MutationBookkeepingContext {
 	classification: ReturnType<typeof classifyBridgeMutation>;
 	deps: MutationBridgeDeps;
 	writer: MutationWriter;
+	/** The `tool-result` writer's hunks ({@link MutationRecordOptions}). */
+	hunks: readonly ModifiedRange[] | undefined;
 	source: ProjectChangeSource;
 	runtime: ReturnType<MutationBridgeDeps["getRuntime"]>;
 	filePath: string;
@@ -457,9 +492,9 @@ function stampLiveMutation(
 	// #3677: resolve the foreign epoch BEFORE either consumer sees it, so the
 	// `Math.max` merge of the deferred queue never gets a value this scope
 	// cannot hold. A dead session's replay was dropped above, unresolved. A
-	// `pipeline` writer feeds neither consumer, so it reads no guard.
+	// writer that stamps nothing feeds neither consumer, so it reads no guard.
 	const stamp =
-		sessionLive && ctx.writer !== "pipeline"
+		sessionLive && WRITER_STAGES[ctx.writer].stamp
 			? resolveReadGuardBranchEpoch(
 					entry.readGuardBranchEpoch,
 					runtime.readGuard.currentBranchEpoch,
@@ -545,25 +580,50 @@ function runStage(
 	}
 }
 
+/**
+ * The turn-state ranges and the change-log row's range. A producer's entry
+ * gives one ({@link resolveChangedRange}). The classified chain gives its
+ * hunks: each is a turn range, and its row keeps a range only when there is
+ * exactly one, as the chain's row always did; several hunks have no one range
+ * that is not wider than the write.
+ */
+function recordedRanges(ctx: MutationBookkeepingContext): {
+	turn: readonly ModifiedRange[];
+	receipt: ModifiedRange | undefined;
+} {
+	if (ctx.hunks === undefined) {
+		const range = resolveChangedRange(
+			ctx.classification,
+			ctx.deps,
+			ctx.filePath,
+		);
+		return { turn: [range], receipt: range };
+	}
+	return {
+		turn: ctx.hunks,
+		receipt: ctx.hunks.length === 1 ? ctx.hunks[0] : undefined,
+	};
+}
+
 /** Turn state (2) and the attributed change-log receipt (3), then the handled mark. */
 function applyTurnAndChangeLog(
 	ctx: MutationBookkeepingContext,
 	sessionLive: boolean,
 ): void {
-	const { entry, classification, deps, runtime, filePath, projectRoot } = ctx;
-	const changedRange = resolveChangedRange(classification, deps, filePath);
+	const { entry, deps, runtime, filePath, projectRoot } = ctx;
+	const ranges = recordedRanges(ctx);
 	if (sessionLive) {
-		runStage(ctx, "turn-state", () =>
-			deps
-				.getCacheManager()
-				.addModifiedRange?.(
+		runStage(ctx, "turn-state", () => {
+			const cacheManager = deps.getCacheManager();
+			for (const range of ranges.turn)
+				cacheManager.addModifiedRange?.(
 					filePath,
-					changedRange,
+					range,
 					entry.importsChanged ?? false,
 					projectRoot,
 					entry.sessionId ?? runtime.telemetrySessionId,
-				),
-		);
+				);
+		});
 	}
 	// A drain's receipt is its session's (#3528): a replaced one gets none.
 	if (!sessionLive && ctx.writer === "drain") return;
@@ -574,7 +634,7 @@ function applyTurnAndChangeLog(
 		filePath,
 		source: ctx.source,
 		cwd: projectRoot,
-		changedRange,
+		changedRange: ranges.receipt,
 		// #4943: the writing session's change-log row (the turn-state range above
 		// reads the same entry field).
 		sessionId: entry.sessionId,
@@ -585,8 +645,9 @@ function applyTurnAndChangeLog(
 	// sweep re-baselines it instead of reporting the same bytes as drift no tool
 	// call explains. It sits OUTSIDE the `deferAutofix` guard below and must stay
 	// there (#2465): "pi-lens accounted for this write" and "pi-lens will also
-	// format this file later" are different questions.
-	noteMutationHandled(filePath);
+	// format this file later" are different questions. The classified chain
+	// marked its file before its first await.
+	if (WRITER_STAGES[ctx.writer].handled) noteMutationHandled(filePath);
 }
 
 /**
@@ -632,9 +693,11 @@ function runMutationBookkeeping(
 	ctx: MutationBookkeepingContext,
 	queued: Array<"autofix" | "format">,
 ): boolean {
-	// A `pipeline` writer's dispatch stamps its own changed files.
+	// A `pipeline` writer's dispatch, and the classified chain, stamp their
+	// own files.
 	const stampReadGuard =
-		ctx.writer !== "pipeline" && (ctx.deps.shouldStampReadGuard?.() ?? true);
+		WRITER_STAGES[ctx.writer].stamp &&
+		(ctx.deps.shouldStampReadGuard?.() ?? true);
 	const { sessionLive, stamp } = stampLiveMutation(ctx, stampReadGuard);
 	applyTurnAndChangeLog(ctx, sessionLive);
 	runStage(ctx, "deferral", () =>
@@ -717,7 +780,7 @@ function runAdmittedMutation(
 	const writer = opts?.writer ?? "agent";
 	// #3598: an observed or bridged producer's write is an agent mutation a
 	// running whole-package fixer must not erase. Read it before the bookkeeping.
-	if (writer === "agent")
+	if (WRITER_STAGES[writer].capture)
 		(deps.noteAgentMutation ?? noteAgentMutation)(entry.filePath);
 
 	const classification = classifyBridgeMutation(entry);
@@ -726,6 +789,7 @@ function runAdmittedMutation(
 		classification,
 		deps,
 		writer,
+		hunks: opts?.hunks,
 		source: opts?.source ?? `agent-tool:${classification.toolName}`,
 		runtime: deps.getRuntime(),
 		filePath: entry.filePath,
@@ -757,18 +821,8 @@ function runAdmittedMutation(
 		: { recorded: true, accepted: false, reason: "stale-lineage", queued };
 }
 
-/**
- * #5551: a file pi-lens itself rewrote, recorded through the one body. The
- * agent_end drain records as the `drain` writer and the in-band pipeline as
- * the `pipeline` writer ({@link MutationWriter}); this builds the deps from
- * the coordinator and the cache, so neither caller copies them.
- *
- * The whole file is the range, read once here: an unreadable file counts
- * one line and reports no import change. The runtime view has no
- * `deferMutation`, so a pi-lens write queues no further pass.
- */
-export function recordPiLensWrite(args: {
-	writer: "drain" | "pipeline";
+/** What a coordinator-side writer names to build its deps. */
+interface CoordinatorWrite {
 	runtime: RuntimeCoordinator;
 	cacheManager: CacheManager;
 	session: LineageHandle;
@@ -778,12 +832,96 @@ export function recordPiLensWrite(args: {
 	source: ProjectChangeSource;
 	/** #4943: the session that owns the records. */
 	sessionId: string | undefined;
-	/** A drain's record: the epoch its write was queued at (#3521). */
-	queuedAt?: { readGuardBranchEpoch: number };
 	getFlag: (name: string, filePath?: string) => unknown;
 	dbg: (msg: string) => void;
-}): MutationRecordOutcome {
-	const { runtime, filePath } = args;
+}
+
+/**
+ * #5551: the deps a writer inside this process records through, built from
+ * the coordinator and the cache, so no caller copies them. Every row lands in
+ * `turnStateCwd`. The runtime view has no `deferMutation` and no
+ * `noteCallWrite`: none of these writers queues a further pass or names a
+ * call whose written set is still open.
+ */
+function coordinatorDeps(
+	args: CoordinatorWrite,
+	countFileLines: () => number,
+): MutationBridgeDeps {
+	const { runtime } = args;
+	return {
+		getRuntime: () => ({
+			turnIndex: runtime.turnIndex,
+			telemetrySessionId: runtime.telemetrySessionId,
+			// Read only once the seam found the session live: a replaced
+			// session's guard must not be created for it (#3528).
+			get readGuard() {
+				return runtime.readGuardFor(args.sessionId);
+			},
+			recordProjectMutation: (mutation) =>
+				(runtime as Partial<RuntimeCoordinator>).recordProjectMutation?.call(
+					runtime,
+					mutation,
+				),
+		}),
+		getCacheManager: () => args.cacheManager,
+		getProjectRoot: () => args.turnStateCwd,
+		getDispatchCwd: () => args.turnStateCwd,
+		countFileLines,
+		// Each caller records only a file its own scope admitted: the chain
+		// past its root and ignore checks, a drain or the pipeline a file a
+		// recorded write dispatched or queued. An adopted root runs neither.
+		isRecordable: () => true,
+		shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
+		dbg: args.dbg,
+	};
+}
+
+/**
+ * #5551: the classified chain's record of its own call's write, as the
+ * `tool-result` writer ({@link MutationWriter}): one turn range per hunk while
+ * the session lives, and the change-log row whatever the session. The chain
+ * reads the hunks and the import change from the call (a host diff, an
+ * adapter's ranges, or the whole file) before it calls this. It names no
+ * call id: the chain claimed the call's written set before this runs.
+ */
+export function recordToolResultWrite(
+	args: CoordinatorWrite & {
+		kind: "write" | "edit";
+		hunks: readonly ModifiedRange[];
+		importsChanged: boolean;
+	},
+): MutationRecordOutcome {
+	return recordMutationOutcome(
+		{
+			filePath: args.filePath,
+			kind: args.kind,
+			importsChanged: args.importsChanged,
+			consumer: args.source,
+			lineage: args.session,
+			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
+		},
+		// Never read: the hunks are the range.
+		coordinatorDeps(args, () => 1),
+		{ writer: "tool-result", source: args.source, hunks: args.hunks },
+	);
+}
+
+/**
+ * #5551: a file pi-lens itself rewrote, recorded through the one body. The
+ * agent_end drain records as the `drain` writer and the in-band pipeline as
+ * the `pipeline` writer ({@link MutationWriter}).
+ *
+ * The whole file is the range, read once here: an unreadable file counts
+ * one line and reports no import change.
+ */
+export function recordPiLensWrite(
+	args: CoordinatorWrite & {
+		writer: "drain" | "pipeline";
+		/** A drain's record: the epoch its write was queued at (#3521). */
+		queuedAt?: { readGuardBranchEpoch: number };
+	},
+): MutationRecordOutcome {
+	const { filePath } = args;
 	const content = readFileContent(filePath);
 	return recordMutationOutcome(
 		{
@@ -798,32 +936,9 @@ export function recordPiLensWrite(args: {
 			...args.queuedAt,
 			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
 		},
-		{
-			getRuntime: () => ({
-				turnIndex: runtime.turnIndex,
-				telemetrySessionId: runtime.telemetrySessionId,
-				// Read only once the seam found the session live: a replaced
-				// session's guard must not be created for it (#3528).
-				get readGuard() {
-					return runtime.readGuardFor(args.sessionId);
-				},
-				recordProjectMutation: (mutation) =>
-					(runtime as Partial<RuntimeCoordinator>).recordProjectMutation?.call(
-						runtime,
-						mutation,
-					),
-			}),
-			getCacheManager: () => args.cacheManager,
-			getProjectRoot: () => args.turnStateCwd,
-			getDispatchCwd: () => args.turnStateCwd,
-			countFileLines: () =>
-				content === undefined ? 1 : content.split("\n").length,
-			// Both writers rewrite only a file a recorded write dispatched or
-			// queued, and an adopted root runs neither (its writers are off).
-			isRecordable: () => true,
-			shouldStampReadGuard: () => !args.getFlag("no-read-guard"),
-			dbg: args.dbg,
-		},
+		coordinatorDeps(args, () =>
+			content === undefined ? 1 : content.split("\n").length,
+		),
 		{ writer: args.writer, source: args.source },
 	);
 }
