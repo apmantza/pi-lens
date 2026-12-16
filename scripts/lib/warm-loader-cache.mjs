@@ -235,6 +235,19 @@ export function buildStubAliases(hostProvidedPackages) {
 export const STUB_TARGET = "/__pi-lens-warm-cache-stub__";
 
 /**
+ * The manifest entries whose jiti transform is worth caching. jiti runs a
+ * native `.mjs` entry as it is and writes no cache entry for it, so warming
+ * `extension-build-guard.mjs` (#6210) read as `not_cached` in the install log
+ * on every install.
+ *
+ * @param {string[]} entries absolute entry paths from `pi.extensions`
+ * @returns {string[]}
+ */
+export function warmableEntries(entries) {
+	return entries.filter((entry) => !entry.endsWith(".mjs"));
+}
+
+/**
  * Decide whether the warm can run, and say why not when it cannot.
  *
  * Every reason is a skip, never a failure: `prepare` also builds `dist/` and

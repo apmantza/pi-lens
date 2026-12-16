@@ -34,6 +34,7 @@ import {
 	expectedCacheFileName,
 	resolveJitiCacheDir,
 	verifyCacheEntry,
+	warmableEntries,
 	warmSkipReason,
 } from "./lib/warm-loader-cache.mjs";
 
@@ -110,7 +111,7 @@ const fsDeps = {
 };
 
 export async function main() {
-	const entries = extensionEntries();
+	const entries = warmableEntries(extensionEntries());
 	const createJiti = await loadCreateJiti();
 	const skip = warmSkipReason({
 		env: process.env,
