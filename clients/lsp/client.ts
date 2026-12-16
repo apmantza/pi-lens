@@ -1555,7 +1555,7 @@ export interface LSPClientState {
 	rulesGeneration?: number;
 	/** #5131 round 2: the server is a config-declared (`lsp.servers`) entry or a
 	 *  built-in row that declares `echoesOwnNotice` (groovy, #5123): the only
-	 *  kinds whose first-open notice gets an {@link ownNoticeEchoes} entry.
+	 *  kinds whose first-open notice gets an {@link DiagnosticEvidence.ownNoticeEchoes} entry.
 	 *  Any other built-in server never holds an echo: its clear is its answer. */
 	holdsOwnNoticeEcho?: boolean;
 	/** #4763: empty publishes held since the last `lsp_rules_refreshed` row,

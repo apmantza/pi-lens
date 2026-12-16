@@ -42,10 +42,10 @@ export interface DiagnosticEvidence {
 	 *  publish accept, cleared by `clearDiagnosticsForPath`. */
 	readonly diagnosticBindings: Map<string, StoredDiagnosticBinding>;
 	/**
-	 * #4786: per path, the phase ({@link answerPhase}) of the last NON-EMPTY
+	 * #4786: per path, the phase (`answerPhase` in client.ts) of the last NON-EMPTY
 	 * publication an auxiliary sent that went on to the store. Within that phase
 	 * an unversioned empty publication is refused
-	 * ({@link auxiliaryEmptyIsNotEvidence}). Dropped with the path's diagnostics
+	 * (`auxiliaryEmptyIsNotEvidence` in client.ts). Dropped with the path's diagnostics
 	 * in {@link clearDiagnosticsForPath} (didOpen, didChange, didClose), so it holds at most
 	 * the paths the diagnostics store holds.
 	 */
@@ -918,7 +918,7 @@ export function clearDiagnosticsForPath(
  *
  * Only the STORED answer is dropped: its cache entry, stamp, version and
  * binding. A publication still inside its debounce window is left to the
- * store-time gate in {@link auxiliaryEmptyIsNotEvidence}: a pending finding
+ * store-time gate in client.ts's `auxiliaryEmptyIsNotEvidence`: a pending finding
  * is stored, a pending empty is refused and counted. `clearDiagnosticsForPath`
  * is not used here because it cancels that pending timer, and a newer finding
  * would be lost with it.

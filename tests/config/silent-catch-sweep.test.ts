@@ -798,7 +798,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		silent: 1,
 		sites: "00e1444a1d626d77",
 		reason: PRE_RULE,
-	}, // :763
+	}, // :978
 	"clients/lsp/document-drift.ts": {
 		silent: 5,
 		sites: "bc27c4f7f23443c7",
