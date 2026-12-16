@@ -65,7 +65,7 @@ function shard(name: string, text: string | null) {
 }
 
 beforeEach(() => {
-	work = mkdtempSync(join(tmpdir(), "merge-lcov-"));
+	work = mkdtempSync(join(tmpdir(), "pi-lens-test-merge-lcov-"));
 	root = join(work, "checkout");
 	shards = join(work, "shards");
 	mkdirSync(root);
