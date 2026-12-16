@@ -559,7 +559,7 @@ function parseOxlintUnix(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split("\n")) {
 		// Parse: file:line:column: message (rule)
-		const match = line.match(/^(.+):(\d+):(\d+):\s*(.+?)\s*\(([^)]+)\)$/);
+		const match = line.match(/^(.+):(\d+):(\d+):\s*(.+?)\s*\(([^)]+)\)$/); // NOSONAR S8786: one line of oxlint output, bounded only by its 8 MiB output cap; cubic on a long blank run followed by a non-blank (1k chars 119 ms, 2k chars 1.1 s); quadratic on a long `(` run (#6253)
 		if (match) {
 			const [, reportedPath, lineStr, _col, message, rule] = match;
 			if (!reportedPath || !lineStr || !message || !rule) continue;

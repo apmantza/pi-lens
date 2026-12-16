@@ -48,7 +48,7 @@ const HEADER_PATTERN = /^\s*(error|warning):(.*)$/;
 const LOCATION_LEAD = "┌─";
 
 /** The `:line:column` tail of a codespan location line. */
-const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/;
+const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of taplo output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a non-blank (20k chars 166 ms) (#6253)
 
 /**
  * Parse `taplo lint` output (#1937).

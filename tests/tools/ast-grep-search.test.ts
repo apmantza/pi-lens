@@ -224,6 +224,29 @@ describe("ast_grep_search tool", () => {
 		expect(search).not.toHaveBeenCalled();
 	});
 
+	// #6253: the rule-key arm was hoisted to RULE_KEY_AT_LINE_START; a key line
+	// whose value starts with `$` is matched only by that arm (the later key arm
+	// wants a word after the colon), so a drop of the arm would send rule YAML
+	// to the search.
+	it("rejects a rule-yaml key line whose value is a metavariable", async () => {
+		const search = vi.fn();
+		const tool = createAstGrepSearchTool(makeClient({ search }));
+		for (const pattern of ["pattern: $A", "x\n  rule: $A"]) {
+			const result = await tool.execute(
+				"3b",
+				{ pattern, lang: "typescript" },
+				new AbortController().signal,
+				null,
+				{ cwd: "." },
+			);
+			expect(result.isError).toBe(true);
+			expect(String(result.content[0].text)).toContain(
+				"expects a valid AST code pattern",
+			);
+		}
+		expect(search).not.toHaveBeenCalled();
+	});
+
 	// #747/#250: only the DEFAULTED-cwd case is guarded. Explicit `paths` are
 	// exactly what the user asked to search and are never second-guessed.
 	describe("defaulted-cwd home ceiling (#747)", () => {

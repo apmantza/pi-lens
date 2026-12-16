@@ -1028,7 +1028,7 @@ function containsGuardedGitVerb(
 	// A POSIX shell takes `-c` anywhere in a flag cluster (`bash -ce`, `-eci`,
 	// #5652 r3). PowerShell options hold a `c` too (`-noninteractive`), so
 	// there only a cluster ending in `c` is the switch.
-	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/;
+	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/; // NOSONAR S8786: one flag token of the guarded command, bounded only by the command string; the POSIX arm is quadratic on a long `c` run, the Windows arm is linear (#6253)
 	const lower = commandTokens.slice(1).map((token) => token.toLowerCase());
 	const switchIndex = lower.findIndex(
 		(token) =>

@@ -55,6 +55,19 @@ describe("todo-scanner", () => {
 		expect(items).toHaveLength(1);
 		expect(items[0].message).toContain("real annotation");
 	});
+
+	// #6253: the closing-comment strip sits on a line that now carries a NOSONAR
+	// reason; a dropped strip would leave the block-comment close in the message.
+	it("strips the closing `*/` of a block comment from the message", () => {
+		const scanner = new TodoScanner();
+		const dir = makeTempDir();
+
+		const file = path.join(dir, "a.ts");
+		fs.writeFileSync(file, "/* TODO: tidy this up  */\n");
+		const items = scanner.scanFile(file);
+		expect(items).toHaveLength(1);
+		expect(items[0].message).toBe("tidy this up");
+	});
 });
 
 describe("lockfile exclusion (#894 review)", () => {
