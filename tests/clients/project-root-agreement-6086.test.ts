@@ -961,30 +961,36 @@ describe("root resolver census (#6086)", () => {
 
 	// Spellings the scan's author did not design for (an alias, an indirect
 	// read, a value reached through another binding): each must still read as a
-	// carrier, and prose must not.
-	it.each([
-		["a property", `resolveToolCwd("runner", "x", f, { rootMarkers: ["a"] });`],
-		["a destructured alias", `const { rootMarkers: own } = ctx; use(own);`],
-		["an indexed read", `const list = ctx["rootMarkers"];`],
-		["a concatenated key", `const list = ctx["root" + "Markers"];`],
-		["a joined key", `const list = ctx[["root", "Markers"].join("")];`],
-		[
-			"a shorthand binding",
-			`const rootMarkers = table; call({ rootMarkers });`,
-		],
-	])("the carrier scan reads %s as a carrier", (_form, source) => {
-		expect(namesRootMarkers(source)).toBe(true);
+	// carrier, and prose must not. Recurrence: a scan that blanked strings missed
+	// `ctx["rootMarkers"]` and a key split as `"root" + "Markers"`.
+	it("the carrier scan reads every planted spelling of the key", () => {
+		const carriers = {
+			property: `resolveToolCwd("runner", "x", f, { rootMarkers: ["a"] });`,
+			destructuredAlias: `const { rootMarkers: own } = ctx; use(own);`,
+			indexedRead: `const list = ctx["rootMarkers"];`,
+			concatenatedKey: `const list = ctx["root" + "Markers"];`,
+			joinedKey: `const list = ctx[["root", "Markers"].join("")];`,
+			shorthandBinding: `const rootMarkers = table; call({ rootMarkers });`,
+		};
+		expect(
+			Object.entries(carriers)
+				.filter(([, source]) => !namesRootMarkers(source))
+				.map(([form]) => form),
+		).toEqual([]);
 	});
 
-	it.each([
-		["a line comment", `// pass rootMarkers to the seam\nconst a = 1;`],
-		["a block comment", `/* rootMarkers: the field */ const a = 1;`],
-		[
-			"a constant of another name",
-			`const ROOT_MARKERS = ["a"]; use(ROOT_MARKERS);`,
-		],
-	])("the carrier scan does not read %s", (_form, source) => {
-		expect(namesRootMarkers(source)).toBe(false);
+	it("the carrier scan does not read prose or a longer name", () => {
+		const notCarriers = {
+			lineComment: `// pass rootMarkers to the seam\nconst a = 1;`,
+			blockComment: `/* rootMarkers: the field */ const a = 1;`,
+			constantOfAnotherName: `const ROOT_MARKERS = ["a"]; use(ROOT_MARKERS);`,
+			longerName: `rootMarkersForFile(file);`,
+		};
+		expect(
+			Object.entries(notCarriers)
+				.filter(([, source]) => namesRootMarkers(source))
+				.map(([form]) => form),
+		).toEqual([]);
 	});
 
 	it(
