@@ -44,7 +44,7 @@ import {
 	rootMarkersForFile,
 } from "../../clients/language-profile.js";
 import {
-	getServerById,
+	type LSPServerInfo,
 	LSP_SERVERS,
 	resolveLspServerCwd,
 } from "../../clients/lsp/server.js";
@@ -58,11 +58,13 @@ import {
 	resolveRunnerCwdWithReason,
 } from "../../clients/tool-cwd.js";
 import {
+	assertNonEmptyScan,
 	listSourceFiles,
 	readWalkedFile,
 	relativePosix,
 	stripSource,
 } from "../support/sweep-kit.js";
+import { TREE_WALK_TIMEOUT_MS } from "../support/test-timeout-scale.js";
 import {
 	setupTestEnvironment,
 	TEST_FIXTURE_ROOT_MARKER,
@@ -502,7 +504,7 @@ async function liveGrid(
 	const languageRoot = resolveLanguageRootForFile(file, root);
 	const grid: Record<string, string> = { dispatch: rel(languageRoot) };
 	for (const id of layout.servers) {
-		const server = getServerById(id);
+		const server = serverById(id);
 		if (!server) throw new Error(`no LSP server ${id}`);
 		grid[`lsp:${id}`] = rel(await resolveLspServerCwd(server, file, root));
 	}
@@ -860,14 +862,20 @@ const ROOT_MARKER_CARRIERS: Readonly<Record<string, string>> = {
 	"clients/tool-cwd.ts": "the seam that reads them",
 };
 
+/** The registry row for `id`: a read of the catalog, no server is started. */
+function serverById(id: string): LSPServerInfo | undefined {
+	return LSP_SERVERS.find((server) => server.id === id);
+}
+
 function liveServerMarkers(id: string): readonly string[] | undefined {
-	const server = getServerById(id);
+	const server = serverById(id);
 	return server?.rootMarkers ?? server?.root.rootMarkers;
 }
 
 describe("root resolver census (#6086)", () => {
 	it("every LSP server is gridded, pinned with its marker list, or marker-less", () => {
 		const ids = LSP_SERVERS.map((server) => server.id);
+		assertNonEmptyScan("LSP servers", ids.length, 41);
 		const known = [
 			...GRIDDED_SERVERS,
 			...Object.keys(UNGRIDDED_SERVER_MARKERS),
@@ -898,6 +906,7 @@ describe("root resolver census (#6086)", () => {
 
 	it("every formatter has a row of its own or reads the language table", () => {
 		const names = ALL_FORMATTERS.map((formatter) => formatter.name);
+		assertNonEmptyScan("formatters", names.length, 28);
 		expect(names.filter((name) => !(name in FORMATTER_MARKERS))).toEqual(
 			FORMATTERS_ON_LANGUAGE_TABLE,
 		);
@@ -933,29 +942,37 @@ describe("root resolver census (#6086)", () => {
 		expect(live).toEqual(TOOL_MARKER_ROWS);
 	});
 
-	it("every module that carries a marker list to the seam is pinned", () => {
-		expect(rootMarkerCarriers()).toEqual(
-			Object.keys(ROOT_MARKER_CARRIERS).sort(),
-		);
-	});
+	it(
+		"every module that carries a marker list to the seam is pinned",
+		() => {
+			const carriers = rootMarkerCarriers();
+			assertNonEmptyScan("root marker carriers", carriers.length, 10);
+			expect(carriers).toEqual(Object.keys(ROOT_MARKER_CARRIERS).sort());
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
-	it("every resolver a layout names is a real runner tool or formatter", () => {
-		// A misspelt name would read the language table and agree with itself:
-		// a vacuous cell. A runner's tool name is the one its own module hands
-		// the seam (`resolveRunnerCwd(ctx, "biome")`; its id is `biome-check`).
-		const runnerTools = runnerToolNamesAtTheSeam();
-		expect(runnerTools.size).toBeGreaterThan(30);
-		const formatterNames = new Set(
-			ALL_FORMATTERS.map((formatter) => formatter.name),
-		);
-		const unknown = LAYOUTS.flatMap((layout) => [
-			...layout.runners
-				.filter((tool) => !runnerTools.has(tool))
-				.map((tool) => `${layout.name}: runner ${tool}`),
-			...layout.formatters
-				.filter((tool) => !formatterNames.has(tool))
-				.map((tool) => `${layout.name}: formatter ${tool}`),
-		]);
-		expect(unknown).toEqual([]);
-	});
+	it(
+		"every resolver a layout names is a real runner tool or formatter",
+		() => {
+			// A misspelt name would read the language table and agree with itself:
+			// a vacuous cell. A runner's tool name is the one its own module hands
+			// the seam (`resolveRunnerCwd(ctx, "biome")`; its id is `biome-check`).
+			const runnerTools = runnerToolNamesAtTheSeam();
+			assertNonEmptyScan("runner tool names at the seam", runnerTools.size, 30);
+			const formatterNames = new Set(
+				ALL_FORMATTERS.map((formatter) => formatter.name),
+			);
+			const unknown = LAYOUTS.flatMap((layout) => [
+				...layout.runners
+					.filter((tool) => !runnerTools.has(tool))
+					.map((tool) => `${layout.name}: runner ${tool}`),
+				...layout.formatters
+					.filter((tool) => !formatterNames.has(tool))
+					.map((tool) => `${layout.name}: formatter ${tool}`),
+			]);
+			expect(unknown).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 });
