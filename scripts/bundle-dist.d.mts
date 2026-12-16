@@ -1,5 +1,5 @@
 export declare function buildEsbuildExecInvocation(args: {
-	npmCli: string;
+	runnerCli: string | undefined;
 	execPrefix: string;
 }): {
 	command: string;
@@ -13,7 +13,7 @@ export declare function main(): void;
 export declare const SPLIT_ENTRIES: ReadonlyArray<readonly [string, string]>;
 
 export declare function buildSplitEsbuildExecInvocation(args: {
-	npmCli: string;
+	runnerCli: string | undefined;
 	execPrefix: string;
 }): {
 	command: string;

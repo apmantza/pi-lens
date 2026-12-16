@@ -471,7 +471,34 @@ const ACTION_VERDICTS: Record<string, { registry?: true; why: string }> = {
 	},
 };
 
-type UsesSite = { where: string; uses: string };
+type UsesSite = { where: string; uses: string; job?: true };
+
+// #6193: a job-level call of a workflow in this repo, one path segment.
+const LOCAL_WORKFLOW = /^\.\/\.github\/workflows\/[\w-][\w.-]*\.ya?ml$/;
+
+/**
+ * Is a job-level `uses:` a callable workflow of this repo? Only the one form:
+ * a single-segment path under .github/workflows/ whose file reads and declares
+ * `on: workflow_call`. Anything else (absent, not callable, computed, nested)
+ * is not, and the callers keep failing closed on it. Default reader: none.
+ */
+function isCallableLocalWorkflow(
+	uses: string,
+	readWorkflow: (usesPath: string) => string | undefined,
+): boolean {
+	if (!LOCAL_WORKFLOW.test(uses)) return false;
+	const text = readWorkflow(uses);
+	if (text === undefined) return false;
+	const on = (workflowDocument(text) as { on?: unknown }).on;
+	return (
+		on === "workflow_call" ||
+		(Array.isArray(on) && on.includes("workflow_call")) ||
+		(typeof on === "object" &&
+			on !== null &&
+			!Array.isArray(on) &&
+			Object.hasOwn(on, "workflow_call"))
+	);
+}
 
 /** Every `uses:` in a workflow (job-level reusable workflows too) or composite action. */
 function usesSites(file: string, source: string): UsesSite[] {
@@ -491,6 +518,7 @@ function usesSites(file: string, source: string): UsesSite[] {
 			sites.push({
 				where: `${file}: jobs.${job}`,
 				uses: String(reusable),
+				job: true,
 			});
 		addSteps(`jobs.${job}`, body.steps);
 	}
@@ -504,16 +532,20 @@ const actionKey = (uses: string) => uses.split("@")[0];
  * A `uses:` with no recorded verdict is a violation. Fail closed: a local path
  * that does not resolve to an action file counts (a reusable workflow path
  * included), and so does every other form missing from `verdicts` (a remote
- * reusable workflow, a docker:// reference, an unlisted action).
+ * reusable workflow, a docker:// reference, an unlisted action). The one
+ * reusable form admitted is a job-level call of a callable workflow of this
+ * repo (`isCallableLocalWorkflow`), which the same sweep reads as a file.
  */
 export function actionVerdictViolations(
 	file: string,
 	source: string,
 	localExists: (usesPath: string) => boolean,
 	verdicts: Record<string, { registry?: true; why: string }> = ACTION_VERDICTS,
+	readWorkflow: (usesPath: string) => string | undefined = () => undefined,
 ): string[] {
 	const violations: string[] = [];
-	for (const { where, uses } of usesSites(file, source)) {
+	for (const { where, uses, job } of usesSites(file, source)) {
+		if (job && isCallableLocalWorkflow(uses, readWorkflow)) continue;
 		if (uses.startsWith("./")) {
 			if (!LOCAL_ACTION.test(uses) || !localExists(uses))
 				violations.push(
@@ -567,6 +599,7 @@ export function registryUseSites(
 	source: string,
 	readLocal: (usesPath: string) => string | undefined,
 	seen: Set<string> = new Set(),
+	readWorkflow: (usesPath: string) => string | undefined = () => undefined,
 ): RegistrySite[] {
 	const doc = workflowDocument(source) as Document & {
 		defaults?: { run?: { shell?: unknown } };
@@ -612,9 +645,12 @@ export function registryUseSites(
 					});
 				else
 					sites.push(
-						...registryUseSites(local, readLocal, new Set(seen).add(uses)).map(
-							(site) => ({ ...site, where: `${at} -> ${site.where}` }),
-						),
+						...registryUseSites(
+							local,
+							readLocal,
+							new Set(seen).add(uses),
+							readWorkflow,
+						).map((site) => ({ ...site, where: `${at} -> ${site.where}` })),
 					);
 			} else if (ACTION_VERDICTS[actionKey(uses)]?.registry)
 				sites.push({
@@ -629,7 +665,14 @@ export function registryUseSites(
 		}
 	};
 	for (const [job, body] of Object.entries(doc.jobs ?? {})) {
-		if ((body as { uses?: unknown }).uses !== undefined)
+		const reusable = (body as { uses?: unknown }).uses;
+		// #6193: a callable workflow of this repo is its own member of the
+		// scanned population and owes its own env; the caller's workflow env
+		// never reaches it, so the call adds no site here.
+		if (
+			reusable !== undefined &&
+			!isCallableLocalWorkflow(String(reusable), readWorkflow)
+		)
 			sites.push({
 				where: `jobs.${job}: reusable workflow cannot be read`,
 				pnpm: true,
@@ -705,10 +748,11 @@ export function registryEnvViolations(
 	file: string,
 	source: string,
 	readLocal: (usesPath: string) => string | undefined,
+	readWorkflow: (usesPath: string) => string | undefined = () => undefined,
 ): string[] {
 	const doc = workflowDocument(source) as Document;
 	const violations: string[] = [];
-	const sites = registryUseSites(source, readLocal);
+	const sites = registryUseSites(source, readLocal, new Set(), readWorkflow);
 	if (sites.length === 0) return violations;
 	const required = {
 		...NPM_RETRY_FLOORS,
@@ -728,6 +772,11 @@ export function registryEnvViolations(
 	}
 	return violations;
 }
+
+const readLocalWorkflow = (usesPath: string): string | undefined => {
+	const path = join(ROOT, usesPath);
+	return existsSync(path) ? readFileSync(path, "utf8") : undefined;
+};
 
 const readLocalAction = (usesPath: string): string | undefined => {
 	for (const name of ["action.yml", "action.yaml"]) {
@@ -1034,7 +1083,7 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 	it("every workflow that reaches the npm registry sets the retry env once at its top level", () => {
 		const sources = workflowSources();
 		const violations = sources.flatMap(({ file, source }) =>
-			registryEnvViolations(file, source, readLocalAction),
+			registryEnvViolations(file, source, readLocalAction, readLocalWorkflow),
 		);
 		expect(violations).toEqual([]);
 		// Floor: an empty or collapsed derivation passes the line above. The
@@ -1043,7 +1092,13 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		assertNonEmptyScan(
 			"workflows that reach the npm registry",
 			sources.filter(
-				({ source }) => registryUseSites(source, readLocalAction).length > 0,
+				({ source }) =>
+					registryUseSites(
+						source,
+						readLocalAction,
+						new Set(),
+						readLocalWorkflow,
+					).length > 0,
 			).length,
 			15,
 		);
@@ -1065,6 +1120,8 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 				file,
 				source,
 				(path) => readLocalAction(path) !== undefined,
+				ACTION_VERDICTS,
+				readLocalWorkflow,
 			),
 		);
 		expect(violations).toEqual([]);
@@ -1153,7 +1210,12 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 		// that read as covered. The pnpm population is derived, not listed.
 		const pnpmWorkflows = workflowSources()
 			.filter(({ source }) =>
-				registryUseSites(source, readLocalAction).some((site) => site.pnpm),
+				registryUseSites(
+					source,
+					readLocalAction,
+					new Set(),
+					readLocalWorkflow,
+				).some((site) => site.pnpm),
 			)
 			.map(({ file }) => file);
 		expect(pnpmWorkflows).toContain(".github/workflows/install-smoke.yml");
@@ -1528,6 +1590,75 @@ describe("CI registry and setup-action fetches (#5420)", () => {
 				(path) => path === "./.github/actions/x@v1",
 			),
 		).toHaveLength(1);
+	});
+
+	// #6193: release.yml and install-smoke.yml call install-cells.yml. The one
+	// reusable form admitted is a job-level call of a single-segment workflow of
+	// this repo that declares `on: workflow_call`; the caller then owes no env
+	// for it (a caller's workflow env never reaches the called workflow), and
+	// the called file is checked as its own workflow. Every other spelling still
+	// reds both gates.
+	describe("local reusable workflow calls (#6193)", () => {
+		const callable = "on:\n  workflow_call: {}\njobs: {}\n";
+		const files: Record<string, string> = {
+			"./.github/workflows/cells.yml": callable,
+			"./.github/workflows/pushed.yml": "on:\n  push: {}\njobs: {}\n",
+		};
+		const read = (path: string) => files[path];
+		const caller = (uses: string) =>
+			["on: push", "jobs:", "  call:", `    uses: ${uses}`, ""].join("\n");
+
+		it("admits a job-level call of a callable workflow of this repo", () => {
+			const src = caller("./.github/workflows/cells.yml");
+			expect(
+				actionVerdictViolations(
+					"c.yml",
+					src,
+					() => false,
+					ACTION_VERDICTS,
+					read,
+				),
+			).toEqual([]);
+			expect(registryUseSites(src, stubLocal, new Set(), read)).toEqual([]);
+		});
+
+		it.each([
+			["an absent workflow", "./.github/workflows/gone.yml"],
+			["a workflow with no workflow_call", "./.github/workflows/pushed.yml"],
+			["an alias through ..", "./.github/workflows/../workflows/cells.yml"],
+			["a computed path", "./.github/workflows/${{ matrix.wf }}.yml"],
+		])("refuses %s", (_name, uses) => {
+			const src = caller(uses);
+			const reads = (path: string) =>
+				read(path) ?? (path.includes("cells.yml") ? callable : undefined);
+			expect(
+				actionVerdictViolations(
+					"c.yml",
+					src,
+					() => false,
+					ACTION_VERDICTS,
+					reads,
+				),
+			).toHaveLength(1);
+			expect(registryUseSites(src, stubLocal, new Set(), reads)).toEqual([
+				{ where: "jobs.call: reusable workflow cannot be read", pnpm: true },
+			]);
+		});
+
+		it("refuses a callable workflow path used as a step", () => {
+			const src = workflow({
+				steps: ["      - uses: ./.github/workflows/cells.yml"],
+			});
+			expect(
+				actionVerdictViolations(
+					"c.yml",
+					src,
+					() => false,
+					ACTION_VERDICTS,
+					read,
+				),
+			).toHaveLength(1);
+		});
 	});
 
 	it("a planted setup-bun action reds the verdict gate until it is admitted", () => {

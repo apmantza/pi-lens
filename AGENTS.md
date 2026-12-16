@@ -426,6 +426,7 @@ owner to call and extend even where its concern also appears under
 | Ephemeral and temp-root classification | `clients/ephemeral-root.ts` (`isEphemeralCheckoutRoot`, `isPiOwnedTempPath`) | A per-consumer temp-root check on raw spellings. |
 | File-kind extensions | `clients/file-kinds.ts` (`KIND_EXTENSIONS`) | A private extension-to-kind or extension-to-language map beside this table. |
 | Atomic file write | `clients/atomic-write.ts` (`writeFileAtomic`, `writeFileAtomicAsync`) | A hand-rolled write-temp-then-rename beside this seam. |
+| Line-ending fold to LF (CRLF and lone CR), and the read guard's line numbering | `clients/host-edit-normalize.ts` (`normalizeToLF`); `clients/read-guard.ts` (`splitLines`, `scanFileLines`) | A `.replace(/\r\n/g, "\n")` copy or any other CR literal beside the owner; a site that needs a different answer is a row in `tests/config/line-ending-owner-census.test.ts` with its reason. |
 
 ### Processes, spawns and install
 

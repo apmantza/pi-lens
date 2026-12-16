@@ -26,9 +26,10 @@
  * npx `.cmd` shim and no shell), the same resolve-your-own-toolchain approach
  * build:dist uses for tsc (#437): esbuild installs into npm's cache, never the
  * project tree, so this adds no dependency and works under a from-source
- * `--omit=dev` install where project devDeps are absent. This relies on npm's
- * `exec --package` syntax; pi always installs via npm so the shipping path is
- * npm. A non-npm `npm_execpath` (pnpm/yarn/bun) is rejected with a clear error.
+ * `--omit=dev` install where project devDeps are absent. A Bun `git:` install
+ * runs this with `npm_execpath` set to Bun, and then esbuild runs through
+ * `bun x --package` instead (#6193); any other runner is refused
+ * (`buildIsolatedExecInvocation` in scripts/lib/exec-isolation.mjs).
  *
  * WHY `--prefix` AND NOT A DIFFERENT `cwd` (#2590, #2594 review F1)
  * The isolation mechanism (`npm exec --package` resolves against the WHOLE
@@ -130,18 +131,11 @@ const EXTERNAL = BUNDLE_EXTERNALS;
 const REQUIRE_BANNER =
 	'import { createRequire as __pilensCreateRequire } from "node:module"; const require = __pilensCreateRequire(import.meta.url);';
 
-// npm's own CLI, set by npm when it runs this via `npm run bundle:dist`. Running
-// esbuild through `node <npm-cli> exec` (rather than the `npx`/`npx.cmd` shim)
-// keeps the spawn shell-free and cross-platform, so args are never re-parsed by
-// a shell. This uses npm's `exec --package` syntax specifically; pnpm/yarn/bun
-// expose a different exec/dlx surface, so the invocation is intentionally
-// npm-only (pi always installs via npm, so the shipping path is npm) and we
-// reject a non-npm `npm_execpath` with a clear message rather than passing
-// npm flags to another package manager's CLI.
-const npmCli = process.env.npm_execpath;
-const isNpmCli = npmCli
-	? /npm-cli\.js$|(^|[\\/])npm(\.js)?$/.test(npmCli)
-	: false;
+// The runner that ran `bundle:dist`: npm's CLI, or Bun's binary when Bun ran
+// the install (#6193). Running esbuild through `node <npm-cli> exec` (rather
+// than the `npx`/`npx.cmd` shim), or through the Bun binary itself, keeps the
+// spawn shell-free and cross-platform, so args are never re-parsed by a shell.
+const runnerCli = process.env.npm_execpath;
 
 /**
  * Build the argv + spawn options for the esbuild `npm exec` invocation.
@@ -156,12 +150,15 @@ const isNpmCli = npmCli
  * argv-building is the shared `buildIsolatedExecInvocation` (#2593; also
  * used by scripts/build-dist-tsc.mjs) — see scripts/lib/exec-isolation.mjs.
  *
- * @param {{ npmCli: string, execPrefix: string }} args
+ * @param {{ runnerCli: string | undefined, execPrefix: string }} args
  * @returns {{ command: string, argv: string[], options: { cwd: string, stdio: "inherit" } }}
  */
-export function buildEsbuildExecInvocation({ npmCli: npmCliPath, execPrefix }) {
+export function buildEsbuildExecInvocation({
+	runnerCli: runnerCliPath,
+	execPrefix,
+}) {
 	return buildIsolatedExecInvocation({
-		npmCli: npmCliPath,
+		runnerCli: runnerCliPath,
 		execPrefix,
 		cwd: root,
 		packageSpec: `esbuild@${ESBUILD_VERSION}`,
@@ -184,14 +181,14 @@ export function buildEsbuildExecInvocation({ npmCli: npmCliPath, execPrefix }) {
  * because esbuild refuses to overwrite its own inputs (the bins are bundled
  * over their tsc emit).
  *
- * @param {{ npmCli: string, execPrefix: string }} args
+ * @param {{ runnerCli: string | undefined, execPrefix: string }} args
  */
 export function buildSplitEsbuildExecInvocation({
-	npmCli: npmCliPath,
+	runnerCli: runnerCliPath,
 	execPrefix,
 }) {
 	return buildIsolatedExecInvocation({
-		npmCli: npmCliPath,
+		runnerCli: runnerCliPath,
 		execPrefix,
 		cwd: root,
 		packageSpec: `esbuild@${ESBUILD_VERSION}`,
@@ -221,7 +218,7 @@ function runEsbuild(build) {
 	let execPrefix;
 	try {
 		execPrefix = createIsolatedExecPrefix();
-		const { command, argv, options } = build({ npmCli, execPrefix });
+		const { command, argv, options } = build({ runnerCli, execPrefix });
 		execFileSync(command, argv, options);
 		return true;
 	} catch (err) {
@@ -256,20 +253,6 @@ export function main() {
 		);
 		process.exit(0);
 	}
-	if (!npmCli) {
-		console.error(
-			"[bundle] npm_execpath unset — run via `npm run bundle:dist`.",
-		);
-		process.exit(1);
-	}
-	if (!isNpmCli) {
-		console.error(
-			`[bundle] npm_execpath is not npm (${npmCli}) — this step uses npm's ` +
-				"`exec --package` syntax. Run `npm run bundle:dist` with npm.",
-		);
-		process.exit(1);
-	}
-
 	// #3219: the split entries first. They read the tsc emit of the bins and
 	// workers, so this must run before anything overwrites dist/mcp/*.js; a
 	// previous partial run is detected by dist/workers/ and not re-bundled.

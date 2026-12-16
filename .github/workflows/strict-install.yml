@@ -33,7 +33,7 @@ jobs:
   # #5112: not a pull_request job. It caught nothing in 30 days (1,410 runner
   # minutes, #3995 slice A) and a pull request that changes the manifests or
   # the lockfile still runs the same strict install through install-smoke.yml's
-  # `npm-strict` job (package.json and package-lock.json are in its paths).
+  # call of install-cells.yml's `npm-strict` (both files are in its paths).
   # Master pushes and dispatches keep it.
   #
   # #5002: its own workflow file, with no pull_request trigger. In ci.yml a job

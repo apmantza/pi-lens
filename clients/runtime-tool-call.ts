@@ -35,7 +35,10 @@ import {
 	positiveIntEnv,
 } from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
-import { normalizeForGuardMatch } from "./host-edit-normalize.js";
+import {
+	normalizeForGuardMatch,
+	normalizeToLF,
+} from "./host-edit-normalize.js";
 import { retargetReplacementIndentation } from "./indent-retarget.js";
 import {
 	expectationFromToolInput,
@@ -299,8 +302,8 @@ function countOldTextMatches(
 }
 
 function isIndentationOnlyChange(before: string, after: string): boolean {
-	const beforeLines = before.replace(/\r\n/g, "\n").split("\n");
-	const afterLines = after.replace(/\r\n/g, "\n").split("\n");
+	const beforeLines = normalizeToLF(before).split("\n");
+	const afterLines = normalizeToLF(after).split("\n");
 	if (beforeLines.length !== afterLines.length) return false;
 	// Strip both leading and trailing whitespace: consistent with
 	// findIndentationInsensitiveCandidate which matches via .trimEnd(), so a
@@ -1630,13 +1633,13 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 					)
 					.filter((entry): entry is EditIndentTarget => entry !== null);
 		// Read the file once; derive the two normalized forms needed by
-		// tryCorrectIndentationMismatchFromContent (CRLF->LF only) and
+		// tryCorrectIndentationMismatchFromContent (CRLF and lone CR to LF) and
 		// countOldTextMatches / the autopatch bridge (host fuzzy-match space).
 		let crlfContent: string | undefined;
 		let matchNormalizedContent: string | undefined;
 		try {
 			const raw = nodeFs.readFileSync(filePath, "utf-8");
-			crlfContent = raw.replace(/\r\n/g, "\n");
+			crlfContent = normalizeToLF(raw);
 			matchNormalizedContent = normalizeOldTextForMatch(raw);
 		} catch {
 			// File unreadable — corrections will be skipped gracefully below.

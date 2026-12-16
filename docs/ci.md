@@ -37,7 +37,7 @@ push to `master` and on manual dispatch, not on the workflow's nightly
 schedule (that schedule runs only the latest-host drift lane). The bot
 dispatch of `ci.yml` does not run it. A
 pull request that changes the manifests still gets a strict install through
-`install-smoke.yml`'s `npm-strict`. ci-verdict reads the row as a non-required,
+`install-cells.yml`'s `npm-strict`, which `install-smoke.yml` calls. ci-verdict reads the row as a non-required,
 non-advisory row: absent on a pull request, and a manual dispatch on a branch
 reads as advisory unless the PR author is a bot (#4090, #5062).
 

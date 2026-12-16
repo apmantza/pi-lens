@@ -417,6 +417,15 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language server is a spawned process; the subject is the drift and heartbeat producers above the client, which need a client that accepts a document and nothing else. The service, the logger, the sink and the report are real",
 		},
+	// 2026-12-15 (#6167): the analyzer load is the boundary the tool_call
+	// handler reaches for lint clients; the real one spawns git through the
+	// handler-verdict harness, and the cases below only read the edit repairs.
+	"in-process-mock:clients/line-ending-owner-consumers.test.ts::clients/bootstrap":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the analyzer bootstrap would start real git children for lint clients the edit-repair cases never read; it is doubled through the shared bootstrapSeamMock while handleToolCall, the read guard and the autopatches run for real",
+		},
 	// 2026-10-22 (#4760): the launched language-server process is the boundary;
 	// the subject is the registry's root choice and its five-attempt failure
 	// ladder, which need a rejecting initialize handshake at a chosen root.
