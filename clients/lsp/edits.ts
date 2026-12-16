@@ -1428,17 +1428,59 @@ async function isSameFsEntry(a: string, b: string): Promise<boolean> {
 }
 
 /**
- * #6276 r1 C3: the directory entry a path names: its parent's kernel identity
- * plus its own name, so two spellings through a directory link compare equal
- * while a hard link (another entry for the same file) does not. Undefined
- * when the kernel cannot name the parent (one this edit has not created yet).
+ * How many directory entries two names of one file are, decided from the
+ * parent directories and their listing, never from how the names are spelled
+ * (#6276 r1 C3, r2 V1):
+ *
+ * - `one`: the same entry, reached through a directory link (one parent, one
+ *   name). The rename has nothing to move.
+ * - `two`: two entries for one inode (hard links): distinct parents, or one
+ *   parent whose listing holds both exact names. The destination is a real
+ *   destination, so its options apply.
+ * - `alias`: one entry under another spelling (a case or Unicode-normalization
+ *   alias the filesystem folds): one parent whose listing lacks one of the
+ *   names. The rename runs, and clearing the destination would clear the
+ *   source. Anything that cannot be read also answers `alias`, the reading
+ *   that never clears the destination.
  */
-async function directoryEntryIdentity(
-	diskPath: string,
-): Promise<string | undefined> {
-	const parent = await kernelPathIdentityAsync(path.dirname(diskPath));
-	if (parent === undefined || !parent.kernelConfirmed) return undefined;
-	return toPosix(path.join(parent.identity, path.basename(diskPath)));
+async function directoryEntries(
+	oldDisk: string,
+	newDisk: string,
+): Promise<"one" | "two" | "alias"> {
+	try {
+		const [oldParent, newParent] = await Promise.all([
+			fs.stat(path.dirname(oldDisk), { bigint: true }),
+			fs.stat(path.dirname(newDisk), { bigint: true }),
+		]);
+		if (!isSameFsIdentity(oldParent, newParent))
+			return oldParent.ino !== 0n && newParent.ino !== 0n ? "two" : "alias";
+		const oldName = path.basename(oldDisk);
+		const newName = path.basename(newDisk);
+		if (oldName === newName) return "one";
+		const names = await fs.readdir(path.dirname(oldDisk));
+		return names.includes(oldName) && names.includes(newName) ? "two" : "alias";
+	} catch {
+		// none: an unreadable parent or listing reads as `alias` (see above).
+		return "alias";
+	}
+}
+
+/**
+ * #6276 r2 V2: true when `source` is a symlink whose target is the entry
+ * `destination` names. An overwriting rename would clear the destination and
+ * leave the link pointing at its own name; GNU mv refuses the pair too.
+ */
+async function isLinkToDestination(
+	source: string,
+	destination: string,
+): Promise<boolean> {
+	const link = await bigintLstatOrMissing(source);
+	if (!link?.isSymbolicLink()) return false;
+	const [target, entry] = await Promise.all([
+		fs.stat(source, { bigint: true }).catch(() => undefined),
+		bigintLstatOrMissing(destination),
+	]);
+	return Boolean(target && entry && isSameFsIdentity(target, entry));
 }
 
 async function assertParentIsUsable(
@@ -1751,27 +1793,16 @@ async function preflightWorkspaceEdit(
 				// physical probe (which remains untouched for genuinely-physical paths).
 				const aliasesSource =
 					destination === source || (await isSameFsEntry(oldDisk, newDisk));
-				if (aliasesSource) {
-					// #6276 r1 C3: an alias is not a destination to clear. Through a
-					// directory link both names are one directory entry, so the
-					// rename has nothing to move. A case-only alias still renames,
-					// but removing the destination name first would remove the
-					// source. A hard link is two entries and keeps the overwrite.
-					const [oldEntry, newEntry] = await Promise.all([
-						directoryEntryIdentity(oldDisk),
-						directoryEntryIdentity(newDisk),
-					]);
-					if (oldEntry !== undefined && oldEntry === newEntry) {
-						ignored.add(op);
-						continue;
-					}
-					if (
-						oldEntry === undefined ||
-						newEntry === undefined ||
-						oldEntry.toLowerCase() === newEntry.toLowerCase()
-					)
-						aliased.add(op);
-				} else {
+				// #6276 r1 C3, r2 V1: an alias is not a destination to clear.
+				const entries = aliasesSource
+					? await directoryEntries(oldDisk, newDisk)
+					: "two";
+				if (entries === "one") {
+					ignored.add(op);
+					continue;
+				}
+				if (entries === "alias") aliased.add(op);
+				else {
 					// LSP 3.18 RenameFileOptions: overwrite wins over ignoreIfExists.
 					if (op.options?.ignoreIfExists && !op.options.overwrite) {
 						ignored.add(op);
@@ -1779,6 +1810,10 @@ async function preflightWorkspaceEdit(
 					}
 					if (!op.options?.overwrite)
 						throw new Error(`rename destination already exists: ${newPath}`);
+					if (await isLinkToDestination(oldDisk, newDisk))
+						throw new Error(
+							`rename source is a link to its destination: ${oldDisk}`,
+						);
 				}
 			}
 			clearTombstonesUnder(newPath);

@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
+import fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	applyTextEditsToString,
 	applyWorkspaceEdit,
@@ -1346,6 +1347,49 @@ describe("LSP workspace edits", () => {
 			}
 		},
 	);
+
+	// #6276 r2 V3, an accepted residual pinned as it stands: the preflight
+	// refuses a rename whose target exists, but a target another process
+	// writes between the preflight and the rename is replaced (create is not:
+	// it writes with `wx`). pi-lens's own writes cannot land in that window,
+	// because the edit holds the mutation queue for every path it touches.
+	// Recurrence: a change to the rename that makes it refuse an existing
+	// target atomically flips this test; update the pin with it.
+	it("replaces a rename target another process wrote after the preflight (#6276 r2 V3, accepted residual)", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-v3-"));
+		const from = path.join(tmpDir, "a.ts");
+		const to = path.join(tmpDir, "t.ts");
+		fs.writeFileSync(from, "SRC", "utf-8");
+		// The host filesystem boundary: the other process writes `to` just
+		// before the rename the preflight already cleared.
+		const realRename = fsp.rename.bind(fsp);
+		const spy = vi
+			.spyOn(fsp, "rename")
+			.mockImplementationOnce(async (oldPath, newPath) => {
+				fs.writeFileSync(newPath, "APPEARED-LATE", "utf-8");
+				return realRename(oldPath, newPath);
+			});
+		try {
+			await applyWorkspaceEdit(
+				{
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: pathToFileURL(from).href,
+							newUri: pathToFileURL(to).href,
+						},
+					],
+				},
+				tmpDir,
+			);
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(fs.readFileSync(to, "utf-8")).toBe("SRC");
+			expect(fs.existsSync(from)).toBe(false);
+		} finally {
+			spy.mockRestore();
+			removeTempDirSync(tmpDir);
+		}
+	});
 
 	it("honors resource operation options", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-edits-"));

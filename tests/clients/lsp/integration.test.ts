@@ -2186,6 +2186,90 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
 			expect(fs.readFileSync(created, "utf-8")).toBe("");
 		});
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses an overwriting rename of a symlink onto the file it points at (#6276 r2 V2)",
+			async () => {
+				// Recurrence: the apply cleared the destination, then moved the link
+				// onto its own target's name, leaving a dangling self-link and no
+				// bytes. GNU mv refuses the same pair ("are the same file").
+				const target = fileIn("v2-target.ts", "TARGET");
+				const link = path.join(tmpDir, "v2-link.ts");
+				fs.symlinkSync("v2-target.ts", link);
+				const answer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(link),
+							newUri: uriOf(target),
+							options: { overwrite: true },
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(answer.failedChange).toBe(0);
+				expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(link)).toBe("v2-target.ts");
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: a rename onto a hard link of its source follows the destination options (#6276 r2 V1)", async () => {
+			// Recurrence: one inode under two names in one directory read as a
+			// case-only alias or as nothing at all, so a rename without options
+			// answered applied and moved nothing, and with overwrite left the
+			// source name behind. Two exact names in the listing are two entries.
+			const rename = (from: string, to: string, options?: object) =>
+				serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(from),
+							newUri: uriOf(to),
+							...(options ? { options } : {}),
+						},
+					],
+				});
+			const pair = (name: string, other: string) => {
+				const from = fileIn(name, "PRECIOUS");
+				const to = path.join(tmpDir, other);
+				fs.linkSync(from, to);
+				return { from, to };
+			};
+			const none = pair("v1-none.ts", "v1-none-b.ts");
+			const refused = await rename(none.from, none.to);
+			expect(refused.applied).toBe(false);
+			expect(refused.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.readFileSync(none.from, "utf-8")).toBe("PRECIOUS");
+			expect(fs.readFileSync(none.to, "utf-8")).toBe("PRECIOUS");
+
+			const ignore = pair("v1-ignore.ts", "v1-ignore-b.ts");
+			expect(
+				await rename(ignore.from, ignore.to, { ignoreIfExists: true }),
+			).toEqual({ applied: true });
+			expect(fs.existsSync(ignore.from)).toBe(true);
+
+			const over = pair("v1-over.ts", "v1-over-b.ts");
+			expect(await rename(over.from, over.to, { overwrite: true })).toEqual({
+				applied: true,
+			});
+			expect(fs.existsSync(over.from)).toBe(false);
+			expect(fs.readFileSync(over.to, "utf-8")).toBe("PRECIOUS");
+
+			// Linux only: a case-sensitive filesystem holds both spellings as two
+			// entries, which the case-only rule read as one.
+			if (process.platform === "linux") {
+				const cased = pair("v1-case.ts", "V1-CASE.ts");
+				expect(await rename(cased.from, cased.to, { overwrite: true })).toEqual(
+					{ applied: true },
+				);
+				expect(fs.existsSync(cased.from)).toBe(false);
+				expect(fs.readFileSync(cased.to, "utf-8")).toBe("PRECIOUS");
+			}
+		});
 	});
 });
 
