@@ -25,9 +25,17 @@
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
- * the records into wire rows and owns every classifier and cell; this file
- * is the driver. A rule whose probe has not landed reads `pending`, so the
- * pending count is the visible coverage debt.
+ * the records into wire rows and owns every classifier, cell and
+ * declared-versus-observed verdict; this file is the driver. Rules the
+ * client decides (`decidedBy: "client"`) go in one client row, and the
+ * matrix ends with the per-flag evidence (`flagEvidence`). A rule whose
+ * probe has not landed reads `pending`, so the pending count is the visible
+ * coverage debt.
+ *
+ * #6279: the sends follow `sendPlan`: after the drain the last text goes
+ * once more, unchanged, as `resendVersion`, with one more wait, and
+ * RESEND_IDENTICAL_ANSWERED asks whether that version-only change is
+ * answered.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
@@ -48,22 +56,28 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+	artifactRows,
+	carryNights,
+	clientRuleRows,
+	editCommandProbe,
+	evaluation,
+	flagEvidence,
+	MATRIX_SCHEMA,
+	probeSequence,
+	renderSummary,
+	sendPlan,
+	serverFlags,
+	serverRuleRows,
+	splitRules,
+	tallyCells,
+	wireRow,
+} from "./lib/lsp-conformance.mjs";
+import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	fixtureTrustRefusal,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
-import {
-	artifactRows,
-	carryNights,
-	editCommandProbe,
-	MATRIX_SCHEMA,
-	probeSequence,
-	renderSummary,
-	serverRuleRows,
-	tallyCells,
-	wireRow,
-} from "./lib/lsp-conformance.mjs";
 import { commentFor } from "./lib/probe-fixture.mjs";
 
 const repoRoot = path.resolve(
@@ -94,9 +108,10 @@ if (!outDirFlag) {
 	process.exit(2);
 }
 const outDir = path.resolve(outDirFlag);
-// The design's budget: 25 minutes for the step, 60 s per server, and a 6 s
-// window per send (the save-verdict probe's window).
-const budgetMs = Number(flagValue("--budget-seconds", "1500")) * 1000;
+// The budget: 2000 s for the step (#6279: tool-smoke.yml states the
+// arithmetic), 60 s per server, and a 6 s window per send (the
+// save-verdict probe's window).
+const budgetMs = Number(flagValue("--budget-seconds", "2000")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // After the last send the capture stays open this long before didClose, so
 // an answer still in flight lands in the last window instead of past its
@@ -162,8 +177,11 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
-const { RULE_IDS, SPEC_RULES, deviationFor, ruleProbeKey } = await imp(
+const { SPEC_RULES, deviationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
+);
+const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
+	"dist/clients/lsp/wait-policy/strategies.js",
 );
 await adoptFixtureProjectTrust({ repoRoot });
 
@@ -173,7 +191,9 @@ setLspWireTap((client, record) => {
 	tapped.push({ client, record });
 });
 
-const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
+// #6279: a rule the client decides reads the same on every server, so it is
+// reported once, in the client row.
+const { server: rules, client: clientRules } = splitRules(SPEC_RULES);
 const lsp = getLSPService();
 
 /** Thrown inside a probe once its server's bound has passed. */
@@ -237,13 +257,17 @@ let budgetExhausted = false;
  * Write the matrix as it stands. Called after every server and at the end, so
  * a run cut by its step bound keeps every row it measured.
  */
-function writeMatrix(complete) {
-	const measured = Object.values(servers).filter(
-		(s) => s.status === "measured",
-	);
+function writeMatrix(finished) {
+	// #6279 F4: a night the budget cut is never complete.
+	const { complete, evaluated } = evaluation({
+		servers,
+		notReached,
+		budgetExhausted,
+		fixtures: fixtures.length,
+	});
 	const matrix = {
 		schema: MATRIX_SCHEMA,
-		complete,
+		complete: finished && complete,
 		date: new Date().toISOString(),
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
@@ -258,23 +282,21 @@ function writeMatrix(complete) {
 					since: rule.since,
 					kind: rule.kind,
 					probe: rule.probe,
+					...(rule.decidedBy ? { decidedBy: rule.decidedBy } : {}),
 				},
 			]),
 		),
-		evaluated: {
-			measured: measured.length,
-			expected: Object.keys(servers).length,
-			budgetExhausted,
-			notReached,
-		},
+		evaluated,
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
 			compared: carryNights(servers, previous.matrix),
 		},
 		servers,
+		client: { rows: clientRuleRows(clientRules) },
 	};
 	matrix.cells = tallyCells(servers);
+	matrix.flags = flagEvidence(servers, matrix.rules, notReached);
 	fs.writeFileSync(
 		path.join(outDir, "lsp-conformance-matrix.json"),
 		`${JSON.stringify(matrix, null, 2)}\n`,
@@ -319,6 +341,10 @@ for (const fx of fixtures) {
 	servers[entry.serverId] = {
 		status: interrupted ?? entry.status ?? "unavailable",
 		fixture: fx.lang,
+		flags: serverFlags(
+			entry.info,
+			SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		rows:
@@ -434,20 +460,19 @@ async function probeFixture(fx, entry, bound) {
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
-		for (const [i, text] of sequence.texts.entries()) {
-			const version = i + 1;
-			if (version === 1)
-				await connection.sendNotification("textDocument/didOpen", {
-					textDocument: { uri, languageId, version, text },
-				});
-			else
-				await connection.sendNotification("textDocument/didChange", {
-					textDocument: { uri, version },
-					contentChanges: [{ text }],
-				});
-			await bound.sleep(waitMs);
+		const pause = { wait: waitMs, drain: drainMs };
+		for (const { method, version, text, after } of sendPlan(sequence)) {
+			await connection.sendNotification(
+				method,
+				method === "textDocument/didOpen"
+					? { textDocument: { uri, languageId, version, text } }
+					: {
+							textDocument: { uri, version },
+							contentChanges: [{ text }],
+						},
+			);
+			for (const step of after) await bound.sleep(pause[step]);
 		}
-		await bound.sleep(drainMs);
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
@@ -483,6 +508,7 @@ async function probeFixture(fx, entry, bound) {
 			uri: relUri,
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
+			resendVersion: sequence.resendVersion,
 			editProbe,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
