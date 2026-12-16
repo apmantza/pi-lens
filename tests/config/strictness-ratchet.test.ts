@@ -53,9 +53,19 @@ function productionCounts(result: Pick<StrictnessResult, "counts">) {
 	);
 }
 
+/**
+ * One-sided (#6207): a baseline count is a ceiling. A bucket above its ceiling
+ * is a regression; a bucket below it needs no edit, because fixing strict
+ * errors is the point and the ceiling only records how many were left. The
+ * cost is that a stale-high ceiling lets a fixed bucket regrow to the old
+ * count unseen. A row for a bucket whose path is gone is still stale (#5072):
+ * a ledger of rows nobody can produce excuses nothing.
+ */
 function compare(
 	result: Pick<StrictnessResult, "counts" | "unclassified">,
 	expected: Record<string, number>,
+	exists: (bucket: string) => boolean = (bucket) =>
+		existsSync(resolve(ROOT, bucket)),
 ) {
 	const actual = productionCounts(result);
 	// #4429: a tsc line the parser cannot place in a bucket reds, never skips.
@@ -70,10 +80,8 @@ function compare(
 		const after = actual[directory] ?? 0;
 		if (after > before)
 			problems.push(`${directory}: regression (${before} -> ${after})`);
-		if (after < before)
-			problems.push(
-				`${directory}: ratchet down — lower the baseline (${before} -> ${after})`,
-			);
+		if (!Object.hasOwn(actual, directory) && !exists(directory))
+			problems.push(`${directory}: stale row, no such path — delete the row`);
 	}
 	return problems;
 }
@@ -116,10 +124,26 @@ describe("TypeScript strictness spike ratchets", () => {
 		]);
 	});
 
+	it("takes a fixed bucket without a baseline edit (#6207)", () => {
+		// Recurrence: the two-sided check made every PR that fixed strict errors
+		// edit the baseline (`ratchet down — lower the baseline`). A bucket below
+		// its ceiling, or at zero with its path still on disk, is green; one above
+		// it still reds.
+		const live = parseDiagnostics(
+			"clients/a.ts(1,2): error TS2532: Object is possibly 'undefined'.",
+			ROOT,
+		);
+		expect(compare(live, { clients: 5, "clients/lsp": 3 })).toEqual([]);
+		expect(compare(live, { clients: 0 })).toEqual([
+			"clients: regression (0 -> 1)",
+		]);
+	});
+
 	it("reds a planted baseline row the live counts no longer produce (#5072)", () => {
-		// The shrink-only direction on a bucket this cell invents: the live scan
-		// sees one `clients` diagnostic and nothing in the planted bucket, so the
-		// only way the row survives is a verdict that names it.
+		// The dead-row direction on a bucket this cell invents: the live scan sees
+		// one `clients` diagnostic and nothing in the planted bucket, whose path
+		// does not exist, so the only way the row survives is a verdict that names
+		// it.
 		const planted = "clients/5072-ghost-bucket";
 		const stale = compare(
 			parseDiagnostics(
@@ -129,7 +153,7 @@ describe("TypeScript strictness spike ratchets", () => {
 			{ clients: 1, [planted]: 1 },
 		);
 		expect(stale).toEqual([
-			`${planted}: ratchet down — lower the baseline (1 -> 0)`,
+			`${planted}: stale row, no such path — delete the row`,
 		]);
 		expectPlantedStaleRow({
 			baseline: "tests/config/strictness-baseline.json",

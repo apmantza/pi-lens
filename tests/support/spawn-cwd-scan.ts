@@ -1267,8 +1267,10 @@ function spanLines(node: SgNode): number[] {
 
 /** Every enclosing named function and class, outermost first. An anonymous
  * arrow contributes nothing, which is what keeps a probe closure's key tied
- * to the factory around it rather than to a name that does not exist. */
-function enclosingSymbolPath(node: SgNode): string | undefined {
+ * to the factory around it rather than to a name that does not exist. Shared
+ * with `tests/support/silent-catch-scan.ts`, whose per-file site keys use it
+ * rather than a second symbol walk (net-count rule, #6221). */
+export function enclosingSymbolPath(node: SgNode): string | undefined {
 	const parts: string[] = [];
 	for (let current = node.parent(); current; current = current.parent()) {
 		if (isFunctionNode(current)) {

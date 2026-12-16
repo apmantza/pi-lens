@@ -208,13 +208,6 @@ function sitesOf(rows: CensusRow[]): CheckoutSite[] {
 	);
 }
 
-function stageJobCounts(rows: CensusRow[]) {
-	const counts = new Map<Stage, number>();
-	for (const row of rows)
-		counts.set(row.stage, (counts.get(row.stage) ?? 0) + 1);
-	return counts;
-}
-
 function stageSummary(sites: CheckoutSite[]) {
 	const summary = new Map<
 		Stage,
@@ -274,133 +267,6 @@ const CENSUS_SOURCES = workflowSources();
 const CENSUS_ROWS = censusRows(CENSUS_SOURCES);
 const CENSUS_SITES = sitesOf(CENSUS_ROWS);
 
-type CensusPins = {
-	checkoutSites: number;
-	rows: number;
-	stageRows: Record<Stage, number>;
-	explicitRefs: number;
-	githubRefSites: number;
-	gatingSites: number;
-	earlyStartMembers: string[];
-};
-
-function censusPins(
-	rows: CensusRow[],
-	sites: CheckoutSite[],
-	earlyStartMembers: readonly { file: string; jobId: string }[],
-): CensusPins {
-	const jobs = stageJobCounts(rows);
-	const summary = stageSummary(sites);
-	return {
-		checkoutSites: sites.length,
-		rows: rows.length,
-		stageRows: {
-			A: jobs.get("A") ?? 0,
-			C: jobs.get("C") ?? 0,
-			D: jobs.get("D") ?? 0,
-		},
-		explicitRefs: sites.filter((site) => site.ref !== undefined).length,
-		githubRefSites: sites.filter((site) => site.ref === EPHEMERAL_PULL_REF)
-			.length,
-		gatingSites: summary.get("A")?.githubRef ?? 0,
-		earlyStartMembers: earlyStartMembers
-			.map((member) => `${member.file}::${member.jobId}`)
-			.sort(byCodeUnit),
-	};
-}
-
-const PINNED_PRINT = [
-	"expect(CENSUS_SITES.length).toBe(74);",
-	"expect(CENSUS_ROWS.length).toBe(81);",
-	'expect(stageJobs("A")).toBe(22);',
-	'expect(stageJobs("C")).toBe(12);',
-	'expect(stageJobs("D")).toBe(47);',
-	"expect(CENSUS_SITES.filter((site) => site.ref !== undefined).length).toBe(20);",
-	"expect(CENSUS_SITES.filter((site) => site.ref === EPHEMERAL_PULL_REF).length).toBe(14);",
-	'expect(stageRefs("A")).toBe(13);',
-	"expect(EARLY_START_MEMBERS.length).toBe(5);",
-].join("\n");
-
-// Snapshot identities make a pin failure actionable. Counts alone say that a
-// row moved; these keys say which job added or removed it.
-const PINNED_ROW_KEYS =
-	"action-pins.yml::check::A|cache-prune-plan.yml::plan::A|cache-prune.yml::prune::D|ci-infra-kill-rerun.yml::classify::D|ci-infra-kill-rerun.yml::finalize-rerun::D|ci-verdict-labels.yml::clear-stale-verdict-labels::D|ci.yml::changes::A|ci.yml::ci-gate::A|ci.yml::latency::A|ci.yml::actionlint-markdownlint::A|ci.yml::oxfmt::A|ci.yml::knip::A|ci.yml::changelog-fragment-fastfail::A|ci.yml::tla-shards::A|ci.yml::tla-models::A|ci.yml::lint-and-typecheck::A|ci.yml::changed-tests-shuffled::C|ci.yml::diff-coverage::C|ci.yml::prove-diff::C|ci.yml::test::A|ci.yml::unit-tests::A|ci.yml::unit-tests-windows::A|ci.yml::prod-install-build::A|ci.yml::install-test::A|close-keyword-verification.yml::verify::D|codeql.yml::analyze::D|codeql.yml::upload::D|compat-smoke.yml::compat-smoke::D|compat-smoke.yml::compat-smoke-alert::D|grammar-health.yml::guard::D|grammar-health.yml::swift-crash-watch::D|greetings.yml::greeting::D|install-cells.yml::git-install::D|install-cells.yml::npm-strict::D|install-smoke.yml::scope::C|install-smoke.yml::smoke::A|install-smoke.yml::install-cells::A|install-smoke.yml::pi-load::A|install-smoke.yml::lsp-handshake::C|install-smoke.yml::mise-repro::C|install-smoke.yml::host-range-smoke::A|labels.yml::sync::D|lifecycle-smoke.yml::psscriptanalyzer-classification::D|lifecycle-smoke.yml::availability-lifecycle::D|lifecycle-smoke.yml::gitleaks-scratch-exclusion::D|lint.yml::oxlint-advisory::C|lint.yml::lint-advisory::C|osv-scan.yml::osv-scan::C|parser-smoke.yml::parser-smoke::D|pr-metadata.yml::pr-metadata::A|pr-metadata.yml::pr-body-lint::C|release.yml::prepare::D|release.yml::install-cells::D|release.yml::release::D|release.yml::publish-npm::D|shuffle-census-nightly.yml::census::D|shuffle-census-nightly.yml::confirm-report::D|shuffle-census-nightly.yml::publish-issue::D|stale-open-issues.yml::detect::D|stale.yml::stale::D|strict-install.yml::strict-install-cold-cache::D|strict-install.yml::host-latest-smoke::D|strict-install.yml::host-latest-notify::D|tool-smoke-windows.yml::windows-smoke::D|tool-smoke-windows.yml::windows-smoke-notify::D|tool-smoke.yml::test-history-rollup::D|tool-smoke.yml::test-history-publish::D|tool-smoke.yml::test-history-notify::D|tool-smoke.yml::tool-smoke::D|tool-smoke.yml::sonar-master-gate::D|tool-smoke.yml::tool-smoke-prs::D|tool-smoke.yml::tool-smoke-notify::D|tool-smoke.yml::snapshot-persist-bench::D|tool-smoke.yml::snapshot-persist-notify::D|tla-nightly.yml::tla-shards::C|tla-nightly.yml::report::C|unit-windows-nightly.yml::windows-suite::D|unit-windows-nightly.yml::windows-compare::D|unit-windows-nightly.yml::windows-nightly-notify::D|untriaged-issues.yml::detect::D|windows-repeat-probe.yml::repeat::D".split(
-		"|",
-	);
-const PINNED_NO_CHECKOUT_KEYS = new Set([
-	"ci.yml::ci-gate::A",
-	"ci-verdict-labels.yml::clear-stale-verdict-labels::D",
-	"ci-infra-kill-rerun.yml::finalize-rerun::D",
-	"ci.yml::tla-models::A",
-	"ci.yml::unit-tests::A",
-	"greetings.yml::greeting::D",
-	// #6193: callers of the reusable install-cells.yml; its jobs check out.
-	"install-smoke.yml::install-cells::A",
-	"release.yml::install-cells::D",
-	"stale.yml::stale::D",
-]);
-
-function censusDelta(rows: CensusRow[], sites: CheckoutSite[]): string {
-	const actualRows = new Map<string, number>();
-	for (const row of rows)
-		actualRows.set(
-			`${row.file}::${row.jobId}::${row.stage}`,
-			(actualRows.get(`${row.file}::${row.jobId}::${row.stage}`) ?? 0) + 1,
-		);
-	const actualSites = new Map<string, number>();
-	for (const site of sites)
-		actualSites.set(
-			`${site.file}::${site.jobId}::${site.stage}`,
-			(actualSites.get(`${site.file}::${site.jobId}::${site.stage}`) ?? 0) + 1,
-		);
-	const deltas = [...new Set([...PINNED_ROW_KEYS, ...actualRows.keys()])]
-		.map(
-			(key) =>
-				[
-					key,
-					(actualRows.get(key) ?? 0) - (PINNED_ROW_KEYS.includes(key) ? 1 : 0),
-				] as const,
-		)
-		.filter(([, delta]) => delta !== 0)
-		.map(([key, delta]) => `row ${key} ${delta > 0 ? "+" : ""}${delta}`);
-	for (const key of [...new Set([...PINNED_ROW_KEYS, ...actualSites.keys()])]) {
-		const expected = PINNED_NO_CHECKOUT_KEYS.has(key)
-			? 0
-			: PINNED_ROW_KEYS.includes(key)
-				? 1
-				: 0;
-		const delta = (actualSites.get(key) ?? 0) - expected;
-		if (delta !== 0) deltas.push(`site ${key} ${delta > 0 ? "+" : ""}${delta}`);
-	}
-	return deltas.length > 0 ? deltas.join(", ") : "none";
-}
-
-function pinnedNumber(
-	label: string,
-	observed: number,
-	expected: number,
-	rows: CensusRow[] = CENSUS_ROWS,
-	sites: CheckoutSite[] = CENSUS_SITES,
-): void {
-	const message = `${label}: observed ${observed}, expected ${expected}; per-job delta: ${censusDelta(rows, sites)}`;
-	expect(observed, message).toBe(expected);
-}
-
-function printPins(pins: CensusPins): string {
-	return [
-		`expect(CENSUS_SITES.length).toBe(${pins.checkoutSites});`,
-		`expect(CENSUS_ROWS.length).toBe(${pins.rows});`,
-		...(["A", "C", "D"] as const).map(
-			(stage) =>
-				`expect(stageJobs("${stage}")).toBe(${pins.stageRows[stage]});`,
-		),
-		`expect(CENSUS_SITES.filter((site) => site.ref !== undefined).length).toBe(${pins.explicitRefs});`,
-		`expect(CENSUS_SITES.filter((site) => site.ref === EPHEMERAL_PULL_REF).length).toBe(${pins.githubRefSites});`,
-		`expect(stageRefs("A")).toBe(${pins.gatingSites});`,
-		`expect(EARLY_START_MEMBERS.length).toBe(${pins.earlyStartMembers.length});`,
-	].join("\n");
-}
-
 // The five early-start advisory jobs whose checkout pinned the merge ref (eleven
 // until #5002 folded seven of the lint.yml jobs into `lint-advisory`),
 // by the ids the task names. Each must stay pull_request-eligible, advisory,
@@ -424,14 +290,6 @@ const EARLY_START_MEMBERS = [
 		name: "PR body (advisory)",
 	},
 ] as const;
-
-if (
-	process.argv.includes("--print-pins") ||
-	process.env.PI_LENS_PRINT_PINS === "1"
-)
-	console.log(
-		printPins(censusPins(CENSUS_ROWS, CENSUS_SITES, EARLY_START_MEMBERS)),
-	);
 
 describe("required-context and CI-shape census", () => {
 	// Recurrence: a required check renamed or dropped from the workflows makes
@@ -575,8 +433,6 @@ function restoreCheckoutRef(text: string, jobId: string, ref: string): string {
 
 describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 	const summary = stageSummary(CENSUS_SITES);
-	const jobCounts = stageJobCounts(CENSUS_ROWS);
-	const stageJobs = (stage: Stage) => jobCounts.get(stage) ?? 0;
 	const stageRefs = (stage: Stage) => summary.get(stage)?.githubRef ?? 0;
 
 	// A minimal real-shaped workflow for the default / captured-SHA / unsafe
@@ -607,76 +463,18 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 	const sitesOfFixture = (text: string) =>
 		sitesOf(censusRows(new Map([["fixture.yml", text]])));
 
-	it("records every stage's job and site counts from the parsed YAML", () => {
-		// 69 checkout sites across the tree; 74 non-gate job rows (A25/B2/C14/D33
-		// after #1185 added install-smoke's gating `npm-strict` to A, #3941 F1 moved
-		// install-smoke's schedule-only `host-latest-smoke` from C to D, #4005
-		// removed the pull_request `mutation` (B) and `mutation comment` (C) jobs
-		// and added the schedule-only nightly report job (D), and #3916 added
-		// tool-smoke's schedule/dispatch-only `snapshot-persist-bench`, also D, and
-		// #4035 split the nightly report into two mutate shards and a publish job,
-		// also D, and #4077 split every write-scoped job into a read-only producer
-		// plus a guarded writer: eight new D jobs (codeql `upload`, compat-smoke
-		// `compat-smoke-alert`, stryker-nightly `publish-issue`, tool-smoke
-		// `test-history-publish`, `test-history-notify`, `tool-smoke-prs`,
-		// `tool-smoke-notify` and `snapshot-persist-notify`) and one C job,
-		// install-smoke's `host-latest-notify`: its `if:` carries a status
-		// function and `github.ref`, which the event-only projection cannot prove
-		// non-pull_request, and its name is advisory, so it is stage C). Sites and jobs are counted separately so a no-checkout
-		// job cannot launder a stage's population. The floor call keeps this
-		// census registered under the sweep-floor meta-sweep: an empty walk fails
-		// instead of reading clean. #4518 moved ci.yml's `unit-tests-windows` from
-		// B to A (the advisory suffix and `needs: heavy-gate` both went), so A
-		// grew by one row and B shrank by one. #4672 gave the two required
-		// aggregates (`tla-models`, `unit-tests`) a checkout so they can run
-		// `scripts/check-shard-verdict.mjs`: two new A-stage sites, 77 -> 79, and
-		// both land in A because a required job starts on every event. The
-		// manual #4756 repeat probe (`windows-repeat-probe.yml`, workflow_dispatch
-		// only) adds one checkout in D: 79 -> 80, and D grows 36 -> 37. #5002 folded
-		// seven lint.yml jobs into `lint-advisory` (C 17 -> 11), PR title and
-		// close-keyword into `pr-metadata`, and dropped osv-scan's detect job for a
-		// `paths:` filter: 80 -> 72 sites, A 28 -> 26. #5002 then folded actionlint
-		// and markdownlint into one job and dependency-boundaries into
-		// lint-and-typecheck (72 -> 70 sites, A 26 -> 24), and classify and
-		// finalize-rerun lost the pull_request trigger (A 24 -> 22, D 37 -> 39).
-		// #5275 removed ci.yml's PR-time `codeql` job, the last stage-B member:
-		// 70 -> 69 sites, B 1 -> 0, 73 -> 72 non-gate rows. Retiring `heavy-gate`
-		// removed the gate stage and its one checkout: 69 -> 68 sites, and the 72
-		// rows are all rows now. #5002 moved `strict-install-cold-cache` out of
-		// ci.yml (A) into strict-install.yml, which has no pull_request trigger
-		// (A 22 -> 21, D 39 -> 40; sites and rows unchanged). Retiring the Stryker
-		// nightly and per-test workflows (#4171) removed five D jobs, each with
-		// one checkout: 68 -> 63 sites, 72 -> 67 rows, D 40 -> 35. The
-		// `diff-coverage` advisory job (#5857) adds one C row and its checkout:
-		// 63 -> 64 sites, 67 -> 68 rows, C 11 -> 12. The `prove-diff` advisory
-		// job (#5854) adds one C row and its checkout: 64 -> 65 sites,
-		// 68 -> 69 rows, C 12 -> 13. #5944 split the Sonar master gate out of `tool-smoke` into the
-		// schedule/master-only `sonar-master-gate` job and added the weekly
-		// `tool-smoke-windows.yml` smoke job and its notifier: three new D jobs,
-		// each with one checkout: 65 -> 68 sites, 69 -> 72 rows, D 35 -> 38. #5981 added the
-		// nightly full Windows suite, `unit-windows-nightly.yml`: the shard job,
-		// the comparison and the tracker writer, three new D jobs with one
-		// checkout each: 68 -> 71 sites, 72 -> 75 rows, D 38 -> 41.
-		// #3878 adds two jobs and checkouts: 73 sites, 77 rows, C 15, D 41.
-		// #6189 adds install-smoke's gating `git-install` with the default ref, so
-		// no new explicit ref: 74 sites, 79 rows, A 23. #6193 moves `git-install`
-		// and `npm-strict` into the reusable install-cells.yml (workflow_call
-		// only, so D) behind one install-smoke caller row (A) and one release.yml
-		// caller row (D), neither with a checkout: 74 sites, 81 rows, A 22, D 47.
-		// The event-only projection conservatively counts the master-guarded
-		// writer in C; the shard pins github.sha, adding one explicit ref.
+	it("walks the census and keeps strict-install's host-latest jobs off pull_request", () => {
+		// The census totals (sites, rows, per-stage rows, explicit refs) were exact
+		// pins until #6207: every workflow PR that moved a job edited them, and
+		// the structural checks below (the unsafe-site predicate, the exact
+		// early-start member list, the admitted head scan) are what a workflow
+		// change must still satisfy. The floor keeps this census registered under
+		// the sweep-floor meta-sweep: an empty walk fails instead of reading clean.
 		assertNonEmptyScan(
 			"early-start advisory checkout census",
 			CENSUS_SITES.length,
-			71,
+			40,
 		);
-		pinnedNumber("checkout sites", CENSUS_SITES.length, 74);
-		// #5505: prune and label cleanup move A to D, host notification C to D;
-		// the CI gate adds one row and classification and latency now gate in A.
-		pinnedNumber("job rows", CENSUS_ROWS.length, 81);
-		pinnedNumber("stage A rows", stageJobs("A"), 22);
-		pinnedNumber("stage C rows", stageJobs("C"), 12);
-		pinnedNumber("stage D rows", stageJobs("D"), 47);
 		const hostLatest = CENSUS_SITES.filter(
 			(site) =>
 				site.file === "strict-install.yml" &&
@@ -687,55 +485,12 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 			expect(site.events).not.toContain("pull_request");
 	});
 
-	// Recurrence (#4049): workers previously re-counted these pins by hand after
-	// workflow merges. This keeps the pasteable printer tied to the same census
-	// the assertions guard, while the literal remains the shrink-only pin.
-	it("keeps the printed pins equal to the master census", () => {
-		expect(
-			printPins(censusPins(CENSUS_ROWS, CENSUS_SITES, EARLY_START_MEMBERS)),
-		).toBe(PINNED_PRINT);
-	});
-
-	it("names added and removed census rows and sites in the drift delta", () => {
-		// Recurrence (#4068 F-4068-1): a newly added checkout job was present only
-		// in the actual census, so the old implicit expected count of one erased
-		// its +1 row and site deltas. A removed baseline job must remain -1.
-		const addedSource = `${CENSUS_SOURCES.get("ci.yml")}\n  census-review-fake:\n    name: census review fake\n    if: github.event_name == 'pull_request'\n    runs-on: ubuntu-latest\n    steps:\n      - uses: ${pinnedCheckout()}\n`;
-		const addedSources = new Map(CENSUS_SOURCES).set("ci.yml", addedSource);
-		const addedRows = censusRows(addedSources);
-		const addedDelta = censusDelta(addedRows, sitesOf(addedRows));
-		expect(addedDelta).toContain("row ci.yml::census-review-fake::A +1");
-		expect(addedDelta).toContain("site ci.yml::census-review-fake::A +1");
-
-		const removedKey = "ci.yml::changes::A";
-		const removedRows = CENSUS_ROWS.filter(
-			(row) => `${row.file}::${row.jobId}::${row.stage}` !== removedKey,
-		);
-		const removedSites = CENSUS_SITES.filter(
-			(site) => `${site.file}::${site.jobId}::${site.stage}` !== removedKey,
-		);
-		const removedDelta = censusDelta(removedRows, removedSites);
-		expect(removedDelta).toContain(`row ${removedKey} -1`);
-		expect(removedDelta).toContain(`site ${removedKey} -1`);
-	});
-
-	it("removes every stage-C merge-ref site and only those", () => {
-		// After the fix: 27 github.ref sites became 16 (19 explicit refs); #1185's
-		// stage-A `npm-strict` job adds one gating site (17 and 20); #5002's two
-		// gating folds remove two (15 and 18). #6193 moves `npm-strict` into
-		// install-cells.yml, which checks out its `ref` input (14 and 19, and
-		// that input is one more explicit ref: 20).
-		pinnedNumber("stage A explicit github.ref sites", stageRefs("A"), 13);
-		pinnedNumber("stage C explicit github.ref sites", stageRefs("C"), 0);
-		pinnedNumber("stage D explicit github.ref sites", stageRefs("D"), 1);
-		const totalGithubRef = CENSUS_SITES.filter(
-			(site) => site.ref === EPHEMERAL_PULL_REF,
-		).length;
-		pinnedNumber("github.ref sites", totalGithubRef, 14);
-		const totalExplicit = CENSUS_SITES.filter(
-			(site) => site.ref !== undefined,
-		).length;
-		pinnedNumber("explicit refs", totalExplicit, 20);
+	it("removes every stage-C merge-ref site", () => {
+		// Recurrence (#3941): an early-start advisory checkout on `github.ref`
+		// reads a merge ref that may be gone by the time the job starts. The
+		// stage-A gating sites keep the ref (they report before the merge), so
+		// only stage C is held to none.
+		expect(stageRefs("C")).toBe(0);
 	});
 
 	it("keeps every early-start advisory checkout on the captured commit", () => {
@@ -784,14 +539,12 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 	it("names the exact five early-start advisory members", () => {
 		// #3941 F3: an independent population pin. The per-member mutation cases
 		// below are generated FROM `EARLY_START_MEMBERS`, so deleting a row would
-		// delete its own witness; the count and the exact key set are the floor
-		// that reds instead.
-		pinnedNumber("early-start member rows", EARLY_START_MEMBERS.length, 5);
+		// delete its own witness; the exact key set is the floor that reds instead.
 		expect(
 			EARLY_START_MEMBERS.map(
 				(member) => `${member.file}::${member.jobId}`,
 			).sort(byCodeUnit),
-			`early-start member delta; per-job delta: ${censusDelta(CENSUS_ROWS, CENSUS_SITES)}`,
+			"early-start member keys",
 		).toEqual([
 			"ci.yml::changed-tests-shuffled",
 			"install-smoke.yml::mise-repro",
@@ -826,7 +579,6 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 		const gatingSites = CENSUS_SITES.filter(
 			(site) => site.stage === "A" && site.ref === EPHEMERAL_PULL_REF,
 		);
-		pinnedNumber("gating sites", gatingSites.length, 13);
 		expect(earlyStartUnsafeSites(gatingSites)).toEqual([]);
 		const otherTriggerSites = CENSUS_SITES.filter(
 			(site) => site.stage === "D" && site.ref === EPHEMERAL_PULL_REF,
