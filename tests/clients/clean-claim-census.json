@@ -1,5 +1,5 @@
 {
-	"$comment": "#5258 clean-claim census: every emitted string or template literal in these files, by source text (whitespace collapsed). Claim rows name a producer, keep their count and are checked against the code. Finding and neutral rows are bare classifications with no count (#6207): a literal in them may appear any number of times, so a new literal or a literal moved between classes is the judgement only this file's diff shows: review it there. See tests/clients/delivery-surface-ratchet.test.ts.",
+	"$comment": "#5258 clean-claim census: every emitted string or template literal in these files, by source text (whitespace collapsed). Claim rows name a producer, keep their count and are checked against the code. Finding and neutral rows are bare classifications with no count (#6207): a literal in them may appear any number of times, so a new literal or a literal moved between classes is the judgement only this file's diff shows: review it there. The exception is a short literal that reads as claim vocabulary (clean, ok, a check glyph, no findings): it is written { literal, count } and keeps its exact count (#6221). See tests/clients/delivery-surface-ratchet.test.ts.",
 	"tools/lens-diagnostics.ts": {
 		"claim": {
 			"`lens_diagnostics${scope} — ${count} ${noun} · ${details.cleanFiles ?? 0} clean · ${details.unconfirmedFiles} unconfirmed${details.timedOutFiles ? ` (${details.timedOutFiles} timed out)` : \"\"}`": {
@@ -206,7 +206,10 @@
 			"\"primary refused, project not trusted\"",
 			"\"primary refused (project not trusted) or not started\"",
 			"\"primary disabled in config\"",
-			"\"primary published no diagnostics\"",
+			{
+				"literal": "\"primary published no diagnostics\"",
+				"count": 1
+			},
 			"\"binding_mismatch\"",
 			"\"budget\"",
 			"\", \"",
@@ -381,7 +384,10 @@
 			"\"no_clients\"",
 			"` candidates=${health.candidateServerIds.join(\",\")}`",
 			"\"no LSP client is currently ready\"",
-			"\" No diagnostics were collected.\"",
+			{
+				"literal": "\" No diagnostics were collected.\"",
+				"count": 1
+			},
 			"\"Scanning LSP diagnostics\"",
 			"\"text\"",
 			"`Unknown severity \"${severity}\". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(\", \")}.`",
@@ -423,7 +429,10 @@
 			"\"so the language itself was not confirmed.\"",
 			"`${head}.`",
 			"\", \"",
-			"\"silent-on-clean).\"",
+			{
+				"literal": "\"silent-on-clean).\"",
+				"count": 1
+			},
 			"\"e.g. classic typescript-language-server does not publish on a clean \"",
 			"\"re-check).\"",
 			"\"undefined\"",
@@ -547,7 +556,10 @@
 			"\"pi-lens-lsp\"",
 			"\"pi-lens-issues\"",
 			"\"lens-compact-lsp-status\"",
-			"\"LSP ✓\"",
+			{
+				"literal": "\"LSP ✓\"",
+				"count": 1
+			},
 			"`LSP Active: ${activeIds.join(\", \")}`",
 			"\"LSP ✗\"",
 			"\"LSP Inactive\"",
@@ -638,7 +650,10 @@
 			"` (e.g. ${samplePath})`",
 			"` ${v.ruleId}: ${v.count}${pathSuffix}`",
 			"\"LSP servers:\"",
-			"\"✓\"",
+			{
+				"literal": "\"✓\"",
+				"count": 1
+			},
 			"\"✗\"",
 			"\".\"",
 			"` ${state} ${serverId} (${rootLabel})`",
@@ -655,9 +670,15 @@
 			"`Installed: ${statuses.filter((s) => s.installed).length}/${statuses.length}`",
 			"`📍 Global PATH (${bySource[\"global-path\"].length}):`",
 			"` (${tool.version})`",
-			"` ✓ ${tool.name}${version}`",
+			{
+				"literal": "` ✓ ${tool.name}${version}`",
+				"count": 1
+			},
 			"`📦 npm global (${bySource[\"npm-global\"].length}):`",
-			"` ✓ ${tool.name}`",
+			{
+				"literal": "` ✓ ${tool.name}`",
+				"count": 4
+			},
 			"`🐍 pip user (${bySource[\"pip-user\"].length}):`",
 			"`⬇️ GitHub releases (${bySource[\"github-release\"].length}):`",
 			"`🤖 Auto-installed (${bySource[\"pi-lens-auto\"].length}):`",
@@ -1006,7 +1027,10 @@
 			"` ${note}`",
 			"`\\u26a0 ${count} blocking finding${count === 1 ? \"\" : \"s\"} in ${display}${formatBlockerPlaces(blockers, filePath)} withheld: ${known}.${noteSuffix(unconfirmedBlockerNote(blockers, display, { host }))} If this call wrote it, fix ${them}.${pointer}`",
 			"` — also modified: ${boundModifiedFiles(otherFixed).join(\", \")}`",
-			"`\\n\\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`"
+			{
+				"literal": "`\\n\\n✅ Auto-fixed ${fixedCount} issue(s)${detail}${sideEffect}`",
+				"count": 1
+			}
 		],
 		"neutral": [
 			"\"phase\"",
@@ -1015,7 +1039,10 @@
 			"\"--version\"",
 			"\"available\"",
 			"\"success\"",
-			"\"ok\"",
+			{
+				"literal": "\"ok\"",
+				"count": 1
+			},
 			"\"probe\"",
 			"\"--fix\"",
 			"\"stylelint\"",
@@ -1305,7 +1332,10 @@
 			"`turn_end: test batch stopped early (${stopReason ?? \"incomplete\"}), ${deferred.length} target(s) deferred to the next turn`",
 			"`${deferred.length} test target(s) did not finish within the turn-end batch budget and are deferred to the next turn (they run first): ${deferredTargets .map((t) => toRunnerDisplayPath(cwd, t.testFile)) .join(\", \")}`",
 			"\"FAIL\"",
-			"`error: ${error} (${passed} passed before)`",
+			{
+				"literal": "`error: ${error} (${passed} passed before)`",
+				"count": 1
+			},
 			"`error: ${error}`",
 			"`${verdict} ${passed}p/${failed}f (${elapsed})`",
 			"`turn_end: ${stale ? \"[stale] \" : \"\"}test ${runner} ${shortFile} → ${summary}`",
@@ -1827,7 +1857,10 @@
 			"\"named\"",
 			"\"head\"",
 			"\"credited-script-seed\"",
-			"\"clean\"",
+			{
+				"literal": "\"clean\"",
+				"count": 1
+			},
 			"\"PI_LENS_TOOL_RESULT_DEBOUNCE_MS\""
 		]
 	}

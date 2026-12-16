@@ -295,12 +295,17 @@ describe("delivery-surface adoption ratchet (#2028/#2029)", () => {
  * `tests/clients/clean-claim-census.json`, keyed by its source text
  * (whitespace collapsed). A new or reworded literal reds until it is
  * classified, so a claim cannot appear under a spelling nobody listed (#5554
- * review F1), and a swapped line changes its identity (F4/B5/B6). Only claim
- * rows carry a count; `finding` and `neutral` rows are bare classifications
- * and admit any number of copies (#6207: 1,598 of the 1,630 rows were counts
- * of ordinary strings, and 31 of the 33 landings that touched the file moved
- * no claim row). Classifying a literal finding or neutral is a judgement the
- * test cannot check: the census JSON diff is where review sees it.
+ * review F1), and a swapped line changes its identity (F4/B5/B6). Claim rows
+ * carry a count, and so does a `finding` or `neutral` literal that reads as
+ * claim vocabulary (`readsAsClaim`: a short literal with `clean`, `ok`, a
+ * check glyph and the like, eleven rows today), written `{ literal, count }`: a
+ * second copy of `"clean"` classified neutral is how a clean claim would
+ * start, and the count was the one forced diff (#6221 review F3). Every other
+ * `finding` or `neutral` row is a bare classification that admits any number
+ * of copies (#6207: 1,598 of the 1,630 rows were counts of ordinary strings,
+ * and 31 of the 33 landings that touched the file moved no claim row).
+ * Classifying a literal finding or neutral is a judgement the test cannot
+ * check: the census JSON diff is where review sees it.
  *
  * The file set fails closed (#5554 verify N1): every DELIVERY_SURFACES file
  * is a census file or a CENSUS_EXEMPT row with its reason, and a registered
@@ -403,11 +408,30 @@ interface ClaimRow {
 	field?: string;
 	why: string;
 }
+/** A bare classification, or `{ literal, count }` for claim vocabulary. */
+type ListedLiteral = string | { literal: string; count: number };
 interface FileRows {
 	claim: Record<string, ClaimRow>;
-	/** Classified literals; no count (#6207). */
-	finding: string[];
-	neutral: string[];
+	finding: ListedLiteral[];
+	neutral: ListedLiteral[];
+}
+
+const CLAIM_WORDS =
+	/\b(?:clean|ok|okay|healthy|passed|all clear|no (?:findings|issues|diagnostics|errors|problems|warnings))\b|[✓✔✅☑]|\\u(?:2713|2714|2705|2611)/i;
+
+/**
+ * Whether a literal's source text could be read as a clean claim: a short
+ * literal (at most four words once quotes and `${...}` are removed) that holds
+ * a claim word or a check glyph. Such a literal keeps an exact count even when
+ * classified finding or neutral (#6221 review F3). A longer literal is prose
+ * around the word (a negation, a how-to) and stays a ceiling.
+ */
+function readsAsClaim(key: string): boolean {
+	const text = key
+		.replace(/\$\{[^}]*\}/g, "")
+		.replace(/^["'`]|["'`]$/g, "")
+		.trim();
+	return CLAIM_WORDS.test(text) && text.split(/\s+/).length <= 4;
 }
 type CensusRegistry = Record<string, FileRows>;
 
@@ -432,8 +456,10 @@ function censusProblems(
 	source: string,
 	rows: FileRows,
 ): string[] {
-	// Claim rows carry the count their code was reviewed at; finding and neutral
-	// rows are bare classifications and admit any number of copies (#6207).
+	// Claim rows and claim-vocabulary literals carry the count their code was
+	// reviewed at; every other finding or neutral row is a bare classification
+	// that admits any number of copies (#6207, #6221 F3). A row of either kind
+	// without a finite integer count is refused, never read as count-free (F8).
 	const registered = new Map<string, number | undefined>();
 	const problems: string[] = [];
 	const classify = (key: string, count: number | undefined) => {
@@ -441,13 +467,29 @@ function censusProblems(
 			problems.push(`${file}: ${key} is registered in two classes`);
 		registered.set(key, count);
 	};
+	const counted = (key: string, count: unknown): number | undefined => {
+		if (typeof count === "number" && Number.isInteger(count) && count >= 1)
+			return count;
+		problems.push(`${file}: ${key} has no integer count of 1 or more`);
+		return undefined;
+	};
 	for (const cls of Object.keys(rows))
 		if (!["claim", "finding", "neutral"].includes(cls))
 			problems.push(`${file}: unknown class ${cls}`);
 	for (const [key, row] of Object.entries(rows.claim ?? {}))
-		classify(key, row.count);
-	for (const key of rows.finding ?? []) classify(key, undefined);
-	for (const key of rows.neutral ?? []) classify(key, undefined);
+		classify(key, counted(key, row.count));
+	for (const cls of ["finding", "neutral"] as const)
+		for (const entry of rows[cls] ?? []) {
+			if (typeof entry !== "string") {
+				classify(entry.literal, counted(entry.literal, entry.count));
+				continue;
+			}
+			if (readsAsClaim(entry))
+				problems.push(
+					`${file}: ${entry} reads as clean-claim vocabulary, so ${cls} needs its count ({ "literal": …, "count": n })`,
+				);
+			classify(entry, undefined);
+		}
 	const found = new Map<string, number[]>();
 	for (const site of outputSites(file, source))
 		found.set(site.key, [...(found.get(site.key) ?? []), site.line]);
@@ -640,7 +682,9 @@ describe("clean-claim census (#5258)", () => {
 		const file = "tools/lens-diagnostics.ts";
 		const rows = loadCensus()[file]!;
 		for (const cls of ["finding", "neutral"] as const) {
-			const key = rows[cls][0]!;
+			const key = rows[cls].find(
+				(entry): entry is string => typeof entry === "string",
+			)!;
 			const source = `${readCensusSource(file)}\nexport const plant = ${key};\n`;
 			expect(censusProblems(file, source, rows), cls).toEqual([]);
 		}
@@ -649,6 +693,92 @@ describe("clean-claim census (#5258)", () => {
 		expect(censusProblems(file, doubled, rows)).toEqual([
 			expect.stringMatching(/registered x1, found x2/),
 		]);
+	});
+
+	it("keeps the exact count of a finding or neutral literal that reads as claim vocabulary (#6221 F3)", () => {
+		// Recurrence: #6221 review F3. With every finding/neutral row count-free,
+		// `export const zzCleanClaim = { verdict: "clean" };` in a census file
+		// went green (master reds it as `registered x1, found x2`), and "clean",
+		// "ok", "✓" are the words a new clean claim starts as.
+		const file = "clients/runtime-tool-result.ts";
+		const rows = loadCensus()[file]!;
+		const source = `${readCensusSource(file)}\nexport const zzCleanClaim = { verdict: "clean" };\n`;
+		expect(censusProblems(file, source, rows)).toEqual([
+			expect.stringMatching(/"clean" registered x1, found x2/),
+		]);
+		// The six literals the review named stay counted rows, so a weakened
+		// `readsAsClaim` that stops reading them reds here, not in a later claim.
+		const named = [
+			'"clean"',
+			'"ok"',
+			'"✓"',
+			'"LSP ✓"',
+			"` ✓ ${tool.name}`",
+			"` ✓ ${tool.name}${version}`",
+		];
+		const counted = new Set(
+			Object.values(loadCensus()).flatMap((fileRows) =>
+				[...fileRows.finding, ...fileRows.neutral].flatMap((entry) =>
+					typeof entry === "string" ? [] : [entry.literal],
+				),
+			),
+		);
+		for (const literal of named) {
+			expect(readsAsClaim(literal), literal).toBe(true);
+			expect(counted.has(literal), literal).toBe(true);
+		}
+	});
+
+	it("refuses a vocabulary literal written without its count (#6221 F3)", () => {
+		// The path a count-free row takes back in: a `"clean"` moved from the
+		// counted form to a bare string in the neutral list.
+		const file = "clients/runtime-tool-result.ts";
+		const rows = loadCensus()[file]!;
+		const bare = {
+			...rows,
+			neutral: rows.neutral.map((entry) =>
+				typeof entry === "string" ? entry : entry.literal,
+			),
+		};
+		expect(censusProblems(file, readCensusSource(file), bare)).toEqual([
+			expect.stringMatching(/"clean" reads as clean-claim vocabulary/),
+		]);
+	});
+
+	it("refuses a claim or vocabulary row without a whole-number count (#6221 F8)", () => {
+		// Recurrence: CodeRabbit PRRT_kwDORt8rec7E0NX- on #6221. A claim row whose
+		// `count` is deleted was read as count-free: the delivery-surface census
+		// stayed green on the plant where master reds it, and an own row was
+		// caught only through `NaN` in the OWN_CLAIM_CEILING sum.
+		const file = "tools/lsp-diagnostics.ts";
+		const rows = loadCensus()[file]!;
+		const [claimKey, claimRow] = Object.entries(rows.claim)[0]!;
+		for (const count of [undefined, 0, 1.5, "1", Number.NaN]) {
+			const broken = {
+				...rows,
+				claim: {
+					...rows.claim,
+					[claimKey]: { ...claimRow, count: count as unknown as number },
+				},
+			};
+			expect(
+				censusProblems(file, readCensusSource(file), broken),
+				String(count),
+			).toEqual([expect.stringMatching(/has no integer count of 1 or more/)]);
+		}
+		const vocabFile = "clients/runtime-tool-result.ts";
+		const vocabRows = loadCensus()[vocabFile]!;
+		const noCount = {
+			...vocabRows,
+			neutral: vocabRows.neutral.map((entry) =>
+				typeof entry === "string"
+					? entry
+					: ({ literal: entry.literal } as unknown as typeof entry),
+			),
+		};
+		expect(
+			censusProblems(vocabFile, readCensusSource(vocabFile), noCount),
+		).toEqual([expect.stringMatching(/has no integer count of 1 or more/)]);
 	});
 
 	it("reds a negation line swapped for a clean one", () => {
