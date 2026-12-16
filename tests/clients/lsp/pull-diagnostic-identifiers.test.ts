@@ -41,6 +41,7 @@ import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
+	handleNotifyChange,
 	type LSPClientState,
 	type LSPDiagnostic,
 	pullDiagnosticSources,
@@ -454,6 +455,48 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 		clearDiagnosticsForPath(state, TEST_KEY);
 
 		expect([...state.evidence.pullResultIds.keys()]).toEqual([]);
+	});
+
+	// #6259 review Zi: the caller-side witness for the shared resync clear.
+	// It reads only the wire (no state field), so the same case runs on the
+	// pre-#6234 client: a didChange through `handleNotifyChange` resyncs, and
+	// the next pull of the bare and the named source echoes no basis. A clear
+	// that kept the named id makes the named pull echo "syntax-1".
+	it("after a didChange resync, no source's next pull echoes a previousResultId", async () => {
+		const state = pullState();
+		await register(state, [TWO_SOURCES[0]]);
+		state.openDocuments.add(TEST_KEY);
+		state.documentVersions.set(TEST_KEY, 1);
+
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			return {
+				kind: "full",
+				resultId: `${identifierOf(params) ?? "bare"}-1`,
+				items: [],
+			};
+		});
+		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		await handleNotifyChange(state, TEST_FILE, "changed");
+
+		const echoed = new Map<string, unknown>();
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			echoed.set(
+				identifierOf(params) ?? "bare",
+				(params as { previousResultId?: unknown }).previousResultId,
+			);
+			return { kind: "full", resultId: "fresh", items: [] };
+		});
+		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+
+		expect(Object.fromEntries(echoed)).toEqual({
+			bare: undefined,
+			syntax: undefined,
+		});
 	});
 });
 
