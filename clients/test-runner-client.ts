@@ -2739,7 +2739,7 @@ export class TestRunnerClient {
 
 		// Summary: "3 tests, 1 failure" (optionally ", N excluded" / ", N skipped")
 		const summaryMatch = output.match(
-			/(?<!\d)(\d+)\s+tests?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+excluded)?(?:,\s*(\d+)\s+skipped)?/i,
+			/(?<!\d)(\d+)\s+tests?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+excluded)?(?:,\s*(\d+)\s+skipped)?/i, // NOSONAR S5843: one mix summary row; the lookbehind guard is the S8786 fix (#6253)
 		);
 		if (summaryMatch) {
 			const total = Number.parseInt(summaryMatch[1], 10);
@@ -2769,7 +2769,7 @@ export class TestRunnerClient {
 		// cubic time on one `N)` line followed by thousands of blanks. The runs
 		// are capped at 32: a real row has one blank after `N)` and at most one
 		// before `(`.
-		const failureRegex = /^[^\S\n]*\d+\)\s{1,32}(.+?)\s{0,32}\(([^)]+)\)\s*$/gm;
+		const failureRegex = /^[^\S\n]*\d+\)\s{1,32}(.+?)\s{0,32}\(([^)]+)\)\s*$/gm; // NOSONAR S8786: the blank runs are capped at 32 and the row is one line (#6253)
 		let match;
 		while ((match = failureRegex.exec(output)) !== null) {
 			const afterFailure = output.slice(match.index + match[0].length);
@@ -3275,8 +3275,8 @@ export class TestRunnerClient {
 			failures.push({ name: m[1].trim(), message: m[1].trim() });
 		}
 		const otherNames = [
-			...output.matchAll(/^[^\S\r\n\u2028\u2029]*FAILED[^\S\n]+(\S.*)$/gm),
-			...output.matchAll(/^[^\S\r\n\u2028\u2029]*Failure:[^\S\n]+(\S.*)$/gm),
+			...output.matchAll(/^[^\S\r\n\u2028\u2029]*FAILED[^\S\n]+(\S.*)$/gm), // NOSONAR S5869: \r and \n are listed so the leading run stops at every line end, which is the S8786 fix (#6253)
+			...output.matchAll(/^[^\S\r\n\u2028\u2029]*Failure:[^\S\n]+(\S.*)$/gm), // NOSONAR S5869: \r and \n are listed so the leading run stops at every line end, which is the S8786 fix (#6253)
 		];
 		for (const m of otherNames) {
 			if (failures.length >= 5) break;

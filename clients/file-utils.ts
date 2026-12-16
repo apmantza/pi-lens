@@ -1043,7 +1043,7 @@ function stripTrailingSpaces(value: string): string {
 	// Good-enough gitignore whitespace handling: unescaped trailing spaces are ignored.
 	let end = value.length;
 	while (end > 0 && value[end - 1] === " " && value[end - 2] !== "\\") end -= 1;
-	return value.slice(0, end).replaceAll("\\ ", " ");
+	return value.slice(0, end).replaceAll(String.raw`\ `, " ");
 }
 
 function parseGitignoreContent(

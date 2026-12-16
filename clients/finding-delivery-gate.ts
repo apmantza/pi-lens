@@ -560,7 +560,10 @@ export function admitBlockerReplay(
 	// two keys.
 	const key = args.blockers
 		.map(replayIdentity)
-		.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+		.sort((a, b) => {
+			if (a < b) return -1;
+			return a > b ? 1 : 0;
+		})
 		.join("\n");
 	if (deliveredUnconfirmedReplay.get(file)?.[args.surface] === key) {
 		incrementDegradationCount({
