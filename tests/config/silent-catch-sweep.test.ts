@@ -612,10 +612,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :58
 	"clients/instance-registry.ts": {
-		silent: 5,
-		sites: "9c7e6355759fb92b",
+		silent: 4,
+		sites: "1926fad89c32584f",
 		reason: PRE_RULE,
-	}, // :294, :313, :333, :365, :1509
+	}, // :359, :374, :394, :1798
 	"clients/io-bridge.ts": {
 		silent: 5,
 		sites: "35c59d6798760d0b",

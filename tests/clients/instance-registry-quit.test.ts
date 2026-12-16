@@ -30,7 +30,9 @@ function runQuit(
 		| "peer"
 		| "child-identity"
 		| "foreign-identity"
-		| "already-removed",
+		| "already-removed"
+		| "own-hold"
+		| "write-fails",
 ) {
 	const home = fs.mkdtempSync(
 		path.join(os.tmpdir(), "pi-lens-registry-quit-6081-"),
@@ -86,6 +88,12 @@ function runQuit(
 		}
 		let spawns=0;
 		for (const key of ['spawn','spawnSync','execFile','execFileSync','exec','execSync','fork']) cp[key]=()=>{ spawns++; throw Error('quit spawned '+key); };
+		if (${JSON.stringify(mode)} === 'write-fails') {
+			// #6081 r3: the rename that publishes the removal is refused, as a
+			// Windows sharing violation refuses MoveFileEx.
+			const rename=fs.renameSync;
+			fs.renameSync=(from,to)=>{ if (to===file) throw Object.assign(Error('EPERM: rename refused'),{code:'EPERM'}); return rename(from,to); };
+		}
 		syncBuiltinESMExports();
 		if (${JSON.stringify(mode)} === 'peer') fs.writeFileSync(file+'.lock', process.ppid+' '+Date.now()+'\\n');
 		const started=Date.now();
@@ -99,7 +107,20 @@ function runQuit(
 			await Promise.resolve();
 		}
 		if (${JSON.stringify(mode)} === 'stalled') void queueRegistryMutation(()=>new Promise(()=>{}));
-		const deadline=Date.now()+(${JSON.stringify(mode)} === 'expired' ? -1 : ${JSON.stringify(mode)} === 'stalled' || ${JSON.stringify(mode)} === 'peer' ? 50 : 500);
+		if (${JSON.stringify(mode)} === 'own-hold') {
+			// #6081 r3: the heartbeat's read of the registry never returns, so
+			// this process's own async op holds the registry lock at exit.
+			const readFile=fs.promises.readFile;
+			let entered;
+			const holding=new Promise(resolve=>{entered=resolve});
+			fs.promises.readFile=(...args)=>{ if (args[0]===file) { entered(); return new Promise(()=>{}); } return readFile.apply(fs.promises,args); };
+			void registry.updateHeartbeat();
+			await holding;
+			// The quit join's timer is unref'd and the held read is no handle:
+			// keep the loop alive until the join gives up, as pi's own handles do.
+			setTimeout(()=>{}, 80);
+		}
+		const deadline=Date.now()+(${JSON.stringify(mode)} === 'expired' ? -1 : ${JSON.stringify(mode)} === 'stalled' || ${JSON.stringify(mode)} === 'peer' || ${JSON.stringify(mode)} === 'own-hold' ? 50 : 500);
 		registry.deregisterInstance({processExiting:true, deadlineAt:deadline});
 		if (release) release();
 		if (${JSON.stringify(mode)} === 'stalled') {
@@ -157,6 +178,16 @@ it.each(["warm", "cold"] as const)(
 		// The settle join, not the exit listener, removed the row.
 		expect(result.rowBeforeExit).toBe(false);
 		expect(result.rows).toEqual([]);
+		// #6081 r3: a removal that landed records no failed write.
+		const sink = readNdjsonRows(path.join(result.home, "latency.log"));
+		expect(sink.skipped).toBe(0);
+		expect(sink.rows).not.toContainEqual(
+			expect.objectContaining({
+				metadata: expect.objectContaining({
+					kind: "instance-registry-quit-removal-deferred",
+				}),
+			}),
+		);
 	},
 );
 
@@ -177,25 +208,18 @@ it.each(["queued", "none"] as const)(
 	},
 );
 
-it("retains the row at the shared quit deadline and writes the reason (#6081)", () => {
+// #6081 r3: an expired quit deadline is a transition with the same state
+// update as success. Before, the exit listener kept the row and pi read as a
+// crash to the next session (the Windows red, run 49832077960).
+it("removes the row at an expired quit deadline when the lock is free (#6081)", () => {
 	const result = runQuit("warm", "expired");
-	expect(result.rows).toHaveLength(1);
-	const sink = readNdjsonRows(path.join(result.home, "latency.log"));
-	expect(sink.skipped).toBe(0);
-	expect(sink.rows).toContainEqual(
-		expect.objectContaining({
-			phase: "degradation_ledger",
-			metadata: expect.objectContaining({
-				kind: "instance-registry-quit-removal-deferred",
-			}),
-		}),
-	);
+	expect(result.rows).toEqual([]);
 });
 
-it("allows natural exit after a stalled quit join without a referenced inner timer (#6081)", () => {
+it("allows natural exit after a stalled quit join and removes the row at exit (#6081)", () => {
 	const startedAt = Date.now();
 	const result = runQuit("cold", "stalled");
-	expect(result.rows).toHaveLength(1);
+	expect(result.rows).toEqual([]);
 	const elapsedMs = Date.now() - startedAt;
 	expect(elapsedMs).toBeLessThan(1_000);
 	const sink = readNdjsonRows(path.join(result.home, "latency.log"));
@@ -204,8 +228,35 @@ it("allows natural exit after a stalled quit join without a referenced inner tim
 		expect.objectContaining({
 			phase: "degradation_ledger",
 			metadata: expect.objectContaining({
+				kind: "instance-registry-exit-settle-timeout",
+			}),
+		}),
+	);
+});
+
+// #6081 r3: the exit listener runs after the last turn of the event loop, so
+// an async op of this process that holds the registry lock then can never
+// write again. Before, the listener refused that hold and kept the row.
+it("removes the row at exit while its own heartbeat holds the registry lock (#6081)", () => {
+	const result = runQuit("warm", "own-hold");
+	expect(result.rowBeforeExit).toBe(true);
+	expect(result.rows).toEqual([]);
+});
+
+// #6081 r3: a refused removal write was swallowed, so a kept row had no
+// record of why (the issue's acceptance: a quit that cannot remove its row
+// says why).
+it("records why the row stays when the removal write is refused (#6081)", () => {
+	const result = runQuit("warm", "write-fails");
+	expect(result.rows).toHaveLength(1);
+	const sink = readNdjsonRows(path.join(result.home, "latency.log"));
+	expect(sink.skipped).toBe(0);
+	expect(sink.rows).toContainEqual(
+		expect.objectContaining({
+			phase: "degradation_ledger",
+			metadata: expect.objectContaining({
 				kind: "instance-registry-quit-removal-deferred",
-				cause: "deadline",
+				cause: "write",
 			}),
 		}),
 	);

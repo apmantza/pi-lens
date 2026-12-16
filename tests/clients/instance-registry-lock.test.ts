@@ -306,6 +306,35 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 		expect(fs.existsSync(legacy)).toBe(false);
 	});
 
+	// #6081 r3: the sync wait became a do/while, so a spent quit deadline still
+	// makes one attempt. It must still retry while a peer holds the lock: a
+	// single attempt keeps the quit row of a pi whose peer released inside the
+	// budget.
+	it("retries inside its sync wait and acquires once a peer's lock goes (#6081)", async () => {
+		const { target } = tempTarget();
+		const legacy = `${target}.lock`;
+		fs.writeFileSync(legacy, `${process.pid} ${Date.now()}\n`);
+		const peer = spawn(
+			process.execPath,
+			[
+				"-e",
+				'process.stdout.write("ready"); setTimeout(() => require("node:fs").unlinkSync(process.argv[1]), 100);',
+				legacy,
+			],
+			{ stdio: ["ignore", "pipe", "inherit"], windowsHide: true },
+		);
+		const exited = once(peer, "exit");
+		await once(peer.stdout as NodeJS.ReadableStream, "data");
+		expect(
+			withInstanceRegistryLockSync(
+				target,
+				() => "entered",
+				Date.now() + scaledTestTimeout(2_000),
+			),
+		).toBe("entered");
+		await exited;
+	});
+
 	it("waits for a live older writer's lock file, then acquires once it goes", () => {
 		const { target } = tempTarget();
 		const legacy = `${target}.lock`;

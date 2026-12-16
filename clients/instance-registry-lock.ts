@@ -198,18 +198,29 @@ export async function withInstanceRegistryLock<T>(
  * The sync wait blocks the event loop, so it can never get a lock an async op
  * of this process holds: that op needs the loop to release it. It returns
  * `undefined` at once then, and the caller queues behind the holder.
+ *
+ * `processExiting` (#6081 r3): the caller is an `exit` listener. No later
+ * turn of the loop runs, so an async op of this process that holds the lock
+ * never writes again, and its hold already excludes every other writer: `op`
+ * runs under it. The lock files stay behind as a dead holder's, which the
+ * next writer takes over.
+ *
+ * Every call makes one attempt, even with `deadlineAt` already past: a quit
+ * whose drain spent the budget still removes its row from a free lock.
  */
 export function withInstanceRegistryLockSync<T>(
 	target: string,
 	op: () => T,
 	deadlineAt = Date.now() + LOCK_WAIT_MS,
+	processExiting = false,
 ): T | undefined {
 	if (ownAsyncHolds().count > 0) {
+		if (processExiting) return op();
 		recordOwnHold(target);
 		return undefined;
 	}
 	const deadline = deadlineAt;
-	while (Date.now() <= deadline) {
+	do {
 		const hold = tryAcquire(target);
 		if (hold === "failed") return undefined;
 		if (hold === "busy") {
@@ -221,7 +232,7 @@ export function withInstanceRegistryLockSync<T>(
 		} finally {
 			release(target, hold);
 		}
-	}
+	} while (Date.now() <= deadline);
 	recordLockTimeout(target);
 	return undefined;
 }

@@ -958,8 +958,9 @@ export type DegradationKind =
 	 * resolved lock target path.
 	 */
 	| "instance-registry-lock-timeout"
-	/** `instance-registry-quit-removal-deferred`: #6081: the exit listener exhausted the shared quit deadline or could
-	 * not prove row ownership; it kept the row for the next session. Once per host; a degraded cleanup. */
+	/** `instance-registry-quit-removal-deferred`: #6081: the exit removal could not prove row ownership (`cause:
+	 * identity`) or its write failed (`cause: write`, r3); it kept the row for the next session. Once per host; a
+	 * degraded cleanup. */
 	| "instance-registry-quit-removal-deferred"
 	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for

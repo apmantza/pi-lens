@@ -418,14 +418,19 @@ async function writeRegistryWithRetry(
 	});
 }
 
-function writeRegistrySync(file: RegistryFile, target = registryPath()): void {
-	const dir = path.dirname(target);
+/** False when the write was lost; the exit removal records it (#6081 r3). */
+function writeRegistrySync(
+	file: RegistryFile,
+	target = registryPath(),
+): boolean {
 	try {
-		fs.mkdirSync(dir, { recursive: true });
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		writeFileAtomic(target, JSON.stringify(file), { bestEffort: false });
+		return true;
 	} catch {
-		return;
+		// none: the caller owns the answer; a lost exit removal is recorded.
+		return false;
 	}
-	writeFileAtomic(target, JSON.stringify(file));
 }
 
 // --- Mutations (all read-modify-write whole file) ---
@@ -801,6 +806,10 @@ async function updateHeartbeatNow(patch: HeartbeatPatch): Promise<void> {
 			missing = true;
 			return;
 		}
+		// #6081 r3: a heartbeat refreshes liveness, which a quitting host no
+		// longer has. One whose read straddled the quit start rewrote the
+		// file just before the quit removal, inside the same budget.
+		if (exitRemovalState().quitDeadline !== undefined) return;
 		const now = new Date().toISOString();
 		const current = file.instances[idx];
 		const lspChildren = patch.childUsage
@@ -1240,34 +1249,39 @@ function armExitRemoval(): void {
 	// Run before the sink exit flusher so a deferred removal is durable.
 	process.prependOnceListener("exit", (code) => {
 		if (state.target)
-			removeOwnEntryAtExit(state.target, code, state.quitDeadline);
+			removeOwnEntryAtExit(state.target, code, state.quitDeadline, true);
 	});
 }
 
+/**
+ * #6081 r3: an expired quit deadline does not keep the row. The lock still
+ * makes one attempt, and the exit listener runs under this process's own
+ * async hold, so only a peer holding the lock (its lock-timeout record), an
+ * unproven identity or a refused write keeps it, each with its record.
+ */
 function removeOwnEntryAtExit(
 	target: string,
 	code: number,
 	deadlineAt?: number,
+	processExiting = false,
 ): void {
 	if (!endHeldChildren() || code !== 0 || !fs.existsSync(target)) return;
-	if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-		recordDegradationOnce({
-			kind: "instance-registry-quit-removal-deferred",
-			subject: String(process.pid),
-			reason:
-				"quit deadline exhausted; retained the host row for the next session",
-			metadata: { cause: "deadline" },
-		});
-		return;
-	}
 	const selfStart = ownProcessStartIfKnown();
 	withInstanceRegistryLockSync(
 		target,
 		() => {
 			const file = readRegistrySync(target);
 			const next = withoutOwnEntry(file, selfStart);
-			if (next) writeRegistrySync(next, target);
-			else if (file.instances.some((entry) => entry.pid === process.pid)) {
+			if (next) {
+				if (!writeRegistrySync(next, target))
+					recordDegradationOnce({
+						kind: "instance-registry-quit-removal-deferred",
+						subject: String(process.pid),
+						reason:
+							"the registry write that removes the host row failed; retained it",
+						metadata: { cause: "write" },
+					});
+			} else if (file.instances.some((entry) => entry.pid === process.pid)) {
 				recordDegradationOnce({
 					kind: "instance-registry-quit-removal-deferred",
 					subject: String(process.pid),
@@ -1279,6 +1293,7 @@ function removeOwnEntryAtExit(
 			return true;
 		},
 		deadlineAt,
+		processExiting,
 	);
 }
 
