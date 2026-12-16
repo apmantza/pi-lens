@@ -47,6 +47,10 @@ const SQLFLUFF_REPORT = {
 					fields: {
 						description: "text",
 						code: { optional: "string" },
+						// sqlfluff 3+ prints `start_line_*`; `line_*` is the older
+						// spelling (real 4.6.0 and the 4.3.0 fixture, #6250 r1).
+						start_line_no: { optional: "number" },
+						start_line_pos: { optional: "number" },
 						line_no: { optional: "number" },
 						line_pos: { optional: "number" },
 					},
@@ -137,13 +141,15 @@ function parseSqlfluffOutput(
 		}
 		for (const v of item.violations) {
 			const code = v.code ?? "SQL";
+			const line = v.start_line_no ?? v.line_no ?? 1;
+			const column = v.start_line_pos ?? v.line_pos ?? 1;
 			const fixable = SQLFLUFF_FIXABLE_RULES.has(code);
 			diagnostics.push({
-				id: `sqlfluff-${v.line_no ?? 1}-${v.line_pos ?? 1}-${code}`,
+				id: `sqlfluff-${line}-${column}-${code}`,
 				message: `[${code}] ${v.description}`,
 				filePath,
-				line: v.line_no ?? 1,
-				column: v.line_pos ?? 1,
+				line,
+				column,
 				severity: "warning",
 				semantic: "warning",
 				tool: "sqlfluff",

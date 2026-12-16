@@ -118,4 +118,36 @@ describe("parseSqlfluffOutput — fixable propagation (#112 slice)", () => {
 		expect(diags[0].rule).toBe("SQL");
 		expect(diags[0].fixable).toBe(false);
 	});
+
+	// sqlfluff 3+ prints `start_line_*`; a parser reading only the `line_*`
+	// spelling older versions wrote put every real finding on 1:1 (#6250 r1).
+	it("places a finding at start_line_no/start_line_pos, and at line_no/line_pos for an older sqlfluff", () => {
+		const raw = JSON.stringify([
+			{
+				filepath: "queries/example.sql",
+				violations: [
+					{
+						code: "LT01",
+						description: "Expected single whitespace.",
+						start_line_no: 3,
+						start_line_pos: 9,
+					},
+					{
+						code: "LT01",
+						description: "Expected single whitespace.",
+						line_no: 4,
+						line_pos: 2,
+					},
+				],
+			},
+		]);
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			) ?? [];
+		expect(diags.map((d) => [d.line, d.column])).toEqual([
+			[3, 9],
+			[4, 2],
+		]);
+	});
 });
