@@ -25,8 +25,8 @@ import {
 } from "./cargo-manifest.js";
 import { HardFailureStamps } from "./hard-failure-summary.js";
 import { findLocalBinsAt, VENV_BIN_DIRS } from "./package-manager.js";
-import { findNearestMarkerRoot } from "./path-utils.js";
 import { listNestedLinkedWorktreeRoots } from "./review-graph/git-identity.js";
+import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	escapeFnmatchLiteral,
 	getScratchTreeFnmatchPatterns,
@@ -252,26 +252,19 @@ export class PythonDeadCodeClient implements DeadCodeClient {
 
 	/**
 	 * Nearest dir with a Python project marker, never at/above $HOME and never
-	 * escaping a VCS boundary — same containment rules as KnipClient so a scan
-	 * launched from a bare cwd can't recurse the whole home tree (#250/#296).
-	 * Delegates to the shared path-utils helper (refs #625) rather than
-	 * hand-rolling the climb; only the marker list differs from KnipClient's.
+	 * escaping a VCS boundary — the `tool:vulture` root rule
+	 * (clients/tool-cwd.ts, #6086), so a scan launched from a bare cwd can't
+	 * recurse the whole home tree (#250/#296).
 	 */
 	private resolveProjectRoot(
 		startDir: string,
 		homeDirOverride?: string,
 	): string | null {
-		return findNearestMarkerRoot(
-			startDir,
-			[
-				"pyproject.toml",
-				"setup.py",
-				"setup.cfg",
-				"requirements.txt",
-				"Pipfile",
-				"tox.ini",
-			],
-			{ boundaries: [".git", ".hg", ".svn"], homeDir: homeDirOverride },
+		return (
+			resolveProjectRoot(startDir, "tool:vulture", {
+				fromDir: true,
+				...(homeDirOverride !== undefined && { homeDir: homeDirOverride }),
+			})?.root ?? null
 		);
 	}
 

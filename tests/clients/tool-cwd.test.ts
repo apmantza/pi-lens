@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LANGUAGES } from "../../clients/language-registry.js";
-import { rootMarkersForFile } from "../../clients/language-profile.js";
+import { rootMarkersForFile } from "../../clients/tool-cwd.js";
 import {
 	LSP_SERVERS,
 	resolveLspServerCwd,

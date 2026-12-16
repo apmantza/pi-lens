@@ -720,7 +720,7 @@ const PROJECT_JSON_READ: Kernel = {
 // ── project root (#6086) ────────────────────────────────────────────────────
 
 const LSP_SERVER_ROOT_RULE =
-	"an LSP server's root rule, still decided in clients/lsp: async and memoised, with the #5978 venv veto and the #1671/#5939 workspace hoists. tests/clients/project-root-agreement-6086.test.ts pins its answer beside the runner and formatter roots, and moving the rules onto tool-cwd is #6086's next slice";
+	"an LSP server's root engine: the async, memoised climb (#3412, #5814) that `serverRoot` builds from the server's `lsp:<id>` row of ROOT_RULES in clients/tool-cwd.ts, and the workspace hoist that row names (the #5978 venv veto, the #1671 and #5937 manifest hoists, the #1412 tsconfig rule). The markers are the row's; tests/clients/project-root-agreement-6086.test.ts checks every server reads its own row and pins its answer beside the runner and formatter roots";
 
 const DISPATCH_LANGUAGE_ROOT =
 	"resolveLanguageRootForFile is the dispatch context's language root (`ctx.cwd`), the start the tool-cwd seam climbs from and bounds by; it reads the same language table (`rootMarkersForFile`) the seam reads, and the agreement grid pins it";
@@ -728,8 +728,8 @@ const DISPATCH_LANGUAGE_ROOT =
 const WALK_ENGINE =
 	"the walk itself: path-utils.ts defines walkUpDirs and the marker finders built on it, and workspace-topology.ts is the cached sync listing; both are engines a root rule calls, not a rule of their own, and the audit's fold keeps them as the two engines";
 
-const TOOL_ROOT_PENDING_FOLD =
-	"a tool's own project root with its own marker list (knip's and vulture's roots, the whole-package clippy and dart autofix crates, the node lockfile root); none differed in the #6086 agreement table, so each waits for the slice that moves it onto a tool-cwd marker row";
+const TOOL_AGREEMENT_EVIDENCE =
+	"tool-agreement evidence: which package.json and lockfile declare a tool's version (#3005), read for the version they hold; the climb picks no spawn root, and a tool's root is its row in clients/tool-cwd.ts";
 
 const HELM_CHART_ROOT =
 	"a Helm chart root (the nearest Chart.yaml): a chart is a unit helm renders, not a project root, and helm-render passes it to the seam through `ctx.rootMarkers` already";
@@ -791,10 +791,6 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["03f954f3", "configSearchDirs:029f0d55"],
 			reason: CONFIG_LOOKUP,
 		},
-		"clients/dead-code-client.ts#root-climb": {
-			sites: ["PythonDeadCodeClient:74b04f44", "a86bcc39"],
-			reason: TOOL_ROOT_PENDING_FOLD,
-		},
 		"clients/dispatch/integration.ts#root-climb": {
 			sites: ["03f954f3", "existingDirOf:18efe123"],
 			reason: EXISTING_ANCESTOR,
@@ -847,10 +843,6 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["c1f8088a", "resolveKtfmtGradleStyle:8b4f396a"],
 			reason: CONFIG_LOOKUP,
 		},
-		"clients/knip-client.ts#root-climb": {
-			sites: ["KnipClient:74b04f44", "b2029e6a"],
-			reason: TOOL_ROOT_PENDING_FOLD,
-		},
 		"clients/language-profile.ts#root-climb": {
 			sites: ["fe7a8ebb", "resolveLanguageRootForFile:571bf51d"],
 			reason: DISPATCH_LANGUAGE_ROOT,
@@ -880,6 +872,10 @@ const PROJECT_ROOT: Kernel = {
 				"findGitBoundary:ac12da87",
 				"nearestNonExcludedFallbackRoot:42dcc78d",
 				"rootMtimeBound:6b32e369",
+				"serverRoot:1615e530",
+				"serverRoot:2c34c152",
+				"serverRoot:2e52105e",
+				"serverRoot:41a3e7e7",
 			],
 			reason: LSP_SERVER_ROOT_RULE,
 		},
@@ -887,25 +883,11 @@ const PROJECT_ROOT: Kernel = {
 			sites: ["344bd8b7", "4ce77026", "84e5c607", "9a1d23c1"],
 			reason: LSP_SERVER_ROOT_RULE,
 		},
-		"clients/lsp/servers/auxiliary.ts#root-climb": {
-			sites: [
-				"344bd8b7",
-				"9a1d23c1",
-				"AstGrepServer:5113e8a5",
-				"AstGrepServer:6fab045d",
-				"FallowServer:1dd1d275",
-				"OpengrepServer:1dd1d275",
-				"TyposServer:1dd1d275",
-				"ZizmorServer:1dd1d275",
-			],
-			reason: LSP_SERVER_ROOT_RULE,
-		},
 		"clients/lsp/servers/dotnet.ts#root-climb": {
 			sites: [
 				"03f954f3",
 				"9a1d23c1",
-				"CSharpWorkspaceRoot:67403c80",
-				"FSharpServer:ceb9dc3c",
+				"CSharpWorkspaceRoot:1e9f121a",
 				"csharpSolutionRoot:76ed00d0",
 			],
 			reason: LSP_SERVER_ROOT_RULE,
@@ -914,64 +896,21 @@ const PROJECT_ROOT: Kernel = {
 			sites: [
 				"0259a7b5",
 				"9a1d23c1",
-				"GroovyServer:05a9ce6f",
+				"JavaWorkspaceRoot:4c1eccb0",
 				"JavaWorkspaceRoot:76ed00d0",
-				"JavaWorkspaceRoot:834f4cf4",
-				"KotlinServer:0f9e95ab",
 			],
 			reason: LSP_SERVER_ROOT_RULE,
 		},
 		"clients/lsp/servers/python.ts#root-climb": {
-			sites: ["344bd8b7", "PythonProjectRoot:304bd26b"],
+			sites: ["344bd8b7", "pythonCheckerRoot:565960ed"],
 			reason: LSP_SERVER_ROOT_RULE,
 		},
 		"clients/lsp/servers/rust.ts#root-climb": {
 			sites: [
 				"03f954f3",
 				"9a1d23c1",
-				"RustWorkspaceRoot:48727279",
 				"RustWorkspaceRoot:76ed00d0",
-			],
-			reason: LSP_SERVER_ROOT_RULE,
-		},
-		"clients/lsp/servers/simple.ts#root-climb": {
-			sites: [
-				"4ce77026",
-				"84e5c607",
-				"9a1d23c1",
-				"CMakeServer:9105089d",
-				"ClojureServer:28a477e5",
-				"CppServer:3de9a562",
-				"CssServer:c9ad0da0",
-				"CueServer:9a84a8d6",
-				"DartServer:291d5cb2",
-				"DockerOfficialServer:c9ad0da0",
-				"DockerServer:c9ad0da0",
-				"ElixirExpertServer:9b1292e7",
-				"ElixirServer:9b1292e7",
-				"FishServer:d9ad2937",
-				"GleamServer:cd3a931f",
-				"GoServer:0d2d8057",
-				"HaskellServer:9b918446",
-				"HtmlServer:23b3fcba",
-				"JsonServer:855f028b",
-				"LeanServer:1dd9b456",
-				"LuaServer:5da3ef5a",
-				"MarksmanServer:40aa7c31",
-				"NixServer:121624fc",
-				"OCamlServer:3bd529a7",
-				"PHPServer:b187b111",
-				"PowerShellServer:d9ad2937",
-				"PrismaServer:aa74cc1b",
-				"RubyServer:4dae2d78",
-				"SvelteServer:3de9a562",
-				"SwiftServer:211b87d2",
-				"TerraformServer:0fa76390",
-				"TinymistServer:68a122e7",
-				"TomlServer:99a0d8a6",
-				"VueServer:3de9a562",
-				"YamlServer:c9ad0da0",
-				"ZigServer:fa242059",
+				"RustWorkspaceRoot:e03e301b",
 			],
 			reason: LSP_SERVER_ROOT_RULE,
 		},
@@ -980,10 +919,8 @@ const PROJECT_ROOT: Kernel = {
 				"03f954f3",
 				"8e3578a9",
 				"9a1d23c1",
-				"DenoExcludeRoot:ee5bb8f0",
-				"DenoServer:d6d223ed",
 				"TypeScriptConfigRootEither:bae2693e",
-				"TypeScriptConfigRootTsOnly:cdeecb89",
+				"TypeScriptConfigRootTsOnly:56a55807",
 				"TypeScriptToolingRoot:395bc3e6",
 				"findAncestorFile:7ae061a3",
 				"findAncestorFile:b3a7e972",
@@ -1034,10 +971,6 @@ const PROJECT_ROOT: Kernel = {
 				"walkUpDirs:12aa0176",
 			],
 			reason: WALK_ENGINE,
-		},
-		"clients/pipeline.ts#root-climb": {
-			sites: ["bc578df8", "tryDartFix:a4b70be3", "tryRustClippyFix:433e5b57"],
-			reason: TOOL_ROOT_PENDING_FOLD,
 		},
 		"clients/project-lens-config.ts#root-climb": {
 			sites: ["03f954f3", "findNestedProjectMutationValue:48e90702"],
@@ -1113,7 +1046,7 @@ const PROJECT_ROOT: Kernel = {
 				"hasMarker:ff5411ea",
 				"nodeAgreement:0e24641c",
 			],
-			reason: TOOL_ROOT_PENDING_FOLD,
+			reason: TOOL_AGREEMENT_EVIDENCE,
 		},
 		"clients/tool-config-presence.ts#root-climb": {
 			sites: [

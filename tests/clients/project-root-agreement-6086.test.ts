@@ -38,10 +38,7 @@ import {
 	ALL_FORMATTERS,
 	resolveFormatterCwd,
 } from "../../clients/formatters.js";
-import {
-	resolveLanguageRootForFile,
-	rootMarkersForFile,
-} from "../../clients/language-profile.js";
+import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import {
 	type LSPServerInfo,
 	LSP_SERVERS,
@@ -53,8 +50,11 @@ import {
 	type ToolConfigId,
 } from "../../clients/tool-config-presence.js";
 import {
-	FORMATTER_MARKERS,
+	flatMarkers,
+	lspRootRule,
 	resolveRunnerCwdWithReason,
+	ROOT_RULES,
+	rootMarkersForFile,
 } from "../../clients/tool-cwd.js";
 import {
 	cookedIdentifier,
@@ -1120,6 +1120,17 @@ const ROOT_MARKER_CARRIERS: Readonly<Record<string, string>> = {
 	"clients/tool-cwd.ts": "the seam that reads them",
 };
 
+/** Every `formatter:<name>` row of `ROOT_RULES`, as its marker list. */
+const FORMATTER_MARKERS: Readonly<Record<string, readonly string[]>> =
+	Object.fromEntries(
+		Object.entries(ROOT_RULES)
+			.filter(([key]) => key.startsWith("formatter:"))
+			.map(([key, rule]) => [
+				key.slice("formatter:".length),
+				flatMarkers(rule),
+			]),
+	);
+
 /** The registry row for `id`: a read of the catalog, no server is started. */
 function serverById(id: string): LSPServerInfo | undefined {
 	return LSP_SERVERS.find((server) => server.id === id);
@@ -1171,6 +1182,32 @@ describe("root resolver census (#6086)", () => {
 	it("a marker-less server declares no list", () => {
 		for (const id of SERVERS_WITHOUT_MARKERS)
 			expect(liveServerMarkers(id) ?? [], id).toEqual([]);
+	});
+
+	// Recurrence (#6086 slice 2): a server's markers were an inline list in
+	// its own module, one of seven lists that answered one file with four
+	// roots. Each server now reads its `lsp:<id>` row; a server that builds its
+	// root from any other list reads markers its row does not hold.
+	it("every LSP server reads its own row of ROOT_RULES", () => {
+		const ids = LSP_SERVERS.map((server) => server.id);
+		expect(ids.filter((id) => !lspRootRule(id))).toEqual([]);
+		const live = Object.fromEntries(
+			ids.map((id) => [id, liveServerMarkers(id) ?? []]),
+		);
+		const rows = Object.fromEntries(
+			ids.map((id) => {
+				const rule = lspRootRule(id);
+				return [id, rule ? flatMarkers(rule) : []];
+			}),
+		);
+		expect(live).toEqual(rows);
+		// A row no server reads is a rule nothing applies.
+		expect(
+			Object.keys(ROOT_RULES)
+				.filter((key) => key.startsWith("lsp:"))
+				.map((key) => key.slice("lsp:".length))
+				.filter((id) => !ids.includes(id)),
+		).toEqual([]);
 	});
 
 	it("every formatter has a row of its own or reads the language table", () => {

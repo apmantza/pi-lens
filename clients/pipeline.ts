@@ -23,12 +23,8 @@ import * as path from "node:path";
 import type { PiLensFlagSource } from "./lens-config.js";
 import { hashFileBytes, stampContentBytes } from "./content-stamp.js";
 import { PathKeyedMap } from "./path-keyed-map.js";
-import {
-	findNearestContaining,
-	normalizeEphemeralMapKey,
-	normalizeMapKey,
-	realpathOrResolve,
-} from "./path-utils.js";
+import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
+import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	inlineBlockerLines,
 	inlineBlockerPlacement,
@@ -1082,11 +1078,10 @@ async function tryRustClippyFix(
 	if (check.error || check.status !== 0) return none;
 
 	// #4689 item 6: the crate the file lives in, from its identity; the
-	// directory of a file link is the link's crate.
-	const cargoDir = findNearestContaining(
-		path.dirname(realpathOrResolve(filePath)),
-		["Cargo.toml"],
-	);
+	// directory of a file link is the link's crate. #6086: the Rust language row.
+	const cargoDir = resolveProjectRoot(filePath, "language:rust", {
+		allowHomeMarker: true,
+	})?.root;
 	if (!cargoDir) return none;
 	if (writeHold) await writeHold.acquire();
 
@@ -1113,10 +1108,9 @@ async function tryDartFix(
 	const check = await probeToolAsync("dart", ["--version"], { timeout: 5000 });
 	if (check.error || check.status !== 0) return none;
 
-	const pubspecDir = findNearestContaining(
-		path.dirname(realpathOrResolve(filePath)),
-		["pubspec.yaml"],
-	);
+	const pubspecDir = resolveProjectRoot(filePath, "language:dart", {
+		allowHomeMarker: true,
+	})?.root;
 	if (!pubspecDir) return none;
 	if (writeHold) await writeHold.acquire();
 

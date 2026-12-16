@@ -20,11 +20,7 @@ import {
 	resolveAndLaunch,
 	resolveAndLaunchTreeBinary,
 } from "../server-launch.js";
-import {
-	NearestRoot,
-	RootWithFallback,
-	createRootDetector,
-} from "../server-roots.js";
+import { serverRoot } from "../server-roots.js";
 import type { LSPServerInfo } from "../server.js";
 // The leaf module, not the wait-policy barrel: the barrel reaches
 // lsp/config.ts, which imports the registry, which imports this module (#277).
@@ -104,7 +100,7 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 	// for every folder). A loose file needs no project config, so it is hosted
 	// at its own directory (#4760): the `$HOME`-cwd fallback rooted the scanner
 	// at the whole home tree, where its workspace walk never finished.
-	root: RootWithFallback(NearestRoot([".git"])),
+	root: serverRoot("opengrep"),
 	looseFileRoot: "decline",
 	availabilityKey: "opengrep",
 	// Rule compilation can take a few seconds on the first scan of a session.
@@ -179,10 +175,7 @@ export const AstGrepServer: LSPServerInfo = {
 	// sgconfig the spawn launches with `--config <shipped baseline>` so the team's
 	// rules still run; the napi runner steps aside when this server is available
 	// (it falls back to napi when the ast-grep binary is absent — Gate B).
-	root: RootWithFallback(
-		createRootDetector(["sgconfig.yml", "sgconfig.yaml"]),
-		RootWithFallback(NearestRoot([".git"])),
-	),
+	root: serverRoot("ast-grep"),
 	looseFileRoot: "decline",
 	availabilityKey: "ast-grep",
 	// #1714: the one auxiliary with a measured wedge ceiling. A `lens_diagnostics
@@ -257,7 +250,7 @@ export const ZizmorServer: LSPServerInfo = {
 	// Stable per-repo root so ONE warm server serves the whole project (like
 	// Opengrep) — config + workflow discovery is repo-relative. A loose file is
 	// hosted at its own directory (#4760), never at the session cwd.
-	root: RootWithFallback(NearestRoot([".git"])),
+	root: serverRoot("zizmor"),
 	looseFileRoot: "decline",
 	availabilityKey: "zizmor",
 	async spawn(root, options) {
@@ -348,7 +341,7 @@ export const TyposServer: LSPServerInfo = launchedServer({
 	// Stable per-repo root so ONE warm server serves the whole project (like the
 	// other auxiliaries) — typos.toml discovery is repo-relative. A loose file is
 	// hosted at its own directory (#4760), never at the session cwd.
-	root: RootWithFallback(NearestRoot([".git"])),
+	root: serverRoot("typos"),
 	looseFileRoot: "decline",
 	availabilityKey: "typos-lsp",
 	launch: {
@@ -378,7 +371,7 @@ export const FallowServer: LSPServerInfo = {
 	role: "auxiliary",
 	name: "fallow TS/JS Code Health",
 	extensions: JS_TS_LSP_EXTENSIONS,
-	root: RootWithFallback(NearestRoot([".git"])),
+	root: serverRoot("fallow"),
 	looseFileRoot: "decline",
 	availabilityKey: "fallow-lsp",
 	spawn(root, options) {

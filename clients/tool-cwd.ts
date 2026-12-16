@@ -22,13 +22,15 @@ import {
 	createGenerationMap,
 	createGenerationSource,
 } from "./generation-guard.js";
-import { rootMarkersForFile } from "./language-profile.js";
 import {
-	findToolConfig,
-	type ToolConfigHit,
-	type ToolConfigId,
-	type ToolConfigOptions,
-} from "./tool-config-presence.js";
+	detectFileKind,
+	DOTNET_CSHARP_ROOT_MARKERS,
+	DOTNET_FSHARP_ROOT_MARKERS,
+	type FileKind,
+	LEAN_ROOT_MARKERS,
+	TERRAGRUNT_FILENAMES,
+} from "./file-kinds.js";
+import { findToolConfig, type ToolConfigId } from "./tool-config-presence.js";
 
 export type ToolCwdKind = "runner" | "formatter" | "lsp";
 
@@ -64,83 +66,553 @@ export interface ToolCwdResolution {
 	packageDir?: string;
 }
 
-export const FORMATTER_MARKERS: Readonly<Record<string, readonly string[]>> = {
-	biome: ["biome.json", "biome.jsonc", "package.json", ".gitignore"],
-	prettier: [
-		".prettierrc",
-		".prettierrc.json",
-		".prettierrc.yaml",
-		".prettierrc.yml",
-		".prettierrc.js",
-		".prettierrc.cjs",
-		".prettierrc.mjs",
-		"prettier.config.js",
-		"prettier.config.cjs",
-		"prettier.config.mjs",
-		".prettierignore",
-		"package.json",
-		".gitignore",
+// ── Root rules (#6086) ──────────────────────────────────────────────────────
+//
+// Every tool, formatter and language server names its project root here, as
+// data, and nowhere else: a marker list outside this module is refused by the
+// `project-root` row of the kernel registry, and
+// tests/clients/project-root-agreement-6086.test.ts compares the answers of
+// every resolver that reads these rows. Ten finders over seven private lists
+// answered one file with up to four roots before this table existed.
+
+/**
+ * A root that a workspace manifest may move above the nearest marker. The
+ * manifest is read by code that lives with its subject (the language server
+ * row in clients/lsp/servers), named here so the rule says it hoists:
+ *
+ * - `python-checker`: a Python checker's own config outranks the generic
+ *   markers below it, unless the nearer directory holds its own venv (#5978);
+ * - `cargo-workspace`: the crate hoists to the `[workspace]` that lists it
+ *   (#1671);
+ * - `maven-modules`: the module hoists through every parent pom whose
+ *   `<modules>` declares it (#1671);
+ * - `dotnet-solution`: the project hoists to the solution folder whose `.sln`
+ *   lists it (#5937);
+ * - `tsconfig`: a governing config at or below the nearest package roots its
+ *   files, and a Deno project declines the file (#1412, #5720).
+ */
+export type WorkspaceKind =
+	| "python-checker"
+	| "cargo-workspace"
+	| "maven-modules"
+	| "dotnet-solution"
+	| "tsconfig";
+
+/**
+ * Marker groups, strongest first. The nearest directory that holds a marker
+ * of the first group is the root; only when no directory does, the second
+ * group is asked, and so on. One group is a plain nearest-marker climb. A
+ * marker may name a subdirectory (`prisma/schema.prisma`) or a basename glob
+ * (`*.csproj`).
+ */
+export type RootMarkerGroups = readonly (readonly string[])[];
+
+interface RootRuleShape {
+	readonly markers: RootMarkerGroups;
+	/**
+	 * Read the language row before the row's own markers: `true` for the
+	 * file's own kind, or a named kind for a subject that starts at a directory.
+	 */
+	readonly language?: true | FileKind;
+	/** A directory holding one of these ends the climb with no root. */
+	readonly stopAt?: readonly string[];
+	/** Language-server engine: the climb stops at the session's cwd. */
+	readonly bound?: "session";
+	/** Language-server engine: a root at or above `$HOME` is no root. */
+	readonly home?: "refuse";
+	/**
+	 * Language-server engine: with no root, the nearest directory holding one
+	 * of `nearest` (when given), else the file's own directory.
+	 */
+	readonly fallback?: { readonly nearest?: readonly string[] };
+}
+
+/**
+ * One subject's root rule: its markers, and which of them anchors the root.
+ * `marker` is the nearest marker; `config` is the directory of the tool's
+ * config when it sits above that marker (the tool resolves a path in its
+ * config from its cwd, #5541); `workspace` is the hoist its kind names.
+ */
+export type RootRule = RootRuleShape &
+	(
+		| { readonly anchor: "marker" }
+		| { readonly anchor: "config"; readonly config: ToolConfigId }
+		| { readonly anchor: "workspace"; readonly workspace: WorkspaceKind }
+	);
+
+const marker = (
+	markers: RootMarkerGroups,
+	extra: Omit<RootRuleShape, "markers"> = {},
+): RootRule => ({ markers, anchor: "marker", ...extra });
+
+/** A language-server row whose answer falls back to the file's directory. */
+const lsp = (
+	markers: RootMarkerGroups,
+	extra: Omit<RootRuleShape, "markers" | "fallback"> = {},
+): RootRule => ({ markers, anchor: "marker", fallback: {}, ...extra });
+
+const JS_PACKAGE_MARKERS = [
+	"package.json",
+	"package-lock.json",
+	"bun.lockb",
+	"bun.lock",
+	"pnpm-lock.yaml",
+	"yarn.lock",
+] as const;
+
+const COMPOSE_MARKERS = [
+	"docker-compose.yml",
+	"docker-compose.yaml",
+	"compose.yml",
+	"compose.yaml",
+] as const;
+
+/**
+ * The config files the Python checkers read for themselves: pyright and
+ * basedpyright share `pyrightconfig.json`, ty reads `ty.toml`. A directory that
+ * holds one is the project the checker was configured for, so it outranks the
+ * generic markers below it, and a nested one keeps its own client (#5978,
+ * #4547). The same three checkers read a table of `pyproject.toml`, which
+ * needs a content check (`pyprojectDeclaresChecker` in servers/python.ts).
+ */
+export const PYTHON_CHECKER_CONFIG_FILES = [
+	"pyrightconfig.json",
+	"ty.toml",
+] as const;
+
+const PYTHON_SERVER: RootRule = {
+	markers: [
+		PYTHON_CHECKER_CONFIG_FILES,
+		[
+			".git",
+			"pyproject.toml",
+			"setup.py",
+			"setup.cfg",
+			"requirements.txt",
+			"Pipfile",
+			"poetry.lock",
+		],
 	],
-	"php-cs-fixer": [".php-cs-fixer.php", ".php-cs-fixer.dist.php", ".gitignore"],
-	sqlfluff: [".sqlfluff", "pyproject.toml", "setup.cfg", ".gitignore"],
-	oxfmt: [
-		"oxfmt.toml",
-		".oxfmtrc.json",
-		"vite-plus.json",
-		"package.json",
-		".gitignore",
-	],
-	rustfmt: ["rustfmt.toml", ".rustfmt.toml", "Cargo.toml", ".gitignore"],
-	rubocop: [".rubocop.yml", ".rubocop.yaml", ".gitignore"],
-	standardrb: [".standard.yml", ".standard.yaml", ".gitignore"],
-	"clang-format": [".clang-format", "_clang-format", ".gitignore"],
-	stylua: ["stylua.toml", ".stylua.toml", ".gitignore"],
-	ocamlformat: [".ocamlformat", ".gitignore"],
-	"google-java-format": [".google-java-format", ".editorconfig", ".gitignore"],
-	cljfmt: [".cljfmt.edn", "cljfmt.edn", ".cljfmt", ".gitignore"],
-	"cmake-format": [
-		".cmake-format",
-		".cmake-format.yaml",
-		".cmake-format.yml",
-		".cmake-format.json",
-		".cmake-format.py",
-		"cmake-format.yaml",
-		"cmake-format.yml",
-		".editorconfig",
-		".gitignore",
-	],
-	"psscriptanalyzer-format": [
-		"PSScriptAnalyzerSettings.psd1",
-		"ScriptAnalyzerSettings.psd1",
-		".gitignore",
-	],
-	csharpier: [
-		".csharpierrc",
-		".csharpierrc.json",
-		".csharpierrc.yaml",
-		".csharpierrc.yml",
-		".gitignore",
-	],
-	ormolu: [".ormolu", ".gitignore"],
-	taplo: ["taplo.toml", ".taplo.toml", ".gitignore"],
-	terraform: [".terraform.lock.hcl", ".gitignore"],
-	swiftformat: [".swiftformat", ".gitignore"],
-	fantomas: [".fantomasignore", ".editorconfig", ".gitignore"],
-	mix: [".formatter.exs", ".gitignore"],
-	shfmt: [".editorconfig", ".gitignore"],
-	ktlint: [".editorconfig", ".gitignore"],
-	ktfmt: [
-		".editorconfig",
-		".ktfmt",
-		".ktfmt.kts",
-		"build.gradle",
-		"build.gradle.kts",
-		"settings.gradle",
-		"settings.gradle.kts",
-		".gitignore",
-	],
-	typstyle: [".gitignore"],
+	anchor: "workspace",
+	workspace: "python-checker",
+	fallback: {},
 };
+
+const CSHARP_SERVER: RootRule = {
+	markers: [DOTNET_CSHARP_ROOT_MARKERS],
+	anchor: "workspace",
+	workspace: "dotnet-solution",
+};
+
+const COMPOSE_SERVER = lsp([COMPOSE_MARKERS, [".git"]]);
+const GIT_ONLY_SERVER = lsp([[".git"]]);
+const JS_PACKAGE_SERVER = lsp([JS_PACKAGE_MARKERS], { home: "refuse" });
+
+/**
+ * Every subject's rule, keyed `<kind>:<id>`:
+ *
+ * - `language:<kind>`: the file kind's package markers. The dispatch context's
+ *   root (`resolveLanguageRootForFile`), and the rule of any runner or
+ *   formatter with no row of its own.
+ * - `runner:<tool>`: a runner's own markers on top of its file's language row,
+ *   and the config anchor of a runner that resolves its config from its cwd
+ *   (oxlint and ESLint by plugin path, #5541; mypy by `mypy_path` and because
+ *   1.10 finds no `[tool.mypy]` above its cwd, #6086). Biome, ruff and pyright
+ *   are not anchored: each finds a config above its cwd itself.
+ * - `formatter:<name>`: the formatter's own config files, then `.gitignore`.
+ * - `tool:<name>`: a whole-project scan (knip, vulture) that stops at a VCS
+ *   boundary instead of climbing into an unrelated parent.
+ * - `lsp:<id>`: a language server's rule; `serverRoot` in
+ *   clients/lsp/server-roots.ts builds its async root from the row.
+ */
+export const ROOT_RULES: Readonly<Record<string, RootRule>> = {
+	"language:jsts": marker([
+		[
+			"biome.json",
+			"biome.jsonc",
+			"package.json",
+			"tsconfig.json",
+			"jsconfig.json",
+			"pnpm-workspace.yaml",
+		],
+	]),
+	"language:python": marker([
+		["pyproject.toml", "requirements.txt", "setup.py", "setup.cfg", "Pipfile"],
+	]),
+	"language:go": marker([["go.work", "go.mod", "go.sum"]]),
+	"language:rust": marker([["Cargo.toml"]]),
+	"language:cxx": marker([
+		[
+			"compile_commands.json",
+			"compile_flags.txt",
+			".clangd",
+			"CMakeLists.txt",
+			"Makefile",
+			"makefile",
+			"meson.build",
+			"build.ninja",
+			".git",
+		],
+	]),
+	"language:ruby": marker([["Gemfile", "Rakefile"]]),
+	"language:yaml": marker([[".yamllint", ".yamllint.yml", ".yamllint.yaml"]]),
+	"language:sql": marker([
+		[".sqlfluff", "pyproject.toml", "setup.cfg", "tox.ini"],
+	]),
+	"language:php": marker([["composer.json", "composer.lock"]]),
+	"language:prisma": marker([["prisma/schema.prisma", "schema.prisma"]]),
+	// #2870: `build.gradle.kts` is the Kotlin-DSL spelling of `build.gradle`
+	// and marks a Java module just as well; without it a `.java` file in a
+	// Kotlin-DSL Gradle module resolved to the workspace root.
+	"language:java": marker([
+		["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
+	]),
+	"language:kotlin": marker([["build.gradle.kts", "build.gradle", "pom.xml"]]),
+	"language:lean": marker([LEAN_ROOT_MARKERS]),
+	"language:swift": marker([["Package.swift"]]),
+	"language:dart": marker([["pubspec.yaml"]]),
+	"language:elixir": marker([["mix.exs"]]),
+	"language:cue": marker([["cue.mod", ".git"]]),
+	"language:gleam": marker([["gleam.toml"]]),
+	"language:terraform": marker([[".terraform.lock.hcl"]]),
+	"language:terragrunt": marker([TERRAGRUNT_FILENAMES]),
+	"language:nix": marker([["flake.nix"]]),
+	"language:toml": marker([["pyproject.toml", "Cargo.toml", "taplo.toml"]]),
+	"language:csharp": marker([DOTNET_CSHARP_ROOT_MARKERS]),
+	"language:fsharp": marker([DOTNET_FSHARP_ROOT_MARKERS]),
+
+	"runner:ruff": marker([["ruff.toml", ".ruff.toml"]], { language: true }),
+	"runner:oxlint": {
+		markers: [[".oxlintrc.json", "oxlint.config.js"]],
+		language: true,
+		anchor: "config",
+		config: "oxlint",
+	},
+	"runner:eslint": {
+		markers: [],
+		language: true,
+		anchor: "config",
+		config: "eslint",
+	},
+	"runner:mypy": {
+		markers: [],
+		language: true,
+		anchor: "config",
+		config: "mypy",
+	},
+	"runner:spellcheck/typos": marker([["_typos.toml", "typos.toml"]], {
+		language: true,
+	}),
+	"runner:yamllint": marker([["yamllint.yaml", "yamllint.yml"]], {
+		language: true,
+	}),
+	"runner:prettier": marker([[".prettierignore"]], { language: true }),
+
+	"formatter:biome": marker([
+		["biome.json", "biome.jsonc", "package.json", ".gitignore"],
+	]),
+	"formatter:prettier": marker([
+		[
+			".prettierrc",
+			".prettierrc.json",
+			".prettierrc.yaml",
+			".prettierrc.yml",
+			".prettierrc.js",
+			".prettierrc.cjs",
+			".prettierrc.mjs",
+			"prettier.config.js",
+			"prettier.config.cjs",
+			"prettier.config.mjs",
+			".prettierignore",
+			"package.json",
+			".gitignore",
+		],
+	]),
+	"formatter:php-cs-fixer": marker([
+		[".php-cs-fixer.php", ".php-cs-fixer.dist.php", ".gitignore"],
+	]),
+	"formatter:sqlfluff": marker([
+		[".sqlfluff", "pyproject.toml", "setup.cfg", ".gitignore"],
+	]),
+	"formatter:oxfmt": marker([
+		[
+			"oxfmt.toml",
+			".oxfmtrc.json",
+			"vite-plus.json",
+			"package.json",
+			".gitignore",
+		],
+	]),
+	"formatter:rustfmt": marker([
+		["rustfmt.toml", ".rustfmt.toml", "Cargo.toml", ".gitignore"],
+	]),
+	"formatter:rubocop": marker([
+		[".rubocop.yml", ".rubocop.yaml", ".gitignore"],
+	]),
+	"formatter:standardrb": marker([
+		[".standard.yml", ".standard.yaml", ".gitignore"],
+	]),
+	"formatter:clang-format": marker([
+		[".clang-format", "_clang-format", ".gitignore"],
+	]),
+	"formatter:stylua": marker([["stylua.toml", ".stylua.toml", ".gitignore"]]),
+	"formatter:ocamlformat": marker([[".ocamlformat", ".gitignore"]]),
+	"formatter:google-java-format": marker([
+		[".google-java-format", ".editorconfig", ".gitignore"],
+	]),
+	"formatter:cljfmt": marker([
+		[".cljfmt.edn", "cljfmt.edn", ".cljfmt", ".gitignore"],
+	]),
+	"formatter:cmake-format": marker([
+		[
+			".cmake-format",
+			".cmake-format.yaml",
+			".cmake-format.yml",
+			".cmake-format.json",
+			".cmake-format.py",
+			"cmake-format.yaml",
+			"cmake-format.yml",
+			".editorconfig",
+			".gitignore",
+		],
+	]),
+	"formatter:psscriptanalyzer-format": marker([
+		[
+			"PSScriptAnalyzerSettings.psd1",
+			"ScriptAnalyzerSettings.psd1",
+			".gitignore",
+		],
+	]),
+	"formatter:csharpier": marker([
+		[
+			".csharpierrc",
+			".csharpierrc.json",
+			".csharpierrc.yaml",
+			".csharpierrc.yml",
+			".gitignore",
+		],
+	]),
+	"formatter:ormolu": marker([[".ormolu", ".gitignore"]]),
+	"formatter:taplo": marker([["taplo.toml", ".taplo.toml", ".gitignore"]]),
+	"formatter:terraform": marker([[".terraform.lock.hcl", ".gitignore"]]),
+	"formatter:swiftformat": marker([[".swiftformat", ".gitignore"]]),
+	"formatter:fantomas": marker([
+		[".fantomasignore", ".editorconfig", ".gitignore"],
+	]),
+	"formatter:mix": marker([[".formatter.exs", ".gitignore"]]),
+	"formatter:shfmt": marker([[".editorconfig", ".gitignore"]]),
+	"formatter:ktlint": marker([[".editorconfig", ".gitignore"]]),
+	"formatter:ktfmt": marker([
+		[
+			".editorconfig",
+			".ktfmt",
+			".ktfmt.kts",
+			"build.gradle",
+			"build.gradle.kts",
+			"settings.gradle",
+			"settings.gradle.kts",
+			".gitignore",
+		],
+	]),
+	"formatter:typstyle": marker([[".gitignore"]]),
+
+	// #296/#250: a scan launched from a bare cwd never recurses an unrelated
+	// parent, and never one at or above `$HOME`.
+	"tool:knip": marker(
+		[
+			[
+				"package.json",
+				"knip.json",
+				"knip.ts",
+				"knip.config.js",
+				"knip.config.ts",
+			],
+		],
+		{ stopAt: [".git", ".hg", ".svn"] },
+	),
+	"tool:vulture": marker([["tox.ini"]], {
+		language: "python",
+		stopAt: [".git", ".hg", ".svn"],
+	}),
+
+	"lsp:typescript": {
+		markers: [
+			["tsconfig.json", "jsconfig.json"],
+			[
+				"package-lock.json",
+				"bun.lockb",
+				"bun.lock",
+				"pnpm-lock.yaml",
+				"yarn.lock",
+				"package.json",
+			],
+		],
+		anchor: "workspace",
+		workspace: "tsconfig",
+	},
+	"lsp:deno": marker([["deno.json", "deno.jsonc"]]),
+	"lsp:python": PYTHON_SERVER,
+	"lsp:python-jedi": PYTHON_SERVER,
+	// gopls roots at the go.work that declares the module, so one server sees
+	// the whole workspace; the climb stops at the session's cwd.
+	"lsp:go": lsp([["go.work"], ["go.mod", "go.sum"], [".git"]], {
+		bound: "session",
+	}),
+	"lsp:rust": {
+		markers: [["Cargo.toml", "Cargo.lock"]],
+		anchor: "workspace",
+		workspace: "cargo-workspace",
+	},
+	"lsp:ruby": lsp([["Gemfile", ".ruby-version"], [".git"]]),
+	"lsp:php": lsp([["composer.json", "composer.lock"]]),
+	"lsp:powershell": GIT_ONLY_SERVER,
+	"lsp:csharp": CSHARP_SERVER,
+	"lsp:omnisharp": CSHARP_SERVER,
+	"lsp:fsharp": marker([DOTNET_FSHARP_ROOT_MARKERS]),
+	"lsp:java": {
+		markers: [["pom.xml", "build.gradle", ".classpath"]],
+		anchor: "workspace",
+		workspace: "maven-modules",
+		fallback: {},
+	},
+	"lsp:kotlin": lsp([["build.gradle.kts", "build.gradle", "pom.xml"]]),
+	"lsp:groovy": lsp([["build.gradle", "settings.gradle"]]),
+	"lsp:lean": lsp([LEAN_ROOT_MARKERS]),
+	"lsp:swift": marker([["Package.swift", "buildServer.json"]]),
+	"lsp:dart": lsp([["pubspec.yaml"]]),
+	"lsp:lua": marker([[".luarc.json", ".luarc.jsonc", ".luacheckrc"]]),
+	"lsp:cpp": lsp([
+		["compile_commands.json", ".clangd", "CMakeLists.txt", "Makefile"],
+	]),
+	"lsp:zig": lsp([["build.zig"]]),
+	"lsp:haskell": marker([["stack.yaml", "cabal.project", "*.cabal"]]),
+	"lsp:elixir": lsp([["mix.exs"]]),
+	"lsp:expert": lsp([["mix.exs"]]),
+	"lsp:gleam": lsp([["gleam.toml"]]),
+	"lsp:tinymist": lsp([["typst.toml", ".git"]]),
+	"lsp:marksman": lsp([[".marksman.toml", ".git"]]),
+	"lsp:ocaml": marker([["dune-project", "opam"]]),
+	"lsp:clojure": marker([["deps.edn", "project.clj"]]),
+	"lsp:cue": lsp([["cue.mod", ".git"]]),
+	"lsp:terraform": lsp([[".terraform.lock.hcl", ".terraform"]]),
+	"lsp:nix": marker([["flake.nix"]]),
+	"lsp:fish": GIT_ONLY_SERVER,
+	"lsp:cmake": lsp([["CMakeLists.txt", ".git"]]),
+	"lsp:docker": COMPOSE_SERVER,
+	"lsp:docker-official": COMPOSE_SERVER,
+	"lsp:yaml": lsp([
+		[".yamllint", "yamllint.yml", "yamllint.yaml", "pyproject.toml"],
+		[".git"],
+	]),
+	"lsp:json": lsp(
+		[["package.json", "tsconfig.json", "jsconfig.json"], [".git"]],
+		{
+			bound: "session",
+		},
+	),
+	"lsp:html": lsp([["package.json", "index.html", "vite.config.ts"]], {
+		home: "refuse",
+	}),
+	"lsp:toml": lsp([["pyproject.toml", "Cargo.toml", "taplo.toml"], [".git"]]),
+	"lsp:prisma": lsp([["prisma/schema.prisma", "schema.prisma"]]),
+	"lsp:vue": JS_PACKAGE_SERVER,
+	"lsp:svelte": JS_PACKAGE_SERVER,
+	"lsp:css": lsp(
+		[
+			[
+				"package.json",
+				"postcss.config.js",
+				"tailwind.config.js",
+				"vite.config.ts",
+			],
+		],
+		{ home: "refuse" },
+	),
+	"lsp:opengrep": GIT_ONLY_SERVER,
+	"lsp:zizmor": GIT_ONLY_SERVER,
+	"lsp:typos": GIT_ONLY_SERVER,
+	"lsp:fallow": GIT_ONLY_SERVER,
+	// A single-file server: no marker, so every file is hosted at its own
+	// directory.
+	"lsp:bash": lsp([]),
+	"lsp:shuck": lsp([]),
+	"lsp:ast-grep": marker([["sgconfig.yml", "sgconfig.yaml"]], {
+		fallback: { nearest: [".git"] },
+	}),
+};
+
+/** The subject kinds a rule key starts with. */
+export type RootSubject =
+	| `language:${string}`
+	| `runner:${string}`
+	| `formatter:${string}`
+	| `tool:${string}`
+	| `lsp:${string}`;
+
+/** A formatter whose kind has no language row still stops at a `.gitignore`. */
+const FORMATTER_DEFAULT: RootRule = marker([[".gitignore"]]);
+
+const NO_RULE: RootRule = marker([]);
+
+/** The language row of `file`'s kind, or of a named kind. */
+function languageRule(kind: FileKind | undefined): RootRule | undefined {
+	return kind ? ROOT_RULES[`language:${kind}`] : undefined;
+}
+
+/**
+ * The rule `subject` reads for `file`: its own row, with the language row in
+ * front when the row asks for it. A runner or formatter without a row reads
+ * its file's language row; a formatter whose kind has none, `.gitignore`.
+ */
+export function rootRuleFor(subject: RootSubject, file?: string): RootRule {
+	const own = ROOT_RULES[subject];
+	const fileKind = file ? detectFileKind(path.resolve(file)) : undefined;
+	if (own) {
+		if (own.language === undefined) return own;
+		const language = languageRule(
+			own.language === true ? fileKind : own.language,
+		);
+		if (!language) return own;
+		// Within one directory the language's markers are read first; one
+		// group, so the nearest directory holding either list wins.
+		const merged = [
+			...new Set([...flatMarkers(language), ...flatMarkers(own)]),
+		];
+		return { ...own, markers: merged.length ? [merged] : [] };
+	}
+	if (subject.startsWith("language:")) return NO_RULE;
+	if (subject.startsWith("runner:")) return languageRule(fileKind) ?? NO_RULE;
+	if (subject.startsWith("formatter:")) {
+		const language = languageRule(fileKind);
+		return language && flatMarkers(language).length
+			? language
+			: FORMATTER_DEFAULT;
+	}
+	return NO_RULE;
+}
+
+/** Every marker of a rule, strongest group first. */
+export function flatMarkers(rule: RootRule): readonly string[] {
+	return rule.markers.flat();
+}
+
+/** One shared marker vocabulary for `filePath`'s kind, extended by `runner`'s row. */
+export function rootMarkersForFile(
+	filePath: string,
+	runner?: string,
+): readonly string[] {
+	if (!runner) {
+		const kind = detectFileKind(path.resolve(filePath));
+		const language = languageRule(kind);
+		return language ? flatMarkers(language) : [];
+	}
+	return flatMarkers(rootRuleFor(`runner:${runner}`, filePath));
+}
+
+/** A language server's row; a server with no row has no rule to build. */
+export function lspRootRule(id: string): RootRule | undefined {
+	return ROOT_RULES[`lsp:${id}`];
+}
 
 const toolCwdGeneration = createGenerationSource("tool-cwd");
 const logged = createGenerationMap("tool-cwd-resolution-log");
@@ -168,6 +640,7 @@ function walkMarkerRoot(
 	startDir: string,
 	markers: readonly string[],
 	homeDir: string,
+	stopAt: readonly string[] = [],
 ): { root: string | null; marker?: string } {
 	for (const current of walkUpDirs(startDir, { homeDir, maxDepth: 64 })) {
 		for (const marker of markers) {
@@ -193,6 +666,8 @@ function walkMarkerRoot(
 			}
 			if (found) return { root: current, marker };
 		}
+		if (stopAt.some((name) => existsSync(path.join(current, name))))
+			return { root: null };
 	}
 	return { root: null };
 }
@@ -201,29 +676,10 @@ function findMarkerRoot(
 	startDir: string,
 	markers: readonly string[],
 	homeDir: string,
+	stopAt?: readonly string[],
 ): { root: string | null; marker?: string } {
 	syncGeneration();
-	return walkMarkerRoot(startDir, markers, homeDir);
-}
-
-function markersFor(
-	kind: ToolCwdKind,
-	tool: string,
-	file: string,
-	ctx: ToolCwdContext,
-): readonly string[] {
-	if (kind === "lsp") return ctx.rootMarkers ?? [];
-	// #2965: runner fallback uses the language table that also anchors the
-	// dispatch context. A caller-owned table remains an explicit override.
-	if (kind === "runner")
-		return ctx.rootMarkers ?? rootMarkersForFile(file, tool);
-	// #6086: a formatter with no row of its own reads the language table its
-	// runner twin reads, so one tool gets one root (the ruff formatter and the
-	// ruff runner picked two). Only a kind with no table keeps `.gitignore`.
-	const own = FORMATTER_MARKERS[tool];
-	if (own) return own;
-	const language = rootMarkersForFile(file, tool);
-	return language.length ? language : [".gitignore"];
+	return walkMarkerRoot(startDir, markers, homeDir, stopAt);
 }
 
 function emitResolution(
@@ -267,31 +723,6 @@ export function logRunnerAdvisoryOnce(
 }
 
 /**
- * Runners whose config can sit above the nearest package manifest and holds a
- * path the tool resolves from the process cwd (a plugin's `settings` entry), so
- * the child runs in that config's directory (#5541). The tool-config seam owns
- * where the config is, so the policy and this spawn cannot disagree (#5408).
- * mypy reads its config from the cwd (1.10 finds no `[tool.mypy]` above it and
- * reports the file clean) and resolves `mypy_path` from there too (#6086).
- * Biome is not listed: it resolves a config's paths from the config file.
- * Neither are ruff and pyright: each finds the config above its cwd itself.
- */
-const CONFIG_ANCHORED_RUNNERS = [
-	"oxlint",
-	"eslint",
-	"mypy",
-] as const satisfies readonly ToolConfigId[];
-
-function configAnchorOf(
-	tool: string,
-	fromDir: string,
-	options: ToolConfigOptions,
-): ToolConfigHit | undefined {
-	const anchored = CONFIG_ANCHORED_RUNNERS.find((id) => id === tool);
-	return anchored ? findToolConfig(anchored, fromDir, options) : undefined;
-}
-
-/**
  * Where the config climb stops (#5631). `cwd` is the file's language root, so a
  * root config above a nested package sits outside it; the session's root is
  * `projectRoot`. A project root that does not contain `cwd` says nothing about
@@ -301,6 +732,104 @@ function configAnchorOf(
 export function configCeiling(cwd: string, projectRoot?: string): string {
 	if (!projectRoot) return cwd;
 	return isUnderDir(cwd, projectRoot) ? projectRoot : cwd;
+}
+
+/** Where a caller asks {@link resolveProjectRoot} to look, and what bounds it. */
+export interface ProjectRootContext {
+	/**
+	 * The dispatch root: when the start lies inside it, a root outside it is
+	 * no root. Unset, the climb is bounded by `$HOME` alone.
+	 */
+	cwd?: string;
+	/** The session's root, the config climb's ceiling (#5631). */
+	projectRoot?: string;
+	homeDir?: string;
+	/** Climb through `$HOME` up to the filesystem root (legacy config carriage). */
+	allowHomeMarker?: boolean;
+	/**
+	 * A caller-owned marker list (a user-configured server, a test runner's
+	 * spawn markers): it replaces the subject's row, and with it the anchor.
+	 */
+	rootMarkers?: readonly string[];
+	/** `start` is a directory, and the climb starts at it, not its parent. */
+	fromDir?: boolean;
+}
+
+/** A subject's project root, and the marker that named it. */
+export interface ProjectRoot {
+	root: string;
+	marker: string;
+	/** Set when a config anchor moved `root` off the marker's directory. */
+	packageDir?: string;
+}
+
+/**
+ * The project root of `start` for `subject`, by the subject's row in
+ * {@link ROOT_RULES}: the nearest directory holding one of its markers
+ * (strongest group first), moved to the tool's config directory when the row
+ * is config-anchored. `undefined` when no marker names one inside the bounds;
+ * the fallback (a `.git`, the dispatch root, the file's directory) is the
+ * caller's: {@link resolveToolCwd} owns the spawn fallback. A `workspace` row's
+ * hoist is code in its language server's module; this answer is the root its
+ * hoist starts from.
+ */
+export function resolveProjectRoot(
+	start: string,
+	subject: RootSubject,
+	ctx: ProjectRootContext = {},
+): ProjectRoot | undefined {
+	// #4689 item 6: the project is the one the file LIVES in, so the climb
+	// starts at its identity's directory, and the home ceiling it compares
+	// against is resolved on the same axis.
+	const identity = realpathOrResolve(start);
+	const startDir = ctx.fromDir ? identity : path.dirname(identity);
+	const homeDir = ctx.homeDir ?? os.homedir();
+	const homeCeiling = realpathOrResolve(homeDir);
+	const dispatchRoot =
+		ctx.cwd === undefined ? undefined : path.resolve(ctx.cwd);
+	const insideDispatch =
+		dispatchRoot !== undefined && isUnderDir(identity, dispatchRoot);
+	const rule = ctx.rootMarkers
+		? marker([ctx.rootMarkers])
+		: rootRuleFor(subject, identity);
+	const ceiling = ctx.allowHomeMarker
+		? path.parse(homeCeiling).root
+		: homeCeiling;
+	for (const group of rule.markers) {
+		if (!group.length) continue;
+		const hit = findMarkerRoot(startDir, group, ceiling, rule.stopAt);
+		if (!hit.root) continue;
+		// A root outside the dispatch root is not this dispatch's project.
+		if (insideDispatch && !isUnderDir(hit.root, dispatchRoot)) return undefined;
+		const found: ProjectRoot = {
+			root: hit.root,
+			marker: hit.marker ?? (group[0] as string),
+		};
+		if (rule.anchor !== "config") return found;
+		// #5541: a config outside the session is not the project's, so the
+		// climb stops at the session's root (#5631: the project root, not the
+		// package `ctx.cwd` names). The config seam climbs through `$HOME`, but
+		// the ceiling here is exclusive: a home-level config is the user's,
+		// never this project's.
+		const anchor = findToolConfig(rule.config, hit.root, {
+			homeDir,
+			...(insideDispatch && dispatchRoot !== undefined
+				? { ceiling: configCeiling(dispatchRoot, ctx.projectRoot) }
+				: {}),
+		});
+		if (
+			!anchor ||
+			pathsEqual(anchor.dir, hit.root) ||
+			pathsEqual(anchor.dir, homeCeiling)
+		)
+			return found;
+		return {
+			root: anchor.dir,
+			marker: basename(anchor.file),
+			packageDir: hit.root,
+		};
+	}
+	return undefined;
 }
 
 /** Resolve every child process cwd/root through one bounded, synchronous seam. */
@@ -318,61 +847,30 @@ export function resolveToolCwd(
 		return { cwd: serverRoot };
 	}
 	const dispatchRoot = path.resolve(ctx.cwd ?? process.cwd());
-	// #4689 item 6: the child's project is the one the file LIVES in. A link
-	// spelling (`pkg-a/src/blink.ts` -> `pkg-b/b.ts`) climbs `pkg-a`'s parents
-	// and ran the other package's tool config; the identity's parents are the
-	// ones the kernel opens. One resolution per call, and the home ceiling the
-	// walks compare against is resolved with it so both sit on one axis.
 	const absoluteFile = realpathOrResolve(file);
 	const fileDir = path.dirname(absoluteFile);
 	const homeDir = ctx.homeDir ?? os.homedir();
 	const homeCeiling = realpathOrResolve(homeDir);
 	const insideDispatch = isUnderDir(absoluteFile, dispatchRoot);
-	const markers = markersFor(kind, tool, absoluteFile, ctx);
-	const markerResult = markers.length
-		? findMarkerRoot(
-				fileDir,
-				markers,
-				ctx.allowHomeMarker ? path.parse(homeCeiling).root : homeCeiling,
-			)
-		: { root: null };
-	const markerRoot = markerResult.root;
-	if (
-		markerRoot &&
-		(insideDispatch ? isUnderDir(markerRoot, dispatchRoot) : true)
-	) {
-		// #5541: a caller-owned marker table still decides; a config outside the
-		// session is not the project's, so the climb stops at the session's root
-		// (#5631: the project root, not the package `ctx.cwd` names). The config
-		// seam climbs through `$HOME`, but the ceiling here is exclusive: a
-		// home-level config is the user's, never this project's.
-		const anchor =
-			kind === "runner" && !ctx.rootMarkers
-				? configAnchorOf(tool, markerRoot, {
-						homeDir,
-						...(insideDispatch
-							? { ceiling: configCeiling(dispatchRoot, ctx.projectRoot) }
-							: {}),
-					})
-				: undefined;
-		if (
-			anchor &&
-			!pathsEqual(anchor.dir, markerRoot) &&
-			!pathsEqual(anchor.dir, homeCeiling)
-		) {
-			const anchorMarker = basename(anchor.file);
-			if (!ctx.suppressTelemetry)
-				emitResolution(kind, tool, anchor.dir, `marker:${anchorMarker}`);
-			return { cwd: anchor.dir, marker: anchorMarker, packageDir: markerRoot };
-		}
-		const finalReason = `marker:${markerResult.marker ?? markers[0]}`;
+	// A language server's sync answer reads the markers its caller carries
+	// (its row's, or a user-configured server's own); its row is read by the
+	// async engine (`serverRoot` in clients/lsp/server-roots.ts).
+	const found = resolveProjectRoot(absoluteFile, `${kind}:${tool}`, {
+		cwd: dispatchRoot,
+		homeDir,
+		...(ctx.projectRoot !== undefined && { projectRoot: ctx.projectRoot }),
+		...(ctx.allowHomeMarker && { allowHomeMarker: true }),
+		...(kind === "lsp"
+			? { rootMarkers: ctx.rootMarkers ?? [] }
+			: ctx.rootMarkers && { rootMarkers: ctx.rootMarkers }),
+	});
+	if (found) {
 		if (!ctx.suppressTelemetry)
-			emitResolution(kind, tool, markerRoot, finalReason);
+			emitResolution(kind, tool, found.root, `marker:${found.marker}`);
 		return {
-			cwd: markerRoot,
-			...(markerResult.marker !== undefined
-				? { marker: markerResult.marker }
-				: {}),
+			cwd: found.root,
+			marker: found.marker,
+			...(found.packageDir !== undefined && { packageDir: found.packageDir }),
 		};
 	}
 	const memo = ctx.toolCwdMemo;
