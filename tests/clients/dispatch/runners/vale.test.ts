@@ -267,3 +267,67 @@ describe("vale target argument (#5556)", () => {
 		}
 	});
 });
+
+// #6250 r4 (PRRT_kwDORt8rec7E3HAN, on r3): vale 3.24.0 prints an alert whose
+// message is spaces unchanged. `Message: "text"` read that one alert as an
+// unreadable report, so the report lost both alerts; master kept both, because
+// it tested `!alert.Message`. Recurrence: an exit-0 alert whose text is blank
+// beside a real alert read as report-unreadable and dropped the real one.
+const WHITESPACE_BESIDE_NORMAL = JSON.stringify({
+	"AGENTS.md": [
+		{
+			Span: [3, 25],
+			Check: "Google.Headings",
+			Severity: "warning",
+			Message: "   ",
+			Line: 1,
+		},
+		{
+			Span: [36, 39],
+			Check: "Google.ExcessiveClaims",
+			Severity: "suggestion",
+			Message: "Avoid the unverifiable claim 'best'.",
+			Line: 129,
+		},
+	],
+});
+
+describe("vale: a message that is blank beside a normal alert (#6250 r4)", () => {
+	it("keeps both alerts when one message is whitespace-only", () => {
+		const diagnostics = readEntries(WHITESPACE_BESIDE_NORMAL, (o, s) =>
+			parseValeOutput(o, "AGENTS.md", ".", s),
+		);
+		expect(diagnostics).not.toBeNull();
+		expect(diagnostics?.map((d) => d.rule)).toEqual([
+			"Google.Headings",
+			"Google.ExcessiveClaims",
+		]);
+	});
+
+	// Guard for the r4 fix: an EMPTY message is still no message, so the report
+	// stays unreadable (the #6216 rule). A `string` kind would read it as a
+	// finding with empty text, and this cell reds.
+	it("keeps an empty message unreadable beside a normal alert", () => {
+		const raw = JSON.stringify({
+			"AGENTS.md": [
+				{
+					Span: [3, 25],
+					Check: "Google.Headings",
+					Severity: "warning",
+					Message: "",
+					Line: 1,
+				},
+				{
+					Span: [36, 39],
+					Check: "Google.ExcessiveClaims",
+					Severity: "suggestion",
+					Message: "Avoid it.",
+					Line: 129,
+				},
+			],
+		});
+		expect(
+			readEntries(raw, (o, s) => parseValeOutput(o, "AGENTS.md", ".", s)),
+		).toBeNull();
+	});
+});

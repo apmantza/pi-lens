@@ -73,7 +73,7 @@ const TYPOS_RECORD = {
 const TYPOS_TYPO = {
 	fields: {
 		type: "string",
-		typo: "text",
+		typo: "nonempty",
 		line_num: { optional: "line" },
 		path: { optional: "string" },
 		corrections: { optional: { list: "string" } },

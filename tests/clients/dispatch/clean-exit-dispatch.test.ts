@@ -1007,6 +1007,97 @@ describe.skipIf(POSIX_ONLY)(
 						errors: [],
 					}),
 			},
+			// #6250 r4 F2 sweep: master kept a whitespace-only message as the finding's
+			// text (it tested only for an empty one, or made one up), so these
+			// fields read as `nonempty`, not `text`. Recurrence: a blank text beside
+			// a real report read the whole report unreadable (PRRT_kwDORt8rec7E3HAN).
+			{
+				label: "shellcheck: a blank message",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							line: 1,
+							column: 1,
+							level: "warning",
+							code: 2086,
+							message: " ",
+						},
+					]),
+			},
+			{
+				label: "spellcheck: a blank typo",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () =>
+					json({
+						type: "typo",
+						path: "a.md",
+						line_num: 1,
+						byte_offset: 0,
+						typo: " ",
+						corrections: ["x"],
+					}),
+			},
+			{
+				label: "sqlfluff: a blank description",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: (abs) =>
+					json([
+						{
+							filepath: abs,
+							violations: [
+								{ code: "LT01", description: " ", line_no: 1, line_pos: 1 },
+							],
+						},
+					]),
+				project: { ".sqlfluff": "[sqlfluff]\n" },
+			},
+			{
+				label: "swiftlint: a blank reason",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							line: 1,
+							character: 1,
+							severity: "warning",
+							rule_id: "custom",
+							reason: " ",
+						},
+					]),
+			},
+			{
+				label: "pyright: a blank message",
+				runner: "pyright",
+				tool: "pyright",
+				file: "a.py",
+				body: (abs) =>
+					json({
+						generalDiagnostics: [
+							{
+								file: abs,
+								severity: "error",
+								message: " ",
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 1 },
+								},
+							},
+						],
+						summary: { errorCount: 1 },
+					}),
+				project: { "pyrightconfig.json": "{}" },
+			},
 		];
 
 		it.each(CELLS)("$label", async (cell) => {

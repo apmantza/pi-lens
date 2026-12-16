@@ -36,7 +36,7 @@ import { hasEntries, semanticFor } from "../types.js";
  * built without (#6216); the rest the parser defaults.
  */
 const RUFF_FIELDS = {
-	message: "text",
+	message: "nonempty",
 	code: { optional: "string" },
 	filename: { optional: "string" },
 	location: {

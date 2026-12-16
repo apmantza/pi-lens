@@ -483,7 +483,7 @@ const RENDERED_TRIVY_REPORT = {
 						optional: {
 							list: {
 								fields: {
-									ID: "text",
+									ID: "nonempty",
 									Title: { optional: "unknown" },
 									Severity: { optional: "unknown" },
 									Resolution: { optional: "unknown" },

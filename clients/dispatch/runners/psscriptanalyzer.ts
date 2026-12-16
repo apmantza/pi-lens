@@ -379,7 +379,7 @@ const PS_RESULT = {
 	fields: {
 		RuleName: "string",
 		Severity: "string",
-		Message: "text",
+		Message: "nonempty",
 		Line: "line",
 		Column: { optional: "number" },
 	},

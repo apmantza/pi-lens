@@ -85,7 +85,7 @@ const SHELLCHECK_REPORT = {
 		fields: {
 			file: "text",
 			line: "line",
-			message: "text",
+			message: "nonempty",
 			column: { optional: "number" },
 			level: { optional: "string" },
 			code: { optional: "number" },

@@ -43,7 +43,7 @@ import { hasEntries, semanticFor } from "../types.js";
 const SWIFTLINT_REPORT = {
 	list: {
 		fields: {
-			reason: "text",
+			reason: "nonempty",
 			rule_id: { optional: "string" },
 			character: { optional: "number" },
 			file: { optional: "string" },

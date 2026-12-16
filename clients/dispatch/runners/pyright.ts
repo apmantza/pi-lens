@@ -44,7 +44,7 @@ const PYRIGHT_REPORT = {
 		generalDiagnostics: {
 			list: {
 				fields: {
-					message: "text",
+					message: "nonempty",
 					severity: { optional: "string" },
 					file: { optional: "string" },
 					rule: { optional: "string" },

@@ -45,7 +45,7 @@ const SQLFLUFF_REPORT = {
 			violations: {
 				list: {
 					fields: {
-						description: "text",
+						description: "nonempty",
 						code: { optional: "string" },
 						// sqlfluff 3+ prints `start_line_*`; `line_*` is the older
 						// spelling (real 4.6.0 and the 4.3.0 fixture, #6250 r1).

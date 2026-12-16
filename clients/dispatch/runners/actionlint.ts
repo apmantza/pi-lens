@@ -28,7 +28,7 @@ import { hasEntries } from "../types.js";
 // parser defaults stay optional.
 const ACTIONLINT_ISSUE = {
 	fields: {
-		message: "text",
+		message: "nonempty",
 		filepath: { optional: "string" },
 		line: { optional: "number" },
 		column: { optional: "number" },

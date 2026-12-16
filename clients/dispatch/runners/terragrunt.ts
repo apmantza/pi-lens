@@ -56,8 +56,8 @@ const TERRAGRUNT_FIELDS = {
 
 const TERRAGRUNT_DIAGNOSTIC = {
 	either: [
-		{ fields: { ...TERRAGRUNT_FIELDS, summary: "text" } },
-		{ fields: { ...TERRAGRUNT_FIELDS, detail: "text" } },
+		{ fields: { ...TERRAGRUNT_FIELDS, summary: "nonempty" } },
+		{ fields: { ...TERRAGRUNT_FIELDS, detail: "nonempty" } },
 	],
 } as const satisfies ReportShape;
 

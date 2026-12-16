@@ -348,10 +348,19 @@ export interface OtherFileFinding {
  * The kind of one field a tool prints (#6216): `string` is any string, blank
  * included, and `text` a non-blank one: a field the tool's parser passed
  * through blank is `string`, so one blank message never makes a real report
- * unreadable (#6250 F2). `number` is a finite number, `line` a positive
- * integer, `unknown` any value that is present.
+ * unreadable (#6250 F2). `nonempty` is any string but an empty one: a field
+ * whose master check refused only `""` keeps a whitespace-only value, and an
+ * empty one still makes the report unreadable (#6250 r4). `number` is a finite
+ * number, `line` a positive integer, `unknown` any value that is present.
  */
-type FieldKind = "string" | "text" | "number" | "line" | "boolean" | "unknown";
+type FieldKind =
+	| "string"
+	| "text"
+	| "nonempty"
+	| "number"
+	| "line"
+	| "boolean"
+	| "unknown";
 
 /**
  * The shape of a tool's JSON report as its parser declares it (#6216): each
@@ -373,7 +382,7 @@ type OptionalFields<F> = {
 }[keyof F];
 
 /** The value a document of shape `S` holds once the owner has read it. */
-export type ShapedReport<S> = S extends "string" | "text"
+export type ShapedReport<S> = S extends "string" | "text" | "nonempty"
 	? string
 	: S extends "number" | "line"
 		? number
@@ -423,6 +432,8 @@ function conforms(value: unknown, shape: ReportShape): boolean {
 			return typeof value === "string";
 		case "text":
 			return typeof value === "string" && value.trim() !== "";
+		case "nonempty":
+			return typeof value === "string" && value !== "";
 		case "number":
 			return typeof value === "number" && Number.isFinite(value);
 		case "line":

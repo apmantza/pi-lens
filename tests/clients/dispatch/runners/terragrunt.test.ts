@@ -792,9 +792,19 @@ describe("parseTerragruntOutput", () => {
 	// ("terragrunt hcl validate error"); it is no `hcl validate` report.
 	it("reads a diagnostic with neither summary nor detail as no report", async () => {
 		expect(await parseOrNull(JSON.stringify([{ severity: 1 }]))).toBeNull();
+		// An empty summary is still no text (the #6216 rule).
 		expect(
-			await parseOrNull(JSON.stringify([{ severity: 1, summary: " " }])),
+			await parseOrNull(JSON.stringify([{ severity: 1, summary: "" }])),
 		).toBeNull();
+	});
+
+	// #6250 r4: a blank summary is the finding's text, as master kept it. The r1
+	// cell that refused it pinned the owner's `text` kind, not the tool's output.
+	it("keeps a blank summary as the finding's text (#6250 r4)", async () => {
+		const diagnostics = await parse(
+			JSON.stringify([{ severity: 1, summary: " " }]),
+		);
+		expect(diagnostics.map((d) => d.message)).toEqual([" "]);
 	});
 
 	it("uses detail as the message when summary is missing", async () => {

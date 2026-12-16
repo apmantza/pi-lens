@@ -63,7 +63,7 @@ const VALE_REPORT = {
 	map: {
 		list: {
 			fields: {
-				Message: "text",
+				Message: "nonempty",
 				Line: { optional: "number" },
 				Span: { optional: { list: "number" } },
 				Severity: { optional: "string" },

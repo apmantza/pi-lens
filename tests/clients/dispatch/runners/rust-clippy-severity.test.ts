@@ -174,13 +174,15 @@ describe("parseClippyOutput reads cargo's stream through the owner (#6216)", () 
 		expect(
 			read([{ reason: "compiler-message", message: { level: 3 } }, FINISHED]),
 		).toBeNull();
-		// A finding is never built with a made-up message ("Clippy warning").
+		// A finding is never built with a made-up message ("Clippy warning"). A
+		// blank message is text (#6250 r4), and with no span it is no finding: the
+		// cargo clean stream, as the next cell reads a spanless message.
 		expect(
 			read([
 				{ reason: "compiler-message", message: { message: " ", spans: [] } },
 				FINISHED,
 			]),
-		).toBeNull();
+		).toEqual([]);
 	});
 
 	it("reads cargo's clean stream, and a message with no span, as clean", () => {

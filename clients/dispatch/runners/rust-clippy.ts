@@ -239,7 +239,7 @@ const CLIPPY_MESSAGE = {
 		message: {
 			fields: {
 				code: { optional: { fields: { code: { optional: "string" } } } },
-				message: "text",
+				message: "nonempty",
 				level: { optional: "string" },
 				spans: {
 					optional: {

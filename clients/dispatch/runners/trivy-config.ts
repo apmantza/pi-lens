@@ -125,7 +125,7 @@ const TRIVY_CONFIG_REPORT = {
 							optional: {
 								list: {
 									fields: {
-										ID: "text",
+										ID: "nonempty",
 										Title: { optional: "string" },
 										Severity: { optional: "string" },
 										Resolution: { optional: "string" },
