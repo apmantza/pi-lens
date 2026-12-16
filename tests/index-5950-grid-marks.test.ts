@@ -8,12 +8,12 @@
  * #4632), the model scripted at the provider boundary, and asserts what the
  * commit gate, `lens_diagnostics source=session` and the footer say after the
  * mark, at the turn that marks and at the next one
- * (`tests/support/blocker-grid.ts`). The full-identity cell passes on master and
- * is pinned green. The two defects are `knownDefect`, both #5967:
- * the STOP-form mark opens the gate while the session read and the footer keep
- * the blocker, and a mark that matches nothing answers "marked false-positive"
- * while the gate stays blocked. S3 of #5999 (one identity matcher, a match
- * count in the answer) flips both.
+ * (`tests/support/blocker-grid.ts`). Every cell is a plain test: the two
+ * #5967 defects (the STOP-form mark opened the gate while the session read and
+ * the footer kept the blocker, and a mark that matched nothing answered
+ * "marked false-positive" while the gate stayed blocked) were flipped by S2 of
+ * #5999 (one matcher for the widget and the dispatcher, a match count in the
+ * answer).
  *
  * The weak-hash file is used because exactly one bundled runner reports it
  * (`MARKED_FILE`), so one mark names every blocker on the file.
@@ -32,7 +32,6 @@ import {
 	GRID_TIMEOUT_MS,
 	type Readout,
 	expectAgreement,
-	knownDefect,
 	lastResult,
 	markCall,
 	raisedSession,
@@ -119,57 +118,46 @@ describe("#5950 grid row 6: marks", () => {
 		GRID_TIMEOUT_MS,
 	);
 
-	// #5967. The model marks the blocker exactly as the STOP block shows it.
-	// Today the gate opens at once, but the session read ("1 blocking") and the
-	// footer (`●1E`) keep the row at both turns, because the widget matches
-	// only the full identity. Decided on #5999 (S3): one matcher for every
-	// reader, so a mark that opens the gate releases the session read and the
-	// footer with it.
-	knownDefect({
-		cell: "X3 marked in STOP form (path, line, message): the gate opens, the readers keep the blocker",
-		issue: "#5967",
-		slice: "S3",
-		run: () => markAndCheck("x3-stop", STOP_FORM),
-		holds: ({ answer, turns }) => {
-			expect(claimsMarked(answer)).toBe(true);
-			// The gate is the reader that honours the mark today.
-			for (const out of turns) expect(out.gate).toBe("clear");
-		},
-		agrees: ({ turns }) => {
-			turns.forEach((out, i) => {
+	// RECURRENCE GUARDED: #5967. The model marks the blocker exactly as the
+	// STOP block shows it. On master the gate opened at once, but the session
+	// read ("1 blocking") and the footer (`●1E`) kept the row at both turns,
+	// because the widget's mark reconcile matched only the full identity. The
+	// widget now takes the dispatcher's spellings for a blocker
+	// (`markSpellings` in `clients/widget-state.ts`), so every reader releases
+	// it with the gate.
+	it(
+		"X3 marked in STOP form (path, line, message): every reader releases the blocker",
+		async () => {
+			const run = await markAndCheck("x3-stop", STOP_FORM);
+			expect(claimsMarked(run.answer)).toBe(true);
+			run.turns.forEach((out, i) => {
 				expectAgreement(out, "clear", `t${i + 2}: `);
 			});
 		},
-	});
+		GRID_TIMEOUT_MS,
+	);
 
-	// #5967 (the mark's own answer, audit invariant I7). A mark with a rule the
-	// file does not hold matches no row: the gate stays blocked, yet the tool
-	// answers "marked false-positive". Decided on #5999 (S3): a mark answers
-	// with the number of rows it matched, so "marked" and a refusing gate can
-	// not both stand.
+	// RECURRENCE GUARDED: #5967 (the mark's own answer, audit invariant I7). A
+	// mark with a rule or a message the file does not hold matches no row: the
+	// gate stays blocked, and on master the tool still answered "marked
+	// false-positive". It now counts the rows it names
+	// (`countWidgetRowsNamedBy`) and says it matched nothing, so "marked" and a
+	// refusing gate cannot both stand.
 	for (const [name, form] of [
 		["wrong rule", WRONG_RULE],
 		["wrong message", WRONG_MESSAGE],
 	] as const) {
-		knownDefect({
-			cell: `X3 mark with a ${name}: the answer claims a mark the gate does not honour`,
-			issue: "#5967",
-			slice: "S3",
-			run: () => markAndCheck(`x3-${name.replace(" ", "-")}`, form),
-			holds: ({ turns }) => {
-				// Every reader keeps the blocker, consistently: the mark took nowhere.
-				turns.forEach((out, i) => {
+		it(
+			`X3 mark with a ${name}: the answer says it matched nothing, and every reader keeps the blocker`,
+			async () => {
+				const run = await markAndCheck(`x3-${name.replace(" ", "-")}`, form);
+				run.turns.forEach((out, i) => {
 					expectAgreement(out, "blocking", `t${i + 2}: `);
 				});
+				expect(claimsMarked(run.answer), run.answer).toBe(false);
+				expect(run.answer).toContain("matched no finding");
 			},
-			agrees: ({ answer, turns }) => {
-				for (const out of turns) {
-					expect(
-						claimsMarked(answer),
-						`${answer} | gate: ${out.gateText}`,
-					).toBe(out.gate === "clear");
-				}
-			},
-		});
+			GRID_TIMEOUT_MS,
+		);
 	}
 });

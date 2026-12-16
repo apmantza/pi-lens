@@ -36,6 +36,7 @@ import {
 	type DispositionMarkTarget,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { inlineBlockerIdentities } from "./dispatch/finding-policy.js";
 import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
 import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
 import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
@@ -517,6 +518,106 @@ export function clearWidgetChangeCallback(fn: () => void): void {
 	if (widgetChangeFn === fn) widgetChangeFn = null;
 }
 
+/**
+ * #5967: the spellings a mark against a widget row can carry, the
+ * dispatcher's own rule (`clients/dispatch/dispatcher.ts`, #3246): the STOP
+ * block shows a blocker as `L<n>: <message>`, so a blocker also takes the
+ * tool-less and rule-less spellings (`inlineBlockerIdentities`), and any
+ * other row keeps its own identity. The bare spelling hides a blocker only by
+ * the strict, line-bound false-positive anchor (#1625 F1).
+ */
+function markSpellings(row: WidgetDiagnostic): WidgetDiagnostic[] {
+	if (row.semantic !== "blocking") return [row];
+	const { tool: _tool, rule: _rule, ...rest } = row;
+	return inlineBlockerIdentities(row).map(({ tool, rule }) => ({
+		...rest,
+		...(tool !== undefined && { tool }),
+		...(rule !== undefined && { rule }),
+	}));
+}
+
+/** The rows of `group` that no mark disposes under any of their spellings. */
+function rowsNoMarkDisposes(
+	group: readonly WidgetDiagnostic[],
+	cwd: string,
+	anchor: string,
+	content: string,
+): WidgetDiagnostic[] {
+	const spelled = group.flatMap((row) =>
+		markSpellings(row).map((spelling) => ({ row, spelling })),
+	);
+	const kept = new Set(
+		applyDispositions(
+			spelled.map(({ spelling }) => spelling),
+			cwd,
+			anchor,
+			content,
+		),
+	);
+	const disposed = new Set(
+		spelled.flatMap(({ row, spelling }) => (kept.has(spelling) ? [] : [row])),
+	);
+	return group.filter((row) => !disposed.has(row));
+}
+
+/**
+ * The anchors a mark naming `row` is stored under, in lookup order: its own
+ * spelling's strict then weak anchor, then, for a blocker, the strict anchor
+ * of each STOP-block spelling ({@link markSpellings}).
+ */
+function markAnchorsOf(
+	cwd: string,
+	anchor: string,
+	row: WidgetDiagnostic,
+	content: string,
+): string[] {
+	const { strict, weak } = anchorsForDiagnostic(cwd, anchor, row, content);
+	return [
+		strict,
+		weak,
+		...markSpellings(row).flatMap((spelling) =>
+			spelling === row
+				? []
+				: [anchorsForDiagnostic(cwd, anchor, spelling, content).strict],
+		),
+	];
+}
+
+/** The mark that names `row`, if any ({@link markAnchorsOf}). */
+function markOnRow(
+	cwd: string,
+	anchor: string,
+	row: WidgetDiagnostic,
+	content: string,
+): ReturnType<typeof getDisposition> {
+	for (const key of markAnchorsOf(cwd, anchor, row, content)) {
+		const entry = getDisposition(cwd, key);
+		if (entry) return entry;
+	}
+	return undefined;
+}
+
+/**
+ * #5967: how many of `filePath`'s widget rows the mark stored under
+ * `markAnchor` names, through the matcher the reconcile uses; `undefined`
+ * when the widget holds no record for the file, so nothing can be counted. A
+ * row citing another file anchors there, never here (#5044).
+ */
+export function countWidgetRowsNamedBy(
+	cwd: string,
+	filePath: string,
+	markAnchor: string,
+	content: string,
+): number | undefined {
+	const rows = getFileDiagnostics(filePath);
+	if (!rows) return undefined;
+	return rows.filter(
+		(row) =>
+			(row.citedFile ?? filePath) === filePath &&
+			markAnchorsOf(cwd, filePath, row, content).includes(markAnchor),
+	).length;
+}
+
 /** Reconcile a mark through the same apply/count/commit path as dispatch. */
 export function reconcileWidgetDisposition(
 	cwd: string,
@@ -602,7 +703,7 @@ export function reconcileWidgetDisposition(
 	const active = new Set<WidgetDiagnostic>();
 	for (const [anchor, group] of groups) {
 		if (anchor === target.filePath) {
-			for (const d of applyDispositions(group, cwd, anchor, source)) {
+			for (const d of rowsNoMarkDisposes(group, cwd, anchor, source)) {
 				active.add(d);
 			}
 			continue;
@@ -618,7 +719,7 @@ export function reconcileWidgetDisposition(
 		// neutering that `continue` left every test green, because a row the
 		// filter dropped is kept live by the lookup guard anyway (#5044 r2).
 		const anchorContent = decision.marks === "strict" ? decision.content : "";
-		for (const d of applyDispositions(group, cwd, anchor, anchorContent)) {
+		for (const d of rowsNoMarkDisposes(group, cwd, anchor, anchorContent)) {
 			active.add(d);
 		}
 	}
@@ -633,15 +734,9 @@ export function reconcileWidgetDisposition(
 				: decision.marks === "strict"
 					? decision.content
 					: "";
-		const { strict, weak } = anchorsForDiagnostic(
-			cwd,
-			anchor,
-			diagnostic,
-			anchorContent,
-		);
 		const entry = refused
 			? undefined
-			: (getDisposition(cwd, strict) ?? getDisposition(cwd, weak));
+			: markOnRow(cwd, anchor, diagnostic, anchorContent);
 		if (
 			!active.has(diagnostic) &&
 			(entry?.disposition === "false-positive" ||

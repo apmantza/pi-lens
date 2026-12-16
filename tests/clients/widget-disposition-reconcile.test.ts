@@ -333,3 +333,91 @@ describe("widget disposition reconciliation (#1616)", () => {
 		]);
 	});
 });
+
+describe("a mark in the STOP block's form reaches the widget (#5967)", () => {
+	// RECURRENCE GUARDED: #5967. The STOP block shows a blocker as
+	// `L<n>: <message>`, so a mark made from it carries no tool and no rule.
+	// The commit gate and the dispatcher honour that spelling for a blocker
+	// (`inlineBlockerIdentities`), but the widget's mark reconcile matched only
+	// the row's own tool and rule, so the footer and the session read kept the
+	// blocker the gate had let go.
+	const stopForm = {
+		message: targetBase.message,
+		line: targetBase.line,
+	};
+
+	it("releases a blocking row marked false-positive in the STOP form", () => {
+		recordBlockingFinding();
+		markDisposition(
+			process.cwd(),
+			{ ...stopForm, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+
+		expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
+			blocking: 0,
+		});
+		expect(getFileDiagnostics(filePath)).toEqual([
+			expect.objectContaining({ disposition: "false-positive" }),
+		]);
+	});
+
+	it("releases a blocking row marked with its rule and no tool (the lens_diagnostics form)", () => {
+		// `lens_diagnostics` shows the rule as `[rule]` and the mark tool's `tool`
+		// is optional, so this is the third displayed form #5967 names.
+		recordBlockingFinding();
+		markDisposition(
+			process.cwd(),
+			{
+				...stopForm,
+				rule: targetBase.rule,
+				cwd: process.cwd(),
+				filePath,
+				content,
+			},
+			"false-positive",
+		);
+
+		expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
+			blocking: 0,
+		});
+	});
+
+	it("keeps a warning row the STOP-form mark does not name", () => {
+		// The STOP block shows blockers only, so only a blocker takes its
+		// spellings; a warning keeps its own identity (#5711 review r1 F1).
+		recordFinding();
+		markDisposition(
+			process.cwd(),
+			{ ...stopForm, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+
+		expect(getFileDiagnostics(filePath)).toEqual([
+			expect.not.objectContaining({ disposition: "false-positive" }),
+		]);
+	});
+
+	it("keeps a blocking row a STOP-form mark of another line does not name", () => {
+		// The bare spelling matches a blocker by its strict anchor only: the
+		// message and the hash of the marked line.
+		const twoLines = `${content}const other = 1;\n`;
+		fs.writeFileSync(filePath, twoLines);
+		recordBlockingFinding();
+		markDisposition(
+			process.cwd(),
+			{
+				...stopForm,
+				line: 2,
+				cwd: process.cwd(),
+				filePath,
+				content: twoLines,
+			},
+			"false-positive",
+		);
+
+		expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
+			blocking: 1,
+		});
+	});
+});
