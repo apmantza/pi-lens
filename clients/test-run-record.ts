@@ -128,7 +128,9 @@ export type TestRunChange =
 	| {
 			kind: "publish-clean";
 			turn: TurnDeferrals;
-			fields: Omit<PublishedFields, "content"> & { content?: string };
+			fields: Omit<PublishedFields, "content"> & {
+				content?: string | undefined;
+			};
 	  }
 	/** #2542: prefix the stale-verdict notice and queue the re-runs. */
 	| {
@@ -275,9 +277,15 @@ function nextRecord(
 			 */
 			return {
 				content: "",
-				testRunGeneration: live?.testRunGeneration,
-				deferredTargets: live?.deferredTargets,
-				retiredTargets: live?.retiredTargets,
+				...(live?.testRunGeneration === undefined
+					? {}
+					: { testRunGeneration: live.testRunGeneration }),
+				...(live?.deferredTargets === undefined
+					? {}
+					: { deferredTargets: live.deferredTargets }),
+				...(live?.retiredTargets === undefined
+					? {}
+					: { retiredTargets: live.retiredTargets }),
 			};
 		default: {
 			const unhandled: never = change;

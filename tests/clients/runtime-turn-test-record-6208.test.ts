@@ -167,7 +167,6 @@ describe("#6208 a secondary session's turn end runs no tests", () => {
 				resetFormatService: () => {},
 				// biome-ignore lint/suspicious/noExplicitAny: minimal turn_end deps
 			} as any);
-			await new Promise((resolve) => setTimeout(resolve, 100));
 			await flushLatencyLog();
 		} finally {
 			if (previousTestMode === undefined) delete process.env.PI_LENS_TEST_MODE;
@@ -222,8 +221,13 @@ async function twoGenerations(second: SecondOutcome) {
 		getCtx: () => ({ cwd, isIdle: () => idle }),
 	};
 	let release: (() => void) | undefined;
+	let markLaunched: () => void = () => {};
+	const launched = new Promise<void>((resolve) => {
+		markLaunched = resolve;
+	});
 	let runs = 0;
-	let settled = 0;
+	let completions = 0;
+	const completionWaiters = new Map<number, () => void>();
 	const testRunnerClient = {
 		getTestRunTarget: () => ({
 			testFile,
@@ -236,8 +240,8 @@ async function twoGenerations(second: SecondOutcome) {
 			if (runs > 1)
 				await new Promise<void>((resolve) => {
 					release = resolve;
+					markLaunched();
 				});
-			settled += 1;
 			return runs === 1
 				? {
 						file: testFile,
@@ -281,7 +285,12 @@ async function twoGenerations(second: SecondOutcome) {
 			resetFormatService: () => {},
 			onTestRunnerComplete: (
 				delivery: Omit<Parameters<typeof stageTestRunnerDelivery>[0], "owner">,
-			) => stageTestRunnerDelivery({ ...delivery, owner }),
+			) => {
+				// Every publish path reports here after its record write.
+				stageTestRunnerDelivery({ ...delivery, owner });
+				completions += 1;
+				completionWaiters.get(completions)?.();
+			},
 			// biome-ignore lint/suspicious/noExplicitAny: minimal turn_end deps
 		} as any);
 	};
@@ -290,24 +299,18 @@ async function twoGenerations(second: SecondOutcome) {
 			"test-runner-findings",
 			cwd,
 		)?.data;
-	/** Wait on the batch's own completion count, under a real-clock deadline. */
-	const waitSettled = async (count: number): Promise<void> => {
-		const deadline = Date.now() + 5000;
-		while (Date.now() < deadline && settled < count)
-			await new Promise((resolve) => setTimeout(resolve, 10));
-		// The publish runs in the batch's `.then`, after the run settles.
-		await new Promise((resolve) => setTimeout(resolve, 50));
-	};
-	const waitLaunched = async (): Promise<void> => {
-		const deadline = Date.now() + 5000;
-		while (Date.now() < deadline && release === undefined)
-			await new Promise((resolve) => setTimeout(resolve, 10));
-	};
+	/** Resolves once `count` batches have published and reported back. */
+	const waitSettled = (count: number): Promise<void> =>
+		completions >= count
+			? Promise.resolve()
+			: new Promise<void>((resolve) => {
+					completionWaiters.set(count, resolve);
+				});
 
 	await turnEnd();
 	await waitSettled(1);
 	await turnEnd();
-	await waitLaunched();
+	await launched;
 	return {
 		runtime,
 		cacheManager,
