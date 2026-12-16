@@ -1466,6 +1466,10 @@ describe("prove-diff interruption and timeout", () => {
 			expect(result.status).toBe(code);
 			expect(fs.existsSync(repo.out)).toBe(false);
 			expect(result.stdout).not.toContain("prove-diff: exit");
+			// The run still says what ended it, with the exit the shell sees (#6254).
+			expect(result.stdout).toContain(
+				`"verdict":"tool_failure","cause":"interrupted","exit":${code}`,
+			);
 			expectCleanedUp(repo);
 			expect(cleanupLines(repo)).toEqual(["unlink-before-remove"]);
 			expect(alive(hangPid(repo))).toBe(false);
@@ -1828,7 +1832,7 @@ describe("prove-diff mutate half on a fixture repo", () => {
 		["5", 5],
 		["true", true],
 	])(
-		"P1: a %s report meta is a tool failure, exit 1, never `clean`",
+		"P1: a %s report meta is a tool failure that reads inconclusive, never `clean`",
 		(_, meta) => {
 			const repo = makeRepo(
 				driver({
@@ -2422,6 +2426,33 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 		expect(ran.stdout.trim().split("\n").at(-1)).toBe(
 			"prove-diff: exit 2 (finding)",
 		);
+		// An error the tool did not plan for: a Git that fails on the untracked
+		// listing. Not a setup refusal, so its own cause.
+		const shim = path.join(path.dirname(repo.out), "failing-git");
+		fs.mkdirSync(shim);
+		const realGit = spawnSync("sh", ["-c", "command -v git"], {
+			encoding: "utf8",
+		}).stdout.trim();
+		fs.writeFileSync(
+			path.join(shim, "git"),
+			[
+				"#!/bin/sh",
+				'if [ "$1" = ls-files ]; then echo "ls-files refused" >&2; exit 3; fi',
+				`exec ${realGit} "$@"`,
+			].join("\n"),
+			{ mode: 0o755 },
+		);
+		const broken = run(repo, ["--base", "HEAD~1", "--revert-only"], {
+			PATH: `${shim}${path.delimiter}${repo.bin}${path.delimiter}${process.env.PATH}`,
+		});
+		expect(broken.status).toBe(1);
+		expect(verdictLines(broken.stdout)).toEqual([
+			expect.objectContaining({
+				verdict: "tool_failure",
+				cause: "internal",
+				exit: 1,
+			}),
+		]);
 		expectCleanedUp(repo);
 	});
 });

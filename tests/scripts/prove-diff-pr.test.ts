@@ -127,6 +127,13 @@ describe("parseControls: one strict line form", () => {
 		["no file", `Control: ${REASON}`],
 		["two files", `Control: tests/a.test.ts, tests/b.test.ts: ${REASON}`],
 		["a glob", `Control: tests/*.test.ts: ${REASON}`],
+		// Spellings the form was not written for (principles, "Gates fail closed").
+		["a link around the file", `Control: [tests/a.test.ts](x): ${REASON}`],
+		["a no-break space after the colon", `Control: tests/a.test.ts: ${REASON}`],
+		[
+			"a path that goes on past the file",
+			`Control: tests/a.test.ts/x: ${REASON}`,
+		],
 	])("refuses %s, and names the line as malformed", (_, line) => {
 		const { controls, malformed } = parse(line);
 		expect(controls.size).toBe(0);
@@ -144,6 +151,11 @@ describe("parseControls: one strict line form", () => {
 			`See Control: tests/a.test.ts: ${REASON}`,
 		],
 		["a table row", `| Control: tests/a.test.ts: ${REASON} |`],
+		["a full-width colon", `Control： tests/a.test.ts: ${REASON}`],
+		[
+			"a zero-width space in the keyword",
+			`Con​trol: tests/a.test.ts: ${REASON}`,
+		],
 	])("reads %s as no control line at all", (_, line) => {
 		expect(parse(line)).toEqual({ controls: new Map(), malformed: [] });
 	});
