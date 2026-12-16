@@ -216,6 +216,7 @@ describe("session_start snapshot meta-gate (#947)", () => {
 	let prevWarmup: boolean | undefined;
 	let prevStartupMode: string | undefined;
 	let previousDataDir: string | undefined;
+	let prevSequenceBudget: string | undefined;
 
 	beforeEach(async () => {
 		// The real config loader walks up from the session cwd to HOME (#4709);
@@ -226,6 +227,13 @@ describe("session_start snapshot meta-gate (#947)", () => {
 		prevWarmup = globals.__piLensWarmupScheduled;
 		prevStartupMode = process.env.PI_LENS_STARTUP_MODE;
 		previousDataDir = process.env.PILENS_DATA_DIR;
+		prevSequenceBudget = process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS;
+		// CI shard 1 went red on the full-mode dropMeta cell and the quick
+		// folded cell in run 49691750660 (master 90c330c84), #6174 and #6212.
+		// A starved runner missed the default 250 ms sequence-read budget, and
+		// the abandoned read folded into the next cell's counter (#6214). 5000
+		// is the session_start cap, so no read in this file can expire.
+		process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS = "5000";
 		// Deterministic quick mode, warmup timer suppressed.
 		globals.__piLensFirstSessionDone = true;
 		globals.__piLensWarmupScheduled = true;
@@ -252,6 +260,9 @@ describe("session_start snapshot meta-gate (#947)", () => {
 		delete process.env.PI_LENS_SNAPSHOT_PERSIST_SYNC;
 		if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 		else process.env.PILENS_DATA_DIR = previousDataDir;
+		if (prevSequenceBudget === undefined)
+			delete process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS;
+		else process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS = prevSequenceBudget;
 	});
 
 	it("fresh meta (seq match) → body parsed and runtime hydrated, no skippedStale flag", async () => {
