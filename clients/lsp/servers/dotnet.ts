@@ -225,6 +225,15 @@ export const FSharpServer: LSPServerInfo = launchedServer({
 	id: "fsharp",
 	idleEviction: "unmeasured",
 	role: "language",
+	// #6218, #4782: fsautocomplete 0.87.0 (.NET 10.0.100, Linux) answers a
+	// didChange that carries the bytes it already holds: 3/3 with nothing
+	// pending, each publication at the new version (raw JSON-RPC session). It
+	// does not re-check a dependent once its dependency changed: Program.fs
+	// stayed silent after Facts.fs was renamed, and an identical re-send of it
+	// was answered at its new version. Two held documents rewritten in one
+	// burst, dependent first: the dependent's last answer was a stale error 2/15,
+	// and 0/15 when it was sent again after its dependency. See LspResendRecheck.
+	resendRecheck: "rechecks",
 	// Documented (#3750): FSAutocomplete needs a project.
 	requiresProjectRoot: true,
 	name: "FSAutocomplete",
