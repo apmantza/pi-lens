@@ -15,7 +15,7 @@ import type { MessageConnection } from "vscode-jsonrpc";
 import type { LSPClientState } from "../../../clients/lsp/client.js";
 import { createDiagnosticEvidence } from "../../../clients/lsp/diagnostic-evidence.js";
 import { getServerById } from "../../../clients/lsp/server.js";
-import { answerRulesFor } from "../../../clients/lsp/wait-policy/strategies.js";
+import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { TEXT_DOCUMENT_SYNC_KIND_FULL } from "../../../clients/lsp/sync-kind.js";
 import { WatchedFilesQueue } from "../../../clients/lsp/watch-queue.js";
 

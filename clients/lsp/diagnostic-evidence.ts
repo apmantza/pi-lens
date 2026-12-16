@@ -1468,7 +1468,7 @@ export function carryExpectedPublicationsAcrossClose(
 /**
  * #6230: what the reading needs to know about the server, resolved once per
  * client from its declared deviations and its measured strategy row
- * (`answerRulesFor` in wait-policy/strategies.ts), each field named by the
+ * (`answerRulesFor` in clients/lsp/answer-rules.ts), each field named by the
  * rule it decides.
  */
 export interface AnswerRules {

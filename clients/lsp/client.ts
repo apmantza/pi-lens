@@ -94,7 +94,7 @@ import {
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
 import type { RuleId, ServerDeviations } from "./spec-contract.js";
-import { answerRulesFor, getStrategy } from "./wait-policy/index.js";
+import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
 	type LspLaunchVariant,
@@ -116,6 +116,7 @@ import {
 } from "./watch-queue.js";
 import { type BirthStat, pathBirthtimeMs } from "../path-birth.js";
 import { BoundedFifoMap, BoundedSet } from "../bounded-cache.js";
+import { answerRulesFor } from "./answer-rules.js";
 import {
 	allPullSourcesCurrent,
 	type AnswerBacklog,

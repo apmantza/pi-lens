@@ -301,12 +301,13 @@ async function inProcessClient(
 		// #6230: the registry hands a client its row's deviations. The
 		// "opengrep-aux" stand-in answers out of send order, as opengrep does,
 		// so it carries opengrep's declared PUBLISH_VERSION deviation.
-		deviations: (
-			await vi.importActual<typeof import("../../../clients/lsp/server.js")>(
-				"../../../clients/lsp/server.js",
-			)
-		).getServerById(serverId === "opengrep-aux" ? "opengrep" : serverId)
-			?.deviations,
+		...(serverId === "opengrep-aux" && {
+			deviations: (
+				await vi.importActual<
+					typeof import("../../../clients/lsp/servers/auxiliary.js")
+				>("../../../clients/lsp/servers/auxiliary.js")
+			).OpengrepServer.deviations,
+		}),
 	});
 	const emitters = setMaxListeners.mock.contexts.filter(
 		(_, index) => setMaxListeners.mock.calls[index]?.[0] === 50,
