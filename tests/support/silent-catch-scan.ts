@@ -166,10 +166,18 @@ export interface CatchSite {
 	snippet: string;
 	/**
 	 * Content identity of the handler: 8 hex of the whitespace-collapsed raw
-	 * handler text. The ratchet pins this per site, so one silent handler added
-	 * while another is removed cannot cancel out (AGENTS.md shape 36).
+	 * handler text. It names a site in a census message; the ratchet does not
+	 * pin it, because a handler body edit would then re-pin the row (#6207).
 	 */
 	identity: string;
+	/**
+	 * The nearest named function around the site (`Class.method`, `f`), or
+	 * `<module>`. The ratchet pins the per-file set of `form@enclosing` keys, so
+	 * one silent handler added while another is removed or spent on a `none:`
+	 * line in a different function cannot cancel out (AGENTS.md shape 36,
+	 * #4603 F3), while a line move or a handler body edit moves nothing.
+	 */
+	enclosing: string;
 	/** Why the site is `unclassified`; absent otherwise. */
 	problem?: string;
 }
@@ -477,6 +485,60 @@ function judge(
 	return { verdict: "silent", records: [] };
 }
 
+/** The text of a named child field, or undefined. */
+function fieldText(node: SgNode, field: string): string | undefined {
+	return node.field(field)?.text() ?? undefined;
+}
+
+/** The name a function node carries, from its own name or its binding. */
+function functionName(fn: SgNode): string | undefined {
+	const own =
+		fn.kind() === "method_definition" ? fieldText(fn, "name") : undefined;
+	if (own !== undefined) return own;
+	if (
+		fn.kind() === "function_declaration" ||
+		fn.kind() === "generator_function_declaration" ||
+		fn.kind() === "function_expression" ||
+		fn.kind() === "generator_function"
+	) {
+		const named = fieldText(fn, "name");
+		if (named !== undefined) return named;
+	}
+	const parent = fn.parent();
+	switch (parent?.kind()) {
+		case "variable_declarator":
+		case "public_field_definition":
+		case "field_definition":
+			return fieldText(parent, "name");
+		case "pair":
+			return fieldText(parent, "key");
+		case "assignment_expression":
+			return fieldText(parent, "left");
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * The nearest named function around `node`, with its class when it has one:
+ * anonymous callbacks are skipped, so a handler inside `items.map(() => ...)`
+ * belongs to the function that holds the call. `<module>` outside any.
+ */
+function enclosingName(node: SgNode): string {
+	let fnName: string | undefined;
+	for (let up = node.parent(); up; up = up.parent()) {
+		const kind = up.kind();
+		if (fnName === undefined && FUNCTION_KINDS.has(kind)) {
+			fnName = functionName(up);
+		} else if (kind === "class_declaration" || kind === "class") {
+			const cls = fieldText(up, "name");
+			if (cls !== undefined)
+				return fnName === undefined ? cls : `${cls}.${fnName}`;
+		}
+	}
+	return fnName ?? "<module>";
+}
+
 function firstLine(text: string): string {
 	return text.split("\n")[0].trim();
 }
@@ -723,6 +785,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				...judge(body, body ?? node, strippings),
 				snippet: firstLine(body?.text() ?? node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingName(node),
 			});
 			return;
 		}
@@ -747,6 +810,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingName(node),
 				problem: call.problem,
 			});
 			return;
@@ -760,6 +824,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingName(node),
 				problem: `\`.${call.property}()\` names no handler at all`,
 			});
 			return;
@@ -775,6 +840,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 					records: [],
 					snippet: firstLine(handler.text()),
 					identity: handlerIdentity(source, span.start, span.end),
+					enclosing: enclosingName(node),
 					problem: `handler \`${handler.text()}\` is declared more than once in its scope, so the scan cannot tell which one runs`,
 				});
 				return;
@@ -792,6 +858,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(handler.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingName(node),
 				problem: `handler \`${firstLine(handler.text())}\` does not resolve to a function this scan can follow`,
 			});
 			return;
@@ -813,6 +880,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				targetRange.start.index,
 				targetRange.end.index,
 			),
+			enclosing: enclosingName(node),
 		});
 	});
 	return sites;
