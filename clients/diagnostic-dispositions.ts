@@ -344,8 +344,15 @@ function statePath(cwd: string): string {
 	);
 }
 
-// Avoid reparsing on every dispatch. Two chmods can share a ctime tick,
-// so the mode itself must invalidate both readable and faulted entries.
+// Memoized because applyDispositions runs on every per-edit dispatch (hot
+// path), so re-parsing this JSON file on each call is wasted work once a
+// project has any real number of dispositions. Keyed on (path, mtimeMs,
+// ctimeMs, mode, size) so an external write is still picked up, and so is a
+// chmod: a store made unreadable, or repaired, is re-read instead of served
+// from a verdict about its old permissions (#5983). Two chmods can share a
+// ctime tick, so the mode itself is part of the key. `missing` caches the
+// "no state file yet" case too (most files never get a disposition) until a
+// write creates one.
 interface StateCache {
 	path: string;
 	missing: boolean;
@@ -491,7 +498,10 @@ function readState(cwd: string): DispositionStateFile {
 	// A file this process cannot read as itself reads as the empty store and is
 	// recorded (#5983): no mark in it is applied, so the findings it would
 	// have hidden are shown, and the next commit refuses to overwrite it rather
-	// than publish one mark over a store that "was empty".
+	// than publish one mark over a store that "was empty". Caching that empty
+	// state against this stat is not a trap: a rewrite changes mtime/size and a
+	// permission repair changes ctime or mode, either of which invalidates it on
+	// the next readState call.
 	let fault: StoreFault | null = null;
 	const state = readDurableStore(p, STATE_SHAPE, (err) => {
 		fault = { kind: err.fault, cause: err.cause };
