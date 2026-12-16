@@ -1352,7 +1352,6 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 7 -> 8 (#5553): the staged-delta planner follows a literal `cd` with
 		// `path.resolve`, as bash resolves it against the directory before it.
 		"clients/git-guard.ts": 6,
-		"clients/git-tracked-ignore.ts": 3,
 		// 20 -> 19 (#4966): the upward climb folds onto `walkUpDirs`, so a `path.dirname` / `path.resolve` use leaves the module.
 		"clients/gitleaks-client.ts": 18,
 		"clients/go-client.ts": 2,

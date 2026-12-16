@@ -1,16 +1,23 @@
+import * as path from "node:path";
+import fc from "fast-check";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import * as fileUtils from "../../clients/file-utils.js";
 import {
 	_resetTrackedFilesCacheForTests,
 	_resetUntrackedIgnoredCacheForTests,
 	collectTrackedFiles,
 	collectUntrackedIgnoredIds,
+	parseTrackedFilesOutput,
 	parseUntrackedIgnoredOutput,
 } from "../../clients/git-tracked-ignore.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { normalizeMapKey } from "../../clients/path-utils.js";
+import {
+	normalizeEphemeralMapKey,
+	normalizeMapKey,
+} from "../../clients/path-utils.js";
 import * as safeSpawn from "../../clients/safe-spawn.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { gitExecFileSync } from "../support/git-fixture-env.js";
@@ -18,6 +25,70 @@ import {
 	capThenAbortedSpawnResult,
 	capThenTimedOutSpawnResult,
 } from "../support/spawn-shapes.js";
+
+describe("Git directory exclusions", () => {
+	afterEach(() => vi.restoreAllMocks());
+
+	it("keeps joined tracked IDs for ordinary and unusual Git spellings", () => {
+		// Reusing a root prefix must not double a separator or skip dot folding.
+		const component = fc.constantFrom(
+			"src",
+			"ABC",
+			"é",
+			".env",
+			"",
+			".",
+			"..",
+			"a\\b",
+		);
+		fc.assert(
+			fc.property(
+				fc.constantFrom(process.cwd(), path.parse(process.cwd()).root, "."),
+				fc.array(component, { maxLength: 6 }),
+				(cwd, parts) => {
+					const rel = [...parts, "File.ts"].join("/");
+					const joined = path.join(normalizeMapKey(cwd), rel);
+					expect([...parseTrackedFilesOutput(rel, cwd)]).toEqual([
+						normalizeEphemeralMapKey(joined),
+					]);
+				},
+			),
+		);
+	});
+
+	it.each([
+		["tracked", parseTrackedFilesOutput],
+		["untracked-ignored", parseUntrackedIgnoredOutput],
+	] as const)("checks a run of %s siblings once per parent", (_site, parse) => {
+		// A shared leaf directory name does not imply a shared ancestor verdict.
+		const cwd = process.cwd();
+		const check = vi.spyOn(fileUtils, "isExcludedDirName");
+		const ids = parse(
+			[
+				"src/data/a.ts",
+				"src/data/b.py",
+				"dist/data/c.ts",
+				"dist/data/d.py",
+				"",
+				"build",
+				"lib/data/dist",
+				"src/data/e.ts",
+			].join("\r\n"),
+			cwd,
+		);
+		expect([...ids].map((id) => path.basename(id))).toEqual([
+			"a.ts",
+			"b.py",
+			"build",
+			"dist",
+			"e.ts",
+		]);
+		expect(check.mock.calls.filter(([name]) => name === "dist")).toHaveLength(
+			1,
+		);
+		expect(check.mock.calls.filter(([name]) => name === "src")).toHaveLength(2);
+	});
+});
 
 describe("parseUntrackedIgnoredOutput", () => {
 	it("parses repo-relative lines into normalized ids, skipping blanks", () => {

@@ -1953,14 +1953,14 @@ function globToRegExp(glob: string): RegExp {
 
 // Git checks every directory segment, even under project-ignored trees.
 const DIR_WILDCARD = /[*?]/;
-const excludedDirNames = new Set(
+const EXCLUDED_DIR_NAMES: ReadonlySet<string> = new Set(
 	EXCLUDED_DIRS.filter((name) => !DIR_WILDCARD.test(name)).map((name) =>
 		name.toLowerCase(),
 	),
 );
-const excludedDirGlobs = EXCLUDED_DIRS.filter((name) =>
-	DIR_WILDCARD.test(name),
-).map(globToRegExp);
+const EXCLUDED_DIR_GLOBS = EXCLUDED_DIRS.flatMap((name) =>
+	DIR_WILDCARD.test(name) ? [globToRegExp(name)] : [],
+);
 
 /** Match built-in and caller-supplied directory names and globs. */
 export function isExcludedDirName(
@@ -1971,8 +1971,8 @@ export function isExcludedDirName(
 	if (!candidate) return false;
 
 	const candidateLower = candidate.toLowerCase();
-	if (excludedDirNames.has(candidateLower)) return true;
-	for (const glob of excludedDirGlobs) {
+	if (EXCLUDED_DIR_NAMES.has(candidateLower)) return true;
+	for (const glob of EXCLUDED_DIR_GLOBS) {
 		if (glob.test(candidate)) return true;
 	}
 
