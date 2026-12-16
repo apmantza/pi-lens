@@ -404,10 +404,10 @@ function rejectedOutcome(
  * - `tool-result`: the classified chain's record of its own call's write
  *   (`handleToolResult`, the writer table's `tool-result` routes). It states
  *   one range per changed hunk (`hunks`). The receipt lands whatever the
- *   session, as an agent's does; turn state only while it lives. The chain
- *   keeps the stages whose timing or inputs only it has: the fix-run capture
- *   and the handled mark before its first await, its own-write stamp, and the
- *   deferral after its pipeline.
+ *   session, as an agent's does; turn state only while it lives; the handled
+ *   mark again (the chain set it before its first await). The chain keeps
+ *   the stages whose timing or inputs only it has: the fix-run capture before
+ *   its first await, its own-write stamp, and the deferral after its pipeline.
  */
 export type MutationWriter = "agent" | "drain" | "pipeline" | "tool-result";
 
@@ -418,12 +418,12 @@ export type MutationWriter = "agent" | "drain" | "pipeline" | "tool-result";
  */
 const WRITER_STAGES: Record<
 	MutationWriter,
-	{ capture: boolean; stamp: boolean; handled: boolean }
+	{ capture: boolean; stamp: boolean }
 > = {
-	agent: { capture: true, stamp: true, handled: true },
-	drain: { capture: false, stamp: true, handled: true },
-	pipeline: { capture: false, stamp: false, handled: true },
-	"tool-result": { capture: false, stamp: false, handled: false },
+	agent: { capture: true, stamp: true },
+	drain: { capture: false, stamp: true },
+	pipeline: { capture: false, stamp: false },
+	"tool-result": { capture: false, stamp: false },
 };
 
 export type MutationRecordOptions = {
@@ -645,9 +645,8 @@ function applyTurnAndChangeLog(
 	// sweep re-baselines it instead of reporting the same bytes as drift no tool
 	// call explains. It sits OUTSIDE the `deferAutofix` guard below and must stay
 	// there (#2465): "pi-lens accounted for this write" and "pi-lens will also
-	// format this file later" are different questions. The classified chain
-	// marked its file before its first await.
-	if (WRITER_STAGES[ctx.writer].handled) noteMutationHandled(filePath);
+	// format this file later" are different questions.
+	noteMutationHandled(filePath);
 }
 
 /**
