@@ -34,6 +34,13 @@ export interface SpecRule {
 	readonly section: `#${string}`;
 	/** The `@since` of the behaviour the rule relies on. */
 	readonly since: SpecVersion;
+	/**
+	 * `spec`: `expected` restates what the 3.18 text at `section` requires or
+	 * permits. `policy`: what pi-lens's verdicts assume where the specification
+	 * says nothing; a server that differs breaks no spec rule, so a `no` cell
+	 * there is a fact for a handler to absorb, never a spec departure.
+	 */
+	readonly kind: "spec" | "policy";
 	/** What a conformant server does, in the specification's terms. */
 	readonly expected: string;
 	/** The client behaviour for a server that follows the rule. */
@@ -47,8 +54,9 @@ export const SPEC_RULES = [
 		id: "INITIALIZE_RAW",
 		section: "#initialize",
 		since: "3.0",
+		kind: "spec",
 		expected:
-			"the initialize result carries the server's capabilities; serverInfo names the product and build, never a protocol level",
+			"the initialize result carries the server's capabilities (`InitializeResult.capabilities`, required); `serverInfo` is optional (since 3.15)",
 		defaultHandler: "NEGOTIATE_FROM_CAPABILITIES",
 		probe: "initialize-raw",
 	},
@@ -56,8 +64,9 @@ export const SPEC_RULES = [
 		id: "PUBLISH_VERSION",
 		section: "#textDocument_publishDiagnostics",
 		since: "3.15",
+		kind: "spec",
 		expected:
-			"with versionSupport declared, every publish carries the version of the synced document it answers",
+			"a publish may omit `version` ('Optionally, the version number of the document the diagnostics are published for'); a version it carries names that document's version",
 		defaultHandler: "BIND_BY_VERSION",
 		probe: "publish-version",
 	},
@@ -65,8 +74,9 @@ export const SPEC_RULES = [
 		id: "REPUBLISH_ON_CHANGE",
 		section: "#textDocument_publishDiagnostics",
 		since: "3.0",
+		kind: "spec",
 		expected:
-			"after each change the server re-computes and publishes, the empty array included",
+			"when a file changes the server re-computes diagnostics and pushes them; an empty set is pushed as the empty array",
 		defaultHandler: "COUNT_OWED_PUBLICATION",
 		probe: "republish-on-change",
 	},
@@ -74,6 +84,7 @@ export const SPEC_RULES = [
 		id: "FIRST_PUBLISH",
 		section: "#textDocument_publishDiagnostics",
 		since: "3.0",
+		kind: "policy",
 		expected:
 			"the first publish after didOpen is the answer for the opened content",
 		defaultHandler: "FIRST_PUBLISH_IS_ANSWER",
@@ -83,6 +94,7 @@ export const SPEC_RULES = [
 		id: "STALE_AFTER_BURST",
 		section: "#textDocument_didChange",
 		since: "3.15",
+		kind: "spec",
 		expected:
 			"after two changes in a row, no publish for the older content arrives stamped as the newer version",
 		defaultHandler: "DROP_SUPERSEDED_VERSION",
@@ -92,6 +104,7 @@ export const SPEC_RULES = [
 		id: "RESEND_IDENTICAL_ANSWERED",
 		section: "#textDocument_didChange",
 		since: "3.0",
+		kind: "policy",
 		expected:
 			"a change that carries the bytes the server already holds is still a change: the server publishes for the new version",
 		defaultHandler: "RESEND_EXPECTS_ANSWER",
@@ -101,6 +114,7 @@ export const SPEC_RULES = [
 		id: "SAVE_CHANGES_ANSWER",
 		section: "#textDocument_didSave",
 		since: "3.0",
+		kind: "policy",
 		expected:
 			"the answer for synced content does not wait for didSave; a save adds no new content",
 		defaultHandler: "ANSWER_WITHOUT_SAVE",
@@ -110,8 +124,9 @@ export const SPEC_RULES = [
 		id: "PULL_UNCHANGED",
 		section: "#textDocument_pullDiagnostics",
 		since: "3.17",
+		kind: "spec",
 		expected:
-			"a pull with the previous resultId is answered `unchanged` when nothing changed, else a full report with a new resultId",
+			"a server returns an `unchanged` report only for a pull that carried a previous result id; otherwise a full report",
 		defaultHandler: "REUSE_ON_UNCHANGED",
 		probe: "pending",
 	},
@@ -119,6 +134,7 @@ export const SPEC_RULES = [
 		id: "PULL_RELATED_DOCUMENTS",
 		section: "#diagnosticClientCapabilities",
 		since: "3.17",
+		kind: "spec",
 		expected:
 			"with relatedDocumentSupport declared, a pull report may carry relatedDocuments, each replacing that document's diagnostics",
 		defaultHandler: "APPLY_RELATED_DOCUMENTS",
@@ -128,6 +144,7 @@ export const SPEC_RULES = [
 		id: "DIAGNOSTIC_REFRESH",
 		section: "#diagnostic_refresh",
 		since: "3.17",
+		kind: "spec",
 		expected:
 			"with refreshSupport declared, the server asks the client to pull again with workspace/diagnostic/refresh",
 		defaultHandler: "REPULL_ON_REFRESH",
@@ -137,6 +154,7 @@ export const SPEC_RULES = [
 		id: "SERVER_CANCELLED_RETRIGGER",
 		section: "#textDocument_pullDiagnostics",
 		since: "3.17",
+		kind: "spec",
 		expected:
 			"a pull cancelled with ServerCancelled (-32802) is asked again when data.retriggerRequest is true or absent",
 		defaultHandler: "RETRIGGER_ONCE",
@@ -146,6 +164,7 @@ export const SPEC_RULES = [
 		id: "POSITION_ENCODING",
 		section: "#positionEncodingKind",
 		since: "3.17",
+		kind: "spec",
 		expected:
 			"positions in both directions use the encoding the server chose from the client's offer",
 		defaultHandler: "CONVERT_NEGOTIATED_ENCODING",
@@ -155,8 +174,9 @@ export const SPEC_RULES = [
 		id: "MIDWRITE_RECOVERY",
 		section: "#textDocument_publishDiagnostics",
 		since: "3.0",
+		kind: "spec",
 		expected:
-			"a publish for new content replaces every diagnostic for the earlier content, a mid-write snapshot's included",
+			"newly pushed diagnostics replace every earlier push for the document; nothing merges",
 		defaultHandler: "REPLACE_ON_PUBLISH",
 		probe: "pending",
 	},
@@ -164,6 +184,7 @@ export const SPEC_RULES = [
 		id: "WORKDONE_PROGRESS_READY",
 		section: "#workDoneProgress",
 		since: "3.15",
+		kind: "policy",
 		expected:
 			"analysis reported through work-done progress is finished when its `end` arrives",
 		defaultHandler: "WAIT_FOR_PROGRESS_END",
