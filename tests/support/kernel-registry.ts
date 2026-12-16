@@ -549,19 +549,19 @@ const PROJECT_JSON_READ: Kernel = {
 			reason: NOT_A_FILE + " (madge stdout)",
 		},
 		"clients/dispatch/runners/helm-render.ts#json-parse-of-file-text": {
-			sites: ["parseRenderedTrivyOutput:1dde079a"],
+			sites: ["parseRenderedTrivyOutput:f9c5acee"],
 			reason: NOT_A_FILE + " (trivy stdout over a rendered chart)",
 		},
 		"clients/dispatch/runners/phpstan.ts#json-parse-of-file-text": {
-			sites: ["parsePhpstanJson:66ecf3fc", "anchorPhpstanConfig:029eb495"],
+			sites: ["parsePhpstanJson:66ecf3fc", "anchorPhpstanConfig:5c74fbe2"],
 			reason: NOT_A_FILE + " (phpstan analyse and dump-parameters stdout)",
 		},
 		"clients/dispatch/runners/psscriptanalyzer.ts#json-parse-of-file-text": {
-			sites: ["parsePSAnalyzerOutput:6c8a6016"],
+			sites: ["parsePSAnalyzerOutput:504d6822"],
 			reason: NOT_A_FILE + " (PSScriptAnalyzer stdout)",
 		},
 		"clients/dispatch/runners/trivy-config.ts#json-parse-of-file-text": {
-			sites: ["parseTrivyConfigOutput:1dde079a"],
+			sites: ["parseTrivyConfigOutput:f9c5acee"],
 			reason: NOT_A_FILE + " (trivy config stdout)",
 		},
 		"clients/durable-store.ts#json-parse-of-file-text": {

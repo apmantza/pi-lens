@@ -387,9 +387,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :20
 	"clients/dispatch/runners/actionlint.ts": {
 		silent: 2,
-		identities: "ff91118c647204d9",
+		identities: "186ab35136e7303a",
 		reason: PRE_RULE,
-	}, // :84, :99
+	}, // :92, :107
 	"clients/dispatch/runners/ast-grep-napi.ts": {
 		silent: 8,
 		identities: "dbd880cb0078760e",
@@ -487,9 +487,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :109
 	"clients/dispatch/runners/spotbugs.ts": {
 		silent: 4,
-		identities: "f8cd1079307821a4",
+		identities: "583f3bc26755a98b",
 		reason: PRE_RULE,
-	}, // :61, :73, :275, :292
+	}, // :64, :76, :274, :300
 	"clients/dispatch/runners/sqlfluff.ts": {
 		silent: 1,
 		identities: "e8e154dc40dff426",

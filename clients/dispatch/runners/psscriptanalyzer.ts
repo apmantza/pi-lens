@@ -425,9 +425,9 @@ export function parsePSAnalyzerOutput(
 /** One `PS_SCRIPT` record: an object with the two strings it always selects. */
 function isPSAnalyzerResult(item: unknown): boolean {
 	if (typeof item !== "object" || item === null) return false;
-	const record = item as Record<string, unknown>;
+	const fields = item as Record<string, unknown>;
 	return (
-		typeof record.RuleName === "string" && typeof record.Severity === "string"
+		typeof fields.RuleName === "string" && typeof fields.Severity === "string"
 	);
 }
 

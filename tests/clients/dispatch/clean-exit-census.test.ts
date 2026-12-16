@@ -594,7 +594,7 @@ const CLAIMS: Record<string, string> = {
 		READ_REPORT,
 	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce~2":
 		READ_REPORT,
-	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:a1ec5876":
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:ec58c89a":
 		READ_REPORT,
 	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
