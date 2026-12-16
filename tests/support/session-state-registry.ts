@@ -1781,6 +1781,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"per-file memos validated by mtime and size, keyed by file path and project scope role",
 	},
+	"blocker-ledger.ts": {
+		ownerKey:
+			"process-wide: a store instantiated by RuntimeCoordinator (runtime.blockers); the owner is stated on its runtime-coordinator.ts row",
+		reason:
+			"the in-session inline-blocker records the coordinator owns, cleared by blockers.clear() in resetForSession (#5999)",
+	},
 	"bounded-cache.ts": {
 		ownerKey:
 			"process-wide: a generic bounded container; each instance's owner is the module that constructs it and states its own owner",
@@ -2481,6 +2487,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"agent-nudge.ts": 1,
 	"ast-grep-client.ts": 2,
 	"blocker-freshness.ts": 4,
+	// #5999 (S2): the six blocker-store containers moved here from
+	// runtime-coordinator.ts; session-scope-sweep pins how clear() treats each.
+	"blocker-ledger.ts": 6,
 	// #2467: flagged because the file now exports a session_start reset; the
 	// scan counts no module-scope CONTAINER here (the gate is a boolean and the
 	// resident slot a nullable reference).
@@ -2834,7 +2843,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// reset clears (session-scope-sweep pins it "reset").
 	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
 	// releases when it ends, so a session reset has nothing to clear.
-	"runtime-coordinator.ts": 34,
+	// #5999 (S2): 34 -> 29, the blocker store moved to blocker-ledger.ts.
+	"runtime-coordinator.ts": 29,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,

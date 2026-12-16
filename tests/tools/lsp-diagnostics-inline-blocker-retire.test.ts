@@ -29,6 +29,7 @@ import { normalizeMapKey } from "../../clients/path-utils.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { formatDiagnostics } from "../../clients/dispatch/utils/format-utils.js";
 import { CacheManager } from "../../clients/cache-manager.js";
+import type { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
 import { installLspService } from "../support/lsp-service-seam.js";
 import { _setServersForFileForTests } from "../../clients/lsp/config.js";
@@ -160,7 +161,7 @@ type RetireCall = {
  * `createLensDiagnosticsTool` (index.ts:1658's actual production call)
  * left every test in this file green. Round 3 retargets at the shipped
  * tool so the wiring itself is what's under test — `retires` is now
- * populated by spying on `runtime.retireInlineBlockerOnConfirmedClean`
+ * populated by spying on `runtime.blockers.retireInlineBlockerOnConfirmedClean`
  * itself (the exact call `retireInlineBlockerAndResyncGuard` makes,
  * `clients/git-guard.ts:872`), not by a hand-built callback, so a dropped
  * `getRuntime` wire or a dropped call inside `createLensDiagnosticsTool`
@@ -169,7 +170,7 @@ type RetireCall = {
 async function runTool(
 	args: Record<string, unknown>,
 	cwd: string,
-	runtime: { retireInlineBlockerOnConfirmedClean: (...a: any[]) => boolean },
+	runtime: RuntimeCoordinator,
 	retires: RetireCall[],
 ): Promise<any> {
 	const { createLensDiagnosticsTool } =
@@ -179,7 +180,7 @@ async function runTool(
 	// `updateGitGuardStatus`/`syncGitGuardRecord` side effects that follow
 	// it in `retireInlineBlockerAndResyncGuard`), while still recording
 	// every call for the assertions below.
-	const spy = vi.spyOn(runtime as any, "retireInlineBlockerOnConfirmedClean");
+	const spy = vi.spyOn(runtime.blockers, "retireInlineBlockerOnConfirmedClean");
 	let token = 100;
 	const cacheManager = new CacheManager();
 	// The callback lens-diagnostics.ts wires internally reads `runtime` off
@@ -276,7 +277,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 	it("retires on a confirmed-clean single-file check (the live incident's mode)", async () => {
 		const file = path.join(tmp, "README.md");
 		arrangeCleanMarkdown(file);
-		runtime.recordInlineBlockers(file, "🔴 STOP L320", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP L320", 1, ["lsp"]);
 
 		const result = await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 10_000 },
@@ -291,7 +292,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		// The token must be a real reservation, so the coordinator can order this
 		// clean against the blocker's own dispatch token (#1198 inv. 1-2).
 		expect(typeof retires[0].writeIndex).toBe("number");
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 	});
 
 	it("F1: a NON-LSP-origin blocker survives an LSP-only clean", async () => {
@@ -303,7 +304,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		// `cors-wildcard` / `no-commented-credentials` finding become committable.
 		const file = path.join(tmp, "README.md");
 		arrangeCleanMarkdown(file);
-		runtime.recordInlineBlockers(file, "🔴 STOP cors-wildcard", 1, [
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP cors-wildcard", 1, [
 			"ast-grep",
 		]);
 
@@ -320,7 +321,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		expect(retires).toHaveLength(1);
 		expect(retires[0].coveredSources).toEqual(["lsp"]);
 		// …so the security-rule blocker stands, and still gates the commit.
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		runtime.updateGitGuardStatus(false, "");
 		expect(runtime.gitGuardHasBlockers).toBe(true);
 	});
@@ -331,7 +332,10 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		// Two sources; the check covers one of them, and the record carries no
 		// structured diagnostics, so there is no honest per-source split to make.
 		// A legacy/hand-authored record must fail closed, as before (#4990).
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp", "eslint"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, [
+			"lsp",
+			"eslint",
+		]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "all", waitMs: 10_000 },
@@ -342,7 +346,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 
 		expect(retires).toHaveLength(1);
 		expect([...retires[0].coveredSources].sort()).toEqual(["ast-grep", "lsp"]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("#4990 gap 1: a partial clean retires the source rows it covered, and keeps the rest", async () => {
@@ -373,7 +377,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 				rule: "no-eval",
 			},
 		];
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			file,
 			formatDiagnostics(diagnostics, "blocking").trim(),
 			1,
@@ -392,7 +396,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 
 		expect(retires).toHaveLength(1);
 		expect(retires[0].coveredSources).toEqual(["lsp"]);
-		const snapshot = runtime.getInlineBlockersSnapshot();
+		const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 		expect(snapshot).toHaveLength(1);
 		expect(snapshot[0]?.sources).toEqual(["oxlint"]);
 		expect(snapshot[0]?.summary).not.toContain("setCached");
@@ -404,7 +408,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		// genuinely covered blocker is pinned forever.
 		const file = path.join(tmp, "README.md");
 		arrangeCleanMarkdown(file, "ast-grep");
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["ast-grep"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["ast-grep"]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "all", waitMs: 10_000 },
@@ -413,7 +417,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 			retires,
 		);
 
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 	});
 
 	it("F1: a record with unknown provenance fails closed", async () => {
@@ -422,7 +426,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		// No `sources` — a legacy record, or one whose diagnostics carried no
 		// tool id. "We don't know what raised this" must not resolve to "an LSP
 		// check can clear it".
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 10_000 },
@@ -431,7 +435,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 			retires,
 		);
 
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("does NOT retire when the confirmed result still has a blocking finding", async () => {
@@ -453,7 +457,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 				},
 			]),
 		);
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 10_000 },
@@ -463,7 +467,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		);
 
 		expect(retires).toEqual([]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("does NOT retire on an unconfirmed result (silence is not clean)", async () => {
@@ -477,7 +481,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		createLSPClient.mockImplementation(async (opts: { serverId: string }) =>
 			makeSilentClient(opts.serverId, tmp),
 		);
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 
 		const result = await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 500 },
@@ -488,7 +492,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 
 		expect(result.details?.unconfirmed).toBe(true);
 		expect(retires).toEqual([]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("F5: an aux-coverage-gap partial verdict does NOT retire", async () => {
@@ -513,7 +517,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 				? makeSilentClient(opts.serverId, tmp)
 				: makeAnsweringClient(opts.serverId, tmp, file, []),
 		);
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "all", waitMs: 500 },
@@ -523,7 +527,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		);
 
 		expect(retires).toEqual([]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("F4: a reconcile that throws is not evidence of clean", async () => {
@@ -535,7 +539,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		reconcileScanDiagnosticsMock.mockImplementation(() => {
 			throw new Error("footer write exploded");
 		});
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 10_000 },
@@ -545,14 +549,14 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		);
 
 		expect(retires).toEqual([]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("F5: a rejected reconcile does not retire an inline blocker", async () => {
 		const file = path.join(tmp, "README.md");
 		arrangeCleanMarkdown(file);
 		reconcileScanDiagnosticsMock.mockReturnValue(false);
-		runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 
 		await runTool(
 			{ path: file, severity: "error", serverScope: "primary", waitMs: 10_000 },
@@ -562,7 +566,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		);
 
 		expect(retires).toEqual([]);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("retires from the batch path too, so the sibling surface is not left behind", async () => {
@@ -578,7 +582,7 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 			makeAnsweringClient(opts.serverId, tmp, files[0], []),
 		);
 		for (const file of files) {
-			runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 		}
 
 		await runTool(
@@ -596,6 +600,6 @@ describe("#1561 lsp_diagnostics retires a stale inline blocker", () => {
 		expect(retires.map((r) => path.resolve(r.filePath)).sort()).toEqual(
 			files.map((f) => path.resolve(f)).sort(),
 		);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 	});
 });

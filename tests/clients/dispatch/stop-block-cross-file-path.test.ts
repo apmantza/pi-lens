@@ -140,10 +140,10 @@ describe("the coordinator's stored blocker summary names a cross-file blocker's 
 	it("a deferred record's summary labels the other file's row", () => {
 		const { fileAbs, otherPath, blockers } = mypyBlockers();
 		const runtime = new RuntimeCoordinator();
-		runtime.recordDeferredInlineBlockers(fileAbs, blockers, {
+		runtime.blockers.recordDeferredInlineBlockers(fileAbs, blockers, {
 			recordedAtMs: 1,
 		});
-		const [record] = runtime.getInlineBlockersSnapshot();
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toContain(`  ${otherPath} L737: [syntax]`);
 		expect(record?.summary).toContain("  L2: [assignment]");
 	});
@@ -151,21 +151,21 @@ describe("the coordinator's stored blocker summary names a cross-file blocker's 
 	it("a narrowed record's summary keeps the label", () => {
 		const { fileAbs, otherPath, blockers } = mypyBlockers();
 		const runtime = new RuntimeCoordinator();
-		runtime.recordDeferredInlineBlockers(fileAbs, blockers, {
+		runtime.blockers.recordDeferredInlineBlockers(fileAbs, blockers, {
 			recordedAtMs: 1,
 			contentBaseline: { size: EDITED.length, sha256: "bytes" },
 		});
 		const crossFile = blockers.filter((d) => d.filePath === otherPath);
 		// The settled run still observes only the cross-file blocker, so the
 		// own-file one retires and the record is rebuilt (`narrowedRecord`).
-		const retired = runtime.retireUnobservedRunnerBlockers(fileAbs, {
+		const retired = runtime.blockers.retireUnobservedRunnerBlockers(fileAbs, {
 			runnerId: "mypy",
 			observed: crossFile,
 			markedAtMs: 2,
 			sha256: "bytes",
 		});
 		expect(retired).toBe(1);
-		const [record] = runtime.getInlineBlockersSnapshot();
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toContain(`  ${otherPath} L737: [syntax]`);
 		expect(record?.summary).not.toContain("L2:");
 	});
@@ -257,10 +257,14 @@ describe("a project-relative cited path is judged against the project root", () 
 		fs.writeFileSync(fileAbs, EDITED);
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = projectRoot;
-		runtime.recordDeferredInlineBlockers(fileAbs, ruffBlockers("edited.py"), {
-			recordedAtMs: 1,
-		});
-		const [record] = runtime.getInlineBlockersSnapshot();
+		runtime.blockers.recordDeferredInlineBlockers(
+			fileAbs,
+			ruffBlockers("edited.py"),
+			{
+				recordedAtMs: 1,
+			},
+		);
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toContain("  L2: Undefined name");
 		expect(record?.summary).not.toContain("edited.py L2");
 	});
@@ -270,10 +274,14 @@ describe("a project-relative cited path is judged against the project root", () 
 		fs.writeFileSync(fileAbs, EDITED);
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = projectRoot;
-		runtime.recordDeferredInlineBlockers(fileAbs, ruffBlockers("edited.py"), {
-			recordedAtMs: 1,
-		});
-		const [record] = runtime.getInlineBlockersSnapshot();
+		runtime.blockers.recordDeferredInlineBlockers(
+			fileAbs,
+			ruffBlockers("edited.py"),
+			{
+				recordedAtMs: 1,
+			},
+		);
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		const { body } = applyInlineBlockerPolicy(
 			{
 				filePath: fileAbs,
@@ -291,10 +299,14 @@ describe("a project-relative cited path is judged against the project root", () 
 		fs.writeFileSync(fileAbs, EDITED);
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = projectRoot;
-		runtime.recordDeferredInlineBlockers(fileAbs, ruffBlockers("other.py"), {
-			recordedAtMs: 1,
-		});
-		const [record] = runtime.getInlineBlockersSnapshot();
+		runtime.blockers.recordDeferredInlineBlockers(
+			fileAbs,
+			ruffBlockers("other.py"),
+			{
+				recordedAtMs: 1,
+			},
+		);
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toContain("  other.py L2: Undefined name");
 	});
 });

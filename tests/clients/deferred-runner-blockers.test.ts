@@ -204,7 +204,7 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(1);
 			await settledAnswer(secondPath, env.tmpDir);
 			const result = absorbSettledRunnerBlockers(runtime, env.tmpDir);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(2);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(2);
 			expect(result.recorded).toBe(1);
 			expect(result.fileCount).toBe(1);
 			await flushLatencyLog();
@@ -243,17 +243,21 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(1);
 
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(filePath, undefined, [
-					"lsp",
-				]),
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
+					filePath,
+					undefined,
+					["lsp"],
+				),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(filePath, undefined, [
-					RUNNER_ID,
-				]),
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
+					filePath,
+					undefined,
+					[RUNNER_ID],
+				),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -275,7 +279,7 @@ describe("deferred blocker recording (#3814)", () => {
 				tool: "inline-tool",
 				message: "inline finding",
 			};
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"inline summary",
 				runtime.nextWriteIndex(),
@@ -284,7 +288,7 @@ describe("deferred blocker recording (#3814)", () => {
 				undefined,
 				[inline],
 			);
-			runtime.applyInlineBlockerPolicyVerdicts([filePath]);
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([filePath]);
 			runtime.updateGitGuardStatus(false, "");
 			expect(runtime.gitGuardHasBlockers).toBe(false);
 
@@ -307,7 +311,7 @@ describe("deferred blocker recording (#3814)", () => {
 			fs.writeFileSync(filePath, "alpha();\n");
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"legacy summary text",
 				runtime.nextWriteIndex(),
@@ -316,11 +320,11 @@ describe("deferred blocker recording (#3814)", () => {
 			await settledAnswer(filePath, env.tmpDir);
 
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(0);
-			expect(runtime.getInlineBlockersSnapshot()).toMatchObject([
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toMatchObject([
 				{ summary: "legacy summary text" },
 			]);
 			expect(
-				runtime.getInlineBlockersSnapshot()[0]?.diagnostics,
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.diagnostics,
 			).toBeUndefined();
 		} finally {
 			env.cleanup();
@@ -340,11 +344,12 @@ describe("deferred blocker recording (#3814)", () => {
 			runtime.projectRoot = env.tmpDir;
 			const cacheManager = new CacheManager(false);
 			await settledAnswer(filePath, env.tmpDir);
-			vi.spyOn(runtime, "recordDeferredInlineBlockers").mockImplementationOnce(
-				() => {
-					throw new Error("injected recording fault");
-				},
-			);
+			vi.spyOn(
+				runtime.blockers,
+				"recordDeferredInlineBlockers",
+			).mockImplementationOnce(() => {
+				throw new Error("injected recording fault");
+			});
 
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
@@ -391,9 +396,9 @@ describe("deferred blocker recording (#3814)", () => {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(1);
 
-			expect(runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs).toBe(
-				markedAtMs,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.recordedAtMs,
+			).toBe(markedAtMs);
 		} finally {
 			env.cleanup();
 		}
@@ -412,9 +417,9 @@ describe("deferred blocker recording (#3814)", () => {
 			runtime.projectRoot = env.tmpDir;
 			await settledAnswer(filePath, env.tmpDir);
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics(filePath)?.[0]?.lineHash).toBe(
-				lineHashOf("alpha();"),
-			);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(filePath)?.[0]?.lineHash,
+			).toBe(lineHashOf("alpha();"));
 		} finally {
 			env.cleanup();
 		}
@@ -452,9 +457,9 @@ describe("deferred blocker recording (#3814)", () => {
 			});
 			await new Promise<void>((resolve) => setImmediate(resolve));
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics(linkPath)?.[0]?.lineHash).toBe(
-				lineHashOf("alpha();"),
-			);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(linkPath)?.[0]?.lineHash,
+			).toBe(lineHashOf("alpha();"));
 		} finally {
 			env.cleanup();
 		}
@@ -515,7 +520,9 @@ describe("deferred blocker recording (#3814)", () => {
 			expect(recording.recorded).toBe(1);
 			expect(recording.fileCount).toBe(1);
 			expect(
-				runtime.getInlineBlockersSnapshot().map((record) => record.filePath),
+				runtime.blockers
+					.getInlineBlockersSnapshot()
+					.map((record) => record.filePath),
 			).toEqual([livePath]);
 			expect(
 				evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
@@ -539,7 +546,7 @@ describe("deferred blocker recording (#3814)", () => {
 				.digest("hex");
 			const runtime = new RuntimeCoordinator();
 			const recorded = { ...blocking(filePath), runnerId: RUNNER_ID };
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP",
 				1,
@@ -568,7 +575,9 @@ describe("deferred blocker recording (#3814)", () => {
 				{ kept: [], stale: [] },
 			);
 			expect(retired).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
+			expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual([
+				recorded,
+			]);
 		} finally {
 			env.cleanup();
 		}
@@ -617,7 +626,7 @@ describe("deferred blocker recording (#3814)", () => {
 					rule: "other",
 				};
 				const rows = [primary, auxiliary, untagged, other];
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					filePath,
 					"🔴 STOP",
 					4,
@@ -661,7 +670,7 @@ describe("deferred blocker recording (#3814)", () => {
 				expect(retired).toBe(
 					answer === "confirmed" ? 3 : answer === "clean" ? 1 : 0,
 				);
-				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual(
+				expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual(
 					answer === "confirmed"
 						? [other]
 						: answer === "clean"
@@ -689,7 +698,7 @@ describe("deferred blocker recording (#3814)", () => {
 				.update(fs.readFileSync(filePath))
 				.digest("hex");
 			const recorded = { ...blocking(filePath), runnerId: RUNNER_ID };
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP",
 				1,
@@ -734,7 +743,7 @@ describe("deferred blocker recording (#3814)", () => {
 						stale: [blocking(filePath)],
 					}),
 				).toBe(0);
-				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+				expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual([
 					recorded,
 				]);
 				// A run that names only another finding saw this one gone. Holding on
@@ -754,7 +763,9 @@ describe("deferred blocker recording (#3814)", () => {
 							stale: [other],
 						}),
 					).toBe(1);
-					expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+					expect(
+						runtime.blockers.getInlineBlockerDiagnostics(filePath),
+					).toBeUndefined();
 				}
 			} finally {
 				env.cleanup();
@@ -786,7 +797,7 @@ describe("deferred blocker recording (#3814)", () => {
 					runnerId,
 				});
 				const record = (file: string, rows: Diagnostic[]) =>
-					runtime.recordInlineBlockers(
+					runtime.blockers.recordInlineBlockers(
 						file,
 						"🔴 STOP",
 						1,
@@ -824,9 +835,13 @@ describe("deferred blocker recording (#3814)", () => {
 				const result = absorbSettledRunnerBlockers(runtime, env.tmpDir);
 				expect(result.retired).toBe(2);
 				expect(
-					runtime.getInlineBlockerDiagnostics(fileA)?.map((d) => d.runnerId),
+					runtime.blockers
+						.getInlineBlockerDiagnostics(fileA)
+						?.map((d) => d.runnerId),
 				).toEqual(["runner-x"]);
-				expect(runtime.getInlineBlockerDiagnostics(fileB)).toBeUndefined();
+				expect(
+					runtime.blockers.getInlineBlockerDiagnostics(fileB),
+				).toBeUndefined();
 			} finally {
 				env.cleanup();
 			}
@@ -852,7 +867,7 @@ describe("deferred blocker recording (#3814)", () => {
 				expect(
 					retireSettledRunnerBlockers(runtime, stalePending, verdict),
 				).toBe(0);
-				expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+				expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual([
 					recorded,
 				]);
 				// A later answer with no finding, marked after the touch, is the
@@ -865,7 +880,9 @@ describe("deferred blocker recording (#3814)", () => {
 				expect(retireSettledRunnerBlockers(runtime, clean, cleanVerdict)).toBe(
 					1,
 				);
-				expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+				expect(
+					runtime.blockers.getInlineBlockerDiagnostics(filePath),
+				).toBeUndefined();
 			} finally {
 				env.cleanup();
 			}
@@ -922,7 +939,7 @@ describe("deferred blocker recording (#3814)", () => {
 					bytes,
 				),
 			).toBe(2);
-			const before = runtime.getInlineBlockerDiagnostics(filePath);
+			const before = runtime.blockers.getInlineBlockerDiagnostics(filePath);
 
 			// The settled re-check of the same bytes: `alpha` is still reported,
 			// at its advisory tier; `beta` is gone.
@@ -934,11 +951,12 @@ describe("deferred blocker recording (#3814)", () => {
 			);
 			expect(retired).toBe(1);
 			// The recorded row itself stays, promotion note and all.
-			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([
+			expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual([
 				before?.[0],
 			]);
 			expect(
-				runtime.getInlineBlockerDiagnostics(filePath)?.[0]?.promotionNote,
+				runtime.blockers.getInlineBlockerDiagnostics(filePath)?.[0]
+					?.promotionNote,
 			).toBe(WARNINGS_AS_ERRORS_PROMOTION_NOTE);
 			expect(
 				evaluateGitGuard(runtime, new CacheManager(false), env.tmpDir).block,
@@ -1005,7 +1023,9 @@ describe("deferred blocker recording (#3814)", () => {
 					stale: [],
 				}),
 			).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(filePath),
+			).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}
@@ -1052,7 +1072,9 @@ describe("deferred blocker recording (#3814)", () => {
 					stale: [],
 				}),
 			).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics(filePath)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(filePath),
+			).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}
@@ -1071,7 +1093,7 @@ describe("deferred blocker recording (#3814)", () => {
 				.digest("hex");
 			const runtime = new RuntimeCoordinator();
 			const recorded = { ...blocking(filePath), runnerId: RUNNER_ID };
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP",
 				1,
@@ -1102,7 +1124,9 @@ describe("deferred blocker recording (#3814)", () => {
 					{ kept: [], stale: [] },
 				);
 			expect(settled({ runnerId: "lsp", serverId: "ast-grep" })).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics(filePath)).toEqual([recorded]);
+			expect(runtime.blockers.getInlineBlockerDiagnostics(filePath)).toEqual([
+				recorded,
+			]);
 			// #4509 (row 31c): a run that names its covering lane read the
 			// bytes itself, so it retires what it no longer observes.
 			const ran = retireSettledRunnerBlockers(
@@ -1123,7 +1147,7 @@ describe("deferred blocker recording (#3814)", () => {
 				{ kept: [], stale: [] },
 			);
 			expect(ran).toBe(1);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP",
 				1,
@@ -1184,7 +1208,7 @@ describe("deferred blocker recording (#3814)", () => {
 					},
 				};
 				const runtime = new RuntimeCoordinator();
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					filePath,
 					"🔴 STOP",
 					1,
@@ -1208,7 +1232,7 @@ describe("deferred blocker recording (#3814)", () => {
 				return {
 					retired,
 					recorded,
-					left: runtime
+					left: runtime.blockers
 						.getInlineBlockerDiagnostics(filePath)
 						?.map((d) => `${d.runnerId}:${d.rule}`),
 				};
@@ -1318,7 +1342,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 				COMMIT,
 			);
 			// The answer joined the map for its owner, and B's cache holds none of it.
-			expect(runtime.inlineBlockerOwner(app)).toBe(PRIMARY);
+			expect(runtime.blockers.inlineBlockerOwner(app)).toBe(PRIMARY);
 			expect(cacheManager.inspectCache("turn-end-findings", projB)).toBe(
 				"missing",
 			);
@@ -1349,7 +1373,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 			for (const file of [app, other]) {
 				fs.writeFileSync(file, "alpha();\n");
 				const bytes = fs.readFileSync(file);
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					file,
 					"🔴 STOP",
 					runtime.nextWriteIndex(),
@@ -1368,8 +1392,8 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 
 			evaluateGitGuard(runtime, cacheManager, projB, "pi", SECONDARY, COMMIT);
 			// The clean run retired app.ts for its owner; other.ts stays the primary's.
-			expect(runtime.hasInlineBlocker(app)).toBe(false);
-			expect(runtime.inlineBlockerOwner(other)).toBe(PRIMARY);
+			expect(runtime.blockers.hasInlineBlocker(app)).toBe(false);
+			expect(runtime.blockers.inlineBlockerOwner(other)).toBe(PRIMARY);
 			expect(cacheManager.inspectCache("turn-end-findings", projB)).toBe(
 				"missing",
 			);
@@ -1549,7 +1573,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 		session?: string,
 	): void {
 		const bytes = fs.readFileSync(file);
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			file,
 			"🔴 STOP",
 			runtime.nextWriteIndex(),
@@ -1610,7 +1634,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 			);
 			expect(refused.block).toBe(true);
 			expect(refused.reason).toContain("session_mismatch");
-			expect(runtime.hasInlineBlocker(app)).toBe(false);
+			expect(runtime.blockers.hasInlineBlocker(app)).toBe(false);
 			expect(cacheManager.inspectCache("turn-end-findings", projA)).toBe(
 				"fresh",
 			);
@@ -1651,7 +1675,9 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 			).toBe(true);
 			// The settled run retired its own blocker only.
 			expect(
-				runtime.getInlineBlockerDiagnostics(app)?.map((d) => d.runnerId),
+				runtime.blockers
+					.getInlineBlockerDiagnostics(app)
+					?.map((d) => d.runnerId),
 			).toEqual(["other-runner"]);
 			expect(cacheManager.inspectCache("turn-end-findings", projA)).toBe(
 				"fresh",
@@ -1684,7 +1710,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 			expect(
 				evaluateGitGuard(runtime, cacheManager, projB, "pi", SECONDARY, COMMIT),
 			).toEqual({ block: false });
-			expect(runtime.hasInlineBlocker(x)).toBe(false);
+			expect(runtime.blockers.hasInlineBlocker(x)).toBe(false);
 			expect(cacheManager.inspectCache("turn-end-findings", projB)).toBe(
 				"missing",
 			);
@@ -1718,7 +1744,7 @@ describe("#5048 a secondary's commit gate persists only its own records", () => 
 				evaluateGitGuard(runtime, cacheManager, projA, "pi", SECONDARY, COMMIT)
 					.block,
 			).toBe(true);
-			expect(runtime.hasInlineBlocker(app)).toBe(false);
+			expect(runtime.blockers.hasInlineBlocker(app)).toBe(false);
 			expect(cacheManager.inspectCache("turn-end-findings", projA)).toBe(
 				"missing",
 			);

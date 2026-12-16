@@ -46,7 +46,7 @@ import { formatDiagnostics } from "./dispatch/utils/format-utils.js";
 
 /**
  * The record fields this gate reads — structural, like `blocker-freshness.ts`
- * and `blocker-past-eof.ts`, so `runtime-coordinator.ts` stays the only owner
+ * and `blocker-past-eof.ts`, so `blocker-ledger.ts` stays the only owner
  * of `InlineBlockerRecord`.
  */
 export interface InlineBlockerPolicyInput {

@@ -151,13 +151,13 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			consumer,
 			"🔴 L1 No exported member 'gitEnv' on './worktree.js'",
 			1,
 			["lsp"],
 		);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 
 		// The out-of-band fix lands in the dependency after the verdict.
 		driftIntoFuture(dep);
@@ -166,7 +166,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		expect(counts.revalidated).toBe(1);
 		expect(counts.kept).toBe(0);
 
-		const entry = runtime.getInlineBlockersSnapshot()[0];
+		const entry = runtime.blockers.getInlineBlockersSnapshot()[0];
 		expect(entry?.stale).toBe(true);
 	});
 
@@ -183,7 +183,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			consumer,
 			"🔴 L1 No exported member 'projectPathFromUrl'",
 			1,
@@ -199,7 +199,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	it("keeps a blocker whose file and imports did not drift", async () => {
@@ -213,14 +213,16 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 real blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 real blocker", 1, [
+			"lsp",
+		]);
 		// Pin the dependency firmly in the past so it cannot read as drifted.
 		pushIntoPast(dep);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	it("demotes when the blocker's own file drifted out-of-band", async () => {
@@ -229,12 +231,12 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		fs.writeFileSync(consumer, "export const y = 1;\n");
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
 		driftIntoFuture(consumer);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	it("counts an already-stale entry once and does not reprocess it", async () => {
@@ -248,7 +250,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
 		driftIntoFuture(dep);
 
 		const first = await sweepInlineBlockerFreshness(runtime, dir);
@@ -259,7 +261,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		const second = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(second.revalidated).toBe(0);
 		expect(second.alreadyStale).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	it("a re-record of the blocker resets the stale flag and baseline", async () => {
@@ -273,20 +275,22 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
 		driftIntoFuture(dep);
 		await sweepInlineBlockerFreshness(runtime, dir);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 
 		// A fresh dispatch re-records the blocker (new verdict, new baseline) and the
 		// dependency is pinned back in the past — the entry is authoritative again.
-		runtime.recordInlineBlockers(consumer, "🔴 blocker v2", 2, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker v2", 2, [
+			"lsp",
+		]);
 		pushIntoPast(dep);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	it("leaves an unstamped (legacy) record untouched", async () => {
@@ -295,12 +299,12 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		fs.writeFileSync(consumer, "export const y = 1;\n");
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
 		driftIntoFuture(consumer);
 		// Strip the timestamp baseline to model a pre-fix/legacy record.
 		const key = path.resolve(consumer);
 		const map = (
-			runtime as unknown as {
+			runtime.blockers as unknown as {
 				_pendingInlineBlockers: {
 					get(p: string): { recordedAtMs?: number } | undefined;
 					set(p: string, v: unknown): void;
@@ -314,7 +318,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// #1631 review F2: on Windows a file's mtime can LEAD the `Date.now()` baseline
@@ -333,8 +337,9 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
-		const recordedAtMs = runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs;
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 blocker", 1, ["lsp"]);
+		const recordedAtMs =
+			runtime.blockers.getInlineBlockersSnapshot()[0]?.recordedAtMs;
 		expect(recordedAtMs).toBeDefined();
 
 		// Simulate the host-clock skew directly rather than depending on real OS
@@ -346,7 +351,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// #1631 review F4: an inline blocker whose recorded `sources` are NOT (all)
@@ -363,7 +368,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 hardcoded secret", 1, [
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 hardcoded secret", 1, [
 			"ast-grep",
 		]);
 		driftIntoFuture(dep);
@@ -371,7 +376,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// A blocker with MIXED sources (some lsp, some not) is provenance the sweep
@@ -388,7 +393,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		);
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(consumer, "🔴 mixed blocker", 1, [
+		runtime.blockers.recordInlineBlockers(consumer, "🔴 mixed blocker", 1, [
 			"lsp",
 			"ast-grep",
 		]);
@@ -397,7 +402,7 @@ describe("blocker freshness sweep — drift demotion (#1631)", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 });
 
@@ -435,12 +440,19 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		summary: string,
 		sources: string[],
 	): void {
-		runtime.recordInlineBlockers(filePath, summary, 1, sources, undefined, {
-			size: fs.statSync(filePath).size,
-			sha256: createHash("sha256")
-				.update(fs.readFileSync(filePath))
-				.digest("hex"),
-		});
+		runtime.blockers.recordInlineBlockers(
+			filePath,
+			summary,
+			1,
+			sources,
+			undefined,
+			{
+				size: fs.statSync(filePath).size,
+				sha256: createHash("sha256")
+					.update(fs.readFileSync(filePath))
+					.digest("hex"),
+			},
+		);
 	}
 
 	/** Record the verdict against `before`, then land a real byte change. */
@@ -473,7 +485,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		const entry = runtime.getInlineBlockersSnapshot()[0];
+		const entry = runtime.blockers.getInlineBlockersSnapshot()[0];
 		expect(entry?.stale).toBe(true);
 		expect(entry?.staleReason).toBe("self-drift");
 	});
@@ -493,7 +505,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	it('demotes an "unknown"-tagged blocker when its own file changed', async () => {
@@ -511,7 +523,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 	});
 
 	// #2982 review round 2, the blocking finding of that round. A same-length
@@ -536,7 +548,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
 		expect(counts.selfUnverifiable).toBe(0);
-		const entry = runtime.getInlineBlockersSnapshot()[0];
+		const entry = runtime.blockers.getInlineBlockersSnapshot()[0];
 		expect(entry?.stale).toBe(true);
 		expect(entry?.staleReason).toBe("self-drift");
 	});
@@ -557,7 +569,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(0);
 		expect(counts.kept).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// The re-arm. This is what lets the axis skip the #1950 cap: a record that
@@ -577,7 +589,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const first = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(first.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 
 		// The edit is reverted: the bytes are the recorded ones again.
 		fs.writeFileSync(target, "const token = 'aaa';\n");
@@ -585,7 +597,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const second = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(second.selfHealed).toBe(1);
-		const entry = runtime.getInlineBlockersSnapshot()[0];
+		const entry = runtime.blockers.getInlineBlockersSnapshot()[0];
 		expect(entry?.stale).toBe(false);
 		expect(entry?.staleReason).toBeUndefined();
 	});
@@ -599,14 +611,16 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const runtime = new RuntimeCoordinator();
 		// No pipeline content baseline: the record has no tier to compare against.
-		runtime.recordInlineBlockers(target, "🔴 blocker", 1, ["ast-grep"]);
+		runtime.blockers.recordInlineBlockers(target, "🔴 blocker", 1, [
+			"ast-grep",
+		]);
 		fs.writeFileSync(target, "export const y = 987654321;\n");
 		driftIntoFuture(target);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.selfUnverifiable).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 		expect(getDegradationSummary()).toEqual(
 			expect.arrayContaining([
 				expect.objectContaining({
@@ -649,7 +663,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 			selfUnverifiable: 1,
 			hashBudgetExhausted: 1,
 		});
-		const stale = runtime
+		const stale = runtime.blockers
 			.getInlineBlockersSnapshot()
 			.filter((entry) => entry.stale)
 			.map((entry) => path.basename(entry.filePath));
@@ -676,7 +690,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		fs.writeFileSync(target, "export const y = 1;\n");
 		const runtime = new RuntimeCoordinator();
 		const content = fs.readFileSync(target);
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			target,
 			"🔴 blocker",
 			1,
@@ -721,7 +735,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		fs.writeFileSync(target, "export const y = 1;\n");
 		const runtime = new RuntimeCoordinator();
 		const content = fs.readFileSync(target);
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			target,
 			"🔴 blocker",
 			1,
@@ -772,7 +786,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	it("leaves a record with no recorded sources untouched on own-file change", async () => {
@@ -781,14 +795,14 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 		fs.writeFileSync(target, "export const y = 1;\n");
 
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(target, "🔴 unknown provenance", 1);
+		runtime.blockers.recordInlineBlockers(target, "🔴 unknown provenance", 1);
 		fs.writeFileSync(target, "export const y = 987654321;\n");
 		driftIntoFuture(target);
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.kept).toBe(1);
 		expect(counts.revalidated).toBe(0);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(false);
 	});
 
 	// SAFETY PIN. Demotion must not open the commit gate. updateGitGuardStatus
@@ -815,7 +829,7 @@ describe("blocker freshness sweep — self-drift on non-LSP provenance", () => {
 
 		const counts = await sweepInlineBlockerFreshness(runtime, dir);
 		expect(counts.revalidated).toBe(1);
-		expect(runtime.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
+		expect(runtime.blockers.getInlineBlockersSnapshot()[0]?.stale).toBe(true);
 
 		runtime.updateGitGuardStatus(false, "");
 		expect(runtime.gitGuardHasBlockers).toBe(true);

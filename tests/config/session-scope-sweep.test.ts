@@ -192,22 +192,16 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_gitGuardMemo: "reset",
 	_gitGuardUnansweredDispatches: "reset",
 	_hasStableSessionId: "reset",
-	_inlineBlockerWriteOrder: "reset",
 	_lifecycleReason:
 		"kept: setSessionLifecycle sets it right after resetForSession at every primary start",
 	_lspReadWarmState: "reset",
 	_mutationReceipts: "reset",
 	_nextCascadeSettleToken:
 		"kept: a monotonic token source; restarting it would let an old settle's token match a new one",
-	_owedAnchors: "reset",
-	_owedRunners: "reset",
-	_ownWritesRunning:
-		"kept: a running writer releases its own count when it ends, and a reset under it would leave the next session's record open to its late bytes (#5998)",
 	_partialApplies:
 		"kept: keyed by one call's own input object, so an entry dies with that call and no session can read another's; a call in flight across a reset still reports what its host edit wrote (#5120)",
 	_pendingCascadeRuns: "reset",
 	_pendingDeferredMutations: "reset",
-	_pendingInlineBlockers: "reset",
 	_pipelineCrashCounts: "reset",
 	_projectRoot: "kept: the project, not the conversation (design A14)",
 	_projectRootBound:
@@ -218,8 +212,6 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_readGuard: "reset",
 	_readWidenings: "reset",
 	_reportedThisTurn: "reset",
-	_resolvedBlockerFilesDropped: "reset",
-	_resolvedBlockerFilesThisTurn: "reset",
 	_scope: "reset",
 	_sessionStartedAt: "reset",
 	_startupScansInFlight: "reset",
@@ -240,9 +232,28 @@ const COORDINATOR_FIELDS: Readonly<Record<string, "reset" | string>> = {
 	_writeOrderTurn:
 		"kept: drawn from the process counter at every beginTurn (#3540 r2, #3611 N3)",
 	_writtenThisTurn: "reset",
+	blockers: "reset",
 	callGraph: "kept: a project graph with its own freshness (design A14)",
 	partialApplyRecords: "reset",
 	wordIndex: "reset",
+};
+
+/**
+ * #5999: the blocker store moved out of `RuntimeCoordinator` into
+ * `BlockerLedger`, which the coordinator clears through `blockers.clear()` at
+ * every `resetForSession`. Item 2.3 holds for its fields too: a field `clear`
+ * stops resetting (or starts) reds, as a coordinator field would.
+ */
+const LEDGER_FIELDS: Readonly<Record<string, "reset" | string>> = {
+	_inlineBlockerWriteOrder: "reset",
+	_owedAnchors: "reset",
+	_owedRunners: "reset",
+	_ownWritesRunning:
+		"kept: a running writer releases its own count when it ends, and a reset under it would leave the next session's record open to its late bytes (#5998)",
+	_pendingInlineBlockers: "reset",
+	_resolvedBlockerFilesDropped: "reset",
+	_resolvedBlockerFilesThisTurn: "reset",
+	ctx: "kept: the owning coordinator's session rule and turn, fixed at construction",
 };
 
 /**
@@ -292,15 +303,20 @@ function liveActivationState(): string[] {
 	].sort();
 }
 
-function liveCoordinatorFields(): Record<string, "reset" | "kept"> {
-	const cls = bodyAfter(
-		stripSource(read("clients/runtime-coordinator.ts")),
-		/export class RuntimeCoordinator\b/,
-	);
-	const reset = bodyAfter(cls, /^\tresetForSession\s*\(/m);
+function liveClassFields(
+	file: string,
+	classOpener: RegExp,
+	resetOpener: RegExp,
+): Record<string, "reset" | "kept"> {
+	const cls = bodyAfter(stripSource(read(file)), classOpener);
+	const reset = bodyAfter(cls, resetOpener);
 	const fields = [
 		...cls.matchAll(
 			/^\t(?:(?:private|public|protected|readonly|static)\s+)*(#?[A-Za-z_$][\w$]*)\s*[:=?!]/gm,
+		),
+		// A constructor parameter property is a field too.
+		...cls.matchAll(
+			/\bconstructor\s*\(\s*(?:private|public|protected)\s+(?:readonly\s+)?([A-Za-z_$][\w$]*)\s*:/g,
 		),
 	].map((match) => match[1]);
 	return Object.fromEntries(
@@ -349,6 +365,7 @@ describe("session-scope ratchet (#3609 S8)", () => {
 		);
 		assertSortedRegistry("ACTIVATION_STATE", Object.keys(ACTIVATION_STATE));
 		assertSortedRegistry("COORDINATOR_FIELDS", Object.keys(COORDINATOR_FIELDS));
+		assertSortedRegistry("LEDGER_FIELDS", Object.keys(LEDGER_FIELDS));
 	});
 
 	it(
@@ -385,31 +402,47 @@ describe("session-scope ratchet (#3609 S8)", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	it("classifies every RuntimeCoordinator field by whether resetForSession resets it (item 2.3)", () => {
-		const live = liveCoordinatorFields();
-		assertNonEmptyScan(
-			"RuntimeCoordinator fields",
-			Object.keys(live).length,
-			53,
-		);
-		const problems = diffNames(
-			"RuntimeCoordinator field",
-			Object.keys(live).sort(),
-			Object.keys(COORDINATOR_FIELDS).sort(),
-		);
-		for (const [field, verdict] of Object.entries(live)) {
-			const pinned = COORDINATOR_FIELDS[field];
-			if (pinned === undefined) continue;
-			const pinnedVerdict = pinned === "reset" ? "reset" : "kept";
-			if (pinnedVerdict !== verdict)
-				problems.push(
-					`${field}: pinned ${pinnedVerdict}, resetForSession has it ${verdict}`,
-				);
-			if (pinnedVerdict === "kept" && pinned.length < 20)
-				problems.push(`${field}: a kept field needs a reason`);
-		}
-		expect(problems).toEqual([]);
-	});
+	it.each([
+		{
+			name: "RuntimeCoordinator",
+			file: "clients/runtime-coordinator.ts",
+			classOpener: /export class RuntimeCoordinator\b/,
+			resetOpener: /^\tresetForSession\s*\(/m,
+			pins: COORDINATOR_FIELDS,
+			floor: 47,
+		},
+		{
+			name: "BlockerLedger",
+			file: "clients/blocker-ledger.ts",
+			classOpener: /export class BlockerLedger\b/,
+			resetOpener: /^\tclear\s*\(/m,
+			pins: LEDGER_FIELDS,
+			floor: 8,
+		},
+	])(
+		"classifies every $name field by whether its session reset resets it (item 2.3)",
+		({ name, file, classOpener, resetOpener, pins, floor }) => {
+			const live = liveClassFields(file, classOpener, resetOpener);
+			assertNonEmptyScan(`${name} fields`, Object.keys(live).length, floor);
+			const problems = diffNames(
+				`${name} field`,
+				Object.keys(live).sort(),
+				Object.keys(pins).sort(),
+			);
+			for (const [field, verdict] of Object.entries(live)) {
+				const pinned = pins[field];
+				if (pinned === undefined) continue;
+				const pinnedVerdict = pinned === "reset" ? "reset" : "kept";
+				if (pinnedVerdict !== verdict)
+					problems.push(
+						`${field}: pinned ${pinnedVerdict}, the reset has it ${verdict}`,
+					);
+				if (pinnedVerdict === "kept" && pinned.length < 20)
+					problems.push(`${field}: a kept field needs a reason`);
+			}
+			expect(problems).toEqual([]);
+		},
+	);
 
 	it("admits no new sidecar writer in a conversation-scoped file (item 2.5)", () => {
 		const problems: string[] = [];

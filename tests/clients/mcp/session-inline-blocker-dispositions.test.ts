@@ -135,7 +135,7 @@ describe("MCP turn-end adapter honors inline-blocker dispositions (#3246)", () =
 			blockingDiagnostic(filePath, 2, "beta is unsafe"),
 		];
 		const bytes = fs.readFileSync(filePath);
-		ctx.runtime.recordInlineBlockers(
+		ctx.runtime.blockers.recordInlineBlockers(
 			filePath,
 			formatDiagnostics(diagnostics, "blocking").trim(),
 			ctx.runtime.nextWriteIndex(),
@@ -180,7 +180,7 @@ describe("MCP turn-end adapter honors inline-blocker dispositions (#3246)", () =
 		const ctx = await getMcpSessionContext();
 		const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 		const bytes = fs.readFileSync(filePath);
-		ctx.runtime.recordInlineBlockers(
+		ctx.runtime.blockers.recordInlineBlockers(
 			filePath,
 			formatDiagnostics([diagnostic], "blocking").trim(),
 			ctx.runtime.nextWriteIndex(),
@@ -224,7 +224,7 @@ describe("MCP turn-end adapter honors inline-blocker dispositions (#3246)", () =
 		const ctx = await getMcpSessionContext();
 		const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 		const bytes = fs.readFileSync(filePath);
-		ctx.runtime.recordInlineBlockers(
+		ctx.runtime.blockers.recordInlineBlockers(
 			filePath,
 			formatDiagnostics([diagnostic], "blocking").trim(),
 			ctx.runtime.nextWriteIndex(),

@@ -17,10 +17,8 @@ import {
 	admitBlockerReplay,
 	BLOCKER_FULL_DELIVERY_CAP,
 } from "../../clients/finding-delivery-gate.js";
-import {
-	MAX_OWED_ANCHORS,
-	RuntimeCoordinator,
-} from "../../clients/runtime-coordinator.js";
+import { MAX_OWED_ANCHORS } from "../../clients/blocker-ledger.js";
+import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -39,7 +37,7 @@ function capped(runtime: RuntimeCoordinator, filePath: string): boolean {
 	return (
 		admitBlockerReplay({
 			surface: "turn-end-replay",
-			fullDeliveries: runtime.peekBlockerFullDeliveryCount(filePath),
+			fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(filePath),
 		}).shown === "collapse"
 	);
 }
@@ -708,7 +706,7 @@ describe("RuntimeCoordinator", () => {
 
 		it("keeps the record, notes nothing resolved, and consumes no write order", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L2",
 				1,
@@ -717,29 +715,29 @@ describe("RuntimeCoordinator", () => {
 				recorded,
 			);
 			expect(
-				runtime.clearInlineBlockers(file, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 					authored: false,
 					sha256: recorded.sha256,
 				}),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 			// Other bytes are not the record's: a later clean write still clears.
 			expect(
-				runtime.clearInlineBlockers(file, 3, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 3, undefined, {
 					authored: false,
 					sha256: "b".repeat(64),
 				}),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 		});
 
 		// The refusal's observability: one ledger entry per file key, counted, so
 		// a script that keeps touching a blocked file does not write a row per run.
 		it("counts repeated refusals on one ledger entry per file, not one per occurrence", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L2",
 				1,
@@ -749,7 +747,7 @@ describe("RuntimeCoordinator", () => {
 			);
 			for (const writeIndex of [2, 3, 4]) {
 				expect(
-					runtime.clearInlineBlockers(file, writeIndex, undefined, {
+					runtime.blockers.clearInlineBlockers(file, writeIndex, undefined, {
 						authored: false,
 						sha256: recorded.sha256,
 					}),
@@ -766,7 +764,7 @@ describe("RuntimeCoordinator", () => {
 				},
 			]);
 			// Nothing is counted when the clear is not refused.
-			runtime.clearInlineBlockers(file, 5, undefined, {
+			runtime.blockers.clearInlineBlockers(file, 5, undefined, {
 				authored: false,
 				sha256: "b".repeat(64),
 			});
@@ -780,19 +778,25 @@ describe("RuntimeCoordinator", () => {
 			// #2982: a dispatch that could not fingerprint the file (unreadable, or
 			// over the baseline cap) records no hash, so nothing can match it.
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(file, "🔴 STOP L2", 1, ["biome"], [2]);
+			runtime.blockers.recordInlineBlockers(
+				file,
+				"🔴 STOP L2",
+				1,
+				["biome"],
+				[2],
+			);
 			expect(
-				runtime.clearInlineBlockers(file, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 					authored: false,
 					sha256: undefined,
 				}),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		});
 
 		it("lets an authored clean of the same bytes clear the record", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L2",
 				1,
@@ -801,12 +805,12 @@ describe("RuntimeCoordinator", () => {
 				recorded,
 			);
 			expect(
-				runtime.clearInlineBlockers(file, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 					authored: true,
 					sha256: recorded.sha256,
 				}),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		});
 
 		// #4484: a blocker is pending until a fresh observation no longer holds
@@ -815,7 +819,7 @@ describe("RuntimeCoordinator", () => {
 		// record cleared and turn end reported a false "Resolved".
 		it("refuses a clear while the clearing run still observes a blocker, whatever its authorship (#4484)", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L2",
 				1,
@@ -828,15 +832,15 @@ describe("RuntimeCoordinator", () => {
 				[3, true],
 			] as const) {
 				expect(
-					runtime.clearInlineBlockers(file, writeIndex, undefined, {
+					runtime.blockers.clearInlineBlockers(file, writeIndex, undefined, {
 						authored,
 						sha256: "b".repeat(64),
 						blocking: 1,
 					}),
 				).toBe(false);
 			}
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 			expect(
 				getDegradationSummary().find((c) => c.kind === "blocker-clear-refused")
 					?.latestReasons,
@@ -850,14 +854,14 @@ describe("RuntimeCoordinator", () => {
 			]);
 			// An observation with nothing left clears and reports it resolved.
 			expect(
-				runtime.clearInlineBlockers(file, 4, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 4, undefined, {
 					authored: false,
 					sha256: "b".repeat(64),
 					blocking: 0,
 				}),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 		});
 	});
 
@@ -893,7 +897,7 @@ describe("RuntimeCoordinator", () => {
 			...(serverId !== undefined && { serverId }),
 		});
 		const record = (runtime: RuntimeCoordinator, diags: Diagnostic[]) =>
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP",
 				1,
@@ -912,7 +916,7 @@ describe("RuntimeCoordinator", () => {
 			const lint = blocker("eslint", "no-debugger");
 			record(runtime, [ts, deno, lint]);
 			expect(
-				runtime.retireUnobservedRunnerBlockers(file, {
+				runtime.blockers.retireUnobservedRunnerBlockers(file, {
 					runnerId: "lsp",
 					observed: [],
 					markedAtMs: 2_000,
@@ -920,8 +924,11 @@ describe("RuntimeCoordinator", () => {
 					unconfirmedServerIds: ["deno"],
 				}),
 			).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics(file)).toEqual([deno, lint]);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.getInlineBlockerDiagnostics(file)).toEqual([
+				deno,
+				lint,
+			]);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 		});
 
 		it("keeps a blocker the run still observes, as its observed copy", () => {
@@ -929,14 +936,16 @@ describe("RuntimeCoordinator", () => {
 			record(runtime, [blocker("lsp", "Cannot find name 'X'.")]);
 			const observed = blocker("lsp", "Cannot  find name 'x'.");
 			expect(
-				runtime.retireUnobservedRunnerBlockers(file, {
+				runtime.blockers.retireUnobservedRunnerBlockers(file, {
 					runnerId: "lsp",
 					observed: [observed],
 					markedAtMs: 2_000,
 					sha256,
 				}),
 			).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics(file)).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockerDiagnostics(file)).toHaveLength(
+				1,
+			);
 		});
 
 		// #4484 round 3 (R3): the run is about the recorded bytes, so the
@@ -946,7 +955,7 @@ describe("RuntimeCoordinator", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime, [blocker("lsp", "Cannot find name 'X'.")]);
 			expect(
-				runtime.retireUnobservedRunnerBlockers(file, {
+				runtime.blockers.retireUnobservedRunnerBlockers(file, {
 					runnerId: "lsp",
 					observed: [{ ...blocker("lsp", "Cannot find name 'X'."), line: 7 }],
 					markedAtMs: 2_000,
@@ -964,29 +973,29 @@ describe("RuntimeCoordinator", () => {
 				{ markedAtMs: 999, sha256 },
 			]) {
 				expect(
-					runtime.retireUnobservedRunnerBlockers(file, {
+					runtime.blockers.retireUnobservedRunnerBlockers(file, {
 						runnerId: "lsp",
 						observed: [],
 						...run,
 					}),
 				).toBe(0);
 			}
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		});
 
 		it("deletes an emptied record and notes the file resolved", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime, [blocker("lsp", "Cannot find name 'X'.")]);
 			expect(
-				runtime.retireUnobservedRunnerBlockers(file, {
+				runtime.blockers.retireUnobservedRunnerBlockers(file, {
 					runnerId: "lsp",
 					observed: [],
 					markedAtMs: 1_000,
 					sha256,
 				}),
 			).toBe(1);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 		});
 	});
 
@@ -1004,31 +1013,31 @@ describe("RuntimeCoordinator", () => {
 
 		it("keeps the anchor on the file's record, under any spelling of its path", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers("/p/src/a.ts", "blocker A");
-			runtime.setAnalysisAnchor("/p/src/../src/a.ts", anchor);
-			expect(runtime.getAnalysisAnchor("/p/src/a.ts")).toBe(anchor);
+			runtime.blockers.recordInlineBlockers("/p/src/a.ts", "blocker A");
+			runtime.blockers.setAnalysisAnchor("/p/src/../src/a.ts", anchor);
+			expect(runtime.blockers.getAnalysisAnchor("/p/src/a.ts")).toBe(anchor);
 		});
 
 		it("keeps a record's anchor however many other files take anchors", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers("/p/a.ts", "blocker A");
-			runtime.setAnalysisAnchor("/p/a.ts", anchor);
+			runtime.blockers.recordInlineBlockers("/p/a.ts", "blocker A");
+			runtime.blockers.setAnalysisAnchor("/p/a.ts", anchor);
 			for (let i = 0; i < 300; i += 1)
-				runtime.setAnalysisAnchor(`/p/other-${i}.ts`, {
+				runtime.blockers.setAnalysisAnchor(`/p/other-${i}.ts`, {
 					lineHashes: Uint32Array.of(i),
 					owedRanges: new Map(),
 				});
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toBe(anchor);
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toBe(anchor);
 		});
 
 		// Round 5 (K2, verify probe P23): only the runner id stayed, so the
 		// next write owed it the whole file. The owed lines' texts stay.
 		it("drops the hashes with the record and keeps the owed line texts", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers("/p/a.ts", "blocker A");
-			runtime.setAnalysisAnchor("/p/a.ts", anchor);
-			runtime.clearInlineBlockers("/p/a.ts");
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toEqual({
+			runtime.blockers.recordInlineBlockers("/p/a.ts", "blocker A");
+			runtime.blockers.setAnalysisAnchor("/p/a.ts", anchor);
+			runtime.blockers.clearInlineBlockers("/p/a.ts");
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toEqual({
 				lineHashes: undefined,
 				owedRanges: new Map(),
 				owedContent: new Map([["ast-grep-napi", Uint32Array.of(2)]]),
@@ -1040,20 +1049,20 @@ describe("RuntimeCoordinator", () => {
 		// file falls back to owed line texts, never the whole file.
 		it("keeps a record-less file's whole anchor while a runner owes lines, then its owed texts", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.setAnalysisAnchor("/p/a.ts", anchor);
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toBe(anchor);
+			runtime.blockers.setAnalysisAnchor("/p/a.ts", anchor);
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toBe(anchor);
 			for (let i = 0; i < MAX_OWED_ANCHORS; i += 1)
-				runtime.setAnalysisAnchor(`/p/other-${i}.ts`, anchor);
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toEqual({
+				runtime.blockers.setAnalysisAnchor(`/p/other-${i}.ts`, anchor);
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toEqual({
 				lineHashes: undefined,
 				owedRanges: new Map(),
 				owedContent: new Map([["ast-grep-napi", Uint32Array.of(2)]]),
 			});
-			runtime.setAnalysisAnchor("/p/a.ts", {
+			runtime.blockers.setAnalysisAnchor("/p/a.ts", {
 				lineHashes: Uint32Array.of(1),
 				owedRanges: new Map(),
 			});
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toBeUndefined();
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toBeUndefined();
 		});
 
 		// Round 5 (K3, verify probe P25): a carry moved a blocker's line but kept
@@ -1073,12 +1082,12 @@ describe("RuntimeCoordinator", () => {
 				rule: "ts:2304",
 			};
 			expect(
-				runtime.recordDeferredInlineBlockers("/p/a.ts", [carried], {
+				runtime.blockers.recordDeferredInlineBlockers("/p/a.ts", [carried], {
 					recordedAtMs: 1,
 				}),
 			).toBe(1);
 			expect(
-				runtime.recordDeferredInlineBlockers(
+				runtime.blockers.recordDeferredInlineBlockers(
 					"/p/a.ts",
 					[
 						{ ...carried, id: "lsp:2304:4" },
@@ -1087,17 +1096,19 @@ describe("RuntimeCoordinator", () => {
 					{ recordedAtMs: 2 },
 				),
 			).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics("/p/a.ts")).toHaveLength(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics("/p/a.ts"),
+			).toHaveLength(2);
 		});
 
 		it("drops every anchor and owing runner at a session reset", () => {
 			const runtime = new RuntimeCoordinator();
-			runtime.recordInlineBlockers("/p/a.ts", "blocker A");
-			runtime.setAnalysisAnchor("/p/a.ts", anchor);
-			runtime.setAnalysisAnchor("/p/b.ts", anchor);
+			runtime.blockers.recordInlineBlockers("/p/a.ts", "blocker A");
+			runtime.blockers.setAnalysisAnchor("/p/a.ts", anchor);
+			runtime.blockers.setAnalysisAnchor("/p/b.ts", anchor);
 			runtime.resetForSession();
-			expect(runtime.getAnalysisAnchor("/p/a.ts")).toBeUndefined();
-			expect(runtime.getAnalysisAnchor("/p/b.ts")).toBeUndefined();
+			expect(runtime.blockers.getAnalysisAnchor("/p/a.ts")).toBeUndefined();
+			expect(runtime.blockers.getAnalysisAnchor("/p/b.ts")).toBeUndefined();
 		});
 	});
 
@@ -1110,11 +1121,11 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "stale.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "blocker A");
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				runtime.blockers.recordInlineBlockers(file, "blocker A");
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 
 				rmSync(file);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1130,11 +1141,11 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "MyCase.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "blocker A");
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				runtime.blockers.recordInlineBlockers(file, "blocker A");
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 
 				rmSync(file);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1146,9 +1157,9 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "stays.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "blocker A");
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
-				expect(runtime.getInlineBlockersSnapshot()[0].summary).toBe(
+				runtime.blockers.recordInlineBlockers(file, "blocker A");
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()[0].summary).toBe(
 					"blocker A",
 				);
 			} finally {
@@ -1171,17 +1182,21 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(testFile, "import './provider.ts';\n");
 			writeFileSync(provider, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(testFile, "🔴 STOP L320", 1, ["lsp"]);
+				runtime.blockers.recordInlineBlockers(testFile, "🔴 STOP L320", 1, [
+					"lsp",
+				]);
 				// The fix: the PROVIDER re-dispatches clean. Its own entry clears…
-				runtime.clearInlineBlockers(provider);
+				runtime.blockers.clearInlineBlockers(provider);
 				// …and the test file's stale verdict is still there, by design.
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 
 				// A fresh, confirmed-clean view of the test file must retire it.
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(testFile, 2, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(testFile, 2, [
+						"lsp",
+					]),
 				).toBe(true);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1196,18 +1211,26 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "app.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "🔴 STOP cors-wildcard", 1, [
-					"ast-grep",
-				]);
+				runtime.blockers.recordInlineBlockers(
+					file,
+					"🔴 STOP cors-wildcard",
+					1,
+					["ast-grep"],
+				);
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 2, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 2, [
+						"lsp",
+					]),
 				).toBe(false);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 
 				// Partial coverage is not coverage.
-				runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp", "eslint"]);
+				runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, [
+					"lsp",
+					"eslint",
+				]);
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 2, [
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 2, [
 						"lsp",
 						"ast-grep",
 					]),
@@ -1215,12 +1238,12 @@ describe("RuntimeCoordinator", () => {
 
 				// Full coverage does retire.
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 2, [
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 2, [
 						"lsp",
 						"eslint",
 					]),
 				).toBe(true);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1234,11 +1257,13 @@ describe("RuntimeCoordinator", () => {
 			try {
 				// No sources recorded — "we don't know what raised this" must not
 				// resolve to "an LSP check can clear it".
-				runtime.recordInlineBlockers(file, "🔴 STOP", 1);
+				runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1);
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 2, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 2, [
+						"lsp",
+					]),
 				).toBe(false);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1252,21 +1277,27 @@ describe("RuntimeCoordinator", () => {
 			try {
 				// A clean check that STARTED at token 4 settles after a dispatch at
 				// token 7 found real blockers. The slow old answer must lose.
-				runtime.recordInlineBlockers(file, "🔴 STOP", 7, ["lsp"]);
+				runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 7, ["lsp"]);
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 4, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 4, [
+						"lsp",
+					]),
 				).toBe(false);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 				// Equal tokens are the same observation, not a newer one.
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 7, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 7, [
+						"lsp",
+					]),
 				).toBe(false);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 				// Strictly newer retires.
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 8, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 8, [
+						"lsp",
+					]),
 				).toBe(true);
-				expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+				expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			} finally {
 				rmSync(dir, { recursive: true, force: true });
 			}
@@ -1275,7 +1306,7 @@ describe("RuntimeCoordinator", () => {
 		it("reports no retire for a path that has no blocker", () => {
 			const runtime = new RuntimeCoordinator();
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
 					path.resolve("never/recorded.ts"),
 					9,
 				),
@@ -1290,12 +1321,14 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "gated.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
+				runtime.blockers.recordInlineBlockers(file, "🔴 STOP", 1, ["lsp"]);
 				runtime.updateGitGuardStatus(false, "");
 				expect(runtime.gitGuardHasBlockers).toBe(true);
 
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 2, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 2, [
+						"lsp",
+					]),
 				).toBe(true);
 				runtime.updateGitGuardStatus(false, "");
 				expect(runtime.gitGuardHasBlockers).toBe(false);
@@ -1318,20 +1351,26 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(file, "export const x = 1;\n");
 			writeFileSync(other, "export const y = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "🔴 STOP gated", 1, ["lsp"]);
+				runtime.blockers.recordInlineBlockers(file, "🔴 STOP gated", 1, [
+					"lsp",
+				]);
 				runtime.updateGitGuardStatus(true, "🔴 STOP gated", file);
-				runtime.recordInlineBlockers(other, "🔴 STOP other", 2, ["lsp"]);
+				runtime.blockers.recordInlineBlockers(other, "🔴 STOP other", 2, [
+					"lsp",
+				]);
 				expect(runtime.gitGuardStatus().summary).toBe("🔴 STOP gated");
 
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(file, 3, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(file, 3, [
+						"lsp",
+					]),
 				).toBe(true);
 				// No `updateGitGuardStatus` here: that is the point.
 				expect(runtime.gitGuardStatus()).toMatchObject({
 					hasBlockers: true,
 					summary: "🔴 STOP other",
 				});
-				runtime.clearInlineBlockers(other, 4);
+				runtime.blockers.clearInlineBlockers(other, 4);
 				expect(runtime.gitGuardHasBlockers).toBe(false);
 				// A verdict about no file (a command's own) still counts on its own.
 				runtime.updateGitGuardStatus(true, "🔴 STOP command");
@@ -1347,7 +1386,7 @@ describe("RuntimeCoordinator", () => {
 			const file = path.join(dir, "stale.ts");
 			writeFileSync(file, "export const x = 1;\n");
 			try {
-				runtime.recordInlineBlockers(file, "blocker A");
+				runtime.blockers.recordInlineBlockers(file, "blocker A");
 				runtime.updateGitGuardStatus(false, "");
 				expect(runtime.gitGuardHasBlockers).toBe(true);
 
@@ -1379,7 +1418,7 @@ describe("RuntimeCoordinator", () => {
 			runtime: RuntimeCoordinator,
 			contentBaseline?: { size: number; sha256: string },
 		) =>
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L1",
 				1,
@@ -1403,7 +1442,7 @@ describe("RuntimeCoordinator", () => {
 			runnerId: "biome",
 		});
 		const retire = (runtime: RuntimeCoordinator) =>
-			runtime
+			runtime.blockers
 				.retireInlineBlockersChangedOnDisk({ sessionId: undefined })
 				.retired.map((retired) => retired.filePath);
 		beforeEach(() => {
@@ -1423,7 +1462,7 @@ describe("RuntimeCoordinator", () => {
 			const runtime = new RuntimeCoordinator();
 			record(runtime);
 			expect(retire(runtime)).toEqual([]);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 		});
 
 		// Recurrence: the reported defect, for a record with no content baseline
@@ -1434,7 +1473,7 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(file, "export const fixed = 1;\n");
 			setMtime(t0 + 2_000);
 			expect(retire(runtime)).toEqual([file]);
-			expect(runtime.hasInlineBlocker(file)).toBe(false);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(false);
 		});
 
 		// Recurrence: an aborted write or a revert puts back the very bytes the
@@ -1444,7 +1483,7 @@ describe("RuntimeCoordinator", () => {
 			record(runtime, baseline(BYTES));
 			setMtime(t0 + 2_000);
 			expect(retire(runtime)).toEqual([]);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 			// Other bytes of the same length are a change.
 			writeFileSync(file, "debuggor;\n");
 			setMtime(t0 + 3_000);
@@ -1460,7 +1499,7 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(file, "debugger; // still blocked\n");
 			setMtime(t0 + 2_000);
 			const refuse = (readAtMs: number) =>
-				runtime.clearInlineBlockers(file, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 					authored: false,
 					...baseline("debugger; // still blocked\n"),
 					blocking: 1,
@@ -1470,11 +1509,11 @@ describe("RuntimeCoordinator", () => {
 			expect(refuse(t0 + 5_000)).toBe(false);
 			expect(refuse(t0 + 1)).toBe(false);
 			// #5998: the later read re-armed the record; the earlier one moved nothing.
-			expect(runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs).toBe(
-				t0 + 5_000,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.recordedAtMs,
+			).toBe(t0 + 5_000);
 			expect(retire(runtime)).toEqual([]);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 		});
 
 		// RECURRENCE GUARDED: D1 of #5999 (S4). The commit gate retired a record
@@ -1488,17 +1527,17 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(file, "export const fixed = 1;\n");
 			setMtime(t0 + 2_000);
 			const gate = (inScope: (filePath: string) => boolean) =>
-				runtime.retireInlineBlockersChangedOnDisk({
+				runtime.blockers.retireInlineBlockersChangedOnDisk({
 					sessionId: undefined,
 					gate: { inScope },
 				});
 			expect(gate(() => false)).toEqual({ retired: [], refused: [] });
 			expect(gate(() => true)).toEqual({ retired: [], refused: [file] });
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 			const second = gate(() => true);
 			expect(second.refused).toEqual([]);
 			expect(second.retired.map((retired) => retired.filePath)).toEqual([file]);
-			expect(runtime.hasInlineBlocker(file)).toBe(false);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(false);
 		});
 
 		// Recurrence: PR #5948 review F1. The refused clear moved the read stamp
@@ -1511,7 +1550,7 @@ describe("RuntimeCoordinator", () => {
 			writeFileSync(file, v2);
 			setMtime(t0 + 2_000);
 			expect(
-				runtime.clearInlineBlockers(file, 2, undefined, {
+				runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 					authored: false,
 					sha256: baseline(v2).sha256,
 					size: baseline(v2).size,
@@ -1522,7 +1561,7 @@ describe("RuntimeCoordinator", () => {
 			).toBe(false);
 			setMtime(t0 + 9_000);
 			expect(retire(runtime)).toEqual([]);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 			// Bytes neither read held are a change.
 			writeFileSync(file, "export const fixed = 1;\n");
 			setMtime(t0 + 12_000);
@@ -1546,7 +1585,7 @@ describe("RuntimeCoordinator", () => {
 				rule: "biome:noDebugger",
 				runnerId: "biome",
 			};
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP L1",
 				1,
@@ -1559,7 +1598,7 @@ describe("RuntimeCoordinator", () => {
 			);
 			const v2 = "// moved down\ndebugger;\n";
 			writeFileSync(file, v2);
-			runtime.clearInlineBlockers(file, 2, undefined, {
+			runtime.blockers.clearInlineBlockers(file, 2, undefined, {
 				authored: false,
 				sha256: baseline(v2).sha256,
 				size: baseline(v2).size,
@@ -1570,15 +1609,17 @@ describe("RuntimeCoordinator", () => {
 			// about the new bytes, which finds the blocker one line down, is not
 			// about the record's bytes and retires nothing.
 			expect(
-				runtime.retireUnobservedRunnerBlockers(file, {
+				runtime.blockers.retireUnobservedRunnerBlockers(file, {
 					runnerId: "biome",
 					observed: [{ ...held, line: 2 }],
 					markedAtMs: t0 + 6_000,
 					sha256: baseline(v2).sha256,
 				}),
 			).toBe(0);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.recordedAtMs).toBe(t0);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.recordedAtMs,
+			).toBe(t0);
 		});
 	});
 
@@ -1604,7 +1645,7 @@ describe("RuntimeCoordinator", () => {
 			filePath: string,
 			sessionId: string | undefined,
 		) =>
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				"🔴 STOP",
 				1,
@@ -1632,16 +1673,16 @@ describe("RuntimeCoordinator", () => {
 			const runtime = twoSessions();
 			expect({
 				primary: files(
-					runtime.getInlineBlockersSnapshot({ sessionId: PRIMARY }),
+					runtime.blockers.getInlineBlockersSnapshot({ sessionId: PRIMARY }),
 				),
 				subagent: files(
-					runtime.getInlineBlockersSnapshot({ sessionId: SUBAGENT }),
+					runtime.blockers.getInlineBlockersSnapshot({ sessionId: SUBAGENT }),
 				),
 				// A turn with no session id of its own is the coordinator's.
 				unnamed: files(
-					runtime.getInlineBlockersSnapshot({ sessionId: undefined }),
+					runtime.blockers.getInlineBlockersSnapshot({ sessionId: undefined }),
 				),
-				gate: files(runtime.getInlineBlockersSnapshot()).sort(),
+				gate: files(runtime.blockers.getInlineBlockersSnapshot()).sort(),
 			}).toEqual({
 				primary: [primaryFile],
 				subagent: [subagentFile],
@@ -1669,13 +1710,13 @@ describe("RuntimeCoordinator", () => {
 				runnerId: "slow-runner",
 			};
 			const analysed = { recordedAtMs: Date.now() };
-			runtime.recordDeferredInlineBlockers(
+			runtime.blockers.recordDeferredInlineBlockers(
 				subagentFile,
 				[blocking],
 				analysed,
 				SUBAGENT,
 			);
-			runtime.recordDeferredInlineBlockers(
+			runtime.blockers.recordDeferredInlineBlockers(
 				primaryFile,
 				[{ ...blocking, filePath: primaryFile }],
 				analysed,
@@ -1683,10 +1724,10 @@ describe("RuntimeCoordinator", () => {
 			);
 			expect({
 				primary: files(
-					runtime.getInlineBlockersSnapshot({ sessionId: PRIMARY }),
+					runtime.blockers.getInlineBlockersSnapshot({ sessionId: PRIMARY }),
 				),
 				subagent: files(
-					runtime.getInlineBlockersSnapshot({ sessionId: SUBAGENT }),
+					runtime.blockers.getInlineBlockersSnapshot({ sessionId: SUBAGENT }),
 				),
 			}).toEqual({ primary: [primaryFile], subagent: [subagentFile] });
 		});
@@ -1696,12 +1737,14 @@ describe("RuntimeCoordinator", () => {
 			// judged; run over every record, the subagent's empty pass cleared
 			// the primary's suppression and reopened its commit gate latch.
 			const runtime = twoSessions();
-			runtime.applyInlineBlockerPolicyVerdicts([primaryFile], {
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([primaryFile], {
 				sessionId: PRIMARY,
 			});
-			runtime.applyInlineBlockerPolicyVerdicts([], { sessionId: SUBAGENT });
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([], {
+				sessionId: SUBAGENT,
+			});
 			const verdicts = Object.fromEntries(
-				runtime
+				runtime.blockers
 					.getInlineBlockersSnapshot()
 					.map((entry) => [entry.filePath, entry.policySuppressed ?? false]),
 			);
@@ -1715,15 +1758,15 @@ describe("RuntimeCoordinator", () => {
 			// RECURRENCE GUARDED: the Resolved note is the same store's; the
 			// primary's turn end consumed the subagent's note.
 			const runtime = twoSessions();
-			expect(runtime.clearInlineBlockers(subagentFile, 2)).toBe(true);
+			expect(runtime.blockers.clearInlineBlockers(subagentFile, 2)).toBe(true);
 			expect(
-				runtime.consumeResolvedBlockerFiles(() => false, {
+				runtime.blockers.consumeResolvedBlockerFiles(() => false, {
 					sessionId: PRIMARY,
 				}).files,
 			).toEqual([]);
 			expect(
 				files(
-					runtime.consumeResolvedBlockerFiles(() => false, {
+					runtime.blockers.consumeResolvedBlockerFiles(() => false, {
 						sessionId: SUBAGENT,
 					}).files,
 				),
@@ -1752,7 +1795,7 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 	): string => {
 		const filePath = path.join(dir, name);
 		writeFileSync(filePath, "alpha();\n");
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			filePath,
 			"blocker",
 			undefined,
@@ -1770,7 +1813,11 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 		times: number,
 	): void => {
 		for (let i = 0; i < times; i++)
-			runtime.recordBlockerDelivery(filePath, "full", path.basename(filePath));
+			runtime.blockers.recordBlockerDelivery(
+				filePath,
+				"full",
+				path.basename(filePath),
+			);
 	};
 	const capRows = (): number =>
 		getDegradationSummary().find(
@@ -1807,7 +1854,7 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 		expect(capped(runtime, first)).toBe(true);
 		expect(capped(runtime, second)).toBe(false);
 		deliver(runtime, second, 2);
-		runtime.clearInlineBlockers(second);
+		runtime.blockers.clearInlineBlockers(second);
 		expect(capped(runtime, first)).toBe(true);
 		// A cleared blocker has no record left to count against: a no-op.
 		deliver(runtime, second, 1);
@@ -1831,15 +1878,19 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 		const runtime = new RuntimeCoordinator();
 		const filePath = raise(runtime, "a.ts");
 		deliver(runtime, filePath, 3);
-		runtime.recordBlockerDelivery(filePath, "collapsed", "a.ts");
+		runtime.blockers.recordBlockerDelivery(filePath, "collapsed", "a.ts");
 		expect(capped(runtime, filePath)).toBe(true);
-		runtime.recordDeferredInlineBlockers(filePath, [blocking(filePath, 2)], {
-			recordedAtMs: 2,
-		});
+		runtime.blockers.recordDeferredInlineBlockers(
+			filePath,
+			[blocking(filePath, 2)],
+			{
+				recordedAtMs: 2,
+			},
+		);
 		expect(capped(runtime, filePath)).toBe(false);
 		// The row flag restarts with it: the next cap writes its own row.
 		deliver(runtime, filePath, 3);
-		runtime.recordBlockerDelivery(filePath, "collapsed", "a.ts");
+		runtime.blockers.recordBlockerDelivery(filePath, "collapsed", "a.ts");
 		expect(capRows()).toBe(2);
 	});
 
@@ -1853,11 +1904,11 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 		deliver(runtime, filePath, 3);
 		expect(capRows()).toBe(0);
 		for (let i = 0; i < 4; i++)
-			runtime.recordBlockerDelivery(filePath, "collapsed", "a.ts");
+			runtime.blockers.recordBlockerDelivery(filePath, "collapsed", "a.ts");
 		expect(capRows()).toBe(1);
 		// Another blocker's own cap is its own row, whoever else is present.
 		deliver(runtime, other, 3);
-		runtime.recordBlockerDelivery(other, "collapsed", "b.ts");
+		runtime.blockers.recordBlockerDelivery(other, "collapsed", "b.ts");
 		expect(capRows()).toBe(2);
 	});
 
@@ -1868,7 +1919,9 @@ describe("RuntimeCoordinator per-blocker delivery cap (#5532)", () => {
 		const runtime = new RuntimeCoordinator();
 		const filePath = raise(runtime, "a.ts");
 		deliver(runtime, filePath, 3);
-		expect(runtime.markInlineBlockerStale(filePath)).toBe(true);
-		expect(runtime.peekInlineBlockerStaleDeliveryCount(filePath)).toBe(0);
+		expect(runtime.blockers.markInlineBlockerStale(filePath)).toBe(true);
+		expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(filePath)).toBe(
+			0,
+		);
 	});
 });

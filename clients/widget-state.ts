@@ -264,7 +264,7 @@ export interface WidgetDiagnostic {
 	 * `InlineBlockerRecord` does. The cited file is the only thing that can
 	 * retire it, so it is stamped here (`normalizeDiagnostics`, from the raw row's
 	 * `filePath`, through the gate's own `isCrossFileBlocker`) and read back by
-	 * {@link retireWidgetCitedRows}, which `RuntimeCoordinator.retireForeignRows`
+	 * {@link retireWidgetCitedRows}, which `BlockerLedger.retireForeignRows`
 	 * calls beside the gate's retire.
 	 *
 	 * Absent on a row that cites no other file, and on every row persisted by an
@@ -2489,7 +2489,7 @@ export function incrementWidgetDependencyDriftDelivery(
  * `filePath` once its delivery cap is reached — by HIDING it from the
  * footer, not by dropping it.
  *
- * `RuntimeCoordinator.retireDemotedDriftBlocker` can delete its
+ * `BlockerLedger.retireDemotedDriftBlocker` can delete its
  * whole `_pendingInlineBlockers` record because that store backs exactly one
  * surface (the turn-end advisory text). This store does not: `allDiagnostics`
  * is also what `getFileDiagnosticSummaries` serves to `lens_diagnostics

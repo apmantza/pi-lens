@@ -487,9 +487,9 @@ describe("git-guard", () => {
 			const file = path.join(env.tmpDir, "a.ts");
 			fs.writeFileSync(file, "const x = 1;\n");
 			const summary = productionSummary(file, ["alpha is unsafe"]);
-			runtime.recordInlineBlockers(file, summary);
+			runtime.blockers.recordInlineBlockers(file, summary);
 			runtime.updateGitGuardStatus(true, summary);
-			runtime.clearInlineBlockers(path.join(env.tmpDir, "b.ts"));
+			runtime.blockers.clearInlineBlockers(path.join(env.tmpDir, "b.ts"));
 			runtime.updateGitGuardStatus(false, "clean B");
 			expect(runtime.gitGuardHasBlockers).toBe(true);
 		} finally {
@@ -595,11 +595,11 @@ describe("git-guard", () => {
 				"alpha is unsafe",
 				"beta is unsafe",
 			]);
-			runtime.recordInlineBlockers(file, summary);
+			runtime.blockers.recordInlineBlockers(file, summary);
 			runtime.updateGitGuardStatus(true, summary);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 
-			runtime.clearInlineBlockers(file);
+			runtime.blockers.clearInlineBlockers(file);
 			runtime.updateGitGuardStatus(false, "clean");
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 
@@ -627,7 +627,7 @@ describe("git-guard", () => {
 			runtime.setTelemetryIdentity({ sessionId: "session-A" });
 			const cache = new CacheManager(false);
 			const summary = productionSummary(file, ["alpha is unsafe"]);
-			runtime.recordInlineBlockers(file, summary, 1, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(file, summary, 1, ["lsp"]);
 			// The write's own verdict names its file, as `publishInlineVerdict`'s does.
 			runtime.updateGitGuardStatus(true, summary, file);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
@@ -663,13 +663,13 @@ describe("git-guard", () => {
 			runtime.projectRoot = env.tmpDir;
 			runtime.setTelemetryIdentity({ sessionId: "session-A" });
 			const cache = new CacheManager(false);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				files[0],
 				productionSummary(files[0], ["alpha is unsafe"]),
 				1,
 				["lsp"],
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				files[1],
 				productionSummary(files[1], ["beta is unsafe"]),
 				1,
@@ -708,7 +708,7 @@ describe("git-guard", () => {
 			runtime.projectRoot = env.tmpDir;
 			runtime.setTelemetryIdentity({ sessionId: "session-A" });
 			const cache = new CacheManager(false);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				productionSummary(file, ["cors-wildcard: origin is unbounded"]),
 				1,
@@ -770,7 +770,7 @@ describe("git-guard", () => {
 					rule: "no-eval",
 				},
 			];
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				formatDiagnostics(diagnostics, "blocking").trim(),
 				1,
@@ -796,7 +796,7 @@ describe("git-guard", () => {
 			).toBe(true);
 			// The lsp row is retired, the oxlint row is not, and the gate still
 			// refuses the commit for it.
-			const narrowed = runtime.getInlineBlockersSnapshot();
+			const narrowed = runtime.blockers.getInlineBlockersSnapshot();
 			expect(narrowed).toHaveLength(1);
 			expect(narrowed[0]?.sources).toEqual(["oxlint"]);
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
@@ -813,7 +813,7 @@ describe("git-guard", () => {
 					lensGuardEnabled: true,
 				}),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(false);
 		} finally {
 			env.cleanup();
@@ -829,18 +829,18 @@ describe("git-guard", () => {
 			runtime.projectRoot = env.tmpDir;
 			runtime.setTelemetryIdentity({ sessionId: "session-A" });
 			const cache = new CacheManager(false);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				files[0],
 				productionSummary(files[0], ["alpha is unsafe"]),
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				files[1],
 				productionSummary(files[1], ["beta is unsafe"]),
 			);
 			runtime.updateGitGuardStatus(true, "blockers");
 			syncGitGuardRecord(runtime, cache, env.tmpDir, files[0]);
 
-			runtime.clearInlineBlockers(files[0]);
+			runtime.blockers.clearInlineBlockers(files[0]);
 			runtime.updateGitGuardStatus(false, "clean A");
 			syncGitGuardRecord(runtime, cache, env.tmpDir, files[0]);
 
@@ -961,20 +961,20 @@ describe("git-guard", () => {
 			expect(summary.split("\n").length).toBeGreaterThan(1);
 
 			// Edit 1: the dispatch raises the blockers.
-			runtime.recordInlineBlockers(file, summary, 1, ["ast-grep"]);
+			runtime.blockers.recordInlineBlockers(file, summary, 1, ["ast-grep"]);
 			runtime.updateGitGuardStatus(true, summary);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 			expect(evaluateGitGuard(runtime, cache, env.tmpDir).block).toBe(true);
 
 			// Edit 2: the same file, still blocking. This is the sync that read its
 			// own record back and poisoned the session.
-			runtime.recordInlineBlockers(file, summary, 2, ["ast-grep"]);
+			runtime.blockers.recordInlineBlockers(file, summary, 2, ["ast-grep"]);
 			runtime.updateGitGuardStatus(true, summary);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 			expect(runtime.gitGuardCacheUnknownFor()).toBeUndefined();
 
 			// Edit 3: the agent FIXED it — a clean dispatch, no marks involved.
-			runtime.clearInlineBlockers(file);
+			runtime.blockers.clearInlineBlockers(file);
 			runtime.updateGitGuardStatus(false, "");
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 
@@ -1013,11 +1013,11 @@ describe("git-guard", () => {
 				"blocking",
 			).trim();
 			expect(summary).toContain("\n  \n");
-			runtime.recordInlineBlockers(file, summary, 1, ["ast-grep"]);
+			runtime.blockers.recordInlineBlockers(file, summary, 1, ["ast-grep"]);
 			runtime.updateGitGuardStatus(true, summary);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 
-			runtime.clearInlineBlockers(file);
+			runtime.blockers.clearInlineBlockers(file);
 			runtime.updateGitGuardStatus(false, "");
 			syncGitGuardRecord(runtime, cache, env.tmpDir, file);
 
@@ -2284,7 +2284,7 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 				[
 					"a blocker write rewrites the record",
 					(runtime, cache) => {
-						runtime.recordInlineBlockers(
+						runtime.blockers.recordInlineBlockers(
 							edited,
 							productionSummary(edited, ["unsafe"]),
 							1,
@@ -2294,7 +2294,7 @@ describe("#4725 r2: a writer never takes another session's record", () => {
 						// held there refuses before the latch. This cell is about the
 						// persisted write; the row leaves the store as a later clean
 						// write's would, and the record keeps it.
-						runtime.clearInlineBlockers(edited);
+						runtime.blockers.clearInlineBlockers(edited);
 					},
 				],
 				[
@@ -2613,13 +2613,13 @@ function foreignRecord(
 /** A blocker in `file` in this session's map, as a blocking write records it. */
 function ownBlocker(runtime: RuntimeCoordinator, file: string): void {
 	const summary = productionSummary(file, ["own issue is unsafe"]);
-	runtime.recordInlineBlockers(file, summary);
+	runtime.blockers.recordInlineBlockers(file, summary);
 	runtime.updateGitGuardStatus(true, summary);
 }
 
 /** This session's own fix of `file`: the map entry goes, the latch follows. */
 function ownFix(runtime: RuntimeCoordinator, file: string): void {
-	runtime.clearInlineBlockers(file);
+	runtime.blockers.clearInlineBlockers(file);
 	runtime.updateGitGuardStatus(false, "");
 }
 
@@ -4130,11 +4130,11 @@ describe("#4921: a turn end's own partition is its turn session's", () => {
 			const runtime = sessionA(env.tmpDir);
 			const cache = new CacheManager(false);
 			const mineSummary = productionSummary(mine, ["primary blocker"]);
-			runtime.recordInlineBlockers(mine, mineSummary);
+			runtime.blockers.recordInlineBlockers(mine, mineSummary);
 			runtime.updateGitGuardStatus(true, mineSummary);
 			syncGitGuardRecord(runtime, cache, env.tmpDir, mine);
 			const theirsSummary = productionSummary(theirs, ["subagent blocker"]);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				theirs,
 				theirsSummary,
 				undefined,
@@ -4179,7 +4179,7 @@ describe("#4921: a turn end's own partition is its turn session's", () => {
 			const runtime = sessionA(env.tmpDir);
 			const cache = new CacheManager(false);
 			const summary = productionSummary(theirs, ["subagent blocker"]);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				theirs,
 				summary,
 				undefined,

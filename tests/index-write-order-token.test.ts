@@ -90,42 +90,51 @@ describe("#3540: index.ts reserves diagnostics-tool tokens turn first", () => {
 	function recordTurnOneBlocker(): void {
 		runtime.beginTurn();
 		for (let write = 0; write < 3; write += 1) runtime.nextWriteIndex();
-		runtime.recordInlineBlockers(file, "STOP turn 1", 3, ["lsp"]);
+		runtime.blockers.recordInlineBlockers(file, "STOP turn 1", 3, ["lsp"]);
 	}
 
 	it("a turn-2 confirmed clean retires a blocker the turn-1 dispatch recorded under a higher write index", () => {
 		recordTurnOneBlocker();
 		runtime.beginTurn();
 		expect(
-			runtime.retireInlineBlockerOnConfirmedClean(file, reserve(), ["lsp"]),
+			runtime.blockers.retireInlineBlockerOnConfirmedClean(file, reserve(), [
+				"lsp",
+			]),
 		).toBe(true);
-		expect(runtime.getInlineBlockersSnapshot()).toEqual([]);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
 	});
 
 	it("a clean reserved before a newer same-turn dispatch still cannot retire that dispatch's blocker", () => {
 		runtime.beginTurn();
 		const olderClean = reserve();
-		runtime.recordInlineBlockers(file, "STOP newer", runtime.nextWriteIndex(), [
-			"lsp",
-		]);
+		runtime.blockers.recordInlineBlockers(
+			file,
+			"STOP newer",
+			runtime.nextWriteIndex(),
+			["lsp"],
+		);
 		expect(
-			runtime.retireInlineBlockerOnConfirmedClean(file, olderClean, ["lsp"]),
+			runtime.blockers.retireInlineBlockerOnConfirmedClean(file, olderClean, [
+				"lsp",
+			]),
 		).toBe(false);
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 	});
 
 	it("a clean reserved in turn 1 cannot retire a blocker recorded in turn 2", () => {
 		runtime.beginTurn();
 		const turnOneClean = reserve();
 		runtime.beginTurn();
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			file,
 			"STOP turn 2",
 			runtime.nextWriteIndex(),
 			["lsp"],
 		);
 		expect(
-			runtime.retireInlineBlockerOnConfirmedClean(file, turnOneClean, ["lsp"]),
+			runtime.blockers.retireInlineBlockerOnConfirmedClean(file, turnOneClean, [
+				"lsp",
+			]),
 		).toBe(false);
 	});
 
@@ -164,16 +173,18 @@ describe("#3540: index.ts reserves diagnostics-tool tokens turn first", () => {
 			runtime.beginTurn();
 			const turnOneClean = reserve();
 			runtime.beginTurn();
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				"STOP turn 2",
 				runtime.nextWriteIndex(),
 				["lsp"],
 			);
 			expect(
-				runtime.retireInlineBlockerOnConfirmedClean(file, turnOneClean, [
-					"lsp",
-				]),
+				runtime.blockers.retireInlineBlockerOnConfirmedClean(
+					file,
+					turnOneClean,
+					["lsp"],
+				),
 			).toBe(false);
 		});
 
@@ -181,10 +192,10 @@ describe("#3540: index.ts reserves diagnostics-tool tokens turn first", () => {
 			for (let turn = 0; turn < 5; turn += 1) runtime.beginTurn();
 			runtime.resetForSession();
 			runtime.beginTurn();
-			runtime.recordInlineBlockers(file, "STOP turn 1", 3, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(file, "STOP turn 1", 3, ["lsp"]);
 			runtime.beginTurn();
-			expect(runtime.clearInlineBlockers(file, 1)).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toEqual([]);
+			expect(runtime.blockers.clearInlineBlockers(file, 1)).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toEqual([]);
 		});
 	});
 });

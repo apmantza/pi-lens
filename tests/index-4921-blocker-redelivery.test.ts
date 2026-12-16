@@ -3,7 +3,7 @@
  * blocker set, not once per turn in which the agent writes a different file.
  *
  * The defect: `handleTurnEnd` rebuilds the "Unresolved from this turn" section
- * from `runtime.getInlineBlockersSnapshot()` every turn, and its only
+ * from `runtime.blockers.getInlineBlockersSnapshot()` every turn, and its only
  * duplicate suppressor (the last-delivery signature) keyed the sorted file set of
  * THAT TURN plus the rendered content. A turn that wrote another file changed
  * the key, so the unchanged blocker reached the model again on every such turn

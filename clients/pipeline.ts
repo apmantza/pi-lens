@@ -2957,7 +2957,7 @@ async function analysePipeline(
 		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
 	);
 	// #3190: ONE gate, applied once here, for EVERY surface. The durable record
-	// this function hands `runtime.recordInlineBlockers` (and through it the
+	// this function hands `runtime.blockers.recordInlineBlockers` (and through it the
 	// turn-end `Unresolved from this turn` re-serve) used to be built from the
 	// UNGATED `dispatchResult.blockerOutput`/`blockers`, so a blocker retracted
 	// from the tool result above was re-delivered at turn end — and the ungated

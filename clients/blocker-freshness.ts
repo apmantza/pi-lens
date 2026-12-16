@@ -131,7 +131,7 @@
  * `alreadyStale` re-serves in one window, with repeat deliveries carrying
  * near-zero information after the first. `runtime-turn.ts` counts each
  * delivery (`InlineBlockerRecord.staleDeliveryCount`) and retires the record
- * via `RuntimeCoordinator.retireDemotedDriftBlocker` once it reaches the cap
+ * via `BlockerLedger.retireDemotedDriftBlocker` once it reaches the cap
  * for its own reason — `DEPENDENCY_DRIFT_MAX_DELIVERIES` for the import axis,
  * `SELF_DRIFT_MAX_DELIVERIES` for the own-file axis. A count, not a TTL or a
  * session boundary, because "how many times has the agent already been told"
@@ -1190,7 +1190,7 @@ export async function sweepInlineBlockerFreshness(
 		recordedHash?: string;
 	}>;
 	try {
-		inlineEntries = runtime.getInlineBlockersSnapshot({
+		inlineEntries = runtime.blockers.getInlineBlockersSnapshot({
 			sessionId: options?.sessionId,
 		});
 	} catch {
@@ -1206,9 +1206,15 @@ export async function sweepInlineBlockerFreshness(
 		recordedSize: entry.recordedSize,
 		recordedHash: entry.recordedHash,
 		demote: () =>
-			runtime.markInlineBlockerStale(entry.filePath, "dependency-drift"),
+			runtime.blockers.markInlineBlockerStale(
+				entry.filePath,
+				"dependency-drift",
+			),
 		setSelfDrift: (isSelfDrift: boolean) =>
-			runtime.setInlineBlockerSelfDriftStale(entry.filePath, isSelfDrift),
+			runtime.blockers.setInlineBlockerSelfDriftStale(
+				entry.filePath,
+				isSelfDrift,
+			),
 	}));
 
 	// #1790 review F2: dedup key is `normalizeEphemeralMapKey`, not

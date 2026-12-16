@@ -193,7 +193,7 @@ function fillerBlocker(rig: Rig, chars: number): string {
 	const summary = [header + "x".repeat(Math.max(0, remaining)), ...lines].join(
 		"\n",
 	);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		summary,
 		rig.runtime.nextWriteIndex(),
@@ -204,7 +204,7 @@ function fillerBlocker(rig: Rig, chars: number): string {
 }
 
 function clearFiller(rig: Rig, file: string): void {
-	rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+	rig.runtime.blockers.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
 }
 
 /** What a turn that ended without blockers does to the edited-file worklist. */

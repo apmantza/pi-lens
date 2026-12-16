@@ -514,6 +514,10 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// flag on the record it validates, so one more `record.` use exists.
 		"clients/advisory-provenance.ts": 9,
 		"clients/ast-grep-client.ts": 1,
+		// #5999 (S2): the store moved from `runtime-coordinator.ts` with its
+		// eight `record` uses (`noteResolvedBlockerFile` and the retire verbs
+		// that hand it the removed record); no use is new.
+		"clients/blocker-ledger.ts": 8,
 		"clients/cache-observability.ts": 2,
 		"clients/config-core/merge.ts": 3,
 		"clients/config-core/normalize.ts": 12,
@@ -572,7 +576,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// 31 -> 33 (#4943): a secondary's owned-only claim reads the queued
 		// record's owner and leaves another session's record queued.
 		// 33 -> 35 (#5549): the deferred formatter retry cap reads its queued record.
-		"clients/runtime-coordinator.ts": 35,
+		// 35 -> 27 (#5999 S2): the blocker store's eight uses moved to
+		// `blocker-ledger.ts`.
+		"clients/runtime-coordinator.ts": 27,
 		"clients/runtime-tool-call.ts": 1,
 		"clients/runtime-tool-result.ts": 5,
 		// 6 -> 8 (#3218): the resolved-blocker filter keys each current blocker

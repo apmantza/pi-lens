@@ -179,6 +179,10 @@ const PATH_IDENTITY: Kernel = {
 	remedy:
 		"Derive the key through clients/path-utils.ts (normalizeMapKey for a map key, realpathOrResolve for a native-form identity, walkUpDirs for an upward climb; pathToUri to build a file URI, uriToPath, uriToDiskPath or decodeFileUri to read one), or pin the row with the reason it is not an identity derivation (a spelling memo, a call-local dedupe, a containment that must refuse a missing path, a module's own location). Refs #4689, #4966, #5970.",
 	exceptions: {
+		"clients/blocker-ledger.ts#path-resolve-keyed": {
+			sites: ["BlockerLedger:c27a685a", "BlockerLedger:c3438b3e"],
+			reason: LOCAL_DEDUPE,
+		}, // `applyInlineBlockerPolicyVerdicts` builds its set and probes it from the same record's `filePath` in one call (moved from `runtime-coordinator.ts`, #5999 S2)
 		"clients/build-identity.ts#raw-file-uri": {
 			sites: ["statEntryMtime:544e105c"],
 			reason: MODULE_LOCATION,
@@ -428,10 +432,6 @@ const PATH_IDENTITY: Kernel = {
 			sites: ["handleAgentEnd:1ade65b2", "handleAgentEnd:bcfa813a"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
-		"clients/runtime-coordinator.ts#path-resolve-keyed": {
-			sites: ["RuntimeCoordinator:c27a685a", "RuntimeCoordinator:c3438b3e"],
-			reason: LOCAL_DEDUPE,
-		}, // :997, :1002 (8 -> 2: the read-warm map and the crash counters moved to `PathKeyedMap`; `applyInlineBlockerPolicyVerdicts` builds its set and probes it from the same record's `filePath` in one call)
 		"clients/runtime-turn.ts#path-resolve-keyed": {
 			sites: ["handleTurnEnd:0adf6aff"],
 			reason: RUN_LOCAL_ITERATED,
