@@ -677,12 +677,14 @@ describe("notify-install-smoke-drift.mjs --run (#6238)", () => {
 		});
 		expect(out.status).toBe(0);
 		expect(verbs(out.calls)).toEqual(["run rerun", "issue create"]);
+		expect(out.stdout).toContain("filing the notice instead");
 	});
 
 	it("an unreadable run is an error exit with no issue write", () => {
 		const out = runScheduled({ failApi: true });
 		expect(out.status).toBe(1);
 		expect(out.stderr).toContain("::error::");
+		expect(out.stderr).toContain("could not judge the run");
 		expect(verbs(out.calls)).toEqual(NONE);
 	});
 

@@ -281,7 +281,7 @@ function mainRun(env) {
 		} catch (e) {
 			// A retry that never started must not swallow the notice: no second
 			// attempt will exist to report this run.
-			console.error(
+			console.log(
 				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
 			);
 			action = "file-or-refresh";
