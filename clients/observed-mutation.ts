@@ -1330,8 +1330,9 @@ interface IncrementalScanOutcome {
 	/**
 	 * Advance the ledger and the rotation cursor to what this pass measured
 	 * (#6213). A reporting pass (`report: true`) stages both and applies them
-	 * here, so only a caller that ACCEPTED the outcome moves them; the
-	 * post-drain pass writes as it goes, and its `commit` has nothing to do.
+	 * here, so only a caller that ACCEPTED the outcome moves them. The
+	 * post-drain pass (`report: false`) writes as it goes and its caller never
+	 * commits: this would move the cursor to 0 for it.
 	 */
 	commit: () => void;
 }
@@ -1584,7 +1585,6 @@ async function scanTrackedIncrementally(
 		unverifiable,
 		stoppedEarly,
 		commit: () => {
-			if (!options.report) return;
 			for (const [ledgerKey, entry] of staged) putLedger(ledgerKey, entry);
 			current.sweepCursor = nextCursor;
 		},

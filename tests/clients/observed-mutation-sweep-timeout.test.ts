@@ -187,15 +187,57 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const records = skipRecords();
 			expect(records).toHaveLength(1);
 			expect(records[0]?.result).toBe("timeout unscanned:2");
-			expect(records[0]?.filePath).toBe(
-				[first, second]
-					.map((file) => normalizeMapKey(path.resolve(file)))
-					.join(","),
-			);
+			expect(records[0]?.filePath).toBe([first, second].join(","));
 			const group = getDegradationSummary().find(
 				(entry) => entry.kind === "observed-mutation-budget",
 			);
 			expect(group).toBeDefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("names at most five files and counts them all, and names none when the scan never started", async () => {
+		// RECURRENCE GUARDED: #6213. The record's file list is bounded like the
+		// other sweep records (five names), the count is not; a sweep aborted
+		// before its scan started has no window to name.
+		const env = setupTestEnvironment("pi-lens-6213-cap-");
+		try {
+			const tracked = Array.from({ length: 7 }, (_, i) => {
+				const file = path.join(env.tmpDir, "f" + String(i) + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const early = new AbortController();
+			early.abort();
+			const preAborted = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+				signal: early.signal,
+			});
+			expect(preAborted.reason).toBe("aborted");
+			expect(skipRecords().map((r) => [r.result, r.filePath])).toEqual([
+				["aborted unscanned:0", ""],
+			]);
+
+			latencyCalls.length = 0;
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(realStat as typeof fs.promises.stat);
+			delayInside(stat as never, 450);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			stat.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = skipRecords();
+			expect(record?.result).toBe("timeout unscanned:7");
+			expect(String(record?.filePath).split(",")).toEqual(tracked.slice(0, 5));
 		} finally {
 			env.cleanup();
 		}
