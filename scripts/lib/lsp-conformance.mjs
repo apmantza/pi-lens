@@ -435,7 +435,9 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
  * `emptyOnClean` reads the answers to the send whose version is
  * `cleanVersion` (dirty to clean), and `cleanToClean` those to
  * `cleanAgainVersion` (clean to clean, the #6175 case; `probeSequence` names
- * both): `yes` an empty one, `silent` none, `nonempty` only non-empty ones.
+ * both): `yes` an empty one, `nonempty` only non-empty ones, `silent` none
+ * with the silence confirmed by a later answered change, and `unconfirmed`
+ * none with nothing later answered (a departure is never read from it).
  */
 export function classifyRepublishOnChange(
 	rows,
@@ -468,11 +470,10 @@ export function classifyRepublishOnChange(
 		);
 		if (!w) return null;
 		const answers = answersOf(w);
-		return answers.some((p) => p.count === 0)
-			? "yes"
-			: answers.length === 0
-				? "silent"
-				: "nonempty";
+		if (answers.some((p) => p.count === 0)) return "yes";
+		if (answers.length > 0) return "nonempty";
+		// #6279: a silence departs only once a later change is answered.
+		return confirmed.includes(w) ? "silent" : "unconfirmed";
 	};
 	return {
 		cell:
@@ -1020,7 +1021,10 @@ function silenceSubject(raw) {
 	return open.length > 0 ? null : "yes";
 }
 
-/** #6279 F14: `cleanToClean` and `emptyOnClean` answers, read as a subject. */
+/**
+ * #6279 F14: `cleanToClean` and `emptyOnClean` answers, read as a subject.
+ * `unconfirmed` (a silence nothing later confirmed) is not exercised.
+ */
 const answerSubject = (value) =>
 	value === "yes" || value === "nonempty"
 		? "yes"

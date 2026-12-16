@@ -31,7 +31,9 @@
  *     client's answer.
  *   - `ast-grep-ci-49848293687.jsonl`, `zizmor-1.33.1.jsonl`,
  *     `typos-lsp-0.1.59.jsonl` and `docker-language-server-0.20.1.jsonl`: the
- *     CI artifact of tool-smoke run 49848293687, byte for byte (#6279 F14).
+ *     CI artifact of tool-smoke run 49848293687, byte for byte (#6279 F14),
+ *     and so is `rust-analyzer-0.3.3154-standalone.jsonl`; `expert-0.2.6.jsonl`
+ *     is the artifact of run 49894678963 (the #6279 sequence, re-send v5).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -1709,6 +1711,51 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 			matrixRules,
 		).find((e) => e.flag === "resendRecheck")?.rules.RESEND_IDENTICAL_ANSWERED;
 		expect(of).toMatchObject({ conforms: [], notExercised: ["typescript"] });
+	});
+
+	it("reads a clean-to-clean silence no later answer confirms as not exercised, never a departure", () => {
+		// Recurrence: round 3 read rust (run 49848293687) and expert (run
+		// 49894678963) as departing silentOnClean from a silence nothing
+		// later confirmed, while reopenOnResync read the same silence as not
+		// exercised. A silence departs only once a later change is answered.
+		const rustRows = wire("rust-analyzer-0.3.3154-standalone");
+		const expertRows = wire("expert-0.2.6");
+		const unconfirmed = {
+			rust: {
+				status: "measured",
+				rows: serverRuleRows(rules, {
+					rows: rustRows,
+					uri: opened(rustRows),
+					cleanVersion: 2,
+					cleanAgainVersion: 3,
+				}),
+			},
+			expert: {
+				status: "measured",
+				rows: serverRuleRows(rules, {
+					rows: expertRows,
+					uri: opened(expertRows),
+					cleanVersion: 2,
+					cleanAgainVersion: 3,
+					resendVersion: 5,
+				}),
+			},
+		};
+		for (const [id, srv] of Object.entries(unconfirmed))
+			expect(srv.rows.REPUBLISH_ON_CHANGE.raw, id).toMatchObject({
+				silentAfter: [],
+				cleanToClean: "unconfirmed",
+			});
+		const evidence = flagEvidence(unconfirmed, matrixRules);
+		for (const flag of ["silentOnClean", "reopenOnResync"]) {
+			const of = evidence.find((e) => e.flag === flag)?.rules
+				.REPUBLISH_ON_CHANGE;
+			expect(of, flag).toMatchObject({
+				conforms: [],
+				contradicts: [],
+				notExercised: ["rust", "expert"],
+			});
+		}
 	});
 
 	it("gives every flag that measures something a subject read naming its field", () => {
