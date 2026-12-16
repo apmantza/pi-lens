@@ -221,6 +221,34 @@ interface QueryBatchEntry {
 	postFilterParams?: unknown;
 }
 
+/**
+ * What `compileRawQuery` made of one rule (#5258). A rule that does not compile
+ * against this grammar is `incompatible` (it simply does not apply); one lost
+ * to a trap or a grammar that would not load is `faulted` (the run is partial).
+ */
+type RawCompile =
+	| {
+			compiled: {
+				// biome-ignore lint/suspicious/noExplicitAny: compiled web-tree-sitter Query
+				query: any;
+				metavars: string[];
+				postFilter?: string;
+				postFilterParams?: unknown;
+			};
+	  }
+	| { skipped: "incompatible" | "faulted" };
+
+/** One run of a rule set on one file: its matches, and whether every rule that applies to the grammar ran to its end. */
+export interface CheckedQueryRun {
+	matches: Array<{ queryDef: TreeSitterQuery; match: StructuralMatch }>;
+	/**
+	 * False when a rule was lost to a runtime fault (a compile trap, a matching
+	 * error) or no rule ran at all: the matches are real, the absence of others
+	 * is not an answer (#5258).
+	 */
+	complete: boolean;
+}
+
 interface QueryBatch {
 	// biome-ignore lint/suspicious/noExplicitAny: compiled web-tree-sitter Query
 	query: any;
@@ -229,6 +257,12 @@ interface QueryBatch {
 	ownerOfPattern: number[];
 	/** The batch cache key: the rule set's identity for trap decay (#3678 F4). */
 	key: string;
+	/**
+	 * Rules left out of this batch for a runtime reason (a compile trap, a
+	 * charged input), not because they do not apply to this grammar (#5258): the
+	 * batch's matches are then a partial check.
+	 */
+	faultedRules: number;
 	/** Active scans keep the native query alive after cache invalidation. */
 	users: number;
 	retired: boolean;
@@ -2375,7 +2409,7 @@ export class TreeSitterClient {
 				compiled.postFilter,
 				compiled.postFilterParams,
 			);
-			matches.push(...fileMatches);
+			matches.push(...fileMatches.matches);
 		}
 
 		return matches.slice(0, maxResults);
@@ -2393,9 +2427,36 @@ export class TreeSitterClient {
 		options: { maxResults?: number } = {},
 		contentOverride?: string,
 	): Promise<StructuralMatch[]> {
+		return (
+			await this.runQueryChecked(
+				queryDef,
+				filePath,
+				languageId,
+				options,
+				contentOverride,
+			)
+		).matches;
+	}
+
+	/**
+	 * {@link runQueryOnFile} with what it drops (#5258): `ran` when the rule
+	 * compiled and matched without error, `incompatible` when it does not apply
+	 * to this grammar, `faulted` when a trap, a matching error or a grammar that
+	 * would not load cost it its run.
+	 */
+	private async runQueryChecked(
+		queryDef: TreeSitterQuery,
+		filePath: string,
+		languageId: string,
+		options: { maxResults?: number } = {},
+		contentOverride?: string,
+	): Promise<{
+		matches: StructuralMatch[];
+		status: "ran" | "incompatible" | "faulted";
+	}> {
 		if (!this.initialized) {
 			const ok = await this.init();
-			if (!ok) return [];
+			if (!ok) return { matches: [], status: "faulted" };
 		}
 
 		// Compile against the language the FILE is parsed as, never the query's
@@ -2412,21 +2473,26 @@ export class TreeSitterClient {
 			queryDef.post_filter,
 			queryDef.post_filter_params,
 		);
-		if (!compiled) return [];
+		if ("skipped" in compiled) {
+			return { matches: [], status: compiled.skipped };
+		}
 
-		const matches = await this.searchFileWithQuery(
+		const found = await this.searchFileWithQuery(
 			filePath,
-			compiled.query,
-			compiled.metavars,
+			compiled.compiled.query,
+			compiled.compiled.metavars,
 			languageId,
 			`${queryDef.id}\0${queryDef.query}`,
-			compiled.postFilter,
-			compiled.postFilterParams,
+			compiled.compiled.postFilter,
+			compiled.compiled.postFilterParams,
 			contentOverride,
 		);
 
 		const maxResults = options.maxResults ?? 50;
-		return matches.slice(0, maxResults);
+		return {
+			matches: found.matches.slice(0, maxResults),
+			status: found.failed ? "faulted" : "ran",
+		};
 	}
 
 	/**
@@ -2455,16 +2521,17 @@ export class TreeSitterClient {
 			options,
 			contentOverride,
 		);
-		return run.parsed ? run.value : [];
+		return run.parsed ? run.value.matches : [];
 	}
 
 	/**
 	 * {@link runQueriesOnFile} with the outcome it drops (#5258): `parsed: false`
 	 * when the file was not parsed (no runtime, no grammar, an unreadable file, a
-	 * wasm trap) or the matching itself failed. Zero matches from a parsed run
-	 * are an answer; `[]` from the flat form is not one. The dispatch runner
-	 * reads this form; a caller that only collects findings (the project scan)
-	 * keeps the flat one.
+	 * wasm trap), and `complete: false` when it was parsed but a rule was lost to
+	 * a runtime fault or none ran, with the matches that were found kept. Zero
+	 * matches from a complete run are an answer; `[]` from the flat form is not
+	 * one. The dispatch runner reads this form; a caller that only collects
+	 * findings (the project scan) keeps the flat one, and the matches with it.
 	 */
 	async runQueriesChecked(
 		queryDefs: TreeSitterQuery[],
@@ -2472,12 +2539,10 @@ export class TreeSitterClient {
 		languageId: string,
 		options: { maxResults?: number } = {},
 		contentOverride?: string,
-	): Promise<
-		ParsedTreeOutcome<
-			Array<{ queryDef: TreeSitterQuery; match: StructuralMatch }>
-		>
-	> {
-		if (queryDefs.length === 0) return { parsed: true, value: [] };
+	): Promise<ParsedTreeOutcome<CheckedQueryRun>> {
+		if (queryDefs.length === 0) {
+			return { parsed: true, value: { matches: [], complete: true } };
+		}
 		if (!this.initialized) {
 			const ok = await this.init();
 			if (!ok) return NOT_PARSED;
@@ -2497,21 +2562,27 @@ export class TreeSitterClient {
 			);
 			if (!probe.parsed) return probe;
 			// Fallback: one walk per rule, preserving rule order.
-			const results: Array<{
-				queryDef: TreeSitterQuery;
-				match: StructuralMatch;
-			}> = [];
+			const results: CheckedQueryRun["matches"] = [];
+			let ran = 0;
+			let faulted = 0;
 			for (const queryDef of queryDefs) {
-				const matches = await this.runQueryOnFile(
+				const run = await this.runQueryChecked(
 					queryDef,
 					filePath,
 					languageId,
 					options,
 					contentOverride,
 				);
-				for (const match of matches) results.push({ queryDef, match });
+				if (run.status === "ran") ran++;
+				else if (run.status === "faulted") faulted++;
+				for (const match of run.matches) results.push({ queryDef, match });
 			}
-			return { parsed: true, value: results };
+			// No rule ran, or one was lost to a fault: the matches stand, the rest of
+			// the file is unchecked (#5258).
+			return {
+				parsed: true,
+				value: { matches: results, complete: ran > 0 && faulted === 0 },
+			};
 		}
 		const perQuery = new Map<number, StructuralMatch[]>();
 		let matchingFailed = false;
@@ -2576,18 +2647,22 @@ export class TreeSitterClient {
 			`runQueriesOnFile\0${batch.key}`,
 		).finally(() => this.releaseQueryBatch(batch));
 		if (!outcome.parsed) return outcome;
-		if (matchingFailed) return NOT_PARSED;
 
-		const results: Array<{
-			queryDef: TreeSitterQuery;
-			match: StructuralMatch;
-		}> = [];
+		const results: CheckedQueryRun["matches"] = [];
 		for (let i = 0; i < batch.entries.length; i++) {
 			for (const match of perQuery.get(i) ?? []) {
 				results.push({ queryDef: batch.entries[i].queryDef, match });
 			}
 		}
-		return { parsed: true, value: results };
+		// A matching error after some matches were accepted keeps them: the run is
+		// partial, not unparsed. A rule the batch lost to a trap says the same.
+		return {
+			parsed: true,
+			value: {
+				matches: results,
+				complete: !matchingFailed && batch.faultedRules === 0,
+			},
+		};
 	}
 
 	/**
@@ -2702,6 +2777,7 @@ export class TreeSitterClient {
 		// its cached result is permanent either way.
 		const batchInput = wasmQueryInput(cacheKey);
 
+		let faultedRules = 0;
 		const build = async (): Promise<QueryBatch | null> => {
 			if (this.wasmInputTraps(batchInput) > 1) return null;
 			const Query = (await loadWebTreeSitter()).Query;
@@ -2719,6 +2795,7 @@ export class TreeSitterClient {
 				);
 				if (this.wasmInputTraps(probeInput) > 1) {
 					this.dbg(`Batch: skipping ${queryDef.id}, its compile trapped twice`);
+					faultedRules++;
 					continue;
 				}
 				try {
@@ -2729,7 +2806,10 @@ export class TreeSitterClient {
 					this.clearWasmInput(probeInput, true);
 				} catch (err) {
 					if (this.reportWasmAbort(err, probeInput)) return null;
-					if (classifyTreeSitterWasmError(err) === "trap") trapped = true;
+					if (classifyTreeSitterWasmError(err) === "trap") {
+						trapped = true;
+						faultedRules++;
+					}
 					// A rule that can't compile against THIS grammar is simply not
 					// applicable here (e.g. a `type_annotation` pattern on javascript).
 					this.dbg(`Batch: skipping ${queryDef.id} for ${languageId}: ${err}`);
@@ -2763,6 +2843,7 @@ export class TreeSitterClient {
 					entries,
 					ownerOfPattern,
 					key: cacheKey,
+					faultedRules,
 					users: 0,
 					retired: false,
 					disposed: false,
@@ -2989,12 +3070,7 @@ export class TreeSitterClient {
 		languageId: string,
 		postFilter?: string,
 		postFilterParams?: unknown,
-	): Promise<{
-		query: any;
-		metavars: string[];
-		postFilter?: string;
-		postFilterParams?: unknown;
-	} | null> {
+	): Promise<RawCompile> {
 		const cacheKey = this.getQueryCacheKey(
 			`raw:${queryId}:${queryStr}`,
 			languageId,
@@ -3004,15 +3080,15 @@ export class TreeSitterClient {
 			const cached = this.queryCache.get(cacheKey);
 			this.queryCache.delete(cacheKey);
 			this.queryCache.set(cacheKey, cached);
-			return cached;
+			return { compiled: cached };
 		}
 
 		// #3605: a query whose compile trapped twice is not compiled again.
 		const input = wasmQueryInput(cacheKey);
-		if (this.wasmInputTraps(input) > 1) return null;
+		if (this.wasmInputTraps(input) > 1) return { skipped: "faulted" };
 
 		const language = await this.loadLanguage(languageId);
-		if (!language) return null;
+		if (!language) return { skipped: "faulted" };
 
 		try {
 			// biome-ignore lint/suspicious/noExplicitAny: Query constructor from web-tree-sitter
@@ -3023,12 +3099,19 @@ export class TreeSitterClient {
 			// #3678 F-A: a successful compile drops this query source's entry.
 			this.clearWasmInput(input);
 			this.cacheQuery(cacheKey, result);
-			return result;
+			return { compiled: result };
 		} catch (err) {
 			this.reportWasmAbort(err, input);
 			this.dbg(`Raw query compilation failed (${queryId}): ${err}`);
 			this.reportQueryCompileFailure(queryId, languageId, err);
-			return null;
+			// A trap is this run's fault; any other compile error means the rule
+			// does not apply to this grammar (#5258).
+			return {
+				skipped:
+					classifyTreeSitterWasmError(err) === "trap"
+						? "faulted"
+						: "incompatible",
+			};
 		}
 	}
 
@@ -3185,10 +3268,11 @@ export class TreeSitterClient {
 		// biome-ignore lint/suspicious/noExplicitAny: Post filter params
 		postFilterParams?: any,
 		contentOverride?: string,
-	): Promise<StructuralMatch[]> {
+	): Promise<{ matches: StructuralMatch[]; failed: boolean }> {
 		const matches: StructuralMatch[] = [];
+		let failed = false;
 
-		await this.parseFileAndUse(
+		const outcome = await this.parseFileAndUse(
 			filePath,
 			languageId,
 			contentOverride,
@@ -3251,6 +3335,7 @@ export class TreeSitterClient {
 						);
 					}
 				} catch (err) {
+					failed = true;
 					this.reportWasmAbort(err);
 					this.dbg(`Query matching error: ${err}`);
 				}
@@ -3259,7 +3344,7 @@ export class TreeSitterClient {
 			`runQueryOnFile\0${queryKey}`,
 		);
 
-		return matches;
+		return { matches, failed: failed || !outcome.parsed };
 	}
 
 	/** Collect source files for a language */

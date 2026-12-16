@@ -42,6 +42,17 @@ const factRulesRunner: RunnerDefinition = {
 					: run.unevaluated.length > 0
 						? checkUnchecked(faultSkip("did-not-run"))
 						: checkCompleted(),
+			// A rule may mark a finding `error` without `blocking`; both fail the
+			// run, as they did before the seam (#5258 r2 F4).
+			classify: (findings) => {
+				const blocking = findings.some(
+					(d) => d.semantic === "blocking" || d.severity === "error",
+				);
+				return {
+					status: blocking ? "failed" : "succeeded",
+					semantic: blocking ? "blocking" : "warning",
+				};
+			},
 		});
 	},
 };

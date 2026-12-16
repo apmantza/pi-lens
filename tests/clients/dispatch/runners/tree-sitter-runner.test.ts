@@ -35,6 +35,7 @@ async function loadRunnerWithClient(isAvailable: boolean, initResult: boolean) {
 		},
 		queriesForLanguage: (queries: Map<string, unknown[]>, languageId: string) =>
 			queries.get(languageId) ?? [],
+		getBundledQueriesRootHealth: () => ({ status: "healthy", entryCount: 1 }),
 		isDisabledQueryFilePath: () => false,
 		ruleFilesForLanguage: () => [],
 		ruleSourceLanguages: (languageId: string) => [languageId],
@@ -131,6 +132,7 @@ async function loadRunnerWithQueries(
 		},
 		queriesForLanguage: (q: Map<string, unknown[]>, languageId: string) =>
 			q.get(languageId) ?? [],
+		getBundledQueriesRootHealth: () => ({ status: "healthy", entryCount: 1 }),
 		isDisabledQueryFilePath: () => false,
 		ruleFilesForLanguage: () => [],
 		ruleSourceLanguages: (languageId: string) => [languageId],
@@ -157,7 +159,13 @@ async function loadRunnerWithQueries(
 				// the double models that axis over the same configurable matches.
 				runQueriesChecked: async (...args: unknown[]) =>
 					languageLoaded && !wasmAborted
-						? { parsed: true, value: await runQueriesOnFile(...args) }
+						? {
+								parsed: true,
+								value: {
+									matches: await runQueriesOnFile(...args),
+									complete: true,
+								},
+							}
 						: { parsed: false },
 				runQueryOnFile,
 			};

@@ -203,6 +203,9 @@ const lspRunner: RunnerDefinition = {
 		// Always sync current file content before reading diagnostics so dispatch
 		// does not operate on stale LSP snapshots.
 		let lspDiags: import("../../lsp/client.js").LSPDiagnostic[] = [];
+		// #5258 r2 F3: the answer held a row of the primary (or of no named
+		// server) that the lane could not place, so it read only part of it.
+		let primaryRowsUnplaceable = false;
 		let serverFailed = false;
 		// touchFile resolves to `undefined` when no LSP client was ready (a cold
 		// spawn that didn't complete in the budget, or LSP unavailable for this
@@ -437,6 +440,33 @@ const lspRunner: RunnerDefinition = {
 						staleAuxiliaries.has(id) ? [] : [id],
 					);
 				}
+				// #5258 r2 F3: rows with no range are judged per row, by the server that
+				// sent them. An auxiliary's are its own malformed answer: withheld, it
+				// reads unconfirmed, and the primary's answer stands. A row of the
+				// primary, or of no named server, means the lane read only part of the
+				// answer: the placed rows stand and the run is not a checked one.
+				const placed = (d: (typeof lspDiags)[number]): boolean =>
+					d.range?.start?.line !== undefined;
+				const malformedAuxiliaries = new Set(
+					lspDiags.flatMap((d) =>
+						!placed(d) && d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (malformedAuxiliaries.size > 0) {
+					lspDiags = lspDiags.filter(
+						(d) =>
+							d.serverId === undefined || !malformedAuxiliaries.has(d.serverId),
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...malformedAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.filter(
+						(id) => !malformedAuxiliaries.has(id),
+					);
+				}
+				primaryRowsUnplaceable = lspDiags.some((d) => !placed(d));
 				primaryAnswerStale =
 					readBoundToCurrentDisk(touched) === false ||
 					pastEof.some(
@@ -833,8 +863,12 @@ const lspRunner: RunnerDefinition = {
 		};
 		return finishLaneRun({
 			findings: keptDiagnostics,
-			// No finding means no blocking one: deferred, or clean.
-			check: checkWith(fields),
+			// No finding means no blocking one: deferred, or clean. A primary row the
+			// lane could not place withdraws the claim that it read the answer.
+			check:
+				primaryRowsUnplaceable && primaryAnswered
+					? checkUnchecked(faultSkip("report-unreadable"))
+					: checkWith(fields),
 			fields,
 			classify: () => ({
 				status: hasErrors ? "failed" : deferred ? "deferred" : "succeeded",

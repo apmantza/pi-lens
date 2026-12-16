@@ -43,7 +43,11 @@ import {
 	dispatchForFile,
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
-import { factsRead } from "../../../clients/dispatch/fact-rule-runner.js";
+import { loadWebTreeSitter } from "../../../clients/deps/web-tree-sitter.js";
+import {
+	factsRead,
+	registerRule,
+} from "../../../clients/dispatch/fact-rule-runner.js";
 import { runProviders } from "../../../clients/dispatch/fact-runner.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import "../../../clients/dispatch/integration.js";
@@ -53,6 +57,7 @@ import {
 	reachedNoVerdict,
 	type RunnerResult,
 } from "../../../clients/dispatch/types.js";
+import { _resetSharedTreeSitterClientForTests } from "../../../clients/tree-sitter-shared.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { installLspService } from "../../support/lsp-service-seam.js";
 import { assertGrammarAvailable } from "../../support/real-runner-ctx.js";
@@ -67,7 +72,10 @@ beforeEach(() => {
 	env = setupTestEnvironment("pi-lens-lane-matrix-");
 	clearCoverageNoticeState();
 });
-afterEach(() => env.cleanup());
+afterEach(() => {
+	vi.restoreAllMocks();
+	env.cleanup();
+});
 
 interface Cell {
 	outcome: RunnerResult | undefined;
@@ -157,6 +165,38 @@ describe("tree-sitter lane", () => {
 		expect(cell.outcome?.skipFault).toBe("did-not-run");
 		expect(cell.noVerdict).toBe(true);
 	});
+	// Recurrence: #6272 F6, no tree-sitter cell pinned a finding beside an
+	// unfinished run (dropping the `inconclusive` marker left every tree-sitter
+	// suite green); #6272 CR3, a rule lost to a compile trap read as a complete
+	// run. The eval rule's probe traps; the debugger rule still matches.
+	it("partial: a finding beside a rule lost to a trap is kept and the run is inconclusive", async () => {
+		_resetSharedTreeSitterClientForTests();
+		const { Query } = await loadWebTreeSitter();
+		const real = Query.prototype.patternCount;
+		vi.spyOn(Query.prototype, "patternCount").mockImplementation(function (
+			this: InstanceType<typeof Query>,
+		) {
+			const names = this.captureNames;
+			if (
+				names.length === 2 &&
+				names.includes("FUNC") &&
+				names.includes("ARGS")
+			)
+				throw new (
+					globalThis as unknown as {
+						WebAssembly: { RuntimeError: new (m: string) => Error };
+					}
+				).WebAssembly.RuntimeError("table index is out of bounds");
+			return real.call(this);
+		});
+		const cell = await dispatchLane("tree-sitter", "a.ts", DEBUGGER_TS);
+		_resetSharedTreeSitterClientForTests();
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"debugger-statement",
+		);
+		expect(cell.outcome?.inconclusive).toBe(true);
+		expect(cell.noVerdict).toBe(true);
+	});
 });
 
 describe("fact-rules lane", () => {
@@ -233,6 +273,39 @@ describe("fact-rules lane", () => {
 			evaluate: () => [],
 		};
 		expect(factsRead(rule, ctx)).toBe(false);
+	});
+
+	// Recurrence: #6272 F4, the seam's default decided blocking from `semantic`
+	// alone and dropped the `severity === "error"` term the lane had: a rule that
+	// marks a finding `error` without `blocking` must still fail the run.
+	it("completed with findings: severity error fails the run beside a non-blocking semantic", async () => {
+		registerRule({
+			id: "rule.test.error-severity",
+			requires: ["file.content"],
+			appliesTo: (ctx) => ctx.filePath.endsWith("severity-error.ts"),
+			evaluate: (ctx) => [
+				{
+					id: "rule.test.error-severity:1",
+					message: "an error finding with a warning semantic",
+					filePath: ctx.filePath,
+					line: 1,
+					severity: "error",
+					semantic: "warning",
+					tool: "fact-rules",
+					rule: "rule.test.error-severity",
+				},
+			],
+		});
+		const cell = await dispatchLane(
+			"fact-rules",
+			"severity-error.ts",
+			CLEAN_TS,
+			{
+				providers: true,
+			},
+		);
+		expect(cell.outcome?.status).toBe("failed");
+		expect(cell.outcome?.semantic).toBe("blocking");
 	});
 
 	// Recurrence: a partial run (one provider's facts unread) that still found
@@ -389,6 +462,39 @@ describe("language server lane", () => {
 		expect(cell.outcome?.status).toBe("skipped");
 		expect(cell.outcome?.skipFault).toBe("report-unreadable");
 		expect(cell.noVerdict).toBe(true);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	// Recurrence: #6272 F3, the guard fired only when every row lacked a range, so
+	// a range-less error beside a placed warning was dropped and the run read
+	// checked.
+	it("error: a row of the primary the lane cannot place withdraws the checked claim", async () => {
+		touchFile.mockResolvedValue({
+			diags: [
+				{ ...ERROR_ROW, severity: 2, serverId: "typescript" },
+				{ severity: 1, message: "a row with no range", serverId: "typescript" },
+			],
+			...CONFIRMED,
+		});
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.diagnostics).toHaveLength(1);
+		expect(cell.outcome?.inconclusive).toBe(true);
+		expect(cell.result.verdict.checked).toBe(false);
+	});
+
+	// Recurrence: #6272 F3, an auxiliary's malformed row alone withheld the
+	// primary's confirmed clean answer.
+	it("unconfirmed auxiliary: its unplaceable row is its own, the primary's clean answer stands", async () => {
+		touchFile.mockResolvedValue({
+			diags: [
+				{ severity: 1, message: "a row with no range", serverId: "opengrep" },
+			],
+			...CONFIRMED,
+		});
+		const cell = await dispatchLane("lsp", "a.ts", CLEAN_TS);
+		expect(cell.outcome?.status).toBe("succeeded");
+		expect(cell.outcome?.unconfirmedServerIds).toEqual(["opengrep"]);
+		expect(cell.noVerdict).toBe(false);
 		expect(cell.result.verdict.checked).toBe(false);
 	});
 });

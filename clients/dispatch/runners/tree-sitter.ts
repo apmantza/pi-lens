@@ -27,6 +27,7 @@ import {
 } from "../../tree-sitter-shared.js";
 import { logTreeSitter } from "../../tree-sitter-logger.js";
 import {
+	getBundledQueriesRootHealth,
 	isDisabledQueryFilePath,
 	queriesForLanguage,
 	queryLoader,
@@ -494,19 +495,20 @@ const treeSitterRunner: RunnerDefinition = {
 		}
 
 		if (languageQueries.length === 0) {
+			// No rule is written for this language only when the bundled rule root
+			// itself is healthy. A root that is missing, unreadable or empty (an
+			// install-layout failure, #2587) means the rules never loaded: the file
+			// was not checked, which is no verdict (#5258 r2 F1).
+			const rulesLoaded = getBundledQueriesRootHealth().status === "healthy";
 			logTreeSitter({
-				phase: "runner_complete",
+				phase: "runner_skip",
 				filePath,
 				languageId,
-				status: "succeeded",
-				diagnostics: 0,
-				blocking: 0,
-				queryCount: 0,
-				effectiveQueryCount: 0,
+				reason: rulesLoaded ? "no_rules_for_language" : "rules_not_loaded",
 			});
-			// No rule is written for this language: nothing to check, not a check
-			// that found nothing (#5258).
-			return skipped("no-files-matched");
+			return rulesLoaded
+				? skipped("no-files-matched")
+				: faultSkip("did-not-run");
 		}
 
 		// Run all queries regardless of blockingOnly — warning-tier results are logged
@@ -567,6 +569,7 @@ const treeSitterRunner: RunnerDefinition = {
 		const diagnostics: Diagnostic[] = [];
 		const withheld: Diagnostic[] = [];
 		let queryRunFailed = false;
+		let queryRunPartial = false;
 		try {
 			const run = await client.runQueriesChecked(
 				effectiveQueries,
@@ -578,6 +581,9 @@ const treeSitterRunner: RunnerDefinition = {
 			// The file was not parsed (no grammar, an unreadable file, a wasm trap):
 			// zero matches are no answer (#3409, #5258).
 			queryRunFailed = !run.parsed;
+			// Parsed, but a rule was lost to a fault or none ran: the matches found
+			// stand and the run is unchecked (#5258 r2 CR2, CR3).
+			queryRunPartial = run.parsed && !run.value.complete;
 			if (!run.parsed) {
 				logTreeSitter({
 					phase: "runner_skip",
@@ -588,7 +594,9 @@ const treeSitterRunner: RunnerDefinition = {
 				});
 			}
 
-			for (const { queryDef: query, match } of run.parsed ? run.value : []) {
+			for (const { queryDef: query, match } of run.parsed
+				? run.value.matches
+				: []) {
 				// match.line/column are already 1-indexed — the client emits
 				// startPosition.row + 1 (tree-sitter-client searchFileWithQuery).
 				const { line, column } = match;
@@ -771,9 +779,10 @@ const treeSitterRunner: RunnerDefinition = {
 		// of this lane (#4484, #5258).
 		return finishLaneRun({
 			findings: diagnostics,
-			check: queryRunFailed
-				? checkUnchecked(faultSkip("did-not-run"))
-				: checkCompleted(),
+			check:
+				queryRunFailed || queryRunPartial
+					? checkUnchecked(faultSkip("did-not-run"))
+					: checkCompleted(),
 			fields: observationExtras,
 		});
 	},
