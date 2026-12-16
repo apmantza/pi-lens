@@ -772,8 +772,8 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :513, :823, :813, :860, :1120, :1624, :1941
 	"clients/lsp/client.ts": {
-		silent: 32,
-		sites: "3c4168382470ce88",
+		silent: 31,
+		sites: "864eda12fd1b82ff",
 		reason: PRE_RULE,
 	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
 	"clients/lsp/config.ts": {
@@ -791,6 +791,14 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "9cdbac74ede06198",
 		reason: PRE_RULE,
 	}, // :620, :634
+	// #6234: the one handler of client.ts's pinned set that moved with the
+	// evidence store (`trackAbandonedPullRequest`'s `release`); client.ts's
+	// row dropped it, so the total is unchanged.
+	"clients/lsp/diagnostic-evidence.ts": {
+		silent: 1,
+		sites: "00e1444a1d626d77",
+		reason: PRE_RULE,
+	}, // :763
 	"clients/lsp/document-drift.ts": {
 		silent: 5,
 		sites: "bc27c4f7f23443c7",
