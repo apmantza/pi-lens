@@ -88,6 +88,9 @@ Useful flags:
 - `--git-ref <ref>` — enable the `git-install` row against a pushed ref. Without
   it that row is SKIPPED, because a `git:` install resolves a pushed ref rather
   than the working tree.
+- `--mode release` — the run that decides a release (always with `--git-ref`):
+  a SKIPPED or UNTESTED `git-install-*` row is exit 3, never 2
+  (`docs/release-qa-baseline.md` "Outcomes").
 - `--poll-cap-ms <n>` — the cap for polled rows. State the value you used.
 - `--keep` — leave the scratch root for inspection.
 

@@ -82,6 +82,7 @@ import {
 	scratchEnv,
 	renderCoverageLine,
 	renderReport,
+	RUN_MODES,
 	shipVerdict,
 	verdictExitCode,
 	GLOBAL_CONFIG_LOCATION_SERVER,
@@ -1153,6 +1154,132 @@ describe("release-QA ship verdict (#2606)", () => {
 		const verdict = shipVerdict([row("a", "PASS"), row("b", "PASS")]);
 		expect(verdict.verdict).toBe("SHIP");
 		expect(verdictExitCode(verdict.verdict)).toBe(0);
+	});
+});
+
+// Recurrence (#6239): 4.6.2 published while a `git:` install of it failed under
+// Bun and pnpm, and release-QA read the SKIPPED `git-install-*` row as
+// ship-with-caveats: 10 of 13 verified-host rows in the baseline were SKIPPED,
+// and every one of those runs ended in exit 2. A release run now holds the
+// rows to PASS; a working-tree run keeps its documented exit 2.
+describe("release-QA run modes (#6239)", () => {
+	const gitRows = (outcome: string) => [
+		row("git-install-loads", outcome, outcome === "PASS" ? "" : "no --git-ref"),
+		row("git-install-bun", outcome, outcome === "PASS" ? "" : "bun absent"),
+		row("git-install-pnpm", outcome, outcome === "PASS" ? "" : "pnpm absent"),
+		row(
+			"git-install-pnpm12",
+			outcome,
+			outcome === "PASS" ? "" : "pnpm 12 not installable",
+		),
+	];
+
+	// The cell: one set of results, both modes.
+	it("reads one SKIPPED git-install row as exit 2 on a working tree and exit 3 on a release", () => {
+		const results = [
+			row("skills-registered", "PASS"),
+			row("git-install-loads", "SKIPPED", "no --git-ref"),
+		];
+		const tree = shipVerdict(results, { mode: "working-tree" });
+		expect(tree.verdict).toBe("SHIP-WITH-CAVEATS");
+		expect(verdictExitCode(tree.verdict)).toBe(2);
+		const release = shipVerdict(results, { mode: "release" });
+		expect(release.verdict).toBe("INCONCLUSIVE");
+		expect(release.caveats).toEqual([
+			"git-install-loads SKIPPED(no --git-ref)",
+		]);
+		expect(verdictExitCode(release.verdict)).toBe(3);
+	});
+
+	it("defaults to the working-tree mode when none is given", () => {
+		expect(shipVerdict([row("a", "PASS"), ...gitRows("SKIPPED")]).verdict).toBe(
+			"SHIP-WITH-CAVEATS",
+		);
+		expect(parseArgs([]).mode).toBe("working-tree");
+	});
+
+	it("ships a release run only when every git-install row PASSED", () => {
+		const verdict = shipVerdict([row("a", "PASS"), ...gitRows("PASS")], {
+			mode: "release",
+		});
+		expect(verdict.verdict).toBe("SHIP");
+		expect(verdictExitCode(verdict.verdict)).toBe(0);
+	});
+
+	it.each(["SKIPPED", "UNTESTED"])(
+		"refuses a release run when the Bun row is %s and the others PASSED",
+		(outcome) => {
+			const results = [
+				row("a", "PASS"),
+				...gitRows("PASS").map((r) =>
+					r.id === "git-install-bun" ? row(r.id, outcome, "bun absent") : r,
+				),
+			];
+			const verdict = shipVerdict(results, { mode: "release" });
+			expect(verdict.verdict).toBe("INCONCLUSIVE");
+			expect(verdict.caveats).toEqual([
+				`git-install-bun ${outcome}(bun absent)`,
+			]);
+			expect(verdictExitCode(verdict.verdict)).toBe(3);
+		},
+	);
+
+	it("refuses a release run that reported no git-install row at all", () => {
+		const verdict = shipVerdict([row("a", "PASS")], { mode: "release" });
+		expect(verdict.verdict).toBe("INCONCLUSIVE");
+		expect(verdict.reason).toContain("no git-install row");
+	});
+
+	it("holds only the git-install rows: another SKIPPED row stays a caveat", () => {
+		const verdict = shipVerdict(
+			[
+				row("codemode-nested-guard", "SKIPPED", "pi < 0.99"),
+				...gitRows("PASS"),
+			],
+			{ mode: "release" },
+		);
+		expect(verdict.verdict).toBe("SHIP-WITH-CAVEATS");
+		expect(verdictExitCode(verdict.verdict)).toBe(2);
+	});
+
+	it("keeps do-not-ship above the release refusal", () => {
+		const verdict = shipVerdict(
+			[row("a", "FAIL", "0 skills"), ...gitRows("SKIPPED")],
+			{ mode: "release" },
+		);
+		expect(verdict.verdict).toBe("DO-NOT-SHIP");
+	});
+
+	// A gate admits the modes it lists and refuses the rest: a typo, an empty
+	// string, an explicit undefined or null must not fall through to the
+	// working-tree reading and ship with caveats.
+	it.each([
+		["a typo", "relese"],
+		["a different case", "Release"],
+		["the empty string", ""],
+		["undefined", undefined],
+		["null", null],
+		["a number", 1],
+	])(
+		"refuses to issue a ship verdict for an unknown mode: %s",
+		(_name, mode) => {
+			const verdict = shipVerdict([row("a", "PASS"), ...gitRows("PASS")], {
+				mode: mode as unknown as string,
+			});
+			expect(verdict.verdict).toBe("INCONCLUSIVE");
+			expect(verdict.reason).toContain("unknown run mode");
+			expect(verdictExitCode(verdict.verdict)).toBe(3);
+		},
+	);
+
+	it("parses --mode and refuses a value the runner does not list", () => {
+		expect(parseArgs(["--mode", "release"]).mode).toBe("release");
+		expect(parseArgs(["--mode", "working-tree"]).mode).toBe("working-tree");
+		expect(() => parseArgs(["--mode", "relese"])).toThrow(
+			/--mode must be one of working-tree, release, got relese/,
+		);
+		expect(() => parseArgs(["--mode"])).toThrow(/--mode requires a value/);
+		expect([...RUN_MODES]).toEqual(["working-tree", "release"]);
 	});
 });
 
