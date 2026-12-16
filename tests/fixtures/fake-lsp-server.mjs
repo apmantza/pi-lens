@@ -151,29 +151,43 @@ function buildApplyEditSpec(commandArguments) {
 		typeof editOpts.endCharacter === "number" ? editOpts.endCharacter : 5;
 	const newText =
 		typeof editOpts.newText === "string" ? editOpts.newText : "EDITED";
-	return { uri, line, startCharacter, endCharacter, newText };
+	// #6247 slice 3: `edit` sends that WorkspaceEdit verbatim, so a test can
+	// drive any edit shape (both `changes` and `documentChanges`, versioned
+	// edits, resource operations) through the client's real handler.
+	const raw = typeof editOpts.edit === "object" ? editOpts.edit : undefined;
+	// `gated` reads the client's declared capabilities the way ruff 0.17.3
+	// does (measured, #6247): the command fails unless the client declared
+	// `workspace.applyEdit`, and the edit is `documentChanges` when the client
+	// declared `workspaceEdit.documentChanges`, else `changes`.
+	const gated = editOpts.gated === true;
+	return { uri, line, startCharacter, endCharacter, newText, raw, gated };
 }
 
+// #6247: what the client declared at initialize about workspace edits.
+let clientWorkspaceEdits = { applyEdit: false, documentChanges: false };
+
 function sendApplyEdit(spec) {
+	const textEdit = {
+		range: {
+			start: { line: spec.line, character: spec.startCharacter },
+			end: { line: spec.line, character: spec.endCharacter },
+		},
+		newText: spec.newText,
+	};
+	const edit =
+		spec.raw ??
+		(spec.gated && clientWorkspaceEdits.documentChanges
+			? {
+					documentChanges: [
+						{ textDocument: { uri: spec.uri, version: null }, edits: [textEdit] },
+					],
+				}
+			: { changes: { [spec.uri]: [textEdit] } });
 	send({
 		jsonrpc: "2.0",
 		id: ++applyEditIdCounter,
 		method: "workspace/applyEdit",
-		params: {
-			edit: {
-				changes: {
-					[spec.uri]: [
-						{
-							range: {
-								start: { line: spec.line, character: spec.startCharacter },
-								end: { line: spec.line, character: spec.endCharacter },
-							},
-							newText: spec.newText,
-						},
-					],
-				},
-			},
-		},
+		params: { edit },
 	});
 }
 
@@ -1540,6 +1554,11 @@ function handle(raw) {
 			walkAmbient(checkerRoot);
 		}
 		const clientCapabilities = data.params?.capabilities;
+		clientWorkspaceEdits = {
+			applyEdit: clientCapabilities?.workspace?.applyEdit === true,
+			documentChanges:
+				clientCapabilities?.workspace?.workspaceEdit?.documentChanges === true,
+		};
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
 		clientWorkDoneProgress =
@@ -2772,6 +2791,18 @@ function handle(raw) {
 		}
 		if (cmd === "fake.applyEdit" || cmd === "fake.applyEditDeferred") {
 			const spec = buildApplyEditSpec(data.params?.arguments);
+			if (spec.gated && !clientWorkspaceEdits.applyEdit) {
+				// ruff 0.17.3's refusal, word for word but the command title.
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					error: {
+						code: -32603,
+						message: `Cannot execute the '${cmd}' command: the client does not support \`workspace/applyEdit\``,
+					},
+				});
+				return;
+			}
 			pendingExec = { execId: data.id, command: cmd };
 			// #2479: hold the edit until released, so the client-side
 			// executeCommand window stays open across an unrelated nested call.
@@ -2812,7 +2843,12 @@ function handle(raw) {
 		send({
 			jsonrpc: "2.0",
 			id: pendingExec.execId,
-			result: { ran: pendingExec.command, applied: data.result?.applied === true },
+			result: {
+				ran: pendingExec.command,
+				applied: data.result?.applied === true,
+				// #6247 slice 3: the client's whole ApplyWorkspaceEditResult.
+				answer: data.result ?? null,
+			},
 		});
 		pendingExec = null;
 		return;
