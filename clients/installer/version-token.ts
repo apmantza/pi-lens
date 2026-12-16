@@ -5,5 +5,5 @@
  * run is scanned once, not once per digit (#6253).
  */
 export function extractVersionToken(output: string): string | undefined {
-	return output.match(/(?<!\d)\d+\.\d+\.\d+(?:[-+][\w.]+)?/)?.[0];
+	return /(?<!\d)\d+\.\d+\.\d+(?:[-+][\w.]+)?/.exec(output)?.[0];
 }
