@@ -1777,11 +1777,9 @@ function publishInlineVerdict(args: {
 /**
  * #2464: the pipeline's own lint/diagnostics dispatch, factored out of the
  * block below that ALSO writes `turn-state.json` modified ranges and the
- * attributed change-log receipt (`cacheManager.addModifiedRange` /
- * `recordProjectChange`). The classified chain in `handleToolResult` still
- * does both, in the same order as before this split — see the call site
- * right after `recordProjectChange` below, which is byte-identical to what
- * used to be inlined there.
+ * attributed change-log receipt (`recordToolResultWrite`, #5551). The
+ * classified chain in `handleToolResult` still does both, ahead of this
+ * dispatch — see the call site right after `recordToolResultWrite` below.
  *
  * The observed-mutation early return (#2430/#2449 round 4, S4) is the SECOND
  * caller: the mutation bridge already recorded the turn-state range and the
@@ -4814,7 +4812,7 @@ export async function handleToolResult(
 	// #2464 review round 3 (F1): the in-flight dedup and the already-analysed
 	// latch moved into `claimPipelineDispatch`, shared verbatim with the observed
 	// call site, which shipped round 2 with NEITHER check. The position is
-	// unchanged — still ABOVE `addModifiedRange`/`recordProjectChange`, so a
+	// unchanged — still ABOVE `recordToolResultWrite`, so a
 	// duplicate state still writes no turn-state range and no change-log
 	// receipt. Nothing may await between this claim and the dispatch below: the
 	// claim is only atomic because `dispatchPipelineAnalysis` registers before

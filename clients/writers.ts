@@ -242,7 +242,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		id: "host-edit-partial",
 		anchor: {
 			file: "clients/runtime-tool-result.ts",
-			symbol: "recordProjectChange",
+			symbol: "recordToolResultWrite",
 		},
 		names: "one path",
 		writes: "the applied spans of the named path",
