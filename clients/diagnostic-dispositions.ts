@@ -114,6 +114,15 @@ export interface DispositionCandidate {
 	 * Absent: the candidate is its own finding.
 	 */
 	finding?: { tool?: string; rule?: string };
+	/**
+	 * The message as the runner reported it, when `message` is a display form
+	 * of it: the widget stores each row on one line (#5967 round 3). The alias
+	 * spellings read this one, because the first line of a multi-line message
+	 * is lost once its line breaks fold into spaces. Anchors need no such
+	 * field: `normalizeMessage` folds whitespace the same way the display does.
+	 * Absent: `message` is the runner's own text.
+	 */
+	rawMessage?: string;
 }
 
 export type Disposition = "false-positive" | "suppress" | "defer" | "flagged";
@@ -765,12 +774,13 @@ export function _resetDeferredForTests(): void {
  * finding keeps the #5367 matching (#5711 review r1 F1). See
  * {@link messageAliases}. */
 function aliasSpellings(candidate: DispositionCandidate): string[] {
+	const message = candidate.rawMessage ?? candidate.message;
 	const spellings: string[] = [];
-	if (messageIsCutWhenDisplayed(candidate.message)) {
-		spellings.push(displayedMessage(candidate.message));
+	if (messageIsCutWhenDisplayed(message)) {
+		spellings.push(displayedMessage(message));
 	}
 	if (candidate.semantic !== "blocking") return spellings;
-	for (const spelling of [candidate.message, ...spellings]) {
+	for (const spelling of [message, ...spellings]) {
 		const bare = messageWithoutRulePrefix(spelling, candidate.rule);
 		if (bare !== undefined) spellings.push(bare);
 	}
@@ -891,15 +901,47 @@ export function applyDispositions<T extends DispositionCandidate>(
 }
 
 /** The mark that drops one candidate in {@link matchedDispositions}: the anchor it
- * is stored under and what it says. */
+ * is stored under and what it says, and every stored anchor that drops the
+ * candidate, this one first. Two marks can name one finding (a STOP-form
+ * spelling and its full identity); a reader asking whether a given mark hides
+ * the finding reads `anchors`, since either mark alone would (#5967 r2 F5). */
 export interface DispositionMatch {
 	anchor: string;
 	disposition: "false-positive" | "suppress" | "defer";
+	anchors: string[];
 }
 
 /**
- * The decision {@link applyDispositions} filters by, per candidate: the first
- * mark that drops it, or no entry for a candidate no mark drops. A reader that
+ * Record that the mark stored under `anchor` drops `key`. Every anchor is
+ * kept; the decision (`anchor`, `disposition`) is the first persisted mark,
+ * or a defer while no persisted mark is known. A defer lives in memory for
+ * one session and is never a row's tag, so it never takes the decision from
+ * a false-positive or a suppress that also names the row: the widget tags the
+ * row from the decision, and an untagged error counts as blocking (PR #6271
+ * thread PRRT_kwDORt8rec7FGIBn).
+ */
+export function addDispositionMatch<K>(
+	matched: Map<K, DispositionMatch>,
+	key: K,
+	anchor: string,
+	disposition: DispositionMatch["disposition"],
+): void {
+	const known = matched.get(key);
+	if (known === undefined) {
+		matched.set(key, { anchor, disposition, anchors: [anchor] });
+		return;
+	}
+	if (!known.anchors.includes(anchor)) known.anchors.push(anchor);
+	if (known.disposition === "defer" && disposition !== "defer") {
+		known.anchor = anchor;
+		known.disposition = disposition;
+	}
+}
+
+/**
+ * The decision {@link applyDispositions} filters by, per candidate: the marks
+ * that drop it ({@link addDispositionMatch}), or no entry for a candidate no
+ * mark drops. A reader that
  * must say WHICH mark hid a finding (the widget's tag, the mark tool's match
  * count, #5967) reads it here instead of re-deriving the anchors, so it sees
  * the same aliases and the same blocker rule the filter applies.
@@ -936,27 +978,21 @@ export function matchedDispositions<T extends DispositionCandidate>(
 				message === d.message ? d : { ...d, message },
 				content,
 			);
-			let match: DispositionMatch | undefined;
-			if (!isBlocking && deferred?.has(weak)) {
-				match = { anchor: weak, disposition: "defer" };
-			} else if (dispositions?.[strict]?.disposition === "false-positive") {
-				match = { anchor: strict, disposition: "false-positive" };
-			} else if (
-				// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
-				// suppress enforcement (see suppress-writer.ts) and normally already
-				// dropped this finding upstream via applyInlineSuppressions. This is
-				// a harmless second cover for the store-only audit trail case -
-				// gated off blocking findings per F1 above (the inline comment,
-				// unaffected by this gate, remains the real suppress mechanism for
-				// those too).
-				!isBlocking &&
-				dispositions?.[weak]?.disposition === "suppress"
-			) {
-				match = { anchor: weak, disposition: "suppress" };
+			if (dispositions?.[strict]?.disposition === "false-positive") {
+				addDispositionMatch(matched, d, strict, "false-positive");
 			}
-			if (match) {
-				matched.set(d, match);
-				break;
+			// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
+			// suppress enforcement (see suppress-writer.ts) and normally already
+			// dropped this finding upstream via applyInlineSuppressions. This is
+			// a harmless second cover for the store-only audit trail case -
+			// gated off blocking findings per F1 above (the inline comment,
+			// unaffected by this gate, remains the real suppress mechanism for
+			// those too).
+			if (!isBlocking && dispositions?.[weak]?.disposition === "suppress") {
+				addDispositionMatch(matched, d, weak, "suppress");
+			}
+			if (!isBlocking && deferred?.has(weak)) {
+				addDispositionMatch(matched, d, weak, "defer");
 			}
 		}
 	}

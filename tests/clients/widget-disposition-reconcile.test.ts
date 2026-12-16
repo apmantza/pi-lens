@@ -5,8 +5,10 @@ import {
 	__testing,
 	admitWidgetDiagnosticsWrite,
 	clearWidgetState,
+	exportWidgetState,
 	getFileDiagnosticSummaries,
 	getFileDiagnostics,
+	importWidgetState,
 	reconcileStaleWidgetFiles,
 	reconcileWidgetDisposition,
 	recordDiagnostics,
@@ -19,8 +21,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import {
 	markDisposition,
+	_resetDeferredForTests,
 	_resetStateCacheForTests,
 } from "../../clients/diagnostic-dispositions.js";
+import { applyFindingPolicy } from "../../clients/dispatch/finding-policy.js";
 import {
 	_resetDispositionPublishForTests,
 	wireDispositionBusEmitter,
@@ -58,6 +62,7 @@ afterEach(() => {
 	clearWidgetState();
 	_resetStateCacheForTests();
 	_resetDispositionPublishForTests();
+	_resetDeferredForTests();
 	resetDegradationLedger();
 	delete process.env.PI_LENS_HOME;
 	delete process.env.PI_LENS_BUS_PUBLISH;
@@ -441,6 +446,155 @@ describe("a mark in the STOP block's form reaches the widget (#5967)", () => {
 
 		expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
 			blocking: 1,
+		});
+	});
+});
+
+describe("a false-positive keeps its tag when a defer names the same row (PR #6271 thread)", () => {
+	// RECURRENCE GUARDED: CodeRabbit thread PRRT_kwDORt8rec7FGIBn on PR #6271.
+	// Round 2 took the widget's tag from the first mark the shared filter
+	// matched, and that filter checked defer first. An error with no
+	// `semantic` marked false-positive and deferred lost its tag, so the
+	// footer counted it blocking while the filter hid it. Master tagged from
+	// the persisted store, where a defer never lives. Both orders are pinned.
+	const mark = (disposition: "false-positive" | "defer") =>
+		markDisposition(
+			process.cwd(),
+			{ ...targetBase, cwd: process.cwd(), filePath, content },
+			disposition,
+		);
+
+	it.each([
+		["false-positive, then defer", ["false-positive", "defer"]],
+		["defer, then false-positive", ["defer", "false-positive"]],
+	] as const)(
+		"%s: the widget and the shared filter both hide it",
+		(_, order) => {
+			recordFinding();
+			for (const disposition of order) mark(disposition);
+
+			expect(__testing.getWidgetStateSnapshot().files[0]).toMatchObject({
+				blocking: 0,
+			});
+			expect(getFileDiagnostics(filePath)).toEqual([
+				expect.objectContaining({ disposition: "false-positive" }),
+			]);
+			const { kept } = applyFindingPolicy(
+				[{ ...targetBase, severity: "error" }],
+				{ cwd: process.cwd(), filePath, content, policyMap: undefined },
+			);
+			expect(kept).toEqual([]);
+		},
+	);
+});
+
+describe("a mark spelled from a multi-line blocker's first line (#5967 review r2 F1)", () => {
+	// RECURRENCE GUARDED: #5967 review r2 F1. The widget stored each message on
+	// one line and matched on that copy, so the first line the STOP block shows
+	// for a multi-line blocker (#5367, a tsc elaboration) named no widget row:
+	// the gate let the blocker go while the footer and the session read kept it.
+	const raw = "No overload matches this call.\n  Overload 1 of 2 failed.";
+	const firstLine = { message: "No overload matches this call.", line: 1 };
+	const markFirstLine = () =>
+		markDisposition(
+			process.cwd(),
+			{ ...firstLine, cwd: process.cwd(), filePath, content },
+			"false-positive",
+		);
+	const blocking = () => __testing.getWidgetStateSnapshot().files[0]?.blocking;
+
+	it("releases the row, which keeps the raw message beside its one-line text", () => {
+		recordDiagnostics(filePath, [
+			{
+				tool: "lsp",
+				message: raw,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		expect(getFileDiagnostics(filePath)?.[0]).toMatchObject({
+			message: "No overload matches this call. Overload 1 of 2 failed.",
+			rawMessage: raw,
+		});
+		markFirstLine();
+		expect(blocking()).toBe(0);
+	});
+
+	it("keeps the raw message across a save and a resume", () => {
+		recordDiagnostics(filePath, [
+			{
+				tool: "lsp",
+				message: raw,
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		const saved = JSON.parse(JSON.stringify(exportWidgetState()));
+		clearWidgetState();
+		expect(importWidgetState(saved)).toBe(true);
+		expect(getFileDiagnostics(filePath)?.[0]).not.toHaveProperty(
+			"messageFlattened",
+		);
+		markFirstLine();
+		expect(blocking()).toBe(0);
+	});
+
+	describe("a row saved by v4.6.2, before the raw message was kept", () => {
+		// Fixture: what 4.6.2's exportWidgetState wrote for this blocker. It has
+		// only the flattened message, and no `rawMessages` marker.
+		const legacy = () => {
+			const saved = JSON.parse(
+				fs.readFileSync(
+					path.resolve(__dirname, "../fixtures/widget-state/saved-v4.6.2.json"),
+					"utf8",
+				),
+			);
+			saved.files[0].filePath = filePath;
+			expect(importWidgetState(saved)).toBe(true);
+		};
+
+		it("parses and matches a mark of the text it has", () => {
+			legacy();
+			expect(getFileDiagnostics(filePath)?.[0]).toMatchObject({
+				messageFlattened: true,
+			});
+			markDisposition(
+				process.cwd(),
+				{ message: raw, line: 1, cwd: process.cwd(), filePath, content },
+				"false-positive",
+			);
+			expect(blocking()).toBe(0);
+		});
+
+		it("records the lost first-line match once per file, however many marks", () => {
+			legacy();
+			markFirstLine();
+			markFirstLine();
+			expect(blocking()).toBe(1);
+			expect(getDegradationSummary()).toEqual([
+				expect.objectContaining({
+					kind: "widget-disposition-reconcile-fallback",
+					count: 1,
+					latestReasons: [
+						expect.objectContaining({
+							subject: filePath,
+							reason: expect.stringContaining("flattened message"),
+						}),
+					],
+				}),
+			]);
+		});
+
+		it("stays marked flattened through the next save", () => {
+			legacy();
+			const saved = JSON.parse(JSON.stringify(exportWidgetState()));
+			clearWidgetState();
+			expect(importWidgetState(saved)).toBe(true);
+			expect(getFileDiagnostics(filePath)?.[0]).toMatchObject({
+				messageFlattened: true,
+			});
 		});
 	});
 });

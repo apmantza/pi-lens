@@ -332,6 +332,94 @@ describe("lens_diagnostic_mark tool (#690)", () => {
 		expect(String(result.content[0]?.text)).toMatch(/flagged to fix/);
 	});
 
+	it.each([
+		["the STOP form, then the full identity", [false, true]],
+		["the full identity, then the STOP form", [true, false]],
+	] as const)(
+		"two marks that both name one row both answer marked: %s (#5967 review r2 F5)",
+		async (_, order) => {
+			// RECURRENCE GUARDED: #5967 review r2 F5. The count credited a row to
+			// the one mark the matcher saw first, so the other of two marks naming
+			// the same row answered "hides none ... mark again" while the row was
+			// hidden. Each mark alone hides it, so each answers marked.
+			const absPath = writeFile("a.ts", "const target = bad();\n");
+			recordDiagnostics(absPath, [
+				{
+					tool: "eslint",
+					rule: "no-bad",
+					message: "bad call",
+					line: 1,
+					severity: "error",
+					semantic: "blocking",
+				},
+			]);
+			for (const full of order) {
+				const result = await run({
+					filePath: "a.ts",
+					line: 1,
+					message: "bad call",
+					...(full && { rule: "no-bad", tool: "eslint" }),
+					disposition: "false-positive",
+				});
+				expect(String(result.content[0]?.text)).toMatch(
+					/marked false-positive/,
+				);
+				expect((result.details as { named?: number }).named).toBe(1);
+			}
+		},
+	);
+
+	it("a flagged mark naming no held row says it matched no finding (#5967 review r2 F6)", async () => {
+		// RECURRENCE GUARDED: #5967 review r2 F6. Round 2 stopped counting
+		// flagged, so a flagged mark whose rule names no row answered "flagged
+		// to fix" while the widget tagged nothing.
+		const absPath = writeFile("a.ts", "const target = bad();\n");
+		recordDiagnostics(absPath, [
+			{
+				tool: "eslint",
+				rule: "no-bad",
+				message: "bad call",
+				line: 1,
+				severity: "warning",
+			},
+		]);
+		const result = await run({
+			filePath: "a.ts",
+			line: 1,
+			message: "bad call",
+			rule: "no-other",
+			tool: "eslint",
+			disposition: "flagged",
+		});
+		expect(String(result.content[0]?.text)).toMatch(/matched no finding/);
+		expect((result.details as { named?: number }).named).toBe(0);
+	});
+
+	it("a STOP-form mark of a multi-line blocker's first line answers marked (#5967 review r2 F1)", async () => {
+		// RECURRENCE GUARDED: #5967 review r2 F1. The widget stored the message
+		// on one line and matched on that, so the first line the STOP block
+		// shows (#5367) named no row: the gate let the blocker go while the
+		// answer said "hides none" and the widget kept it.
+		const absPath = writeFile("a.ts", "const target = bad();\n");
+		recordDiagnostics(absPath, [
+			{
+				tool: "lsp",
+				message: "No overload matches this call.\n  Overload 1 of 2 failed.",
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		const result = await run({
+			filePath: "a.ts",
+			line: 1,
+			message: "No overload matches this call.",
+			disposition: "false-positive",
+		});
+		expect(String(result.content[0]?.text)).toMatch(/marked false-positive/);
+		expect((result.details as { named?: number }).named).toBe(1);
+	});
+
 	it("disposition=flagged records the disposition and getDisposition shows flagged with fix context", async () => {
 		writeFile("a.ts", "const target = bad();\n");
 		const result = await run({

@@ -108,6 +108,32 @@ const PREFIX_SPLIT_FORM = {
 	message: "grid prefixed blocker",
 } as const;
 
+/**
+ * #5367: a multi-line blocker (a tsc elaboration's shape), raised by a
+ * project rule whose message has two lines. The STOP block shows its first
+ * line, so that is the spelling a model marks.
+ */
+const ELABORATED_RULE = [
+	"id: grid-5367",
+	"language: TypeScript",
+	"severity: error",
+	"message: |-",
+	"  grid elaborated blocker",
+	"    the elaboration line",
+	"metadata:",
+	"  category: grid-5367",
+	"rule:",
+	"  pattern: gridMarker5367($A)",
+	"",
+].join("\n");
+const ELABORATED_FILE =
+	"declare function gridMarker5367(x: number): number;\nexport const v = gridMarker5367(1);\n";
+/** The STOP block's line for it, first line only, no tool and no rule. */
+const FIRST_LINE_FORM = {
+	line: 2,
+	message: "[grid-5367] grid elaborated blocker",
+} as const;
+
 interface MarkRun {
 	/** What `lens_diagnostic_mark` answered. */
 	readonly answer: string;
@@ -142,17 +168,18 @@ async function markAndCheck(
 	return { answer, turns: [first, readout(handle, proj)] };
 }
 
-/** {@link markAndCheck} for the #5709 blocker, which a project rule raises. */
-async function markPrefixedAndCheck(
+/** {@link markAndCheck} for a blocker a project rule raises (#5709, #5367). */
+async function markRuleBlockerAndCheck(
 	name: string,
+	rule: { readonly id: string; readonly yaml: string; readonly file: string },
 	form: Record<string, unknown>,
 ): Promise<MarkRun> {
 	const { proj, target } = gridProject(fixture.root, name, "");
 	const rules = path.join(proj, "rules", "ast-grep-rules", "rules");
 	fs.mkdirSync(rules, { recursive: true });
-	fs.writeFileSync(path.join(rules, "grid-5709.yml"), PREFIXED_RULE);
+	fs.writeFileSync(path.join(rules, `${rule.id}.yml`), rule.yaml);
 	const handle = await openGridSession(fixture.root, proj, [
-		...raise(target, PREFIXED_FILE),
+		...raise(target, rule.file),
 		step(activateMarkTool()),
 		step(markCall(target, form)),
 		...readThenGate("t2"),
@@ -228,7 +255,32 @@ describe("#5950 grid row 6: marks", () => {
 	it(
 		"X3 marked with the rule split out of a prefixed message (#5709): every reader releases the blocker",
 		async () => {
-			const run = await markPrefixedAndCheck("x3-prefix", PREFIX_SPLIT_FORM);
+			const run = await markRuleBlockerAndCheck(
+				"x3-prefix",
+				{ id: "grid-5709", yaml: PREFIXED_RULE, file: PREFIXED_FILE },
+				PREFIX_SPLIT_FORM,
+			);
+			expect(claimsMarked(run.answer), run.answer).toBe(true);
+			run.turns.forEach((out, i) => {
+				expectAgreement(out, "clear", `t${i + 2}: `);
+			});
+		},
+		GRID_TIMEOUT_MS,
+	);
+
+	// RECURRENCE GUARDED: #5967 review r2 F1, the #5367 spelling. The STOP
+	// block shows the first line of a multi-line blocker; a mark of that line
+	// opened the gate while the widget, which matched on its one-line copy of
+	// the message, kept the blocker in the footer and the session read, and the
+	// tool answered that it hid nothing.
+	it(
+		"X3 marked by the first line of a multi-line blocker (#5367): every reader releases the blocker",
+		async () => {
+			const run = await markRuleBlockerAndCheck(
+				"x3-first-line",
+				{ id: "grid-5367", yaml: ELABORATED_RULE, file: ELABORATED_FILE },
+				FIRST_LINE_FORM,
+			);
 			expect(claimsMarked(run.answer), run.answer).toBe(true);
 			run.turns.forEach((out, i) => {
 				expectAgreement(out, "clear", `t${i + 2}: `);

@@ -21,6 +21,7 @@
 
 import {
 	applyDispositionsMultiFile,
+	addDispositionMatch,
 	matchedDispositions,
 	hasAnyDispositionMarks,
 	trustedCitedOwnerContent,
@@ -275,6 +276,9 @@ export function findingDispositions<T extends DispositionCandidate>(
 			candidate: {
 				...identity,
 				message: diagnostic.message,
+				...(diagnostic.rawMessage !== undefined && {
+					rawMessage: diagnostic.rawMessage,
+				}),
 				...(diagnostic.line !== undefined && { line: diagnostic.line }),
 				...(asBlocker === true
 					? { semantic: "blocking" }
@@ -293,7 +297,14 @@ export function findingDispositions<T extends DispositionCandidate>(
 	);
 	for (const { diagnostic, candidate } of expanded) {
 		const match = byCandidate.get(candidate);
-		if (match) matched.set(diagnostic, match);
+		if (!match) continue;
+		// One finding, several spellings: the decision ranks across them as it
+		// ranks across one spelling's marks, and every anchor is kept.
+		addDispositionMatch(matched, diagnostic, match.anchor, match.disposition);
+		const all = matched.get(diagnostic)?.anchors ?? [];
+		for (const anchor of match.anchors) {
+			if (!all.includes(anchor)) all.push(anchor);
+		}
 	}
 	return matched;
 }
