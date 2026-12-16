@@ -36,7 +36,7 @@ export interface RuleRun {
  * key no registered provider provides counts as unread, so a rule cannot pass
  * on a fact nothing extracts.
  */
-function factsRead(rule: FactRule, ctx: DispatchContext): boolean {
+export function factsRead(rule: FactRule, ctx: DispatchContext): boolean {
 	const providers = listProviders();
 	return rule.requires.every((key) => {
 		const owner = providers.find((p) => p.provides.includes(key));

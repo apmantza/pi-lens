@@ -43,6 +43,7 @@ import {
 	dispatchForFile,
 	RunnerRegistry,
 } from "../../../clients/dispatch/dispatcher.js";
+import { factsRead } from "../../../clients/dispatch/fact-rule-runner.js";
 import { runProviders } from "../../../clients/dispatch/fact-runner.js";
 import { FactStore } from "../../../clients/dispatch/fact-store.js";
 import "../../../clients/dispatch/integration.js";
@@ -92,6 +93,8 @@ async function dispatchLane(
 	content: string,
 	options: {
 		providers?: boolean;
+		/** Fact values overwritten after the providers ran. */
+		spoil?: Record<string, unknown>;
 		vanish?: "before-providers" | "before-dispatch";
 	} = {},
 ): Promise<Cell> {
@@ -111,6 +114,8 @@ async function dispatchLane(
 	);
 	if (options.vanish === "before-providers") fs.rmSync(filePath);
 	if (options.providers) await runProviders(ctx);
+	for (const [id, value] of Object.entries(options.spoil ?? {}))
+		ctx.facts.setFileFact(filePath, id, value);
 	if (options.vanish === "before-dispatch") fs.rmSync(filePath);
 	const outcomes = new Map<string, RunnerResult>();
 	const result = await dispatchForFile(
@@ -197,6 +202,58 @@ describe("fact-rules lane", () => {
 		const cell = await dispatchLane("fact-rules", "a.ts", EMPTY_CATCH_TS);
 		expect(cell.outcome?.status).toBe("skipped");
 		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: a provider that cannot state coverage (file content) writes
+	// null for a file it could not read; the rules reading it ran on nothing.
+	it("error: content the provider read as null is not a clean file", async () => {
+		const cell = await dispatchLane("fact-rules", "a.ts", CLEAN_TS, {
+			providers: true,
+			spoil: { "file.content": null },
+		});
+		expect(cell.outcome?.status).toBe("skipped");
+		expect(cell.outcome?.skipFault).toBe("did-not-run");
+		expect(cell.noVerdict).toBe(true);
+	});
+
+	// Recurrence: a rule that requires a fact nothing extracts passing on the
+	// absence (a rule added before its provider).
+	it("error: a rule whose required fact no provider extracts is unread", async () => {
+		const filePath = path.join(env.tmpDir, "a.ts");
+		fs.writeFileSync(filePath, CLEAN_TS);
+		const ctx = createDispatchContext(
+			filePath,
+			env.tmpDir,
+			{ getFlag: () => undefined },
+			new FactStore(),
+			false,
+			undefined,
+			env.tmpDir,
+		);
+		await runProviders(ctx);
+		ctx.facts.setFileFact(filePath, "file.nobody-extracts", "x");
+		const rule = {
+			id: "rule.test.orphan",
+			requires: ["file.nobody-extracts"],
+			appliesTo: () => true,
+			evaluate: () => [],
+		};
+		expect(factsRead(rule, ctx)).toBe(false);
+	});
+
+	// Recurrence: a partial run (one provider's facts unread) that still found
+	// something is a finding, but it is not a verdict about the file's recorded
+	// blockers; without the marker it retires them (#5008, the inverse cell).
+	it("partial: findings beside an unread provider keep the run inconclusive", async () => {
+		const cell = await dispatchLane("fact-rules", "a.ts", EMPTY_CATCH_TS, {
+			providers: true,
+			spoil: { "file.functionFactsCoverage": "unavailable" },
+		});
+		expect(cell.outcome?.diagnostics.map((d) => d.rule)).toContain(
+			"error-swallowing",
+		);
+		expect(cell.outcome?.inconclusive).toBe(true);
 		expect(cell.noVerdict).toBe(true);
 	});
 
