@@ -67,17 +67,18 @@
  * even a one-hop import (it is reached through `clients/dispatch/
  * integration.ts`), so it was both under- and mis-inclusive.
  *
- * {@link HELPER_UNBOUNDED} pins every one of those modules that holds at least
- * one, exactly, through the kit's own `auditSymbolCounts`. Zero-count modules
+ * {@link HELPER_UNBOUNDED_MODULES} registers every one of those modules that
+ * holds at least one, through the kit's own `auditRegistry`. Zero-count modules
  * are not listed and do not need to be: one gaining an await appears in the
- * measured map and fails as an unaccounted entry. The granularity is
+ * measured set and fails as an unaccounted entry. The granularity is
  * per-MODULE rather than per-occurrence deliberately — 1255 `EXEMPT_SITES`
  * entries whose `reason` would all read "slice 3 owns bounding this" is the
- * hand-maintained mirror AGENTS.md's single-source rule exists to prevent —
- * and the trade is stated in {@link SWEEP_HEURISTIC_LIMITS}: a count cannot
- * tell "bounded one, added one" from "changed nothing". The table shrinks to
- * nothing as #2523 threads the hook signal into the deps types, which is the
- * structural answer a file list only approximates.
+ * hand-maintained mirror AGENTS.md's single-source rule exists to prevent.
+ * The list holds no counts (#6207): a count cannot tell "bounded one, added
+ * one" from "changed nothing", and re-pinning it was the cost of every change
+ * that moved an await. The list shrinks to nothing as #2523 threads the hook
+ * signal into the deps types, which is the structural answer a file list only
+ * approximates.
  *
  * ## A third family: every `bounded()` call, and where its signal comes from
  *
@@ -2338,7 +2339,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 };
 
 /**
- * The one reason every {@link HELPER_UNBOUNDED} entry carries, written once.
+ * The one reason every {@link HELPER_UNBOUNDED_MODULES} entry carries, written once.
  *
  * It is genuinely ONE fact for all 75 modules — none of them can be bounded
  * from here, because bounding a helper's await needs the hook's signal to have
@@ -2352,773 +2353,115 @@ const HELPER_EXEMPTION_REASON =
 	"None can be bounded without the hook's own signal reaching them, which is " +
 	"#2523 AC4's deps-type threading (TurnEndDeps / AgentEndDeps / " +
 	"SessionStartDeps gain a required `signal`, both hosts pass ctx.signal) and " +
-	"is not in this PR. This pin is the measured slice-3 worklist: the number " +
-	"may only change with a stated reason, so an await added here fails loudly " +
-	"and one bounded here is recorded rather than absorbed.";
+	"is not in this PR. This list is the measured slice-3 worklist: a module " +
+	"may join it only with a stated reason, so a hook-path module that gains " +
+	"its first unbounded await fails loudly.";
 
 /**
- * Every one-hop helper module holding at least one unbounded await, and how
- * many (#2557 review F4).
+ * Every one-hop helper module that holds at least one unbounded await
+ * (#2557 review F4).
  *
- * The SET is derived by {@link hookHelperModules} from the import graph, never
- * spelled — see this file's header for what the hand-written six-name list
- * missed. Modules measuring ZERO are deliberately absent: one that gains an
- * await appears in the measured map and fails as an unaccounted entry, so
- * listing 127 zeroes would add churn without adding a guard.
+ * The SET of one-hop modules is derived by {@link hookHelperModules} from the
+ * import graph, never spelled — see this file's header for what the
+ * hand-written six-name list missed. This list is the registered half: a
+ * module that is measured with an unbounded await and is not named here reds as
+ * unaccounted. Modules measuring zero are not listed and do not need to be,
+ * and a listed module that has since been fully bounded needs no edit (a
+ * registered module the scan no longer flags is fine; the entry only goes when
+ * the module leaves the one-hop set).
  *
- * Pinned through `auditSymbolCounts`, the kit's own file-count mechanism
- * (#1817), rather than a bespoke comparison — same machinery the session-state
- * sweep pins ~72 files with.
- *
- * Round-3 deltas (2026-09-03), all measured, none hand-picked:
- *
- * - `clients/actionable-warnings.ts` 12 → 14. Review F-A's fix adds an outer
- *   `await withDeadline(inner, …)` deadline-only cap around the existing
- *   `await bounded(…)` call in `boundedLspCall`, so the loop's own shrinking
- *   residual budget stops reaching the ledger as a false
- *   `hook-await-exceeded`. `isBoundedAwait` only recognizes the literal
- *   `bounded(` call head (by design — see its own doc comment on why
- *   `withDeadline` was deliberately dropped from that list in round 1), so
- *   the new deadline-only await is honestly unbounded by this heuristic even
- *   though it composes correctly with the still-present `bounded()` call.
- * - `clients/formatters.ts` 118 → 115, from `origin/master`'s #2514
- *   (`05df8268`..`4cd8bdb6`, folding formatters' tool-bin walkers onto one
- *   ceilinged walker), merged into this branch — not a change this PR made.
- * - Eight modules REMOVED entirely (their one-hop edge was ONLY an `import
- *   type`, per the friction fix above): `clients/biome-client.ts` (9),
- *   `clients/complexity-client.ts` (1), `clients/dependency-checker.ts` (21),
- *   `clients/jscpd-client.ts` (4), `clients/knip-client.ts` (6),
- *   `clients/lsp/client.ts` (75), `clients/opengrep-client.ts` (2),
- *   `clients/ruff-client.ts` (6) — 8 modules, 124 awaits, measured with
- *   `scripts/.probe-measure-helpers.mjs` (not committed) against this
- *   branch's `hookHelperModules`. Every one of these is a linter/analyzer
- *   CLIENT class only reached from a hook handler for its exported TYPE
- *   (`clients/runtime-turn.ts`'s `import type { DependencyChecker,
- *   MadgeBatchStats } from "./dependency-checker.js"`, confirmed by hand for
- *   this entry); the actual VALUE-level construction is `bootstrap.ts`'s
- *   dynamic `await import(...)` inside `requestBootstrapClients`, which is
- *   TWO hops from a hook handler (hook handler → `bootstrap.ts` →
- *   the client) and correctly outside the one-hop walk. 202 modules / 1255
- *   awaits (the PR's round-1 baseline) is now 190 modules / 1130 awaits.
+ * The rows were per-module COUNTS until #6207: every change that added or
+ * bounded one await in a helper re-pinned a number, 44 landings in a month,
+ * and a count could not tell "bounded one, added one" from "changed nothing"
+ * anyway. The cost of dropping them is that a registered module can gain
+ * another unbounded await without a red: only the first one in a module is
+ * caught. The per-site families above (EXEMPT_SITES, BOUNDED_CALL_SITES) still
+ * key every hook-handler await by content, and #2523's deps-type threading is
+ * the structural answer for the helpers.
  */
-const HELPER_UNBOUNDED: Readonly<Record<string, number>> = {
-	"clients/actionable-warnings.ts": 14,
-	// #5417: 15 -> 17. The two apply paths await `applyRewrite` (the queued
-	// `--update-all`) in place of the bare runner call; an apply is an
-	// `ast_grep_replace` tool call, bounded by the tool-call lifecycle, not a hook.
-	"clients/ast-grep-client.ts": 17,
-	// #4346: 13 -> 14. `extractForwardImportPaths` awaits its memoized parse
-	// (`forwardImportSources`) before resolving; the parse's own two awaits
-	// moved with it unchanged.
-	"clients/blocker-freshness.ts": 14,
-	// #5086: 23 -> 22. The dead metrics client's `await import(...)` load is gone.
-	"clients/bootstrap.ts": 22,
-	// #3274: `readCacheAsync`'s two `await readJsonCacheAsync(...)` — the meta
-	// envelope and then the data — which are the whole point of the method: the
-	// synchronous `readCache` beside it cannot be bounded because it never
-	// suspends. Neither can be bounded HERE (the manager holds no hook signal);
-	// the bound belongs at the composer, where `readScannerCache` registers it
-	// in BOUNDED_CALL_SITES with the turn_end budget and `deps.signal`.
-	"clients/cache-manager.ts": 2,
-	"clients/cooperative-budget.ts": 3,
-	// #6094: 0 -> 1. `absorbLatePrimaryBlockers` awaits the read-only
-	// cache probe (`readCachedDiagnosticsForServers`); the bound belongs at
-	// its caller (`runtime-tool-call.ts` wraps the whole absorb in
-	// `bounded()` with `ctx.signal`), because the hook signal does not
-	// reach this module without the #2523 AC4 deps threading.
-	"clients/deferred-runner-blockers.ts": 1,
-	"clients/dead-code-client.ts": 4,
-	// #4535 slice 2: the publisher and its subscriber registry became
-	// one-hop helpers when the HEAD look and the bash write path stopped
-	// naming the LSP service and published instead. `disk-changes.ts` awaits
-	// each subscriber inside `fanOut` and the fan-out inside
-	// `publishDiskChange`; `disk-change-subscribers.ts` awaits the held-
-	// document pass it calls, the two service calls, and the two file
-	// reads that decide which held documents are stale. None can be bounded
-	// here for the same reason as the rest of this table: the hook signal
-	// lives in the detector, which bounds the whole publish one frame up
-	// (#2523 AC4).
-	"clients/disk-change-subscribers.ts": 5,
-	// #4502 round 3: 2 -> 5. `publishDiskChangeChunked` awaits one publish per
-	// chunk (two awaits: the unlistable branch and the loop) and then its
-	// caller's per-chunk hook, so the recovered set's drift pass still settles
-	// before the next chunk publishes. None can be bounded here: the hook
-	// signal lives in the detector, which bounds the whole publish one frame
-	// up (#2523 AC4), and a second timer here would double that deadline.
-	"clients/disk-changes.ts": 5,
-	// `bounded()` itself awaits the raced work; this is the shared primitive's
-	// implementation await, not an additional hook-path await at the caller.
-	"clients/deadline-utils.ts": 1,
-	// #4485: 20 -> 21. The cascade's silent-push wait,
-	// `touchedClient.waitForDiagnostics(path, SILENT_PUSH_WAIT_MS, ...)`, which
-	// carries its own 1000 ms deadline as an argument (the client resolves it
-	// on timeout); a bounded() race around it would add a second timer for the
-	// same deadline.
-	// 21 -> 22 (#4483): `capturePreEditLinterFindings` awaits its linter-only
-	// `dispatchForFile`; its only hook caller, the tool_call capture, holds it
-	// under bounded() with ctx.signal and PRE_EDIT_CAPTURE_BUDGET_MS, so a
-	// second bound here would add a timer for the same deadline.
-	// 22 -> 24 (#5553): the seed-lane dispatch the pre-edit capture ran inline is
-	// now `dispatchSeedLanes` (one await, the capture and the staged read share
-	// it), and `collectStagedLaneBlockers` awaits it. The capture still holds its
-	// call under bounded(); the staged read's only hook caller, the commit gate's
-	// `gateStagedDelta`, holds the whole read under bounded() with ctx.signal, so
-	// a second bound here would add a timer for the same deadline.
-	// 24 -> 25 (#5616): the capture awaits `before`, a credited script write's
-	// HEAD copy (one `git show` under its own leaf bound); its hook caller
-	// passes the capture's signal into it, under the same bounded() capture.
-	// 25 -> 27 (#5621): `prepareSeedLaneRun` awaits the given bytes
-	// (`given.read()`, the same `before` read, moved into it) and
-	// `collectStagedLaneBlockers` awaits `prepareSeedLaneRun`; the capture's own
-	// await of it replaces its old await of `before`. Both callers keep their
-	// bounded() holds (the capture's budget, the gate's `gateStagedDelta`).
-	// 27 -> 29 (#5621): `prepareSeedLaneRun` awaits
-	// `ensureSeedCopyExcluded` before it writes a copy, and that function awaits
-	// one `git rev-parse --git-common-dir` through `safeSpawnAsync`, which holds
-	// its own 5 s timeout. Both sit under the capture's and the gate's bounded().
-	// 29 -> 30 (#5675): the cascade's neighbour touch is sent once more when the
-	// first answer predates the run (a push-only server asked again). It is the
-	// same `touchFile` call under the same per-touch caps (`maxClientWaitMs`
-	// 1000 or 2000 ms), once per neighbour per run, inside the cascade the
-	// pipeline already holds.
-	"clients/dispatch/integration.ts": 30,
-	// 2 → 3 (#4484 review F5): `settlePendingRunnerFindingsForTests` awaits
-	// the store's runs so a test joins a collect-later settle without polling.
-	// Only tests call it; no hook handler reaches it.
-	"clients/dispatch/pending-runner-findings.ts": 3,
-	"clients/dispatch/runners/psscriptanalyzer.ts": 7,
-	// 32 → 37 (#2140): the probe resolver now asks the installer for a
-	// release-managed binary (`~/.pi-lens/bin`) before falling back to PATH, so
-	// probe and spawn resolve through one definition. The five added awaits are
-	// `fs.access` stats and the managed-shim verification that already carries
-	// its own 5s spawn budget (MANAGED_VERIFY_TIMEOUT_MS) — the same shape as
-	// the npm-shim rung beside them, and none can take a hook's signal until
-	// #2523 AC4 threads it through the deps types.
-	// 37 → 35 (#2660): evidence now reuses the resolver's rung instead of
-	// awaiting a second managed-binary lookup, removing the resolver's two
-	// unbounded awaits (the lookup and its caller-side reconstruction).
-	// 36 -> 37 (#4193): the isolated npx fallback now awaits the probe with
-	// its owned spawn options; this is still bounded by the probe's 5s timeout,
-	// but no hook signal reaches this helper until #2523 AC4 threads it through.
-	// #3968: +1 — `coveringLaneAvailable` awaits each covering gate command
-	// (`ctx.hasTool`), whose probe carries the dispatcher's own 5s budget; the
-	// loop is bounded by the fact's fixed gate list, but like every sibling
-	// here it stays unbounded from the hook's signal until #2523 AC4.
-	// #5345: 37 -> 30 — the deleted module-level ast-grep sweep carried seven
-	// unbounded awaits (two spawns in `probeAstGrepCommandAsync`, four of its
-	// call sites and `findGlobalBinary` in `isSgAvailableAsync`); the worklist
-	// shrinks with the sweep, nothing new is unbounded.
-	// #5410: 30 -> 31 — a project shim whose probe says it is broken falls
-	// through to the managed and PATH rungs (`findBeyondProject`), at most
-	// once per probe; those rungs stat and verify under their own probe
-	// budget, unbounded from the hook signal like the first resolution.
-	// #5410 slice 2: 31 -> 32 — `resolveInstalledToolCommand` awaits the
-	// checker's probe (`isAvailableAsync`), the formatters' no-install ladder.
-	// Unbounded from the hook signal like `resolveToolCommandWithInstallFallback`.
-	// #5492 r2: 32 -> 33 — the formatter ladder's PATH-before-managed order
-	// splits the managed rungs into `findManagedRung` and routes the fall-through
-	// through `nextRung`; one more await, under the same probe budget and
-	// equally unbounded from the hook signal.
-	// #5410 remainder: 33 -> 31 — `verifyOrInstallCommand` and
-	// `resolveCommandArgsWithInstallFallback` (five awaits) are deleted;
-	// `toolOnPath` and `resolveRubocopCommand` add three, each an await of the
-	// checker's own probe.
-	// #5410 D8: 31 -> 29 — `resolveLocalFirstAsync` (its global-bin lookup and
-	// its PATH probe) is deleted, so two unbounded awaits go with it.
-	// #5410 r2: 29 -> 30 — BiomeClient's `await findGlobalBinary("biome")` moved
-	// here with the rest of its ladder (the `biome-installed` presence rung). It
-	// is the same await the client made before: `biome-client.ts` is not in the
-	// one-hop set (it is a dynamic-import client, two hops from a handler), so the
-	// move makes the census see it, not the hook path wait longer. The leaf is
-	// bounded by its own `PROBE_TIMEOUT_MS` per package-manager probe, memoized
-	// and single-flight (`allAvailableGlobalBinDirs`), and primed at
-	// `session_start`; it stays unbounded from the hook signal until #2523 AC4.
-	// A `bounded()` here would be a wall-clock-only bound with no signal, which
-	// `BoundedOptions.signal` exists to refuse.
-	// #5851: +1 for resolveBoundPathToolCommand's bound-path probe (bounded by probeTimeout; no hook signal on runAutofix per #2523 AC4).
-	// #6130 fold: 31 -> 33. The availability flight closure awaits its probe
-	// spawn in place of returning the bare promise, so the flight can hand the
-	// shared entry the budget and deadline it enforced. The spawn was already
-	// awaited through single-flight before this fold; no new unbounded work
-	// joins the hook path — the count rises because the await is now explicit in
-	// this module, and the spawn carries its own host-side timeout (#2523 AC4).
-	// #5410: 33 -> 32. The covering-lane gate reads what its lane did in the
-	// group (`coveringLaneAnswered`, synchronous); its `hasTool` loop is gone.
-	"clients/dispatch/runners/utils/runner-helpers.ts": 32,
-	// #5087: the edit's re-measure plus its one default-branch read (9 in
-	// all; 10 -> 9 when the first touch took its table from the analyzer's
-	// own measure, #5443 review F6). Its awaits are the shared parser (init,
-	// parse) and two leaf-bounded `git` spawns (GIT_TIMEOUT_MS); its hook
-	// caller holds the whole delta under bounded() with the hook's signal, so
-	// a second bound here would add a timer for the same deadline.
-	// #5616: 9 -> 10. The default-branch read's `git show` moved into
-	// `readFileAtRef`, which `readAtDefaultBranch` awaits; same spawn, same
-	// leaf bound, one more frame.
-	"clients/metrics/complexity-baseline.ts": 10,
-	// #4238 R8: the shutdown drain is intentionally owned by the shared NDJSON
-	// writer registry. Its per-writer awaits cannot receive pi's hook signal;
-	// the caller applies the session_shutdown wall bound around the whole drain.
-	"clients/ndjson-logger.ts": 15,
-	// #3541: `withHostFileMutationQueues` awaits the realpath of each path an
-	// LSP workspace edit names, which keys it the way pi keys its queue. It
-	// runs inside `applyWorkspaceEdit`, which the agent_settled actionable fix
-	// already awaits without a bound (#2523 slice 2's row for
-	// `applyConservativeActionableWarningFixes`); no hook signal reaches it.
-	"clients/file-mutation-queue.ts": 1,
-	// #1129: +4 — `sweepDeadEphemeralDataDirs` awaits the bounded directory
-	// read (opendir, read, close) and each dead-pid removal. session_start
-	// fires it with `void` and never awaits it, so no hook waits on these.
-	"clients/file-utils.ts": 5,
-	// #3598: the pre-run hash of a whole-package fixer's files (stat and read per
-	// file, batched), the settle's compare-and-restore, and the wrapper's
-	// awaits. Each is a local file operation on a file of at most 1 MiB, inside a
-	// run that already waits on the fixer's own spawn; none can take the hook's
-	// signal until #2523 AC4 threads it, so this records the increase. 9 -> 11
-	// (#3741 round 2): the settle stats the file before reading it and again just
-	// before the write, so a newer edit is never written over.
-	// 11 -> 10 (#3830), recorded rather than absorbed: the restore reads the file
-	// inside pi's queue entry for it and re-reads it before the write instead of
-	// statting twice (the stat's identity was blind to a same-size edit inside
-	// one mtime tick), and the wrapper awaits the caller's scan (`afterRun`) but
-	// no longer `finish()`. One await is the per-file queue entry, which a hook
-	// signal cannot reach until #2523 AC4. 10 -> 11 (round 2): native call
-	// expectations are carried through the restore decision and add one await.
-	"clients/fix-run-restore.ts": 11,
-	// 4 -> 5 (#5998): the queue entry `formatFile` awaited through its `enter`
-	// is now awaited in the callback itself, so the own-write hold follows it.
-	"clients/format-service.ts": 5,
-	// #2767: managed formatter resolution uses the installer's bounded probes;
-	// keep the measured count pinned until the formatter seam carries signals.
-	// 114 → 113 (#3038), recorded rather than absorbed: `hasEditorConfig` folded
-	// its single-directory `await fs.access` onto the synchronous
-	// `findNearestContaining` seam (`clients/path-utils.ts`), which walks
-	// ancestors, so one unbounded await left this module.
-	// then 113 → 115 (#3037): `typstyleFormatter` adds the same two PATH probes every
-	// managed-smart-default formatter beside it already holds — `await
-	// which("typstyle")` in `resolveCommand` and the same call inside its
-	// `managedToolDetect` availability closure. Neither can take `bounded()`
-	// today: `FormatterInfo.resolveCommand(filePath)` and `detect(cwd)` carry no
-	// `AbortSignal`, so there is no hook signal at the seam — #2523 AC4's
-	// deps-type threading is what lowers this whole family, not a per-caller
-	// wrap. Both spend the module's own `which()`, a latched
-	// `safeSpawnAsync("which"|"where", …, { timeout: WHICH_BUDGET_MS })` whose
-	// leaf spawn budget and availability latch already cap it — the same leaf
-	// the other 43 `await which(...)` sites in this module spend, which is
-	// exactly the "bound at the leaf, unreachable from the hook" shape this
-	// pin exists to keep visible rather than to bless.
-	// then 115 → 116 (#3558): `formatFile` awaits entering pi's per-file
-	// mutation queue (`enter`) once the command is resolved, where
-	// `runFormatPhase` used to await it before the resolution (pipeline.ts
-	// below loses that await). The wait is the fix: an agent edit of the same
-	// file finishes first. The run is inside the format service's `bounded()`.
-	// 116 → 118 (#4268): `resolveNpxFallback` resolves a cache-only npx fallback
-	// to a pi-lens-managed binary before the run, so it awaits the lazy installer
-	// import and `ensureTool`. Neither can take a hook signal: the resolver runs
-	// inside the format service's own `bounded()` call, and the formatter seam
-	// carries no `AbortSignal` until #2523 AC4 threads it through.
-	// 118 -> 113 (#5410 slice 2): not a bound. The PATH-first
-	// `await which(...)` / `await findInVenv(...)` lines in `resolveCommand`
-	// bodies are gone; the ladder call that replaces them sits once in
-	// `resolveManagedSmartDefaultCommand` / `resolveFormatterToolCommand`.
-	// 113 -> 115 (#5549): not a bound. `formatFile` waits for the formatter's
-	// previous turn (one child per project at a time) and awaits its own turn.
-	// The previous turn ends when its child settles, which its 15 s spawn
-	// timeout bounds, and the run is inside the format service's `bounded()`.
-	// 115 -> 107 (#5410 D9): not a bound. The rustfmt and rubocop `detect()`s
-	// lost their install fallbacks (`findUp`, `which rustup`, the lazy install
-	// and a second `which`), and ktfmt's install is one gated await, so the hook
-	// path awaits eight fewer calls.
-	// 107 -> 108 (`languages.<id>.format`, #195): not a bound. The configured
-	// policy's `formatterAvailable` awaits the same `detectCandidate` the default path
-	// does, and runs INSTEAD of the default path (an early return), never beside
-	// it, so no formatter selection awaits more probes than before. It sits
-	// inside the format service's `bounded()` call like the rest of the seam.
-	// 108 -> 107 (#5838 r4 F8): not a bound. `managedToolDetect` now returns
-	// its config probe's promise instead of awaiting it; the caller's await
-	// covers the same probe, so the hook path awaits nothing less.
-	"clients/formatters.ts": 107,
-	// 4 -> 3 and 2 -> 1 (#4984): not a bound. The two `await safeSpawnAsync`
-	// calls moved into `SecurityScanClient.runReportScan`, which the one-hop set
-	// does not walk, so the hook path's unbounded awaits are unchanged.
-	"clients/gitleaks-client.ts": 3,
-	// #1892: the turn-end secrets LANE, extracted out of `runtime-turn.ts` with
-	// no behaviour change. Its one unbounded await is `collect`'s
-	// `await blockingGitleaksFindings(...)`, whose own inner await IS the
-	// registered `bounded(classifyAndFilterFindings, …)` call below — the outer
-	// await inherits that bound, and there is no second thing to wrap. The
-	// number is the measured count, not a blessing: a NEW await in a lane fails
-	// this pin loudly, which is the point of extracting lanes into their own
-	// files.
-	// #3274: 1 → 2. `collect` now awaits the composer's memoized scanner read
-	// (one `await Promise.all([gitleaks, trivy])`) beside its existing
-	// `await blockingGitleaksFindings(...)`. The new await IS bounded — by the
-	// `bounded()` call inside `readScannerCache` (clients/runtime-turn.ts),
-	// registered in BOUNDED_CALL_SITES — but one level down, which this
-	// syntactic scan cannot see (SWEEP_HEURISTIC_LIMITS: "a helper that wraps
-	// bounded() one level down reads as unbounded here").
-	"clients/turn-end/lanes/secrets.ts": 2,
-	// #3274: `collect` awaits the same memoized, bounded scanner read for the
-	// govulncheck store. Same one-level-down invisibility as the secrets lane
-	// above; the lane itself adds no unbounded work.
-	"clients/turn-end/lanes/govulncheck.ts": 1,
-	"clients/govulncheck-client.ts": 6,
-	// 192 → 194 (#2722), in two steps, both registered rather than absorbed:
-	//   +1  `verifyNpmPackageEntry` reads the installed package's own
-	//       `package.json` to verify a managed npm LSP server from the tree on
-	//       disk instead of spawning `--version` at it — one `await
-	//       fs.readFile` of a few KB on a path the same function then
-	//       `statSync`s.
-	//   +1  (review round 2, F2) `installNpmTool` awaits that SAME function
-	//       once more, as the gate deciding whether an inconclusive probe keeps
-	//       the installation or lets the cleanup branch repair it. No new I/O
-	//       shape, no new file: the second await is the same manifest read.
-	// The rung both replace on this path was a `--version` spawn with a 10s
-	// budget and up to three attempts, so the hook path got shorter, not longer.
-	// Like every other entry here neither can take a hook's signal until #2523
-	// AC4 threads it through the deps types.
-	// #2916 adds fourteen awaits across the pipx, venv, normal-user, and
-	// private-prefix candidate loops, including PATH and binary probes.
-	// 197 → 198 (#2894): `verifyAstGrepProbePath` traded a hand-rolled
-	// `new Promise` around a raw `spawn` — which awaited nothing, and whose
-	// `timeout` killed only the direct child — for one `await probeToolAsync`.
-	// `getAllToolStatuses`'s version probe made the same trade and is await-
-	// neutral (its `await new Promise` became `await probeToolAsync`), so the
-	// module gains exactly one. The await it gains is the seam's, with the
-	// tree-kill teardown the raw spawn never had; like every other entry here
-	// it cannot take a hook's signal until #2523 AC4 threads it through the
-	// deps types.
-	// #3020 adds six unbounded helper awaits for ZIP wrapper-root stripping and
-	// archive extraction cleanup. They remain on the existing intentionally
-	// unbounded worklist until #2523 AC4 threads hook signals through installer
-	// dependencies; this records the measured increase rather than hiding it.
-	// #3221 adds githubApiAuthHeaders' await of resolveGitHubToken. Its cold
-	// branch is intrinsically bounded by one safeSpawnAsync gh auth token probe
-	// with GH_TOKEN_PROBE_TIMEOUT_MS=5000; the session latch suppresses repeat
-	// probes and is reset at session_start. The helper deliberately ignores the
-	// ambient hook signal, so wrapping here would duplicate the wall bound
-	// without adding cancellation and would misstate the credential contract.
-	// #3311 adds four: the resolution ladder's PATH rung now awaits
-	// verifyToolBinary (itself bounded by getToolVerificationTimeout through
-	// safeSpawnAsync, default 10s) and the pip ladder awaits
-	// pipConstraintEnvFor plus its mkdir/writeFile of one small constraints
-	// file under PI_LENS_HOME. Each is intrinsically bounded or a local write;
-	// none can take the hook's signal until #2523 AC4 threads it, so this
-	// records the measured increase rather than hiding it.
-	// 225 → 216 (#3476): acquireInstallLock takes the install lock with the
-	// synchronous generation lock, so its awaited mkdir, open, write, close,
-	// read, stat and removes are gone; only its 100 ms retry wait remains.
-	// 216 → 219 (#3400): installArchiveTool awaits one `fs.stat` of the extracted
-	// launcher and, on the refusal branch, one `fs.rm` of the scratch tree (local
-	// disk, ms); installTool awaits `isCommandAvailable` for an archive's
-	// `runtime` (a PATH walk of statSync calls, no spawn, before the download).
-	// All three are intrinsically bounded local work on the install path; none
-	// can take the hook's signal until #2523 AC4 threads it, so this records the
-	// measured increase rather than hiding it.
-	// 219 → 221 (#4530): the Python user-base probe and the archive command
-	// runner moved from hand-built child promises onto safeSpawnAsync, so each
-	// is now an awaited seam call, bounded by its own timeout
-	// (USER_BASE_PROBE_TIMEOUT_MS=5000, ARCHIVE_COMMAND_TIMEOUT_MS=120000) and
-	// no longer hanging on a child that never exits.
-	// 221 → 222 (#4937 review F1): `settleProbeCacheForTests` awaits one
-	// `flushProbeCache` so the tier-2 teardown can reject on a flush that did not
-	// land. Only the test helper registry calls it; no hook handler reaches it.
-	// #5561: 222 -> 227. The pip ladder now probes the selected interpreter's
-	// release after each failed candidate so the refusal names the real runtime.
-	// #5624: 227 -> 229. The opengrep Windows zip moves its sibling DLLs into the
-	// managed bin: one awaited readdir and one awaited rename per DLL, local
-	// filesystem calls inside the install the 120 s archive-command bound already
-	// frames. No hook handler reaches the install without its own deadline.
-	// #5657: 229 -> 230. `settleProbeCacheForTests` awaits the in-flight
-	// `updateProbeCache` calls (one `Promise.allSettled` of local stat/read work,
-	// each swallowing its own error) before its flush. Test-registry only; no hook
-	// handler reaches it.
-	// 232 -> 244: the streamed installer paths add twelve local cleanup and
-	// filesystem awaits. They remain outside the hook signal until #2523 AC4
-	// threads that signal through installer dependencies; the downloader itself
-	// has its 120 s request timeout.
-	// #5827: 244 -> 249. The pip venv rung verifies the venv's pip script with
-	// one `--version` spawn (the `run` seam, 120 s timeout), records the
-	// unusable-venv refusal at up to three call sites, and awaits one local
-	// `fs.rm` of the pip-less venv it refuses. All are on the install path,
-	// which no hook handler reaches without its own deadline; they remain
-	// outside the hook signal until #2523 AC4 threads it.
-	"clients/installer/index.ts": 249,
-	// 29 -> 56 (#4765): refreshOpengrepRulePack (the background registry-pack
-	// refresh) awaits the pack download, its temp-file write, the
-	// `opengrep --validate` spawn, a stat/read/rename of the cached file and a
-	// scratch `rm`. It runs on the managed-tool refresh timer, never inline in a
-	// hook, and each network/spawn await carries its own timeout
-	// (PACK_FETCH_TIMEOUT_MS, PACK_VALIDATE_TIMEOUT_MS); none can take the hook's
-	// signal until #2523 AC4 threads it, so this records the measured increase.
-	// 56 -> 53 (#5701): the streaming downloader removes the fetch reader,
-	// cancellation, and destination read awaits; its one bounded-resource
-	// download await remains. This refresh is timer-launched, never inline in a
-	// hook, so its network and spawn ceilings remain the owner of its waits until
-	// #2523 AC4 threads a hook signal through installer dependencies.
-	"clients/installer/managed-tool-refresh.ts": 53,
-	// #3538/#3539 add five in each. The reaper reads start times and owner
-	// tags before its backstop decision and asks again before every signal
-	// (the identity query, its re-check, and the kill's own confirm await);
-	// the registry reads this process's start once per mutation and a new
-	// child's start. Each is a process-table query under
-	// BACKSTOP_SCAN_TIMEOUT_MS with the reaper's tree-kill on timeout, or a
-	// synchronous /proc read on Linux; none can take the hook's signal until
-	// #2523 AC4 threads it. Review round 1 (F2) adds one more in the reaper:
-	// the re-check also re-reads the owner tag, the same bounded query.
-	// #5985 adds four: the sweep's group search lists a dead entry's group
-	// members and reads their owner tags (each the same bounded process-table
-	// query), then kills the group and polls its end (KILL_VERIFY_ATTEMPTS
-	// bounded sleeps).
-	"clients/instance-reaper.ts": 36,
-	// 28 → 33 (#3498): the removal deregisterInstance queues when its sync
-	// wait cannot take the lock adds four (this process's start, the lock, the
-	// read, the write), and writeRegistryWithRetry's read and write now sit on
-	// two lines so a registration whose session ended can skip the write. The
-	// queued removal runs on the registry tail, never awaited by a hook; each
-	// is a local file operation or the registry lock's own bounded wait, and
-	// none can take the hook's signal until #2523 AC4 threads it.
-	// 33 → 37 (#3587): deregisterInstanceRootAfterHolder, the queued fallback
-	// deregisterInstanceRoot's own sync-wait failure now falls back to, adds
-	// the same four awaits deregisterInstance's #3498 fallback did (this
-	// process's start, the lock, the read, the write). Same reasoning as
-	// #3498's four: this op runs on the registry tail, never awaited by a
-	// hook; each is a local file operation or the registry lock's own
-	// bounded wait, and none can take the hook's signal until #2523 AC4
-	// threads it.
-	// 37 → 38 (#5745 r5): settleRegistryWritesBeforeExit awaits withDeadline,
-	// a 2 s bound this count does not tell from an unbounded wait. Only the
-	// MCP `fresh` worker calls it, just before its own process.exit; no hook
-	// awaits it.
-	"clients/instance-registry.ts": 38,
-	// New (#5980): `runtime-session.ts` now imports the reader for its
-	// prettier-install probe. The two awaits are `readProjectJsonAsync`'s and
-	// `readJsonCacheAsync`'s file reads; the probe is their only hook-path caller.
-	"clients/json-cache-read.ts": 2,
-	"clients/language-profile.ts": 3,
-	// 1 → 2 (#1634): `projectScan` now awaits the cheap project scan it used
-	// to return unawaited, to pass its rows through the finding policy before
-	// `pilens_project_scan` renders them. The same scan, the same unbounded
-	// wait its MCP caller already had; no hook awaits projectScan.
-	"clients/lens-engine.ts": 2,
-	// #5702: the retention sweep is the deferred session-start cleanup
-	// (#1019): runLogCleanup awaits each row and each row's liveness gate
-	// (a dial probe with its own 250ms socket timeout). session_start fires
-	// it inside a setImmediate and never awaits it, so no hook waits on
-	// these; a failed delete is a counted record, never a hang.
-	"clients/log-cleanup.ts": 3,
-	"clients/lsp-budget.ts": 1,
-	"clients/lsp-document-symbols.ts": 2,
-	"clients/lsp/cascade-tier.ts": 2,
-	"clients/lsp/config.ts": 4,
-	// #2878: clients/lsp/server.ts went 111 -> 112 for the new
-	// `await server.root` inside resolveLspServerCwd; not the old bare probe
-	// being removed.
-	// #4299: 112 -> 116, net four local-filesystem awaits for canonical
-	// compiler/package validation and candidate admission, after deleting the
-	// wrapper-relative fallback. Each is a local stat/realpath/read before
-	// launch; hook-signal threading remains #2523 AC4, as for existing lookup
-	// awaits. This records the actual census rather than hiding a new lookup.
-	// #4414: 116 -> 119. `findTsserverPath` resolves a bare PATH `tsc` before
-	// the tsserver lookup: one await on the resolver around each of the two
-	// `ensureTool("typescript")` calls, and one on `findCommandAsync`, which
-	// carries its own 5 s spawn timeout. Hook-signal threading stays #2523 AC4.
-	// #4414 round 2: 119 -> 121, the local `stat` of the typescript package
-	// directories beside a resolved `tsc` and the await on that helper, which
-	// tell a shim (no package) from a package whose version is unreadable.
-	// #4638: 121 -> 123. The jedi spawn resolves the project's interpreter once
-	// (`detectPythonEnvironment`) and reads the tool environment once, instead of
-	// its old single `detectPythonVenv`; the second `resolveAndLaunch` arm is the
-	// fall-through when no project environment is admitted. Each await is a local
-	// filesystem probe before launch, and hook-signal threading stays #2523 AC4.
-	// #4728: 123 -> 122; remove the early-return exclusion probe and use the
-	// existing loop's probe for the starting directory too.
-	// #4806: 122 -> 124. `declinesProjectlessRoot` awaits `markerExists` and the
-	// shared directory reader once per directory of its bounded (128) search.
-	// Both are local reads on the spawn-policy path of `spawnClient`, which no
-	// hook awaits; hook-signal threading stays #2523 AC4.
-	// #4914: 124 -> 129. The effect-tsgo launch awaits the `@effect/tsgo`
-	// manifest read, the bin `access` probe, the finder, and the launch pair
-	// (`getToolEnvironment`, `launchLSP`). All sit on the same spawn path as the
-	// native launch, which no hook awaits; hook-signal threading stays #2523 AC4.
-	// #5123: 129 -> 132. The built-in Groovy row awaits `resolveJavaRuntimeEnv`,
-	// the PATH launcher's `resolveAndLaunch` and the `java -jar` `launchLSP`. All
-	// sit on the same spawn path as the jdtls and Kotlin rows, which no hook
-	// awaits; hook-signal threading stays #2523 AC4.
-	// #5504: 132 -> 137. The `@typescript/native` alias read awaits its manifest
-	// and bin `access`, `launchNativeTypeScript` awaits `getToolEnvironment` and
-	// the launch, and the effect-tsgo initialize fallback awaits that helper. All
-	// sit on the TypeScript spawn path, which no hook awaits; hook-signal
-	// threading stays #2523 AC4. 137 -> 139 (#5522 F2): the alias launch awaits
-	// the classic fallback (`launchClassicTypeScript` and its caller) on the same
-	// spawn path.
-	// #5674: 139 -> 140. The managed lookup moved into `lookupManagedTool`,
-	// which the resolver and the Python spawn both await; the helper holds the
-	// lookup's own await, so the resolver's call is the one new site. Same
-	// spawn path, which no hook awaits; hook-signal threading stays #2523 AC4.
-	// #5814: 140 -> 141. The shared marker probe adds two awaits (one probe's
-	// answer in `markerHits`, the first hit in `markerExists`). The
-	// extension-bounded walk's two serial `stat` awaits become one
-	// `markerExists` call, one fewer. Each is a local marker read.
-	// #5838 r4 F2: 141 -> 142. `DenoExcludeRoot` awaits a call-time import of
-	// `./config.js` (it imports this module) only inside a Deno project; the
-	// module is already loaded, so the await reads the module cache.
-	// #5904: 142 -> 143. `FSharpServer.spawn` now awaits its
-	// `resolveAndLaunch` result to attach `initialization`
-	// (`AutomaticWorkspaceInit`) before returning. Same fsharp spawn path as
-	// the csharp-ls and native rows, which no hook awaits; hook-signal
-	// threading stays #2523 AC4.
-	// #5937: 143 -> 148. `csharpSolutionRoot` awaits five local reads (the
-	// directory listing, the excluded-root check, the solution membership read
-	// and its file read, the `.git` probe) with no bound of their own: its one
-	// caller, `CSharpWorkspaceRoot`, awaits the whole climb under a single
-	// bounded() call and keeps the nearest `.csproj` root when it fires.
-	// #5978: 148 -> 152, four awaits on the Python root's walk: `NearestRoot`
-	// awaits `outranks` and `keepsOwnRoot` (the venv probe), `outranks` awaits
-	// the `pyproject.toml` check, and the check awaits the file read. None is
-	// bounded: the walk's own marker probes and file reads carry no bound either
-	// (only its directory-mtime reads run under `rootMtimeBound`), and no hook
-	// signal reaches the walk.
-	// #277: 152 -> 30 + 22. clients/lsp/server.ts split; the hook handlers
-	// (`runtime-session`, `runtime-agent-end`) now import the resets and the
-	// generation from their owners, so those two modules are the one-hop set.
-	// The other 100 awaits sit in `clients/lsp/servers/*`, the definitions'
-	// spawn and root paths, which no hook handler imports (they are reached
-	// through `clients/lsp/index.ts`), so they leave this one-hop pin.
-	// #277 step 2: 30 -> 31. `launchedServer` derives 28 definitions' spawn,
-	// whose one `await resolveAndLaunch` replaces the 28 hand-written ones in
-	// `clients/lsp/servers/*`; it is unbounded as each of them was.
-	// #5410: 31 -> 33. With installs refused, `resolveAndLaunch` reads the
-	// store (`getToolPath` store-only) and launches what it finds, the same
-	// two awaits its install-allowed managed step already makes unbounded.
-	"clients/lsp/server-launch.ts": 33,
-	"clients/lsp/server-roots.ts": 22,
-	"clients/map-with-concurrency.ts": 2,
-	"clients/observed-mutation.ts": 18,
-	// #4493: 10 -> 12, the `git rev-parse` in readGitHead and the `git diff`
-	// in listGitHeadDelta, each with its own spawn timeout; both run inside
-	// the HEAD look its hook callers bound with bounded().
-	// #4502 round 3: 12 -> 15. One `git status` read moved into
-	// `readGitStatusEntries` (so the recovery and the discard comparison share
-	// one parser), and two callers now await it: `captureGitDirtyPaths` at
-	// tool_call and `readSameHeadDiscards` at tool_result. Each is one
-	// safeSpawnAsync with its own 5s timeout, and the look the second one feeds
-	// is bounded one frame up.
-	// #5718 review r1: 15 -> 16. `seedGitHeadAt` awaits `readGitHead` (file
-	// reads, or one `git rev-parse` with its own 3s timeout) to record a sibling
-	// worktree's HEAD before tool_call releases the command.
-	// #5896 round 2: 16 -> 19. The clean/failed exclusion loop awaits
-	// `isChanged` per entry (a stat), the conflict-side verdict awaits one
-	// `Promise.all` over two new git reads, and each read is its own
-	// `safeSpawnAsync` with a 3s timeout (`git ls-files --stage` and
-	// `git hash-object`). Each is bounded one frame up: the whole recovery
-	// sits inside `primaryPhase`, awaited under `bounded()` with the
-	// tool_result_edit wall budget, so the spawn timeouts only tighten it.
-	// #5896: 19 -> 20, effect evidence joins HEAD and marker-path reads;
-	// the Git fallback and marker query each have a 3s spawn timeout.
-	// #5918 r5: 20 -> 25; marker reader moves into the pre/post shared seam,
-	// adding open/read/close and the joined per-marker reads (bounded bytes).
-	"clients/opaque-mutation-scan.ts": 25,
-	// #4476: new to the one-hop set. The out-of-band look: the root listing
-	// and the stat of each install stamp it holds, the declaration walk's
-	// directory reads and stats, the per-root chain, and the restart of a
-	// root's primary clients. It runs only inside the HEAD look, which both
-	// hook callers bound with bounded().
-	// #4532: 9 -> 10. The install stamp's `node_modules` symlink lane adds
-	// `await fsp.lstat(...)` beside the marker stats; #2523 AC4's deps-type
-	// threading is what would bound it, and `lookForOutOfBandChanges` is called
-	// from inside `bounded()` at the hook, not here.
-	// #4532 gap 3: 10 -> 12. The lockfile-less venv install stamp reads the
-	// venv's `site-packages` identities — one `readdir` of `<venv>/lib` to find
-	// the interpreter directories and one directory stat per `site-packages` —
-	// in the same round as the lockfile and marker stats above. Both are
-	// ordinary filesystem reads inside the look, which both hook callers bound
-	// with `bounded()` one frame up; #2523 AC4's deps-type threading is what
-	// would bound them here.
-	"clients/out-of-band-changes.ts": 12,
-	"clients/package-manager.ts": 8,
-	// #4689 batch 10: 0 -> 1. `realpathOrResolveAsync` awaits the kernel
-	// `realpath` of the step the identity walk is on, the async form of the seam
-	// the host mutation queue and the LSP workspace-edit preflight now need.
-	// This module is a pure path utility and takes no `AbortSignal`, and neither
-	// caller holds one when it asks (the queue entry and the workspace-edit
-	// preflight run inside the handler's `bounded()`, below this seam), so there
-	// is nothing for `bounded()` to take here: one filesystem syscall per walk
-	// step, and #2523 AC4's deps-type threading is what bounds it.
-	// 1 -> 4 (#4689 r2 F-CR1): the seam separates the identity from the fact a
-	// containment decision reads (`kernelPathIdentityAsync` awaits the walk), and
-	// a walk whose tail folded a `.`/`..` is resolved once more, because the fold
-	// can move a component the kernel refused into a position it then resolves.
-	// That is one await in the public wrapper, two in the identity entry (the
-	// walk and the settle walk) and the one syscall per step inside the driver.
-	// Still a pure path utility with no `AbortSignal`; both callers sit inside
-	// the handler's `bounded()`.
-	// 4 -> 5 (#4877): an `ENOENT` step also `lstat`s its candidate, because a
-	// dangling link answers `ENOENT` while a write through it leaves the root.
-	"clients/path-utils.ts": 5,
-	"clients/performance-report.ts": 8,
-	// #3506: 45 -> 61. `runPipeline` awaits its body inside the try whose
-	// finally releases pi's per-file mutation queue (1), `runFormatPhase`
-	// awaits entering that queue before the formatter (1), and each of the
-	// fourteen fixer branches of `runAutofix` awaits entering it after its
-	// own resolver and before its writer (14; review round 1 moved the entry
-	// below the availability probes and installs, so those never hold pi's
-	// edits back). The queue wait is the fix (an agent edit of the same file
-	// must finish first); the pipeline itself stays inside the handler's
-	// bounded(). #3576: 61 -> 63. `resyncHeldLspDocument` awaits the lazy LSP
-	// module (1) and the held-only resync (1) of a drain whose session or LSP
-	// service was replaced; it replaces a skipped resync, never spawns, and
-	// each resync is one bounded notify write.
-	// 63 -> 62 (#3558): `runFormatPhase` no longer enters the queue before the
-	// formatter; `formatters.formatFile` enters it after the command
-	// resolution (formatters.ts above gains that await).
-	// 62 -> 63 (#3598): each whole-package fixer awaits its restore-wrapped
-	// spawn, and the outcome helper awaits the project diff once where the two
-	// branches awaited it separately (net +1). The fixer's spawn was already
-	// awaited under the same hold and the restore is bounded local file work.
-	// 63 -> 64 (#3858): `chainLateFormatResync` is #3828's late-resync
-	// continuation moved out of `handleAgentEnd` (its exemption row is gone) so
-	// the in-band pipeline shares it: a detached reaction on the abandoned
-	// formatter's settlement that parks no awaiting task and holds no queue
-	// entry or timer, so a formatter that never settles leaves it inert. It
-	// reaches the LSP only through `resyncHeldLspDocument`: a document a live
-	// client of the current service already holds, one bounded notify write
-	// (a save, #3828 r3), never a spawn; its answer is the late row's outcome.
-	// #5851: +2 for trustGatedHold's inner?.acquire() (queue hold cannot abort mid-acquire) and resolveBoundPathToolCommand (no hook signal on runAutofix per #2523 AC4).
-	// 66 -> 67 (#5998): the own-write hold wraps trustGatedHold's acquire, the
-	// same queue entry, so one wait is now awaited through one more layer.
-	"clients/pipeline.ts": 67,
-	"clients/project-changes.ts": 2,
-	// 2 → 3 (#4937 review F1): `settleProjectSnapshotPersistsForTests` awaits the
-	// bounded persist wait, then rejects if work remains. Only the test helper
-	// registry calls it; no hook handler reaches it.
-	"clients/project-snapshot.ts": 3,
-	"clients/quiet-window.ts": 5,
-	"clients/read-expansion.ts": 2,
-	// 5 -> 3 (#3612): `resolveReadGuardStartState`'s two sidecar awaits moved
-	// to the session-scope hand-off (`adoptHandoff`, below).
-	"clients/read-guard-branch.ts": 3,
-	// #5377: 8 -> 6. The fold deleted the hand-rolled write helper, so the
-	// append's `await readRecentTouchesAsync(...)` and its
-	// `await writeFileAtomicAsync(...)` are gone; the commit's awaited lock +
-	// publication is one `await commitDurableStoreAsync(...)` in `appendRecentTouches`
-	// and the `mkdir` await moved with the helper. None can be bounded here for
-	// the same reason as the rest of this table: the producer is the
-	// fire-and-forget `publishFilesTouched` path, which holds no hook signal.
-	"clients/recent-touches.ts": 6,
-	// #4346: 41 -> 42. `updateGraphFiles` re-extracts each importer a newly
-	// created file resolves, the same per-file extraction await its update
-	// loop already pins.
-	"clients/review-graph/builder.ts": 42,
-	// #5289: 9 -> 8. `safeSpawnBatch` (deleted, no caller) held the module's
-	// `await Promise.all(...)`; the other eight awaits are unchanged.
-	// #5413: 8 -> 9. `safeSpawnAsync` awaits its own spawn promise to arm the
-	// timeout cooldown after the child settles; that promise is bounded by the
-	// spawn's own timeout, the same budget it already carried.
-	// #5745 r7: 9 -> 10. The module's registered background-write drain awaits
-	// its in-flight owned-child ledger work (a start read bounded at 1 s, then a
-	// lock-bounded registry write). Only the test helper registry calls it; no
-	// hook handler reaches it.
-	"clients/safe-spawn.ts": 10,
-	// #3612: `adoptHandoff` awaits the own and parent sidecar loads and each
-	// store's restore: the session_start sidecar I/O that read-guard-branch.ts
-	// and index.ts held before.
-	"clients/session-scope.ts": 3,
-	"clients/session-state-store.ts": 4,
-	"clients/shared-checkout-guard.ts": 7,
-	"clients/source-filter.ts": 2,
-	// #5553: the commit gate's staged-delta read. `gateStagedDelta` is the one
-	// hook-path entry and holds every await below it (the git replay and reads,
-	// the per-file lane runs) under one registered bounded() call with
-	// ctx.signal and a 20 s wall budget; a bound per git read would multiply
-	// that budget by the staged set's size. 12 -> 15 (round 2): the add replay,
-	// the repository read per replayed git and the lane module load. 15 -> 22
-	// (round 3): the git rm replay and the five git reads that replay a
-	// git mv on the index copy, all under the same bound.
-	"clients/staged-delta.ts": 22,
-	"clients/startup-scan.ts": 3,
-	"clients/test-runner-client.ts": 4,
-	// #2507. Unlike every other entry here, this one is unbounded ON PURPOSE
-	// and must stay that way: it is `await inner.apply(...)` around a TOOL
-	// call, taken so the call holds the event loop for its own lifetime.
-	// Bounding it would abandon the tool's result mid-flight — the opposite of
-	// what the await exists for. The count may only ever fall to 0 (the wrapper
-	// removed), never rise.
-	"clients/tool-definition.ts": 1,
-	"clients/tree-sitter-shared.ts": 1,
-	// 2 -> 1 (#4984): moved into `runReportScan`, not bounded; see gitleaks above.
-	"clients/trivy-client.ts": 1,
-	// #4645: 9 -> 10. The incumbent awaits its own membership probe (the
-	// existing non-spawning read-only probe channel) and sends the answer beside
-	// the raw rows. The probe runs under `withDeadline` with `deadlineAt:
-	// req.deadlineAt - WARM_REPLY_SEND_RESERVE_MS`, so it settles before the reply's send
-	// reserve; that helper is deadline-only (no hook signal exists in this
-	// socket server to hand `bounded`), so the await counts here.
-	"clients/warm-attach.ts": 10,
-	// 3 -> 4 (#3612): the widget store's restore awaits `dropStaleFiles` for a
-	// sidecar source, the reconciliation index.ts's rehydrate block awaited.
-	"clients/widget-state.ts": 4,
-	"clients/word-index.ts": 24,
-	"clients/zizmor-config.ts": 2,
-	"tools/ast-grep-outline.ts": 3,
-	"tools/ast-grep-replace.ts": 4,
-	// #2800: dump mode adds one awaited AstGrepClient.dumpAst call to the
-	// existing search handler; it shares the handler's availability/abort path.
-	// #5371: +1, the one await on the shared `paths` reader (see the #5371 note
-	// under `tools/shared.ts`).
-	"tools/ast-grep-search.ts": 7,
-	"tools/effective-config.ts": 1,
-	// #5417: 2 -> 4. The suppress write now awaits `writeSourceFile` (pi's
-	// per-file queue) and the read-verify-write step inside it; both belong to
-	// the `lens_diagnostic_mark` tool call, bounded by its lifecycle, not a hook.
-	"tools/lens-diagnostic-mark.ts": 4,
-	// #2846/#2800: the folded LSP probe adds one awaited internal tool path;
-	// it remains bounded by the tool call lifecycle.
-	// #3573: `getProjectDiagnosticsSnapshotForFullMode` now awaits the fresh
-	// scan it used to return, to reconcile it before its rows reach the
-	// widget. The same promise `formatFullMode`'s `Promise.all` already
-	// awaited, under the same signal: no new wait.
-	// 15 -> 19 -> 20 (#4638 review F1/F6/F10): the full-mode sweep walks the
-	// declaration through the shared bounded pool, then the full-mode merge and the
-	// session store write each resolve one file's level before applying the owner
-	// rule. The three sites now share one helper, whose own await plus the three
-	// guarded calls make 20; the helper skips the walk entirely for a file without
-	// jedi's row, so the count is calls, not new I/O.
-	// #5371: 20 -> 22, the two awaits on the shared `paths` reader (the caller's
-	// list, and the one `path` read folded into it). See the #5371 note under
-	// `tools/shared.ts`.
-	"tools/lens-diagnostics.ts": 22,
-	// #4638: 32 -> 34, the two probes that must hand the sync finding-policy seam
-	// a prepared Python declaration: the path read resolves it once, and the
-	// tracked-snapshot read resolves one per file before its synchronous map.
-	// 34 -> 35 (#4638 review F10): the per-file declaration walks now run through the
-	// shared bounded pool, so one `await` on the pool replaces the per-file await in
-	// the loop; the walks themselves are unchanged.
-	// 35 -> 36 (#4532 gap 13): the file-path `workspaceDiagnostics` read awaits one
-	// full forced `sweepDocumentDrift` before it opens the file. The await is
-	// bounded by the pass's own work (one stat per tracked document and one serial
-	// resync per changed document through the per-server notify budget, with
-	// `diagnostics: "none"` so no publish wait), not by a hook signal; the cost is
-	// accepted by the maintainer (2026-10-27), see PR #4924 Accepted residuals.
-	"tools/lsp-navigation.ts": 36,
-	"tools/module-report.ts": 3,
-	"tools/project-report.ts": 1,
-	// #5371 (this table's five `tools/*` bumps and this new row share one
-	// cause): `readPathsArgument` now AWaits its glob expansion, because a glob
-	// entry is answered by a directory walk and the walk must yield — the sync
-	// twin measured 1279 ms over this repository's 107,682 entries (probe on the
-	// 2026-11-08 head), which is the #1137 stall this repo forbids on an
-	// interactive path. Every tool that reads `paths` therefore gained exactly
-	// the one await that calls the reader. None is a hook await: the reader is
-	// reached only from a tool `execute` handler and from the MCP `callTool`
-	// mirror, where an agent is waiting on its own request (the fact the
-	// `mcp/server.ts#callTool` `off-hook` entries state); the scan counts per
-	// module and cannot see that. `bounded()` is not the remedy here — it needs a
-	// `HOOK_WALL_BUDGET_MS` number and a hook signal, and this path has neither,
-	// while swallowing a `paths` refusal into `undefined` would turn a named
-	// refusal into a silent empty scope (shape 10).
-	"tools/shared.ts": 1,
-	"tools/symbol-search.ts": 2,
-};
+const HELPER_UNBOUNDED_MODULES: readonly string[] = [
+	"clients/actionable-warnings.ts",
+	"clients/ast-grep-client.ts",
+	"clients/blocker-freshness.ts",
+	"clients/bootstrap.ts",
+	"clients/cache-manager.ts",
+	"clients/cooperative-budget.ts",
+	"clients/dead-code-client.ts",
+	"clients/deadline-utils.ts",
+	"clients/deferred-runner-blockers.ts",
+	"clients/disk-change-subscribers.ts",
+	"clients/disk-changes.ts",
+	"clients/dispatch/integration.ts",
+	"clients/dispatch/pending-runner-findings.ts",
+	"clients/dispatch/runners/psscriptanalyzer.ts",
+	"clients/dispatch/runners/utils/runner-helpers.ts",
+	"clients/file-mutation-queue.ts",
+	"clients/file-utils.ts",
+	"clients/fix-run-restore.ts",
+	"clients/format-service.ts",
+	"clients/formatters.ts",
+	"clients/gitleaks-client.ts",
+	"clients/govulncheck-client.ts",
+	"clients/installer/index.ts",
+	"clients/installer/managed-tool-refresh.ts",
+	"clients/instance-reaper.ts",
+	"clients/instance-registry.ts",
+	"clients/json-cache-read.ts",
+	"clients/language-profile.ts",
+	"clients/lens-engine.ts",
+	"clients/log-cleanup.ts",
+	"clients/lsp-budget.ts",
+	"clients/lsp-document-symbols.ts",
+	"clients/lsp/cascade-tier.ts",
+	"clients/lsp/config.ts",
+	"clients/lsp/server-launch.ts",
+	"clients/lsp/server-roots.ts",
+	"clients/map-with-concurrency.ts",
+	"clients/metrics/complexity-baseline.ts",
+	"clients/ndjson-logger.ts",
+	"clients/observed-mutation.ts",
+	"clients/opaque-mutation-scan.ts",
+	"clients/out-of-band-changes.ts",
+	"clients/package-manager.ts",
+	"clients/path-utils.ts",
+	"clients/performance-report.ts",
+	"clients/pipeline.ts",
+	"clients/project-changes.ts",
+	"clients/project-snapshot.ts",
+	"clients/quiet-window.ts",
+	"clients/read-expansion.ts",
+	"clients/read-guard-branch.ts",
+	"clients/recent-touches.ts",
+	"clients/review-graph/builder.ts",
+	"clients/safe-spawn.ts",
+	"clients/session-scope.ts",
+	"clients/session-state-store.ts",
+	"clients/shared-checkout-guard.ts",
+	"clients/source-filter.ts",
+	"clients/staged-delta.ts",
+	"clients/startup-scan.ts",
+	"clients/test-runner-client.ts",
+	"clients/tool-definition.ts",
+	"clients/tree-sitter-shared.ts",
+	"clients/trivy-client.ts",
+	"clients/turn-end/lanes/govulncheck.ts",
+	"clients/turn-end/lanes/secrets.ts",
+	"clients/warm-attach.ts",
+	"clients/widget-state.ts",
+	"clients/word-index.ts",
+	"clients/zizmor-config.ts",
+	"tools/ast-grep-outline.ts",
+	"tools/ast-grep-replace.ts",
+	"tools/ast-grep-search.ts",
+	"tools/effective-config.ts",
+	"tools/lens-diagnostic-mark.ts",
+	"tools/lens-diagnostics.ts",
+	"tools/lsp-navigation.ts",
+	"tools/module-report.ts",
+	"tools/project-report.ts",
+	"tools/shared.ts",
+	"tools/symbol-search.ts",
+];
 
 /**
  * One registered `bounded()` call (#5550): where its `signal` comes from and
@@ -4272,28 +3615,45 @@ describe("#2523 AC1 every hook-path await is bounded, and no new hand-rolled rac
 	});
 
 	it(
-		"pins every one-hop helper module's unbounded-await count",
+		"registers every one-hop helper module that holds an unbounded await",
 		() => {
+			// Recurrence (#2557 review F4): 18 planted unbounded awaits in
+			// `clients/observed-mutation.ts` and 148 in `clients/lsp/index.ts` left
+			// the sweep green because a six-name hand list never reached them. The
+			// registered list names modules, not counts (#6207), so a module that
+			// gains its first unbounded await reds as unaccounted.
 			const measured = measureHelperModules();
-			// Vacuity floor: an empty measurement would make the audit below pass on
-			// nothing at all.
-			expect(Object.keys(measured).length).toBeGreaterThanOrEqual(50);
-			expect(
-				Object.values(measured).reduce((total, n) => total + n, 0),
-			).toBeGreaterThan(0);
-			const audit = auditSymbolCounts({
-				sweepName: "hook helper unbounded-await pin (#2523 slice 3 worklist)",
-				counts: measured,
-				pinned: HELPER_UNBOUNDED,
+			const audit = auditRegistry({
+				sweepName:
+					"hook helper unbounded-await modules (#2523 slice 3 worklist)",
+				flagged: Object.keys(measured),
+				registered: HELPER_UNBOUNDED_MODULES,
+				// Vacuity floor: an empty measurement would make the audit below pass on
+				// nothing at all.
+				minFlagged: 50,
 				remediation:
-					"A module a registered hook handler imports DIRECTLY gained or lost " +
-					"an unbounded await. Wrap it in bounded() (clients/deadline-utils.ts) " +
-					"and lower the pinned number, or raise the number here and say why it " +
-					"had to grow. A module that appears with no pin at all is new to the " +
-					"one-hop set — add it. " +
+					"A module a registered hook handler imports DIRECTLY holds an " +
+					"unbounded await and is not registered. Wrap the await in bounded() " +
+					"(clients/deadline-utils.ts), or add the module to " +
+					"HELPER_UNBOUNDED_MODULES and say why it cannot be bounded. " +
 					HELPER_EXEMPTION_REASON,
 			});
 			expect(audit.problems, audit.problems.join("\n\n")).toEqual([]);
+			// A registered module that left the one-hop set (deleted, renamed, or no
+			// longer imported by a handler) pre-admits its old name if it returns.
+			const oneHop = new Set(
+				hookHelperModules(REPO_ROOT).map((absolute) =>
+					relativePosix(REPO_ROOT, absolute),
+				),
+			);
+			expect(
+				HELPER_UNBOUNDED_MODULES.filter((module) => !oneHop.has(module)),
+				"registered modules no longer in the one-hop set",
+			).toEqual([]);
+			assertSortedRegistry(
+				"HELPER_UNBOUNDED_MODULES",
+				HELPER_UNBOUNDED_MODULES,
+			);
 			expect(HELPER_EXEMPTION_REASON.length).toBeGreaterThan(120);
 		},
 		TREE_WALK_TIMEOUT_MS,
