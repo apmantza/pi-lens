@@ -295,6 +295,7 @@ function makeRepo(head: Head, baseOverride: Record<string, string> = {}) {
 		root: fs.realpathSync(root),
 		tmp,
 		bin,
+		realGit,
 		out: path.join(env.tmpDir, "report.json"),
 		marker: path.join(env.tmpDir, "marker"),
 		cleanupLog: path.join(env.tmpDir, "cleanup.log"),
@@ -2430,15 +2431,12 @@ describe("prove-diff judges a bug fix and honours the body's controls (#6254)", 
 		// listing. Not a setup refusal, so its own cause.
 		const shim = path.join(path.dirname(repo.out), "failing-git");
 		fs.mkdirSync(shim);
-		const realGit = spawnSync("sh", ["-c", "command -v git"], {
-			encoding: "utf8",
-		}).stdout.trim();
 		fs.writeFileSync(
 			path.join(shim, "git"),
 			[
 				"#!/bin/sh",
 				'if [ "$1" = ls-files ]; then echo "ls-files refused" >&2; exit 3; fi',
-				`exec ${realGit} "$@"`,
+				`exec ${repo.realGit} "$@"`,
 			].join("\n"),
 			{ mode: 0o755 },
 		);
