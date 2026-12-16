@@ -2107,6 +2107,34 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 							expected: { a: "Xaaa" },
 						};
 					},
+					// Two consecutive entries for one file are one write, which fails
+					// at the first of them: nothing of change 0 is on disk.
+					run: () => {
+						const other = fileIn("run-other.ts", "ooo");
+						const locked = fileIn("run-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(other), version: null },
+										edits: [insert("Z")],
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ other: fs.readFileSync(other, "utf-8") }),
+							expected: { other: "ooo" },
+						};
+					},
 					// A text edit deferred past a later rename (CodeRabbit's variant).
 					rename: () => {
 						const locked = fileIn("rename-locked.ts", "aaa");
@@ -2245,6 +2273,14 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			);
 			expect(fs.readFileSync(none.from, "utf-8")).toBe("PRECIOUS");
 			expect(fs.readFileSync(none.to, "utf-8")).toBe("PRECIOUS");
+
+			fs.mkdirSync(path.join(tmpDir, "v1-sub"));
+			const across = pair("v1-across.ts", path.join("v1-sub", "b.ts"));
+			const acrossAnswer = await rename(across.from, across.to);
+			expect(acrossAnswer.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.existsSync(across.from)).toBe(true);
 
 			const ignore = pair("v1-ignore.ts", "v1-ignore-b.ts");
 			expect(

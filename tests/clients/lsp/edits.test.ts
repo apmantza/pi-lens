@@ -251,6 +251,61 @@ describe("LSP workspace edits", () => {
 		}
 	});
 
+	// #6247 RESOURCE_OPERATION_ORDER: consecutive changes on one document are
+	// one write and one report line, as before the apply followed document
+	// order; a change on another document between them splits the write.
+	// Recurrence: a write per change doubled the report and the receipts of
+	// every edit that lists one document twice in a row.
+	it("writes consecutive changes on one document once, and splits the write only where another change comes between", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-run-"));
+		const a = path.join(tmpDir, "a.ts");
+		const b = path.join(tmpDir, "b.ts");
+		fs.writeFileSync(a, "aaa", "utf-8");
+		fs.writeFileSync(b, "bbb", "utf-8");
+		const at = (character: number, newText: string) => ({
+			range: {
+				start: { line: 0, character },
+				end: { line: 0, character },
+			},
+			newText,
+		});
+		const entry = (file: string, ...edits: unknown[]) => ({
+			textDocument: { uri: pathToFileURL(file).href, version: null },
+			edits,
+		});
+		try {
+			const together = await applyWorkspaceEdit(
+				{ documentChanges: [entry(a, at(0, "X")), entry(a, at(3, "Z"))] },
+				tmpDir,
+			);
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(together.descriptions).toEqual(["Applied 2 edit(s) to a.ts"]);
+			expect(together.fileDetails).toHaveLength(1);
+
+			fs.writeFileSync(a, "aaa", "utf-8");
+			const split = await applyWorkspaceEdit(
+				{
+					documentChanges: [
+						entry(a, at(0, "X")),
+						entry(b, at(0, "Y")),
+						entry(a, at(3, "Z")),
+					],
+				},
+				tmpDir,
+			);
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(split.descriptions).toEqual([
+				"Applied 1 edit(s) to a.ts",
+				"Applied 1 edit(s) to b.ts",
+				"Applied 1 edit(s) to a.ts",
+			]);
+			expect(split.appliedOperationTotal).toBe(3);
+			expect(split.appliedOperationIndexes).toEqual([0, 1, 2]);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("validates every text batch before the first filesystem write", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-edits-"));
 		const firstPath = path.join(tmpDir, "first.ts");
