@@ -41,15 +41,19 @@ const BUDGET_MS = 1000;
 
 type ParserRow = {
 	name: string;
-	parse: (client: any) => { failures: Array<{ location?: string }> };
+	parse: (
+		client: any,
+	) =>
+		| { failures: Array<{ location?: string }> }
+		| Promise<{ failures: Array<{ location?: string }> }>;
 	location: string | undefined;
 };
 
-function expectWithinBudget(rows: readonly ParserRow[]): void {
+async function expectWithinBudget(rows: readonly ParserRow[]): Promise<void> {
 	const client = new TestRunnerClient(false) as any;
 	for (const row of rows) {
 		const started = performance.now();
-		const result = row.parse(client);
+		const result = await row.parse(client);
 		const elapsed = performance.now() - started;
 		// The answer is asserted beside the time: a fix that made the scan
 		// fast by dropping the location would otherwise pass.
@@ -59,11 +63,11 @@ function expectWithinBudget(rows: readonly ParserRow[]): void {
 }
 
 describe("text-runner location regex budget (#3871)", () => {
-	it("keeps depth-30 text location parsing non-blocking (#3871 F2)", () => {
+	it("keeps depth-30 text location parsing non-blocking (#3871 F2)", async () => {
 		const nested = Array.from({ length: 30 }, (_, index) => `d${index}`).join(
 			"/",
 		);
-		expectWithinBudget([
+		await expectWithinBudget([
 			{
 				name: "phpunit",
 				parse: (client) =>
@@ -112,14 +116,14 @@ describe("text-runner location regex budget (#3871)", () => {
 		]);
 	});
 
-	it("keeps blank-run and long-token runner output linear (#3871 r3)", () => {
+	it("keeps blank-run and long-token runner output linear (#3871 r3)", async () => {
 		// Recurrence (#3871 r2 verify LOW-1, Sonar S8786): `\s*` after a line
 		// anchor crossed newlines, so each of 100K blank lines restarted a scan
 		// of the whole run, and the unanchored generic match restarted inside a
 		// 100K-character token at every offset.
 		const blank = "\n".repeat(100_000);
 		const token = "a".repeat(100_000);
-		expectWithinBudget([
+		await expectWithinBudget([
 			{
 				name: "phpunit blank run",
 				parse: (client) =>
@@ -217,9 +221,9 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 			"/repo",
 		);
 
-	it("keeps a mix failure row followed by a long blank run linear", () => {
+	it("keeps a mix failure row followed by a long blank run linear", async () => {
 		// `\s+(.+?)\s*\(` overlapped three ways: 2000 blanks took about 1.5 s, 3000 about 5 s.
-		expectWithinBudget([
+		await expectWithinBudget([
 			{
 				name: "mix N) then 3000 blanks",
 				parse: (client) =>
@@ -235,10 +239,10 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 		]);
 	});
 
-	it("keeps digit and carriage-return runs in runner output linear", () => {
+	it("keeps digit and carriage-return runs in runner output linear", async () => {
 		const digits = "1".repeat(100_000);
 		const returns = "\r".repeat(100_000);
-		expectWithinBudget([
+		await expectWithinBudget([
 			{
 				name: "mix summary search over a digit run",
 				parse: (client) => parseMix(client, digits + "!"),
@@ -280,7 +284,7 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 		]);
 	});
 
-	it("keeps the banner rewrite and the sed-quit scan linear and unchanged", () => {
+	it("keeps the banner rewrite and the sed-quit scan linear and unchanged", async () => {
 		// Banner: two adjacent blank quantifiers around an optional emoji took
 		// about 6 s on 3200 blanks. Sed: `(^|[;\n])\s*(\d+|\$)?\s*q` took about 8 s
 		// on 3200 newlines.
@@ -298,7 +302,7 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 			);
 		const contextBefore = (script: string) =>
 			String(truncating(script)[0]?.contextBefore);
-		expectWithinBudget([
+		await expectWithinBudget([
 			{
 				name: "banner over 3000 blanks",
 				parse: () => ({
@@ -342,6 +346,42 @@ describe("SonarCloud S8786 rows (#6253)", () => {
 				name: "sed script `\\n $ q` quits",
 				parse: () => ({ failures: [{ location: contextBefore("\n $ q") }] }),
 				location: "0",
+			},
+		]);
+		removeTempDirSync(tmp);
+	});
+
+	it("keeps a pom <module> followed by a long blank run linear", async () => {
+		// declaresMavenModule read `\s*([^<]+?)\s*` between the tags: three adjacent
+		// whitespace quantifiers, about 6 s on 3000 blanks. Linear now; a blank
+		// `<module>` entry is skipped, so it never resolves to the parent.
+		const { JavaServer } = await import("../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-pom-blanks-"));
+		fs.writeFileSync(
+			path.join(tmp, "pom.xml"),
+			"<project><modules><module>" + " ".repeat(3000) + "</modules></project>",
+		);
+		const file = path.join(tmp, "m", "src", "Main.java");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(tmp, "m", "pom.xml"), "<project/>");
+		fs.writeFileSync(file, "class Main {}\n");
+		await expectWithinBudget([
+			{
+				name: "pom module followed by 3000 blanks",
+				parse: async () => {
+					const root = await JavaServer.root(file);
+					return {
+						failures: [
+							{
+								location: path.relative(
+									tmp,
+									typeof root === "string" ? root : "",
+								),
+							},
+						],
+					};
+				},
+				location: "m",
 			},
 		]);
 		removeTempDirSync(tmp);
