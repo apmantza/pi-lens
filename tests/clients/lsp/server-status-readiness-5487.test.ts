@@ -1643,13 +1643,17 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		async function touch(
 			edits: Steps[],
 			sends: Array<{ waitMs: number }>,
-			{ serverId = "fake-versionless", budgetMs = 1500 } = {},
+			{
+				serverId = "fake-versionless",
+				budgetMs = 1500,
+				versionless = true,
+			} = {},
 		) {
 			const file = path.join(tmp, KEY_FILE);
 			const proc = await spawnFixture({
 				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
-					versionless: true,
+					versionless,
 					edits: [[[20, "finding"]], ...edits],
 				}),
 			});
@@ -1781,6 +1785,25 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		// from the late answer to its first send, so the touch reads unconfirmed.
 		it("reads one answer to a burst from a server with no fence as unconfirmed", async () => {
 			expect(await touch([[], [[300, "empty"]]], [{ waitMs: 0 }])).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		// I3: an answer the reading refuses has no binding either. fsharp
+		// publishes an empty set before it analyses a version, and says when it
+		// has (#6050, `fsharp/documentAnalyzed`); this server never says so. Its
+		// versioned empty answer names a version and bytes, but it is no answer,
+		// so a touch must not read its binding as coverage of those bytes.
+		it("gives no binding for a versioned empty answer the reading refuses", async () => {
+			expect(
+				await touch([[[300, "empty"]]], [], {
+					serverId: "fsharp",
+					versionless: false,
+				}),
+			).toEqual({
 				outcome: "deadline-expired",
 				listed: null,
 				pathVersion: false,
