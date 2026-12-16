@@ -24,6 +24,10 @@ concurrency:
 env:
   npm_config_fetch_retries: 5
   npm_config_fetch_retry_maxtimeout: 120000
+  # pnpm ignores the npm_config_ keys above (see install-cells.yml); the
+  # `post-publish` pnpm cell (#6239) installs through pnpm.
+  pnpm_config_fetch_retries: 5
+  pnpm_config_fetch_retry_maxtimeout: 120000
 
 jobs:
   prepare:
@@ -320,3 +324,124 @@ jobs:
         run: |
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
           npx -y "npm@${npm_pin}" publish
+
+  # #6239: the published artifact, witnessed. `install-cells` judge the release
+  # COMMIT before it is tagged; the package the registry serves was first
+  # installed by the next 06:00 nightly, which notifies nobody (#6238). Each
+  # cell installs the version `publish-npm` just released with the latest pi,
+  # through pi's own installer (`pi install npm:pi-lens@<version>`) under one of
+  # the three package managers pi supports, and requires that pi loads it
+  # (scripts/post-publish-check.mjs). The recurrence it covers: a published
+  # artifact that does not load, which the commit-level cells cannot see (4.6.2
+  # published while a `git:` install of it failed under Bun and pnpm, #6193).
+  # A red cell cannot undo the publish, so it opens a p1 issue (the next job).
+  # It runs only after a publish, so a dispatch off master skips it with
+  # `publish-npm`. Read scope only: the job installs a package from the
+  # registry, so it holds no token that writes (#4077). The matrix has no
+  # `exclude`: a skipped cell is not a red job (#6209 verify r2, F15).
+  post-publish:
+    name: post-publish · ${{ matrix.pm }}
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. Local probe of
+    # the same sequence (pi at latest 1.10.0 installed in 8 s, `pi install` of
+    # the published 4.6.2 in 1 to 4 s, the load check in 7 s per manager,
+    # 2026-12-16). The 10 min floor is the repo minimum, and the script's own
+    # per-command timeout (8 min) sits below it.
+    timeout-minutes: 10
+    needs: [prepare, publish-npm]
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        pm: [npm, pnpm, bun]
+    steps:
+      # The release commit, never a ref the run's trigger names (persist-credentials
+      # off: nothing here writes). The scripts below are this commit's.
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.publish_ref }}
+          persist-credentials: false
+
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      # The same pnpm and Bun forms as install-cells.yml's `git-install` cell.
+      - name: Setup pnpm
+        if: matrix.pm == 'pnpm'
+        # yamllint disable-line rule:line-length
+        uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.21.0
+
+      - name: Setup bun
+        if: matrix.pm == 'bun'
+        shell: bash
+        run: npm install --global bun@latest # NOSONAR the bun package needs its postinstall and the latest version is the point
+
+      # `latest`, not the lockfile's pin: this job answers whether a user on the
+      # newest pi can load what was published. Installed outside the workspace.
+      - name: Install the latest pi
+        shell: bash
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund "@earendil-works/pi-coding-agent@latest"
+          "$RUNNER_TEMP/tools/node_modules/.bin/pi" --version
+
+      # The one verdict step: no `if`, no `continue-on-error`. The version
+      # reaches the script as an environment value, never inside the command
+      # text, and the script refuses anything that is not `x.y.z`.
+      - name: Install the published package under ${{ matrix.pm }} and load it in pi
+        shell: bash
+        env:
+          PM: ${{ matrix.pm }}
+          PUBLISHED_VERSION: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/post-publish"
+          node scripts/post-publish-check.mjs --pm "$PM" --version "$PUBLISHED_VERSION" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi" --work "$RUNNER_TEMP/post-publish"
+
+  # The tracking-issue writer, the only job here with `issues: write`. It runs
+  # when the publish succeeded and the check did not: a failed, cancelled or
+  # skipped cell all file, because an unwitnessed published package is the case
+  # this job exists for. Guarded to the schedule or master like every dispatchable
+  # writer (#4077), and it never runs the published package: it files one issue
+  # from the matrix result and the version, both read from the environment.
+  post-publish-notify:
+    name: Notify on a red post-publish check
+    runs-on: ubuntu-latest
+    # refs #3123: bounds a hang against GitHub's 360-min default. One checkout
+    # and one `gh issue` call; the 5 min floor of the repo's other notifiers.
+    timeout-minutes: 5
+    needs: [prepare, publish-npm, post-publish]
+    if: >-
+      ${{ !cancelled()
+          && needs.publish-npm.result == 'success'
+          && needs.post-publish.result != 'success'
+          && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
+    permissions:
+      contents: read
+      issues: write # open or refresh the p1 tracking issue
+    steps:
+      # yamllint disable-line rule:line-length
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ needs.prepare.outputs.publish_ref }}
+          persist-credentials: false
+
+      # yamllint disable-line rule:line-length
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: 22
+
+      - name: File the p1 issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          POST_PUBLISH_RESULT: ${{ needs.post-publish.result }}
+          PUBLISHED_VERSION: ${{ needs.prepare.outputs.version }}
+        run: node scripts/notify-post-publish.mjs

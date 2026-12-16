@@ -1849,6 +1849,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/notify-install-smoke-drift.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
+	"scripts/notify-post-publish.mjs":
+		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; the CLI lets the throw out, so the failed gh call reds the notify job; #6239 [open-sites:1]",
 	"scripts/notify-tool-smoke-red.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
 	"scripts/npm-retry.mjs":
@@ -1857,6 +1859,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execSync throws on a nonzero exit, and at execSync@80, execSync@120, execSync@127, execSync@263 the throw lands in a catch that neither rethrows nor exits, so a failed child there becomes that catch's own value (an empty list is the usual one); #1737 [swallowed] [blind] [open-sites:6]",
 	"scripts/playground-verify-rule.mjs":
 		"safeSpawnAsync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
+	"scripts/post-publish-check.mjs":
+		"defaultRun returns the spawn result to collectFacts, and judge reads error and status off it, so a dead or failed child fails every outcome it feeds instead of reading as a clean empty run; #6239 [blind] [open-sites:1]",
 	"scripts/pr-preflight.mjs":
 		"spawnSync reads status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:2]",
 	"scripts/pr-worktree.mjs":

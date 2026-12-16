@@ -1694,7 +1694,8 @@ const SEEDED_OFFENDERS: Readonly<Record<string, PathKeyReason>> = {
 	"tests/scripts/pre-push-targeted-tests.test.ts#enterFixture:256ee0ba#PATH":
 		"unclassified-spelling",
 	"tests/scripts/release-qa.test.ts#row:11e81b7f#PATH": "spread-override",
-	"tests/scripts/release-qa.test.ts#row:ca835e61#PATH": "spread-override",
+	"tests/scripts/release-qa.test.ts#spawnReleaseQa:ca835e61#PATH":
+		"spread-override",
 	"tests/scripts/release-qa.test.ts#row:f4153f23#PATH": "spread-override",
 	"tests/scripts/resolve-newest-in-range-host.test.ts#runCli:7b47e8d1#PATH":
 		"spread-override",
