@@ -113,9 +113,9 @@ produce zero confirmed rows with `matched: []`.
    check to judge infra against code. CI may still run on the head you receive.
    Confirm whether Unit tests executed green on the exact head, or name them as
    still running, or as absent when its table row reads `absent` (the exit
-   reason does not name it). When branch protection requires only `CI gate`,
-   an unregistered Unit tests check prints no row, and a required check with
-   no row is absent too. An absent check is never green;
+   reason does not name it). A check this step names (Unit tests) with no row
+   in the printed table is absent, whatever branch protection requires; an
+   absent check is never green;
    step 5 reads that answer. Name the rows that were running in
    the report. On `ci-verdict` exit 3, name the rows still running and write
    `CI pending at verdict`. On exit 1, the red goes back to the same fixer as a
