@@ -221,11 +221,12 @@ Select governance suites mechanically, never from memory (#2107, #2438, #2470,
 #2511):
 `ls tests/clients/*{sweep,ratchet,conformance,coverage,gate,governance,silence,hermeticity,invariant,contract}*.test.ts`
 plus every `tests/config/*.test.ts`. Quote the file count you ran.
-`tests/config/glossary-synonym-sweep.test.ts` pins the retired-synonym
-identifier population per (term, file) in both directions (#3279): when a
-change adds or removes a pinned use, run it on the head and on the merge of
-`origin/master` and the head before pushing, and re-pin in the same PR from its
-`UNPINNED`/`STALE` output (#3284, #3288).
+`tests/config/glossary-synonym-sweep.test.ts` holds a per-(term, file) ceiling
+on the retired-synonym identifier uses (#6207; `error`, `filter`, `path` and
+`status` are not counted): when a change adds a use of a counted term, run it on
+the head and on the merge of `origin/master` and the head before pushing, and
+raise the ceiling in the same PR from its output (#3284, #3288). A removed use
+needs no edit.
 
 Each pre-push head has a durable result record at
 `$(git rev-parse --git-common-dir)/pi-lens-prepush/<sha>.json`. It contains the
