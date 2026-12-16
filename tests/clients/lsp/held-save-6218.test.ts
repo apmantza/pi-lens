@@ -356,6 +356,39 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 		expect(s.wire().slice(3)).toEqual([["textDocument/didSave", null, REAL]]);
 	});
 
+	// Recurrence (CodeRabbit on #6222, N7, reproduced by the r6 verify): the
+	// cascade's `resendUnchanged` re-sends a held save's bytes unsaved, the new
+	// record dropped the held save, and A1's save never reached the wire.
+	it("keeps a held save across a re-send of the same bytes", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		await handleNotifyOpen(s.state, FILE, REAL, "fsharp", false, true, false);
+		await s.publish(1);
+		await s.publish(2);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+			["textDocument/didSave", null, REAL],
+		]);
+	});
+
+	it("still drops a held save when the re-send carries different bytes", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		await s.publish(0);
+		await s.touch(REAL);
+		const other = REAL + "// other\n";
+		await handleNotifyOpen(s.state, FILE, other, "fsharp", false, true, false);
+		await s.publish(1);
+		await s.publish(2);
+		expect(s.wire().slice(2)).toEqual([
+			["textDocument/didChange", 1, null],
+			["textDocument/didChange", 2, null],
+		]);
+	});
+
 	// #6222 r5: the release queued behind an unsaved touch being written must
 	// check, when it runs, that the record still holds its save. The newer
 	// record holds none, and sending one would give a background touch a save

@@ -1466,7 +1466,7 @@ export interface LSPClientState {
 			 *  new record. */
 			changeUnanswered?: boolean | undefined;
 			/** #6218: a save held for a `didSaveOvertakesChange` server while
-			 *  {@link changeUnanswered}. A new send or a close drops the record and it. */
+			 *  {@link changeUnanswered}. A send of other bytes or a close drops it. */
 			heldSave?: { uri: string; content: string | undefined } | undefined;
 		}
 	>;
@@ -3081,6 +3081,8 @@ function recordSentContent(
 		version,
 		hash,
 		savedHash: previous?.savedHash,
+		// #6222 r6 (N7): a re-send of the same bytes still owes their held save.
+		heldSave: previous?.hash === hash ? previous.heldSave : undefined,
 		changedAtMs: previous?.hash === hash ? previous.changedAtMs : Date.now(),
 		openedAtMs: previous?.openedAtMs ?? Date.now(),
 		openedHash: previous === undefined ? hash : previous.openedHash,
