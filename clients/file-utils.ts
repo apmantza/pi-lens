@@ -429,7 +429,7 @@ function readableSlugOfSpelling(normalized: string): string {
 		.replace(/\/+/g, "-") // separators → dashes
 		.replace(/[^A-Za-z0-9-]/g, "") // strip anything else
 		.replace(/^-+/, "") // trim leading dashes
-		.replace(/-+$/, ""); // trim trailing dashes NOSONAR S8786: one path segment, at most quadratic at its size bound (#6253)
+		.replace(/-+$/, ""); // trim trailing dashes NOSONAR S8786: one filesystem path, at most PATH_MAX (4096 on Linux, 32767 on Windows); quadratic on a long dash run (#6253)
 }
 
 /**

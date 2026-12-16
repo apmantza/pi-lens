@@ -44,7 +44,7 @@ const PYTHON_SQL_SINK_METHODS: ReadonlySet<string> = new Set([
 // SonarCloud typescript:S8786 suppression sits on one line; the pattern is
 // anchored and runs on one literal's raw prefix).
 const TYPESCRIPT_SQL_PREFIX_RE =
-	/^(?:SELECT[\s\S]*(?:\bFROM\b|\$\{)|INSERT\s+INTO\b|UPDATE\s+[\s\S]*\bSET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|DROP\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|ALTER\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|GRANT\b|REVOKE\b|WITH[\s\S]*\bSELECT\b|MERGE\s+INTO\b|TRUNCATE\s+TABLE\b|REPLACE\s+INTO\b)/i; // NOSONAR S8786
+	/^(?:SELECT[\s\S]*(?:\bFROM\b|\$\{)|INSERT\s+INTO\b|UPDATE\s+[\s\S]*\bSET\b|DELETE\s+FROM\b|CREATE\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|DROP\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|ALTER\s+(?:OR\s+REPLACE\s+|TEMP(?:ORARY)?\s+|UNIQUE\s+|MATERIALIZED\s+)*(?:TABLE|INDEX|VIEW|SCHEMA|DATABASE|TRIGGER|FUNCTION|PROCEDURE|SEQUENCE|TYPE|EXTENSION)\b|GRANT\b|REVOKE\b|WITH[\s\S]*\bSELECT\b|MERGE\s+INTO\b|TRUNCATE\s+TABLE\b|REPLACE\s+INTO\b)/i; // NOSONAR S8786: one template literal's text, bounded only by the file size; quadratic on a long blank run after `UPDATE` (#6253)
 
 const TYPESCRIPT_SQL_KNOWN_PACKAGES: ReadonlySet<string> = new Set([
 	"pg",
@@ -1492,7 +1492,7 @@ export function evaluatePostFilter(
 			const namedKeys: string[] = [];
 			// biome-ignore lint/suspicious/noExplicitAny: regex match
 			const positionalRegex =
-				/%(?:\([^)]+\))?[#0\- +]*\d*(?:\.\d+)?[hlL]?[diouxXeEfFgGcrs%]/g; // NOSONAR S8786: one captured construct, no super-linear input found at 10k chars (#6253)
+				/%(?:\([^)]+\))?[#0\- +]*\d*(?:\.\d+)?[hlL]?[diouxXeEfFgGcrs%]/g; // NOSONAR S8786: the text of one parsed node, bounded only by the file size (one format string); quadratic on a long run of repeated `%(` (#6253)
 			// biome-ignore lint/suspicious/noExplicitAny: regex match
 			const positionalMatches = fmt.match(positionalRegex) ?? [];
 			for (const m of positionalMatches) {
@@ -1610,7 +1610,7 @@ export function evaluatePostFilter(
 		case "no_super_call": {
 			const bodyNode = captures.BODY;
 			if (!bodyNode) return true;
-			return !/(?<!\/\/.*)super\s*\(/.test(bodyNode.text); // NOSONAR S8786: one captured construct, no super-linear input found at 10k chars (#6253)
+			return !/(?<!\/\/.*)super\s*\(/.test(bodyNode.text); // NOSONAR S8786: the text of one parsed node, bounded only by the file size; quadratic on a long run of repeated `super` (#6253)
 		}
 		case "in_test_block": {
 			const first = Object.values(captures)[0];
@@ -1685,7 +1685,7 @@ export function evaluatePostFilter(
 			const returnPart =
 				signature
 					.match(
-						/func\s*(?:\([^)]*\)\s*)?[A-Za-z_]\w*\s*\([^)]*\)\s*(.*)$/s, // NOSONAR S8786: one captured construct, no super-linear input found at 10k chars (#6253)
+						/func\s*(?:\([^)]*\)\s*)?[A-Za-z_]\w*\s*\([^)]*\)\s*(.*)$/s, // NOSONAR S8786: the text of one parsed node, bounded only by the file size; quadratic on a long run of repeated `func(` (#6253)
 					)?.[1]
 					?.trim() ?? "";
 			return returnPart.length > 0 && /\berror\b/.test(returnPart);

@@ -30,7 +30,7 @@ function parseJavacOutput(
 	const absTarget = path.resolve(cwd, filePath);
 
 	for (const line of lines) {
-		const match = line.match(/^(.*?\.java):(\d+):\s+(error|warning):\s+(.+)$/i);
+		const match = line.match(/^(.*?\.java):(\d+):\s+(error|warning):\s+(.+)$/i); // NOSONAR S8786: one line of javac output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (!match) continue;
 
 		const [, reportedFile, lineStr, severityLabel, message] = match;

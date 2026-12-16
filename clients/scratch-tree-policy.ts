@@ -122,7 +122,7 @@ export function getScratchTreeFnmatchPatterns(
 ): string[] {
 	const prefix = escapeFnmatchLiteral(realpathOrResolve(root))
 		.replace(/,/g, "?")
-		.replace(/[/\\]+$/, ""); // NOSONAR S8786: one directory path, at most quadratic at its size bound (#6253)
+		.replace(/[/\\]+$/, ""); // NOSONAR S8786: a project root path, at most PATH_MAX (4096 on Linux, 32767 on Windows); quadratic on a long slash run (#6253)
 	return [...literalExcludedDirNames(), ...extraDirNames].flatMap((name) => [
 		`${prefix}/${name}/*`,
 		`${prefix}/*/${name}/*`,

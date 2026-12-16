@@ -143,7 +143,7 @@ const BUSYBOX_SHELL_APPLETS: ReadonlySet<string> = new Set(["sh", "ash"]);
 
 /** A name without its trailing version digits: `python3.12` -> `python`. */
 function stripTrailingDigits(name: string): string {
-	return name.replace(/[\d.]+$/, ""); // NOSONAR S8786: an interpreter name from one shebang line, at most quadratic at its size bound (#6253)
+	return name.replace(/[\d.]+$/, ""); // NOSONAR S8786: an interpreter name from a shebang line, read from the first 256 bytes of the file; quadratic on a long digit run (#6253)
 }
 
 /**
@@ -159,7 +159,7 @@ export function languageForInterpreter(
 	// Only the dotted version is removed here (`perl6.0` -> `perl6`): the digits
 	// of a name like `perl6` are part of it, so the bare-digit strip below
 	// would read it as `perl`.
-	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined; // NOSONAR S8786: an interpreter name from one shebang line, at most quadratic at its size bound (#6253)
+	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined; // NOSONAR S8786: an interpreter name from a shebang line, read from the first 256 bytes of the file; quadratic on a long dot run (#6253)
 	const key = INTERPRETER_LANGUAGES.has(name)
 		? name
 		: stripTrailingDigits(name);

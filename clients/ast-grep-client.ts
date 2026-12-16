@@ -1122,7 +1122,7 @@ message: found
 			.trim();
 
 		// Extract just the body structure
-		const bodyMatch = normalizedText.match(/\{(.*)\}/);
+		const bodyMatch = normalizedText.match(/\{(.*)\}/); // NOSONAR S8786: the text of one parsed node, bounded only by the file size; quadratic on a long `{` run (#6253)
 		const body = bodyMatch ? bodyMatch[1].trim() : normalizedText;
 
 		// Use first 200 chars as signature

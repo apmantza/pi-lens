@@ -149,8 +149,8 @@ function bodyStatementLines(
 		body
 			.replace(/\/\*[\s\S]*?\*\//g, "")
 			.split("\n")
-			.map((l) => l.replace(/\/\/.*$/, "")) // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
-			.map((l) => (isPython ? l.replace(/#.*$/, "") : l)) // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
+			.map((l) => l.replace(/\/\/.*$/, "")) // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `//` run (#6253)
+			.map((l) => (isPython ? l.replace(/#.*$/, "") : l)) // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `#` run (#6253)
 			.map((l) => l.trim())
 			.filter((l) => l.length > 0)
 			// A lone triple-quoted docstring line in python isn't executable, but

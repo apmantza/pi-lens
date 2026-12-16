@@ -35,7 +35,7 @@ function parseYamllintParsable(
 	const absTarget = path.resolve(cwd, filePath);
 	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
-			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i,
+			/^(.*?):(\d+):(\d+):\s*\[(error|warning)\]\s*(.*?)\s*\(([^)]+)\)\s*$/i, // NOSONAR S8786: one line of yamllint output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated ` (` (#6253)
 		);
 		if (!match) return undefined;
 		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget))

@@ -232,7 +232,7 @@ function resolveReferenceConfig(
 function includeRoot(configDir: string, pattern: string): string | undefined {
 	const wildcard = pattern.search(/[*?]/);
 	const prefix = wildcard === -1 ? pattern : pattern.slice(0, wildcard);
-	const trimmed = prefix.replace(/[\\/]+$/, ""); // NOSONAR S8786: one tsconfig path prefix, at most quadratic at its size bound (#6253)
+	const trimmed = prefix.replace(/[\\/]+$/, ""); // NOSONAR S8786: a tsconfig include prefix, bounded only by the tsconfig file size; quadratic on a long slash run (#6253)
 	if (!trimmed) return undefined;
 	const resolved = path.resolve(configDir, trimmed);
 	return path.extname(resolved) ? path.dirname(resolved) : resolved;

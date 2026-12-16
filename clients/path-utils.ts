@@ -1349,7 +1349,7 @@ export function homeRelativePath(
 ): string {
 	if (filePath.length === 0) return filePath;
 	const candidate = toPosix(filePath);
-	const home = toPosix(homeDir).replace(/\/+$/, "");
+	const home = toPosix(homeDir).replace(/\/+$/, ""); // NOSONAR S8786: one filesystem path, at most PATH_MAX (4096 on Linux, 32767 on Windows); quadratic on a long slash run (#6253)
 	if (home.length === 0) return filePath;
 	// Windows paths are case-insensitive, so the COMPARISON folds case there
 	// while the returned tail keeps the caller's own casing.
@@ -1622,7 +1622,7 @@ export const CARGO_WORKSPACE_MEMBER_DIALECT: WorkspaceMemberGlobDialect = {
 	globstar: "pattern-never-matches",
 	wildcardCrossesSeparator: false,
 	characterClasses: false,
-	normalizePattern: (pattern) => pattern.replace(/\/+$/, ""), // NOSONAR S8786: one path or glob entry, at most quadratic at its size bound (#6253)
+	normalizePattern: (pattern) => pattern.replace(/\/+$/, ""), // NOSONAR S8786: a Cargo workspace member glob, bounded only by the Cargo.toml file size; quadratic on a long slash run (#6253)
 };
 
 /**

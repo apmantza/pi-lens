@@ -118,7 +118,7 @@ type LspNavigationOperation = (typeof VALID_OPERATIONS)[number];
 
 function normalizeOperation(value: unknown): string {
 	if (typeof value !== "string") return "";
-	return value.trim().replace(/^["']+|["']+$/g, "");
+	return value.trim().replace(/^["']+|["']+$/g, ""); // NOSONAR S8786: the operation argument of the agent's tool call, bounded only by the call payload; quadratic on a long quote run after a non-quote (#6253)
 }
 
 function isValidOperation(value: string): value is LspNavigationOperation {

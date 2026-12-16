@@ -42,7 +42,7 @@ const elixirc = createAvailabilityChecker("elixirc", ".bat");
 // Older Elixir put the location on the line immediately after `warning:` and
 // reported compile errors as a single `** (Kind) path:line:col: message` line.
 // We support both so the runner works across toolchain versions.
-const ELIXIR_SNIPPET_LOCATION = /└─\s+(.+?):(\d+)(?::(\d+))?(?::|$)/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+const ELIXIR_SNIPPET_LOCATION = /└─\s+(.+?):(\d+)(?::(\d+))?(?::|$)/; // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated `└─ ` (#6253)
 
 function parseElixirOutput(
 	raw: string,
@@ -75,7 +75,7 @@ function parseElixirOutput(
 
 		// Legacy one-line compile error: ** (CompileError) path:line:col: message
 		const syntax = line.match(
-			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/, // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/, // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		);
 		if (syntax) {
 			const [, kind, sourcePath, lineStr, colStr, message] = syntax;
@@ -96,7 +96,7 @@ function parseElixirOutput(
 		}
 
 		// error:/warning: header — may be bare (legacy) or indented (1.16+).
-		const header = line.match(/^\s*(error|warning):\s+(.+)$/); // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+		const header = line.match(/^\s*(error|warning):\s+(.+)$/); // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 		if (!header) continue;
 		const [, severityLabel, message] = header;
 		const severity = severityLabel === "error" ? "error" : "warning";
@@ -138,7 +138,7 @@ function parseElixirOutput(
 		if (located) continue;
 
 		// Legacy format: location on the immediately following line.
-		const location = lines[index + 1]?.match(/^\s+(.+?):(\d+):(?:(\d+):)?$/); // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+		const location = lines[index + 1]?.match(/^\s+(.+?):(\d+):(?:(\d+):)?$/); // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 		if (!location) continue;
 		const [, sourcePath, lineStr, colStr] = location;
 		if (!matchesTarget(sourcePath)) continue;

@@ -102,7 +102,7 @@ function countLines(
 		const stripped = line
 			.replace(/\/\/.*$/, "")
 			.replace(/\/\*[\s\S]*?\*\//g, "")
-			.replace(/#.*$/, "") // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
+			.replace(/#.*$/, "") // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long `#` run (#6253)
 			.trim();
 		return stripped.length > 0;
 	}).length;

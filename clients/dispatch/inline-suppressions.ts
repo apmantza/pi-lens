@@ -19,7 +19,7 @@ export interface SuppressibleDiagnostic {
 }
 
 const SUPPRESS_RE = /(?:\/\/|#)\s*pi-lens-ignore:\s*(.+)/;
-const TRAILING_REASON_RE = /(?:\s+--\s+|\s+—\s+|:\s+).+$/u; // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
+const TRAILING_REASON_RE = /(?:\s+--\s+|\s+—\s+|:\s+).+$/u; // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long blank run (#6253)
 
 export function splitInlineSuppressionPayload(payload: string): {
 	ruleList: string;

@@ -55,7 +55,7 @@ export function parseMypyOutput(
 ): ReportAnswer<Diagnostic> {
 	return readReportLines<Diagnostic>(raw, (line) => {
 		const match = line.match(
-			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/, // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+			/^(.+?):(\d+)(?::(\d+))?:\s*(error|warning|note):\s*(.+?)(?:\s+\[([^\]]+)\])?$/, // NOSONAR S8786: one line of mypy output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated ` [` (#6253)
 		);
 		if (!match) return undefined;
 		const [, file, lineNum, col, level, message, errorCode] = match;

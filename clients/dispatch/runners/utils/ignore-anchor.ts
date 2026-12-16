@@ -56,7 +56,7 @@ function escapeGlobLiteral(literal: string): string {
 /** The root as a glob literal: forward slashes, no trailing separator. */
 function globRoot(root: string): string {
 	const slashed = toPosix(root);
-	const trimmed = slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed; // NOSONAR S8786: one ignore-glob entry, at most quadratic at its size bound (#6253)
+	const trimmed = slashed.length > 1 ? slashed.replace(/\/+$/, "") : slashed; // NOSONAR S8786: a project root path, at most PATH_MAX (4096 on Linux, 32767 on Windows); quadratic on a long slash run (#6253)
 	return escapeGlobLiteral(trimmed);
 }
 
@@ -85,7 +85,7 @@ function tailIsBounded(tail: string, dialect: IgnoreGlobDialect): boolean {
 	if (dialect === "fnmatch") return /^[^*?[\\/]/.test(tail);
 	if (tail === "") return false;
 	if (!tail.includes("/") && !tail.includes("**")) return true;
-	const head = (tail.split("/")[0] ?? "").replace(/\[[^\]]*\]|\{[^{}]*\}/g, ""); // NOSONAR S8786: one ignore-glob entry, at most quadratic at its size bound (#6253)
+	const head = (tail.split("/")[0] ?? "").replace(/\[[^\]]*\]|\{[^{}]*\}/g, ""); // NOSONAR S8786: one ignore-glob entry from a tool config file, bounded only by the file size; quadratic on a long `[` run (#6253)
 	return !/[{}\\]/.test(head) && /[^*?]/.test(head);
 }
 

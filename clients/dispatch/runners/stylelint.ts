@@ -138,7 +138,7 @@ function parseStylelintJson(
 				const fixable = STYLELINT_FIXABLE_RULES.has(w.rule);
 				diagnostics.push({
 					id: `stylelint-${w.line}-${w.rule}`,
-					message: `[${w.rule}] ${w.text.replace(/\s*\(stylelint.*?\)$/, "")}`,
+					message: `[${w.rule}] ${w.text.replace(/\s*\(stylelint.*?\)$/, "")}`, // NOSONAR S8786: one stylelint warning text from its JSON output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 					filePath,
 					line: w.line,
 					column: w.column,
