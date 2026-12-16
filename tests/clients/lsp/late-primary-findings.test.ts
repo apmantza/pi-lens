@@ -56,7 +56,10 @@ import { handleToolCall } from "../../../clients/runtime-tool-call.js";
 import { handleTurnEnd } from "../../../clients/runtime-turn.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
-import { installLspServiceDouble } from "../../support/lsp-service-seam.js";
+import {
+	installLspService,
+	installLspServiceDouble,
+} from "../../support/lsp-service-seam.js";
 import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
 
 const { getServersForFileWithConfig } = vi.hoisted(() => ({
@@ -511,16 +514,19 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			FAKE_LSP_PROGRESS_DIRTY: "1",
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "2500",
 		});
-		const { getLSPService: getOwnedService, resetLSPService } =
-			await import("../../../clients/lsp/index.js");
-		const owned = getOwnedService();
+		// The absorb reads the process singleton; install this case's real
+		// service there. A shuffled run that met the second block's double
+		// first failed on `owned.shutdown is not a function` when the case
+		// built its own service through the installed lifecycle.
+		installLspService(service);
+		getLSPService(); // the absorb peeks the singleton; it never builds one
 		const runtime = new RuntimeCoordinator();
 		runtime.projectRoot = tmp;
 		try {
 			fs.writeFileSync(filePath, DIRTY);
 			const past = new Date(Date.now() - 10_000);
 			fs.utimesSync(filePath, past, past);
-			const first = await owned.touchFile(filePath, DIRTY, {
+			const first = await service.touchFile(filePath, DIRTY, {
 				diagnostics: "document",
 				collectDiagnostics: true,
 				clientScope: "primary",
@@ -551,8 +557,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 				(runtime.getInlineBlockerDiagnostics?.(filePath) ?? []).length,
 			).toBeGreaterThan(0);
 		} finally {
-			await owned.shutdown();
-			resetLSPService();
+			await installLspServiceDouble(null);
 		}
 	}, 30_000);
 });
