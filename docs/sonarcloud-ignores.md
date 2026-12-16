@@ -58,7 +58,7 @@ Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSO
 | `typescript:S7758` | `mcp/analyze-cli.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
 | `typescript:S7758` | `tools/ast-grep-replace.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
 | `typescript:S7758` | `tools/ast-grep-search.ts` | The scans work in UTF-16 code units on purpose (a lone surrogate must stay one unit), so `codePointAt` would change what they see. |
-| `typescript:S7767` | `clients/hashline-anchor.ts` | XXH32 needs an int32 wrap of a sum, not truncation; `| 0` is that wrap. |
+| `typescript:S7767` | `clients/hashline-anchor.ts` | XXH32 needs an int32 wrap of a sum, not truncation; a bitwise OR with 0 is that wrap. |
 | `typescript:S7773` | `clients/ast-grep-rule-manager.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
 | `typescript:S7773` | `clients/dispatch/runners/dart-analyze.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
 | `typescript:S7773` | `clients/dispatch/runners/htmlhint.ts` | `parseInt`, `parseFloat` and `NaN` as globals are the same functions as the `Number` members; a spelling preference. |
