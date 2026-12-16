@@ -15,6 +15,7 @@ import {
 	MAX_PENDING_AUX_ENTRIES,
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
+	hasNewerLatePublication,
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
@@ -386,6 +387,19 @@ describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
 		expect(kept?.markedAtMs).toBe(1000);
 		expect(kept?.deliveredAnswerAtMs).toBe(3000);
 		expect(kept?.rearmCount).toBe(1);
+	});
+
+	// The watermark is what stops a kept pair from reading the answer it
+	// already delivered as new (and re-delivering its warnings each turn).
+	it("reads only a publication newer than the mark and the delivered answer as new", () => {
+		const pending = { filePath: FILE, serverId: "rust", markedAtMs: 1000 };
+		expect(hasNewerLatePublication(pending, undefined)).toBe(false);
+		expect(hasNewerLatePublication(pending, 1000)).toBe(false);
+		expect(hasNewerLatePublication(pending, 1001)).toBe(true);
+		const kept = { ...pending, deliveredAnswerAtMs: 3000 };
+		expect(hasNewerLatePublication(kept, 2000)).toBe(false);
+		expect(hasNewerLatePublication(kept, 3000)).toBe(false);
+		expect(hasNewerLatePublication(kept, 3001)).toBe(true);
 	});
 
 	it("stores frozen entries, so a peek cannot change the record", () => {
