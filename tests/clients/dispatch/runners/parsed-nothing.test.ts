@@ -1100,6 +1100,20 @@ describe("readReport and readReportLines (#6205)", () => {
 			expect(await readAs(JSON.stringify([record]))).toBe("entries");
 		});
 
+		// Recurrence prevented: `conforms` once read `value[field]`, so a record
+		// that printed no `toString` still held one (inherited from Object). A
+		// field is what the tool printed: an own property.
+		it("counts only a record's own members as the fields it printed", async () => {
+			const failure = await owner();
+			const shape = { list: { fields: { toString: "unknown" } } } as const;
+			const kind = (raw: string) =>
+				failure.readReport(raw, (out, sink) =>
+					sink.json(out, shape) ? failure.EMPTY_REPORT : null,
+				).report.kind;
+			expect(kind("[{}]")).toBe("not-a-report");
+			expect(kind('[{"toString":1}]')).toBe("nothing");
+		});
+
 		it("keeps findings read from another form of the output", async () => {
 			const failure = await owner();
 			const read = failure.readReport(
