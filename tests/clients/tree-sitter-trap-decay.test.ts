@@ -184,14 +184,15 @@ describe("trap entry decay (#3678 F-A)", () => {
 		};
 		const state = { on: false };
 		trappingLanguage(client, state);
-		const compile = () => {
+		const compile = async () => {
 			internals.queryCache.clear();
-			return internals.compileRawQuery(
+			const raw = (await internals.compileRawQuery(
 				"rule-1",
 				"(function_definition) @fn",
 				["fn"],
 				"python",
-			);
+			)) as { compiled?: unknown };
+			return raw.compiled ?? null;
 		};
 
 		state.on = true;

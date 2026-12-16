@@ -39,13 +39,29 @@ export const SILENCE_PHASES_MS = 5 * (STEP_WAIT_MS + 2 * SETTLE_MS);
 // unchanged so a re-publish is purely the server's clean-scan behavior. Shared
 // with scripts/probe-save-verdict.mjs's `savedWrite` arm, which needs the same
 // property for the same reason — one comment-syntax table, not a sibling.
+//
+// #6247: a Dockerfile and a CMakeLists.txt are known by name, not extension
+// (`path.extname` reads "" and ".txt"), and `//` is not a comment in either: on
+// tool-smoke run 49787728125 the docker servers read the `//` line as one more
+// diagnostic, so a clean-to-clean edit looked like a change with findings.
 export function commentFor(file) {
 	const ext = path.extname(file).toLowerCase();
+	const base = path.basename(file).toLowerCase();
+	if (
+		base === "dockerfile" ||
+		base.startsWith("dockerfile.") ||
+		base === "cmakelists.txt"
+	)
+		return "#";
 	if (
 		[
 			".py",
 			".rb",
 			".sh",
+			".zsh",
+			".fish",
+			".cmake",
+			".dockerfile",
 			".yaml",
 			".yml",
 			".toml",
@@ -57,7 +73,7 @@ export function commentFor(file) {
 		].includes(ext)
 	)
 		return "#";
-	if ([".lua", ".sql", ".hs"].includes(ext)) return "--";
+	if ([".lua", ".sql", ".hs", ".lean"].includes(ext)) return "--";
 	if ([".clj", ".ml", ".mli"].includes(ext)) return ";;"; // best-effort; ocaml uses (* *) but a trailing line is harmless bytes
 	return "//"; // js/ts/go/rust/c/cpp/java/kotlin/php/dart/zig/vue/svelte/prisma…
 }

@@ -1197,7 +1197,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :238, :406
 	"clients/tree-sitter-client.ts": {
 		silent: 19,
-		sites: "7aff7d6b3bc797b3",
+		sites: "d7c09b824290d90b",
 		reason: PRE_RULE,
 	}, // :319, :336, :1028, :1084, :1112, :1128, :1376, :1503, :1939, :2194, :2218, :2346, :2528, :2687, :2727, :2934, :2984, :3210, :3255
 	// #277: 10 of the client's 29 moved here with `evaluatePostFilter`. Nine keep

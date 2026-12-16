@@ -91,6 +91,8 @@ const CONSUMERS = [
 	"tests/config/flag-read-registry-sweep.test.ts",
 	"tests/config/install-kill-switch-census.test.ts",
 	"tests/config/lsp-override-copy-census.test.ts",
+	// #6247: lists the LSP method census population (censusSourceFiles).
+	"tests/config/lsp-method-census.test.ts",
 	// #5418: classifies every `createAvailabilityChecker` reference in
 	// clients/dispatch/runners, so a CLI probe that is not a literal call, a
 	// plain import or the bound command-spec form reaches the census as unclassified.

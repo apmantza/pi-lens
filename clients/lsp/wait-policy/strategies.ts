@@ -314,8 +314,13 @@ export interface DiagnosticStrategy {
 	 * second script and every edit read the early set, and its release is the
 	 * next publish, which says nothing about the check. A server that stops
 	 * sending the notification reads `inconclusive` at its budget, never clean.
+	 *
+	 * A closed union, not `string`: the client registers a handler for this
+	 * method, and the LSP method census (`tests/config/lsp-method-census.test.ts`,
+	 * #6247) resolves that handler through this type. A new server's notice joins
+	 * the union and its rule row in `clients/lsp/spec-contract.ts`.
 	 */
-	emptyUntilAnalyzed?: string;
+	emptyUntilAnalyzed?: "fsharp/documentAnalyzed";
 	/**
 	 * #3484 — the MEASURED order in which a push server that publishes WITHOUT
 	 * a version answers a `textDocument/documentSymbol` request sent in the

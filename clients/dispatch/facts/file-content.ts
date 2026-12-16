@@ -5,6 +5,7 @@ export const fileContentProvider: FactProvider = {
 	id: "fact.file.content",
 	provides: ["file.content"],
 	requires: [],
+	coverage: null,
 	appliesTo(_ctx) {
 		return true;
 	},

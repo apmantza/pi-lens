@@ -52,6 +52,7 @@ import {
 	ruleProbeKey,
 	type ServerDeviations,
 } from "../../clients/lsp/spec-contract.js";
+import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 
 function wire(name: string): WireRow[] {
@@ -678,5 +679,39 @@ describe("the two-night count (#6247)", () => {
 			nights: 1,
 		});
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
+	});
+});
+
+describe("the probe's clean-plus-comment edit (#6247)", () => {
+	it("writes a `#` comment for the languages whose files `//` is not a comment in", () => {
+		// Recurrence: on tool-smoke run 49787728125 the docker servers read the
+		// `//` fallback as code, one diagnostic more, so their clean-to-clean
+		// change read `nonempty`. Dockerfile and CMakeLists.txt are known by
+		// name: `path.extname` gives "" and ".txt".
+		for (const file of [
+			"Dockerfile",
+			"tests/fixtures/tool-smoke/dockerfile/Dockerfile",
+			"Dockerfile.dev",
+			"build.dockerfile",
+			"CMakeLists.txt",
+			"messy.cmake",
+			"bad.fish",
+			"bad.zsh",
+		])
+			expect(commentFor(file), file).toBe("#");
+	});
+
+	it("keeps the other languages' comment syntax", () => {
+		expect(commentFor("bad.ts")).toBe("//");
+		expect(commentFor("notes.txt")).toBe("//");
+		expect(commentFor("bad.py")).toBe("#");
+		expect(commentFor("main.lua")).toBe("--");
+	});
+
+	it("writes a `--` comment for Lean, whose files `//` is not a comment in", () => {
+		// Recurrence: the #6268 review found the Dockerfile sweep missed Lean;
+		// Main.lean is a conformance fixture, and Lean 4 reads only `--` lines
+		// as comments.
+		expect(commentFor("tests/fixtures/tool-smoke/lean/Main.lean")).toBe("--");
 	});
 });
