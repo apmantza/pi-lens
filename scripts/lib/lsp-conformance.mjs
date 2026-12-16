@@ -34,7 +34,7 @@ export const CELLS = [
 ];
 
 /** Bump when a classifier or a sequence changes, so a diff can tell. */
-export const MATRIX_SCHEMA = 4;
+export const MATRIX_SCHEMA = 5;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -145,7 +145,35 @@ export function wireRow(record, { t0, workspaceUri }) {
 		}));
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
+	// #6247 slice 3, the edit family: what the client declared about edits at
+	// initialize, the shape of each edit a server sent with applyEdit, and the
+	// client's answer to it (a failure reason is counted, never kept: it names
+	// host paths).
+	if (direction === "send" && message.method === "initialize") {
+		const workspace = params.capabilities?.workspace;
+		row.declares = {
+			applyEdit: workspace?.applyEdit === true,
+			documentChanges: workspace?.workspaceEdit?.documentChanges === true,
+		};
+	}
+	if (message.method === "workspace/applyEdit")
+		row.edit = editShape(params.edit);
 	const result = message.result;
+	if (
+		direction === "send" &&
+		kind === "response" &&
+		result &&
+		typeof result === "object" &&
+		"applied" in result
+	) {
+		row.answer = {
+			applied: result.applied,
+			reason: typeof result.failureReason === "string",
+			...(Number.isInteger(result.failedChange)
+				? { failedChange: result.failedChange }
+				: {}),
+		};
+	}
 	if (
 		kind === "response" &&
 		result &&
@@ -158,6 +186,18 @@ export function wireRow(record, { t0, workspaceUri }) {
 		};
 	}
 	return row;
+}
+
+/**
+ * Which of a WorkspaceEdit's two shapes an edit carries: `changes`,
+ * `documentChanges`, `both`, or `none` (no edit object, or neither field).
+ */
+function editShape(edit) {
+	const changes = edit?.changes !== undefined;
+	const documentChanges = edit?.documentChanges !== undefined;
+	if (changes && documentChanges) return { shape: "both" };
+	if (documentChanges) return { shape: "documentChanges" };
+	return { shape: changes ? "changes" : "none" };
 }
 
 /** The `initialize` reply among the rows, or undefined. */
@@ -444,11 +484,137 @@ export function classifyRepublishOnChange(
 }
 
 /**
+ * #6247 slice 3: the edit commands the driver knows how to run, one per
+ * server, with the document it opens for the command and the arguments it
+ * passes. A command's arguments are the server's own (`ExecuteCommandParams`
+ * leaves them opaque), so each entry is measured, not derived:
+ * typescript-language-server 5.3.0 answers `_typescript.organizeImports` on
+ * a file path with a `workspace/applyEdit` that drops the unused import. A
+ * server that advertises none of these reads `n/a` on the edit rules.
+ */
+export const EDIT_COMMAND_PROBES = [
+	{
+		command: "_typescript.organizeImports",
+		file: "edit-probe.ts",
+		languageId: "typescript",
+		text: 'import { unused } from "./edit-probe-a";\nimport { used } from "./edit-probe-b";\nexport const value = used;\n',
+		args: (filePath) => [filePath],
+	},
+];
+
+/** The first edit command probe whose command the server advertised. */
+export function editCommandProbe(advertised) {
+	return EDIT_COMMAND_PROBES.find((p) => advertised.includes(p.command));
+}
+
+/**
+ * #6276 r1 C5: the cell when the server sent no `workspace/applyEdit`. An
+ * edit command that timed out, was rejected or did not execute measured
+ * nothing, so it reads inconclusive with its outcome; an executed command
+ * that sent no edit, or no command run at all, reads n/a with the reason.
+ */
+function noApplyEdit(editProbe) {
+	if (editProbe && editProbe.outcome !== "executed")
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason: editProbe
+				? `edit command ${editProbe.command} sent no workspace/applyEdit`
+				: "no edit command probe ran",
+		},
+	};
+}
+
+/** Every `workspace/applyEdit` request the server sent. */
+function applyEditRequests(rows) {
+	return rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/applyEdit",
+	);
+}
+
+/**
+ * WORKSPACE_EDIT_SHAPE, the server's half: every edit the server sent with
+ * `workspace/applyEdit` carries `changes` or `documentChanges`, not both
+ * ("The edit should either provide changes or documentChanges"). `no` names
+ * the count of edits that carried both; `n/a` means the server sent no edit,
+ * or only edits with neither container, which say nothing about the rule
+ * (#6276 r1 C7). The client's half (it applies
+ * `documentChanges` and ignores `changes`) is tested against the real
+ * handler in `tests/clients/lsp/integration.test.ts`.
+ */
+export function classifyWorkspaceEditShape(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const shapes = {};
+	for (const r of requests) {
+		const shape = r.edit?.shape ?? "none";
+		shapes[shape] = (shapes[shape] ?? 0) + 1;
+	}
+	if (shapes.both) return { cell: "no", raw: { shapes } };
+	return {
+		cell: shapes.none === requests.length ? "n/a" : "yes",
+		raw: { shapes },
+	};
+}
+
+/**
+ * APPLY_EDIT_ANSWER, read off one server's wire: the client declared
+ * `workspace.applyEdit` at initialize, and every `workspace/applyEdit` the
+ * server sent got an answer whose `applied` is a boolean, with a
+ * `failureReason` when it is false. `inconclusive` when a request has no
+ * answer in the log; `n/a` when the server sent none.
+ */
+export function classifyApplyEditAnswer(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const init = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	if (init?.declares?.applyEdit !== true)
+		return {
+			cell: "no",
+			raw: { reason: "the client did not declare workspace.applyEdit" },
+		};
+	const answers = requests.map(
+		(req) =>
+			rows.find(
+				(r) =>
+					r.dir === "send" &&
+					r.kind === "response" &&
+					r.id === req.id &&
+					r.answer !== undefined,
+			)?.answer,
+	);
+	const malformed = answers.filter(
+		(a) =>
+			a !== undefined &&
+			(typeof a.applied !== "boolean" || (!a.applied && !a.reason)),
+	).length;
+	const unanswered = answers.filter((a) => a === undefined).length;
+	const applied = answers.filter((a) => a?.applied === true).length;
+	const raw = { requests: requests.length, applied, unanswered, malformed };
+	if (malformed > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
  * The rows the artifact keeps for one server: every row a probe reads (the
- * `initialize` pair, capability registrations, and every row on the probed
- * document), so the committed log re-classifies to the same cells, plus the
- * first MAX_OTHER_WIRE_ROWS of the rest (rust-analyzer sends about 160
- * `$/progress` notifications before its first publish).
+ * `initialize` pair, capability registrations, every row on the probed
+ * document, and the applyEdit requests and their answers), so the committed
+ * log re-classifies to the same cells, plus the first MAX_OTHER_WIRE_ROWS of
+ * the rest (rust-analyzer sends about 160 `$/progress` notifications before
+ * its first publish).
  */
 export function artifactRows(rows, uri) {
 	const init = rows.find(
@@ -458,6 +624,8 @@ export function artifactRows(rows, uri) {
 	const read = (r) =>
 		r.uri === uri ||
 		r.registrations !== undefined ||
+		r.edit !== undefined ||
+		r.answer !== undefined ||
 		r === init ||
 		(init !== undefined &&
 			r.dir === "recv" &&
@@ -485,6 +653,8 @@ export const PROBES = {
 	"initialize-raw": (rows) => classifyInitializeRaw(rows),
 	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
 	"republish-on-change": (rows, ctx) => classifyRepublishOnChange(rows, ctx),
+	"workspace-edit-shape": (rows, ctx) => classifyWorkspaceEditShape(rows, ctx),
+	"apply-edit-answer": (rows, ctx) => classifyApplyEditAnswer(rows, ctx),
 };
 
 /**
@@ -506,13 +676,14 @@ export const PROBES = {
  */
 export function serverRuleRows(rules, input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
-	const { deviationFor } = input;
+	const { deviationFor, editProbe } = input;
 	const init = rows ? classifyInitializeRaw(rows) : undefined;
 	const ctx = {
 		uri,
 		capabilities: init?.capabilities,
 		cleanVersion,
 		cleanAgainVersion,
+		editProbe,
 	};
 	const out = {};
 	for (const rule of rules) {

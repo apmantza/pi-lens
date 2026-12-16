@@ -29,6 +29,12 @@ export interface WireRow {
 	registrations?: Array<{ id?: string; method?: string }>;
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
+	/** #6247: on the client's `initialize` request. */
+	declares?: { applyEdit: boolean; documentChanges: boolean };
+	/** #6247: on a `workspace/applyEdit` request. */
+	edit?: { shape: "changes" | "documentChanges" | "both" | "none" };
+	/** #6247: on the client's answer to an applyEdit request. */
+	answer?: { applied: unknown; reason: boolean; failedChange?: number };
 }
 
 export interface CellResult {
@@ -42,6 +48,7 @@ export interface ProbeContext {
 	capabilities?: Record<string, unknown>;
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
+	editProbe?: EditProbeOutcome | undefined;
 }
 
 export function relativizeUri(
@@ -74,6 +81,30 @@ export interface SendWindow {
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
+/** How the driver's edit command ended (#6276 r1 C5). */
+export interface EditProbeOutcome {
+	command: string;
+	outcome: "executed" | "not executed" | "rejected" | "timeout";
+}
+export function classifyWorkspaceEditShape(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
+export function classifyApplyEditAnswer(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
+export interface EditCommandProbe {
+	command: string;
+	file: string;
+	languageId: string;
+	text: string;
+	args: (filePath: string) => unknown[];
+}
+export const EDIT_COMMAND_PROBES: EditCommandProbe[];
+export function editCommandProbe(
+	advertised: readonly string[],
+): EditCommandProbe | undefined;
 export function classifyPublishVersion(
 	rows: WireRow[],
 	ctx: ProbeContext,
@@ -114,6 +145,7 @@ export function serverRuleRows(
 		cleanVersion?: number;
 		cleanAgainVersion?: number;
 		interrupted?: "timeout" | "crash";
+		editProbe?: EditProbeOutcome | undefined;
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;
