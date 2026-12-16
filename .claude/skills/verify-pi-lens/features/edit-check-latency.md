@@ -29,14 +29,25 @@ Needs the servers on PATH, with nothing downloaded:
 `VERIFY_SERVER_PATH=<dirs holding typescript-language-server,
 yaml-language-server, marksman>` and `PI_LENS_DISABLE_TOOL_INSTALL=1`.
 
-`scripts/verify.mjs drive lsp-edit-check <typescript|yaml|markdown>`:
+`scripts/verify.mjs drive lsp-edit-check <typescript|yaml|markdown>`. Every
+variant runs the same sequence, and every check must report the bytes it was
+asked about:
 
-- **Goal: every check reports the bytes it was asked about.**
-  - Eight steps, dirty and clean, two of them clean-to-clean.
-  - A burst: the second write lands while the first check runs; the later
-    check reports no finding.
-  - Three more steps after the burst.
-- The `latency <variant>:` line lists each step's milliseconds (`+` finding
+- Eight steps, dirty and clean, two of them clean-to-clean.
+- A burst: the second write lands while the first check runs; the later
+  check reports no finding.
+- Three more steps after the burst.
+
+The variants:
+
+- **Goal, `typescript`:** typescript-language-server on `src/main.ts`; it
+  publishes nothing for a clean-to-clean change, so the owed send lapses.
+- **Goal, `yaml`:** yaml-language-server on `conf.yaml`; it publishes once
+  for the burst, and the fence's reply attributes that publication.
+- **Goal, `markdown`:** marksman on `doc.md`, a version-less server with no
+  fence.
+
+The `latency <variant>:` line lists each step's milliseconds (`+` finding
   reported, `-` none). Run the same drive with `--tree` on the base commit and
   compare the lines.
 
