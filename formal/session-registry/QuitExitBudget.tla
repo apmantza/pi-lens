@@ -2,7 +2,7 @@
 \* #6081: the drain and synchronous exit listener share one quit deadline.
 \* Two ticks stand for the 500ms contract; an old exit gets two more ticks.
 EXTENDS Naturals
-CONSTANTS SharedDeadline, DeferChildRemoval
+CONSTANTS SharedDeadline, DeferChildRemoval, ExitRemovesLate
 VARIABLES phase, elapsed, exitAt, own, peer, entry, recorded, late
 vars == <<phase, elapsed, exitAt, own, peer, entry, recorded, late>>
 Budget == 2
@@ -30,11 +30,16 @@ Tick == /\ (phase = "drain" \/ (~own /\ peer))
         /\ elapsed' = elapsed + 1
         /\ UNCHANGED <<phase, exitAt, own, peer, entry, recorded, late>>
 \* The synchronous listener cannot wait for this process's own async hold.
+\* #6081 r3 (ExitRemovesLate): the holder takes no further JS step, so the
+\* listener removes under its hold and attempts once past the deadline. Not
+\* modelled: a rename already queued in the libuv pool (r4 F1) or a hold aged
+\* past the lease. Before, an own hold or an expired deadline kept the row.
+Kept == IF ExitRemovesLate THEN peer /\ ~own ELSE elapsed >= Limit \/ own
 Exit == /\ phase = "exit"
         /\ (own \/ ~peer \/ elapsed >= Limit)
         /\ phase' = "done"
-        /\ entry' = IF elapsed >= Limit \/ own THEN entry ELSE FALSE
-        /\ recorded' = (entry' /\ elapsed >= Limit)
+        /\ entry' = IF Kept THEN entry ELSE FALSE
+        /\ recorded' = (entry' /\ (ExitRemovesLate \/ elapsed >= Limit))
         /\ UNCHANGED <<elapsed, exitAt, own, peer, late>>
 \* A child exits after the join: whole-host removal owns its evidence on quit.
 LateChild == /\ phase = "exit" /\ ~late
@@ -48,6 +53,8 @@ TypeOK == /\ phase \in {"drain", "exit", "done"}
           /\ own \in BOOLEAN /\ peer \in BOOLEAN
           /\ entry \in BOOLEAN /\ recorded \in BOOLEAN /\ late \in BOOLEAN
 QuitBound == phase = "done" => elapsed <= Budget
-CleanQuit == (phase = "done" /\ elapsed < Budget) => ~entry
-ExpiryRecorded == (phase = "done" /\ entry /\ elapsed >= Limit) => recorded
+\* #6081 r3: in this model a quit keeps its row only while a peer holds the
+\* lock; an expired deadline is no exception (it was before, r3's red).
+CleanQuit == (phase = "done" /\ ~peer) => ~entry
+KeptRecorded == (phase = "done" /\ entry) => recorded
 =============================================================================
