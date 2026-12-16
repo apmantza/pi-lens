@@ -111,6 +111,7 @@ migrate-*.js
 # #5510: the prose standard every role contract points at.
 !docs/prose-standard.md
 !docs/invariants/*.md
+!docs/templates/*.md
 !docs/pi-lens-orchestration.md
 !docs/pi-lens-release.md
 !docs/merge-queue-rollout.md
