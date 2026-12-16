@@ -6,7 +6,17 @@
  * (`resolveLspServerCwd`), each runner (`resolveRunnerCwdWithReason`), each
  * formatter (`resolveFormatterCwd`) and the config owner (`findToolConfig`).
  * A cell that differs from the layout's package root carries its reason in
- * the grid, so a moved cell is red and a new difference must say why.
+ * the grid, either `deliberate` with the source that decides it or `defect`
+ * with the issue that tracks it, so a moved cell is red and a new difference
+ * must say why.
+ *
+ * The census half (below the grid) enumerates the resolvers themselves: every
+ * LSP server, every formatter and every language kind. A server, formatter or
+ * kind that is neither in a layout nor pinned in a census table is red, and so
+ * is a pinned marker list that no longer matches the live one, so a new private
+ * marker list cannot enter unseen. The sibling climbs (a new nearest-marker
+ * walk anywhere in `clients/`) are the `project-root` row of the kernel
+ * registry (`tests/support/kernel-registry.ts`).
  *
  * Recurrence: ten finders over seven marker lists answered one file with up
  * to four roots (the 2026-12-09 seam audit, probe 1). In the Python layout the
@@ -16,35 +26,68 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { resolveFormatterCwd } from "../../clients/formatters.js";
-import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
+import { RunnerRegistry } from "../../clients/dispatch/dispatcher.js";
+import { registerDefaultRunners } from "../../clients/dispatch/runners/index.js";
 import {
-	GoServer,
-	type LSPServerInfo,
-	PythonJediServer,
-	PythonServer,
-	RustServer,
-	TypeScriptServer,
+	detectFileKind,
+	KIND_EXTENSIONS,
+	TERRAGRUNT_FILENAMES,
+} from "../../clients/file-kinds.js";
+import {
+	ALL_FORMATTERS,
+	resolveFormatterCwd,
+} from "../../clients/formatters.js";
+import {
+	resolveLanguageRootForFile,
+	rootMarkersForFile,
+} from "../../clients/language-profile.js";
+import {
+	getServerById,
+	LSP_SERVERS,
 	resolveLspServerCwd,
 } from "../../clients/lsp/server.js";
+import { toPosix } from "../../clients/path-utils.js";
 import {
 	findToolConfig,
 	type ToolConfigId,
 } from "../../clients/tool-config-presence.js";
-import { resolveRunnerCwdWithReason } from "../../clients/tool-cwd.js";
-import { setupTestEnvironment, useTrackedTempDirs } from "./test-utils.js";
+import {
+	FORMATTER_MARKERS,
+	resolveRunnerCwdWithReason,
+} from "../../clients/tool-cwd.js";
+import {
+	listSourceFiles,
+	readWalkedFile,
+	stripSource,
+} from "../support/sweep-kit.js";
+import {
+	setupTestEnvironment,
+	TEST_FIXTURE_ROOT_MARKER,
+	useTrackedTempDirs,
+} from "./test-utils.js";
 
 useTrackedTempDirs("pi-lens-6086-");
 
 afterEach(() => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 });
+
+/**
+ * Why a cell is off the package root: `deliberate` names the source that
+ * decides it (an issue or the module), `defect` names the issue that tracks it.
+ */
+type Reason = { deliberate: string } | { defect: string };
+
+const deliberate = (text: string): Reason => ({ deliberate: text });
+const defect = (text: string): Reason => ({ defect: text });
 
 /** A cell's expected root, relative to the layout root; `why` when it is not the package. */
 interface Cell {
 	at: string;
-	why?: string;
+	why?: Reason;
 }
 
 interface Layout {
@@ -53,21 +96,35 @@ interface Layout {
 	file: string;
 	/** The directory the file's package marker names. */
 	pkg: string;
-	servers: Record<string, LSPServerInfo>;
+	/** LSP server ids, resolved through the real registry. */
+	servers: readonly string[];
 	runners: readonly string[];
 	formatters: readonly string[];
 	configs: readonly ToolConfigId[];
 	grid: Record<string, Cell>;
 }
 
-const SERVER_CONFIG_ROOT =
-	"#5978: the Python server reads its checker config only at its workspace root, so the config's directory roots it";
-const CONFIG_OWNER =
-	"the config owner is where the tool's config lives, not a spawn root";
-const MYPY_CONFIG_ANCHOR =
-	"#6086: mypy reads its config and resolves mypy_path from its cwd, so it runs where [tool.mypy] lives";
-const ESLINT_CONFIG_ANCHOR =
-	"#5541: ESLint resolves its flat config from its cwd, so it runs where eslint.config.js lives";
+const SERVER_CONFIG_ROOT = deliberate(
+	"#5978: the Python server reads its checker config only at its workspace root, so the config's directory roots it",
+);
+const CONFIG_OWNER = deliberate(
+	"clients/tool-config-presence.ts: the config owner is where the tool's config lives, not a spawn root",
+);
+const MYPY_CONFIG_ANCHOR = deliberate(
+	"#6086: mypy reads its config and resolves mypy_path from its cwd, so it runs where [tool.mypy] lives",
+);
+const ESLINT_CONFIG_ANCHOR = deliberate(
+	"#5541: ESLint resolves its flat config from its cwd, so it runs where eslint.config.js lives",
+);
+const OXLINT_CONFIG_ANCHOR = deliberate(
+	"#5541: oxlint resolves a plugin path in its config from its cwd, so it runs where the config lives",
+);
+const FORMATTER_OWN_ROW = deliberate(
+	"clients/tool-cwd.ts FORMATTER_MARKERS: the formatter's cwd is the nearest directory with its own config files, else the git root",
+);
+const GRADLE_SETTINGS_ROOT = defect(
+	"#6086: jdtls roots at the nearest build.gradle or pom.xml, so it ignores the Kotlin-DSL build.gradle.kts the language table and every runner read; slice 2 folds it onto one rule",
+);
 
 const LAYOUTS: readonly Layout[] = [
 	{
@@ -81,7 +138,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 		file: "services/api/app/main.py",
 		pkg: "services/api",
-		servers: { python: PythonServer, "python-jedi": PythonJediServer },
+		servers: ["python", "python-jedi"],
 		runners: ["pyright", "ruff", "mypy"],
 		formatters: ["ruff", "black"],
 		configs: ["pyright", "ruff", "mypy"],
@@ -108,7 +165,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 		file: "services/api/app/main.py",
 		pkg: "services/api",
-		servers: { python: PythonServer },
+		servers: ["python"],
 		runners: ["pyright", "ruff", "mypy"],
 		formatters: ["ruff", "black"],
 		configs: ["pyright", "ruff", "mypy"],
@@ -139,7 +196,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 		file: "packages/web/src/a.ts",
 		pkg: "packages/web",
-		servers: { typescript: TypeScriptServer },
+		servers: ["typescript"],
 		runners: ["biome", "eslint", "oxlint"],
 		formatters: ["biome", "prettier"],
 		configs: ["eslint", "biome", "prettier"],
@@ -157,6 +214,65 @@ const LAYOUTS: readonly Layout[] = [
 		},
 	},
 	{
+		name: "TypeScript workspace, oxlint and ESLint configs at the root, tsconfig nested",
+		files: {
+			"package.json": '{ "private": true, "workspaces": ["packages/*"] }\n',
+			".oxlintrc.json": "{}\n",
+			"eslint.config.js": "export default [];\n",
+			"packages/web/package.json": '{ "name": "web" }\n',
+			"packages/web/tsconfig.json": "{}\n",
+			"packages/web/src/a.ts": "export const a = 1;\n",
+		},
+		file: "packages/web/src/a.ts",
+		pkg: "packages/web",
+		servers: ["typescript"],
+		runners: ["eslint", "oxlint"],
+		formatters: ["prettier"],
+		configs: ["eslint", "oxlint"],
+		grid: {
+			dispatch: { at: "packages/web" },
+			"lsp:typescript": { at: "packages/web" },
+			"runner:eslint": { at: ".", why: ESLINT_CONFIG_ANCHOR },
+			"runner:oxlint": { at: ".", why: OXLINT_CONFIG_ANCHOR },
+			"formatter:prettier": { at: "packages/web" },
+			"config:eslint": { at: ".", why: CONFIG_OWNER },
+			"config:oxlint": { at: ".", why: CONFIG_OWNER },
+		},
+	},
+	{
+		name: "TypeScript workspace, nested package with its own tsconfig, ESLint and oxlint configs",
+		files: {
+			"package.json": '{ "private": true, "workspaces": ["packages/*"] }\n',
+			"tsconfig.json": "{}\n",
+			".oxlintrc.json": "{}\n",
+			"eslint.config.js": "export default [];\n",
+			"biome.json": "{}\n",
+			"packages/web/package.json": '{ "name": "web" }\n',
+			"packages/web/tsconfig.json": "{}\n",
+			"packages/web/.oxlintrc.json": "{}\n",
+			"packages/web/eslint.config.js": "export default [];\n",
+			"packages/web/src/a.ts": "export const a = 1;\n",
+		},
+		file: "packages/web/src/a.ts",
+		pkg: "packages/web",
+		servers: ["typescript"],
+		runners: ["biome", "eslint", "oxlint"],
+		formatters: ["biome", "prettier"],
+		configs: ["eslint", "oxlint", "biome"],
+		grid: {
+			dispatch: { at: "packages/web" },
+			"lsp:typescript": { at: "packages/web" },
+			"runner:biome": { at: "packages/web" },
+			"runner:eslint": { at: "packages/web" },
+			"runner:oxlint": { at: "packages/web" },
+			"formatter:biome": { at: "packages/web" },
+			"formatter:prettier": { at: "packages/web" },
+			"config:eslint": { at: "packages/web" },
+			"config:oxlint": { at: "packages/web" },
+			"config:biome": { at: ".", why: CONFIG_OWNER },
+		},
+	},
+	{
 		name: "Go workspace",
 		files: {
 			"go.work": "go 1.22\nuse ./services/x\n",
@@ -166,7 +282,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 		file: "services/x/cmd/main.go",
 		pkg: "services/x",
-		servers: { go: GoServer },
+		servers: ["go"],
 		runners: ["go-vet", "golangci-lint"],
 		formatters: ["gofmt"],
 		configs: ["golangci-lint"],
@@ -174,8 +290,33 @@ const LAYOUTS: readonly Layout[] = [
 			dispatch: { at: "services/x" },
 			"lsp:go": {
 				at: ".",
-				why: "gopls roots at the go.work that declares the module, so one server sees the whole workspace",
+				why: deliberate(
+					"clients/lsp/servers/simple.ts: gopls roots at the go.work that declares the module, so one server sees the whole workspace",
+				),
 			},
+			"runner:go-vet": { at: "services/x" },
+			"runner:golangci-lint": { at: "services/x" },
+			"formatter:gofmt": { at: "services/x" },
+			"config:golangci-lint": { at: ".", why: CONFIG_OWNER },
+		},
+	},
+	{
+		name: "Go module nested in a module, no go.work",
+		files: {
+			"go.mod": "module root\n",
+			".golangci.yml": "",
+			"services/x/go.mod": "module x\n",
+			"services/x/cmd/main.go": "package main\n",
+		},
+		file: "services/x/cmd/main.go",
+		pkg: "services/x",
+		servers: ["go"],
+		runners: ["go-vet", "golangci-lint"],
+		formatters: ["gofmt"],
+		configs: ["golangci-lint"],
+		grid: {
+			dispatch: { at: "services/x" },
+			"lsp:go": { at: "services/x" },
 			"runner:go-vet": { at: "services/x" },
 			"runner:golangci-lint": { at: "services/x" },
 			"formatter:gofmt": { at: "services/x" },
@@ -192,7 +333,7 @@ const LAYOUTS: readonly Layout[] = [
 		},
 		file: "crates/a/src/lib.rs",
 		pkg: "crates/a",
-		servers: { rust: RustServer },
+		servers: ["rust"],
 		runners: ["rust-clippy"],
 		formatters: ["rustfmt"],
 		configs: [],
@@ -200,40 +341,170 @@ const LAYOUTS: readonly Layout[] = [
 			dispatch: { at: "crates/a" },
 			"lsp:rust": {
 				at: ".",
-				why: "#1671: rust-analyzer hoists to the workspace manifest that lists the crate",
+				why: deliberate(
+					"#1671: rust-analyzer hoists to the workspace manifest that lists the crate",
+				),
 			},
 			"runner:rust-clippy": { at: "crates/a" },
 			"formatter:rustfmt": { at: "crates/a" },
 		},
 	},
+	{
+		name: "Maven multi-module",
+		files: {
+			"pom.xml":
+				"<project><modules><module>core</module></modules></project>\n",
+			"core/pom.xml": "<project></project>\n",
+			"core/src/main/java/App.java": "class App {}\n",
+		},
+		file: "core/src/main/java/App.java",
+		pkg: "core",
+		servers: ["java"],
+		runners: ["javac", "spotbugs"],
+		formatters: ["google-java-format"],
+		configs: ["javaBuild"],
+		grid: {
+			dispatch: { at: "core" },
+			"lsp:java": {
+				at: ".",
+				why: deliberate(
+					"#1671: jdtls hoists through the parent pom whose <modules> declares the module (clients/lsp/servers/jvm.ts)",
+				),
+			},
+			"runner:javac": { at: "core" },
+			"runner:spotbugs": { at: "core" },
+			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
+			"config:javaBuild": { at: "core" },
+		},
+	},
+	{
+		name: "Gradle multi-project, Groovy DSL",
+		files: {
+			"settings.gradle": "include 'app'\n",
+			"build.gradle": "\n",
+			"app/build.gradle": "\n",
+			"app/src/main/java/App.java": "class App {}\n",
+		},
+		file: "app/src/main/java/App.java",
+		pkg: "app",
+		servers: ["java"],
+		runners: ["javac", "spotbugs"],
+		formatters: ["google-java-format"],
+		configs: ["javaBuild"],
+		grid: {
+			dispatch: { at: "app" },
+			"lsp:java": { at: "app" },
+			"runner:javac": { at: "app" },
+			"runner:spotbugs": { at: "app" },
+			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
+			"config:javaBuild": { at: "app" },
+		},
+	},
+	{
+		name: "Gradle multi-project, Kotlin DSL subproject",
+		files: {
+			"settings.gradle": "include 'app'\n",
+			"build.gradle": "\n",
+			"app/build.gradle.kts": "\n",
+			"app/src/main/java/App.java": "class App {}\n",
+		},
+		file: "app/src/main/java/App.java",
+		pkg: "app",
+		servers: ["java"],
+		runners: ["javac", "spotbugs"],
+		formatters: ["google-java-format"],
+		configs: ["javaBuild"],
+		grid: {
+			dispatch: { at: "app" },
+			"lsp:java": { at: ".", why: GRADLE_SETTINGS_ROOT },
+			"runner:javac": { at: "app" },
+			"runner:spotbugs": { at: "app" },
+			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
+			"config:javaBuild": { at: "app" },
+		},
+	},
+	{
+		name: "C# solution with a nested project",
+		files: {
+			"App.sln":
+				'Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Lib", "src\\Lib\\Lib.csproj", "{11111111-1111-1111-1111-111111111111}"\nEndProject\n',
+			"src/Lib/Lib.csproj": "<Project />\n",
+			"src/Lib/Class1.cs": "class Class1 {}\n",
+		},
+		file: "src/Lib/Class1.cs",
+		pkg: "src/Lib",
+		servers: ["csharp", "omnisharp"],
+		runners: ["dotnet-build"],
+		formatters: ["csharpier"],
+		configs: ["csharpier"],
+		grid: {
+			dispatch: { at: "src/Lib" },
+			"lsp:csharp": {
+				at: ".",
+				why: deliberate(
+					"#5937: csharp-ls hoists to the solution folder whose .sln lists the project, so one server sees the solution",
+				),
+			},
+			"lsp:omnisharp": {
+				at: ".",
+				why: deliberate(
+					"#5937: OmniSharp shares CSharpWorkspaceRoot with csharp-ls (clients/lsp/servers/dotnet.ts)",
+				),
+			},
+			"runner:dotnet-build": { at: "src/Lib" },
+			"formatter:csharpier": { at: ".", why: FORMATTER_OWN_ROW },
+			"config:csharpier": { at: "none", why: CONFIG_OWNER },
+		},
+	},
 ];
 
-function build(layout: Layout): string {
-	const root = setupTestEnvironment("pi-lens-6086-").tmpDir;
+function build(layout: Layout): { root: string; home: string } {
+	// `home` is the container and the project sits one level below it: the
+	// ceiling every walk compares against is exclusive, so the project root
+	// stays inside it, and nothing resolves a real home (`$HOME`, `PI_LENS_HOME`
+	// and `PILENS_DATA_DIR` are stubbed to it below).
+	const home = setupTestEnvironment("pi-lens-6086-", {
+		rootMarker: false,
+	}).tmpDir;
+	const root = path.join(home, "project");
+	// A repository root as production sees one: the walks accept a `.git` that
+	// holds a HEAD, not an empty directory.
+	fs.mkdirSync(path.join(root, TEST_FIXTURE_ROOT_MARKER), { recursive: true });
+	fs.writeFileSync(
+		path.join(root, TEST_FIXTURE_ROOT_MARKER, "HEAD"),
+		"ref: refs/heads/main\n",
+	);
 	for (const [rel, text] of Object.entries(layout.files)) {
 		const file = path.join(root, rel);
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		fs.writeFileSync(file, text);
 	}
-	return root;
+	return { root, home };
 }
 
 /** Every resolver's answer for the layout's file, relative to its root. */
 async function liveGrid(
 	layout: Layout,
 	root: string,
+	home: string,
 ): Promise<Record<string, string>> {
+	// Posix spelling, so one table holds on a win32 runner too.
 	const rel = (dir: string | undefined) =>
-		dir === undefined ? "none" : path.relative(root, dir) || ".";
+		dir === undefined ? "none" : toPosix(path.relative(root, dir)) || ".";
 	const file = path.join(root, layout.file);
 	// Production: the session cwd is the project root, and the LSP ceiling reads it.
 	vi.spyOn(process, "cwd").mockReturnValue(root);
-	// The home ceiling is exclusive, so it sits one level above the layout root.
-	const home = path.dirname(root);
+	vi.stubEnv("HOME", home);
+	vi.stubEnv("USERPROFILE", home);
+	vi.stubEnv("PI_LENS_HOME", path.join(home, ".pi-lens-home"));
+	vi.stubEnv("PILENS_DATA_DIR", path.join(home, ".pi-lens-data"));
 	const languageRoot = resolveLanguageRootForFile(file, root);
 	const grid: Record<string, string> = { dispatch: rel(languageRoot) };
-	for (const [id, server] of Object.entries(layout.servers))
+	for (const id of layout.servers) {
+		const server = getServerById(id);
+		if (!server) throw new Error(`no LSP server ${id}`);
 		grid[`lsp:${id}`] = rel(await resolveLspServerCwd(server, file, root));
+	}
 	for (const tool of layout.runners)
 		grid[`runner:${tool}`] = rel(
 			resolveRunnerCwdWithReason(
@@ -250,25 +521,381 @@ async function liveGrid(
 	return grid;
 }
 
+/** A reason names its source: an issue, or a module of this repository. */
+const REASON_SOURCE = /#\d{3,}|\bclients\/[\w./-]+/;
+const DEFECT_ISSUE = /#\d{3,}/;
+
+function reasonText(reason: Reason): string {
+	return "deliberate" in reason ? reason.deliberate : reason.defect;
+}
+
 describe("project-root agreement grid (#6086)", () => {
 	it.each(LAYOUTS)(
 		"$name: every resolver picks the grid's root",
 		async (layout) => {
-			const root = build(layout);
+			const { root, home } = build(layout);
 			const expected = Object.fromEntries(
 				Object.entries(layout.grid).map(([cell, { at }]) => [cell, at]),
 			);
-			expect(await liveGrid(layout, root)).toEqual(expected);
+			expect(await liveGrid(layout, root, home)).toEqual(expected);
 		},
 	);
 
 	it.each(LAYOUTS)(
-		"$name: every cell off the package root says why",
+		"$name: every cell off the package root says why, and only those",
 		(layout) => {
 			const unexplained = Object.entries(layout.grid)
 				.filter(([, cell]) => cell.at !== layout.pkg && !cell.why)
 				.map(([name]) => name);
 			expect(unexplained).toEqual([]);
+			// A reason on a cell that agrees is a stale reason: the difference it
+			// explained is gone, so the line must go with it.
+			const stale = Object.entries(layout.grid)
+				.filter(([, cell]) => cell.at === layout.pkg && cell.why)
+				.map(([name]) => name);
+			expect(stale).toEqual([]);
 		},
 	);
+
+	it.each(LAYOUTS)("$name: every reason names its source", (layout) => {
+		const unsourced = Object.entries(layout.grid)
+			.filter(([, cell]) => {
+				if (!cell.why) return false;
+				const pattern = "defect" in cell.why ? DEFECT_ISSUE : REASON_SOURCE;
+				return !pattern.test(reasonText(cell.why));
+			})
+			.map(([name]) => name);
+		expect(unsourced).toEqual([]);
+	});
+
+	it("every layout's file is in its own tree", () => {
+		for (const layout of LAYOUTS)
+			expect(Object.keys(layout.files), layout.name).toContain(layout.file);
+	});
+});
+
+// ── The census: every resolver and marker list the grid must know ───────────
+
+/** Ids of the LSP servers some layout runs. */
+const GRIDDED_SERVERS: ReadonlySet<string> = new Set(
+	LAYOUTS.flatMap((layout) => layout.servers),
+);
+
+const GIT = [".git"] as const;
+const JS_LOCKS = [
+	"package-lock.json",
+	"bun.lockb",
+	"bun.lock",
+	"pnpm-lock.yaml",
+	"yarn.lock",
+] as const;
+const COMPOSE = [
+	"docker-compose.yml",
+	"docker-compose.yaml",
+	"compose.yml",
+	"compose.yaml",
+	".git",
+] as const;
+
+/**
+ * The LSP servers no layout runs, each with the root marker list its server row
+ * declares. A new server, or a server whose list changed, is red until it is
+ * gridded or pinned here, so a new private marker list is a reviewed line.
+ */
+const UNGRIDDED_SERVER_MARKERS: Readonly<Record<string, readonly string[]>> = {
+	deno: ["deno.json", "deno.jsonc"],
+	ruby: ["Gemfile", ".ruby-version", ".git"],
+	php: ["composer.json", "composer.lock"],
+	powershell: GIT,
+	fish: GIT,
+	opengrep: GIT,
+	zizmor: GIT,
+	typos: GIT,
+	fallow: GIT,
+	fsharp: ["*.fsproj", "*.sln", "*.slnx"],
+	kotlin: ["build.gradle.kts", "build.gradle", "pom.xml"],
+	groovy: ["build.gradle", "settings.gradle"],
+	lean: ["lakefile.lean", "lakefile.toml", "lean-toolchain"],
+	swift: ["Package.swift", "buildServer.json"],
+	dart: ["pubspec.yaml"],
+	lua: [".luarc.json", ".luarc.jsonc", ".luacheckrc"],
+	cpp: ["compile_commands.json", ".clangd", "CMakeLists.txt", "Makefile"],
+	zig: ["build.zig"],
+	haskell: ["stack.yaml", "cabal.project", "*.cabal"],
+	elixir: ["mix.exs"],
+	expert: ["mix.exs"],
+	gleam: ["gleam.toml"],
+	tinymist: ["typst.toml", ".git"],
+	marksman: [".marksman.toml", ".git"],
+	ocaml: ["dune-project", "opam"],
+	clojure: ["deps.edn", "project.clj"],
+	cue: ["cue.mod", ".git"],
+	terraform: [".terraform.lock.hcl", ".terraform"],
+	nix: ["flake.nix"],
+	cmake: ["CMakeLists.txt", ".git"],
+	docker: COMPOSE,
+	"docker-official": COMPOSE,
+	yaml: [
+		".yamllint",
+		"yamllint.yml",
+		"yamllint.yaml",
+		"pyproject.toml",
+		".git",
+	],
+	json: ["package.json", "tsconfig.json", "jsconfig.json", ".git"],
+	html: ["package.json", "index.html", "vite.config.ts"],
+	toml: ["pyproject.toml", "Cargo.toml", "taplo.toml", ".git"],
+	prisma: ["prisma/schema.prisma", "schema.prisma"],
+	vue: ["package.json", ...JS_LOCKS],
+	svelte: ["package.json", ...JS_LOCKS],
+	css: [
+		"package.json",
+		"postcss.config.js",
+		"tailwind.config.js",
+		"vite.config.ts",
+	],
+	"ast-grep": ["sgconfig.yml", "sgconfig.yaml"],
+};
+
+/**
+ * The servers that declare no root marker list, so the root is the file's own
+ * directory: no marker list to disagree with, and a new one is a new decision.
+ */
+const SERVERS_WITHOUT_MARKERS: ReadonlySet<string> = new Set(["bash", "shuck"]);
+
+/** A formatter that reads no row of its own reads the language table. */
+const FORMATTERS_ON_LANGUAGE_TABLE: readonly string[] = [
+	"ruff",
+	"black",
+	"gofmt",
+	"zig",
+	"dart",
+	"nixfmt",
+	"terragrunt-hcl",
+	"gleam",
+	"cue",
+];
+
+/**
+ * The language table (`ROOT_MARKERS_BY_KIND` in `clients/language-profile.ts`)
+ * as `rootMarkersForFile` answers it, one row per file kind. `[]` is a kind the
+ * table does not name: its dispatch root is the workspace.
+ */
+const LANGUAGE_TABLE: Readonly<Record<string, readonly string[]>> = {
+	clojure: [],
+	cmake: [],
+	csharp: ["*.csproj", "*.sln", "*.slnx"],
+	css: [],
+	cue: ["cue.mod", ".git"],
+	cxx: [
+		"compile_commands.json",
+		"compile_flags.txt",
+		".clangd",
+		"CMakeLists.txt",
+		"Makefile",
+		"makefile",
+		"meson.build",
+		"build.ninja",
+		".git",
+	],
+	dart: ["pubspec.yaml"],
+	docker: [],
+	elixir: ["mix.exs"],
+	fish: [],
+	fsharp: ["*.fsproj", "*.sln", "*.slnx"],
+	gleam: ["gleam.toml"],
+	go: ["go.work", "go.mod", "go.sum"],
+	groovy: [],
+	haskell: [],
+	"helm-template": [],
+	html: [],
+	java: ["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
+	json: [],
+	jsts: [
+		"biome.json",
+		"biome.jsonc",
+		"package.json",
+		"tsconfig.json",
+		"jsconfig.json",
+		"pnpm-workspace.yaml",
+	],
+	kotlin: ["build.gradle.kts", "build.gradle", "pom.xml"],
+	lean: ["lakefile.lean", "lakefile.toml", "lean-toolchain"],
+	lua: [],
+	markdown: [],
+	nix: ["flake.nix"],
+	ocaml: [],
+	php: ["composer.json", "composer.lock"],
+	powershell: [],
+	prisma: ["prisma/schema.prisma", "schema.prisma"],
+	python: [
+		"pyproject.toml",
+		"requirements.txt",
+		"setup.py",
+		"setup.cfg",
+		"Pipfile",
+	],
+	ruby: ["Gemfile", "Rakefile"],
+	rust: ["Cargo.toml"],
+	shell: [],
+	sql: [".sqlfluff", "pyproject.toml", "setup.cfg", "tox.ini"],
+	swift: ["Package.swift"],
+	terraform: [".terraform.lock.hcl"],
+	terragrunt: TERRAGRUNT_FILENAMES,
+	toml: ["pyproject.toml", "Cargo.toml", "taplo.toml"],
+	yaml: [".yamllint", ".yamllint.yml", ".yamllint.yaml"],
+	zig: [],
+};
+
+/**
+ * The tool-owned rows that extend the language table for one tool
+ * (`TOOL_MARKERS_BY_RUNNER`): the files that tool reads its config from.
+ */
+const TOOL_MARKER_ROWS: Readonly<Record<string, readonly string[]>> = {
+	oxlint: [".oxlintrc.json", "oxlint.config.js"],
+	prettier: [".prettierignore"],
+	ruff: ["ruff.toml", ".ruff.toml"],
+	"spellcheck/typos": ["_typos.toml", "typos.toml"],
+	yamllint: ["yamllint.yaml", "yamllint.yml"],
+};
+
+/**
+ * Tool names a resolver is asked for that are neither a registered runner id
+ * nor a formatter name (`resolveRunnerCwd(ctx, "spellcheck/typos")` in
+ * `clients/dispatch/runners/spellcheck.ts`). Named misses: a tool row keyed by
+ * a name outside the registries and this list is not seen by the row census.
+ */
+const TOOL_NAMES_OUTSIDE_THE_REGISTRIES: readonly string[] = [
+	"spellcheck/typos",
+];
+
+/** A file of `kind` that detects as it: the extension, else a named file. */
+function sampleFileFor(kind: string): string | undefined {
+	const candidates = [
+		...(KIND_EXTENSIONS[kind as keyof typeof KIND_EXTENSIONS] ?? []).map(
+			(ext) => `x${ext}`,
+		),
+		...(kind === "terragrunt" ? TERRAGRUNT_FILENAMES : []),
+	];
+	return candidates.find((file) => detectFileKind(file) === kind);
+}
+
+function registeredRunnerIds(): string[] {
+	const registry = new RunnerRegistry();
+	registerDefaultRunners(registry);
+	return registry.list().map((runner) => runner.id);
+}
+
+/**
+ * The tool names the runner modules hand the root seam, read from comment-
+ * blanked source (a comment that quotes a call is not one).
+ */
+function runnerToolNamesAtTheSeam(): Set<string> {
+	const dir = path.resolve(
+		path.dirname(fileURLToPath(import.meta.url)),
+		"../../clients/dispatch/runners",
+	);
+	const names = new Set<string>();
+	for (const file of listSourceFiles(dir, { skipTests: true })) {
+		const code = stripSource(readWalkedFile(file) ?? "", { strings: "keep" });
+		for (const call of code.matchAll(
+			/resolve(?:Runner|Tool)Cwd\w*\(\s*(?:[\w.]+|"runner")\s*,\s*"([^"]+)"/g,
+		))
+			names.add(call[1] as string);
+	}
+	return names;
+}
+
+function liveServerMarkers(id: string): readonly string[] | undefined {
+	const server = getServerById(id);
+	return server?.rootMarkers ?? server?.root.rootMarkers;
+}
+
+describe("root resolver census (#6086)", () => {
+	it("every LSP server is gridded, pinned with its marker list, or marker-less", () => {
+		const ids = LSP_SERVERS.map((server) => server.id);
+		const known = [
+			...GRIDDED_SERVERS,
+			...Object.keys(UNGRIDDED_SERVER_MARKERS),
+			...SERVERS_WITHOUT_MARKERS,
+		];
+		// New server: in the table, in no layout and in no census list.
+		expect(ids.filter((id) => !known.includes(id))).toEqual([]);
+		// Stale row: names a server the table no longer holds.
+		expect(known.filter((id) => !ids.includes(id))).toEqual([]);
+		// One home per server.
+		expect(known.length).toBe(new Set(known).size);
+	});
+
+	it("every pinned LSP marker list is the live one", () => {
+		const live = Object.fromEntries(
+			Object.keys(UNGRIDDED_SERVER_MARKERS).map((id) => [
+				id,
+				liveServerMarkers(id),
+			]),
+		);
+		expect(live).toEqual(UNGRIDDED_SERVER_MARKERS);
+	});
+
+	it("a marker-less server declares no list", () => {
+		for (const id of SERVERS_WITHOUT_MARKERS)
+			expect(liveServerMarkers(id) ?? [], id).toEqual([]);
+	});
+
+	it("every formatter has a row of its own or reads the language table", () => {
+		const names = ALL_FORMATTERS.map((formatter) => formatter.name);
+		expect(names.filter((name) => !(name in FORMATTER_MARKERS))).toEqual(
+			FORMATTERS_ON_LANGUAGE_TABLE,
+		);
+		// A row for a formatter that no longer exists is a marker list nothing reads.
+		expect(
+			Object.keys(FORMATTER_MARKERS).filter((name) => !names.includes(name)),
+		).toEqual([]);
+	});
+
+	it("every language kind's marker list is the pinned one", () => {
+		const live: Record<string, readonly string[]> = {};
+		for (const kind of Object.keys(KIND_EXTENSIONS)) {
+			const sample = sampleFileFor(kind);
+			expect(sample, `no file of kind ${kind} detects as it`).toBeDefined();
+			live[kind] = rootMarkersForFile(sample as string);
+		}
+		expect(live).toEqual(LANGUAGE_TABLE);
+	});
+
+	it("every tool-owned marker row is the pinned one", () => {
+		const runnerIds = registeredRunnerIds();
+		const names = new Set([
+			...runnerIds,
+			...ALL_FORMATTERS.map((formatter) => formatter.name),
+			...TOOL_NAMES_OUTSIDE_THE_REGISTRIES,
+		]);
+		// A kind-less file, so the answer is the tool's own markers alone.
+		const live: Record<string, readonly string[]> = {};
+		for (const name of [...names].sort()) {
+			const markers = rootMarkersForFile("x.no-such-kind", name);
+			if (markers.length) live[name] = markers;
+		}
+		expect(live).toEqual(TOOL_MARKER_ROWS);
+	});
+
+	it("every resolver a layout names is a real runner tool or formatter", () => {
+		// A misspelt name would read the language table and agree with itself:
+		// a vacuous cell. A runner's tool name is the one its own module hands
+		// the seam (`resolveRunnerCwd(ctx, "biome")`; its id is `biome-check`).
+		const runnerTools = runnerToolNamesAtTheSeam();
+		expect(runnerTools.size).toBeGreaterThan(30);
+		const formatterNames = new Set(
+			ALL_FORMATTERS.map((formatter) => formatter.name),
+		);
+		const unknown = LAYOUTS.flatMap((layout) => [
+			...layout.runners
+				.filter((tool) => !runnerTools.has(tool))
+				.map((tool) => `${layout.name}: runner ${tool}`),
+			...layout.formatters
+				.filter((tool) => !formatterNames.has(tool))
+				.map((tool) => `${layout.name}: formatter ${tool}`),
+		]);
+		expect(unknown).toEqual([]);
+	});
 });
