@@ -43,6 +43,7 @@ import {
 } from "../../clients/observed-mutation.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { lineContentHash } from "../../clients/read-guard.js";
+import { delayInside } from "../support/fault-injection.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
 const SOURCE = ["const a = 1;", "const b = 2;", "const c = 3;", ""].join("\n");
@@ -1168,6 +1169,51 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 				OBSERVED_TRACKED_MAX_FILES,
 			);
 		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("reaches every tracked file when the widened capture bound is set and a stat stalls past the default bounds", async () => {
+		// RECURRENCE GUARDED: #5813. A loaded Windows runner stalled a stat past the
+		// sweep's 200 ms wall budget, the pass parked before the second tracked
+		// file, and the drift of that file was never reported ("expected [] to
+		// include ..."). Tests that assert WHAT the sweep saw widen the bound with
+		// `_setObservedTimeBoundsForTests`; the sweep used to ignore it. The stall
+		// is simulated on each stat (450 ms clears both the 200 ms deadline and
+		// the 400 ms outer race): it is the load condition, not a product input.
+		const env = setupTestEnvironment("pi-lens-5813-stalled-stat-");
+		const realStat = fs.promises.stat.bind(fs.promises);
+		try {
+			const first = path.join(env.tmpDir, "first.ts");
+			const second = path.join(env.tmpDir, "second.ts");
+			fs.writeFileSync(first, SOURCE);
+			fs.writeFileSync(second, SOURCE);
+			const tracked = [first, second];
+			_setObservedTimeBoundsForTests({ captureMs: 30_000 });
+			const base = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: recorder().record,
+			});
+			expect(base.scanned).toBe(2);
+
+			fs.writeFileSync(second, `${SOURCE}const rewritten = 1;\n`);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(realStat as typeof fs.promises.stat);
+			delayInside(stat as never, 450);
+			const swept = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: recorder().record,
+			});
+			stat.mockRestore();
+			expect(swept.reason).toBeUndefined();
+			expect(swept.scanned).toBe(2);
+			expect(swept.drifted).toEqual([normalizeMapKey(path.resolve(second))]);
+		} finally {
+			vi.restoreAllMocks();
+			_setObservedTimeBoundsForTests({});
 			env.cleanup();
 		}
 	});

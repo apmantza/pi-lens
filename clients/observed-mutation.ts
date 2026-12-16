@@ -160,9 +160,9 @@ export const OBSERVED_TURN_BUDGET_MS = 600;
 const OBSERVED_SETTLE_DEADLINE_MS = 50;
 
 /**
- * Test-only overrides of the two wall-clock bounds a directory observation
- * passes through (the arm's capture timeout and the settle's per-entry
- * deadline). A test that asserts on WHAT an observation saw — not on how fast
+ * Test-only overrides of the wall-clock bounds an observation passes through:
+ * the capture budget (the arm's timeout, and the settled sweep's pass
+ * deadline, #5813) and the settle's per-entry deadline. A test that asserts on WHAT an observation saw — not on how fast
  * the machine is — widens them, and restores them with `{}` when it finishes.
  */
 let captureBudgetOverrideMs: number | undefined;
@@ -1563,15 +1563,16 @@ export async function runObservedSettledSweep(
 	args: SettledSweepArgs,
 ): Promise<SettledSweepResult> {
 	const started = Date.now();
+	const budgetMs = captureBudgetOverrideMs ?? OBSERVED_CAPTURE_BUDGET_MS;
 	const outcome = await withBounds(
 		() =>
 			scanTrackedIncrementally(args, {
 				report: true,
-				deadlineMs: started + OBSERVED_CAPTURE_BUDGET_MS,
+				deadlineMs: started + budgetMs,
 			}),
 		// The inner loop parks its own cursor at the deadline, so this outer
 		// race exists only to bound a single wedged `stat` — hence the slack.
-		OBSERVED_CAPTURE_BUDGET_MS * 2,
+		budgetMs * 2,
 		args.signal,
 		{ hook: "agent_settled", label: "runObservedSettledSweep" },
 	);
