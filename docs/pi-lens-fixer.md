@@ -138,7 +138,15 @@ registry; other doubles only as `AGENTS.md` admits them.
   passed on the reverted tree: a case the diff adds that passes there proves
   nothing. The closing line says `clean` only when every half was conclusive. The
   tool refuses uncommitted tracked edits, so a lane without Git authority saves
-  a patch and the orchestrator runs it.
+  a patch and the orchestrator runs it. In CI the check judges red-first only
+  for a bug fix (a title starting `fix`, or a body that closes an issue
+  labelled `bug`; unreadable metadata is judged too, #6254): any other PR
+  prints the report and `not judged`, exit 0. A file that still passes is
+  excused by one body line, `Control: <test file>: <reason of 8+ characters>`
+  (the PR template's form; a parenthesised or colonless line, or one without a
+  reason, is not read). A Stryker dry-run or tool failure is `inconclusive`,
+  exit 0, never red. Each run prints one `prove-diff-verdict: {json}` line with
+  its verdict and cause.
 - Hand-mutate only the NEW guard, branch, filter, or cap the PR is about, and
   the behaviour behind each relaxed assertion (next bullet), both directions,
   one row per direction, and quote the compile-valid red. The new test is the
