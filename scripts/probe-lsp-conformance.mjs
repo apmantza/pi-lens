@@ -249,6 +249,13 @@ async function probeFixture(fx, entry) {
 			({ client: c }) =>
 				c.serverId === entry.serverId && c.root === client.root,
 		);
+		if (own.length === 0) {
+			// The tap saw nothing: a cell built from no wire is no measurement,
+			// so the server is not counted as measured.
+			entry.status = "unavailable";
+			entry.detail = "the wire tap captured no message";
+			return;
+		}
 		const t0 = own[0]?.record?.timestamp ?? 0;
 		const rows = own.map(({ record }) => wireRow(record, { t0, workspaceUri }));
 		const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
