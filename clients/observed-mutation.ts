@@ -1327,6 +1327,13 @@ interface IncrementalScanOutcome {
 	drifted: string[];
 	unverifiable: string[];
 	stoppedEarly: boolean;
+	/**
+	 * Advance the ledger and the rotation cursor to what this pass measured
+	 * (#6213). A reporting pass (`report: true`) stages both and applies them
+	 * here, so only a caller that ACCEPTED the outcome moves them; the
+	 * post-drain pass writes as it goes, and its `commit` has nothing to do.
+	 */
+	commit: () => void;
 }
 
 async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
@@ -1350,6 +1357,16 @@ async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
  * read: #505 already paid for those bytes, so seeding a file the agent has read
  * costs no I/O beyond the stat it already did.
  *
+ * ## A reporting pass commits only when its caller takes the result (#6213)
+ *
+ * `report: true` stages every rebaseline and the cursor move; the returned
+ * `commit` applies them. The settled sweep races this scan against a wall
+ * bound and the caller's signal, and a loser is left running: if its writes
+ * landed, a file changed outside the agent would be rebaselined while the
+ * drift it produced went into a result nobody reads, and no later sweep would
+ * see it. A pass the caller dropped therefore changes nothing, and the next
+ * sweep starts from the same cursor and measures the same files again.
+ *
  * `report: false` is the post-drain re-baseline. Its traversal is NOT the
  * tracked set — see `refreshObservedMutationLedger` for why it walks
  * `handled` instead — so `getTrackedPaths` is only ever consulted on the
@@ -1360,7 +1377,12 @@ async function scanTrackedIncrementally(
 		SettledSweepArgs,
 		"signal" | "getStoredLineHashes" | "isRecordable"
 	> & { getTrackedPaths?: SettledSweepArgs["getTrackedPaths"] },
-	options: { report: boolean; deadlineMs: number },
+	options: {
+		report: boolean;
+		deadlineMs: number;
+		/** Called once with the files this pass intends to stat, before the first. */
+		onWindow?: (files: string[]) => void;
+	},
 ): Promise<IncrementalScanOutcome> {
 	const current = state();
 	let tracked: string[];
@@ -1391,6 +1413,7 @@ async function scanTrackedIncrementally(
 			drifted: [],
 			unverifiable: [],
 			stoppedEarly: false,
+			commit: () => {},
 		};
 	}
 
@@ -1400,7 +1423,15 @@ async function scanTrackedIncrementally(
 	const window = options.report
 		? Math.min(OBSERVED_SWEEP_STAT_WINDOW, total)
 		: total;
+	options.onWindow?.(
+		Array.from(
+			{ length: window },
+			(_, i) => tracked[(startCursor + i) % total],
+		),
+	);
 	let hashBytesLeft = OBSERVED_SWEEP_HASH_BUDGET_BYTES;
+	/** A reporting pass's rebaselines, held until {@link IncrementalScanOutcome.commit}. */
+	const staged = new Map<string, LedgerEntry>();
 	const drifted: string[] = [];
 	const unverifiable: string[] = [];
 	let scanned = 0;
@@ -1421,8 +1452,12 @@ async function scanTrackedIncrementally(
 	 * for files it had skipped over.
 	 */
 	const rebaseline = (ledgerKey: string, entry: LedgerEntry): void => {
+		if (options.report) {
+			staged.set(ledgerKey, entry);
+			return;
+		}
 		putLedger(ledgerKey, entry);
-		if (!options.report) current.handled.delete(ledgerKey);
+		current.handled.delete(ledgerKey);
 	};
 
 	for (; steps < window; steps += 1) {
@@ -1455,7 +1490,7 @@ async function scanTrackedIncrementally(
 		}
 		scanned += 1;
 
-		const previous = current.ledger.get(key);
+		const previous = staged.get(key) ?? current.ledger.get(key);
 		const next: LedgerEntry = {
 			size: stat.size,
 			mtimeMs: stat.mtimeMs,
@@ -1540,14 +1575,19 @@ async function scanTrackedIncrementally(
 		else if (verdict === "unverifiable") unverifiable.push(key);
 	}
 
-	if (options.report) current.sweepCursor = (startCursor + steps) % total;
+	const nextCursor = options.report ? (startCursor + steps) % total : 0;
 	return {
 		scanned,
 		tracked: total,
-		cursor: options.report ? current.sweepCursor : 0,
+		cursor: nextCursor,
 		drifted,
 		unverifiable,
 		stoppedEarly,
+		commit: () => {
+			if (!options.report) return;
+			for (const [ledgerKey, entry] of staged) putLedger(ledgerKey, entry);
+			current.sweepCursor = nextCursor;
+		},
 	};
 }
 
@@ -1564,11 +1604,15 @@ export async function runObservedSettledSweep(
 ): Promise<SettledSweepResult> {
 	const started = Date.now();
 	const budgetMs = captureBudgetOverrideMs ?? OBSERVED_CAPTURE_BUDGET_MS;
+	let windowFiles: string[] = [];
 	const outcome = await withBounds(
 		() =>
 			scanTrackedIncrementally(args, {
 				report: true,
 				deadlineMs: started + budgetMs,
+				onWindow: (files) => {
+					windowFiles = files;
+				},
 			}),
 		// The inner loop parks its own cursor at the deadline, so this outer
 		// race exists only to bound a single wedged `stat` — hence the slack.
@@ -1577,10 +1621,18 @@ export async function runObservedSettledSweep(
 		{ hook: "agent_settled", label: "runObservedSettledSweep" },
 	);
 	if (!outcome.ok) {
+		// Nothing is committed (#6213): the scan was dropped while still running,
+		// its drift is in a result nobody reads, and a rebaseline now would hide
+		// it for good. The cursor stays, so the next sweep measures the same
+		// files again; this record names them.
 		emitBounded(
 			"observed_sweep_skipped_budget",
 			"settled-sweep",
-			{ durationMs: Date.now() - started, result: outcome.reason },
+			{
+				durationMs: Date.now() - started,
+				result: `${outcome.reason} unscanned:${windowFiles.length}`,
+				filePath: windowFiles.slice(0, 5).join(","),
+			},
 			{
 				ledgerKind: "observed-mutation-budget",
 				reason: `settled sweep ${outcome.reason}`,
@@ -1599,6 +1651,9 @@ export async function runObservedSettledSweep(
 	}
 
 	const scan = outcome.value;
+	// A complete and a parked pass both end here: what they measured is what
+	// they report, so the baselines and the cursor move with the report.
+	scan.commit();
 	const rangeBudget: LineHashReadBudget = {
 		remainingBytes: OBSERVED_SWEEP_RANGE_BUDGET_BYTES,
 	};
