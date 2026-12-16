@@ -26,6 +26,7 @@ import {
 	parseVitestSummary,
 } from "./lib/vitest-summary.mjs";
 import { escapeMarkdownCell } from "./lib/markdown-cell.mjs";
+import { isMainModule } from "./lib/is-main-module.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -34,7 +35,7 @@ function usage(message) {
 	console.error(
 		"usage: scripts/mutate.mjs --file <path> --find <text|/regex/> --replace <text> --tests <files…> [--built] [--table] [--allow-comment]\n       scripts/mutate.mjs --restore [--file <path>]\n" +
 			"exit codes: 0 or the test runner's code, 1 refused or failed, 2 usage, 4 the run could not restore its file (a journal remains)\n" +
-			"status line: SURVIVED (tests passed), RED (a test failed), REFUSED (no edit applied), BROKEN (build failed), ERROR (no verdict)",
+			"status line: SURVIVED (tests passed), RED (a test failed), NOT-RUN (no targeted case executed), REFUSED (no edit applied), BROKEN (build failed), ERROR (no verdict)",
 	);
 	process.exitCode = 2;
 }
@@ -306,7 +307,7 @@ function failedTitles(output) {
 		.slice(0, 20);
 }
 
-function classifyTestRun(testRun) {
+export function classifyTestRun(testRun) {
 	// Only a finished run that printed its `Tests` summary reached a verdict.
 	// A signal close (vitest killed from outside) or a missing summary (a bad
 	// --tests path prints "No test files found") is ERROR, never RED (#4510).
@@ -316,9 +317,15 @@ function classifyTestRun(testRun) {
 		summary.noTests ||
 		(summary.testsPassed === null &&
 			summary.testsFailed === null &&
-			summary.testsSkipped === null)
+			summary.testsSkipped === null &&
+			summary.testsTodo === null)
 	)
 		return "ERROR";
+	// A finished run where no targeted case executed -- every case skipped or
+	// todo, or an explicit passed 0 -- measured nothing (#6154). It is
+	// NOT-RUN, never SURVIVED and never RED: neither verdict was earned.
+	const executed = (summary.testsPassed ?? 0) + (summary.testsFailed ?? 0);
+	if (executed === 0) return "NOT-RUN";
 	return testRun.code === 0 ? "SURVIVED" : "RED";
 }
 
@@ -457,7 +464,8 @@ async function main() {
 	// Files whose journal this run created, in creation order.
 	const owned = [];
 	// Every status but RED means no test run failed the mutation (#4510):
-	// REFUSED (the edit was not applied), BROKEN (the build failed), ERROR (no
+	// NOT-RUN (no targeted case executed, #6154), REFUSED (the edit was not
+	// applied), BROKEN (the build failed), ERROR (no
 	// verdict). `stage` says which step a thrown error came from.
 	let result = { code: 2, failed: [], status: "ERROR" };
 	let stage = "setup";
@@ -530,10 +538,14 @@ async function main() {
 		}
 		stage = "test";
 		const testRun = await runTests(options.tests);
+		const status = classifyTestRun(testRun);
 		result = {
-			code: testRun.code,
+			// NOT-RUN exits 1, like REFUSED and BROKEN: a run that measured
+			// nothing must not read as success to a caller keying on the code
+			// (#6154).
+			code: status === "NOT-RUN" && testRun.code === 0 ? 1 : testRun.code,
 			failed: failedTitles(testRun.output),
-			status: classifyTestRun(testRun),
+			status,
 		};
 	} catch (error) {
 		const status = { edit: "REFUSED", build: "BROKEN" }[stage] ?? "ERROR";
@@ -559,6 +571,7 @@ async function main() {
 	return result.code;
 }
 
-main().then((code) => {
-	process.exitCode = code;
-});
+if (isMainModule(import.meta.url))
+	main().then((code) => {
+		process.exitCode = code;
+	});

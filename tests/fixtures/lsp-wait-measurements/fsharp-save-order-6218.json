@@ -1,0 +1,60 @@
+{
+	"issue": 6218,
+	"server": "fsharp",
+	"what": "What fsautocomplete publishes for Facts.fs after each send of the #6218 sequence: S (the real file with its `#if DEBUG` line removed, the mid-write snapshot) then R (the real 249-line file with a final newline). Each cell is one send form; `answers` maps each send to the versions and error rows (code@0-based line) it was answered with, error rows only. The reporter's row is `10@249`: `#endif has no matching #if` on the empty line after R's final newline.",
+	"host": "Linux x86_64, .NET SDK 10.0.100, fsautocomplete 0.87.0 (dotnet tool), a restored two-file .fsproj (Facts.fs, Program.fs). Raw JSON-RPC over stdio with AutomaticWorkspaceInit, no pi-lens in the loop. The server declares textDocumentSync {change: 2, save: {includeText: true}}.",
+	"command": "node seq2.mjs <fsautocomplete> <project> '<plan>' with INCR=1 for the ranged change pi-lens sends an Incremental server (start 0:0, end = the previous text's last line and its length), GAP_MS for a pause before the save, and save+text@pub to send the save after the first publish stamped with the change's version. The probe script and its logs are kept in the #6222 r2 hand-back.",
+	"cells": {
+		"rangedChangeThenSaveAtOnce": {
+			"what": "pi-lens before this change: the ranged didChange and a didSave carrying the same new text, in one breath.",
+			"runs": 4,
+			"answers": [
+				{ "send": "didOpen S v0", "published": ["v0 10@247"] },
+				{ "send": "didChange R v1", "published": ["v1 10@249"] }
+			],
+			"wrongAnswers": 4
+		},
+		"rangedChangeSaveAfterGap": {
+			"what": "The same notifications with 1500 ms between the didChange and the didSave.",
+			"runs": 3,
+			"answers": [
+				{ "send": "didOpen S v0", "published": ["v0 10@247"] },
+				{ "send": "didChange R v1", "published": ["v1"] },
+				{ "send": "didChange R v2", "published": ["v2"] }
+			],
+			"wrongAnswers": 0
+		},
+		"rangedChangeSaveOnPublish": {
+			"what": "This change: the didSave is held until the first publish stamped with the change's version. Six sends a run (S, R, R plus a line, R, S, R).",
+			"runs": 3,
+			"sends": 18,
+			"answers": [
+				{ "send": "didOpen S v0", "published": ["v0 10@247"] },
+				{ "send": "didChange R v1", "published": ["v1"] },
+				{ "send": "didChange R+ v2", "published": ["v2"] },
+				{ "send": "didChange R v3", "published": ["v3"] },
+				{ "send": "didChange S v4", "published": ["v4 10@247"] },
+				{ "send": "didChange R v5", "published": ["v5"] }
+			],
+			"wrongAnswers": 0,
+			"wrongVersionStamps": 0,
+			"saveReleasedAfterChangeMs": [9, 82]
+		},
+		"rangedChangeNoSave": {
+			"what": "No didSave at all: right, but fsautocomplete then never re-checks a dependent (Program.fs stayed without its FS0039 after Facts.fs renamed the value it uses, 2/2; with a save it published FS0039 2/2).",
+			"runs": 1,
+			"answers": [
+				{ "send": "didOpen S v0", "published": ["v0 10@247"] },
+				{ "send": "didChange R v1", "published": ["v1"] },
+				{ "send": "didChange R v2", "published": ["v2"] }
+			],
+			"wrongAnswers": 0
+		},
+		"wholeDocumentChangeThenSaveAtOnce": {
+			"what": "A whole-document didChange (no range) and the save in one breath: the bytes are right, the version stamps are not. Sends after the first were answered only with the previous version.",
+			"runs": 3,
+			"staleStampedSends": { "didChange R+ v2": 2, "didChange S v4": 2 },
+			"wrongAnswers": 0
+		}
+	}
+}

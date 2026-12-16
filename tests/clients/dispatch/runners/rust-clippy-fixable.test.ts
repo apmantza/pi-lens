@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readEntries } from "../../../support/runner-double.js";
 import { parseClippyOutput } from "../../../../clients/dispatch/runners/rust-clippy.js";
 
 function clippyMessage(
@@ -41,7 +42,10 @@ describe("parseClippyOutput — fixable propagation (#112 slice)", () => {
 				},
 			],
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0]).toMatchObject({
 			tool: "rust-clippy",
@@ -62,7 +66,10 @@ describe("parseClippyOutput — fixable propagation (#112 slice)", () => {
 				suggestion_applicability: "MaybeIncorrect",
 			},
 		]);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(false);
 		expect(diags[0].fixSuggestion).toBeUndefined();
@@ -75,7 +82,10 @@ describe("parseClippyOutput — fixable propagation (#112 slice)", () => {
 			"warning",
 			[{ file: "src/main.rs", line_start: 10, column_start: 1 }],
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(false);
 		expect(diags[0].fixSuggestion).toBeUndefined();
@@ -100,7 +110,10 @@ describe("parseClippyOutput — fixable propagation (#112 slice)", () => {
 				},
 			],
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].fixable).toBe(true);
 		expect(diags[0].fixSuggestion).toBe("use std::collections::HashMap;");
@@ -118,7 +131,10 @@ describe("parseClippyOutput — fixable propagation (#112 slice)", () => {
 			]),
 			"not even json",
 		].join("\n");
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].rule).toBe("needless_return");
 	});

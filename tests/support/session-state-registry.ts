@@ -1033,11 +1033,10 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "lsp-server:directCommandUnavailable",
 		module: "lsp/server-launch.ts",
-		state:
-			"directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil, lspLaunchNotFoundByServer",
+		state: "directLspCommandMisses, lspLaunchNotFoundByServer",
 		policy: "session_start",
 		ownerKey:
-			"process-wide: shared LSP pool: a negative launch cooldown keyed by server command",
+			"process-wide: shared LSP pool: a negative launch latch keyed by server command and root (#5410)",
 		resetName: "resetDirectLspCommandAvailability",
 		reason:
 			"A direct-LSP command that appears between sessions must receive a fresh availability probe instead of inheriting the prior negative cooldown.",
@@ -1929,6 +1928,18 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the disposition publisher is registered once per process and holds no session answer",
 		reason: "disposition publisher registration",
 	},
+	// #6166: the invalid-knob tally and the agent-nudge switch memo are both
+	// derived from this process's environment, which no session boundary changes.
+	// The tally is deliberately NOT re-armed at session_start: a knob read at
+	// module load (a `const` another module computes once) records its refusal
+	// before the first session_start, and a boundary reset would erase the only
+	// record it will ever make.
+	"env-utils.ts": {
+		ownerKey:
+			"process-wide: environment-derived values (the refused-knob tally, the agent-nudge switch) of this process",
+		reason:
+			"one bounded row per refused PI_LENS_* knob (FIFO-bounded at 128) and one memo of PI_LENS_AGENT_NUDGE, both read from process.env; a session_start reset would erase a refusal a module-load constant recorded before the first session, and the switch memo is the same memo the two nudge modules each held before",
+	},
 	"ephemeral-root.ts": {
 		ownerKey:
 			"process-wide: temp-directory classification settled once per process, like the data dir it selects",
@@ -2275,7 +2286,8 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	},
 	"resource-sampler.ts": {
 		ownerKey: "process-wide: CPU history of this machine's processors",
-		reason: "Windows CPU sample history keyed by processor",
+		reason:
+			"Windows and Linux CPU sample history keyed by PID and start identity",
 	},
 	"review-graph/git-identity.ts": {
 		ownerKey: "repository",
@@ -2587,6 +2599,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"dispatch/runners/utils/runner-helpers.ts": 7,
 	"dispatch/runners/yaml-rule-parser.ts": 4,
 	"disposition-publish.ts": 0,
+	"env-utils.ts": 1,
 	"ephemeral-root.ts": 1,
 	"event-loop-hold.ts": 0,
 	"extension-log.ts": 2,
@@ -2701,8 +2714,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
-	// 2 to server-launch.ts and 2 to server-roots.ts.
-	"lsp/server-launch.ts": 3,
+	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
+	// direct-command miss cache's two maps are one latch map
+	// (`directLspCommandMisses`, registered above).
+	"lsp/server-launch.ts": 2,
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,

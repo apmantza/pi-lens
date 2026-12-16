@@ -112,7 +112,7 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		const raw = catalogText();
 		const { blocks } = parseCatalogBlocks(raw);
 		const owned = blocks.flatMap((block) => block.entryNumbers);
-		assertNonEmptyScan("catalog shapes inside a block", owned.length, 95);
+		assertNonEmptyScan("catalog shapes inside a block", owned.length, 50);
 		expect(
 			blocks
 				.filter((block) => block.outsideBlock)
@@ -288,11 +288,17 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 	);
 
 	it("keeps every numbered defect shape exactly once", () => {
+		// The catalog's size is not pinned (#6207): every shape added or retired
+		// edited a literal 96 here, and the index-mirror test below already reds
+		// a catalog and index that disagree. What stays is the shape of the
+		// numbering: unique numbers running 1..N with no gap, which a deleted,
+		// duplicated or renumbered entry breaks. A floor keeps an unparsed
+		// catalog from passing as an empty, trivially contiguous one.
 		const numbers = shapeNumbers(catalogText());
-		expect(numbers).toHaveLength(95);
-		expect(new Set(numbers).size).toBe(95);
+		assertNonEmptyScan("numbered defect shapes", numbers.length, 50);
+		expect(new Set(numbers).size).toBe(numbers.length);
 		expect(numbers.sort((a, b) => a - b)).toEqual(
-			Array.from({ length: 95 }, (_, index) => index + 1),
+			Array.from({ length: numbers.length }, (_, index) => index + 1),
 		);
 	});
 
@@ -301,7 +307,9 @@ describe("AGENTS.md trigger-block governance (#3259)", () => {
 		const counterfeit = catalogText()
 			.replace(/^1\. \*\*.*$/m, "")
 			.concat("\n<!--\n1. **Counterfeit shape:** hidden comment\n-->\n");
-		expect(shapeNumbers(counterfeit)).toHaveLength(94);
+		expect(shapeNumbers(counterfeit)).toHaveLength(
+			shapeNumbers(catalogText()).length - 1,
+		);
 		expect(shapeNumbers(counterfeit)).not.toContain(1);
 	});
 

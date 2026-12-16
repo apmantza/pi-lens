@@ -19,6 +19,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
+	diagnosticsVersionForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
 	noteServerShowMessage,
@@ -68,7 +69,7 @@ function startWait(state: LSPClientState) {
 	const settled: { at?: number; read?: LSPDiagnostic[] } = {};
 	const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS).then(() => {
 		settled.at = Date.now() - started;
-		settled.read = state.pushDiagnostics.get(KEY);
+		settled.read = state.evidence.pushDiagnostics.get(KEY);
 	});
 	return { wait, settled };
 }
@@ -210,7 +211,7 @@ describe("#4782: a later receipt in the quiet window outranks the stored answer"
 		await wait;
 
 		expect(settled.read).toEqual([NEW]);
-		expect(state.pushDiagnostics.get(KEY)).toEqual([NEW]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([NEW]);
 		expect(settled.at).toBe(0);
 	});
 
@@ -308,7 +309,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// Recurrence: #6013, the typos shape on every warm edit.
 	it("settles at arm on a seeded versioned empty publish for the sent version", async () => {
 		const { state, publish } = harness({ serverId: "typos" });
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 
 		const { wait, settled } = startWaitFrom(state, baseline);
@@ -324,7 +325,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// would settle on one computed for older bytes.
 	it("does not settle at arm on an unversioned empty publish", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
@@ -361,7 +362,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// passed the version clause.
 	it("does not settle at arm on an unversioned empty publish after a versioned one", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		publish({ uri: URI, diagnostics: [] });
@@ -378,7 +379,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// quiet window outranks a stored versioned empty answer.
 	it("defers a stored versioned empty answer to a later pending receipt", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		publish({ uri: URI, diagnostics: [FOUND], version: 1 });
@@ -389,6 +390,131 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 
 		expect(settled.outcome).toBe("answered");
 		expect(settled.at).toBeGreaterThan(0);
-		expect(state.pushDiagnostics.get(KEY)).toEqual([FOUND]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([FOUND]);
+	});
+});
+
+// #6110: exercise every stored-push fallback after an unanswered pull.
+describe("unanswered pulls require a finding unless pushes are complete (#6110)", () => {
+	beforeEach(() => vi.useFakeTimers());
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+	// #5775: capability alone cannot erase a withdrawal when no pull was asked.
+	it.each(["no pull", "sibling pull", "cleared pull"] as const)(
+		"keeps an empty push after %s (#5775)",
+		async (prior) => {
+			const { state, publish } = harness({
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			if (prior !== "no pull") {
+				const wait = clientWaitForDiagnostics(
+					state,
+					prior === "sibling pull" ? "/project/src/b.ts" : FILE,
+					0,
+				);
+				await vi.advanceTimersByTimeAsync(WAIT_MS);
+				await wait;
+				if (prior === "cleared pull") clearDiagnosticsForPath(state, KEY);
+			}
+			publish({ uri: URI, version: 1, diagnostics: [] });
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			expect(diagnosticsVersionForPath(state, KEY)).toBeGreaterThan(0);
+		},
+	);
+	it.each(["timeout", "error", "skip"] as const)(
+		"%s cannot borrow an empty push (#6110)",
+		async (failure) => {
+			vi.useFakeTimers();
+			const { state, publish } = harness({
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			state.connection.sendRequest = vi.fn(() =>
+				failure === "timeout"
+					? new Promise(() => {})
+					: Promise.reject(
+							Object.assign(new Error("internal"), { code: -32603 }),
+						),
+			) as never;
+			publish({ uri: URI, version: 1, diagnostics: [] });
+			await vi.advanceTimersByTimeAsync(QUIET_MS);
+			const wait = clientWaitForDiagnostics(
+				state,
+				FILE,
+				failure === "skip" ? 0 : WAIT_MS,
+				{ minVersion: 0 },
+			);
+			await vi.advanceTimersByTimeAsync(WAIT_MS * 3);
+			expect(await wait).toBe("deadline-expired");
+		},
+	);
+	it.each(["python", "test-server", "refused"])(
+		"keeps finding, complete-push and refused-pull answers for %s (#6110)",
+		async (serverId) => {
+			const { state, publish } = harness({
+				serverId,
+				workspaceDiagnosticsSupport: {
+					advertised: true,
+					mode: "pull",
+					workspaceDiagnostics: false,
+					diagnosticProviderKind: "documentDiagnosticProvider",
+				},
+			});
+			if (serverId === "refused")
+				state.connection.sendRequest = vi.fn(() =>
+					Promise.reject(
+						Object.assign(new Error("unsupported"), { code: -32601 }),
+					),
+				) as never;
+			publish({
+				uri: URI,
+				version: 1,
+				diagnostics: serverId === "test-server" ? [FOUND] : [],
+			});
+			await vi.advanceTimersByTimeAsync(500);
+			const wait = clientWaitForDiagnostics(
+				state,
+				FILE,
+				serverId === "refused" ? WAIT_MS : 0,
+				{ minVersion: 0 },
+			);
+			await vi.advanceTimersByTimeAsync(WAIT_MS * 3);
+			expect(await wait).toBe("answered");
+		},
+	);
+	// #6110: the evidence rule must not merge a server's entire positive
+	// publish just to read its counter (measured with 1000 findings).
+	it("reads a positive push's version without enumerating its findings (#6110)", async () => {
+		vi.useFakeTimers();
+		const { state, publish } = harness({
+			workspaceDiagnosticsSupport: {
+				advertised: true,
+				mode: "pull",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "documentDiagnosticProvider",
+			},
+		});
+		const unanswered = clientWaitForDiagnostics(state, FILE, 0);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		await unanswered;
+		publish({ uri: URI, version: 1, diagnostics: [FOUND] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const stored = state.evidence.pushDiagnostics.get(KEY) as LSPDiagnostic[];
+		const finding = stored[0];
+		const readFinding = vi.fn(() => finding);
+		Object.defineProperty(stored, "0", { get: readFinding });
+		expect(diagnosticsVersionForPath(state, KEY)).toBeGreaterThan(0);
+		expect(readFinding).not.toHaveBeenCalled();
 	});
 });

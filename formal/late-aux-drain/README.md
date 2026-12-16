@@ -43,7 +43,8 @@ close-triggered publish).
 - **opengrep's save rescan** (#3482, `AllowSave`). opengrep@1a5fd9d
   `Notification_handler.on_notification` runs `Scan_helpers.scan_file` on
   `DidSaveTextDocument`, so a touch that is a save (#3405, the
-  `lsp_diagnostics` tool's `saved: true`) makes opengrep scan and publish
+  `lsp_diagnostics` tool's `saved: true`, and since #6179 the dispatch
+  runner's judged edit touch) makes opengrep scan and publish
   twice. `SaveExpect` is how many publications the client expects per save
   beyond the send: 0 before the fix, 1 the fix (`rescansOnSave`), 2 a
   mutant.

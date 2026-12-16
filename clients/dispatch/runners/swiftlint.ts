@@ -8,11 +8,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 /**
  * SwiftLint JSON output is a flat array of violation objects:
@@ -30,16 +37,21 @@ import { semanticFor } from "../types.js";
  * ]
  *
  * An empty array means clean. Exit code is non-zero when violations exist.
+ * A violation with no `reason` is no finding the parser can state, so it
+ * makes the report unreadable (#6216); the fields it defaults stay optional.
  */
-interface SwiftLintViolation {
-	rule_id?: string;
-	reason?: string;
-	character?: number;
-	file?: string;
-	severity?: string;
-	type?: string;
-	line?: number;
-}
+const SWIFTLINT_REPORT = {
+	list: {
+		fields: {
+			reason: "nonempty",
+			rule_id: { optional: "string" },
+			character: { optional: "number" },
+			file: { optional: "string" },
+			severity: { optional: "string" },
+			line: { optional: "number" },
+		},
+	},
+} as const satisfies ReportShape;
 
 // SwiftLint rules whose rule class declares a `corrector` — i.e. rules that
 // `swiftlint --fix` rewrites deterministically. The JSON reporter does not
@@ -113,53 +125,49 @@ function parseSwiftLintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	const parsed = sink.json(raw, SWIFTLINT_REPORT);
+	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-	if (!raw.trim()) return diagnostics;
 	const absTarget = path.resolve(cwd, filePath);
 
-	try {
-		const parsed = JSON.parse(raw) as SwiftLintViolation[];
-		if (!Array.isArray(parsed)) return null;
-
-		for (const item of parsed) {
-			if (!item.reason) continue;
-			// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
-				continue;
-
-			const severityMap: Record<string, "error" | "warning" | "info"> = {
-				error: "error",
-				warning: "warning",
-				info: "info",
-			};
-			const severity =
-				severityMap[item.severity?.toLowerCase() ?? ""] ?? "warning";
-			const ruleId = item.rule_id ?? "swiftlint";
-			const fixable = SWIFTLINT_FIXABLE_RULES.has(ruleId);
-
-			diagnostics.push({
-				id: `swiftlint-${item.line}-${ruleId}`,
-				message: `[${ruleId}] ${item.reason}`,
-				filePath,
-				line: item.line ?? 1,
-				column: item.character ?? 1,
-				severity,
-				semantic: semanticFor(severity),
-				tool: "swiftlint",
-				rule: ruleId,
-				defectClass: "style",
-				fixable,
-				fixSuggestion: fixable
-					? "Run `swiftlint --fix` to apply the deterministic auto-correction for this rule."
-					: undefined,
-			});
+	for (const item of parsed) {
+		// #3295: `.swiftlint.yml` `included:` widens the run past the argv.
+		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+			continue;
 		}
-	} catch {
-		return null;
+
+		const severityMap: Record<string, "error" | "warning" | "info"> = {
+			error: "error",
+			warning: "warning",
+			info: "info",
+		};
+		const severity =
+			severityMap[item.severity?.toLowerCase() ?? ""] ?? "warning";
+		const ruleId = item.rule_id ?? "swiftlint";
+		const fixable = SWIFTLINT_FIXABLE_RULES.has(ruleId);
+
+		diagnostics.push({
+			id: `swiftlint-${item.line}-${ruleId}`,
+			message: `[${ruleId}] ${item.reason}`,
+			filePath,
+			line: item.line ?? 1,
+			column: item.character ?? 1,
+			severity,
+			semantic: semanticFor(severity),
+			tool: "swiftlint",
+			rule: ruleId,
+			defectClass: "style",
+			fixable,
+			fixSuggestion: fixable
+				? "Run `swiftlint --fix` to apply the deterministic auto-correction for this rule."
+				: undefined,
+		});
 	}
 
-	return diagnostics;
+	// A JSON array of swiftlint violations (the owner read each), none here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const swiftlintRunner: RunnerDefinition = {
@@ -168,7 +176,7 @@ const swiftlintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "swiftlint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "swiftlint");
@@ -197,7 +205,7 @@ const swiftlintRunner: RunnerDefinition = {
 				// error (failed/parser_error), never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseSwiftLintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseSwiftLintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -206,7 +214,7 @@ const swiftlintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

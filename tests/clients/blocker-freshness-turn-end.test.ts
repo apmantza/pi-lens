@@ -41,7 +41,10 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { RunnerResult } from "../../clients/dispatch/types.js";
-import { finishParsedRun } from "../../clients/dispatch/runners/utils/tool-failure.js";
+import {
+	finishParsedRun,
+	readReport,
+} from "../../clients/dispatch/runners/utils/tool-failure.js";
 import { _resetInstanceRegistryEnabledForTests } from "../../clients/instance-registry.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -609,6 +612,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 						ctx: { filePath },
 						result: { status: 2, stdout: "Oops! Something went wrong" },
 						diagnostics: [],
+						report: readReport("Oops! Something went wrong", () => null).report,
 					}),
 			});
 			expect(content).toContain(

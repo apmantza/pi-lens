@@ -18,7 +18,7 @@
  * working and there is still exactly one memo behind `isQuietWindowEnabled`.
  */
 
-import { toPositiveFinite } from "./env-utils.js";
+import { positiveIntEnv } from "./env-utils.js";
 
 let _enabledCache: boolean | undefined;
 
@@ -47,6 +47,8 @@ const DEFAULT_QUIET_WINDOW_WAIT_MS = 15_000;
  * "how long will the pipeline actually keep working on this" must check both.
  */
 export function quietWindowWaitMs(): number {
-	const raw = toPositiveFinite(process.env.PI_LENS_QUIET_WINDOW_WAIT_MS);
-	return raw > 0 ? raw : DEFAULT_QUIET_WINDOW_WAIT_MS;
+	return positiveIntEnv(
+		"PI_LENS_QUIET_WINDOW_WAIT_MS",
+		DEFAULT_QUIET_WINDOW_WAIT_MS,
+	);
 }

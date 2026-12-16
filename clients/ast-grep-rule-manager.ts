@@ -135,13 +135,13 @@ export class AstGrepRuleManager {
 	private parseRuleYaml(content: string): RuleDescription | null {
 		const result: Partial<RuleDescription> = {};
 
-		const idMatch = content.match(/^id:\s*(.+)$/m);
+		const idMatch = content.match(/^id:\s*(.+)$/m); // NOSONAR S8786: one rule YAML file, bounded only by the file size; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (idMatch) result.id = idMatch[1].trim();
 
 		const msgMatch =
 			content.match(/^message:\s*"([^"]+)"/m) ||
 			content.match(/^message:\s*'([^']+)'/m) ||
-			content.match(/^message:\s*(.+)$/m);
+			content.match(/^message:\s*(.+)$/m); // NOSONAR S8786: one rule YAML file, bounded only by the file size; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (msgMatch)
 			result.message = (msgMatch[3] || msgMatch[2] || msgMatch[1]).trim();
 
@@ -156,13 +156,13 @@ export class AstGrepRuleManager {
 				.join(" ");
 		}
 
-		const sevMatch = content.match(/^severity:\s*(.+)$/m);
+		const sevMatch = content.match(/^severity:\s*(.+)$/m); // NOSONAR S8786: one rule YAML file, bounded only by the file size; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (sevMatch) result.severity = this.mapSeverity(sevMatch[1].trim());
 
 		const gradeMatch = content.match(/Grade\s+(\d+\.\d+)/i);
 		if (gradeMatch) result.grade = parseFloat(gradeMatch[1]);
 
-		const fixMatch = content.match(/^fix:\s*\|?([\s\S]*?)(?=^\w|^rule:|Z)/m);
+		const fixMatch = content.match(/^fix:\s*\|?([\s\S]*?)(?=^\w|^rule:|Z)/m); // NOSONAR S8786: one rule YAML file, bounded only by the file size; quadratic on a long blank run (#6253)
 		if (fixMatch) {
 			result.fix = fixMatch[1]
 				.split(/\r?\n/)

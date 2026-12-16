@@ -31,6 +31,7 @@ import { applyInlineBlockerPolicy } from "../../../clients/inline-blocker-dispos
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { createMockRunner } from "../../mocks/runner-factory.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { parseWithSink, reportEntries } from "../../support/runner-double.js";
 
 let projectRoot: string;
 let cleanup: () => void;
@@ -66,7 +67,8 @@ async function dispatchEdited(): Promise<{
 }> {
 	const fileAbs = path.join(projectRoot, "edited.py");
 	fs.writeFileSync(fileAbs, EDITED);
-	const diagnostics = parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot);
+	const diagnostics =
+		reportEntries(parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot)) ?? [];
 	const registry = new RunnerRegistry();
 	registry.register(
 		createMockRunner({
@@ -129,9 +131,9 @@ describe("the coordinator's stored blocker summary names a cross-file blocker's 
 	} {
 		const fileAbs = path.join(projectRoot, "edited.py");
 		fs.writeFileSync(fileAbs, EDITED);
-		const blockers = parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot).map(
-			(d) => ({ ...d, runnerId: "mypy" }),
-		);
+		const blockers = (
+			reportEntries(parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot)) ?? []
+		).map((d) => ({ ...d, runnerId: "mypy" }));
 		return { fileAbs, otherPath: path.join(projectRoot, "other.py"), blockers };
 	}
 
@@ -176,17 +178,19 @@ describe("the coordinator's stored blocker summary names a cross-file blocker's 
 // the process cwd differed from the project root.
 describe("a project-relative cited path is judged against the project root", () => {
 	function ruffBlockers(filename: string): Diagnostic[] {
-		return parseRuffJson(
-			JSON.stringify([
-				{
-					code: "F821",
-					message: "Undefined name `undefined_name`",
-					filename,
-					location: { row: 2, column: 1 },
-					severity: "error",
-				},
-			]),
-			path.join(projectRoot, "edited.py"),
+		return (
+			parseWithSink(
+				JSON.stringify([
+					{
+						code: "F821",
+						message: "Undefined name `undefined_name`",
+						filename,
+						location: { row: 2, column: 1 },
+						severity: "error",
+					},
+				]),
+				(o, s) => parseRuffJson(o, path.join(projectRoot, "edited.py"), s),
+			) ?? []
 		);
 	}
 

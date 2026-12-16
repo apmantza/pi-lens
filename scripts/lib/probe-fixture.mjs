@@ -68,13 +68,20 @@ export function commentFor(file) {
 // a partial answer, a skipped or superseded send and every shape not yet written,
 // means the touch did not put this content in front of this server and read the
 // answer, so the window is unmeasured.
-const ANSWERED_KEYS = ["diags", "binding", "confirmation"];
+// #6083: the producer's shared primary-answer verdict rides every collecting
+// touch beside `confirmation`, so both admitted shapes carry it: `true` on a
+// conclusive answer, `false` on an inconclusive one. It is admitted as a key
+// and checked for consistency below — a confirmed touch claiming
+// `primaryAnswered: false` (or an inconclusive one claiming `true`) is not
+// either admitted shape and stays unmeasured.
+const ANSWERED_KEYS = ["diags", "binding", "confirmation", "primaryAnswered"];
 const QUIET_DEADLINE_KEYS = [
 	"diags",
 	"binding",
 	"inconclusive",
 	"inconclusiveReason",
 	"inconclusiveServerIds",
+	"primaryAnswered",
 ];
 
 /**
@@ -92,7 +99,7 @@ const QUIET_DEADLINE_KEYS = [
  * @param {string} serverId the server the row measures
  * @returns {string | undefined}
  */
-function unmeasuredTouch(touched, serverId) {
+export function unmeasuredTouch(touched, serverId) {
 	const result = /** @type {Record<string, unknown>} */ (touched ?? {});
 	if (!Array.isArray(result.diags)) return "the touch returned no diagnostics";
 	const only = (/** @type {string[]} */ keys) =>
@@ -100,12 +107,14 @@ function unmeasuredTouch(touched, serverId) {
 	if (
 		result.confirmation === "confirmed" &&
 		result.inconclusive === undefined &&
+		result.primaryAnswered !== false &&
 		only(ANSWERED_KEYS)
 	)
 		return undefined;
 	const named = result.inconclusiveServerIds;
 	if (
 		result.inconclusive === true &&
+		result.primaryAnswered !== true &&
 		result.inconclusiveReason === "diagnostics-wait" &&
 		Array.isArray(named) &&
 		named.length > 0 &&

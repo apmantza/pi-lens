@@ -555,7 +555,16 @@ export function admitBlockerReplay(
 			shown: "deliver",
 			commit: { surface: args.surface, file, key: undefined },
 		};
-	const key = args.blockers.map(replayIdentity).sort().join("\n");
+	// UTF-16 code-unit order, the default sort's: a locale compare ties strings
+	// that differ, and a tie keeps input order, which would split one set into
+	// two keys.
+	const key = args.blockers
+		.map(replayIdentity)
+		.sort((a, b) => {
+			if (a < b) return -1;
+			return a > b ? 1 : 0;
+		})
+		.join("\n");
 	if (deliveredUnconfirmedReplay.get(file)?.[args.surface] === key) {
 		incrementDegradationCount({
 			kind: "blocker-replay-suppressed",
@@ -897,6 +906,19 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
 		['"late-auxiliary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
 	),
+	// #6094: a primary server's late answer rides the SAME drain as its
+	// auxiliary twin (one population in the pending store, one loop), but
+	// it is a distinct surface: primary findings record blockers for the
+	// commit gate, and the wording says the clean verdict was superseded,
+	// not that a grace window expired. Same two gate seams, same evidence
+	// shape as the auxiliary entry above.
+	"runtime-turn:late-primary-findings": gated(
+		RUNTIME_TURN_FILE,
+		"Turn-end late primary LSP findings (collect-later probe of primary " +
+			"client caches whose checking work published after a clean verdict).",
+		["gateFindingsByPathFreshness", "applyPushedFindingPolicy"],
+		['"late-primary-findings": {', "applyPushedFindingPolicy(gate.live, {"],
+	),
 	"runtime-turn:late-runner-findings": gated(
 		RUNTIME_TURN_FILE,
 		"Turn-end CLI runner findings collected after the post-write path.",
@@ -908,9 +930,12 @@ export const DELIVERY_SURFACES: Record<string, DeliverySurfaceEntry> = {
 		// verdict. That the verdict itself runs both seams is pinned by behaviour
 		// (`tests/index-3814-deferred-blocker-gate.test.ts`: a stale answer and a
 		// marked finding each stop blocking, one mutation each).
+		// #6105 F3: three tagged seams share the one verdict call — the failure
+		// note, the skip-cause note, and the findings part — so the claim
+		// capacity is 3.
 		["judgeDeferredRunnerFindings"],
 		["judgeDeferredRunnerFindings("],
-		{ evidenceMin: 2 },
+		{ evidenceMin: 3 },
 	),
 	"runtime-turn:cascade-blocker": labeled(
 		RUNTIME_TURN_FILE,

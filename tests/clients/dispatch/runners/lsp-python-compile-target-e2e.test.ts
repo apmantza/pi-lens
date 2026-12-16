@@ -96,7 +96,7 @@ async function runResult(diags: Array<Record<string, unknown>>) {
 async function run(
 	diags: Array<Record<string, unknown>>,
 ): Promise<Array<{ message: string }>> {
-	return (await runResult(diags)).diagnostics;
+	return [...(await runResult(diags)).diagnostics];
 }
 
 function compileDrops() {

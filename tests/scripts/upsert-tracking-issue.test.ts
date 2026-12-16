@@ -42,7 +42,7 @@ describe("upsert-tracking-issue.mjs", () => {
 		const list = created.calls.find((a) => a[1] === "list");
 		const create = created.calls.find((a) => a[1] === "create");
 		expect(flagValue(list, "--label")).toBe("area:tests");
-		expect(flagValue(list, "--search")).toBe("tracker in:title");
+		expect(flagValue(list, "--search")).toBe('"tracker" in:title');
 		expect(flagValue(create, "--title")).toBe("tracker");
 		expect(flagValue(create, "--label")).toBe("area:tests");
 	});

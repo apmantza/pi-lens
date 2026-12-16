@@ -18,21 +18,15 @@ branch head; it does not satisfy the PR's required checks (see below):
 
 ```
 gh workflow run ci.yml --ref <bot branch>
-gh workflow run hot-path-latency.yml --ref <bot branch>
 gh workflow run lint.yml --ref <bot branch>
 ```
 
-The set is every workflow with a `merge_group` trigger, in file-name order. The
-census derives it (`dispatchTargets` in `tests/config/bot-pr-ci-start.test.ts`),
-and each of the three carries a `workflow_dispatch` trigger for this. The
-`ci.yml` and `lint.yml` runs are push-shaped (`scripts/ci-changed-files.mjs`
-runs the full suite for any event but `pull_request`), check out the branch
-head, and post the required check names (`Lint & type-check`, `Unit tests`,
-`Install test (...)`, `knip`, `oxfmt format check`, `TLA+ models`,
-`Unit tests Windows`) on that commit. The `hot-path-latency.yml` run posts
-`Hot-path latency (advisory)` (#4363) and always reports on the head. A manual
-run reads as `hotpath=true`, so it times the head against `HEAD^1`, the
-previous commit on the bot branch.
+`dispatchTargets` in `tests/config/bot-pr-ci-start.test.ts` finds the workflows
+that produce `BRANCH_PROTECTION_CONTEXTS` and keeps `lint.yml` for advisory
+coverage. Both accept `workflow_dispatch`. `ci.yml` posts `CI gate` on the
+branch head. A dispatch runs the full suite, including `Hot-path latency`
+against `HEAD^1`, the previous commit on the bot branch.
+
 `scripts/ci-verdict.mjs` gates a branch-protection name whatever event its run
 came from (#4090), and those rows land on the commit. They are not enough for a
 PR. On #5623 (2026-11-15) the dispatch rows held every required name, green,
@@ -69,7 +63,7 @@ docs-refresh opener); any other opener dispatches.
 `tests/config/bot-pr-ci-start.test.ts` fails closed on this table: any job that
 holds `pull-requests: write`, calls `create-pull-request` or
 `create-github-app-token`, or names a PR-creating command must dispatch every
-workflow with a `merge_group` trigger on each of its literal branches, or be
+target above on each of its literal branches, or be
 registered in that test as a non-opener with its reason.
 
 ## Trust boundary
@@ -90,15 +84,14 @@ registered in that test as a non-opener with its reason.
   same-repository `pull_request` run of that PR would run, with the permissions
   `ci.yml` and `lint.yml` declare per job (read scopes; `ci.yml` uses no
   secret beyond `GITHUB_TOKEN`).
-- **Dispatch from any ref.** `ci.yml`, `lint.yml` and `hot-path-latency.yml`
-  are now dispatchable by anyone with write access on any branch. Their jobs
-  hold read scopes only (`hot-path-latency.yml` holds `contents: read` and
-  `pull-requests: read` and reads no secret). A job whose `if` requires a
+- **Dispatch from any ref.** Anyone with write access can dispatch `ci.yml`
+  and `lint.yml` on any branch. Their jobs hold read scopes only.
+  A job whose `if` requires a
   `pull_request` event never starts on a dispatch, and
   `scripts/dispatch-safety.mjs` reads that conjunct as a guard (ci.yml's PR-time
   CodeQL job was one until #5275 removed it; CodeQL now runs from `codeql.yml`
   on a schedule).
-- **Step order.** Both dispatch steps close the `tool-smoke-prs` job, so a
+- **Step order.** The three dispatch steps close the `tool-smoke-prs` job, so a
   failed `gh workflow run` never skips the auto-merge disarm failsafe or the
   promotion PR (every other step there runs under an implicit `success()`).
   Each dispatch's status check follows from what its PR's failsafe needs. The

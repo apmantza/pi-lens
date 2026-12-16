@@ -81,8 +81,6 @@ export const FORMATTER_MARKERS: Readonly<Record<string, readonly string[]>> = {
 		"package.json",
 		".gitignore",
 	],
-	ruff: ["pyproject.toml", "ruff.toml", ".ruff.toml", ".gitignore"],
-	black: ["pyproject.toml", "black.toml", ".black", ".gitignore"],
 	"php-cs-fixer": [".php-cs-fixer.php", ".php-cs-fixer.dist.php", ".gitignore"],
 	sqlfluff: [".sqlfluff", "pyproject.toml", "setup.cfg", ".gitignore"],
 	oxfmt: [
@@ -219,7 +217,13 @@ function markersFor(
 	// dispatch context. A caller-owned table remains an explicit override.
 	if (kind === "runner")
 		return ctx.rootMarkers ?? rootMarkersForFile(file, tool);
-	return FORMATTER_MARKERS[tool] ?? [".gitignore"];
+	// #6086: a formatter with no row of its own reads the language table its
+	// runner twin reads, so one tool gets one root (the ruff formatter and the
+	// ruff runner picked two). Only a kind with no table keeps `.gitignore`.
+	const own = FORMATTER_MARKERS[tool];
+	if (own) return own;
+	const language = rootMarkersForFile(file, tool);
+	return language.length ? language : [".gitignore"];
 }
 
 function emitResolution(
@@ -267,11 +271,15 @@ export function logRunnerAdvisoryOnce(
  * path the tool resolves from the process cwd (a plugin's `settings` entry), so
  * the child runs in that config's directory (#5541). The tool-config seam owns
  * where the config is, so the policy and this spawn cannot disagree (#5408).
+ * mypy reads its config from the cwd (1.10 finds no `[tool.mypy]` above it and
+ * reports the file clean) and resolves `mypy_path` from there too (#6086).
  * Biome is not listed: it resolves a config's paths from the config file.
+ * Neither are ruff and pyright: each finds the config above its cwd itself.
  */
 const CONFIG_ANCHORED_RUNNERS = [
 	"oxlint",
 	"eslint",
+	"mypy",
 ] as const satisfies readonly ToolConfigId[];
 
 function configAnchorOf(

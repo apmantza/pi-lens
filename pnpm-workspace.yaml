@@ -1,0 +1,21 @@
+# The pnpm mirror of package.json `allowScripts` (#6189). pi installs a `git:`
+# source by cloning it and running the package manager inside the clone, which
+# makes this checkout the install root. npm reads the root's `allowScripts`,
+# Bun its `trustedDependencies`, and pnpm 11 and 12 only this file's
+# `allowBuilds` (they ignore a package.json `pnpm.onlyBuiltDependencies`), and
+# pnpm blocks every dependency build script the map does not approve. Without
+# it the approved @ast-grep/cli postinstall never runs. List exactly the names
+# `allowScripts` approves; `npm run check:allow-scripts` fails on drift.
+allowBuilds:
+  "@ast-grep/cli": true
+  esbuild: true
+  protobufjs: true
+
+# #6194: package.json `packageManager` pins npm for contributors and corepack,
+# and pnpm 10 and later refuse to install a root that names another manager.
+# pi runs pnpm inside the clone of a `git:` install and passes nothing to relax
+# that, so the install stopped before any dependency. pnpm 11 and 12 read
+# `pmOnFail`; pnpm 10 reads `packageManagerStrict` (pnpm 12 warns that it does
+# not know it). Both stay until pnpm 10 is out of support.
+pmOnFail: ignore
+packageManagerStrict: false

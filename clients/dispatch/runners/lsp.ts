@@ -12,13 +12,17 @@
  * unified runner that delegates to the LSP service.
  */
 
+import {
+	findingsPastEof,
+	resyncDocumentOnPastEof,
+} from "../../diagnostic-line-freshness.js";
 import { logExtension } from "../../extension-log.js";
 import { getLspCapableKinds } from "../../language-policy.js";
 import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
 import {
 	primaryUnavailableCause,
 	readBoundToCurrentDisk,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 	warmAnswerBinding,
 } from "../../lsp/diagnostic-binding.js";
@@ -39,10 +43,14 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	RunnerVerdict,
+	VerdictFields,
 } from "../types.js";
 import {
+	cleanResult,
 	faultResult,
 	findingsResult,
+	hasEntries,
 	skipped,
 	spanOverlapsModifiedRanges,
 } from "../types.js";
@@ -151,7 +159,7 @@ const lspRunner: RunnerDefinition = {
 	priority: PRIORITY.LSP_PRIMARY,
 	timeoutMs: LSP_RUNNER_TIMEOUT_MS,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const diagnosticPath = resolveRunnerPath(ctx.cwd, ctx.filePath);
 		// Only run if LSP is not disabled via --no-lsp
 		if (ctx.pi.getFlag("no-lsp")) {
@@ -313,6 +321,10 @@ const lspRunner: RunnerDefinition = {
 						...(answer.answeredServerIds !== undefined && {
 							answeredServerIds: answer.answeredServerIds,
 						}),
+						// #6083: the incumbent's shared primary-answer verdict
+						// crosses as a DTO field; an older incumbent's
+						// confirmation stands in for it.
+						primaryAnswered: touchPrimaryAnswered(answer),
 						...(answer.skipReason === "outside-project-root" && {
 							skipReason: "outside-project-root" as const,
 						}),
@@ -330,7 +342,18 @@ const lspRunner: RunnerDefinition = {
 						maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
 						maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 						source: "dispatch-lsp-runner",
+						// #6173 r2: this judged touch is a saved touch — one file,
+						// caller-initiated, bytes just written to disk and now
+						// judged — joining the #3405 invariant's enumerated saved
+						// callers. It is the only foreground path that reaches
+						// auxiliary servers (the pipeline's saved touch is
+						// primary-scoped), so a save-only auxiliary (fallow,
+						// whose change answer arrives via didSave) answers here
+						// and nowhere else. Background touches (sweep, cascade,
+						// warm-up) keep `saved` unset and send no save.
+						saved: true,
 						readStamp,
+						sessionId: ctx.sessionId,
 					});
 			// #6105: the touch declined the file and asked no server, so its empty
 			// list is no answer. The skip states its own cause: no server failed.
@@ -368,9 +391,53 @@ const lspRunner: RunnerDefinition = {
 				answeredServerIds = touched.answeredServerIds ?? [];
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
-				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
-				primaryAnswered =
-					touchCompletedConfirmationPolicy(touched) && !primaryAnswerStale;
+				// #6218: a row citing a line this file does not have is the answer's
+				// own proof that its server checked other bytes (a mid-write snapshot
+				// it was last sent), whatever the binding could say. The resync goes
+				// to the local service only: on the warm-attach path it has no client
+				// for this file and would start a second server (#6222 F4).
+				const pastEof = findingsPastEof({
+					store: "lsp-runner",
+					cwd: ctx.cwd,
+					filePath: ctx.filePath,
+					findings: lspDiags,
+					lineOf: (d) =>
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					...(!usedWarmAttach && { resync: resyncDocumentOnPastEof }),
+				});
+				// #6222 F3: an auxiliary's row past the end is that auxiliary's stale
+				// answer. Its rows are withheld and it reads unconfirmed; the
+				// primary's current rows still stand. A row of the primary, or of no
+				// named server, withholds the whole answer as a stale-bound one is.
+				const auxiliary = new Set(auxiliaryServerIds);
+				const staleAuxiliaries = new Set(
+					pastEof.flatMap((d) =>
+						d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (staleAuxiliaries.size > 0) {
+					lspDiags = lspDiags.flatMap((d) =>
+						d.serverId !== undefined && staleAuxiliaries.has(d.serverId)
+							? []
+							: [d],
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...staleAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.flatMap((id) =>
+						staleAuxiliaries.has(id) ? [] : [id],
+					);
+				}
+				primaryAnswerStale =
+					readBoundToCurrentDisk(touched) === false ||
+					pastEof.some(
+						(d) => d.serverId === undefined || !auxiliary.has(d.serverId),
+					);
+				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
 					// bytes, so a row stays only with provenance that its server
@@ -524,14 +591,19 @@ const lspRunner: RunnerDefinition = {
 			// withdraws the claim of FULL coverage (the coverage notice) and keeps
 			// that auxiliary's own recorded blockers.
 			if (deferredServerIds.length > 0) {
-				return {
-					status: primaryAnswered ? "succeeded" : "deferred",
-					diagnostics: [],
-					semantic: "none",
+				const fields = {
 					unconfirmedServerIds: [...unconfirmedServerIds],
 					deferredServerIds: [...deferredServerIds],
 					...answered,
 				};
+				return primaryAnswered
+					? cleanResult(fields)
+					: {
+							status: "deferred",
+							diagnostics: [],
+							semantic: "none",
+							...fields,
+						};
 			}
 			if (unconfirmedServerIds.length > 0) {
 				// #1470/#1493: an auxiliary never reported — cut off by the aux grace
@@ -546,13 +618,13 @@ const lspRunner: RunnerDefinition = {
 				// answered with zero findings, so there is nothing to report; when it
 				// DOES have findings the branch below still reports them, which is how a
 				// trustworthy primary stays trustworthy under a silent scanner.
-				return {
-					status: primaryAnswered ? "succeeded" : "skipped",
-					diagnostics: [],
-					semantic: "none",
+				const fields = {
 					unconfirmedServerIds: [...unconfirmedServerIds],
 					...answered,
 				};
+				return primaryAnswered
+					? cleanResult(fields)
+					: { status: "skipped", diagnostics: [], semantic: "none", ...fields };
 			}
 			if (!primaryAnswered) {
 				// #6105: an empty list is clean only with the proof that the primary
@@ -570,14 +642,11 @@ const lspRunner: RunnerDefinition = {
 					...answered,
 				};
 			}
-			return {
-				status: "succeeded",
-				diagnostics: [],
-				semantic: "none",
+			return cleanResult({
 				rawOutput: "no-diagnostics",
 				...(withheldNotice !== undefined && { withheldNotice }),
 				...answered,
-			};
+			});
 		}
 
 		// Convert LSP diagnostics to our format
@@ -727,23 +796,10 @@ const lspRunner: RunnerDefinition = {
 		}
 
 		const hasErrors = keptDiagnostics.some((d) => d.semantic === "blocking");
-		const resultSemantic = hasErrors
-			? "blocking"
-			: keptDiagnostics.length > 0
-				? "warning"
-				: "none";
-
-		return {
-			// "failed" here means the file has blocking type errors — the check ran
-			// fine; findingsResult tags it so it never reads as a runner crash.
-			...findingsResult(keptDiagnostics, {
-				status: hasErrors
-					? "failed"
-					: deferredServerIds.length > 0 && !primaryAnswered
-						? "deferred"
-						: "succeeded",
-				semantic: resultSemantic,
-			}),
+		// "failed" here means the file has blocking type errors — the check ran
+		// fine; findingsResult tags it so it never reads as a runner crash.
+		const deferred = deferredServerIds.length > 0 && !primaryAnswered;
+		const fields: VerdictFields = {
 			// #5008: findings a run DOES report do not make it a verdict about the
 			// primary's own recorded blockers when the primary did not answer. A
 			// `failed` run with its own findings is `hasUsableResult`, so without
@@ -766,6 +822,24 @@ const lspRunner: RunnerDefinition = {
 			...(outOfEditScope.length > 0 && { outOfEditScope }),
 			...(withheldNotice !== undefined && { withheldNotice }),
 		};
+		if (!hasEntries(keptDiagnostics)) {
+			// No finding means no blocking one: deferred, or clean.
+			if (!deferred) return cleanResult(fields);
+			return {
+				status: "deferred",
+				diagnostics: [],
+				semantic: "none",
+				...fields,
+			};
+		}
+		return findingsResult(
+			keptDiagnostics,
+			{
+				status: hasErrors ? "failed" : deferred ? "deferred" : "succeeded",
+				semantic: hasErrors ? "blocking" : "warning",
+			},
+			fields,
+		);
 	},
 };
 

@@ -139,7 +139,10 @@ beforeEach(() => {
 	root = path.join(env.tmpDir, "worktree");
 	fs.mkdirSync(path.join(root, "src"), { recursive: true });
 	file = path.join(root, "src", "admission-limiter.ts");
-	fs.writeFileSync(file, "export const x = 1;\n");
+	// #6218: the rows cite up to line 56, so the file has that many lines. A row
+	// past the end of the file is the answer of other bytes and the runner
+	// withholds it, so a one-line fixture would test that gate, not this one.
+	fs.writeFileSync(file, "export const x = 1;\n".repeat(60));
 	rows = liveSessionRows();
 	resetDegradationLedger();
 	// Shape 73 (fixture adopts an ancestor root), CodeRabbit round 4: the walk

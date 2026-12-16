@@ -19,11 +19,12 @@ name: install-smoke
 #            (`get_commands` lists its lens-* commands; `extension_error` would
 #            fire on failure). Also model-free.
 #
-# - npm-strict: the release-blocking npm cell (#1185). Packs the current repo and
-#            installs the tarball through the PINNED npm under
-#            --strict-allow-scripts into a root modelled on pi's generated one,
-#            then runs the selftest with NO soft allowance and runs the ast-grep
-#            executable.
+# - install-cells: calls install-cells.yml, the strict cells release.yml also
+#            runs before it tags (#1185, #6189, #6193): `npm-strict` installs
+#            the packed tarball through the PINNED npm under
+#            --strict-allow-scripts, and `git-install` clones the head and
+#            installs it under npm, Bun and pnpm as pi's `git:` install does,
+#            ending in pi loading the clone.
 #
 # - scope / lsp-handshake: the deep pull-request run (#4291). `scope` reads the PR's
 #            changed files through scripts/ci-changed-files.mjs and says whether
@@ -105,11 +106,9 @@ on:
       - "clients/lsp-lazy.ts"
       - "scripts/resolve-newest-in-range-host.mjs"
       - "scripts/lib/resolve-newest-in-range-host.mjs"
-      # Review F3: these four are on host-range-smoke/host-latest-smoke's
-      # critical path (the retry wrapper both installs go through, the
-      # drift-notifier and its pure report/body builder) but were missing
-      # from this filter — a PR touching only one of them would have gotten
-      # NO install-smoke coverage at all, PR-gating or otherwise.
+      # Review F3: these four are used by host-range-smoke and by the
+      # strict-install.yml host-latest-smoke job. Keep them in the PR
+      # path filter so helper-only changes still get install coverage.
       - "scripts/npm-retry.mjs"
       - "scripts/lib/retry.mjs"
       - "scripts/notify-install-smoke-drift.mjs"
@@ -121,14 +120,48 @@ on:
       # Review F3: invoked directly as its own step now (T2 restructure),
       # not just transitively through the `prepare` lifecycle script.
       - "scripts/download-grammars.js"
+      # #6189: the git-install cells. The verdict script and the file pnpm 11
+      # reads its approved builds from decide whether they pass, so an edit to
+      # either must run them before merge, not only on master.
+      - "scripts/git-install-smoke.mjs"
+      - "pnpm-workspace.yaml"
       - ".github/workflows/install-smoke.yml"
+      - ".github/workflows/install-cells.yml"
+      # #6193: the rest of INSTALL_PATHS (scripts/ci-changed-files.mjs). A Bun
+      # git install died in the root `prepare` (build-dist-tsc.mjs refused Bun)
+      # while no PR touching that chain started this workflow, so the cells that
+      # judge it never ran before merge. Every install surface but ci.yml, which
+      # holds `Install test` and runs on every PR anyway; tests/config/
+      # pr-smoke-paths.test.ts pins the difference. About 2 of 313 merges in the
+      # 30 days to 2026-12-15 touched only these.
+      - "bin/**"
+      - "tsconfig.build.json"
+      - "tsconfig.dist.json"
+      - "scripts/build-dist-tsc.mjs"
+      - "scripts/lib/exec-isolation.mjs"
+      - "scripts/lib/process-scan.mjs"
+      - "scripts/grammars.lock.json"
+      - "scripts/setup-git-hooks.mjs"
+      - "scripts/stamp-package-lock.mjs"
+      - "scripts/warm-loader-cache.mjs"
+      - "scripts/lib/warm-loader-cache.mjs"
+      - "scripts/lib/install-log.mjs"
+      - "extension-build-guard.mjs"
+      - "scripts/strip-dev-deps-for-pack.mjs"
+      - "scripts/analyze-pi-lens-logs.mjs"
+      - "scripts/lib/is-main-module.mjs"
+      - "scripts/lib/scratch-home-env.mjs"
+      - "scripts/lib/skills-predicate.mjs"
+      - "scripts/check-extensions.mjs"
+      - "scripts/check-prod-install-shape.mjs"
+      - "scripts/supply-host-provided-deps.mjs"
+      - "scripts/lib/host-provided-deps.mjs"
+      - "scripts/assert-evaluated.mjs"
   # PR-gating (#2613): host-range-smoke runs on pull_request, and (#3043,
   # then the 2026-09-15 retro F2 sweep) ONE cell each of pi-load, smoke and
   # mise-repro -- because the lane a change edits must be a lane some
-  # pre-merge run can execute. No job in this file is gated off pull_request
-  # any more; `host-latest-smoke` is the one remaining event-gated job and is
-  # the nightly/dispatch drift lane by construction, registered as such in
-  # tests/config/workflow-pull-request-reachability.test.ts.
+  # pre-merge run can execute. The nightly drift tracker runs separately
+  # in strict-install.yml (#5505).
   pull_request:
     branches: [master]
     paths: *install-smoke-paths
@@ -349,119 +382,20 @@ jobs:
           echo "running: bun $SELFTEST"
           bun "$SELFTEST" --allow-soft
 
-  # #1185: the release-blocking STRICT npm cell. The `smoke` cells above soft-
-  # allow what pnpm/bun block (`--allow-soft`) and the npm cell installs through
-  # the runner's bundled npm, which neither enforces nor even knows
-  # `allowScripts`. This job packs the current repo and installs the tarball
-  # through the PINNED npm under --strict-allow-scripts, with no soft allowance
-  # for a required artifact, so a lifecycle script the policy does not decide
-  # (or a required native asset that did not materialize) fails here.
-  #
-  # npm's root-policy semantics decide the fixture: `allowScripts` is read from
-  # the install ROOT's package.json, never from an installed dependency's. pi
-  # installs `npm:pi-lens` into a generated root, `{"name":"pi-extensions",
-  # "private":true}` (`PackageManager#ensureNpmProject`), with `npm install
-  # <spec> --prefix <root> --legacy-peer-deps --no-audit --no-fund`
-  # (`getNpmInstallArgs`), and writes
-  # no `allowScripts` there. The first step pins that consequence: strict
-  # install into pi's unmodified root FAILS CLOSED on @ast-grep/cli. The second
-  # installs into a root that carries pi-lens's own declared approvals, which is
-  # what pi's installer would have to materialize; that gap is an upstream pi
-  # follow-up (named in #1185), not something this repo can fix.
-  #
-  # The `file:<tarball>: false` entry is a fixture artifact: npm treats the
-  # `prepare` of a tarball-installed dependency as an unreviewed script, which a
-  # registry install (what users get) never runs.
-  npm-strict:
-    name: npm strict lifecycle policy · packed tarball
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default. New job, so no
-    # master history to measure yet; the 10 min floor is the repo minimum.
-    # Local probe of the same sequence: install 8 s, pack and installs under 60 s.
-    timeout-minutes: 10
+  # #6189, #6193: the strict install cells (`git install · npm|bun|pnpm
+  # (strict)` and `npm strict lifecycle policy · packed tarball`) live in the
+  # reusable install-cells.yml, which release.yml also calls on the release
+  # commit before it tags. Same trigger as `smoke`: a pull request runs them
+  # when its diff touches an install path (this file included), every other
+  # event runs them. GitHub names the checks `install-cells / <job name>`.
+  install-cells:
+    needs: scope
+    if: github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'
     permissions:
       contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          ref: ${{ github.ref }}
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      - name: Build + pack the current repo (pinned npm, strict policy)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          test "$(npx -y "npm@${npm_pin}" --version)" = "${npm_pin}"
-          # OUR OWN install: `prepare` (dist build + grammar download) must run
-          # for the pack below, and strict mode must still accept it.
-          npx -y "npm@${npm_pin}" ci --strict-allow-scripts --no-audit --no-fund
-          TARBALL="$(npx -y "npm@${npm_pin}" pack --silent | tail -1)"
-          echo "TARBALL=$PWD/$TARBALL" >> "$GITHUB_ENV"
-
-      - name: Strict install into pi's unmodified root fails closed
-        shell: bash
-        run: |
-          set -uxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          ROOT="$RUNNER_TEMP/pi-extensions-unapproved"
-          mkdir -p "$ROOT"
-          printf '{"name":"pi-extensions","private":true}\n' > "$ROOT/package.json"
-          # `shell: bash` runs with -e, so capture the expected failure explicitly.
-          STATUS=0
-          OUT="$(npx -y "npm@${npm_pin}" install "$TARBALL" --prefix "$ROOT" --legacy-peer-deps --strict-allow-scripts --no-audit --no-fund 2>&1)" || STATUS=$?
-          echo "$OUT"
-          test "$STATUS" -ne 0 || { echo "::error::strict install into a root with no allowScripts policy succeeded"; exit 1; }
-          grep -q "ESTRICTALLOWSCRIPTS" <<<"$OUT" || { echo "::error::strict install failed, but not with ESTRICTALLOWSCRIPTS"; exit 1; }
-          grep -q "@ast-grep/cli@" <<<"$OUT" || { echo "::error::the strict failure does not name @ast-grep/cli"; exit 1; }
-
-      - name: Install the tarball under strict policy (root carries the declared approvals)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          ROOT="$RUNNER_TEMP/pi-extensions"
-          mkdir -p "$ROOT"
-          node -e '
-            const { execFileSync } = require("node:child_process");
-            const fs = require("node:fs");
-            const tarball = process.env.TARBALL;
-            const shipped = JSON.parse(
-              execFileSync("tar", ["xzOf", tarball, "package/package.json"], { encoding: "utf8" }),
-            );
-            const root = {
-              name: "pi-extensions",
-              private: true,
-              allowScripts: { ...shipped.allowScripts, ["file:" + tarball]: false },
-            };
-            fs.writeFileSync(process.argv[1], JSON.stringify(root, null, 2));
-          ' "$ROOT/package.json"
-          npx -y "npm@${npm_pin}" install "$TARBALL" --prefix "$ROOT" --legacy-peer-deps --strict-allow-scripts --no-audit --no-fund
-
-      # No --allow-soft: a missing ast-grep binary or core grammar is a hard
-      # failure here, which is the point of this cell.
-      - name: Selftest the installed tarball (no soft allowances)
-        shell: bash
-        run: |
-          set -euxo pipefail
-          node "$RUNNER_TEMP/pi-extensions/node_modules/pi-lens/scripts/install-selftest.mjs"
-
-      # The selftest line for a tool that is not a dependency of the install is
-      # a PASS ("skipped"), so the executable is asserted here as well, against
-      # the exact version the tarball pins.
-      - name: Positively verify the ast-grep executable
-        shell: bash
-        run: |
-          set -euxo pipefail
-          ROOT="$RUNNER_TEMP/pi-extensions"
-          pinned="$(node -p "require('$ROOT/node_modules/pi-lens/package.json').dependencies['@ast-grep/cli']")"
-          test "$("$ROOT/node_modules/.bin/ast-grep" --version)" = "ast-grep ${pinned}"
+    uses: ./.github/workflows/install-cells.yml
+    with:
+      ref: ${{ github.sha }}
 
   # Faithful end-to-end: install pi the way users do, then `pi install npm:pi-lens`
   # through pi's own installer + npmCommand, and positively confirm it loaded via
@@ -671,7 +605,7 @@ jobs:
           otp-version: "27"
           elixir-version: "1.18"
 
-      # The sibling shape (hot-path-latency.yml, ci.yml): a locked install with no
+      # Like ci.yml's latency job, use a locked install with no
       # lifecycle scripts (Sonar S6505), then the one script this job needs.
       - name: Install dependencies
         run: npm ci --no-audit --no-fund --ignore-scripts
@@ -1140,192 +1074,3 @@ jobs:
           else
             echo "::warning::no usable baseline — master run $RUN_ID's '$JOB_NAME' conclusion is '${CONCLUSION:-missing}' (not success, not failure) — cannot classify this failure as a PR regression or upstream drift"
           fi
-
-  # Nightly advisory lane (#2613): @latest unconditionally. Failing here is
-  # EXPECTED sometimes -- a pi release the peer range does not yet admit is
-  # not a PR's fault -- so this never runs on pull_request/push and never
-  # fails the workflow (every risky step is continue-on-error, chained by
-  # `if: steps.<previous>.outcome == 'success'` so one failure short-circuits
-  # the rest instead of e.g. trying to pack a dist/ that was never built). On
-  # failure it files/refreshes ONE persistent issue by fixed title, naming
-  # the installed version and the failing step -- the compat-smoke / #2581
-  # pattern, via scripts/notify-install-smoke-drift.mjs (review S2/T3:
-  # reuses scripts/lib/drift-issue.mjs's title-matching finder as its SECOND
-  # consumer instead of embedding a third gh-issue-upsert copy directly in
-  # this YAML). The notify step runs UNCONDITIONALLY (always()) because it
-  # also CLOSES the tracker once a run installs cleanly again -- the
-  # acceptance criterion this lane's first round missed.
-  #
-  # #5749: the gating "newest-in-range" lane above now resolves the same
-  # dist-tag, so this lane no longer tests a host the gate does not. It stays
-  # because it is the only WRITER of the drift tracker: a red scheduled
-  # `host-range-smoke` leg files no tracking issue (nothing in this workflow
-  # reads its result), while this lane files, refreshes and closes the one
-  # tracking issue and never reds the workflow. Folding the tracker into the gating lane is a separate
-  # change (its own permissions, notifier wiring and tests).
-  host-latest-smoke:
-    name: host latest nightly (advisory)
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    # refs #3123: bounds a hang against GitHub's 360-min default.
-    # Only 1 successful master run in the window; measured 40s; timeout = floor
-    # of 10 min.
-    timeout-minutes: 10
-    # #4077: read-only, so a dispatch on any ref runs the smoke. The tracking
-    # issue is written by `host-latest-notify` below, from these outcomes.
-    permissions:
-      contents: read
-    outputs:
-      version: ${{ steps.resolve.outputs.version }}
-      resolve: ${{ steps.resolve.outcome }}
-      install_ci: ${{ steps.install_ci.outcome }}
-      install_deps: ${{ steps.install_deps.outcome }}
-      grammars: ${{ steps.grammars.outcome }}
-      build_dist: ${{ steps.build_dist.outcome }}
-      pack: ${{ steps.pack.outcome }}
-      install_tarball: ${{ steps.install_tarball.outcome }}
-      selftest: ${{ steps.selftest.outcome }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: true
-          node-version: "22"
-
-      - name: Setup bun
-        shell: bash
-        run: npm install --global bun@latest
-
-      # Retried (review S3a): a registry 429/5xx here must not silently mark
-      # the nightly lane "clean" or blow up before it can even alert.
-      - name: Resolve @latest
-        id: resolve
-        continue-on-error: true
-        shell: bash
-        run: |
-          set -euo pipefail
-          VERSION="$(node scripts/npm-retry.mjs view @earendil-works/pi-coding-agent@latest version)"
-          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "::notice::nightly host lane resolved @earendil-works/pi-coding-agent@latest to $VERSION"
-
-      # T2 restructure (SonarCloud S6505/S8543 review, same shape as
-      # host-range-smoke above and the sibling lifecycle-smoke.yml:45-51):
-      # `npm ci --ignore-scripts` (deterministic, from the committed lock)
-      # THEN `npm install --no-save --ignore-scripts` of ONLY the target
-      # host, both retried (S3a). `prepare`'s real relevance is
-      # `download-grammars.js` (grammars/ ships in package.json `files[]`),
-      # handled by its own explicit step below -- never `build:dist`, which
-      # is self-contained and runs as its own step regardless.
-      - name: Install deps (ci, scripts off)
-        id: install_ci
-        continue-on-error: true
-        if: steps.resolve.outcome == 'success'
-        run: node scripts/npm-retry.mjs ci --ignore-scripts --no-audit --no-fund
-
-      - name: Pin devDependency to @latest (no-save, scripts off)
-        id: install_deps
-        continue-on-error: true
-        if: steps.install_ci.outcome == 'success'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          node scripts/npm-retry.mjs install --no-save --ignore-scripts --no-audit --no-fund \
-            "@earendil-works/pi-coding-agent@${{ steps.resolve.outputs.version }}"
-
-      - name: Download grammars (files[] contract, not build:dist's concern)
-        id: grammars
-        continue-on-error: true
-        if: steps.install_deps.outcome == 'success'
-        run: node scripts/download-grammars.js --core --dest grammars
-
-      - name: Build dist
-        id: build_dist
-        continue-on-error: true
-        if: steps.grammars.outcome == 'success'
-        run: npm run build:dist
-
-      - name: Pack the current repo
-        id: pack
-        continue-on-error: true
-        if: steps.build_dist.outcome == 'success'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          TARBALL="$(npm pack --silent | tail -1)"
-          echo "TARBALL=$PWD/$TARBALL" >> "$GITHUB_ENV"
-
-      - name: Install tarball into a clean project
-        id: install_tarball
-        continue-on-error: true
-        if: steps.pack.outcome == 'success'
-        shell: bash
-        run: |
-          set -euxo pipefail
-          mkdir -p "$RUNNER_TEMP/proj" && cd "$RUNNER_TEMP/proj"
-          npm init -y >/dev/null
-          # pi-lens-ignore: zizmor:adhoc-packages
-          node "$GITHUB_WORKSPACE/scripts/npm-retry.mjs" install "$TARBALL"
-
-      - name: Selftest under bun (strictest resolver)
-        id: selftest
-        continue-on-error: true
-        if: steps.install_tarball.outcome == 'success'
-        shell: bash
-        run: |
-          set -uxo pipefail
-          cd "$RUNNER_TEMP/proj"
-          SELFTEST="$(node -e 'console.log(require.resolve("pi-lens/scripts/install-selftest.mjs"))')"
-          bun "$SELFTEST" --allow-soft
-
-  # The only writer (#4077). It runs on the schedule and on master (a branch
-  # dispatch keeps the smoke above and writes nothing), and it keeps the old
-  # step's `always()`: the notifier also CLOSES the tracker on a clean run.
-  # `result != 'skipped'` keeps it off the push and pull_request events that
-  # skip the smoke job.
-  host-latest-notify:
-    name: host latest notify (advisory)
-    needs: host-latest-smoke
-    if: always() && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') && needs.host-latest-smoke.result != 'skipped'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-      issues: write # file/refresh/close the drift tracking issue
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          persist-credentials: false
-
-      - name: Setup Node
-        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          package-manager-cache: false
-          node-version: "22"
-
-      # Runs every time (always()), success or failure: on drift it files or
-      # refreshes the tracker; on a clean run it CLOSES an existing tracker
-      # (#2613 acceptance: "closed when green again"). See
-      # scripts/notify-install-smoke-drift.mjs for the outcome-table ->
-      # report mapping and scripts/lib/install-smoke-drift.mjs for the pure
-      # body-building logic (tested in tests/scripts/).
-      - name: Notify install drift (file/refresh on failure, close on green)
-        # Tracker maintenance must not mask the advisory smoke lane's own
-        # verdict; the notifier's gh failure is non-gating at this step.
-        continue-on-error: true
-        shell: bash
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-          RESOLVED_VERSION: ${{ needs.host-latest-smoke.outputs.version }}
-          RESOLVE_OUTCOME: ${{ needs.host-latest-smoke.outputs.resolve }}
-          INSTALL_CI_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_ci }}
-          INSTALL_DEPS_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_deps }}
-          GRAMMARS_OUTCOME: ${{ needs.host-latest-smoke.outputs.grammars }}
-          BUILD_DIST_OUTCOME: ${{ needs.host-latest-smoke.outputs.build_dist }}
-          PACK_OUTCOME: ${{ needs.host-latest-smoke.outputs.pack }}
-          INSTALL_TARBALL_OUTCOME: ${{ needs.host-latest-smoke.outputs.install_tarball }}
-          SELFTEST_OUTCOME: ${{ needs.host-latest-smoke.outputs.selftest }}
-        run: node scripts/notify-install-smoke-drift.mjs

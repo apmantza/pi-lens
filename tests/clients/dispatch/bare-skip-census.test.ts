@@ -38,6 +38,9 @@ import { TREE_WALK_TIMEOUT_MS } from "../../support/test-timeout-scale.js";
 import { RUNNER_SKIP_REASONS } from "../../../clients/dispatch/types.js";
 import {
 	auditRegistry,
+	type Entries,
+	entriesOf,
+	literalOf,
 	listSourceFiles,
 	readWalkedFile,
 	relativePosix,
@@ -49,6 +52,7 @@ const SKIP_FAULTS: readonly string[] = [
 	"did-not-run",
 	"rejected-invocation",
 	"report-missing",
+	"report-unreadable",
 ];
 const NON_SKIP: readonly string[] = ["succeeded", "failed", "deferred"];
 
@@ -56,26 +60,6 @@ interface Hit {
 	/** 0-based line of the `status` entry (or of the literal's first line). */
 	lineIndex: number;
 	why: string;
-}
-
-/** The string a literal node spells, or undefined when it is not a plain one. */
-function literalOf(node: SgNode | null): string | undefined {
-	if (!node) return undefined;
-	switch (node.kind()) {
-		case "string":
-			return node.text().slice(1, -1);
-		case "template_string":
-			return node.text().includes("${") ? undefined : node.text().slice(1, -1);
-		case "as_expression":
-		case "parenthesized_expression":
-		case "satisfies_expression":
-			return literalOf(
-				node.children()[node.kind() === "parenthesized_expression" ? 1 : 0] ??
-					null,
-			);
-		default:
-			return undefined;
-	}
 }
 
 /** Every literal a status expression can spell, or undefined when any arm is not a literal. */
@@ -91,46 +75,6 @@ function statusArms(node: SgNode | null): string[] | undefined {
 	}
 	const literal = literalOf(node);
 	return literal === undefined ? undefined : [literal];
-}
-
-interface Entries {
-	values: Map<string, SgNode | null>;
-	unresolvedKeys: number;
-	spreads: number;
-}
-
-function entriesOf(obj: SgNode): Entries {
-	const entries: Entries = {
-		values: new Map(),
-		unresolvedKeys: 0,
-		spreads: 0,
-	};
-	for (const child of obj.children()) {
-		switch (child.kind()) {
-			case "spread_element":
-				entries.spreads += 1;
-				break;
-			case "shorthand_property_identifier":
-				entries.values.set(child.text(), null);
-				break;
-			case "pair": {
-				const key = child.field("key");
-				const name = key
-					? key.kind() === "computed_property_name"
-						? literalOf(key.children()[1] ?? null)
-						: key.kind() === "string"
-							? literalOf(key)
-							: key.text()
-					: undefined;
-				if (name === undefined) entries.unresolvedKeys += 1;
-				else entries.values.set(name, child.field("value"));
-				break;
-			}
-			default:
-				break;
-		}
-	}
-	return entries;
 }
 
 function statesReason(entries: Entries): boolean {
@@ -179,13 +123,16 @@ const ROOT = path.join(REPO, "clients", "dispatch");
 
 /**
  * The named remainder of #5258, by `stableOccurrenceKey` (`~n` is the nth
- * occurrence of an identical line under one symbol). 40 keys: 34 bare
+ * occurrence of an identical line under one symbol). 41 keys: 34 bare
  * `RunnerResult` skip returns (the remainder), 4 tree-sitter log rows
- * (`TS_LOG`) and the 2 constructors (`CTOR`), which are not skips. Each group stays bare for
+ * (`TS_LOG`), the 2 constructors (`CTOR`) and the verdict copy (`COPY`), which
+ * are not skips. Each group stays bare for
  * one reason: the reason it needs is a verdict decision of its own
  * (`reachedNoVerdict`: a bare skip reads no verdict, and a stated reason can
  * flip that), not a tool-absent or config-absent cause.
  */
+const COPY =
+	"withVerdictFields copies a verdict's own status, findings and semantic beside added fields (#6205); it never states a new status";
 const DROPPED =
 	"collect-later run dropped by a session reset: no tool was missing; its reason is a session-lifecycle decision";
 const COOLDOWN =
@@ -238,9 +185,9 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/ast-grep-napi.ts#astGrepNapiRunner:564bfb9e~9":
 		ASTGREP,
 	"clients/dispatch/runners/dotnet-build.ts#dotnetBuildRunner:564bfb9e": DOTNET,
-	"clients/dispatch/runners/helm-lint.ts#MAX_HELM_LINT_OUTPUT_BYTES:ebaa0dd5":
+	"clients/dispatch/runners/helm-lint.ts#MAX_HELM_LINT_OUTPUT_BYTES:5b8f1505":
 		SHARED,
-	"clients/dispatch/runners/helm-render.ts#MAX_RENDER_OUTPUT_BYTES:ebaa0dd5":
+	"clients/dispatch/runners/helm-render.ts#MAX_RENDER_OUTPUT_BYTES:5b8f1505":
 		SHARED,
 	"clients/dispatch/runners/javac.ts#javacRunner:564bfb9e": JAVAC,
 	"clients/dispatch/runners/lsp.ts#lspRunner:564bfb9e": LSP,
@@ -250,7 +197,7 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~4": LSP,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~5": LSP,
+	"clients/dispatch/runners/lsp.ts#lspRunner:78dee09f": LSP,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:564bfb9e":
 		PS,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e": CLIPPY,
@@ -269,6 +216,7 @@ const EXEMPT: Record<string, string> = {
 		TRIVY,
 	"clients/dispatch/types.ts#faultSkip:9a01c98c": CTOR,
 	"clients/dispatch/types.ts#skipped:9a01c98c": CTOR,
+	"clients/dispatch/types.ts#withVerdictFields:9a01c98c": COPY,
 };
 
 function liveHits(): Array<{ key: string; detail: string }> {

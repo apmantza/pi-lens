@@ -175,6 +175,13 @@ for each of these:
   exact `name@x.y.z`.
 - **floating-direct**: a direct dependency that runs a script is on a range
   (`@ast-grep/cli` is pinned exactly for this reason).
+- **bun-trust-missing** / **bun-trust-unapproved**: `trustedDependencies`
+  does not list exactly the package names `allowScripts` approves (#6187).
+- **bun-trust-absent**: `package.json` has no `trustedDependencies`. Without
+  it Bun runs its default trusted list (`bun pm default-trusted`), so the field
+  is required, as `[]` when nothing is approved.
+- **bun-trust-mixed**: a package is approved for one version and skipped for
+  another. Bun trusts by name, so decide every version of it the same way.
 
 To review a change: read the package's script (`npm view <name>@<version> scripts`),
 then write `"name@x.y.z": true` to let it run or `false` to skip it. Skip only
@@ -186,8 +193,21 @@ Dependabot bump of a script-bearing package needs that maintainer commit.
 A consumer's own `allowScripts` is read from the install root, never from an
 installed dependency. pi's generated root declares none, so under
 `--strict-allow-scripts` an install of `pi-lens` there fails closed on
-`@ast-grep/cli`; the `npm-strict` job in `install-smoke.yml` pins that and the
+`@ast-grep/cli`; the `npm-strict` job in `install-cells.yml` pins that and the
 approved-root install.
+
+Bun never reads `allowScripts`: it runs a dependency's script only when the
+install root lists the name in `trustedDependencies`. A git install
+(`pi install git:github.com/apmantza/pi-lens` with Pi's `npmCommand` set to
+Bun) makes this checkout the root, so `trustedDependencies` names exactly the
+approved packages, and an approval change edits both fields in the same PR.
+pnpm 11 and 12 read only `allowBuilds` in the root's `pnpm-workspace.yaml` (they
+ignore a package.json `pnpm.onlyBuiltDependencies`) and block every other
+script, so that map holds the same names and moves in the same PR
+(**pnpm-builds-missing** / **pnpm-builds-unapproved**). The `git-install` job in
+`install-smoke.yml` runs a Bun and a pnpm git install of the head and fails if
+the package manager reports a blocked script or the ast-grep binary is the
+placeholder.
 
 ## How the codebase is organized
 

@@ -150,15 +150,38 @@ jobs:
           fi
           echo "Compiled entry loads OK"
 
+  # #6193: the strict install cells (install-cells.yml: git install under
+  # npm, Bun and pnpm ending in pi loading the clone, and npm's strict script
+  # policy on the packed tarball) on the commit this run tags or publishes.
+  # 4.6.2 published while a `git:` install of it failed under Bun and pnpm:
+  # the cells ran in install-smoke.yml, whose push trigger is path-filtered,
+  # and nothing tied the release to them. Here they run whatever the commit
+  # touches, and `release` and `publish-npm` need their success. A manual
+  # dispatch runs them even when nothing is released, so a branch dispatch
+  # shows them on that branch's head.
+  install-cells:
+    needs: prepare
+    if: >-
+      needs.prepare.outputs.should_publish == 'true' ||
+      github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: read
+    uses: ./.github/workflows/install-cells.yml
+    with:
+      ref: ${{ needs.prepare.outputs.publish_ref }}
+
   release:
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. This job only
     # runs when should_release is true; measured 28s on the last actual release
     # run (34530690014, 2026-09-10) -- timeout = floor of 10 min.
     timeout-minutes: 10
-    needs: prepare
+    # #6193: the tag and the GitHub release wait for the install cells, so a
+    # commit whose install fails is never tagged (a tag cannot be reused).
+    needs: [prepare, install-cells]
     if: >-
       needs.prepare.outputs.should_release == 'true' &&
+      needs.install-cells.result == 'success' &&
       (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
     permissions:
       contents: write
@@ -186,9 +209,14 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ needs.prepare.outputs.tag }}
+          # #6209: without --target gh tags the default branch's tip, not the
+          # commit the install cells judged. This job runs only when
+          # should_release is true, where publish_ref is this run's own sha.
+          PUBLISH_REF: ${{ needs.prepare.outputs.publish_ref }}
         run: >
           gh release create "$TAG" --title "$TAG"
           --notes-file "$RUNNER_TEMP/release-notes.md"
+          --target "$PUBLISH_REF"
 
       - name: Append contributor thanks
         env:
@@ -204,17 +232,28 @@ jobs:
     # runs when should_publish is true; measured 47s on the last successful
     # publish run (34533001889, 2026-09-10) -- timeout = floor of 10 min.
     timeout-minutes: 10
-    needs: [prepare, release]
+    needs: [prepare, install-cells, release]
     # Runs after a real release (release job succeeded) or on a manual
     # `republish` (release job skipped because the tag already exists).
     # #4053: only master (or a schedule) may publish, so a `republish`
     # dispatched from a TAG ref (`--ref vX.Y.Z`) is now skipped. Dispatch it
     # from master: `publish_ref` still checks out the existing tag's tree.
+    # #6184: fail closed. `!cancelled()` suppresses the implicit success()
+    # over needs, and prepare's outputs survive a late failure, so require
+    # prepare's result explicitly; admit a skipped release only on the
+    # republish dispatch, never on a push (run 49504466749 published v4.6.2
+    # after prepare failed, with no tag and no GitHub release). #6193: the
+    # same holds for the install cells, which run on a republish too.
     if: >-
       ${{ !cancelled()
+          && needs.prepare.result == 'success'
+          && needs.install-cells.result == 'success'
           && needs.prepare.outputs.should_publish == 'true'
           && (github.event_name == 'schedule' || github.ref == 'refs/heads/master')
-          && (needs.release.result == 'success' || needs.release.result == 'skipped') }}
+          && (needs.release.result == 'success'
+              || (needs.release.result == 'skipped'
+                  && github.event_name == 'workflow_dispatch'
+                  && github.event.inputs.republish == 'true')) }}
     permissions:
       contents: read
       # Required for OIDC trusted publishing: npm exchanges this job's GitHub

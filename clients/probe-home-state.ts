@@ -52,6 +52,7 @@
  * real spawned `node` children, including the VITEST-set-but-unpinned case.
  */
 
+import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { isWithinIdentity, normalizeFilePath } from "./path-utils.js";
@@ -78,6 +79,11 @@ export interface ProbeHomeRedirectEvent {
 	probeHome: string;
 }
 
+export interface ProbeHomeIgnoreFileFailure {
+	probeHome: string;
+	code: string;
+}
+
 export interface ProbeHomeResolution {
 	/**
 	 * The redirected probe home, or `undefined` when this process resolved to
@@ -88,6 +94,7 @@ export interface ProbeHomeResolution {
 	probeHome: string | undefined;
 	/** Set only when `probeHome` is set — the row the ledger folds at read time. */
 	event: ProbeHomeRedirectEvent | undefined;
+	ignoreFileFailure?: ProbeHomeIgnoreFileFailure;
 }
 
 /** The memoized resolution for this process, or `undefined` before first use. */
@@ -108,6 +115,13 @@ export function getProbeHomeRedirectEvent():
 	| ProbeHomeRedirectEvent
 	| undefined {
 	return getProbeHomeResolution()?.event;
+}
+
+/** A failure to create the probe home or its ignore file, other than an existing regular ignore file. */
+export function getProbeHomeIgnoreFileFailure():
+	| ProbeHomeIgnoreFileFailure
+	| undefined {
+	return getProbeHomeResolution()?.ignoreFileFailure;
 }
 
 /**
@@ -217,11 +231,35 @@ function resolveProbeHomeDir(): string | undefined {
 	if (memo.resolution) return memo.resolution.probeHome;
 	const cwd = process.cwd();
 	const probeHome = computeProbeHomeDir(cwd);
+	let ignoreFileFailure: ProbeHomeIgnoreFileFailure | undefined;
+	if (probeHome) {
+		try {
+			fs.mkdirSync(probeHome, { recursive: true });
+			fs.writeFileSync(path.join(probeHome, ".gitignore"), "*\n", {
+				flag: "wx",
+			});
+		} catch (failure) {
+			// none: the memo carries this failure to the read-time degradation fold.
+			const code = (failure as NodeJS.ErrnoException).code ?? "UNKNOWN";
+			if (code !== "EEXIST" || !isIgnoreFile(probeHome))
+				ignoreFileFailure = { probeHome, code };
+		}
+	}
 	memo.resolution = {
 		probeHome,
 		event: probeHome ? { probeHome } : undefined,
+		...(ignoreFileFailure ? { ignoreFileFailure } : {}),
 	};
 	return probeHome;
+}
+
+function isIgnoreFile(probeHome: string): boolean {
+	try {
+		return fs.statSync(path.join(probeHome, ".gitignore")).isFile();
+	} catch {
+		// none: the caller records the original create failure when this check fails.
+	}
+	return false;
 }
 
 /**

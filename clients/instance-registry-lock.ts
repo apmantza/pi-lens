@@ -202,12 +202,13 @@ export async function withInstanceRegistryLock<T>(
 export function withInstanceRegistryLockSync<T>(
 	target: string,
 	op: () => T,
+	deadlineAt = Date.now() + LOCK_WAIT_MS,
 ): T | undefined {
 	if (ownAsyncHolds().count > 0) {
 		recordOwnHold(target);
 		return undefined;
 	}
-	const deadline = Date.now() + LOCK_WAIT_MS;
+	const deadline = deadlineAt;
 	while (Date.now() <= deadline) {
 		const hold = tryAcquire(target);
 		if (hold === "failed") return undefined;

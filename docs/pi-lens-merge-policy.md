@@ -1,7 +1,7 @@
 # pi-lens merge policy — role contract
 
 Run the review → verify → merge policy over one or more open PRs: landing a
-PR, babysitting the merge queue, processing a review backlog. It encodes the
+PR or processing a review backlog. It encodes the
 standing quality gates so any session applies the same discipline.
 
 > Source of truth for every rule below is `AGENTS.md` ("Orchestration and
@@ -110,46 +110,12 @@ fence at 20 lines (#5003).
    `.claude/worktrees/agent-*`, and on 2026-09-06 twenty-one merged trees
    were still standing at the regroup.
 
-## Merge queue (once the maintainer enables it, #3754)
+## Required check (#5505)
 
-The repository merges through GitHub's merge queue after the maintainer applies
-the settings in `docs/merge-queue-rollout.md`. Until then every rule above is
-unchanged. With the queue on:
-
-- **Enqueue, do not merge.** `gh pr merge <N> --merge` (add `--auto` while
-  checks are still pending) enqueues the PR: `gh` routes through the queue when
-  the base branch requires one, and a direct merge is refused (step 5). The queue tests the PR merged onto the
-  LATEST master in a `gh-readonly-queue/master/pr-<N>-<sha>` ref via a
-  `merge_group` run of `ci.yml` and `lint.yml`, then merges it with a merge
-  commit.
-- **In the queue is a state, not absent and not done.** `ci-verdict <pr>` on a
-  queued PR with a green head exits 3, kind `in-queue`, naming the queue state
-  and position (`--wait` keeps waiting). A PR that was ejected after a FAILED
-  queue run exits 1, kind `failed`, reason `merge queue run failed and ejected
-  the PR`, with the failing job, step and test lines read from the
-  `merge_group` run. Treat that exactly as a red PR run: fix, push, enqueue
-  again. A failure from before the head's last push is an earlier head's and is
-  ignored. The queue read is one GraphQL call each time a poll finds the head's
-  own checks green (a red or still-running head costs none); an in-queue PR
-  stays pending, so under `--wait` the queue is re-read once per poll until it
-  merges or ejects. Without a queue on master it is the only extra call.
-- **Retire update-branch and BEHIND.** The queue tests against the latest
-  master itself, so `gh pr update-branch`, "not up to date" retries, and the
-  `gh run rerun` replays-the-old-merge-commit workaround are moot. Worse, any
-  push to a queued PR re-runs every check and EJECTS it;
-  ci-verdict's update-branch hint reads "do not update-branch" when master has a
-  queue. The pre-queue rules for retargeting (push to re-arm CI) still apply to
-  the PR's own `pull_request` run.
-- **What still gates enqueueing.** The PR's own head must still be green:
-  the same exit-0 merge gate as step 4, then enqueue. The `merge_group` run
-  re-checks the same required checks on the merge commit; a check that is
-  required but never reports there (a workflow without a `merge_group`
-  trigger) stalls the queue, which `tests/config/merge-queue-workflows.test.ts`
-  pins.
-- **No competing merge lane.** The `train:approved` lane that merged through
-  the REST merge API was retired (#3837); every merge now goes through
-  `gh pr merge` (auto-merge or direct), which the queue intercepts when the
-  base branch requires one.
+Land one PR at a time on the checked head. Follow `docs/ci.md` for the
+`CI gate` rollout. A cancelled macOS install leg fails the gate. If GitHub
+had no hosted runner, rerun once. If capacity blocks the same head again,
+only the maintainer can authorize an admin merge pinned to that head.
 
 ## Queue ordering
 
@@ -322,7 +288,7 @@ operator's private notes, so a different orchestrator can run the same train.
   | a field on a durable or shared record (cache entry, diagnostic, ledger row) | old-record parse proof, cache schema version, and every test that deep-equals or snapshots the record — #2783 r1/r3 |
   | a test that spawns a real child (LSP fake server, tool smoke, installer) | the lane admission (header + `vitest.config.ts` project + coverage baseline) and `tests/config/` — #2783 r5 |
   | a new fixture under `tests/fixtures/` | the fixture-contract sweeps for that directory (style-preserving, population guards) — #2782 r2 |
-  | a change that touches identifier uses of a glossary-retired synonym | run `tests/config/glossary-synonym-sweep.test.ts` on the head AND on the merge with `origin/master`, then re-pin in the PR from the sweep's own `UNPINNED`/`STALE` output — #3279, #3283, #3284, #3288 |
+  | a change that touches identifier uses of a glossary-retired synonym | run `tests/config/glossary-synonym-sweep.test.ts` on the head AND on the merge with `origin/master`, then raise the ceiling in the PR from the sweep's own output; a removed use needs no edit (#6207) — #3279, #3283, #3284, #3288 |
   | a new `vi.mock` or `vi.doMock` in a test file | run `tests/config/vi-mock-export-sweep.test.ts`; whole-module mocks of a production module must spread `importOriginal` — PR #3268's CI red, fixed by trailing commit `621d61c5c` |
   | a changelog fragment | front matter `section: <Section>` plus `audience: user` or `audience: internal` and exactly one top-level entry; a `user` entry also has `area: <id>` and the one shape `- **Headline sentence.** Body. (refs #N)` (limits in `.changelog/README.md`), never `CHANGELOG.md`, validated by `node scripts/check-changelog-fragments.mjs` — PR #3268 r1 shipped `category:` and a paragraph |
   | a PR body | the header gate: `## Summary`, `## Notes for the reviewer`, `## Change outline`, plus Tests / Class sweep / Fold check / Observability, inside the caps; run `node scripts/check-pr-body.mjs --lint-local` before pushing — three PRs this week needed orchestrator body edits |
@@ -411,8 +377,8 @@ operator's private notes, so a different orchestrator can run the same train.
   reviewer with the PR number, the claims as the fixer stated them, and the
   attack angles that matter for THIS diff; ask for a verdict first.
 - **Round routing.** Fix rounds that only apply a reviewer-prescribed remedy
-  with quoted reds merge on green (CI read on the exact head, both required
-  checks, mergeable state). Rounds that add mechanism, touch session or
+  with quoted reds merge on green (CI read on the exact head, required PR
+  rollup, mergeable state). Rounds that add mechanism, touch session or
   lifecycle semantics, or rewrite a guard get a fresh verify. Classify the
   round by its worst finding, not its count: a round whose findings are all
   contract (body text, docstrings, a record added WITH its test, a test
@@ -484,7 +450,8 @@ operator's private notes, so a different orchestrator can run the same train.
     approval, `gh pr update-branch <pr>` when the failed merge's base is no
     longer master's head (a rerun replays the old merge commit, #3660). A job
     that failed with `couldn't find remote ref refs/pull/N/merge` on a MERGED
-    PR is reported as post-merge noise, exit 0, not a red lane.
+    PR is reported as post-merge noise, exit 0, not a red lane. So is a
+    `CI gate` that only such jobs turned red.
   - `--all` — one line per open PR (`#N <author> auto-merge=on|off head=<sha>
     gating=<state> [first-failure=<check>]`) for status reports; it always
     exits 0.
@@ -653,7 +620,14 @@ operator's private notes, so a different orchestrator can run the same train.
     guard is production for the train). A review of a diff that touches a
     ratchet baseline, a governance test, a shape scanner or a gate script names
     that change and judges whether it loosens the gate that judges the PR
-    (`docs/pi-lens-reviewer.md` "Standing probes", #5753).
+    (`docs/pi-lens-reviewer.md` "Standing probes", #5753). The review records
+    one `gateChanges` verdict per gate file, and only a loosening the
+    maintainer has not accepted blocks the land step (#6244): `neutral` and
+    `tightens` land without a maintainer step; `loosens` (a loosening the
+    reviewer cannot justify) blocks until the maintainer accepts it, and the
+    orchestrator then lands with `GATE_CHANGE_OK=<reason>`; `loosens-justified`
+    (the reviewer's judgment, with a non-empty reason in the note) lands with no
+    maintainer step. A missing row or an unknown verdict still refuses.
   - **Tier C — no reviewer agent:** docs, comments, rename-only, data files.
     Orchestrator read plus CI on the exact head.
   - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the

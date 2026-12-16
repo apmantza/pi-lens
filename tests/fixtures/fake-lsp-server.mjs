@@ -308,6 +308,74 @@ function pushThenRefresh(uri, version) {
 	}, 40).unref?.();
 }
 
+// #6094: rust-analyzer's flycheck shape. `FAKE_LSP_PROGRESS_CHECK=1` makes
+// every didOpen/didChange announce `$/progress` begin for `fake-check/0`
+// (only when the client advertised `window.workDoneProgress`, as measured:
+// rust-analyzer sends it only then), answer pulls at once (pair with
+// `FAKE_LSP_RESPOND_PULL_WITH=empty`), then after
+// `FAKE_LSP_PROGRESS_PUBLISH_MS` (default 1200) publish the check's result —
+// one FAKE6094 finding when `FAKE_LSP_PROGRESS_DIRTY=1`, an empty set
+// otherwise — and end the progress token ~5 ms later.
+const PROGRESS_CHECK = process.env.FAKE_LSP_PROGRESS_CHECK === "1";
+const PROGRESS_PUBLISH_MS = Number(
+	process.env.FAKE_LSP_PROGRESS_PUBLISH_MS ?? "1200",
+);
+const PROGRESS_DIRTY = process.env.FAKE_LSP_PROGRESS_DIRTY === "1";
+// #6094 round 3: the warm rust-analyzer order — the pull answers empty
+// before flycheck even begins (~0.3 s after the save). Begin delay after
+// the change; the publish follows the begin by FAKE_LSP_PROGRESS_PUBLISH_MS.
+const PROGRESS_BEGIN_MS = Number(
+	process.env.FAKE_LSP_PROGRESS_BEGIN_MS ?? "0",
+);
+let clientWorkDoneProgress = false;
+function progressCheck(uri, version) {
+	if (!PROGRESS_CHECK || !clientWorkDoneProgress) return;
+	const begin = () =>
+		send({
+			jsonrpc: "2.0",
+			method: "$/progress",
+			params: {
+				token: "fake-check/0",
+				value: { kind: "begin", title: "fake check" },
+			},
+		});
+	if (PROGRESS_BEGIN_MS > 0) setTimeout(begin, PROGRESS_BEGIN_MS).unref?.();
+	else begin();
+	setTimeout(() => {
+		send({
+			jsonrpc: "2.0",
+			method: "textDocument/publishDiagnostics",
+			params: {
+				uri,
+				...(Number.isInteger(version) ? { version } : {}),
+				diagnostics: PROGRESS_DIRTY
+					? [
+							{
+								severity: 1,
+								source: "rustc",
+								code: "FAKE6094",
+								message: "borrow of moved value: `s` (fake flycheck)",
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 5 },
+								},
+							},
+						]
+					: [],
+			},
+		});
+		setTimeout(
+			() =>
+				send({
+					jsonrpc: "2.0",
+					method: "$/progress",
+					params: { token: "fake-check/0", value: { kind: "end" } },
+				}),
+			5,
+		).unref?.();
+	}, PROGRESS_BEGIN_MS + PROGRESS_PUBLISH_MS).unref?.();
+}
+
 // #3310: an ASYNCHRONOUSLY INDEXING push server's publish sequence, measured
 // against the real intelephense 1.18.5 (see docs/lsp-capability-matrix.md's
 // `first-publish` column): it answers `didOpen` with an EMPTY set while its
@@ -1184,11 +1252,11 @@ function cancelPullAfterLoading() {
 // and `superseded` (empty, one version old) publish; `ready`, `warning`,
 // `loading` and `failed` send `experimental/serverStatus`. `pulls` answers the
 // pulls in order, the last entry repeating: `empty`, `finding`, `unchanged`,
-// `fail`. Words joined with `+` add to one reply: a status event goes out just
-// before it, `related` reports the first pulled document as `unchanged` and
-// `related-empty` as a full report with no finding, and `after<ms>` holds the
-// reply, so a request the server got before a notice is answered after it. The
-// step `refresh` sends `workspace/diagnostic/refresh`.
+// `fail`. A `+` joins modifiers: `new` distinguishes PUB2 from PUB1, a status
+// or `refresh` goes out just before the reply. `related` reports the first pulled
+// document as `unchanged` and `related-empty` as a full report with no finding.
+// `after<ms>` holds the reply across a notice. The step `refresh` sends
+// `workspace/diagnostic/refresh`.
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
@@ -1199,8 +1267,12 @@ const WIRE_FINDING = {
 	message: "scripted finding",
 	range: { start: { line: 0, character: 0 }, end: { line: 0, character: 1 } },
 };
-/** True when `event` is a status notice, which this sends. */
-function sendWireStatus(event) {
+/** These signals can accompany a particular reply or run on a timer. */
+function sendWireSignal(event) {
+	if (event === "refresh") {
+		send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
+		return true;
+	}
 	if (!["ready", "warning", "loading", "failed"].includes(event)) return false;
 	send({
 		jsonrpc: "2.0",
@@ -1215,11 +1287,7 @@ function sendWireStatus(event) {
 function playWireSteps(steps, uri, version) {
 	for (const [ms, event] of steps ?? []) {
 		setTimeout(() => {
-			if (sendWireStatus(event)) return;
-			if (event === "refresh") {
-				send({ jsonrpc: "2.0", id: OPEN_REFRESH_ID, method: "workspace/diagnostic/refresh" });
-				return;
-			}
+			if (sendWireSignal(event)) return;
 			send({
 				jsonrpc: "2.0",
 				method: "textDocument/publishDiagnostics",
@@ -1247,7 +1315,7 @@ function answerScriptedPull(id, uri) {
 	return true;
 }
 function replyToScriptedPull(id, uri, answer, first) {
-	const words = answer.split("+").filter((word) => !sendWireStatus(word));
+	const words = answer.split("+").filter((word) => !sendWireSignal(word));
 	if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
@@ -1256,10 +1324,11 @@ function replyToScriptedPull(id, uri, answer, first) {
 		const related = words.includes("related")
 			? unchanged
 			: words.includes("related-empty") && full([]);
+		const finding = words.includes("new")
+			? { ...WIRE_FINDING, code: "PUB2", message: "replacement finding" }
+			: WIRE_FINDING;
 		const result = {
-			...(words.includes("unchanged")
-				? unchanged
-				: full(words.includes("finding") ? [WIRE_FINDING] : [])),
+			...(words.includes("unchanged") ? unchanged : full(words.includes("finding") ? [finding] : [])),
 			...(related && uri !== firstPulledUri && { relatedDocuments: { [firstPulledUri]: related } }),
 		};
 		send({ jsonrpc: "2.0", id, result });
@@ -1303,6 +1372,7 @@ function registerPull() {
 					registerOptions: {
 						interFileDependencies: false,
 						workspaceDiagnostics: false,
+						...(process.env.FAKE_LSP_PULL_IDENTIFIER && { identifier: process.env.FAKE_LSP_PULL_IDENTIFIER }),
 					},
 				},
 			],
@@ -1472,6 +1542,8 @@ function handle(raw) {
 		const clientCapabilities = data.params?.capabilities;
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
+		clientWorkDoneProgress =
+			clientCapabilities?.window?.workDoneProgress === true;
 		clientDeclaresPull =
 			typeof clientCapabilities?.textDocument?.diagnostic === "object" &&
 			clientCapabilities.textDocument.diagnostic !== null;
@@ -1565,7 +1637,13 @@ function handle(raw) {
 			id: data.id,
 			result: {
 				capabilities: {
-					textDocumentSync: {
+					// #6173: `FAKE_LSP_SYNC_BARE_NUMBER=1` advertises the legacy bare
+					// number shape (`textDocumentSync: 1`, fallow-lsp's), which cannot
+					// express save options at all.
+					textDocumentSync:
+						process.env.FAKE_LSP_SYNC_BARE_NUMBER === "1"
+							? 1
+							: {
 						openClose: true,
 						// #1669 review F5: only advertise a non-default sync kind when
 						// asked, so the bulk of the integration tests stay on Full — the
@@ -1868,6 +1946,10 @@ function handle(raw) {
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.version,
 		);
+		progressCheck(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
 		publishSequenceFor(data.params?.textDocument?.uri);
 		replayTraceFor(
 			data.params?.textDocument?.uri,
@@ -1959,6 +2041,10 @@ function handle(raw) {
 		if (slowMarker && typeof text === "string" && text.includes(slowMarker))
 			burnCpu(Number(process.env.FAKE_LSP_SLOW_CHANGE_MS ?? "400"));
 		pushThenRefresh(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version,
+		);
+		progressCheck(
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.version,
 		);

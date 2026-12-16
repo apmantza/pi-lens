@@ -2,6 +2,7 @@
 
 import type { ConfigDiagnosticCode } from "./config-diagnostic-codes.js";
 import { createHash } from "node:crypto";
+import { getInvalidEnvKnobs } from "./env-utils.js";
 import { logExtension } from "./extension-log.js";
 import {
 	DEGRADATION_ENTRIES_PER_KIND,
@@ -34,7 +35,10 @@ import {
 // `getGlobalPiLensLogDir()`'s probe-home-redirect event is therefore written
 // into `probe-home-state.ts` and read back here instead. See that module's doc
 // comment for the full account.
-import { getProbeHomeRedirectEvent } from "./probe-home-state.js";
+import {
+	getProbeHomeIgnoreFileFailure,
+	getProbeHomeRedirectEvent,
+} from "./probe-home-state.js";
 // #4689: path-utils is a dependency leaf below this module, so its identity
 // fallback tally is pulled here at read time, like the sinks above.
 import {
@@ -528,6 +532,20 @@ export type DegradationKind =
 	 */
 	| "dispatch-non-absolute-baseline-path"
 	/**
+	 * `env-knob-invalid`: #6166: a `PI_LENS_*` numeric knob was set to a value its
+	 * reader refused (`nonNegativeIntEnv` / `positiveIntEnv` in
+	 * `clients/env-utils.ts`: text that is not a whole number with an optional
+	 * `ms` (`10s`, `2e5`, `12.5`, `-5`, a blank), or a zero where zero means
+	 * "invalid"), so the knob runs on its default and the user is told.
+	 * Same read-time fold as `path-identity-fallback`: env-utils is a
+	 * dependency leaf of the loggers this module writes through, so
+	 * `getDegradationSummary()` PULLS its tally. One entry per knob; subject is
+	 * the variable name, reason the refused text and the rule it broke. The
+	 * tally is process-lifetime (see `_resetInvalidEnvKnobsForTests`), so
+	 * `resetDegradationLedger` does not clear it.
+	 */
+	| "env-knob-invalid"
+	/**
 	 * `extension-ctx-stale`: A session event reached a pi-lens handler on a ctx the SDK had already
 	 * invalidated by a session replacement or reload, so the handler was
 	 * skipped (#1925). Subject is the EVENT NAME, so the ledger still answers
@@ -801,8 +819,10 @@ export type DegradationKind =
 	 * `inline-blocker-freshness-unknown`: #5932: an inline-blocker record was
 	 * kept as a blocker because pi-lens could not tell whether its file changed:
 	 * a stat failed with something other than a missing path (EACCES), or the
-	 * record carries no read stamp. Subject is the file's map key; once per file
-	 * per session, since every read of the store asks again.
+	 * record carries no read stamp. #5967 N4: the footer's rows for the file
+	 * are kept on the same stat failure (`reconcileStaleWidgetFiles`) and leave
+	 * the same record. Subject is the file's map key; once per file per
+	 * session, since every read of the store asks again.
 	 */
 	| "inline-blocker-freshness-unknown"
 	/**
@@ -865,6 +885,9 @@ export type DegradationKind =
 	| "installer-verification-inconclusive"
 	/** `installer-verification-output-truncated`: A managed-tool verification probe exceeded its retained output bound. */
 	| "installer-verification-output-truncated"
+	/** `instance-registry-child-removal-deferred`: #6081: quit retains child evidence for whole-host exit removal. Counted
+	 * per host; informational because the exit listener owns that cleanup. */
+	| "instance-registry-child-removal-deferred"
 	| "instance-registry-corrupt"
 	/**
 	 * `instance-registry-deregister-landed`: #3498: a removal queued by `deregisterInstance` (whole entry, at
@@ -893,10 +916,11 @@ export type DegradationKind =
 	| "instance-registry-deregister-root-failed"
 	/**
 	 * `instance-registry-exit-settle-timeout`: #5745: a process about to exit
-	 * explicitly (the MCP `fresh` worker) waited `settleRegistryWritesBeforeExit`'s
-	 * 2 s bound for its queued registry writes and gave up; its entry may outlive it.
+	 * explicitly waited for queued registry writes and gave up: the MCP worker
+	 * has a 2 s bound; pi quit shares its hook deadline (#6081). The entry may outlive it.
 	 */
 	| "instance-registry-exit-settle-timeout"
+
 	/**
 	 * `instance-registry-identity-fallback`: #3071: a registration-record write fell back to the process cwd because
 	 * the session's identity carried no `projectRoot` — `instance-registry.ts`
@@ -934,6 +958,9 @@ export type DegradationKind =
 	 * resolved lock target path.
 	 */
 	| "instance-registry-lock-timeout"
+	/** `instance-registry-quit-removal-deferred`: #6081: the exit listener exhausted the shared quit deadline or could
+	 * not prove row ownership; it kept the row for the next session. Once per host; a degraded cleanup. */
+	| "instance-registry-quit-removal-deferred"
 	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for
 	 * this process (or its entry was reaped) — `instance-registry.ts`
@@ -1005,6 +1032,14 @@ export type DegradationKind =
 	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
 	 */
 	| "late-auxiliary-held-dropped"
+	/**
+	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
+	 * cached diagnostics (the probe rejected). The pair stays pending for turn
+	 * end, so nothing is lost, but without this row a gate that could not read
+	 * the server and a pair with no answer yet looked alike. Once per file per
+	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
+	 */
+	| "late-primary-probe-failed"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
@@ -1888,6 +1923,14 @@ export type DegradationKind =
 	| "powershell-run-failed"
 	/** `pre-edit-capture-incomplete`: #4543: first-write capture exceeded its deadline or capacity (once/session). */
 	| "pre-edit-capture-incomplete"
+	/**
+	 * `probe-home-ignore-file-failed`: #6128: the probe home or its `.gitignore`
+	 * could not be created, other than an existing regular ignore file, so
+	 * redirected logs may appear in Git status. Same read-time fold as
+	 * `global-dir-probe-redirect`; subject is the probe home and the reason
+	 * names the error code.
+	 */
+	| "probe-home-ignore-file-failed"
 	/** `process-bridge-unavailable`: A mounted process bridge refused calls during a primary-session gap. */
 	| "process-bridge-unavailable"
 	/**
@@ -2098,9 +2141,9 @@ export type DegradationKind =
 	| "resource-sampler-scanner-escalated"
 	/**
 	 * `resource-sampler-tick-overlapped`: #2968: a `startSpawnUsageSampler` poll tick was SKIPPED because the
-	 * previous tick's process-table queries had not settled yet. Before the
+	 * previous tick's process-table query had not settled yet. Before the
 	 * in-flight guard the tick fired anyway, so on Windows — where one tick is
-	 * two `powershell.exe` CIM queries plus, past the query timeout, a
+	 * a `powershell.exe` CIM query plus, past the query timeout, a
 	 * `taskkill.exe` — every slow query stacked another set of children on the
 	 * host (the external report measured 234 of them). A skip means sampling
 	 * resolution was lost, which #1863's "a failed query must not read as an
@@ -2938,6 +2981,19 @@ export function incrementDegradationCount(record: DegradationRecord): boolean {
 }
 
 /**
+ * The row's `filePath` names a file only when the subject carries one. A
+ * composite `<file>\0<key>` subject is an IDENTITY, not a path: `realpath`
+ * refuses the NUL byte, the identity walk tallies a `path-identity-fallback`
+ * the filesystem never produced, and `pilens_health` then reports a fault (an
+ * unreadable ancestor or a cyclic link) that did not happen (#6005). The whole
+ * subject still rides in `metadata.subject`, so nothing is lost.
+ */
+function subjectFilePath(subject: string): string {
+	const separator = subject.indexOf("\0");
+	return separator === -1 ? subject : subject.slice(0, separator);
+}
+
+/**
  * Persist the accepted ledger mutation through the existing rotated NDJSON
  * latency stream. `logLatency` owns the timestamp, PID, serialization, secret
  * redaction, and write queue. The subject and kind were already bounded by the
@@ -2954,7 +3010,7 @@ function logDurableDegradation(
 	logLatency({
 		type: "phase",
 		phase: "degradation_ledger",
-		filePath: subject,
+		filePath: subjectFilePath(subject),
 		durationMs: 0,
 		metadata: {
 			...boundedMetadata,
@@ -3047,6 +3103,21 @@ export function getDegradationSummary(): DegradationGroup[] {
 				subject: truncateForLedger(row.code),
 				reason: truncateForLedger(
 					`${row.count} fallback(s) to an ancestor identity; first: ${row.firstPath}`,
+				),
+			})),
+		});
+	}
+	// #6166, the same read-time fold: see the `env-knob-invalid` doc comment.
+	const invalidKnobs = getInvalidEnvKnobs();
+	if (invalidKnobs.length > 0) {
+		summary.push({
+			kind: "env-knob-invalid",
+			count: invalidKnobs.length,
+			droppedCount: 0,
+			latestReasons: invalidKnobs.map((knob) => ({
+				subject: truncateForLedger(knob.name),
+				reason: truncateForLedger(
+					`"${knob.raw}" is not a ${knob.rule === "positive" ? "positive" : "non-negative"} whole number; the default applies`,
 				),
 			})),
 		});
@@ -3168,6 +3239,22 @@ export function getDegradationSummary(): DegradationGroup[] {
 			],
 		});
 	}
+	const ignoreFileFailure = getProbeHomeIgnoreFileFailure();
+	if (ignoreFileFailure) {
+		summary.push({
+			kind: "probe-home-ignore-file-failed",
+			count: 1,
+			droppedCount: 0,
+			latestReasons: [
+				{
+					subject: truncateForLedger(ignoreFileFailure.probeHome),
+					reason: truncateForLedger(
+						`could not create the probe home or its .gitignore (${ignoreFileFailure.code})`,
+					),
+				},
+			],
+		});
+	}
 	return summary;
 }
 
@@ -3227,6 +3314,7 @@ const INFORMATIONAL_DEGRADATION_KINDS: ReadonlySet<string> = new Set([
 	"data_dir_migrated",
 	// #3498: a queued registry removal that landed is the retry working; the
 	// `instance-registry-deregister-queued` beside it is the line that stands out.
+	"instance-registry-child-removal-deferred",
 	"instance-registry-deregister-landed",
 	// #3813: a part the cap cut was kept pending for the next turn, which is
 	// the cap and its re-offer working together; the agent's message carries

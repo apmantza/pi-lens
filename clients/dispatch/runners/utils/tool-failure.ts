@@ -6,12 +6,15 @@ import { incrementDegradationCount } from "../../../degradation-ledger.js";
 import { truncateForLedger } from "../../../ledger-bounds.js";
 import type { SpawnResult } from "../../../safe-spawn.js";
 import {
+	cleanResult,
 	type Diagnostic,
 	type DispatchContext,
 	faultResult,
 	faultSkip,
 	findingsResult,
+	hasEntries,
 	type RunnerResult,
+	type RunnerVerdict,
 } from "../../types.js";
 import {
 	type ClassifyRunOutcomeInput,
@@ -128,7 +131,7 @@ export function skipUnlessToolRan(
 	tool: string,
 	input: ClassifyRunOutcomeInput,
 	fields?: ToolFailureInput["fields"],
-): RunnerResult | null {
+): RunnerVerdict | null {
 	const outcome = classifyRunOutcome(input);
 	const kind = outcome.kind;
 	if (kind === "ran") return null;
@@ -161,7 +164,7 @@ export function skipUnlessToolRan(
 export function faultIfCutShort(
 	result: SpawnResult,
 	diagnostics: readonly Diagnostic[],
-): RunnerResult | null {
+): RunnerVerdict | null {
 	if (!processCutShort(result)) return null;
 	if (diagnostics.length === 0) return faultSkip("did-not-run");
 	const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
@@ -193,7 +196,11 @@ export function faultIfCutShort(
  * Exit 0 with zero parsed is deliberately NOT recorded, even with non-empty
  * output: that is the overwhelmingly common clean save. Linters print summary
  * banners, empty JSON arrays, and progress noise on a clean run, so a row per
- * clean save would drown the ledger and bury the real signal.
+ * clean save would drown the ledger and bury the real signal. The one
+ * exception is output that is no report of the tool (#5258, #6205: the
+ * reading's `not-a-report`): `finishParsedRun` records it beside the unchecked
+ * verdict it returns, and a runner whose tool prints a banner on a clean run
+ * declares the form that admits it, so a clean save still records nothing.
  *
  * FALSE NEGATIVES this rule accepts, stated plainly:
  *   - A tool that reports findings under exit 0. `swiftlint` is the live
@@ -236,6 +243,14 @@ export function recordParsedNothing(input: {
 	output: string;
 	/** How many diagnostics the parser extracted from `output`. */
 	parsedCount: number;
+	/**
+	 * The exit-0 case (#5258): the output is no report of this tool, so the
+	 * clean verdict is withheld (`finishParsedRun`). The one status-0 row, and
+	 * the one row for blank output (#6205 F13): a tool that always prints a
+	 * report and printed nothing reached no verdict, and that verdict owes its
+	 * record like any other.
+	 */
+	unreadable?: true;
 	fields?: ToolFailureInput["fields"];
 }): boolean {
 	const { tool, status, output, parsedCount } = input;
@@ -246,9 +261,9 @@ export function recordParsedNothing(input: {
 	// `output` keeps "the tool said nothing at all" with `runner-empty-result`
 	// rather than double-recording it here.
 	if (parsedCount > 0) return false;
-	if (!status) return false;
+	if (!status && !(status === 0 && input.unreadable)) return false;
 	const text = output ?? "";
-	if (!text.trim()) return false;
+	if (!text.trim() && !input.unreadable) return false;
 
 	const entries = Object.entries(input.fields ?? {}).filter(
 		([, value]) => value !== undefined && value !== "",
@@ -269,7 +284,353 @@ export function recordParsedNothing(input: {
 	return true;
 }
 
-export interface ParseToolRunOptions {
+/** Type-only brand of a {@link ReportReading}: an ES private name, so only this module builds one. */
+declare class OwnedReading {
+	// oxlint-disable-next-line no-unused-private-class-members -- a type-only brand: the private name is the nominal type, never read at runtime (#6205).
+	#owned: true;
+}
+
+/**
+ * What a run's output was, as this module reads it (#5258, #6205). Only
+ * {@link readReport} and {@link parseToolRun} build one (the brand refuses a
+ * literal, a spread copy and a direct cast); `finishParsedRun` judges a clean
+ * verdict from it, so a runner never states a reading itself.
+ *
+ * - `not-a-report`: nothing in the output is a report this tool prints (the
+ *   parser answered `null`), the report holds a record that misses a field its
+ *   parser declared required (#6216, {@link ReportSink.json}), or the tool
+ *   always prints a report and printed nothing.
+ * - `nothing`: a report that holds no entry at all, or blank output from a tool
+ *   that prints nothing on a clean run.
+ * - `entries`: a report that holds at least one finding, for this file or,
+ *   in a run over more than the target, for another file ({@link ReportSink}).
+ */
+export type ReportReading = OwnedReading & {
+	readonly kind: "not-a-report" | "nothing" | "entries";
+};
+
+function reading(kind: ReportReading["kind"]): ReportReading {
+	// SAFETY: the brand is type-only (nothing exists at runtime); this module
+	// is the one place a reading is minted, from the kinds it decided itself.
+	return { kind } as unknown as ReportReading;
+}
+
+/**
+ * A parser's answer for a report it read that holds no entry for this file
+ * (#6205). An empty list is never one: `[]`, `new Array()` or a loop that
+ * matched nothing do not compile as an answer, so a parser that read nothing
+ * cannot hand back a clean file by accident. Every reference outside this
+ * module is a registered row of the clean-exit census, with the check above it
+ * that proves the output is the tool's report.
+ */
+export const EMPTY_REPORT: unique symbol = Symbol("empty report");
+
+/**
+ * What a parser answers: the entries it read for this file, `EMPTY_REPORT`,
+ * or `null` for output that is no report of the tool.
+ */
+export type ReportAnswer<D> = readonly [D, ...D[]] | typeof EMPTY_REPORT | null;
+
+/**
+ * One entry a tool printed about another file, its fields as printed (#6205
+ * F32). The owner counts it only when it is a finding: `file` a non-empty
+ * path, `line` a positive integer and `message` non-empty text. An entry with
+ * less (an error that names no file, a wrapper's `{filepath, error}`) is no
+ * finding about any file, so it never turns a failing run into a clean one.
+ */
+export interface OtherFileFinding {
+	readonly file: unknown;
+	readonly line: unknown;
+	readonly message: unknown;
+}
+
+/**
+ * The kind of one field a tool prints (#6216): `string` is any string, blank
+ * included, and `text` a non-blank one: a field the tool's parser passed
+ * through blank is `string`, so one blank message never makes a real report
+ * unreadable (#6250 F2). `nonempty` is any string but an empty one: a field
+ * whose master check refused only `""` keeps a whitespace-only value, and an
+ * empty one still makes the report unreadable (#6250 r4). `number` is a finite
+ * number, `line` a positive integer, `unknown` any value that is present.
+ */
+type FieldKind =
+	| "string"
+	| "text"
+	| "nonempty"
+	| "number"
+	| "line"
+	| "boolean"
+	| "unknown";
+
+/**
+ * The shape of a tool's JSON report as its parser declares it (#6216): each
+ * record names its required fields and their kinds. `optional` admits an
+ * absent or null field, `nullable` a present one that may be null, `either`
+ * any one of its shapes. A field the shape does not name is not read.
+ */
+export type ReportShape =
+	| FieldKind
+	| { readonly list: ReportShape }
+	| { readonly map: ReportShape }
+	| { readonly fields: { readonly [field: string]: ReportShape } }
+	| { readonly optional: ReportShape }
+	| { readonly nullable: ReportShape }
+	| { readonly either: readonly ReportShape[] };
+
+type OptionalFields<F> = {
+	[K in keyof F]: F[K] extends { readonly optional: unknown } ? K : never;
+}[keyof F];
+
+/** The value a document of shape `S` holds once the owner has read it. */
+export type ShapedReport<S> = S extends "string" | "text" | "nonempty"
+	? string
+	: S extends "number" | "line"
+		? number
+		: S extends "boolean"
+			? boolean
+			: S extends "unknown"
+				? unknown
+				: S extends { readonly list: infer E }
+					? readonly ShapedReport<E>[]
+					: S extends { readonly map: infer E }
+						? { readonly [key: string]: ShapedReport<E> }
+						: S extends { readonly fields: infer F }
+							? {
+									readonly [
+										K in Exclude<keyof F, OptionalFields<F>>
+									]: ShapedReport<F[K]>;
+								} & {
+									readonly [K in OptionalFields<F>]?: F[K] extends {
+										readonly optional: infer E;
+									}
+										? ShapedReport<E> | null
+										: never;
+								}
+							: S extends { readonly nullable: infer E }
+								? ShapedReport<E> | null
+								: S extends { readonly either: readonly (infer E)[] }
+									? ShapedReport<E>
+									: never;
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether `value` is the container `shape` starts with (an array or an object). */
+function sameContainer(value: unknown, shape: ReportShape): boolean {
+	if (typeof shape === "string") return false;
+	if ("either" in shape)
+		return shape.either.some((branch) => sameContainer(value, branch));
+	if ("list" in shape) return Array.isArray(value);
+	if ("map" in shape || "fields" in shape) return isJsonObject(value);
+	return false;
+}
+
+function conforms(value: unknown, shape: ReportShape): boolean {
+	switch (shape) {
+		case "string":
+			return typeof value === "string";
+		case "text":
+			return typeof value === "string" && value.trim() !== "";
+		case "nonempty":
+			return typeof value === "string" && value !== "";
+		case "number":
+			return typeof value === "number" && Number.isFinite(value);
+		case "line":
+			return Number.isInteger(value) && Number(value) >= 1;
+		case "boolean":
+			return typeof value === "boolean";
+		case "unknown":
+			return value !== undefined;
+	}
+	if ("optional" in shape)
+		return (
+			value === undefined || value === null || conforms(value, shape.optional)
+		);
+	if ("nullable" in shape)
+		return value === null || conforms(value, shape.nullable);
+	if ("either" in shape)
+		return shape.either.some((branch) => conforms(value, branch));
+	if ("list" in shape)
+		return Array.isArray(value) && value.every((v) => conforms(v, shape.list));
+	if (!isJsonObject(value)) return false;
+	// Own fields only: `JSON.parse` builds plain objects, and an inherited
+	// member (`constructor`) is no field the tool printed.
+	const own = new Map(Object.entries(value));
+	if ("map" in shape)
+		return [...own.values()].every((v) => conforms(v, shape.map));
+	return Object.entries(shape.fields).every(([field, fieldShape]) =>
+		conforms(own.get(field), fieldShape),
+	);
+}
+
+/** What {@link OtherFileFinding} must carry to count (#6205 F32). */
+const OTHER_FILE_FINDING = {
+	fields: { file: "text", line: "line", message: "text" },
+} as const satisfies ReportShape;
+
+/**
+ * Handed to a parser with the output. It is the one way a parser reads a
+ * tool's JSON (#6216) and the one way it says a finding was about another
+ * file (#3295, #6205).
+ */
+export interface ReportSink {
+	/**
+	 * Reads `text` as a JSON document of `shape` (#6216). Text that is no JSON,
+	 * or JSON whose top level is not the shape's container (an array for a
+	 * `list`, an object for a `map` or `fields`), is no document of this shape:
+	 * the answer is null and the parser may try another form. A document of
+	 * the right container holding a record that misses a required field, or
+	 * carries the wrong kind, at any depth, is a malformed report: the answer
+	 * is null and the reading is no report whatever the parser answers next,
+	 * so a dropped record can never leave a clean file behind.
+	 */
+	json<const S extends ReportShape>(
+		text: string,
+		shape: S,
+	): ShapedReport<S> | null;
+	/**
+	 * The parser calls it for each finding it read and dropped because it
+	 * names another file, so the reading can tell a report of other files from
+	 * an empty one, and a nonzero exit with only such findings reads clean.
+	 * Only a runner whose tool runs over more than the target (a package, a
+	 * unit, a directory) calls it: a tool given one file has no other file to
+	 * report on, so its failing run with nothing for the target is no verdict
+	 * (#6205 F32).
+	 */
+	otherFile(finding: OtherFileFinding): void;
+}
+
+/**
+ * The answer of a parser that never claims an empty report: its entries, or
+ * `null` when it read none. For a runner whose exit status is its verdict
+ * (`statusIsVerdict`), or whose tool prints no report shape to read.
+ */
+export function entriesOnly<D>(list: readonly D[]): ReportAnswer<D> {
+	return hasEntries(list) ? list : null;
+}
+
+/** A parser of one tool's report ({@link ReportAnswer}). */
+export type ReportParser<D> = (
+	output: string,
+	sink: ReportSink,
+) => ReportAnswer<D>;
+
+export interface ReadReportOptions {
+	/**
+	 * The tool prints nothing at all on a clean run (its captured clean run in
+	 * `tests/fixtures/runner-output/<runner>/` has empty stdout and stderr), so
+	 * blank output is its empty report. Omitted, blank output is no report: a
+	 * tool that always prints one and printed nothing reached no verdict (#6205
+	 * F11). The tool-state matrix cell `empty output (exit 0)` holds each runner
+	 * to its fixture.
+	 */
+	silentWhenClean?: true;
+}
+
+/**
+ * The one reading of a tool's report (#5258, #6205): runs `parse` over
+ * `output` and answers the diagnostics with the {@link ReportReading} that
+ * `finishParsedRun` judges. Blank output never reaches the parser; the
+ * `silentWhenClean` option alone decides it.
+ */
+export function readReport<D>(
+	output: string,
+	parse: ReportParser<D>,
+	options: ReadReportOptions = {},
+): { diagnostics: D[]; readonly report: ReportReading } {
+	if (!output.trim())
+		return {
+			diagnostics: [],
+			report: reading(options.silentWhenClean ? "nothing" : "not-a-report"),
+		};
+	let otherFiles = 0;
+	let malformed = false;
+	const parsed = parse(output, {
+		json<const S extends ReportShape>(
+			text: string,
+			shape: S,
+		): ShapedReport<S> | null {
+			let value: unknown;
+			try {
+				value = JSON.parse(text) as unknown;
+			} catch {
+				// none: text that is no JSON is no document of this shape; the parser may read another form, and a run it reads nothing from leaves its one `runner-parsed-nothing` record.
+				return null;
+			}
+			if (!sameContainer(value, shape)) return null;
+			if (!conforms(value, shape)) {
+				malformed = true;
+				return null;
+			}
+			// SAFETY: `conforms` just checked every field the shape names, at
+			// every depth, and `ShapedReport<S>` states exactly those fields.
+			return value as ShapedReport<S>;
+		},
+		otherFile: (finding) => {
+			if (conforms(finding, OTHER_FILE_FINDING)) otherFiles += 1;
+		},
+	});
+	// #6216: a malformed record makes the report unreadable, whatever the
+	// parser answers for the rest. Findings it read from another form of the
+	// output still stand.
+	if (malformed && parsed === EMPTY_REPORT)
+		return { diagnostics: [], report: reading("not-a-report") };
+	if (parsed === EMPTY_REPORT)
+		return {
+			diagnostics: [],
+			report: reading(otherFiles > 0 ? "entries" : "nothing"),
+		};
+	// An empty list reached here only past the type (a cast): it is no claim.
+	if (parsed === null || parsed.length === 0)
+		return { diagnostics: [], report: reading("not-a-report") };
+	return { diagnostics: [...parsed], report: reading("entries") };
+}
+
+/**
+ * A line of the tool's report that is no finding for the target: a `Summary:`
+ * or `note` line, or a finding about another file (#3295), which a tool given
+ * one file never owes (#6205 F32).
+ */
+export const REPORT_LINE: unique symbol = Symbol("report line");
+
+/**
+ * The start of a finding line in every line-oriented report pi-lens reads: a
+ * path, then `:<line>` and a separator (`a.md:3 `, `a.py:3:`, `C:\x\a.yaml:1:1:`).
+ */
+const FINDING_SHAPED = /^\s*(?:[A-Za-z]:)?[^\s:][^:]*:\d+(?::\d+)?[:\s]/;
+
+/**
+ * Reads a line-oriented report (#6205 F1). `readLine` answers a finding for
+ * this file, {@link REPORT_LINE}, or `undefined` for a line its grammar cannot
+ * read. The output is no report (`null`) when a
+ * finding-shaped line went unread (a finding the grammar does not know, such
+ * as a custom rule, must never vanish into a clean file) or when no line was
+ * read at all. Other lines (banners, progress) are skipped.
+ */
+export function readReportLines<D>(
+	raw: string,
+	readLine: (line: string) => D | typeof REPORT_LINE | undefined,
+): ReportAnswer<D> {
+	const diagnostics: D[] = [];
+	let read = 0;
+	for (const line of raw.split(/\r?\n/)) {
+		if (!line.trim()) continue;
+		const answer = readLine(line);
+		if (answer === undefined) {
+			if (FINDING_SHAPED.test(line)) return null;
+			continue;
+		}
+		read += 1;
+		if (answer !== REPORT_LINE) diagnostics.push(answer as D);
+	}
+	if (read === 0) return null;
+	// The lines read were report lines the runner's grammar names: the claim
+	// sits at its `REPORT_LINE` answers.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+}
+
+export interface ParseToolRunOptions extends ReadReportOptions {
 	fields?: ToolFailureInput["fields"];
 	/**
 	 * The exact string to hand the parser, when it differs from the string the
@@ -292,15 +653,10 @@ export interface ParseToolRunOptions {
 
 export interface ParsedToolRun<D> {
 	/** Non-null when the runner must return it verbatim and stop. */
-	skipped: RunnerResult | null;
+	skipped: RunnerVerdict | null;
 	diagnostics: D[];
-	/**
-	 * True when the parser answered `null`: nothing in the output was a report
-	 * this tool prints (#5411). An EMPTY array is a different answer, a report
-	 * that was read and holds nothing for this file (the #3295 filters), and
-	 * `finishParsedRun` must not call it a parse error.
-	 */
-	unreadable: boolean;
+	/** What the output was ({@link ReportReading}); hand it to `finishParsedRun`. */
+	readonly report: ReportReading;
 	/** True when this run tripped the #1948 rule above (record only, not a verdict). */
 	parsedNothing: boolean;
 }
@@ -316,15 +672,15 @@ export interface ParsedToolRun<D> {
  * writes runner 53. `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts`
  * enforces that.
  *
- * This seam records and hands back the diagnostics; the VERDICT for a nonzero
- * exit whose output yielded nothing is `finishParsedRun`'s (failed/parser_error)
- * and no runner picks its own (#5411: vale, swiftlint and spellcheck returned
- * `succeeded`, taplo and detekt `skipped`). The sweep enforces that too.
+ * This seam records and hands back the diagnostics and the reading; the
+ * VERDICT is `finishParsedRun`'s and no runner picks its own (#5411: vale,
+ * swiftlint and spellcheck returned `succeeded`, taplo and detekt `skipped`).
+ * The sweep enforces that too.
  */
 export function parseToolRun<D>(
 	tool: string,
 	input: ClassifyRunOutcomeInput,
-	parse: (output: string) => readonly D[] | null,
+	parse: ReportParser<D>,
 	options: ParseToolRunOptions = {},
 ): ParsedToolRun<D> {
 	const streamed =
@@ -338,7 +694,7 @@ export function parseToolRun<D>(
 		return {
 			skipped,
 			diagnostics: [],
-			unreadable: false,
+			report: reading("not-a-report"),
 			parsedNothing: false,
 		};
 
@@ -348,8 +704,7 @@ export function parseToolRun<D>(
 		input.output ??
 		input.result.stdout ??
 		"";
-	const parsed = parse(output);
-	const diagnostics = [...(parsed ?? [])];
+	const { diagnostics, report } = readReport(output, parse, options);
 	const parsedNothing = recordParsedNothing({
 		tool,
 		status: input.result.status ?? null,
@@ -357,12 +712,7 @@ export function parseToolRun<D>(
 		parsedCount: diagnostics.length,
 		fields: options.fields,
 	});
-	return {
-		skipped: null,
-		diagnostics,
-		unreadable: parsed === null,
-		parsedNothing,
-	};
+	return { skipped: null, diagnostics, report, parsedNothing };
 }
 
 /** `parseStreams: "stdout-else-stderr"` (#5411): see {@link ParseToolRunOptions}. */
@@ -389,19 +739,28 @@ function stdoutElseStderr(result: SpawnResult): string {
  *                             `succeeded`/`warning`). A `failed` verdict
  *                             carries `failureKind: "blocking_diagnostics"`
  *                             (`findingsResult` in types.ts, #3781).
- * - no findings, exit 0     → clean: `succeeded`/`none`.
- * - no findings, nonzero exit,
- *   report read, nothing
- *   for this file           → clean: `succeeded`/`none` (`unreadable: false`,
- *                             #5411: a valid report of OTHER files, #3295).
- * - no findings, nonzero exit,
- *   bytes emitted           → `failed` + one parse-error warning diagnostic,
- *                             `failureKind: "parser_error"` (not findings,
- *                             #3796). Never clean (#1781 shape). A runner whose tool
- *                             legitimately exits nonzero on a clean file must
- *                             normalize the status BEFORE calling this.
+ * - no findings, the reading ({@link ReportReading}) decides (#5258, #6205):
+ *
+ *   | reading       | exit 0                        | nonzero exit (or none) |
+ *   | ------------- | ----------------------------- | ---------------------- |
+ *   | not-a-report  | NOT checked:                  | failed/parser_error    |
+ *   |               | `faultSkip("report-unreadable")` + one record;      |
+ *   |               | `statusIsVerdict`: clean      |                        |
+ *   | nothing       | clean `succeeded`/`none`      | failed/parser_error: a |
+ *   |               |                               | tool that failed and   |
+ *   |               |                               | reported no entry      |
+ *   | entries       | clean                         | clean: findings about  |
+ *   |               |                               | OTHER files (#3295) in |
+ *   |               |                               | a run over more than   |
+ *   |               |                               | the target (F32)       |
+ *   | omitted       | not-a-report (only a `statusIsVerdict` runner may omit it) |
+ *
+ *   failed/parser_error is `failed` + one parse-error warning diagnostic,
+ *   `failureKind: "parser_error"` (not findings, #3796), never clean (#1781
+ *   shape). A runner whose tool legitimately exits nonzero on a clean file
+ *   must normalize the status BEFORE calling this.
  */
-export interface FinishParsedRunInput {
+interface FinishParsedRunFields {
 	/** The tool as a reader would name it — used in the parse-error finding. */
 	tool: string;
 	/** Only `filePath` is read from the context. */
@@ -414,14 +773,18 @@ export interface FinishParsedRunInput {
 	};
 	diagnostics: Diagnostic[];
 	/**
-	 * Whether the output was NOT a report this tool prints (#5411): pass
-	 * `ParsedToolRun.unreadable`. Omitted, the answer is inferred from the bytes
-	 * (any output that yielded nothing is unreadable), the rule for parsers that
-	 * return `[]` for both an unreadable and an empty report. A parser that
-	 * returns `null` when it cannot read the output supplies the real answer, so
-	 * a valid report naming only other files reads clean instead of a parse error.
+	 * The one known-good form for an exit-0 run (#5258): the tool's exit status
+	 * IS its clean answer and what it prints beside it is free-form (a
+	 * compiler's notes, a build banner, a metrics summary), so zero findings at
+	 * exit 0 is clean whatever the bytes. Only a tool whose captured clean run
+	 * (`tests/fixtures/runner-output/<runner>/*.captured.json`) prints such
+	 * text may pass it; `tests/helpers/status-verdict-runners.ts` lists each user
+	 * and the fixture line that justifies it, and
+	 * `tests/clients/dispatch/clean-exit-census.test.ts` keeps the two in step. A nonzero exit is
+	 * unaffected: that arm still judges the reading. A runner that sets it may
+	 * omit `report`, which then reads as no report.
 	 */
-	unreadable?: boolean;
+	statusIsVerdict?: true;
 	/**
 	 * Override the default findings mapping when the runner's convention
 	 * differs (e.g. phpstan always reports `failed`/`blocking`). Receives the
@@ -432,14 +795,30 @@ export interface FinishParsedRunInput {
 	) => Pick<RunnerResult, "status" | "semantic">;
 }
 
-export function finishParsedRun(input: FinishParsedRunInput): RunnerResult {
+/**
+ * `report` is the owner's reading: `run.report` from {@link parseToolRun} or
+ * {@link readReport}, never a value the runner builds (its type is branded).
+ * Only a runner whose exit status is its verdict may omit it.
+ */
+export type FinishParsedRunInput = FinishParsedRunFields &
+	(
+		| { report: ReportReading; statusIsVerdict?: true }
+		| { report?: ReportReading; statusIsVerdict: true }
+	);
+
+export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 	const raw = `${input.result.stdout ?? ""}${input.result.stderr ?? ""}`;
 	const status = input.result.status ?? null;
 
-	if (input.diagnostics.length === 0) {
-		const unreadable = input.unreadable ?? raw.trim().length > 0;
-		if (status !== 0 && unreadable) {
-			const message = `${input.tool} exited ${status} but its output could not be parsed`;
+	if (!hasEntries(input.diagnostics)) {
+		// #6205: no reading is no report. A status-verdict runner's blank output
+		// at a nonzero exit is a parse error, never the clean file it read as.
+		const kind = input.report?.kind ?? "not-a-report";
+		if (status !== 0 && (kind === "not-a-report" || kind === "nothing")) {
+			const message =
+				kind === "nothing"
+					? `${input.tool} exited ${status} but its report named no finding`
+					: `${input.tool} exited ${status} but its output could not be parsed`;
 			return faultResult(
 				{ kind: "parser_error", failureMessage: message },
 				{
@@ -452,7 +831,21 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerResult {
 				},
 			);
 		}
-		return { status: "succeeded", diagnostics: [], semantic: "none" };
+		// #5258: exit 0 is a clean answer only for a report the runner read, a
+		// silent tool's blank output (`silentWhenClean`), or a tool whose status
+		// alone is the answer.
+		// A nonzero exit with no report returned above, so this is exit 0.
+		if (kind === "not-a-report" && !input.statusIsVerdict) {
+			recordParsedNothing({
+				tool: input.tool,
+				status,
+				output: raw,
+				parsedCount: 0,
+				unreadable: true,
+			});
+			return faultSkip("report-unreadable");
+		}
+		return cleanResult();
 	}
 
 	const mapped = input.classify?.(input.diagnostics);

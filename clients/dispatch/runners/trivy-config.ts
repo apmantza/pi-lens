@@ -41,7 +41,15 @@ import {
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { processCutShort } from "./utils/spawn-outcome.js";
-import { formatToolFailure } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	formatToolFailure,
+	readReport,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -59,9 +67,9 @@ import type {
 	DispatchContext,
 	PolicySkipReason,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip, findingsResult, skipped } from "../types.js";
+import { faultSkip, hasEntries, skipped } from "../types.js";
 /**
  * Heuristic: does this YAML look like a Kubernetes manifest (vs a CI workflow,
  * a Compose file, etc.)? A k8s object always declares a top-level `apiVersion:`
@@ -101,56 +109,78 @@ function normalizeSeverity(raw: unknown): TrivySeverity {
 	return "UNKNOWN";
 }
 
+// A result names its `Target` and a misconfiguration its `ID`; a record without
+// one makes the report unreadable (#6216). trivy leaves `Misconfigurations`
+// out of a result that has none, and `Results` out of a report that found
+// nothing.
+const TRIVY_CONFIG_REPORT = {
+	fields: {
+		SchemaVersion: { optional: "unknown" },
+		Results: {
+			optional: {
+				list: {
+					fields: {
+						Target: "string",
+						Misconfigurations: {
+							optional: {
+								list: {
+									fields: {
+										ID: "nonempty",
+										Title: { optional: "string" },
+										Severity: { optional: "string" },
+										Resolution: { optional: "string" },
+										CauseMetadata: {
+											optional: {
+												fields: { StartLine: { optional: "number" } },
+											},
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
+
 /**
  * Map Trivy's `config --format json` report to diagnostics. The report is
  * `{ Results: [{ Target, Misconfigurations: [{ ID, Title, Severity,
  * CauseMetadata: { StartLine } }] }] }`. CRITICAL → blocking, the rest advisory.
- * Defensive: malformed input returns `[]`. Exported for unit tests.
+ * Defensive: output that is no trivy report (not JSON, or a document with
+ * neither `SchemaVersion` nor `Results`) returns `null` (#5258), which is not a
+ * clean report's `EMPTY_REPORT`. Exported for unit tests.
  */
 export function parseTrivyConfigOutput(
 	raw: string,
 	filePath: string,
-	cwd = process.cwd(),
-): Diagnostic[] {
-	if (!raw.trim()) return [];
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return [];
+	cwd: string,
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	const report = sink.json(raw, TRIVY_CONFIG_REPORT);
+	if (!report) return null;
+	if (report.Results === undefined) {
+		// trivy leaves `Results` out when it found nothing to report on.
+		return report.SchemaVersion == null ? null : EMPTY_REPORT;
 	}
-	const results = (parsed as { Results?: unknown })?.Results;
-	if (!Array.isArray(results)) return [];
+	// A null `Results` is no list of results, so no report, as on master (#6250
+	// r5: the owner's `optional` admits null, and it read as a clean file).
+	if (report.Results === null) return null;
 
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);
-	for (const resultEntry of results) {
-		if (!resultEntry || typeof resultEntry !== "object") continue;
-		const target = (resultEntry as { Target?: unknown }).Target;
-		if (
-			typeof target !== "string" ||
-			!pathsEqual(path.resolve(cwd, target), absTarget)
-		)
-			continue;
-		const rows = (resultEntry as { Misconfigurations?: unknown })
-			.Misconfigurations;
-		if (!Array.isArray(rows)) continue;
-		for (const row of rows) {
-			if (!row || typeof row !== "object") continue;
-			const m = row as Record<string, unknown>;
-			const id = typeof m.ID === "string" ? m.ID : undefined;
-			if (!id) continue;
-			const cause = (m.CauseMetadata ?? {}) as { StartLine?: unknown };
+	for (const resultEntry of report.Results) {
+		if (!pathsEqual(path.resolve(cwd, resultEntry.Target), absTarget)) continue;
+		for (const m of resultEntry.Misconfigurations ?? []) {
+			const id = m.ID;
+			const startLine = m.CauseMetadata?.StartLine;
 			const line =
-				typeof cause.StartLine === "number" && cause.StartLine > 0
-					? cause.StartLine
-					: 1;
+				typeof startLine === "number" && startLine > 0 ? startLine : 1;
 			const severity = normalizeSeverity(m.Severity);
-			const title = typeof m.Title === "string" ? m.Title : id;
-			const resolution =
-				typeof m.Resolution === "string" && m.Resolution
-					? ` ${m.Resolution}`
-					: "";
+			const title = m.Title ?? id;
+			const resolution = m.Resolution ? ` ${m.Resolution}` : "";
 			diagnostics.push({
 				id: `trivy-config-${id}-${line}`,
 				message: `[${id}] ${title} (${severity}).${resolution}`.trim(),
@@ -166,7 +196,8 @@ export function parseTrivyConfigOutput(
 			});
 		}
 	}
-	return diagnostics;
+	// A trivy report with its `Results` array, no misconfiguration here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 // Single opt-in switch: trivy is opt-in across all modes. `run()` and
@@ -188,7 +219,7 @@ const trivyConfigRunner: RunnerDefinition = {
 	policySkip: (ctx) =>
 		trivyConfigPolicySkip(resolveRunnerCwd(ctx, "trivy-config")),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "trivy-config");
 
 		// Stated, so a denied sibling's coverage notice names the opt-in rather
@@ -279,19 +310,17 @@ const trivyConfigRunner: RunnerDefinition = {
 			);
 		}
 
-		const diagnostics = parseTrivyConfigOutput(
-			result.stdout || "",
-			ctx.filePath,
-			cwd,
+		// Exit 0 from here on: `finishParsedRun` owns the verdict, so a stdout
+		// that is no trivy report reads as not checked, never clean (#5258).
+		const read = readReport(result.stdout || "", (out, sink) =>
+			parseTrivyConfigOutput(out, ctx.filePath, cwd, sink),
 		);
-		if (diagnostics.length === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
-		}
-
-		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		return findingsResult(diagnostics, {
-			status: hasBlocking ? "failed" : "succeeded",
-			semantic: hasBlocking ? "blocking" : "warning",
+		return finishParsedRun({
+			tool: "trivy config",
+			ctx,
+			result,
+			diagnostics: read.diagnostics,
+			report: read.report,
 		});
 	},
 };

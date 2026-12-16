@@ -67,16 +67,19 @@ const lsp = getLSPService();
 const rows = [];
 
 for (const fx of fixtures) {
-	const { absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
-		initLSPConfig,
-		repoRoot,
-		tmpPrefix: "char-lsp-",
-	});
+	let cleanup;
 	try {
 		if (install && ensureTool) {
 			for (const t of fx.tools ?? [])
 				await ensureTool(t).catch(() => undefined);
 		}
+		// #6129 DfYeO: command resolution belongs to this row's error handler.
+		let absFile;
+		({ absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
+			initLSPConfig,
+			repoRoot,
+			tmpPrefix: "char-lsp-",
+		}));
 		if (!lsp.supportsLSP(absFile)) {
 			rows.push({ lang: fx.lang, server: fx.serverHint, mode: "no-lsp" });
 			continue;
@@ -112,7 +115,7 @@ for (const fx of fixtures) {
 			mode: `error: ${e?.message ?? e}`,
 		});
 	} finally {
-		cleanup();
+		cleanup?.();
 	}
 }
 

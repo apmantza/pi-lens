@@ -54,6 +54,7 @@
  */
 
 import { BoundedFifoMap } from "../bounded-cache.js";
+import { nonNegativeIntEnv } from "../env-utils.js";
 import { normalizeEphemeralMapKey } from "../path-utils.js";
 
 /** Maximum pending (filePath, serverId) pairs; oldest evicted beyond this. */
@@ -75,18 +76,43 @@ export const MAX_LATE_AUX_REARMS = 8;
  * or negative values fall back to {@link DEFAULT_LATE_AUX_REARM_TTL_MS}.
  */
 export function readLateAuxRearmTtlMs(): number {
-	const raw = process.env.PI_LENS_LATE_AUX_REARM_TTL_MS;
-	if (raw === undefined) return DEFAULT_LATE_AUX_REARM_TTL_MS;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed < 0)
-		return DEFAULT_LATE_AUX_REARM_TTL_MS;
-	return parsed;
+	return nonNegativeIntEnv(
+		"PI_LENS_LATE_AUX_REARM_TTL_MS",
+		DEFAULT_LATE_AUX_REARM_TTL_MS,
+	);
 }
 
+/**
+ * #6094: which population a pending pair belongs to. `"auxiliary"` is the
+ * #2001 population (the default, so every existing mark keeps its meaning);
+ * `"primary"` is a language server whose empty answer was provisional
+ * (progress active, or a `workDoneProgress` trait server's clean answer
+ * that a later flycheck publish may supersede). Both populations drain
+ * through the ONE turn-end loop and are absorbed by the ONE commit-gate
+ * absorb for primary pairs; the role only routes delivery wording and
+ * whether the findings record a blocker.
+ */
+export type PendingLateRole = "auxiliary" | "primary";
+
+/**
+ * #6206: entries are frozen when stored and readonly in the type. Only this
+ * module writes the store, through the named operations below; a caller
+ * holding an entry (a peek, a drain) can read it but not change it.
+ */
 export interface PendingAuxCoverageEntry {
 	/** Original-spelling file path (display form; keys are normalized internally). */
-	filePath: string;
-	serverId: string;
+	readonly filePath: string;
+	readonly serverId: string;
+	/** #6094: absent reads as `"auxiliary"` (every pre-#6094 mark). */
+	readonly role?: PendingLateRole;
+	/**
+	 * #6094 CR: the producing session (pi session id, the form turn-end
+	 * snapshots filter by). A primary pair is delivered and recorded for
+	 * this session, never for whichever session's turn end drains first.
+	 * Absent on pre-fix marks and on auxiliary scans (whose producers pass
+	 * none); consumers fall back to their own session then.
+	 */
+	readonly sessionId?: string;
 	/**
 	 * Freshness baseline: the marking touch's entry, before its notify went
 	 * out (#3482: never the end of the grace wait, or an edit inside the wait
@@ -95,7 +121,7 @@ export interface PendingAuxCoverageEntry {
 	 * forward past the content the pending findings describe. Only a NEWER
 	 * touch (a producer re-mark for a newer revision) advances it (#2027).
 	 */
-	markedAtMs: number;
+	readonly markedAtMs: number;
 	/**
 	 * When the most recent turn-end probe re-armed this pair, if it did.
 	 * The re-arm TTL measures from THIS clock, not from `markedAtMs`: every
@@ -106,15 +132,24 @@ export interface PendingAuxCoverageEntry {
 	 * from `markedAtMs` so extending the wait can never weaken the delivery
 	 * gate's freshness comparison.
 	 */
-	lastRearmedAtMs?: number;
-	rearmCount?: number;
+	readonly lastRearmedAtMs?: number;
+	readonly rearmCount?: number;
 	/**
 	 * #3482: the scanner's backlog for this path at the mark. A version-less
 	 * publish cannot say which revision it scanned, so a re-touch that re-marks
 	 * while an older scan is in flight would otherwise let that older publish
 	 * through both freshness gates. Absent when the client cannot count.
 	 */
-	backlog?: AuxPublicationBacklog;
+	readonly backlog?: AuxPublicationBacklog;
+	/**
+	 * #6206 (Ea6Y_): a primary pair whose answer recorded a blocker is kept
+	 * after the drain delivers it, so a later clean publication can release
+	 * the gate. This is the publication time of the answer it delivered:
+	 * only a publication newer than it is a new answer
+	 * ({@link hasNewerLatePublication}). `markedAtMs` stays the freshness
+	 * baseline.
+	 */
+	readonly deliveredAnswerAtMs?: number;
 }
 
 /**
@@ -225,8 +260,31 @@ const pending = new BoundedFifoMap<string, PendingAuxCoverageEntry>(
  */
 let capEvictedCount = 0;
 
-function pairKey(filePath: string, serverId: string): string {
-	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}`;
+/**
+ * #6206: the one place an entry enters the map. Frozen, so a caller holding
+ * a peeked or drained entry cannot change the stored record; a write moves
+ * the key to the newest position and counts what the cap evicted.
+ */
+function storeEntry(key: string, entry: PendingAuxCoverageEntry): void {
+	pending.delete(key);
+	capEvictedCount += pending.set(key, Object.freeze(entry)).length;
+}
+
+/**
+ * #6094 r4 (EHS3J): the identity axis. A primary pair is owned by its
+ * producing session, so the key partitions by that session whenever the
+ * producer supplies one; two sessions collecting the same file/server
+ * before the late answer keep separate entries (own baseline, backlog,
+ * and re-arm budget) instead of the later mark overwriting the earlier
+ * session's ownership. Auxiliary marks carry no session and keep the
+ * legacy empty partition, so their behaviour is unchanged.
+ */
+function pairKey(
+	filePath: string,
+	serverId: string,
+	sessionId?: string,
+): string {
+	return `${normalizeEphemeralMapKey(filePath)}\u0000${serverId}\u0000${sessionId ?? ""}`;
 }
 
 /**
@@ -249,9 +307,11 @@ export function markPendingAuxiliaryCoverage(
 	rearmedAtMs?: number,
 	rearmCount?: number,
 	backlog?: AuxPublicationBacklog,
+	role?: PendingLateRole,
+	sessionId?: string,
 ): void {
 	for (const serverId of serverIds) {
-		const key = pairKey(filePath, serverId);
+		const key = pairKey(filePath, serverId, sessionId);
 		const existing = pending.get(key);
 		if (existing) {
 			// #2027 review: bump the freshness baseline on producer re-mark. A
@@ -260,14 +320,26 @@ export function markPendingAuxiliaryCoverage(
 			// read as stale, permanently dropping current-revision findings.
 			// A re-arm form never moves the baseline — only the TTL anchor.
 			// #3482: the backlog travels with the baseline.
-			pending.delete(key);
-			pending.set(
+			storeEntry(
 				key,
 				rearmedAtMs === undefined
-					? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+					? {
+							filePath,
+							serverId,
+							markedAtMs,
+							...((role ?? existing.role)
+								? { role: role ?? existing.role }
+								: {}),
+							...((sessionId ?? existing.sessionId)
+								? { sessionId: sessionId ?? existing.sessionId }
+								: {}),
+							...(backlog && { backlog }),
+						}
 					: {
 							filePath,
 							serverId,
+							...(existing.role ? { role: existing.role } : {}),
+							...(existing.sessionId ? { sessionId: existing.sessionId } : {}),
 							markedAtMs: existing.markedAtMs,
 							lastRearmedAtMs: rearmedAtMs,
 							rearmCount: rearmCount ?? (existing.rearmCount ?? 0) + 1,
@@ -276,20 +348,28 @@ export function markPendingAuxiliaryCoverage(
 			);
 			continue;
 		}
-		const evicted = pending.set(
+		storeEntry(
 			key,
 			rearmedAtMs === undefined
-				? { filePath, serverId, markedAtMs, ...(backlog && { backlog }) }
+				? {
+						filePath,
+						serverId,
+						markedAtMs,
+						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
+						...(backlog && { backlog }),
+					}
 				: {
 						filePath,
 						serverId,
+						...(role ? { role } : {}),
+						...(sessionId ? { sessionId } : {}),
 						markedAtMs,
 						lastRearmedAtMs: rearmedAtMs,
 						rearmCount: rearmCount ?? 1,
 						...(backlog && { backlog }),
 					},
 		);
-		capEvictedCount += evicted.length;
 	}
 }
 
@@ -302,16 +382,82 @@ export function markPendingAuxiliaryCoverage(
 export function rearmPendingAuxiliaryCoverage(
 	pair: PendingAuxCoverageEntry,
 	rearmedAtMs: number = Date.now(),
+): boolean {
+	return rearmEntry(pair, rearmedAtMs, pair.deliveredAnswerAtMs);
+}
+
+/**
+ * The re-arm write. CR ETUrf: same object-identity rule as restore and
+ * clear. A producer re-mark during the drain's probe await (or before a
+ * #3813 hold settles) created a distinct replacement at this key; keep it
+ * intact instead of charging the drained pair's rearmCount onto it. Role,
+ * producing session, baseline and backlog travel with the pair (CR: a
+ * drained primary pair re-armed without them read as an auxiliary pair of
+ * no session); `deliveredAnswerAtMs` is the #6206 watermark.
+ */
+function rearmEntry(
+	pair: PendingAuxCoverageEntry,
+	rearmedAtMs: number,
+	deliveredAnswerAtMs: number | undefined,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return false;
+	storeEntry(key, {
+		...pair,
+		lastRearmedAtMs: rearmedAtMs,
+		rearmCount: (pair.rearmCount ?? 0) + 1,
+		...(deliveredAnswerAtMs !== undefined && { deliveredAnswerAtMs }),
+	});
+	return true;
+}
+
+/**
+ * #6094 producer form for a primary pair: a language server whose clean
+ * answer was provisional (progress active under its `workDoneProgress`
+ * trait, or that trait server's clean answer a later check publish may
+ * supersede). Same store, same baseline rules as the auxiliary form —
+ * only the role differs, so the turn-end drain and the commit-gate absorb
+ * read one population.
+ */
+export function markPendingLatePrimaryCoverage(
+	filePath: string,
+	serverIds: readonly string[],
+	markedAtMs: number = Date.now(),
+	backlog?: AuxPublicationBacklog,
+	sessionId?: string,
 ): void {
-	const nextCount = (pair.rearmCount ?? 0) + 1;
 	markPendingAuxiliaryCoverage(
-		pair.filePath,
-		[pair.serverId],
-		pair.markedAtMs,
-		rearmedAtMs,
-		nextCount,
-		pair.backlog,
+		filePath,
+		serverIds,
+		markedAtMs,
+		undefined,
+		undefined,
+		backlog,
+		"primary",
+		sessionId,
 	);
+}
+
+/**
+ * #6094: the primary pairs whose answer is still owed (none delivered yet),
+ * without draining. A delivered blocker's kept pair (#6206) is not pending:
+ * it waits only for the answer that releases it. Test seam: production
+ * reads {@link peekLatePrimaryPairsToSettle}.
+ */
+export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
+	return [...pending.values()].filter(
+		(pair) => pair.role === "primary" && pair.deliveredAnswerAtMs === undefined,
+	);
+}
+
+/**
+ * Every primary pair a newer answer can settle, without draining: the
+ * pending ones and (#6206) the delivered blockers kept for their release.
+ * The commit-gate absorb's read; turn end still owns delivery.
+ */
+export function peekLatePrimaryPairsToSettle(): PendingAuxCoverageEntry[] {
+	return [...pending.values()].filter((pair) => pair.role === "primary");
 }
 
 /**
@@ -342,10 +488,145 @@ export function clearPendingAuxiliaryCoverage(
 }
 
 /**
+ * CR ETUrL: remove the pair only when the stored entry is still the exact
+ * object the caller judged (object identity, matching the restore and
+ * re-arm writes of {@link settleDrainedPendingPair}).
+ * A producer re-mark during the caller's await allocates a new object — even
+ * within the same millisecond — so comparing `markedAtMs` by value would
+ * delete that newer pair and lose its late answer.
+ *
+ * @returns whether an entry was removed.
+ */
+export function clearPendingAuxiliaryPairIfSame(
+	pair: PendingAuxCoverageEntry,
+): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	if (pending.get(key) !== pair) return false;
+	return pending.delete(key);
+}
+
+/**
+ * #6094 r4 (EHS3S): put a drained pair back verbatim: same entry, same
+ * `rearmCount`, same TTL anchor. This is the foreign turn end's form: it
+ * drained the pair only because the drain takes the whole store, and it
+ * must neither spend the producing session's re-arm budget nor move its
+ * TTL; only the owner's own probes consume those. Retirement stays with
+ * the owner's turn end (or the session reset). CR fn: a NEWER pair the
+ * producing session marked during the drain's await stays; restoring the
+ * drained snapshot over it would resurrect the old baseline and count.
+ *
+ * @returns whether the pair went back.
+ */
+function restoreEntry(pair: PendingAuxCoverageEntry): boolean {
+	const key = pairKey(pair.filePath, pair.serverId, pair.sessionId);
+	const existing = pending.get(key);
+	if (existing !== undefined && existing !== pair) return false;
+	storeEntry(key, pair);
+	return true;
+}
+
+/**
+ * Is this drained pair another session's primary pair? The drain takes the
+ * whole store, so it holds pairs it may not settle (CR J9).
+ */
+export function isForeignDrainedPair(
+	pair: PendingAuxCoverageEntry,
+	drainSessionId: string | undefined,
+): boolean {
+	return (
+		pair.role === "primary" &&
+		pair.sessionId !== undefined &&
+		drainSessionId !== undefined &&
+		pair.sessionId !== drainSessionId
+	);
+}
+
+/**
+ * #6206: is `publishedAt` an answer this pair has not consumed yet? Newer
+ * than the mark, and newer than the answer a kept pair already delivered.
+ * The one rule the commit-gate absorb and the turn-end drain both read.
+ */
+export function hasNewerLatePublication(
+	pair: PendingAuxCoverageEntry,
+	publishedAt: number | undefined,
+): publishedAt is number {
+	return (
+		publishedAt !== undefined &&
+		publishedAt > (pair.deliveredAnswerAtMs ?? pair.markedAtMs)
+	);
+}
+
+/**
+ * What {@link settleDrainedPendingPair} did. `superseded`: a distinct
+ * replacement holds the key and was left alone. `stale-scope`: the caller's
+ * guard refused the write (the session it drained for was replaced).
+ */
+export type DrainedPairSettlement =
+	| "restored"
+	| "rearmed"
+	| "kept"
+	| "superseded"
+	| "expired"
+	| "ceiling"
+	| "stale-scope";
+
+/**
+ * #6206: the one write for a pair the turn-end drain took, after its probe
+ * await. It owns the order every drain branch used to repeat (the r7 ETUrf
+ * catch branch was a copy that skipped the first step):
+ *  1. another session's primary pair goes back verbatim, whatever the probe
+ *     said: no budget spent, no TTL moved;
+ *  2. past the TTL or at the ceiling, nothing is written;
+ *  3. otherwise the pair is re-armed (no settling answer yet: the probe
+ *     failed, nothing newer, unsettled, stale) or, given
+ *     `deliveredBlockerAtMs` or an earlier watermark, kept with it (#6206,
+ *     Ea6Y_: a primary answer recorded a blocker and was delivered, so a
+ *     later clean publication can release the gate).
+ * Every write decides against the live entry at the key, so a distinct
+ * replacement is never overwritten or charged. `guard` wraps only the
+ * write, so a refused write reads apart from an expired pair.
+ */
+export function settleDrainedPendingPair(
+	pair: PendingAuxCoverageEntry,
+	scope: {
+		drainSessionId: string | undefined;
+		guard?: ((write: () => boolean) => boolean | undefined) | undefined;
+		/** The publication time of the blocker answer this drain delivered. */
+		deliveredBlockerAtMs?: number | undefined;
+		nowMs?: number | undefined;
+	},
+): DrainedPairSettlement {
+	const guard = scope.guard ?? ((write: () => boolean) => write());
+	if (isForeignDrainedPair(pair, scope.drainSessionId)) {
+		const restored = guard(() => restoreEntry(pair));
+		if (restored === undefined) return "stale-scope";
+		return restored ? "restored" : "superseded";
+	}
+	const nowMs = scope.nowMs ?? Date.now();
+	if (!canRearmPendingAuxiliary(pair, nowMs)) {
+		return isPendingAuxiliaryPastRearmTtl(pair, nowMs) ? "expired" : "ceiling";
+	}
+	const landed = guard(() =>
+		rearmEntry(
+			pair,
+			nowMs,
+			scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs,
+		),
+	);
+	if (landed === undefined) return "stale-scope";
+	if (!landed) return "superseded";
+	// A delivered pair stays kept on every later turn end: it owes no
+	// answer, so it is never counted as a scanner still scanning.
+	return (scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs) === undefined
+		? "rearmed"
+		: "kept";
+}
+
+/**
  * Drain ALL pending pairs (removing them from the store) and return them in
- * insertion order. The consumer re-arms the still-waiting subset via
- * {@link markPendingAuxiliaryCoverage}'s `rearmedAtMs` form, which preserves
- * each entry's original `markedAtMs` and stamps `lastRearmedAtMs`.
+ * insertion order. After its probe await, the consumer writes each pair it
+ * does not consume back through {@link settleDrainedPendingPair}, which
+ * preserves the entry's original `markedAtMs` and stamps `lastRearmedAtMs`.
  */
 export function drainPendingAuxiliaryCoverage(): PendingAuxCoverageEntry[] {
 	const drained = [...pending.values()];

@@ -16,9 +16,10 @@ import {
 import { fitLine } from "./tui-fit.js";
 import { WriteOrderingGuard } from "./write-ordering-guard.js";
 import { collectForwardImportMtimes } from "./blocker-freshness.js";
-import { findingIdentity } from "./finding-identity.js";
+import { findingIdentity, foldedFindingIdentity } from "./finding-identity.js";
 import { isCrossFileBlocker } from "./inline-blocker-fields.js";
-import { freshnessFromMtime } from "./freshness.js";
+import { freshnessFromMtime, statFindingPath } from "./freshness.js";
+import { recordBlockerFreshnessUnknown } from "./blocker-ledger.js";
 import { PAST_EOF_STALE_MARKER } from "./diagnostic-line-freshness.js";
 import { STALE_LINE_MARKER } from "./stale-marker.js";
 import type { FormatterOutcomeKind } from "./formatters.js";
@@ -35,7 +36,9 @@ import {
 	type DispositionMarkTarget,
 } from "./diagnostic-dispositions.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
-import { hasUsableResult } from "./dispatch/types.js";
+import { hasUsableResult, IN_FLIGHT_REASON } from "./dispatch/types.js";
+import { isRunnerRecheckQueued } from "./dispatch/pending-runner-findings.js";
+import type { StillPromotedMatch } from "./deferred-runner-blockers.js";
 import { defineSessionStore } from "./session-scope.js";
 import { dropStaleFiles } from "./session-state-store.js";
 import {
@@ -282,6 +285,16 @@ export interface WidgetDiagnostic {
 	unconfirmedBy?: string;
 	recheckRunning?: true;
 	serverId?: string;
+	/**
+	 * Round 2 (#6146 thread 5): the dispatch runner that produced this row
+	 * (`Diagnostic.runnerId`, e.g. `biome-check-json` for a `tool: "biome"`
+	 * row), preserved by `normalizeDiagnostics`. A settled deferred runner
+	 * retires only its own rows, matched by this identity — never by the
+	 * diagnostic's tool name, which another runner may share. Additive and
+	 * optional: a row persisted by an older build has none and falls back to
+	 * the legacy tool/serverId match.
+	 */
+	runnerId?: string;
 }
 
 /**
@@ -358,7 +371,38 @@ interface FileRecord {
 	 * for a clean session (#5285 r2).
 	 */
 	uncheckedInapplicable?: true;
+	/**
+	 * #6146 r3: which deferred coverage this record still owes, as data
+	 * separate from the displayed `uncheckedReason` text. Classified once
+	 * when `recordDiagnostics` stores the original deferred reason;
+	 * preserved when a fold renames the displayed cause; cleared only with
+	 * the reason. The turn-end fold decides from this, never from the text,
+	 * so a no-verdict rename cannot lose the obligation (the gate decides
+	 * from data the same way, `deferred-runner-blockers.ts`).
+	 */
+	deferredCoverageOwed?: DeferredCoverageOwed;
 	touchedAt: number;
+}
+
+/** Which deferred coverage a widget record owes (see `deferredCoverageOwed`). */
+export type DeferredCoverageOwed = "in-flight" | "deferred-servers";
+
+/**
+ * Classify an ORIGINAL deferred reason at ingest — the only place the stored
+ * text is read for coverage. A renamed cause (`<runner> failed (…)`)
+ * classifies as nothing, which is why the fold preserves the stored value
+ * instead of re-deriving it.
+ */
+function classifyDeferredCoverage(
+	reason: string,
+): DeferredCoverageOwed | undefined {
+	if (reason === IN_FLIGHT_REASON) return "in-flight";
+	if (
+		reason.includes("deferred") &&
+		reason.endsWith("(diagnostics are incomplete)")
+	)
+		return "deferred-servers";
+	return undefined;
 }
 
 interface LspRecord {
@@ -793,6 +837,8 @@ export interface PersistedWidgetState {
 		uncheckedReason?: string;
 		/** #5287: absent in a snapshot older than the field, which reads as coverable. */
 		uncheckedInapplicable?: true;
+		/** #6146 r3: absent in an older snapshot; re-classified from the reason on import. */
+		deferredCoverageOwed?: DeferredCoverageOwed;
 		touchedAt: number;
 	}>;
 }
@@ -818,6 +864,9 @@ export function exportWidgetState(): PersistedWidgetState {
 				uncheckedReason: rec.uncheckedReason,
 			}),
 			...(rec.uncheckedInapplicable && { uncheckedInapplicable: true }),
+			...(rec.deferredCoverageOwed !== undefined && {
+				deferredCoverageOwed: rec.deferredCoverageOwed,
+			}),
 			touchedAt: rec.touchedAt,
 		})),
 	};
@@ -940,6 +989,11 @@ export function importWidgetState(
 		// the record-tier classifier, the footer) trusts `diagnosticCounts`, not a
 		// live re-scan of the entries, so a derived count out of sync with its own
 		// entries is silently wrong everywhere at once.
+		const importedOwed =
+			typeof f.uncheckedReason === "string"
+				? (f.deferredCoverageOwed ??
+					classifyDeferredCoverage(f.uncheckedReason))
+				: undefined;
 		const migratedAllDiagnostics = migrateEntryStamps(
 			f.allDiagnostics,
 			recordTouchedAt,
@@ -967,6 +1021,9 @@ export function importWidgetState(
 				uncheckedReason: f.uncheckedReason,
 				...(f.uncheckedInapplicable === true && {
 					uncheckedInapplicable: true,
+				}),
+				...(importedOwed !== undefined && {
+					deferredCoverageOwed: importedOwed,
 				}),
 			}),
 			touchedAt: recordTouchedAt,
@@ -1150,6 +1207,10 @@ export function recordDiagnostics(
 		severity?: string;
 		semantic?: string;
 		filePath?: string;
+		runnerId?: string;
+		serverId?: string;
+		unconfirmedBy?: string;
+		recheckRunning?: true;
 	}>,
 	writeIndex?: number,
 	// #1093: when the truth was OBSERVED, not when it's being written. Defaults
@@ -1192,10 +1253,14 @@ export function recordDiagnostics(
 	if (unchecked === undefined) {
 		delete rec.uncheckedReason;
 		delete rec.uncheckedInapplicable;
+		delete rec.deferredCoverageOwed;
 	} else {
 		rec.uncheckedReason = unchecked.reason;
 		if (unchecked.inapplicable) rec.uncheckedInapplicable = true;
 		else delete rec.uncheckedInapplicable;
+		const owed = classifyDeferredCoverage(unchecked.reason);
+		if (owed === undefined) delete rec.deferredCoverageOwed;
+		else rec.deferredCoverageOwed = owed;
 	}
 	commitDiagnostics(
 		rec,
@@ -1222,6 +1287,7 @@ interface RawWidgetDiagnostic {
 	unconfirmedBy?: string;
 	recheckRunning?: true;
 	serverId?: string;
+	runnerId?: string;
 }
 
 /** Map the raw diagnostic shape callers pass into stored {@link WidgetDiagnostic}s.
@@ -1251,9 +1317,14 @@ function normalizeDiagnostics(
 			// #5788 review F1: only a carried row has the marker.
 			...(d.unconfirmedBy !== undefined && {
 				unconfirmedBy: d.unconfirmedBy,
-				...(d.recheckRunning === true && { recheckRunning: true as const }),
-				...(d.serverId !== undefined && { serverId: d.serverId }),
+				...(isRunnerRecheckQueued(filePath, d.runnerId ?? d.unconfirmedBy) && {
+					recheckRunning: true as const,
+				}),
 			}),
+			...(d.serverId !== undefined && { serverId: d.serverId }),
+			// #6146 thread 5: the producing runner's identity, so a later
+			// settle of that runner replaces exactly its own rows.
+			...(d.runnerId !== undefined && { runnerId: d.runnerId }),
 		} satisfies WidgetDiagnostic;
 	});
 }
@@ -1692,6 +1763,183 @@ export function reconcileCascadeNeighborLspErrors(
 }
 
 /**
+ * #6146: fold ONE settled deferred runner's answer into the file's record
+ * at turn end. The write path stored the deferred verdict's
+ * `uncheckedReason` through {@link recordDiagnostics}; nothing retired it
+ * when the deferred run settled, so the footer kept showing "deferred"
+ * for the rest of the session.
+ *
+ * Like the cascade merge above, this replaces only the settled runner's
+ * own rows (matched by stored `runnerId`, threads 4–5) and preserves
+ * every other source verbatim. Whether rows retire, and which servers'
+ * rows stand, is the shared settled-run observation the caller passes
+ * in (`replaceRunnerRows`, answered/unconfirmed servers, out-of-edit-
+ * scope findings); a clean verdict settle retires the runner's rows.
+ *
+ * `unchecked` is the caller's verdict on the reason: `"clear"` for a
+ * verdict, `{ reason }` naming the settled cause, `"keep"` when the run
+ * neither confirmed nor denied this file. Fields update before
+ * {@link commitDiagnostics} notifies; stale answers are the caller's
+ * to refuse. This seam only applies the observation to widget rows.
+ */
+export function recordDeferredRunnerOutcome(
+	filePath: string,
+	runnerId: string,
+	diagnostics: readonly RawWidgetDiagnostic[],
+	writeIndex?: number,
+	unchecked: { reason: string } | "clear" | "keep" = "clear",
+	options: {
+		replaceRunnerRows?: boolean;
+		answeredServerIds?: readonly string[] | undefined;
+		/** Servers the shared observation left unconfirmed: their rows stand. */
+		unconfirmedServerIds?: readonly string[] | undefined;
+		/** Findings the shared observation withheld from delivery. */
+		outOfEditScope?: readonly RawWidgetDiagnostic[] | undefined;
+		promotedMatches?: readonly StillPromotedMatch[] | undefined;
+		recheckStillQueued?: boolean | undefined;
+		/** Set the owed-coverage data when renaming the reason (incomplete coverage). */
+		owedCoverage?: DeferredCoverageOwed | undefined;
+		/** False keeps the snapshot unfinished (no-verdict / incomplete folds). */
+		finishSnapshot?: boolean;
+	} = {},
+): boolean {
+	const key = fileMapKey(filePath);
+	if (!diagnosticsWriteGuard.shouldWrite(key, writeIndex)) return false;
+	runnerWriteGuard.shouldWrite(key, writeIndex);
+	const observedTs = Date.now();
+	const rec = getOrCreate(filePath, key);
+	if (unchecked === "clear") {
+		delete rec.uncheckedReason;
+		delete rec.uncheckedInapplicable;
+		delete rec.deferredCoverageOwed;
+	} else if (unchecked !== "keep") {
+		// Renaming the displayed cause preserves the owed-coverage data
+		// unless the caller states a new obligation (F2).
+		rec.uncheckedReason = unchecked.reason;
+		delete rec.uncheckedInapplicable;
+		if (options.owedCoverage !== undefined)
+			rec.deferredCoverageOwed = options.owedCoverage;
+	}
+	// Thread 5: stamp the settled runner's identity on its incoming rows so
+	// the next settle of this runner matches them by identity.
+	const incoming = normalizeDiagnostics(
+		filePath,
+		diagnostics.map((d) => ({ ...d, runnerId: d.runnerId ?? runnerId })),
+		observedTs,
+	);
+	const answered = new Set(options.answeredServerIds ?? []);
+	const unconfirmed = new Set(options.unconfirmedServerIds ?? []);
+	const stillObserved = new Set(
+		(options.outOfEditScope ?? []).map(
+			(d) =>
+				`${foldedFindingIdentity({ ...d, message: d.message ?? "" })}@${d.line ?? "?"}`,
+		),
+	);
+	const ownsRow = (d: WidgetDiagnostic): boolean =>
+		d.runnerId !== undefined
+			? d.runnerId === runnerId
+			: d.tool === runnerId || d.serverId === runnerId;
+	// D4r8z: an incoming row supersedes a preserved copy of the same finding
+	// at the same place (count-aware), so a re-report never duplicates —
+	// unless the preserved row belongs to a server this run left unconfirmed
+	// (D-r7L: another server's identical row must not consume it) or the
+	// shared observation still reports it as a promoted warning (D-r7T/r6-F5:
+	// at the observed line when the recorded coordinate was stale).
+	const promotedByRecorded = new Map(
+		(options.promotedMatches ?? []).map((m) => [m.recordedKey, m.observedKey]),
+	);
+	const incomingQueue = new Map<string, number[]>();
+	incoming.forEach((d, i) => {
+		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
+		const queue = incomingQueue.get(k);
+		if (queue) queue.push(i);
+		else incomingQueue.set(k, [i]);
+	});
+	const preserved = rec.allDiagnostics.filter((d) => {
+		const k = `${foldedFindingIdentity(d)}@${d.line ?? "?"}`;
+		const promotedObservedKey = promotedByRecorded.get(k);
+		if (promotedObservedKey !== undefined && isBlocking(d)) {
+			const observedQueue = incomingQueue.get(promotedObservedKey);
+			const candidate =
+				observedQueue?.[0] !== undefined
+					? incoming[observedQueue[0]]
+					: undefined;
+			if (
+				candidate &&
+				d.serverId &&
+				unconfirmed.has(d.serverId) &&
+				candidate.serverId !== d.serverId
+			)
+				return true;
+			if (candidate && !isBlocking(candidate)) {
+				candidate.severity = "error";
+				candidate.semantic = "blocking";
+			}
+			observedQueue?.shift();
+			return false;
+		}
+		const queue = incomingQueue.get(k);
+		if (queue !== undefined && queue.length > 0) {
+			const candidate = incoming[queue[0] as number];
+			if (
+				d.serverId !== undefined &&
+				unconfirmed.has(d.serverId) &&
+				candidate?.serverId !== d.serverId
+			) {
+				return true;
+			}
+			queue.shift();
+			return false;
+		}
+		if (options.replaceRunnerRows === false) {
+			// Thread 4: no verdict covers these rows; only this
+			// runner's row of a server the result names as answered retires.
+			// F14: a row the run still reports out of edit scope stands,
+			// exactly as the usable-verdict tail below keeps it (D4r8K).
+			return !(
+				ownsRow(d) &&
+				d.serverId !== undefined &&
+				answered.has(d.serverId) &&
+				!stillObserved.has(k)
+			);
+		}
+		if (!ownsRow(d)) return true;
+		// D4r8i/D4r8K: rows of unconfirmed servers and rows the
+		// run still observes outside the edit scope stand.
+		if (d.serverId !== undefined && unconfirmed.has(d.serverId)) return true;
+		return stillObserved.has(k);
+	});
+	commitDiagnostics(
+		rec,
+		filePath,
+		[
+			...incoming,
+			// D-r7b/r6-F6: preserved rows carry the flag only while the
+			// queue still holds their re-check (every settle path).
+			...preserved.map((d) => {
+				if (!ownsRow(d)) return d;
+				if (options.recheckStillQueued === true)
+					return { ...d, recheckRunning: true as const };
+				const { recheckRunning: _running, ...row } = d;
+				return row;
+			}),
+		],
+		observedTs,
+		key,
+		{ keepUnfinished: options.finishSnapshot === false },
+	);
+	return true;
+}
+
+/** The record's owed deferred coverage as data (round 3, F2) — the fold reads
+ * this, never the displayed reason text. */
+export function getWidgetDeferredCoverageOwed(
+	filePath: string,
+): DeferredCoverageOwed | undefined {
+	return files.get(fileMapKey(filePath))?.deferredCoverageOwed;
+}
+
+/**
  * Reconcile a diagnostics result obtained OUTSIDE the per-edit dispatch
  * pipeline — a `lens_diagnostics` mode=full workspace scan, or a standalone
  * `lsp_diagnostics` on-demand check — into the footer cache (#571).
@@ -1890,7 +2138,21 @@ export async function reconcileStaleWidgetFiles(
 			try {
 				mtimeMs = (await stat(rec.filePath)).mtimeMs;
 			} catch {
-				return { mapKey, action: "missing" as const }; // deleted / unreadable → drop
+				// none: a gone path is the drop itself, not a failure; every other
+				// stat failure leaves the once-per-file record below.
+				// #5967 N4: only a path that is gone drops. A stat that fails
+				// otherwise (EACCES) cannot tell gone from present, so the rows
+				// stay, as the inline record and the commit gate keep theirs
+				// (`statFindingPath` owns the classification), with the same
+				// once-per-file record. A clean record has no rows to keep: it
+				// drops, so an unreadable file never reads as clean (#6200 CR4).
+				if (
+					rec.allDiagnostics.length === 0 ||
+					statFindingPath(rec.filePath).state === "missing"
+				)
+					return { mapKey, action: "missing" as const };
+				recordBlockerFreshnessUnknown(rec.filePath);
+				return { mapKey, action: "keep" as const };
 			}
 			// A clean record (no findings) has no per-entry stamps to consult —
 			// gate it on the record's own `touchedAt` exactly as before, so a ✓
@@ -2925,12 +3187,16 @@ export function renderWidget(
 	}
 
 	// Mouse collapse: the header row is the click target, so it stays byte-identical
-	// in both states and one dim hint line answers for the rows it hides. A frame
-	// that IS the header has nothing to collapse, and must not grow by a hint line.
-	if (opts?.collapsed && lines.length > 1) {
-		const hidden = lines.length - 1;
-		const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
-		return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
+	// in both states, and one dim hint line answers for it in each: collapsed hides
+	// the rows below, expanded ends with the way back (#6147). A frame that IS the
+	// header has nothing to collapse, and must not grow by a hint line in either state.
+	if (lines.length > 1) {
+		if (opts?.collapsed) {
+			const hidden = lines.length - 1;
+			const hint = `└─ ${hidden} more line${hidden === 1 ? "" : "s"} (click to expand)`;
+			return [lines[0] ?? "", fitLine(` ${dim(hint)}`, w)];
+		}
+		lines.push(fitLine(` ${dim("└─ click to collapse")}`, w));
 	}
 
 	return lines;
@@ -2989,11 +3255,16 @@ function formatFileRowVertical(
 				? red("x")
 				: warnings > 0 || errors > 0
 					? yellow("!")
-					: isUncheckedClean(rec)
-						? yellow("⚠")
-						: unproven !== undefined
-							? dim("·")
-							: green("✓");
+					: // D-r7I: pending outranks unchecked here — the row reads
+						// pending while the header count and reason line (fed by
+						// `isUncheckedClean`, finality-blind) still name the reason.
+						isPendingAnalysis(rec)
+						? dim("·")
+						: isUncheckedClean(rec)
+							? yellow("⚠")
+							: unproven !== undefined
+								? dim("·")
+								: green("✓");
 	const runnerNames = [...rec.runners.entries()]
 		.filter(([, r]) => r.status !== "skipped")
 		.map(([id]) => id)
@@ -3005,7 +3276,7 @@ function formatFileRowVertical(
 				(warnings > 0 ? " " + yellow(`${warnings}W`) : "")
 			: warnings > 0
 				? " " + yellow(`${warnings}W`)
-				: isUncheckedClean(rec)
+				: isUncheckedClean(rec) && !isPendingAnalysis(rec)
 					? " " + yellow("unchecked")
 					: " " + dim(unproven ?? "clean");
 	const changedFormatters = [...rec.formatters.entries()]
@@ -3211,13 +3482,15 @@ function hasLiveDiagnostic(rec: FileRecord): boolean {
 	);
 }
 
-// #5258: a final snapshot with no finding that no check of the file's kind
+// #5258: a snapshot with no finding that no check of the file's kind
 // completed for. Findings outrank it: a file with any shows them instead.
+// D-r7I: snapshot finality is not part of the test — an incomplete settle
+// stores the reason on an unfinished record, and the notice must stay
+// visible there; `isPendingAnalysis` still keeps it out of the clean tier.
 function isUncheckedClean(rec: FileRecord): boolean {
 	return (
 		rec.uncheckedReason !== undefined &&
 		rec.uncheckedInapplicable !== true &&
-		rec.hasFinalDiagnosticsSnapshot &&
 		classifyFileTier(rec) === "clean"
 	);
 }

@@ -20,7 +20,9 @@ import {
 	isLspServerCommand,
 	isoFromLstart,
 	normalizeProcessFields,
+	parseLinuxAuxv,
 	parseLinuxStatStart,
+	parseLinuxStatUsage,
 	parseProcessTable,
 	posixPsPath,
 	readLinuxProcessStart,
@@ -394,6 +396,37 @@ describe("process start times (#3538)", () => {
 		// Fields 3.. are 3, 4, 5, ...: field 22 (starttime) reads "22".
 		expect(parseLinuxStatStart(`4242 (x) R 1 2 3 4) ${tail}`)).toBe("22");
 		expect(parseLinuxStatStart(`4242 (plain) ${tail}`)).toBe("22");
+		expect(parseLinuxStatStart("4242 no-parens")).toBeUndefined();
+	});
+
+	it("parses utime+stime ticks, rss pages, and starttime from /proc/<pid>/stat", () => {
+		const tail = Array.from({ length: 50 }, (_, i) => String(i + 3)).join(" ");
+		// fields[11]=14 (utime), fields[12]=15 (stime), fields[19]=22 (start), fields[21]=24 (rss)
+		expect(parseLinuxStatUsage(`4242 (x) R 1) ${tail}`)).toEqual({
+			cpuTicks: 29,
+			rssPages: 24,
+			startTime: "22",
+		});
+		expect(parseLinuxStatUsage("4242 no-parens")).toBeUndefined();
+		expect(parseLinuxStatUsage("4242 (node) S 1 2 3")).toBeUndefined();
+	});
+
+	it("parses AT_PAGESZ and AT_CLKTCK from ELF auxv buffers (32/64-bit, LE/BE) with safe defaults", () => {
+		const be32 = Buffer.alloc(24);
+		be32.writeUInt32BE(6, 0);
+		be32.writeUInt32BE(65_536, 4);
+		be32.writeUInt32BE(17, 8);
+		be32.writeUInt32BE(250, 12);
+		be32.writeUInt32BE(0, 16);
+		be32.writeUInt32BE(0, 20);
+		expect(parseLinuxAuxv(be32, "arm", true)).toEqual({
+			clkTck: 250,
+			pageSize: 65_536,
+		});
+		expect(parseLinuxAuxv(Buffer.alloc(0), "x64", false)).toEqual({
+			clkTck: 100,
+			pageSize: 4096,
+		});
 	});
 
 	it("reads an lstart it cannot parse as unknown, never as a start", () => {

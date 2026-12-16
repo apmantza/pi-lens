@@ -27,7 +27,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
@@ -35,7 +35,15 @@ import {
 } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
+import { hasEntries } from "../types.js";
 
 // EXIT TABLE (typos-cli 1.29 docs https://github.com/crate-ci/typos): 0 = no typos, 2 = typos found, 1 = an error that
 // stopped the scan. Anything nonzero outside {2} is a rejected invocation.
@@ -53,71 +61,79 @@ const TYPOS_EXIT_CODES: ToolExitCodes = { ran: [2] };
  *   "corrections": ["receive"]
  * }
  */
+/** Any typos JSONL record names its `type` (`typo`, `binary_file`, ...). */
+const TYPOS_RECORD = {
+	fields: { type: "string" },
+} as const satisfies ReportShape;
+
+// A `typo` record that misses its word makes the report unreadable (#6216). One
+// with no `line_num` is a typo in the file's NAME (real typos 1.53 prints
+// `{type: typo, path: recieve.md, byte_offset: 0, typo: recieve}`): a finding
+// about the whole file, so it reads at line 1 (#6250 F4).
+const TYPOS_TYPO = {
+	fields: {
+		type: "string",
+		typo: "nonempty",
+		line_num: { optional: "line" },
+		path: { optional: "string" },
+		corrections: { optional: { list: "string" } },
+	},
+} as const satisfies ReportShape;
+
 /**
- * `null` is "this output is not a typos report" (#5411); `[]` is a report that
- * was read and holds nothing for this file. `finishParsedRun` tells them apart.
+ * `null` is "this output is not a typos report" (#5411); `EMPTY_REPORT` is a
+ * report that was read and holds nothing for this file. `finishParsedRun`
+ * tells them apart.
  */
 function parseTyposOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	// A line that parsed as a JSON object is a typos record, whatever file it
-	// names; none at all means the output was not typos JSONL.
+	// A line that reads as a typos record, whatever file it names; none at all
+	// means the output was not typos JSONL.
 	let readRecords = 0;
 	const absTarget = path.resolve(cwd, filePath);
 
-	if (!raw.trim()) {
-		return diagnostics;
-	}
-
-	const lines = raw
-		.trim()
-		.split("\n")
-		.filter((l) => l.trim());
-
-	for (const line of lines) {
-		try {
-			const parsed = JSON.parse(line) as {
-				path?: string;
-				line_num?: number;
-				byte_offset?: number;
-				typo?: string;
-				corrections?: string[];
-			};
-
-			if (parsed && typeof parsed === "object") readRecords += 1;
-			if (!parsed.typo || !parsed.line_num) continue;
-			// #3295: every typos JSONL record names its own `path`; a `typos.toml`
-			// `files.extend-exclude` or a directory argv makes that a second file.
-			if (parsed.path && !pathsEqual(path.resolve(cwd, parsed.path), absTarget))
-				continue;
-
-			const corrections = parsed.corrections?.join(", ") || "no suggestions";
-			const message = `Typo: "${parsed.typo}" → ${corrections}`;
-
-			diagnostics.push({
-				id: `typos-${parsed.line_num}-${parsed.typo}`,
-				message,
-				filePath,
-				line: parsed.line_num,
-				column: 1, // typos-cli doesn't provide column, just byte offset
-				severity: "warning",
-				semantic: "warning",
-				tool: "typos",
-				rule: "typo",
-				fixable: !!parsed.corrections?.length,
-				autoFixAvailable: false,
-				fixKind: parsed.corrections?.length ? "suggestion" : undefined,
-				fixSuggestion: parsed.corrections?.[0],
-			});
-		} catch (err) {
-			void err;
+	for (const line of raw.split("\n")) {
+		const entry = sink.json(line, TYPOS_RECORD);
+		if (!entry) continue;
+		readRecords += 1;
+		if (entry.type !== "typo") continue;
+		const typo = sink.json(line, TYPOS_TYPO);
+		if (!typo) continue;
+		// #3295: every typos JSONL record names its own `path`; a `typos.toml`
+		// `files.extend-exclude` or a directory argv makes that a second file.
+		if (typo.path && !pathsEqual(path.resolve(cwd, typo.path), absTarget)) {
+			continue;
 		}
+
+		const lineNo = typo.line_num ?? 1;
+		const corrections = typo.corrections?.join(", ") || "no suggestions";
+		const message = `Typo: "${typo.typo}" → ${corrections}`;
+
+		diagnostics.push({
+			id: `typos-${lineNo}-${typo.typo}`,
+			message,
+			filePath,
+			line: lineNo,
+			column: 1, // typos-cli doesn't provide column, just byte offset
+			severity: "warning",
+			semantic: "warning",
+			tool: "typos",
+			rule: "typo",
+			fixable: !!typo.corrections?.length,
+			autoFixAvailable: false,
+			fixKind: typo.corrections?.length ? "suggestion" : undefined,
+			fixSuggestion: typo.corrections?.[0],
+		});
 	}
 
-	return diagnostics.length > 0 || readRecords > 0 ? diagnostics : null;
+	if (hasEntries(diagnostics)) return diagnostics;
+	// typos JSONL records were read, every one about another file.
+	return readRecords > 0 ? EMPTY_REPORT : null;
 }
 
 const spellcheckRunner: RunnerDefinition = {
@@ -126,7 +142,7 @@ const spellcheckRunner: RunnerDefinition = {
 	priority: PRIORITY.DOC_QUALITY,
 	skipTestFiles: false, // Check docs in test files too
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "spellcheck/typos");
 		// Skip if typos-cli is not installed
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "typos");
@@ -154,8 +170,13 @@ const spellcheckRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"spellcheck",
 			{ result, exitCodes: TYPOS_EXIT_CODES },
-			(out) => parseTyposOutput(out, ctx.filePath, cwd),
-			{ parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}` },
+			(out, sink) => parseTyposOutput(out, ctx.filePath, cwd, sink),
+			// typos prints nothing for a clean file (fixture spellcheck/real,
+			// clean run).
+			{
+				parseOutput: `${result.stdout ?? ""}${result.stderr ?? ""}`,
+				silentWhenClean: true,
+			},
 		);
 		if (run.skipped) return run.skipped;
 
@@ -164,7 +185,7 @@ const spellcheckRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "warning" }),
 		});
 	},

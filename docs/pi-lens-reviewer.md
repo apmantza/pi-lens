@@ -33,6 +33,13 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   *follow-up issue* (p2 or higher only, with its seam group), or *stay
   specific* (with the reason). A missing verdict is a finding (#3622; the
   optional ast-grep assist is #3684).
+- **Seam-owner screen.** For each new decision branch in the diff (a
+  filter, freshness or verdict check, retire/keep rule, resolver,
+  install, or budget), name the owner it calls from the `AGENTS.md`
+  "Seam owners" table, or confirm by grep that the table has no owner
+  for it. A branch that re-derives an owner's rule is a shape-83
+  finding, severity by the drift it allows (#6149 r3, maintainer
+  decision 2026-12-14).
 - **Blind pass.** On the first review of a PR, read no bot output until you write
   your findings (step 6). Bot output is a bot review or review thread, the bot
   record, a bot-written block of the PR body, a bot-authored PR comment, and a
@@ -319,8 +326,9 @@ instead of rebuilding the probe.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
   `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). A pinned file whose count falls below its pin needs its
-  baseline tightened; a stale ceiling re-admits regrowth.
+  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  whose count falls needs no edit, and the regrowth up to the old count is the
+  accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the
   budget, wait, retry, skip or quarantine of a test that failed (a failing CI
   run id or a linked flake issue names it), that raises the budget of an
@@ -345,13 +353,23 @@ instead of rebuilding the probe.
   each such change in the review and judge whether it loosens the gate (a
   raised ceiling, a new exemption, a narrowed scan, a removed row); a review
   that does not name it is incomplete. Record the verdict in `gateChanges`
-  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches.
+  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches. Only a
+  loosening that the maintainer has not accepted blocks the land step (#6244).
+  You record every row; the orchestrator never edits it:
+  - `neutral` and `tightens` land with no maintainer step.
+  - `loosens` is a loosening you cannot justify. Name what the gate now admits.
+    It blocks the land step until the maintainer accepts it; the orchestrator
+    then lands with `GATE_CHANGE_OK=<reason>`, and you do not re-record it.
+  - `loosens-justified` is a loosening you judge right. Put the reason in the
+    `note`. It lands when the reason is non-empty, with no maintainer step; an
+    empty or whitespace-only reason refuses.
+  - A gate file with no row, and any other verdict, still refuses.
 - **Hot-path timing.** When the diff touches dispatch, `session_start`, LSP
   diagnostics, a cache lookup or turn-end, re-run the body's before/after
   timing on the real path, at a small and a large input (file size, file
   count). A regression the body does not name and justify is a finding (#4344
   r1: replay went from 6 ms to 321 ms; #4368 r1: import extraction took 190 ms
-  at 1.6k lines and 9.2 s at 12k). Read the `Hot-path latency (advisory)` job
+  at 1.6k lines and 9.2 s at 12k). Read the `Hot-path latency` job
   summary on the head (#4363) first; it covers `session_start`, dispatch and
   replay, and a red there is a finding unless the body justifies it. Green
   means no regression of 1.25x and 5 ms; a "slower, below threshold" row is
@@ -464,7 +482,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -473,8 +491,9 @@ remedy adds a guard, branch, state, record, or lifecycle step, rather than a
 fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
-without a row. `source` is `reviewer` for your blind pass, `blind-adversarial`
-for a row from `BLIND_ATTACKS_<pr>.json`, or the
+without a row, a row with a `loosens` or unknown verdict, and a
+`loosens-justified` row with an empty reason. `source` is `reviewer` for your
+blind pass, `blind-adversarial` for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins
 `greptile-apps`, `coderabbitai`, `qodo-code-review` and `sourcery-ai`, in that

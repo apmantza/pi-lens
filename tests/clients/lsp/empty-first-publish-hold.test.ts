@@ -112,9 +112,9 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		publish({ uri, diagnostics: [] });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 4);
 
-		expect(state.pushDiagnostics.has(KEY)).toBe(false);
-		expect(state.diagnosticsVersion).toBe(0);
-		expect(state.diagnosticsVersionsByPath.get(KEY)).toBeUndefined();
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		expect(state.evidence.diagnosticsVersion).toBe(0);
+		expect(state.evidence.diagnosticsVersionsByPath.get(KEY)).toBeUndefined();
 		expect(emitted).toEqual([]);
 	});
 
@@ -174,8 +174,10 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 			publish({ uri, diagnostics: [FINDING] });
 			vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-			expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
-			expect(state.diagnosticsVersionsByPath.get(KEY)).toBeGreaterThan(0);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
+			expect(state.evidence.diagnosticsVersionsByPath.get(KEY)).toBeGreaterThan(
+				0,
+			);
 			expect(emitted).toEqual([KEY]);
 		},
 	);
@@ -193,7 +195,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 			publish({ uri, diagnostics: [] });
 			vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-			expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 			expect(emitted).toEqual([KEY]);
 		},
 	);
@@ -210,8 +212,8 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		publish({ uri: `file://${otherFile}`, diagnostics: [] });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.has(KEY)).toBe(false);
-		expect(state.pushDiagnostics.get(otherKey)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.get(otherKey)).toEqual([]);
 	});
 
 	it("honours an empty publish that clears an earlier finding, after the debounce settled", () => {
@@ -219,12 +221,12 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 
 		publish({ uri, diagnostics: [FINDING] });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
-		expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
 
 		publish({ uri, diagnostics: [] });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY, KEY]);
 	});
 
@@ -237,7 +239,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		publish({ uri, diagnostics: [] });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 	});
 
 	it("releases the hold on a repeated version stamp", () => {
@@ -246,13 +248,13 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 
 		publish({ uri, diagnostics: [], version: 1 });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
-		expect(state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 
 		publish({ uri, diagnostics: [FINDING], version: 1 });
 		vi.advanceTimersByTime(PHP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
-		expect(state.diagnosticDocVersions.get(KEY)).toBe(1);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
+		expect(state.evidence.diagnosticDocVersions.get(KEY)).toBe(1);
 	});
 
 	it("leaves a server OUTSIDE the measured class resolving on its empty publish", () => {
@@ -266,7 +268,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		vi.advanceTimersByTime(200);
 
 		const yamlKey = normalizeMapKey("/project/app.yaml");
-		expect(state.pushDiagnostics.get(yamlKey)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(yamlKey)).toEqual([]);
 		expect(emitted).toEqual([yamlKey]);
 		expect(
 			logLatency.mock.calls.filter(
@@ -286,7 +288,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		publish({ uri, diagnostics: [] });
 		vi.advanceTimersByTime(200);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY]);
 		expect(state.emptyFirstPublishHoldSpent).toBeFalsy();
 		expect(
@@ -308,7 +310,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 		publish({ uri, diagnostics: [] });
 		vi.advanceTimersByTime(200);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY]);
 		expect(state.emptyFirstPublishHoldSpent).toBeFalsy();
 		expect(
@@ -332,7 +334,7 @@ describe("#3310 empty-first-publish hold (php/intelephense class)", () => {
 				SERVER_DIAGNOSTIC_STRATEGIES[serverId]?.aggregateWaitMs ?? 1500,
 			);
 
-			expect(state.pushDiagnostics.size).toBe(0);
+			expect(state.evidence.pushDiagnostics.size).toBe(0);
 			expect(state.emptyFirstPublishHoldSpent).toBe(true);
 			expect(emitted).toEqual([]);
 			expect(

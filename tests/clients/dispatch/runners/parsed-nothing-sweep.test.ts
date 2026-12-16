@@ -121,13 +121,7 @@ const DIRECT_LEDGER_WRITERS: Record<string, string> = {
  * `parseToolRun` adopters that do not end in `finishParsedRun`, with the reason
  * their tail is not a findings verdict.
  */
-const NO_FINISH_TAIL: Record<string, string> = {
-	"fish-indent.ts":
-		"only its fish --no-execute syntax step reads through parseToolRun, and " +
-		"an unreadable syntax run deliberately falls through to the --check " +
-		"format step (the gap leaves a bounded ledger row). The runner's verdict " +
-		"is the --check step's exit-status protocol, not a parsed report.",
-};
+const NO_FINISH_TAIL: Record<string, string> = {};
 
 function runnerSources(): string[] {
 	return fs
@@ -222,11 +216,13 @@ describe("parsed-nothing sweep (#1948)", () => {
 		);
 		// 12 -> 11 (#4130 r2): gleam-check left NOT_YET_ON_PRIMITIVE when it
 		// took the shared cut-short rule. 11 -> 8 (#5411): helm-lint, helm-render
-		// and rust-clippy took the primitive's timeout verdict.
+		// and rust-clippy took the primitive's timeout verdict. 8 -> 7 (#6205):
+		// spotbugs reads its missing report through the owner.
 		expect(
 			ratchetDeclared.size,
 			"the ratchet registry scraper matched nothing",
-		).toBeGreaterThanOrEqual(8);
+			// 7 -> 6 (#6216): psscriptanalyzer reads through readReport now.
+		).toBeGreaterThanOrEqual(6);
 
 		const doubleDeclared = Object.keys(EXEMPT).filter((name) =>
 			ratchetDeclared.has(name),

@@ -88,7 +88,7 @@ const {
 const {
 	sampleProcesses,
 	sampleProcessTreeCpuPercent,
-	__resetWindowsCpuHistoryForTests,
+	__resetCpuHistoryForTests,
 } = await import("../../clients/resource-sampler.js");
 const { RESOURCE_SAMPLE_QUERY_TIMEOUT_MS } =
 	await import("../../clients/resource-sampler.js");
@@ -106,7 +106,7 @@ beforeEach(() => {
 	h.state.alivePids = new Set<number>();
 	setPlatform("win32");
 	resetDegradationLedger();
-	__resetWindowsCpuHistoryForTests();
+	__resetCpuHistoryForTests();
 	vi.spyOn(process, "kill").mockImplementation(((pid: number) => {
 		if (h.state.alivePids.has(Math.abs(pid))) return true;
 		const err = new Error("no such process") as NodeJS.ErrnoException;
@@ -160,15 +160,7 @@ describe("#2524: resource-sampler scanner escalation is attributed to its own pr
 		expect(samplerLine).not.toContain("⚠");
 	});
 
-	// #2527 review F1: `sampleProcesses`/`sampleProcessesWindows` above only
-	// exercises ONE of the sampler's two `terminateScannerChild` call sites.
-	// `findDescendantPidsWindows` (the pid/ppid descendant-tree query, used by
-	// `sampleProcessTreeCpuPercent` and `startSpawnUsageSampler` to resolve a
-	// Windows `shell:true` spawn's real worker pids) has its OWN `onTimeout`
-	// wiring a few lines above `sampleProcessesWindows`'s — reverting only that
-	// call site back to the pre-#2524 hardcoded kind must turn a test red, or
-	// the second call site is unguarded coverage.
-	it("also attributes the descendant-pid query's (findDescendantPidsWindows) escalation to the sampler's own kind", async () => {
+	it("also attributes a tree query's escalation to the sampler's own kind", async () => {
 		vi.useFakeTimers();
 		h.state.hangQuery = true;
 
@@ -176,10 +168,10 @@ describe("#2524: resource-sampler scanner escalation is attributed to its own pr
 		// the only slow leg to advance past; floorPercent is irrelevant since
 		// the query never resolves.
 		const resultPromise = sampleProcessTreeCpuPercent(444, 50, 10);
-		// First read's descendant-pid query times out.
+		// First read's tree query times out.
 		await vi.advanceTimersByTimeAsync(RESOURCE_SAMPLE_QUERY_TIMEOUT_MS + 1_000);
 		// The inter-read window elapses, firing the second read, whose
-		// descendant-pid query also times out.
+		// tree query also times out.
 		await vi.advanceTimersByTimeAsync(
 			50 + RESOURCE_SAMPLE_QUERY_TIMEOUT_MS + 1_000,
 		);
@@ -190,7 +182,7 @@ describe("#2524: resource-sampler scanner escalation is attributed to its own pr
 
 		expect(reasonsFor("orphan-backstop-scanner-escalated")).toHaveLength(0);
 		const reasons = reasonsFor("resource-sampler-scanner-escalated");
-		// Two reads, each triggering one escalation of the descendant-pid query.
+		// Two reads, each triggering one tree-query escalation.
 		expect(reasons.length).toBeGreaterThanOrEqual(1);
 		for (const reason of reasons) {
 			expect(reason.reason).toContain(`${RESOURCE_SAMPLE_QUERY_TIMEOUT_MS}ms`);

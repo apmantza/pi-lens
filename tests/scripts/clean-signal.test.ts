@@ -39,6 +39,7 @@ import {
 	createProbeFixture,
 	probeWithinDeadline,
 	SILENCE_PHASES_MS,
+	unmeasuredTouch,
 	type ProbeRow,
 } from "../../scripts/lib/probe-fixture.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
@@ -174,6 +175,58 @@ describe("createPublishTraceDrainer: whether the log was read to its end (#5960 
 		const read = drainOnce(opts);
 		expect(read.done).toBe(done);
 		expect(read.sink).toHaveLength(kept);
+	});
+});
+
+// #6083 r2: the producer's shared `primaryAnswered` verdict rides every
+// collecting touch, so the silence gate admits it as a key on both shapes and
+// requires it to agree with the shape's own verdict. Omitting the key blanks
+// a ready server's measured silence to `unknown` (CI run 49421798178); a
+// contradictory verdict is not an admitted shape either.
+describe("unmeasuredTouch admits the primary-answer verdict (#6083)", () => {
+	it("admits a confirmed touch carrying primaryAnswered: true", () => {
+		expect(
+			unmeasuredTouch(
+				{ diags: [], confirmation: "confirmed", primaryAnswered: true },
+				"marksman",
+			),
+		).toBeUndefined();
+	});
+	it("refuses a confirmed touch claiming primaryAnswered: false", () => {
+		expect(
+			unmeasuredTouch(
+				{ diags: [], confirmation: "confirmed", primaryAnswered: false },
+				"marksman",
+			),
+		).toBeDefined();
+	});
+	it("admits a quiet-deadline touch carrying primaryAnswered: false", () => {
+		expect(
+			unmeasuredTouch(
+				{
+					diags: [],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["marksman"],
+					primaryAnswered: false,
+				},
+				"marksman",
+			),
+		).toBeUndefined();
+	});
+	it("refuses a quiet-deadline touch claiming primaryAnswered: true", () => {
+		expect(
+			unmeasuredTouch(
+				{
+					diags: [],
+					inconclusive: true,
+					inconclusiveReason: "diagnostics-wait",
+					inconclusiveServerIds: ["marksman"],
+					primaryAnswered: true,
+				},
+				"marksman",
+			),
+		).toBeDefined();
 	});
 });
 

@@ -90,7 +90,7 @@ function arm(
 }
 
 const stored = (state: LSPClientState) =>
-	(state.pushDiagnostics.get(KEY) ?? []).map((d) => d.code);
+	(state.evidence.pushDiagnostics.get(KEY) ?? []).map((d) => d.code);
 
 function refusals() {
 	return getDegradationSummary().find(
@@ -209,14 +209,14 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		await handleNotifyOpen(state, DOC, "a", "python", false, true);
 		publish({ uri: DOC_URI, diagnostics: [FINDING] });
 		vi.advanceTimersByTime(SETTLE_MS);
-		expect((state.pushDiagnostics.get(DOC_KEY) ?? []).length).toBe(1);
+		expect((state.evidence.pushDiagnostics.get(DOC_KEY) ?? []).length).toBe(1);
 
 		await closeDocument(state, DOC);
 		await handleNotifyChange(state, DOC, "b");
 		expect(state.documentVersions.get(DOC_KEY)).toBe(0);
 		publish({ uri: DOC_URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);
-		expect(state.pushDiagnostics.get(DOC_KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(DOC_KEY)).toEqual([]);
 		expect(refusals()).toBeUndefined();
 	});
 
@@ -231,7 +231,7 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		publish({ uri: URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);
 		expect(stored(state)).toEqual([]);
-		expect(state.pushDiagnostics.has(KEY)).toBe(true);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(true);
 		expect(refusals()).toBeUndefined();
 	});
 
@@ -247,7 +247,7 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		publish({ uri: URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);
 		expect(stored(state)).toEqual([]);
-		expect(state.pushDiagnostics.has(KEY)).toBe(true);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(true);
 		expect(refusals()).toBeUndefined();
 	});
 
@@ -272,11 +272,13 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 			expect(publicationCountsForPath(state, KEY).sent).toBe(2);
 			// The stamp holds only paths the diagnostics store holds: a clearing
 			// resync drops it with the cache (shape 46, an unbounded per-path map).
-			expect(state.nonEmptyAnswerPhases?.has(KEY)).toBe(preserveDiagnostics);
+			expect(state.evidence.nonEmptyAnswerPhases?.has(KEY)).toBe(
+				preserveDiagnostics,
+			);
 			publish({ uri: URI, diagnostics: [] });
 			vi.advanceTimersByTime(SETTLE_MS);
 			expect(stored(state)).toEqual([]);
-			expect(state.pushDiagnostics.has(KEY)).toBe(true);
+			expect(state.evidence.pushDiagnostics.has(KEY)).toBe(true);
 			expect(refusals()).toBeUndefined();
 		});
 	}
@@ -289,7 +291,7 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		publish({ uri: URI, diagnostics: [], version: 0 });
 		vi.advanceTimersByTime(SETTLE_MS);
 		expect(stored(state)).toEqual([]);
-		expect(state.pushDiagnostics.has(KEY)).toBe(true);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(true);
 		expect(refusals()).toBeUndefined();
 	});
 
@@ -301,8 +303,8 @@ describe("#4786 an auxiliary's empty within its finding's phase", () => {
 		publish({ uri: URI, diagnostics: [] });
 		vi.advanceTimersByTime(SETTLE_MS);
 		expect(stored(state)).toEqual([]);
-		expect(state.pushDiagnostics.has(KEY)).toBe(true);
-		expect(state.nonEmptyAnswerPhases?.size ?? 0).toBe(0);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(true);
+		expect(state.evidence.nonEmptyAnswerPhases?.size ?? 0).toBe(0);
 		expect(refusals()).toBeUndefined();
 	});
 });

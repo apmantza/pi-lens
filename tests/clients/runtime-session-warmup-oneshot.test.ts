@@ -35,6 +35,8 @@ import {
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { waitForProjectSnapshotPersistsForTests } from "../../clients/project-snapshot.js";
 import { _resetSubagentModeForTests } from "../../clients/subagent-mode.js";
+import { getDegradationSummary } from "../../clients/degradation-ledger.js";
+import { _resetInvalidEnvKnobsForTests } from "../../clients/env-utils.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	createTempFile,
@@ -314,9 +316,12 @@ describe("quick-mode warmup one-shot retention (#1154)", () => {
 	});
 
 	// #5419 warmup row: the warmup timer's delay is the PI_LENS_WARMUP_DELAY_MS
-	// read (a fraction floors, a non-numeric value takes the 2000 ms default). A
-	// reader that returned its default for every value would arm 2000 ms for the
-	// fractional case, and a `Number(raw)` reader armed NaN (a 1 ms timer) for "abc".
+	// read (a whole number arms as set; a fraction or a non-numeric value takes
+	// the 2000 ms default). A reader that returned its default for every value
+	// would arm 2000 ms for the whole-number case, and a `Number(raw)` reader
+	// armed NaN (a 1 ms timer) for "abc". #6166 (maintainer decision, PR #6202):
+	// a fraction is refused like any other text the one rule refuses, and the
+	// refusal is recorded; master floored "123457.9" to 123457 and said nothing.
 	describe("warmup timer delay reads PI_LENS_WARMUP_DELAY_MS (#5419)", () => {
 		const armWarmupAndCollectDelays = async (
 			value: string,
@@ -347,14 +352,35 @@ describe("quick-mode warmup one-shot retention (#1154)", () => {
 			}
 		};
 
-		it("arms the warmup at the floored value of a fractional delay", async () => {
+		it("arms the warmup at a whole-number delay as set", async () => {
 			// A distinctive large value keeps the warmup body from firing during the test.
 			const { delays, scheduled } = await armWarmupAndCollectDelays(
-				"123457.9",
+				"123457",
 				123457,
 			);
 			expect(delays).toContain(123457);
 			expect(scheduled).toHaveLength(1);
+		});
+
+		it("arms the 2000 ms default for a fractional delay and records the refusal", async () => {
+			_resetInvalidEnvKnobsForTests();
+			try {
+				const { delays } = await armWarmupAndCollectDelays("123457.9", 2000);
+				expect(delays).toContain(2000);
+				expect(delays).not.toContain(123457);
+				const row = getDegradationSummary().find(
+					(group) => group.kind === "env-knob-invalid",
+				);
+				expect(row?.latestReasons).toEqual([
+					{
+						subject: "PI_LENS_WARMUP_DELAY_MS",
+						reason:
+							'"123457.9" is not a non-negative whole number; the default applies',
+					},
+				]);
+			} finally {
+				_resetInvalidEnvKnobsForTests();
+			}
 		});
 
 		it("arms the 2000 ms default for a non-numeric value, never a NaN or 1 ms timer", async () => {

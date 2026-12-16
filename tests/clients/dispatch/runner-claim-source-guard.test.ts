@@ -25,6 +25,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 describe("claimSource latency admission (#3968 F4)", () => {
 	const projectRoot = setupTestEnvironment("pi-lens-claim-source-").tmpDir;
@@ -42,12 +43,14 @@ describe("claimSource latency admission (#3968 F4)", () => {
 	/** Real dispatchForFile; the stub runner returns an untyped result. */
 	async function latencyRowFor(result: Record<string, unknown>) {
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "fixture-runner",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: async () => result as unknown as RunnerResult,
-		});
+		registry.register(
+			asRunner({
+				id: "fixture-runner",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => result as unknown as RunnerResult,
+			}),
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			projectRoot,

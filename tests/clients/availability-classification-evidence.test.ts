@@ -20,7 +20,9 @@ import { removeTempDirSync } from "./test-utils.js";
 import {
 	classifyProbeFailure,
 	describeProbeEvidence,
+	TRANSIENT_BASE_COOLDOWN_MS,
 } from "../../clients/dispatch/runners/utils/availability-policy.js";
+import { createToolchainAvailability } from "../../clients/dispatch/runners/utils/toolchain-availability.js";
 
 const { safeSpawnAsync, logLatencySpy, ensureTool, getInstallAttempt } =
 	vi.hoisted(() => ({
@@ -511,6 +513,429 @@ describe("govulncheck's compensating available rows (#1606)", () => {
 		} finally {
 			process.env.GOBIN = prevGobin;
 			fs.rmSync(gobin, { recursive: true, force: true });
+		}
+	});
+});
+
+/**
+ * #6118 — the first-use probe budget: a cold first `--version` spawn gets a
+ * stated larger budget than the warm 5 s one.
+ *
+ * Recurrence (run 48778726118, tool-smoke-windows-notify-inputs): the cold
+ * first `helm version --short` spawn took 5268 ms and read
+ * `availability_decision outcome=transient cause=probe-timeout
+ * durationMs=5268 budgetMs=5000`, so helm-lint read
+ * `failed(unavailable: helm unavailable (transient))` on the first edit; the
+ * same command took 1.6 s then 0.2 s by hand. A fixed budget sized for a warm
+ * host decided a cold first use.
+ *
+ * The first-use signal is the availability latch itself: `getOutcome() ===
+ * null` at flight start — the latch has never recorded. An explicit caller
+ * `probeTimeout` is never clobbered, a transient verdict's cooldown retries
+ * keep the warm budget, and a typed ENOENT still reads `missing` at once.
+ */
+
+/**
+ * #6118: the stated first-use probe budget. The observed cold floor is 5268 ms
+ * (helm, run 48778726118); 8 s is ~1.5x it, paid once per (cwd, tool), and
+ * only when the latch has never recorded. The ceiling stays below the 10 s
+ * blocking edit wall (`HOOK_WALL_BUDGET_MS.tool_result_edit`): a probe that
+ * outlives the wall is abandoned before its verdict renders, so the host
+ * reads the bare write result instead of an honest skip (the real-harness
+ * hang test reds above it). Pinned here as a literal so moving the constant
+ * re-arms this test.
+ */
+const FIRST_USE_PROBE_BUDGET_MS = 8_000;
+const WARM_PROBE_BUDGET_MS = 5_000;
+
+const successResult = { stdout: "v3.14.0", stderr: "", status: 0 };
+
+/** The `timeout` option the production code handed the probe spawn. */
+const probeTimeoutArg = (callIndex = 0): number | undefined => {
+	const call = safeSpawnAsync.mock.calls[callIndex];
+	return call?.[2]?.timeout;
+};
+
+describe("first-use probe budget (#6118)", () => {
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it("gives a never-probed tool the first-use budget, in the spawn and the record", async () => {
+		// #6130 R2: the enforced timeout is `deadlineAt - Date.now()` across two
+		// Date.now() calls, so a real-clock millisecond tick between them makes
+		// the correct value 7999 (CI job 151038894473 hit it at this head).
+		// Freeze Date as the neighbouring deadline tests do: both draws then
+		// read the same constant and the exact assertion cannot race.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		// The budget is what the spawn layer enforces, so the captured spawn
+		// option is the observable: on the warm-sized 5 s budget the cold helm
+		// spawn (5268 ms) could never finish inside it.
+		expect(probeTimeoutArg()).toBe(FIRST_USE_PROBE_BUDGET_MS);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketool",
+			outcome: "success",
+			budgetMs: FIRST_USE_PROBE_BUDGET_MS,
+		});
+	});
+
+	it("keeps the warm budget on a cooldown retry after a transient timeout", async () => {
+		vi.useFakeTimers();
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValueOnce(timeoutResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		expect(decisions()[0]).toMatchObject({
+			outcome: "transient",
+			cause: "probe-timeout",
+		});
+		// The first flight carries the first-use budget even though it timed
+		// out: the retry ladder, not the budget, owns what happens next.
+		expect(probeTimeoutArg(0)).toBe(FIRST_USE_PROBE_BUDGET_MS);
+
+		// Past the stated cooldown, the retry is not a first use: the latch
+		// holds `transient`, so the probe keeps the warm budget.
+		const retryAfterMs = decisions()[0]?.retryAfterMs as number;
+		expect(retryAfterMs).toBeGreaterThan(0);
+		await vi.advanceTimersByTimeAsync(retryAfterMs + 1);
+		safeSpawnAsync.mockResolvedValue(successResult);
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		expect(probeTimeoutArg(1)).toBe(WARM_PROBE_BUDGET_MS);
+	});
+
+	it("does not clobber an explicit caller probe budget on first use", async () => {
+		// #6130 R2: same real-clock race as the first-use test above; freeze Date.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const checker = createAvailabilityChecker("faketool", "", ["--version"], {
+			probeTimeout: 2500,
+		});
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(true);
+		expect(probeTimeoutArg()).toBe(2500);
+		expect(decisions()[0]).toMatchObject({ budgetMs: 2500 });
+	});
+
+	it("reads a typed ENOENT as missing at once on first use", async () => {
+		const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-first-use-"));
+		tempDirs.push(cwd);
+		safeSpawnAsync.mockResolvedValue(notFoundResult);
+		const checker = createAvailabilityChecker("faketool");
+
+		expect(await checker.isAvailableAsync(cwd)).toBe(false);
+		// Missing stays a latching verdict with no cooldown ladder: the budget
+		// is a ceiling on a slow spawn, and an ENOENT spawn spends none of it.
+		expect(decisions()[0]).toMatchObject({
+			outcome: "missing",
+			cause: "not-found",
+		});
+		expect(decisions()[0]?.retryAfterMs).toBeUndefined();
+		expect(checker.getOutcome(cwd)).toBe("missing");
+	});
+
+	it("draws checker fallback rungs down from one outer deadline", async () => {
+		// Recurrence #6130 F3/Da4mA: the checker ladder must not give a
+		// second rung another full first-use allowance.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			const cwd = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-checker-deadline-"),
+			);
+			tempDirs.push(cwd);
+			const localBin = path.join(cwd, "node_modules", ".bin");
+			fs.mkdirSync(localBin, { recursive: true });
+			fs.writeFileSync(path.join(localBin, "fallback-tool"), "#!/bin/sh\n");
+			(await import("../../clients/project-trust.js")).setProjectTrustState(
+				"trusted",
+			);
+			safeSpawnAsync.mockImplementation(async () => {
+				if (safeSpawnAsync.mock.calls.length === 1) {
+					vi.setSystemTime(new Date(Date.now() + 3_000));
+				}
+				return notFoundResult;
+			});
+			const checker = createAvailabilityChecker(
+				"fallback-tool",
+				"",
+				["--version"],
+				{ projectBinDirs: ["node_modules/.bin"] },
+			);
+
+			expect(await checker.isAvailableAsync(cwd)).toBe(false);
+			expect(safeSpawnAsync.mock.calls.map((call) => call[2]?.timeout)).toEqual(
+				[FIRST_USE_PROBE_BUDGET_MS, 5_000],
+			);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("the joining checker records the flight-owned budget, not its own", async () => {
+		// Recurrence #6130 F1: the shared version-probe flight is keyed without
+		// the selected budget, so a joiner used to record the budget IT selected
+		// while the flight enforced the owner's. The flight owns its budget: the
+		// joiner's record names what the flight enforced.
+		// #6130 R2: the spawn-timeout assertion below spans two Date.now() calls;
+		// freeze Date so a real-clock tick between them cannot shift the value.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		const cwd = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-flight-budget-"),
+		);
+		tempDirs.push(cwd);
+		let releaseSpawn!: (value: typeof successResult) => void;
+		let admitSpawn!: () => void;
+		let bAtSeam!: () => void;
+		const spawnAdmitted = new Promise<void>((resolve) => {
+			admitSpawn = resolve;
+		});
+		const bAtProbeSeam = new Promise<void>((resolve) => {
+			bAtSeam = resolve;
+		});
+		safeSpawnAsync.mockImplementation(async () => {
+			admitSpawn();
+			return new Promise((resolve) => {
+				releaseSpawn = resolve;
+			});
+		});
+		const owner = createAvailabilityChecker("faketool");
+		const joiner = createAvailabilityChecker("faketool", "", ["--version"], {
+			probeTimeout: 2500,
+			// The production seam's own pre-probe await: it parks the joiner's
+			// chain at a point this test can observe, so the release order below
+			// is event-driven, never a turn count.
+			environment: async () => {
+				bAtSeam();
+				return {};
+			},
+		});
+
+		const ownerAnswer = owner.isAvailableAsync(cwd);
+		await spawnAdmitted; // The owner's flight is open; its spawn holds it.
+		const joinerAnswer = joiner.isAvailableAsync(cwd);
+		await bAtProbeSeam; // The joiner passed resolution; it is at the seam.
+		// Drain the joiner's join microtasks: with the flight still held, the
+		// joiner reaches the shared flight and parks on it. A key divergence
+		// would spawn a second probe instead.
+		await new Promise((resolve) => setImmediate(resolve));
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		releaseSpawn(successResult);
+		expect(await ownerAnswer).toBe(true);
+		expect(await joinerAnswer).toBe(true);
+		// One flight, one spawn: the fix makes the flight own its budget, it
+		// does not fragment the sharing.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		expect(probeTimeoutArg(0)).toBe(FIRST_USE_PROBE_BUDGET_MS);
+		const rows = decisions();
+		expect(rows).toHaveLength(2);
+		// Both records carry the budget the flight enforced: the owner's first-use
+		// 8 s for the owner AND the joiner — not the joiner's own 2.5 s selection.
+		expect(
+			rows
+				.map((row) => [row?.classifiedBy, row?.budgetMs])
+				.sort(([a], [b]) => (a as string).localeCompare(b as string)),
+		).toEqual([
+			["joined", FIRST_USE_PROBE_BUDGET_MS],
+			["probe", FIRST_USE_PROBE_BUDGET_MS],
+		]);
+	});
+});
+
+/**
+ * #6118 round 2: the toolchain PATH sweep (the Go/Rust toolchain resolution)
+ * carried the same cold-vs-warm defect as the version probe — every candidate
+ * probe ran under the client's fixed warm budget (3 s in go-client and
+ * rust-client). The first-use ceiling is wall-bound for the same reason as
+ * the version-probe budget: the sweep runs inside the 10 s blocking edit
+ * wall, and a budget that outlives the wall is abandoned before any verdict
+ * renders, so the host reads the bare write result with no skip reason.
+ * Pinned as a literal so moving the constant re-arms these cases.
+ */
+const FIRST_USE_TOOLCHAIN_BUDGET_MS = 8_000;
+
+describe("first-use toolchain probe budget (#6118)", () => {
+	const toolchainConfig = (tool: string) => ({
+		tool,
+		label: tool,
+		windowsPaths: [`${tool}-bare`],
+		unixPaths: [`${tool}-bare`],
+		probeArgs: ["version"],
+		budgetMs: 3_000,
+		log: () => {},
+	});
+
+	const successResult = {
+		stdout: "v1.2.3",
+		stderr: "",
+		status: 0,
+		error: undefined,
+	};
+
+	it("gives a never-probed toolchain the first-use budget, in the spawn and the record", async () => {
+		// #6130 R2: the enforced timeout is `deadlineAt - Date.now()` across two
+		// Date.now() calls in the sweep; freeze Date as the neighbouring deadline
+		// tests do so a real-clock millisecond tick cannot shift the value.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockResolvedValue(successResult);
+			const availability = createToolchainAvailability(
+				toolchainConfig("faketoolchain-first-use"),
+			);
+
+			expect(await availability.isAvailable()).toBe(true);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(decisions()[0]).toMatchObject({
+				tool: "faketoolchain-first-use",
+				outcome: "success",
+				budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("keeps the warm budget on a retry after a transient timeout", async () => {
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockResolvedValueOnce(timeoutResult);
+			const availability = createToolchainAvailability(
+				toolchainConfig("faketoolchain-retry"),
+			);
+			expect(await availability.isAvailable()).toBe(false);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(decisions()[0]).toMatchObject({
+				outcome: "transient",
+				cause: "probe-timeout",
+			});
+
+			// Past the stated cooldown the retry is not a first use: the latch
+			// holds `transient`, so the sweep keeps the client's warm budget.
+			vi.setSystemTime(new Date(Date.now() + TRANSIENT_BASE_COOLDOWN_MS + 1));
+			safeSpawnAsync.mockResolvedValue(successResult);
+
+			expect(await availability.isAvailable()).toBe(true);
+			expect(safeSpawnAsync.mock.calls[1]?.[2]?.timeout).toBe(3_000);
+			expect(decisions()[1]).toMatchObject({
+				outcome: "success",
+				budgetMs: 3_000,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads a genuinely absent toolchain as missing at once on first use", async () => {
+		safeSpawnAsync.mockResolvedValue(notFoundResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-missing"),
+		);
+
+		expect(await availability.isAvailable()).toBe(false);
+		// The budget is a ceiling on a slow spawn; an ENOENT spends none of it.
+		expect(decisions()[0]).toMatchObject({
+			outcome: "missing",
+			cause: "not-found",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("does not re-probe a memoized toolchain path", async () => {
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-memo"),
+		);
+
+		expect(await availability.isAvailable()).toBe(true);
+		expect(await availability.findPath()).toBe("faketoolchain-memo-bare");
+		// The memo answers the second call; the budget is a ceiling on the
+		// spawn, not a per-call wait.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+	});
+
+	it("records the enforced first-use budget when isAvailable follows a memoized findPath", async () => {
+		// Recurrence #6130 R1: the production order (go-vet, then the session
+		// summary) is findPath()-then-isAvailable(). The second call answers from
+		// the memo and probes nothing, but its decision record must still name
+		// the budget the ESTABLISHING sweep enforced — the 8 s first-use
+		// ceiling — not the warm config default no sweep ever ran under.
+		safeSpawnAsync.mockResolvedValue(successResult);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-memo-record"),
+		);
+
+		expect(await availability.findPath()).toBe(
+			"faketoolchain-memo-record-bare",
+		);
+		expect(await availability.isAvailable()).toBe(true);
+		// One sweep, one record: the memo answers the second call.
+		expect(safeSpawnAsync).toHaveBeenCalledTimes(1);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketoolchain-memo-record",
+			outcome: "success",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("records the enforced first-use budget after a reset", async () => {
+		// Recurrence #6130 F2: a superseded first-use sweep still reports the
+		// budget it enforced, rather than the warm config default.
+		let release!: (value: typeof successResult) => void;
+		safeSpawnAsync.mockReturnValueOnce(
+			new Promise((resolve) => {
+				release = resolve;
+			}),
+		);
+		const availability = createToolchainAvailability(
+			toolchainConfig("faketoolchain-reset-budget"),
+		);
+		const inFlight = availability.isAvailable();
+		availability.reset();
+		release(successResult);
+		await expect(inFlight).resolves.toBe(true);
+		expect(decisions()[0]).toMatchObject({
+			tool: "faketoolchain-reset-budget",
+			budgetMs: FIRST_USE_TOOLCHAIN_BUDGET_MS,
+		});
+	});
+
+	it("draws fallback probes down from one first-use deadline", async () => {
+		// Recurrence #6130 F3/Da4mA: a fallback candidate must not receive a
+		// fresh full allowance after the first candidate consumes part of it.
+		vi.useFakeTimers({ toFake: ["Date"] });
+		try {
+			safeSpawnAsync.mockImplementation(async () => {
+				if (safeSpawnAsync.mock.calls.length === 1) {
+					vi.setSystemTime(new Date(Date.now() + 3_000));
+				}
+				return timeoutResult;
+			});
+			const availability = createToolchainAvailability({
+				...toolchainConfig("faketoolchain-fallback-budget"),
+				unixPaths: ["first-candidate", "second-candidate"],
+				windowsPaths: ["first-candidate", "second-candidate"],
+			});
+
+			expect(await availability.isAvailable()).toBe(false);
+			expect(safeSpawnAsync.mock.calls[0]?.[2]?.timeout).toBe(
+				FIRST_USE_TOOLCHAIN_BUDGET_MS,
+			);
+			expect(safeSpawnAsync.mock.calls[1]?.[2]?.timeout).toBe(5_000);
+		} finally {
+			vi.useRealTimers();
 		}
 	});
 });

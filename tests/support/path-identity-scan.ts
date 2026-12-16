@@ -139,7 +139,7 @@
  */
 import { Lang, parse } from "@ast-grep/napi";
 import type { SgNode } from "../../clients/deps/ast-grep-napi.js";
-import { cookedIdentifier, cookedString } from "./cooked-literal.js";
+import { cookedIdentifier, cookedString, lenient } from "./cooked-literal.js";
 
 export type PathIdentityNeedle =
 	| "raw-realpath"
@@ -244,28 +244,6 @@ function memberName(member: SgNode): string | undefined {
 function argumentsOf(call: SgNode): SgNode[] {
 	const args = call.field("arguments");
 	return args ? named(args) : [];
-}
-
-/**
- * A literal's text with the escapes `cookedString` refuses rewritten to the
- * character they hold in sloppy-mode JavaScript: a legacy octal escape, and an
- * unknown escape (`\.` is `.`). A tagged template such as `String.raw` keeps
- * its raw text at runtime, which this reading covers too: a raw backslash
- * cannot spell a letter.
- */
-function lenient(text: string): string {
-	return text.replace(
-		/\\([0-7]{1,3}|[^xu0-7\n\r])/g,
-		(whole, escape: string) => {
-			if (/^[0-7]+$/.test(escape)) {
-				const hex = Number.parseInt(escape, 8).toString(16).padStart(2, "0");
-				return hex.length === 2 ? `\\x${hex}` : whole;
-			}
-			return whole.length === 2 && "bfnrtv'\"`\\".includes(escape)
-				? whole
-				: escape;
-		},
-	);
 }
 
 function isQuoted(text: string): boolean {

@@ -49,6 +49,7 @@ import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
 } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 function delay(ms: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, ms));
@@ -78,12 +79,14 @@ describe("observed runner collect-later tier (#2116)", () => {
 		let resolve!: (result: RunnerResult) => void;
 		const completed = new Promise<RunnerResult>((r) => (resolve = r));
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "fixture-runner",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: async () => completed,
-		});
+		registry.register(
+			asRunner({
+				id: "fixture-runner",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => completed,
+			}),
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			projectRoot,
@@ -148,35 +151,37 @@ describe("observed runner collect-later tier (#2116)", () => {
 			const gates: Array<() => void> = [];
 			const files: string[] = [];
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: runnerId,
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async (runCtx) => {
-					state.starts += 1;
-					const n = state.starts;
-					state.writes.push(runCtx.writeIndex);
-					files.push(runCtx.filePath);
-					state.inFlight += 1;
-					state.peak = Math.max(state.peak, state.inFlight);
-					await new Promise<void>((open) => gates.push(open));
-					state.inFlight -= 1;
-					return {
-						status: "succeeded",
-						diagnostics: [
-							{
-								id: `run-${n}`,
-								message: `run ${n}`,
-								filePath: runCtx.filePath,
-								tool: runnerId,
-								severity: "warning",
-								semantic: "warning",
-							},
-						],
-						semantic: "warning",
-					};
-				},
-			});
+			registry.register(
+				asRunner({
+					id: runnerId,
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async (runCtx) => {
+						state.starts += 1;
+						const n = state.starts;
+						state.writes.push(runCtx.writeIndex);
+						files.push(runCtx.filePath);
+						state.inFlight += 1;
+						state.peak = Math.max(state.peak, state.inFlight);
+						await new Promise<void>((open) => gates.push(open));
+						state.inFlight -= 1;
+						return {
+							status: "succeeded",
+							diagnostics: [
+								{
+									id: `run-${n}`,
+									message: `run ${n}`,
+									filePath: runCtx.filePath,
+									tool: runnerId,
+									severity: "warning",
+									semantic: "warning",
+								},
+							],
+							semantic: "warning",
+						};
+					},
+				}),
+			);
 			observeRunnerLatency({
 				projectRoot,
 				runnerId,
@@ -286,20 +291,22 @@ describe("observed runner collect-later tier (#2116)", () => {
 				const state = { starts: 0, inFlight: 0, peak: 0 };
 				const gates: Array<() => void> = [];
 				const registry = new RunnerRegistry();
-				registry.register({
-					id: "budget-flight-runner",
-					appliesTo: ["jsts"],
-					priority: 1,
-					timeoutMs: 400,
-					run: async () => {
-						state.starts += 1;
-						state.inFlight += 1;
-						state.peak = Math.max(state.peak, state.inFlight);
-						await new Promise<void>((resolve) => gates.push(resolve));
-						state.inFlight -= 1;
-						return { status: "succeeded", diagnostics: [], semantic: "none" };
-					},
-				});
+				registry.register(
+					asRunner({
+						id: "budget-flight-runner",
+						appliesTo: ["jsts"],
+						priority: 1,
+						timeoutMs: 400,
+						run: async () => {
+							state.starts += 1;
+							state.inFlight += 1;
+							state.peak = Math.max(state.peak, state.inFlight);
+							await new Promise<void>((resolve) => gates.push(resolve));
+							state.inFlight -= 1;
+							return { status: "succeeded", diagnostics: [], semantic: "none" };
+						},
+					}),
+				);
 				try {
 					if (mode === "sequential") {
 						for (let index = 1; index <= 3; index++)
@@ -388,15 +395,17 @@ describe("observed runner collect-later tier (#2116)", () => {
 		it("runs a fast runner listed in two groups of one write inline in both (#5547 F7)", async () => {
 			let starts = 0;
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: "twice-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => {
-					starts += 1;
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "twice-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => {
+						starts += 1;
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 			const result = await dispatchGroups(
 				registry,
 				[["twice-runner"], ["twice-runner"]],
@@ -419,25 +428,29 @@ describe("observed runner collect-later tier (#2116)", () => {
 			const otherGate = new Promise<void>((open) => (openOther = open));
 			const state = { writes: [] as Array<number | undefined> };
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: "held-twice-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async (runCtx) => {
-					state.writes.push(runCtx.writeIndex);
-					await new Promise<void>((open) => runGates.push(open));
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
-			registry.register({
-				id: "held-other-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => {
-					await otherGate;
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "held-twice-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async (runCtx) => {
+						state.writes.push(runCtx.writeIndex);
+						await new Promise<void>((open) => runGates.push(open));
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
+			registry.register(
+				asRunner({
+					id: "held-other-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => {
+						await otherGate;
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 			const fileB = join(projectRoot, "b.ts");
 			const fileC = join(projectRoot, "c.ts");
 			writeFileSync(fileB, "const b = 1;\n");
@@ -501,15 +514,17 @@ describe("observed runner collect-later tier (#2116)", () => {
 		it("a second group's settlement keeps the flight its first group still holds (#5547 F8)", async () => {
 			const runGates: Array<() => void> = [];
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: "tail-held-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => {
-					await new Promise<void>((open) => runGates.push(open));
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "tail-held-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => {
+						await new Promise<void>((open) => runGates.push(open));
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
+				}),
+			);
 			try {
 				// Group 1 claims the key inline; group 2 runs the same runner inline
 				// under the same dispatch and extends that claim, so gates[1] is the
@@ -663,12 +678,14 @@ describe("observed runner collect-later tier (#2116)", () => {
 		});
 		let resolve!: (result: RunnerResult) => void;
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "failed-runner",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: async () => new Promise<RunnerResult>((r) => (resolve = r)),
-		});
+		registry.register(
+			asRunner({
+				id: "failed-runner",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => new Promise<RunnerResult>((r) => (resolve = r)),
+			}),
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			projectRoot,
@@ -732,12 +749,14 @@ describe("observed runner collect-later tier (#2116)", () => {
 					runnerId,
 					durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
 				});
-				registry.register({
-					id: runnerId,
-					appliesTo: ["jsts"],
-					priority: 1,
-					run: async () => outcomes[runnerId],
-				});
+				registry.register(
+					asRunner({
+						id: runnerId,
+						appliesTo: ["jsts"],
+						priority: 1,
+						run: async () => outcomes[runnerId],
+					}),
+				);
 			}
 			const ctx = createDispatchContext(
 				filePath,
@@ -801,25 +820,27 @@ describe("observed runner collect-later tier (#2116)", () => {
 			durationMs: COLLECT_LATER_THRESHOLD_MS + 1,
 		});
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "direct-runner",
-			appliesTo: ["jsts"],
-			priority: 1,
-			run: async () => ({
-				status: "succeeded",
-				diagnostics: [
-					{
-						id: "direct",
-						message: "direct",
-						filePath,
-						tool: "direct",
-						severity: "warning",
-						semantic: "warning",
-					},
-				],
-				semantic: "warning",
+		registry.register(
+			asRunner({
+				id: "direct-runner",
+				appliesTo: ["jsts"],
+				priority: 1,
+				run: async () => ({
+					status: "succeeded",
+					diagnostics: [
+						{
+							id: "direct",
+							message: "direct",
+							filePath,
+							tool: "direct",
+							severity: "warning",
+							semantic: "warning",
+						},
+					],
+					semantic: "warning",
+				}),
 			}),
-		});
+		);
 		const ctx = createDispatchContext(
 			filePath,
 			projectRoot,
@@ -911,26 +932,30 @@ describe("observed runner collect-later tier (#2116)", () => {
 			let entered!: () => void;
 			const parked = new Promise<void>((r) => (entered = r));
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: "gate-runner",
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => {
-					entered();
-					await gate;
-					return { status: "succeeded", diagnostics: [], semantic: "none" };
-				},
-			});
-			registry.register({
-				id: "fixture-runner",
-				appliesTo: ["jsts"],
-				priority: 2,
-				run: async () => ({
-					status: "succeeded",
-					diagnostics: [],
-					semantic: "warning",
+			registry.register(
+				asRunner({
+					id: "gate-runner",
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => {
+						entered();
+						await gate;
+						return { status: "succeeded", diagnostics: [], semantic: "none" };
+					},
 				}),
-			});
+			);
+			registry.register(
+				asRunner({
+					id: "fixture-runner",
+					appliesTo: ["jsts"],
+					priority: 2,
+					run: async () => ({
+						status: "succeeded",
+						diagnostics: [],
+						semantic: "warning",
+					}),
+				}),
+			);
 			const sessions = createGenerationSource("test-runtime-session");
 			const ctx = createDispatchContext(
 				filePath,
@@ -1100,12 +1125,14 @@ describe("observed runner collect-later tier (#2116)", () => {
 		) {
 			vi.stubEnv("PI_LENS_TEST_MODE", "0");
 			const registry = new RunnerRegistry();
-			registry.register({
-				id: runnerId,
-				appliesTo: ["jsts"],
-				priority: 1,
-				run: async () => result,
-			});
+			registry.register(
+				asRunner({
+					id: runnerId,
+					appliesTo: ["jsts"],
+					priority: 1,
+					run: async () => result,
+				}),
+			);
 			const ctx = createDispatchContext(
 				filePath,
 				projectRoot,

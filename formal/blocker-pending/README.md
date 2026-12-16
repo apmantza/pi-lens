@@ -79,7 +79,7 @@ The seam:
   | Action | Code step |
   |---|---|
   | `WriteStep` | An authored write or edit and its `tool_result` pipeline, run up to the record verb. `new` is the blocker set of the new bytes. `shift` inserts a line above every finding. `touched` is the findings on changed lines (`ctx.modifiedRanges`). |
-  | `OpaqueStep` | An unauthored write (an opaque bash recovery, #3226) that introduces nothing. Its run withholds the blocker channel, so it can only keep or clear the record. |
+  | `OpaqueStep` | An unauthored write (an opaque bash recovery, #3226) that introduces nothing. Its run withholds the blocker channel, so it can only keep or clear the record; a kept record is re-armed with what the run observed (`rearmOnReobservation`, #5998), or keeps its old rows when the re-arm returns undefined (`re`). The new rows are `held`, not `reported`: no delivery names them (the commit gate quotes only the first counted record). |
   | `SettleStep` | The collect-later run of the current bytes settles, and its blocker joins the record (`recordDeferredInlineBlockers`). This happens at the commit gate or in the turn end's late lane, whichever asks first. |
   | `TurnEndStep` | `handleTurnEnd`. The late lane may or may not find the deferred run settled. The replay lists the record as unresolved. The Resolved line names F when a clear noted it and nothing is still unresolved. The record carries into the next turn. |
 
@@ -218,8 +218,8 @@ The seam:
   round 2's `GateSound`.
 - `RecordedReported`: the record holds only findings some run delivered (the
   ghost `reported`), so no observation stands in for a recorded blocker. The
-  one exception is a finding a write with no alignment kept by identity (the
-  ghost `held`), which is the fail-closed cost.
+  one exception is a finding a write with no alignment kept by identity, or one
+  an unauthored run re-armed (the ghost `held`), which is the fail-closed cost.
 - `UnalignedKept`: a write with no alignment never retires a recorded blocker
   its bytes still hold (the ghost `lost`).
 - `TwinNotAdopted`: a pre-existing, range-gated twin is never delivered or

@@ -9,4 +9,6 @@ export {
 	createMessageConnection,
 	StreamMessageReader,
 	StreamMessageWriter,
+	Trace,
+	TraceFormat,
 } from "vscode-jsonrpc/node";

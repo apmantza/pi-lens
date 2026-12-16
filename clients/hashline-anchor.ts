@@ -104,6 +104,7 @@
  */
 import * as nodeFs from "node:fs";
 import { BoundedFifoMap } from "./bounded-cache.js";
+import { normalizeToLF, stripBom } from "./host-edit-normalize.js";
 
 /** `HASH_LEN` in `src/hashline/alphabet.ts`. */
 const HASHLINE_ANCHOR_LENGTH = 3;
@@ -445,9 +446,7 @@ function buildAnchorIndex(
 	}
 	// `readNormFile` in the extension strips the BOM and folds line endings to
 	// LF before hashing, so the same normalization has to happen here.
-	const normalized = (raw.startsWith("﻿") ? raw.slice(1) : raw)
-		.replace(/\r\n/g, "\n")
-		.replace(/\r/g, "\n");
+	const normalized = normalizeToLF(stripBom(raw).text);
 	const anchors = computeHashlineAnchors(normalized);
 	if (anchors === undefined) return { failure: "file_too_large" };
 

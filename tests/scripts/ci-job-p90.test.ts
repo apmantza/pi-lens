@@ -161,6 +161,79 @@ describe("required CI job p90 against timeout-minutes (#4691)", () => {
 		expect(narrow.measuredContexts).not.toContain("Unit tests Windows");
 	});
 
+	it("keeps the gate's producers and shards visible after cutover (#5505)", () => {
+		const runs = withDuration(fixture.runs, "Unit tests (shard 1/2)", 1350);
+		const timed = [
+			"Hot-path latency",
+			"Install test (macos-latest)",
+			"Diff coverage (advisory)",
+		].map((name) => ({
+			name,
+			started_at: "2026-10-18T10:00:00Z",
+			completed_at: "2026-10-18T10:20:00Z",
+		}));
+		const result = report(
+			[...runs, { id: 6, created_at: timed[0].started_at, jobs: timed }],
+			["CI gate"],
+		);
+		expect(result.warnings.map((w) => w.name).sort()).toEqual([
+			"Hot-path latency",
+			"Install test (macos-latest)",
+			"Lint & type-check",
+			"TLA+ models (shard 2/4)",
+			"Unit tests (shard 1/2)",
+			"Unit tests Windows",
+		]);
+		expect(result.measuredContexts).toEqual(["CI gate"]);
+	});
+
+	it("names missing gate producers even when sibling jobs have samples (#5505)", () => {
+		const missing = report(fixture.runs, ["CI gate"]);
+		expect(missing.measuredContexts).toEqual(["CI gate"]);
+		expect(missing.unmeasuredProducers).toContain(
+			"Install test (macos-latest)",
+		);
+		expect(missing.unmeasuredProducers).toContain("Unit tests (shard 5/5)");
+		expect(missing.unmeasuredProducers).not.toContain(
+			"Install test (ubuntu-latest)",
+		);
+		expect(missing.unmeasuredProducers).not.toContain(
+			"Diff coverage (advisory)",
+		);
+		expect(report().unmeasuredProducers).toEqual([]);
+
+		const [run] = fixture.runs;
+		const started_at = run.created_at;
+		const name = "Install test (macos-latest)";
+		const withMac = (completed_at: string, conclusion?: string) =>
+			report(
+				[
+					{
+						...run,
+						jobs: [...run.jobs, { name, started_at, completed_at, conclusion }],
+					},
+				],
+				["CI gate"],
+			).unmeasuredProducers;
+		expect(withMac(started_at)).toContain(name);
+		const finished = new Date(Date.parse(started_at) + 60_000).toISOString();
+		expect(withMac(finished, "skipped")).toContain(name);
+		expect(withMac(finished, "success")).not.toContain(name);
+
+		const gateOnly = report(
+			[
+				{
+					...run,
+					jobs: [{ name: "CI gate", started_at, completed_at: finished }],
+				},
+			],
+			["CI gate"],
+		);
+		expect(gateOnly.unmeasuredProducers).toEqual(
+			expect.arrayContaining([name, "Install test (ubuntu-latest)"]),
+		);
+	});
+
 	it("does not measure a required context whose only rows did not run, or whose job has no cap", () => {
 		const skipped = [
 			{

@@ -15,6 +15,7 @@
  * for the arrival orders the wire cannot schedule.
  */
 import * as fs from "node:fs";
+import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	getDegradationSummary,
@@ -39,12 +40,27 @@ import {
 	clearLatencyLog,
 } from "../../../clients/latency-logger.js";
 import { readNdjsonRows } from "../../support/ndjson-rows.js";
-import { normalizeMapKey } from "../../../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	pathToUri,
+	uriToPath,
+} from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
-const FILE = "/project/tool.fsx";
+// #6122: the fixture must spell the document the way the HOST names it. A
+// hostless `file:///project/...` URI is not a Windows file URL: Node's win32
+// `fileURLToPath` rejects it (ERR_INVALID_FILE_URL_PATH), so `uriToPath`'s
+// undecodable-URI fallback keys the raw URI string, and the analyzed-marker
+// wait — which keys the path — never sees the marker: 183 Windows-lane reds
+// while every Linux lane stayed green. Derive both spellings from the host's
+// own root and build the URI through `pathToUri`, the repo's one file-URI
+// producer, so the record side (`normalizeMapKey(uriToPath(uri))`) and the
+// lookup side (`normalizeMapKey(filePath)`) agree on every host.
+const FILE = path.join(path.parse(process.cwd()).root, "project", "tool.fsx");
 const KEY = normalizeMapKey(FILE);
-const URI = "file:///project/tool.fsx";
+const URI = pathToUri(FILE);
+const OTHER_FILE = path.join(path.dirname(FILE), "b.fsx");
+const OTHER_URI = pathToUri(OTHER_FILE);
 const WAIT_MS = 5_000;
 const QUIET_MS = 150;
 const FINDING: LSPDiagnostic = {
@@ -104,7 +120,7 @@ function arm(
  *  its stored answer does not stand (#6073's one question, asked at the read). */
 const answer = (state: LSPClientState): number | undefined =>
 	diagnosticsVersionForPath(state, KEY) > 0
-		? state.pushDiagnostics.get(KEY)?.length
+		? state.evidence.pushDiagnostics.get(KEY)?.length
 		: undefined;
 
 /** Starts the wait a touch of version 0 arms, and records how it ended. */
@@ -112,11 +128,11 @@ function wait(state: LSPClientState, budgetMs = WAIT_MS) {
 	const startedAt = Date.now();
 	const result: { outcome?: string; atMs?: number; count?: number } = {};
 	void clientWaitForDiagnostics(state, FILE, budgetMs, {
-		minVersion: state.diagnosticsVersion,
+		minVersion: state.evidence.diagnosticsVersion,
 	}).then((outcome) => {
 		result.outcome = outcome;
 		result.atMs = Date.now() - startedAt;
-		result.count = state.pushDiagnostics.get(KEY)?.length;
+		result.count = state.evidence.pushDiagnostics.get(KEY)?.length;
 	});
 	return result;
 }
@@ -132,6 +148,21 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		vi.useRealTimers();
 		vi.unstubAllEnvs();
 		resetDegradationLedger();
+	});
+
+	// #6122: the record side keys the marker under normalizeMapKey(uriToPath(uri))
+	// and the wait under normalizeMapKey(filePath); the fixture's URIs must
+	// survive that round trip on THIS host. The old hostless spelling did not on
+	// Windows (Node's win32 fileURLToPath rejects it), which is the 183-red
+	// cluster this fixture now derives away from. Red on the Windows lane for
+	// the old fixture; the win32 arm is simulated by the probe quoted in the PR
+	// body, which does not prove Windows here.
+	it("the fixture's URIs key the marker record and the wait lookup to the paths they name", () => {
+		expect(normalizeMapKey(uriToPath(URI))).toBe(KEY);
+		expect(normalizeMapKey(uriToPath(OTHER_URI))).toBe(
+			normalizeMapKey(OTHER_FILE),
+		);
+		expect(normalizeMapKey(uriToPath(OTHER_URI))).not.toBe(KEY);
 	});
 
 	it("is declared by fsharp alone, and a command override keeps it", () => {
@@ -263,10 +294,7 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 	it.each([
 		["an older version", (h: ReturnType<typeof arm>) => h.analyzed(2)],
 		["a newer version", (h: ReturnType<typeof arm>) => h.analyzed(4)],
-		[
-			"another file",
-			(h: ReturnType<typeof arm>) => h.analyzed(3, "file:///project/b.fsx"),
-		],
+		["another file", (h: ReturnType<typeof arm>) => h.analyzed(3, OTHER_URI)],
 		[
 			"no version",
 			(h: ReturnType<typeof arm>) =>
@@ -392,12 +420,12 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		harness.publish(0);
 		harness.analyzed();
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
-		expect(harness.state.analyzedVersions?.get(KEY)).toBe(0);
+		expect(harness.state.evidence.analyzedVersions?.get(KEY)).toBe(0);
 
 		await closeDocument(harness.state, FILE);
-		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY)).toBe(false);
 		harness.analyzed();
-		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY)).toBe(false);
 	});
 
 	// Recurrence: PR #6087 review (Greptile, CodeRabbit): a notice for a version
@@ -405,9 +433,11 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 	it("a notice for an older version of an open document stores no marker", () => {
 		const harness = arm("fsharp", 3);
 		harness.analyzed(2);
-		expect(harness.state.analyzedVersions?.has(KEY) ?? false).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY) ?? false).toBe(
+			false,
+		);
 		harness.analyzed(3);
-		expect(harness.state.analyzedVersions?.get(KEY)).toBe(3);
+		expect(harness.state.evidence.analyzedVersions?.get(KEY)).toBe(3);
 	});
 
 	it("an analyzed notice for the open stored version answers the wait", async () => {
@@ -432,13 +462,13 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 			publish(0);
 			await vi.advanceTimersByTimeAsync(1_000);
 			const holds = serverId === "php" || serverId === "opengrep";
-			expect(state.pushDiagnostics.has(KEY)).toBe(!holds);
+			expect(state.evidence.pushDiagnostics.has(KEY)).toBe(!holds);
 			handlers.get("semgrep/rulesRefreshed")?.(undefined);
 			publish(0);
 			await vi.advanceTimersByTimeAsync(1_000);
-			expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 			expect(answer(state)).toBe(0);
-			expect(state.analyzedVersions).toBeUndefined();
+			expect(state.evidence.analyzedVersions).toBeUndefined();
 		},
 	);
 });

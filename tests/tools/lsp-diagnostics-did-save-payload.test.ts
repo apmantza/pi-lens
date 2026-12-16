@@ -29,6 +29,7 @@ import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { normalizeMapKey } from "../../clients/path-utils.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { removeTempDirSync } from "../clients/test-utils.js";
 
@@ -181,11 +182,11 @@ describe("#3405 M3406-1 — didSave payload from the explicit lsp_diagnostics qu
 				bytes: Buffer.byteLength(JSON.stringify(params ?? {}), "utf-8"),
 				params: params as { text?: string },
 			}));
-		return { frames, ledger: getDegradationSummary() };
+		return { frames, ledger: getDegradationSummary(), file };
 	}
 
 	it("does not sync a document past the shared content bound", async () => {
-		const { frames, ledger } = await runQuery(OVERSIZED_BYTES, true);
+		const { frames, ledger, file } = await runQuery(OVERSIZED_BYTES, true);
 		const open = frames.find((f) => f.method === "textDocument/didOpen");
 		const save = frames.find((f) => f.method === "textDocument/didSave");
 
@@ -199,8 +200,12 @@ describe("#3405 M3406-1 — didSave payload from the explicit lsp_diagnostics qu
 			(g) => g.kind === "lsp-diagnostics-file-too-large",
 		);
 		expect(group?.count).toBe(1);
+		// The subject is the tool's `absPath`, which production derives through
+		// `normalizeMapKey` (tools/lsp-diagnostics.ts): forward-slashed on every
+		// host. `path.join` alone answers native separators on Windows, so the
+		// expectation goes through the same normaliser (#6122).
 		expect(group?.latestReasons.at(-1)?.subject).toBe(
-			truncateForLedger(path.join(tmpDir, "huge.fs")),
+			truncateForLedger(normalizeMapKey(file)),
 		);
 		expect(group?.latestReasons.at(-1)?.reason).toContain("bytes >");
 	});

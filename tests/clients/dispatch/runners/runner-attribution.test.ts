@@ -13,6 +13,7 @@ import { parseCredoJson } from "../../../../clients/dispatch/runners/credo.js";
 import { parseMypyOutput } from "../../../../clients/dispatch/runners/mypy.js";
 import { parsePhpstanJson } from "../../../../clients/dispatch/runners/phpstan.js";
 import { parseClippyOutput } from "../../../../clients/dispatch/runners/rust-clippy.js";
+import { readEntries, reportEntries } from "../../../support/runner-double.js";
 
 const cwd = path.resolve("/proj");
 const editedAbs = path.resolve(cwd, "edited.py");
@@ -23,7 +24,7 @@ describe("mypy attribution (#265 A2)", () => {
 			"edited.py:10: error: Incompatible types [assignment]",
 			"sibling/other.py:3:5: error: Name 'x' is not defined [name-defined]",
 		].join("\n");
-		const diags = parseMypyOutput(raw, editedAbs, cwd);
+		const diags = reportEntries(parseMypyOutput(raw, editedAbs, cwd)) ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0].filePath).toBe(path.resolve(cwd, "edited.py"));
 		expect(diags[1].filePath).toBe(path.resolve(cwd, "sibling/other.py"));
@@ -32,7 +33,7 @@ describe("mypy attribution (#265 A2)", () => {
 	it("resolves absolute paths as-is and falls back when no file captured", () => {
 		const abs = path.resolve(cwd, "abs.py");
 		const raw = `${abs}:1: error: boom`;
-		const diags = parseMypyOutput(raw, editedAbs, cwd);
+		const diags = reportEntries(parseMypyOutput(raw, editedAbs, cwd)) ?? [];
 		expect(diags[0].filePath).toBe(abs);
 	});
 });
@@ -59,9 +60,11 @@ describe("phpstan attribution (#265 A3)", () => {
 			errors: [],
 		});
 		const editedPhp = path.resolve(cwd, "src/Edited.php");
-		const diags = parsePhpstanJson(raw, editedPhp, cwd);
+		const diags = readEntries(raw, (o, s) =>
+			parsePhpstanJson(o, editedPhp, cwd, s),
+		);
 		expect(diags).toHaveLength(2);
-		expect(diags.map((d) => d.filePath).sort()).toEqual(
+		expect(diags?.map((d) => d.filePath).sort()).toEqual(
 			[
 				path.resolve(cwd, "src/Dep.php"),
 				path.resolve(cwd, "src/Edited.php"),
@@ -86,8 +89,8 @@ describe("credo attribution (#265 A4)", () => {
 			],
 		});
 		const edited = path.resolve(cwd, "lib/edited.ex");
-		const diags = parseCredoJson(raw, edited, cwd);
-		expect(diags[0].filePath).toBe(path.resolve(cwd, "lib/other.ex"));
+		const diags = readEntries(raw, (o, s) => parseCredoJson(o, edited, cwd, s));
+		expect(diags?.[0].filePath).toBe(path.resolve(cwd, "lib/other.ex"));
 	});
 });
 
@@ -112,7 +115,9 @@ describe("rust-clippy per-file resolution + lint-style filter (#265 B1)", () => 
 			clippyMsg("src/lib.rs", "warning"),
 			clippyMsg("src/other.rs", "error"),
 		].join("\n");
-		const diags = parseClippyOutput(raw, editedRs, cargoDir);
+		const diags =
+			readEntries(raw, (o, s) => parseClippyOutput(o, editedRs, cargoDir, s)) ??
+			[];
 		expect(diags.map((d) => d.filePath)).toEqual([
 			path.resolve(cargoDir, "src/lib.rs"),
 			path.resolve(cargoDir, "src/other.rs"),
@@ -124,7 +129,9 @@ describe("rust-clippy per-file resolution + lint-style filter (#265 B1)", () => 
 			clippyMsg("src/lib.rs", "warning"),
 			clippyMsg("src/other.rs", "error"),
 		].join("\n");
-		const all = parseClippyOutput(raw, editedRs, cargoDir);
+		const all =
+			readEntries(raw, (o, s) => parseClippyOutput(o, editedRs, cargoDir, s)) ??
+			[];
 		// Mirror the run()-level lint-style filter.
 		const absEdited = path.resolve(editedRs);
 		const kept = all.filter((d) => path.resolve(d.filePath) === absEdited);

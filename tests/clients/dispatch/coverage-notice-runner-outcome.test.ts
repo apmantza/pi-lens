@@ -35,6 +35,7 @@ import {
 	type RunnerGroup,
 	type RunnerResult,
 } from "../../../clients/dispatch/types.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const COVERAGE_NOTICE = "Pi-lens jsts analysis unavailable";
 const PYTHON_COVERAGE_NOTICE = "Pi-lens python analysis unavailable";
@@ -90,15 +91,17 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		try {
 			// Never resolves: only the dispatcher's runner timeout settles it, so
 			// the latency row is a real `failed`/`failureKind: "timeout"`.
-			registry.register({
-				id: "lsp",
-				appliesTo: ["jsts"],
-				priority: 4,
-				timeoutMs: 1,
-				async run(): Promise<RunnerResult> {
-					return new Promise(() => {});
-				},
-			});
+			registry.register(
+				asRunner({
+					id: "lsp",
+					appliesTo: ["jsts"],
+					priority: 4,
+					timeoutMs: 1,
+					async run(): Promise<RunnerResult> {
+						return new Promise(() => {});
+					},
+				}),
+			);
 
 			const pending = pull(context());
 			let settled = false;
@@ -129,14 +132,16 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	}, 500);
 
 	it("carries the notice when the only primary runner failed to spawn", async () => {
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn lsp ENOENT");
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn lsp ENOENT");
+				},
+			}),
+		);
 
 		const result = await pull(context());
 
@@ -144,28 +149,30 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	});
 
 	it("does not carry the notice when the primary runner's findings failed it", async () => {
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return {
-					status: "failed",
-					diagnostics: [
-						{
-							id: "lsp-blocker",
-							message: "Type error",
-							filePath: "test.ts",
-							severity: "error",
-							semantic: "blocking",
-							tool: "lsp",
-						},
-					],
-					semantic: "blocking",
-					failureKind: "blocking_diagnostics",
-				};
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return {
+						status: "failed",
+						diagnostics: [
+							{
+								id: "lsp-blocker",
+								message: "Type error",
+								filePath: "test.ts",
+								severity: "error",
+								semantic: "blocking",
+								tool: "lsp",
+							},
+						],
+						semantic: "blocking",
+						failureKind: "blocking_diagnostics",
+					};
+				},
+			}),
+		);
 
 		const result = await pull(context());
 
@@ -173,14 +180,16 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	});
 
 	it("does not carry the notice when the primary runner succeeded", async () => {
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 
 		const result = await pull(context());
 
@@ -191,14 +200,16 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		// A deferred primary may still deliver findings at turn end, so it
 		// withholds the notice. Its `unconfirmedServerIds` are unset, so the
 		// scanner-coverage branch cannot mask the in-flight gate.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return { status: "deferred", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return { status: "deferred", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 
 		const result = await pull(context());
 
@@ -217,14 +228,16 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		const parked = new Promise<RunnerResult>((resolve) => {
 			settle = resolve;
 		});
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return parked;
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return parked;
+				},
+			}),
+		);
 		const ctx = context();
 		Object.defineProperty(ctx, "writeIndex", { value: 1 });
 
@@ -240,22 +253,26 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	it("carries the notice when the primary and fallback linters both fault", async () => {
 		// The fallback coverage test must key on the usable-result rule too: a
 		// fallback linter that timed out or failed to spawn covered nothing.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn lsp ENOENT");
-			},
-		});
-		registry.register({
-			id: "eslint",
-			appliesTo: ["jsts"],
-			priority: 5,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn eslint ENOENT");
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn lsp ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "eslint",
+				appliesTo: ["jsts"],
+				priority: 5,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn eslint ENOENT");
+				},
+			}),
+		);
 
 		const result = await pullWith(context(), [
 			{ mode: "all", runnerIds: ["lsp", "eslint"] },
@@ -267,34 +284,38 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	it("keeps the notice when a type-bearing file's fallback linter finds an issue", async () => {
 		// A fallback run whose own findings failed it (`blocking_diagnostics`) still
 		// covered lint, but not the type capability required by this plan.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn lsp ENOENT");
-			},
-		});
-		registry.register({
-			id: "eslint",
-			appliesTo: ["jsts"],
-			priority: 5,
-			async run(): Promise<RunnerResult> {
-				return findingsResult(
-					[
-						{
-							id: "eslint-blocker",
-							message: "Lint error",
-							filePath: "test.ts",
-							severity: "error",
-							semantic: "blocking",
-							tool: "eslint",
-						},
-					],
-					{ status: "failed", semantic: "blocking" },
-				);
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn lsp ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "eslint",
+				appliesTo: ["jsts"],
+				priority: 5,
+				async run(): Promise<RunnerResult> {
+					return findingsResult(
+						[
+							{
+								id: "eslint-blocker",
+								message: "Lint error",
+								filePath: "test.ts",
+								severity: "error",
+								semantic: "blocking",
+								tool: "eslint",
+							},
+						],
+						{ status: "failed", semantic: "blocking" },
+					);
+				},
+			}),
+		);
 
 		const result = await pullWith(context(), [
 			{ mode: "all", runnerIds: ["lsp", "eslint"] },
@@ -307,35 +328,39 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 		// #3928: an unavailable primary plus a successful lint-only fallback was
 		// rendered clean. The fallback finding is real,
 		// but it cannot stand in for the missing type-checking verdict.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn typescript-language-server ENOENT");
-			},
-		});
-		registry.register({
-			id: "oxlint",
-			appliesTo: ["jsts"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				return {
-					status: "succeeded",
-					diagnostics: [
-						{
-							id: "oxlint-github-finding",
-							message: "lint issue in hidden project directory",
-							filePath: ".github/bad.ts",
-							severity: "warning",
-							semantic: "warning",
-							tool: "oxlint",
-						},
-					],
-					semantic: "warning",
-				};
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn typescript-language-server ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "oxlint",
+				appliesTo: ["jsts"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					return {
+						status: "succeeded",
+						diagnostics: [
+							{
+								id: "oxlint-github-finding",
+								message: "lint issue in hidden project directory",
+								filePath: ".github/bad.ts",
+								severity: "warning",
+								semantic: "warning",
+								tool: "oxlint",
+							},
+						],
+						semantic: "warning",
+					};
+				},
+			}),
+		);
 
 		const result = await pullWith(contextFor(".github/bad.ts"), [
 			{ mode: "all", runnerIds: ["lsp", "oxlint"] },
@@ -348,22 +373,26 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	});
 
 	it("applies the same type-coverage rule to Python fallback lint", async () => {
-		registry.register({
-			id: "lsp",
-			appliesTo: ["python"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn pyright-langserver ENOENT");
-			},
-		});
-		registry.register({
-			id: "ruff-lint",
-			appliesTo: ["python"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["python"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn pyright-langserver ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "ruff-lint",
+				appliesTo: ["python"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 
 		const result = await pullWith(contextFor(".config/bad.py"), [
 			{ mode: "all", runnerIds: ["lsp", "ruff-lint"] },
@@ -375,22 +404,26 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	it("lets a non-type-bearing file stay clean when its fallback succeeds", async () => {
 		// #3928 F1: the type-capability guard must not turn ordinary lint
 		// coverage into an incomplete result for JSON and similar file kinds.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["json"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("lsp skipped: server is not ready");
-			},
-		});
-		registry.register({
-			id: "trivy-config",
-			appliesTo: ["json"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["json"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("lsp skipped: server is not ready");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "trivy-config",
+				appliesTo: ["json"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 
 		const result = await pullWith(contextFor(".github/workflow.json"), [
 			{ mode: "all", runnerIds: ["lsp", "trivy-config"] },
@@ -400,30 +433,36 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	});
 
 	it("accepts a successful type-capable fallback for Python", async () => {
-		registry.register({
-			id: "lsp",
-			appliesTo: ["python"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn pyright-langserver ENOENT");
-			},
-		});
-		registry.register({
-			id: "pyright",
-			appliesTo: ["python"],
-			priority: 5,
-			async run(): Promise<RunnerResult> {
-				throw new Error("spawn pyright ENOENT");
-			},
-		});
-		registry.register({
-			id: "mypy",
-			appliesTo: ["python"],
-			priority: 10,
-			async run(): Promise<RunnerResult> {
-				return { status: "succeeded", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["python"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn pyright-langserver ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "pyright",
+				appliesTo: ["python"],
+				priority: 5,
+				async run(): Promise<RunnerResult> {
+					throw new Error("spawn pyright ENOENT");
+				},
+			}),
+		);
+		registry.register(
+			asRunner({
+				id: "mypy",
+				appliesTo: ["python"],
+				priority: 10,
+				async run(): Promise<RunnerResult> {
+					return { status: "succeeded", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 
 		const result = await pullWith(contextFor("src/typed.py"), [
 			{ mode: "all", runnerIds: ["lsp", "pyright"] },
@@ -515,12 +554,14 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 			registry = new RunnerRegistry();
 			clearCoverageNoticeState();
 			for (const [id, run] of cell.runners) {
-				registry.register({
-					id,
-					appliesTo: ["jsts", "python"],
-					priority: 4,
-					run,
-				});
+				registry.register(
+					asRunner({
+						id,
+						appliesTo: ["jsts", "python"],
+						priority: 4,
+						run,
+					}),
+				);
 			}
 			const ctx = createDispatchContext(
 				cell.file,
@@ -537,27 +578,29 @@ describe("coverage notice keys on the primary runner's usable result (#3867)", (
 	it("carries the notice when a failed primary has a diagnostic but no failureKind", async () => {
 		// A `failed` with no `failureKind` is indistinguishable from a runner
 		// break (#3781); the parse-error arms carry a kind since #3796 item 3.
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return {
-					status: "failed",
-					diagnostics: [
-						{
-							id: "lsp-kindless",
-							message: "Type error",
-							filePath: "test.ts",
-							severity: "error",
-							semantic: "blocking",
-							tool: "lsp",
-						},
-					],
-					semantic: "blocking",
-				};
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return {
+						status: "failed",
+						diagnostics: [
+							{
+								id: "lsp-kindless",
+								message: "Type error",
+								filePath: "test.ts",
+								severity: "error",
+								semantic: "blocking",
+								tool: "lsp",
+							},
+						],
+						semantic: "blocking",
+					};
+				},
+			}),
+		);
 
 		const result = await pull(context());
 
@@ -758,12 +801,14 @@ describe("the verdict the write line and the clean advisory read (#4734 r3, #525
 	it.for(rows)("$label", async (row) => {
 		const registry = new RunnerRegistry();
 		for (const [id, run] of Object.entries(row.runners)) {
-			registry.register({
-				id,
-				appliesTo: ["jsts", "python", "json"],
-				priority: id === "lsp" ? 4 : 5,
-				run,
-			});
+			registry.register(
+				asRunner({
+					id,
+					appliesTo: ["jsts", "python", "json"],
+					priority: id === "lsp" ? 4 : 5,
+					run,
+				}),
+			);
 		}
 		const ctx = () =>
 			createDispatchContext(
@@ -791,14 +836,16 @@ describe("the verdict the write line and the clean advisory read (#4734 r3, #525
 		// Recurrence prevented: #5285 verify r1 N2. A once-only key without the
 		// path would let the first slow file silence every other file of its kind.
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return { status: "deferred", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return { status: "deferred", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 		const push = async (file: string) =>
 			(
 				await dispatchForFile(
@@ -830,14 +877,16 @@ describe("the verdict the write line and the clean advisory read (#4734 r3, #525
 		// (`dedupeCoverageNotice`); an `analyze_file` pull is a deliberate question
 		// and must get its answer even when a write already printed the line.
 		const registry = new RunnerRegistry();
-		registry.register({
-			id: "lsp",
-			appliesTo: ["jsts"],
-			priority: 4,
-			async run(): Promise<RunnerResult> {
-				return { status: "deferred", diagnostics: [], semantic: "none" };
-			},
-		});
+		registry.register(
+			asRunner({
+				id: "lsp",
+				appliesTo: ["jsts"],
+				priority: 4,
+				async run(): Promise<RunnerResult> {
+					return { status: "deferred", diagnostics: [], semantic: "none" };
+				},
+			}),
+		);
 		const dispatch = (dedupeCoverageNotice: boolean) =>
 			dispatchForFile(
 				createDispatchContext(

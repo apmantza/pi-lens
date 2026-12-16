@@ -98,7 +98,11 @@ import {
 	planCodemodeRow,
 	runCodemodeNestedProbe,
 	summarizeToolEnds,
+	GIT_INSTALL_PM_ROW_IDS,
+	runGitInstallPmProbe,
 } from "../../scripts/release-qa.mjs";
+import { MISSING_BUILD_MESSAGE } from "../../extension-build-guard.mjs";
+import { PNPM_12_PIN } from "../../scripts/git-install-smoke.mjs";
 import { effectiveConfig } from "../../clients/effective-config.js";
 import { withGlobalConfig } from "../support/global-config.js";
 import { renderToolText } from "../../tools/render-compact.js";
@@ -2026,6 +2030,10 @@ describe("release-QA pack call site (#3887 F1)", () => {
 				"scripts/release-qa.mjs",
 				// release-qa imports the shared RPC driver (#4401), and its phase reader.
 				"scripts/rpc-load-check.mjs",
+				// and the git-install rows import the smoke's verdict (#6193), which
+				// imports the extension entry's message (#6210).
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
 				"scripts/lib/is-main-module.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/scratch-home-env.mjs",
@@ -2149,6 +2157,10 @@ describe("release-QA dirty-checkout refusal (#2619 review F1)", () => {
 				"scripts/release-qa.mjs",
 				// release-qa imports the shared RPC driver (#4401), and its phase reader.
 				"scripts/rpc-load-check.mjs",
+				// and the git-install rows import the smoke's verdict (#6193), which
+				// imports the extension entry's message (#6210).
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
 				"scripts/lib/is-main-module.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/scratch-home-env.mjs",
@@ -2757,5 +2769,218 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 		it("expires, rather than completes, when the row never arrives", () => {
 			expect(run([], "b.ts", -1)).toBe("POLL_EXPIRED b.ts");
 		});
+	});
+});
+
+// Recurrence: #6193 and #6194. 4.6.2 shipped with a Bun and a pnpm `git:`
+// install of pi-lens both failing, while every release row installed the
+// packed tarball, where the root `prepare` never runs. These rows run the
+// git install of the candidate commit; `collect` stands in for the process
+// boundary (clone, install, probes), and the verdict is the smoke's own.
+describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const d of dirs.splice(0))
+			fs.rmSync(d, { recursive: true, force: true });
+	});
+	const scratch = () => {
+		const d = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-release-qa-git-"));
+		dirs.push(d);
+		return d;
+	};
+	const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+	const clean = (pm: "bun" | "pnpm") => ({
+		checkout: { ...ok(), step: "git checkout" },
+		install: ok("installed\n"),
+		report: ok(
+			pm === "bun"
+				? "Found 0 untrusted dependencies with scripts.\n"
+				: "Automatically ignored builds during installation:\n  None\n",
+		),
+		binary: {
+			path: "/w/pi-lens/node_modules/.bin/ast-grep",
+			present: true,
+			pinned: "0.51.3",
+			run: ok("ast-grep 0.51.3\n"),
+		},
+		entries: [{ rel: "./dist/index.js", present: true }],
+		piLoad: ok("PASS: pi-lens loaded"),
+	});
+
+	it("is a documented row for each manager", () => {
+		const ids = parseBaselineRows(baselineText()).rows.map((r) => r.id);
+		expect(ids).toEqual(
+			expect.arrayContaining([
+				GIT_INSTALL_PM_ROW_IDS.bun,
+				GIT_INSTALL_PM_ROW_IDS.pnpm,
+				GIT_INSTALL_PM_ROW_IDS.pnpm12,
+			]),
+		);
+	});
+
+	it("installs the exported commit from the checkout, in the scratch root", () => {
+		const scratchRoot = scratch();
+		const seen: Array<Record<string, unknown>> = [];
+		const raw = runGitInstallPmProbe(
+			"pnpm",
+			{ exportedCommit: "abc123", scratchRoot, piBin: "/bin/pi" },
+			{
+				repo: "/repo",
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return clean("pnpm");
+				},
+			},
+		);
+		expect(seen).toEqual([
+			{
+				pm: "pnpm",
+				repo: "/repo",
+				ref: "abc123",
+				work: path.join(scratchRoot, "git-install-pnpm"),
+				pi: "/bin/pi",
+			},
+		]);
+		expect(raw.status).toBe("pass");
+		expect(raw.witness?.content).toContain("installed");
+		expect(classifyRowOutcome(raw).outcome).toBe("PASS");
+	});
+
+	it("fails the row on the #6193 Bun prepare failure", () => {
+		const facts = {
+			...clean("bun"),
+			install: {
+				status: 1,
+				stdout: "",
+				stderr: 'error: prepare script from "pi-lens" exited with 1\n',
+			},
+		};
+		const raw = runGitInstallPmProbe(
+			"bun",
+			{ exportedCommit: "abc123", scratchRoot: scratch() },
+			{ collect: () => facts },
+		);
+		expect(raw.status).toBe("fail");
+		expect(raw.detail).toContain("[FAIL] install: exit 1");
+	});
+
+	// Recurrence (#6210): pnpm 12 skips the root `prepare` under `--prod` and
+	// exits 0, so the install reported success and pi loaded nothing. The row
+	// passes an unbuilt clone only when pi refuses it with the guard's message.
+	describe("pnpm 12 row (#6210)", () => {
+		const refused = {
+			status: 1,
+			stdout: `pi-exit: code=1 signal=null\npi stderr (tail):\nError: Failed to load extension "/w/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\n`,
+			stderr: "",
+		};
+		const unbuilt = (over: Record<string, unknown> = {}) => ({
+			...clean("pnpm"),
+			report: ok(
+				"Automatically ignored builds during installation:\n  Cannot identify as no node_modules found\n",
+			),
+			entries: [
+				{ rel: "./dist/index.js", present: false },
+				{ rel: "./extension-build-guard.mjs", present: true },
+			],
+			acceptMissingBuild: true,
+			piLoad: refused,
+			...over,
+		});
+		const ctx = () => ({
+			exportedCommit: "abc123",
+			scratchRoot: scratch(),
+			piBin: "/bin/pi",
+		});
+
+		it("installs the pinned pnpm 12 and judges the clone in accept mode", () => {
+			const seen: Array<Record<string, unknown>> = [];
+			const c = ctx();
+			const raw = runGitInstallPmProbe("pnpm12", c, {
+				repo: "/repo",
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return unbuilt({ pmInstall: ok("added 1 package") });
+				},
+			});
+			expect(seen).toEqual([
+				{
+					pm: "pnpm",
+					pmVersion: PNPM_12_PIN,
+					acceptMissingBuild: true,
+					repo: "/repo",
+					ref: "abc123",
+					work: path.join(c.scratchRoot, "git-install-pnpm12"),
+					pi: "/bin/pi",
+				},
+			]);
+			expect(raw.status).toBe("pass");
+			expect(raw.detail).toContain("[PASS] pm-install: installed");
+			expect(raw.detail).toContain("[PASS] pi-loads: pi refused");
+			expect(classifyRowOutcome(raw).outcome).toBe("PASS");
+		});
+
+		it("fails the row when pnpm 12 loads nothing and pi says nothing", () => {
+			const raw = runGitInstallPmProbe("pnpm12", ctx(), {
+				collect: () => unbuilt({ piLoad: ok("PASS: pi-lens loaded") }),
+			});
+			expect(raw.status).toBe("fail");
+			expect(raw.detail).toContain("[FAIL] pi-loads: pi did not refuse");
+		});
+
+		it("skips, never passes, when pnpm 12 cannot be installed", () => {
+			const raw = runGitInstallPmProbe("pnpm12", ctx(), {
+				collect: () => ({
+					acceptMissingBuild: true,
+					pmInstall: { status: 1, stderr: "ENOTFOUND registry" },
+				}),
+			});
+			expect(raw.status).toBe("unreachable");
+			expect(raw.detail).toContain(
+				`pnpm ${PNPM_12_PIN} could not be installed`,
+			);
+		});
+
+		it("does not install a package manager for the strict rows", () => {
+			const seen: Array<Record<string, unknown>> = [];
+			runGitInstallPmProbe("pnpm", ctx(), {
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return clean("pnpm");
+				},
+			});
+			expect(seen[0]).not.toHaveProperty("pmVersion");
+			expect(seen[0]).not.toHaveProperty("acceptMissingBuild");
+		});
+	});
+
+	it("skips, never passes, when the manager is not on PATH or no commit was exported", () => {
+		const enoent = Object.assign(new Error("spawnSync pnpm ENOENT"), {
+			code: "ENOENT",
+		});
+		const missing = runGitInstallPmProbe(
+			"pnpm",
+			{ exportedCommit: "abc123", scratchRoot: scratch() },
+			{
+				collect: () => ({
+					...clean("pnpm"),
+					install: { status: null, error: enoent },
+				}),
+			},
+		);
+		expect(missing.status).toBe("unreachable");
+		expect(missing.detail).toContain("pnpm is not on PATH");
+		let called = false;
+		const npmOnly = runGitInstallPmProbe(
+			"bun",
+			{ exportedCommit: "", scratchRoot: scratch() },
+			{
+				collect: () => {
+					called = true;
+					return clean("bun");
+				},
+			},
+		);
+		expect(npmOnly.status).toBe("unreachable");
+		expect(called).toBe(false);
 	});
 });

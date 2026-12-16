@@ -104,14 +104,14 @@ async function realClient() {
 		getRawCapabilityKeys: () => [],
 		getLaunchVariant: () => undefined,
 		get diagnosticsVersion() {
-			return state.diagnosticsVersion;
+			return state.evidence.diagnosticsVersion;
 		},
 		// The per-path publication stamp: the touch's primary evidence signal
 		// (`readPathVersion`), read through the production accessor.
 		getDiagnosticsVersionForPath: (p: string) =>
 			real.diagnosticsVersionForPath(state, normalizeMapKey(p)),
-		getDiagnostics: (p: string) => state.pushDiagnostics.get(p) ?? [],
-		getAllDiagnostics: () => state.pushDiagnostics,
+		getDiagnostics: (p: string) => state.evidence.pushDiagnostics.get(p) ?? [],
+		getAllDiagnostics: () => state.evidence.pushDiagnostics,
 		getDiagnosticBinding: () => undefined,
 		notify: {
 			announceCreated: () => undefined,

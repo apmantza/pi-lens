@@ -21,7 +21,7 @@
 		},
 		".github/workflows/ci.yml#prove-diff": {
 			"status": "no-floor",
-			"reason": "A pull request that changes no test file or no mutable source legitimately proves zero tests or zero mutants, so a count floor would red a docs-only or config-only PR. scripts/prove-diff.mjs prints explicit 'revert: no_tests' and 'mutate: zero_mutants' lines for those cases, exits 1 on tool failure and 2 on an unaccepted finding, and closes with 'not clean' when any coverage limit applies; tests/scripts/prove-diff.test.ts drives each exit and caveat, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
+			"reason": "A pull request that changes no test file or no mutable source legitimately proves zero tests or zero mutants, so a count floor would red a docs-only or config-only PR. scripts/prove-diff.mjs prints explicit 'revert: no_tests' and 'mutate: zero_mutants' lines for those cases, judges red-first only for a bug fix ('not judged' otherwise, exit 0), reads a Stryker tool failure as 'inconclusive' (exit 0), exits 1 on a revert-half tool failure and 2 on an unaccepted finding, prints one 'prove-diff-verdict' line with its cause per run, and closes with 'not clean' when any coverage limit applies; tests/scripts/prove-diff.test.ts drives each exit and caveat, the job is advisory by its name suffix, and a job-level continue-on-error still lets its check row read failure."
 		},
 		".github/workflows/ci.yml#test#Test timeout headroom": {
 			"status": "no-floor",
@@ -39,39 +39,39 @@
 			"status": "no-floor",
 			"reason": "Tracker maintenance. Gating the notifier would let an issue-upsert failure mask the smoke's own verdict, which the job outputs already carry; a failed upsert shows as this step's outcome in the run log."
 		},
-		".github/workflows/install-smoke.yml#host-latest-notify#Notify install drift (file/refresh on failure, close on green)": {
+		".github/workflows/strict-install.yml#host-latest-notify#Notify install drift (file/refresh on failure, close on green)": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance. The notifier reads all eight host-latest-smoke step outcomes, files or refreshes the tracker on any failure and closes it on green; gating the gh upsert itself would mask the lane's verdict."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Build dist": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Build dist": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed dist build files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Download grammars (files[] contract, not build:dist's concern)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Download grammars (files[] contract, not build:dist's concern)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed grammar download files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Install deps (ci, scripts off)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Install deps (ci, scripts off)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed install files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Install tarball into a clean project": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Install tarball into a clean project": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed tarball install files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Pack the current repo": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Pack the current repo": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed npm pack files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Pin devDependency to @latest (no-save, scripts off)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Pin devDependency to @latest (no-save, scripts off)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed pin files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Resolve @latest": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Resolve @latest": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A resolve failure files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
-		".github/workflows/install-smoke.yml#host-latest-smoke#Selftest under bun (strictest resolver)": {
+		".github/workflows/strict-install.yml#host-latest-smoke#Selftest under bun (strictest resolver)": {
 			"status": "no-floor",
 			"reason": "Its step outcome reaches host-latest-notify through the job outputs. A failed bun selftest files or refreshes the tracker issue by fixed title, and a clean run closes it."
 		},
@@ -108,6 +108,30 @@
 		".github/workflows/tla-nightly.yml#report#Check the retained families' sunset": {
 			"status": "no-floor",
 			"reason": "A check, not a producer: the step exits 1 when a retained family is past its 60-day sunset and 0 when none is. The report job's issue step reads its outcome as SUNSET_RESULT and files the tracking issue for any result but success, so a failed, cancelled or skipped check never reads clean. continue-on-error keeps the job green so the drift window advances (tests/config/tla-nightly-workflow.test.ts pins both)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#actions/setup-java": {
+			"status": "no-floor",
+			"reason": "Java toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#dart-lang/setup-dart": {
+			"status": "no-floor",
+			"reason": "Dart toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#erlef/setup-beam": {
+			"status": "no-floor",
+			"reason": "Elixir/Gleam toolchain install, not a producer: OTP supplies Erlang's escript, and without it gleam-check fails loudly rather than reading as a skipped row. A whole missing toolchain reports unavailable rows; the Windows tool layer's `--min-pass` floor (#4514) covers that case."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#mlugg/setup-zig": {
+			"status": "no-floor",
+			"reason": "Zig toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#ruby/setup-ruby": {
+			"status": "no-floor",
+			"reason": "Ruby toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
+		},
+		".github/workflows/tool-smoke-windows.yml#windows-smoke#shivammathur/setup-php": {
+			"status": "no-floor",
+			"reason": "PHP toolchain install, not a producer: an absent toolchain reports its rows as unavailable, printed as skipped. The Windows tool layer's `--min-pass` floor (#4514) reds only when enough rows are gone: one lost toolchain stays a warning and the job stays green (#5944)."
 		},
 		".github/workflows/tool-smoke-windows.yml#windows-smoke-notify": {
 			"status": "no-floor",
@@ -192,6 +216,10 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Promote idle-eviction candidates (night memory + working-tree edit)": {
 			"status": "no-floor",
 			"reason": "A working-tree edit only the promotion PR below commits: a missing measurement summary clears the night memory and promotes nothing, and the idle-eviction measurement and its registry test read the tree this step would have changed."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#LSP conformance matrix (report-only)": {
+			"status": "no-floor",
+			"reason": "Report-only by design (#6247): it writes only its artifact and the step summary, and no layer, notifier or doc reads its result yet. The run prints its own population ('N of M servers measured; K rule(s) pending a probe') in the step summary and exits 1 when it measured no server, which shows as this step's own failed outcome without reddening the nightly; tests/scripts/lsp-conformance.test.ts drives every cell it can write."
 		},
 		".github/workflows/tool-smoke.yml#tool-smoke#Save the managed tool tree": {
 			"status": "no-floor",

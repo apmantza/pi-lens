@@ -613,6 +613,9 @@ export const wallClockBudgetInclude = [
 	// #4522: the git-ignored census reads git's own tracked-versus-ignored
 	// answer through a real `git ls-files` child (flake-shape admission).
 	"tests/clients/dispatch/smoke-fixture-coverage.test.ts",
+	// #6166: a 64000-space refused value read through the numeric knob rule; the
+	// defect was regex backtracking, so only the real synchronous cost shows it.
+	"tests/clients/env-knob-text-nonbacktracking-6166.test.ts",
 	// #4321: the real Biome binary's 80-column wrapping is the subject (flake-shape admission).
 	"tests/clients/format-service-tab-width-real-biome.test.ts",
 	// #5549: the real formatter shim must remain alive while concurrent calls
@@ -652,6 +655,8 @@ export const wallClockBudgetInclude = [
 	// real-spawn race in the fully serialized phase so it cannot overlap the
 	// timing-sensitive occupancy sampler; the investigation estimates ~4 s
 	// of serial cost.
+	// #6081: physical exit and referenced timer liveness need real child processes.
+	"tests/clients/instance-registry-quit.test.ts",
 	"tests/clients/instance-registry-race.test.ts",
 	"tests/clients/lsp/client-crash-logging.test.ts",
 	"tests/clients/lsp/client-exit-cause-ledger.test.ts",
@@ -696,6 +701,8 @@ export const wallClockBudgetInclude = [
 	"tests/clients/lsp/kill-process-tree-real-child.test.ts",
 	// #4119: real Lake/elan process plus a pushed Lean diagnostic; phase after
 	// lsp-spawn-heavy to satisfy the flake-shape serialized-wall-clock admission.
+	// #6094: the progress/publish order arrives over a real fixture-server stdio stream; the same handshake contention class as its lane siblings.
+	"tests/clients/lsp/late-primary-findings.test.ts",
 	"tests/clients/lsp/lean-real-smoke.test.ts",
 	"tests/clients/lsp/liveness-probe-capability-gate.test.ts",
 	"tests/clients/lsp/navigation-timeout.integration.test.ts",
@@ -777,6 +784,8 @@ export const wallClockBudgetInclude = [
 	// real host, real cmd.exe and libuv job, so it runs serialized.
 	"tests/clients/lsp/windows-server-containment-5694.test.ts",
 	"tests/clients/lsp/workspace-diagnostics-sweep-attribution.integration.test.ts",
+	// #6162: the no-republish double's wait never settles and the touch budget ends it (flake-shape admission).
+	"tests/clients/lsp/workspace-diagnostics-sweep-preopen-skip-6162.test.ts",
 	// #5119: the no-fix wrapper child is killed, crashed and re-imported for real (flake-shape admission).
 	"tests/clients/markdownlint-api.test.ts",
 	// #5119: a lint pass's bytes are measured through the real markdownlint-cli2 module (flake-shape admission).
@@ -901,6 +910,8 @@ export const wallClockBudgetInclude = [
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
+	// #6128: real Git status decides whether the redirected logs are untracked.
+	"tests/config/global-dir-probe-redirect.test.ts",
 	// #3926: the real `Record Windows Vitest outcome` bash block is executed at
 	// its true process boundary under GitHub's bash flags (a fixture Node
 	// program runs under the real `node`; no PATH/delimiter/executable mock),
@@ -1169,6 +1180,10 @@ export const wallClockBudgetInclude = [
 	"tests/scripts/seed-matrix-from-bot-branch-real-git.test.ts",
 	// #3674: real git worktrees and the real hook script (flake-shape admission).
 	"tests/scripts/setup-git-hooks.test.ts",
+	// #6129 F7: the handshake phase's one-named-failed-row contract lives in
+	// the CLI's own exit code, report and census write; only a real child
+	// process is the script under test (flake-shape admission).
+	"tests/scripts/smoke-tools-handshake-per-row.test.ts",
 	// #2369: the fixture-ordering defect lives in the CLI's own module-load
 	// order; only a real child process is the script under test.
 	"tests/scripts/smoke-tools-lsp-fixture-registration.test.ts",

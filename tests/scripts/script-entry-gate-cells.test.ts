@@ -94,6 +94,7 @@ const CELLS: Record<string, Cell> = {
 	"extract-vitest-failures.mjs": {},
 	"gen-test-shard-weights.mjs": {},
 	"gen-tla-model-costs.mjs": {},
+	"git-install-smoke.mjs": {},
 	"guard-bash-probe.mjs": {},
 	// The PreToolUse hook reads its verdict from stdin: a `git stash` write is
 	// refused with exit 2, so a hook that never ran allows it with exit 0.
@@ -110,6 +111,8 @@ const CELLS: Record<string, Cell> = {
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
 	"lsp-refresh-landing.mjs": {},
+	// Unknown flag: the usage line and exit 2, no mutation run.
+	"mutate.mjs": {},
 	"nightly-known-red.mjs": {},
 	"npm-retry.mjs": { args: [] },
 	"playground-verify-rule.mjs": { args: ["--help"] },
@@ -123,10 +126,13 @@ const CELLS: Record<string, Cell> = {
 	"red-on-base.mjs": {},
 	"rekey-hook-await-exemptions.mjs": {},
 	"release-qa.mjs": {},
+	"repeat-command.mjs": {},
 	"resolve-newest-in-range-host.mjs": {},
 	"rollup-changelog.mjs": {},
 	"runner-capture-drift.mjs": {},
+	"smoke-sg-no-bash.mjs": { env: { MSYSTEM: "MINGW64" } },
 	"smoke-tools.mjs": {},
+	"tool-smoke-windows-rows.mjs": {},
 	"strip-dev-deps-for-pack.mjs": {},
 	"symbol-search-query-metrics.mjs": {},
 	"test-history-rollup.mjs": {},

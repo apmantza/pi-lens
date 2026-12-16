@@ -8,56 +8,70 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
-interface HadolintResult {
-	line: number;
-	code: string;
-	message: string;
-	column: number;
-	file: string;
-	level: "error" | "warning" | "info" | "style";
-}
+// Every hadolint finding names its code, message, line and level (fixture
+// runner-output/hadolint/real); a record without one makes the report
+// unreadable (#6216).
+const HADOLINT_REPORT = {
+	list: {
+		fields: {
+			code: "string",
+			message: "string",
+			line: "number",
+			level: "string",
+			column: { optional: "number" },
+			file: { optional: "string" },
+		},
+	},
+} as const satisfies ReportShape;
 
+/** `null` is "no hadolint report" (#5258); `EMPTY_REPORT` is one holding nothing for this file. */
 function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] {
-	try {
-		const parsed = JSON.parse(raw) as HadolintResult[];
-		if (!Array.isArray(parsed)) return [];
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	const parsed = sink.json(raw, HADOLINT_REPORT);
+	if (!parsed) return null;
 
-		const absTarget = path.resolve(cwd, filePath);
-		return parsed.flatMap((item) => {
-			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
-			// own `file`.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget))
-				return [];
-			const severity = item.level === "error" ? "error" : "warning";
-			return [
-				{
-					id: `hadolint-${item.code}-${item.line}`,
-					message: `[${item.code}] ${item.message}`,
-					filePath,
-					line: item.line,
-					column: item.column ?? 1,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "hadolint",
-					rule: item.code,
-					fixable: false,
-				},
-			];
-		});
-	} catch {
-		return [];
-	}
+	const absTarget = path.resolve(cwd, filePath);
+	const diagnostics = parsed.flatMap((item): Diagnostic[] => {
+		// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
+		// own `file`.
+		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+			return [];
+		}
+		const severity = item.level === "error" ? "error" : "warning";
+		return [
+			{
+				id: `hadolint-${item.code}-${item.line}`,
+				message: `[${item.code}] ${item.message}`,
+				filePath,
+				line: item.line,
+				column: item.column ?? 1,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "hadolint",
+				rule: item.code,
+				fixable: false,
+			},
+		];
+	});
+	// An array of hadolint records: a report, every finding in it elsewhere.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const hadolintRunner: RunnerDefinition = {
@@ -66,7 +80,7 @@ const hadolintRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "hadolint");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "hadolint");
@@ -91,7 +105,7 @@ const hadolintRunner: RunnerDefinition = {
 				// EXIT TABLE (Hadolint 2.12 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseHadolintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseHadolintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -101,6 +115,7 @@ const hadolintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: run.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

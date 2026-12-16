@@ -157,7 +157,7 @@ export interface GenerationMap {
 	 * Drop a key entirely, invalidating its outstanding handles.
 	 *
 	 * For stores that RETIRE a key rather than invalidating it, and that need
-	 * the memory back. `retirePullSource` in `clients/lsp/client.ts` is the
+	 * the memory back. `retirePullSource` in `clients/lsp/diagnostic-evidence.ts` is the
 	 * shape. This ships ahead of its first production caller: `lsp/client.ts`
 	 * is the named next migration and this is the operation it needs, so the
 	 * primitive carries it now rather than growing an API under merge pressure.

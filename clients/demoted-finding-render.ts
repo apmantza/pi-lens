@@ -50,7 +50,11 @@ export const DEAD_LINE_ANNOTATION = "(line no longer exists)";
  */
 const AUTHORITY_REWRITES: ReadonlyArray<readonly [RegExp, string]> = [
 	[
-		/[^\S\n]*(?:🔴|⛔|❌)?[^\S\n]*STOP[^\S\n]*[—–-][^\S\n]*(\d+)[^\S\n]+issue\(s\)[^\S\n]+must be fixed:?/g,
+		// `(?<![^\S\n])` starts a match only at the start of a blank run, and the
+		// optional emoji carries its own trailing blanks: two adjacent
+		// `[^\S\n]*` around it took cubic time on a long run of blanks
+		// (SonarCloud typescript:S8786, #6253). The strings it matches are the same.
+		/(?<![^\S\n])[^\S\n]*(?:(?:🔴|⛔|❌)[^\S\n]*)?STOP[^\S\n]*[—–-][^\S\n]*(\d+)[^\S\n]+issue\(s\)[^\S\n]+must be fixed:?/g, // NOSONAR S5843: the guard is the fix for S8786; the pattern stays one banner line (#6253)
 		"$1 issue(s) were flagged before this file changed; the coordinates below may no longer exist:",
 	],
 	[/(?:🔴|⛔|❌)[^\S\n]*STOP\b[^\S\n]*[—–-]?/g, "Previously flagged —"],

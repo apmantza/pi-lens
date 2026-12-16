@@ -634,47 +634,74 @@ describe("terragrunt runner", () => {
 });
 
 describe("parseTerragruntOutput", () => {
-	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+	/** `null` is output that is no `hcl validate` report (#5258). */
+	async function parseOrNull(
+		raw: string,
+		filePath = "/repo/terragrunt.hcl",
+		onOtherFile?: (finding: unknown) => void,
+	) {
 		const { parseTerragruntOutput } =
 			await import("../../../../clients/dispatch/runners/terragrunt.js");
-		return parseTerragruntOutput(raw, filePath);
-	}
-
-	it("returns [] for empty or whitespace-only output", async () => {
-		expect(await parse("")).toEqual([]);
-		expect(await parse("  \n\t")).toEqual([]);
-	});
-
-	it("returns [] when invalid_files is present but not an array", async () => {
-		expect(await parse(JSON.stringify({ invalid_files: {} }))).toEqual([]);
-		expect(await parse(JSON.stringify({ invalid_files: "oops" }))).toEqual([]);
-	});
-
-	it("returns [] for JSON scalar payloads", async () => {
-		expect(await parse("null")).toEqual([]);
-		expect(await parse("42")).toEqual([]);
-		expect(await parse('"error"')).toEqual([]);
-	});
-
-	it("skips null and non-object entries in a flat array, keeping valid ones", async () => {
-		const diagnostics = await parse(
-			JSON.stringify([null, "junk", 7, { severity: 1, summary: "real" }]),
-		);
-		expect(diagnostics).toHaveLength(1);
-		expect(diagnostics[0].message).toBe("real");
-	});
-
-	it("ignores invalid_files entries whose diagnostics is missing or not an array", async () => {
-		const diagnostics = await parse(
-			JSON.stringify({
-				invalid_files: [
-					null,
-					{},
-					{ diagnostics: "nope" },
-					{ diagnostics: [{ severity: 1, summary: "kept" }] },
-				],
+		// #6216: through the owner's own sink, which reads the JSON. Imported
+		// after `resetModules` like the parser, so both share one EMPTY_REPORT.
+		const { readEntries } = await import("../../../support/runner-double.js");
+		return readEntries(raw, (output, sink) =>
+			parseTerragruntOutput(output, filePath, path.resolve(filePath), {
+				...sink,
+				otherFile: (finding) => {
+					onOtherFile?.(finding);
+					sink.otherFile(finding);
+				},
 			}),
 		);
+	}
+
+	async function parse(raw: string, filePath = "/repo/terragrunt.hcl") {
+		return (await parseOrNull(raw, filePath)) ?? [];
+	}
+
+	// #6205 F16: through `parseOrNull`, so a parser answering `null` here is
+	// seen; `parse` coalesced it to [] and the assertion could not fail.
+	it("reads empty or whitespace-only output as no report (#6205)", async () => {
+		expect(await parseOrNull("")).toBeNull();
+		expect(await parseOrNull("  \n\t")).toBeNull();
+	});
+
+	// #5258: JSON that is neither a diagnostics array nor the `invalid_files`
+	// wrapper is no `hcl validate` report: `null`, which the runner reads as not
+	// checked, where `[]` is a clean unit.
+	it("returns null when invalid_files is present but not an array", async () => {
+		expect(await parseOrNull(JSON.stringify({ invalid_files: {} }))).toBeNull();
+		expect(
+			await parseOrNull(JSON.stringify({ invalid_files: "oops" })),
+		).toBeNull();
+	});
+
+	it("returns null for JSON scalar payloads", async () => {
+		expect(await parseOrNull("null")).toBeNull();
+		expect(await parseOrNull("42")).toBeNull();
+		expect(await parseOrNull('"error"')).toBeNull();
+	});
+
+	// #6216: a record the parser cannot read makes the whole report unreadable.
+	// These cells kept the valid entry and dropped the rest, so a report of
+	// only unreadable records read as a clean unit.
+	it("reads a flat array holding a null or non-object entry as no report", async () => {
+		expect(
+			await parseOrNull(
+				JSON.stringify([null, "junk", 7, { severity: 1, summary: "real" }]),
+			),
+		).toBeNull();
+		expect(await parseOrNull(JSON.stringify([7]))).toBeNull();
+	});
+
+	it("reads invalid_files entries whose diagnostics is missing or not an array as no report", async () => {
+		const kept = { diagnostics: [{ severity: 1, summary: "kept" }] };
+		for (const bad of [null, {}, { diagnostics: "nope" }])
+			expect(
+				await parseOrNull(JSON.stringify({ invalid_files: [bad, kept] })),
+			).toBeNull();
+		const diagnostics = await parse(JSON.stringify({ invalid_files: [kept] }));
 		expect(diagnostics).toHaveLength(1);
 		expect(diagnostics[0].message).toBe("kept");
 	});
@@ -689,8 +716,12 @@ describe("parseTerragruntOutput", () => {
 	// A unit's `include "root" { path = find_in_parent_folders() }` makes the
 	// parent's terragrunt.hcl a real source of diagnostics, and its basename
 	// matches the edited file's while its line numbers belong to another file.
+	// #6205 F16: the dropped finding is a read report naming another file
+	// (`[]` plus one other-file entry, which keeps a nonzero exit clean), not
+	// an unread one (`null`, which `parse` hid as []).
 	it("drops a same-basename diagnostic from the parent unit", async () => {
-		const diagnostics = await parse(
+		const otherFiles: unknown[] = [];
+		const diagnostics = await parseOrNull(
 			JSON.stringify([
 				{
 					severity: 1,
@@ -702,8 +733,13 @@ describe("parseTerragruntOutput", () => {
 				},
 			]),
 			"/repo/infra/stack/terragrunt.hcl",
+			(finding) => otherFiles.push(finding),
 		);
 		expect(diagnostics).toEqual([]);
+		// #6205 r3 F32: the record as printed, for the owner to validate.
+		expect(otherFiles).toEqual([
+			{ file: "../terragrunt.hcl", line: 9, message: "parent problem" },
+		]);
 	});
 
 	it("keeps a diagnostic reported by absolute path for the edited file", async () => {
@@ -752,9 +788,23 @@ describe("parseTerragruntOutput", () => {
 		expect(diagnostics[0]).toMatchObject({ line: 2, column: 5 });
 	});
 
-	it("falls back to a generic message when summary and detail are both missing", async () => {
-		const diagnostics = await parse(JSON.stringify([{ severity: 1 }]));
-		expect(diagnostics[0].message).toBe("terragrunt hcl validate error");
+	// #6216: a diagnostic with neither read as a finding with a made-up message
+	// ("terragrunt hcl validate error"); it is no `hcl validate` report.
+	it("reads a diagnostic with neither summary nor detail as no report", async () => {
+		expect(await parseOrNull(JSON.stringify([{ severity: 1 }]))).toBeNull();
+		// An empty summary is still no text (the #6216 rule).
+		expect(
+			await parseOrNull(JSON.stringify([{ severity: 1, summary: "" }])),
+		).toBeNull();
+	});
+
+	// #6250 r4: a blank summary is the finding's text, as master kept it. The r1
+	// cell that refused it pinned the owner's `text` kind, not the tool's output.
+	it("keeps a blank summary as the finding's text (#6250 r4)", async () => {
+		const diagnostics = await parse(
+			JSON.stringify([{ severity: 1, summary: " " }]),
+		);
+		expect(diagnostics.map((d) => d.message)).toEqual([" "]);
 	});
 
 	it("uses detail as the message when summary is missing", async () => {

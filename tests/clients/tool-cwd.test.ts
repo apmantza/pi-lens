@@ -125,6 +125,36 @@ describe("resolveToolCwd (#2777)", () => {
 		).toBe(project);
 	});
 
+	// #6086: a formatter with no row reads its language table, so a row that
+	// names a tool's own config must still outrank that table, and a kind with
+	// no table must keep the `.gitignore` stop it always had.
+	it("lets a formatter's own row outrank the language table (#6086)", () => {
+		const workspace = path.join(home, "repo");
+		const crate = path.join(workspace, "crates", "a");
+		const file = path.join(crate, "src", "lib.rs");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(workspace, "Cargo.toml"), "[workspace]\n");
+		fs.writeFileSync(path.join(crate, "rustfmt.toml"), "\n");
+
+		expect(
+			toolCwd.resolveToolCwd("formatter", "rustfmt", file, { cwd: workspace })
+				.cwd,
+		).toBe(crate);
+	});
+
+	it("keeps the .gitignore stop for a formatter whose kind has no table (#6086)", () => {
+		const workspace = path.join(home, "repo");
+		const sub = path.join(workspace, "docs");
+		const file = path.join(sub, "deep", "notes.unknownext");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(sub, ".gitignore"), "out\n");
+
+		expect(
+			toolCwd.resolveToolCwd("formatter", "unknown", file, { cwd: workspace })
+				.cwd,
+		).toBe(sub);
+	});
+
 	it("uses the dispatch root for a markerless custom LSP", () => {
 		const project = path.join(home, "repo");
 		const file = path.join(project, "packages", "app", "src", "main.ts");
@@ -379,12 +409,14 @@ describe("resolveToolCwd (#2777)", () => {
 		});
 
 		it("does not anchor a formatter lookup on a runner's config", () => {
+			// #6086: a formatter with no row reads the language table, so the
+			// package manifest is the nearest marker; the anchor stays a runner's.
 			fs.mkdirSync(nested(), { recursive: true });
 			fs.writeFileSync(
 				path.join(workspace(), "eslint.config.mjs"),
 				"export default [];\n",
 			);
-			fs.writeFileSync(path.join(nested(), ".gitignore"), "dist\n");
+			fs.writeFileSync(path.join(nested(), "package.json"), "{}\n");
 
 			expect(
 				toolCwd.resolveToolCwd("formatter", "eslint", fileAt(nested()), {
@@ -487,7 +519,8 @@ describe("resolveToolCwd (#2777)", () => {
 		});
 
 		it("leaves another runner with tool-owned markers on the nearest directory", () => {
-			// Scope pin: only oxlint is anchored; ruff keeps the #2922 rule.
+			// Scope pin: ruff finds a config above its cwd itself, so it is not
+			// anchored and keeps the #2922 rule (#6086 lists the anchored runners).
 			const pkg = path.join(workspace(), "packages", "py");
 			const file = path.join(pkg, "src", "main.py");
 			fs.mkdirSync(path.dirname(file), { recursive: true });

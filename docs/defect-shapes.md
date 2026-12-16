@@ -274,7 +274,9 @@ file-scoped worklist and receives no project-wide scanner output.
     `tests/clients/lsp/unanswered-primaries-fallback-5014.test.ts` (every
     registered `fallbackFor` alternate).
     Enforced by `tests/clients/dispatch/runners/run-outcome-ratchet.test.ts`,
-    `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts` and
+    `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts`,
+    `tests/clients/dispatch/clean-exit-census.test.ts` (an exit-0 run a runner
+    could not read is not clean) and
     `tests/clients/delivery-surface-ratchet.test.ts` (the clean-claim
     census; partial: no detector for an agent-facing bound that omits its
     truncation line, for a claim assembled at runtime from neutral literals,
@@ -578,7 +580,7 @@ file-scoped worklist and receives no project-wide scanner output.
 </important>
 
 <important if="a test double, ratchet or sweep">
-<!-- trigger: {"paths": ["tests/**", "scripts/governance-rules/**", "scripts/hooks/**", "scripts/lib/is-main-module.mjs", "formal/**", "vitest.config.ts", ".github/workflows/**"], "diff": "vi\\.(mock|doMock|fn)\\(|\\.(skip|todo)\\(|setTimeout\\(|waitFor\\(|PI_LENS_HOME|flushAllNdjsonWriters|fake-child|baseline|exemption"} -->
+<!-- trigger: {"paths": ["tests/**", "scripts/governance-rules/**", "scripts/hooks/**", "scripts/lib/is-main-module.mjs", "formal/**", "vitest.config.ts", ".github/workflows/**", "scripts/smoke-tools.mjs", "scripts/lib/*-policy.mjs"], "diff": "vi\\.(mock|doMock|fn)\\(|\\.(skip|todo)\\(|setTimeout\\(|waitFor\\(|PI_LENS_HOME|flushAllNdjsonWriters|fake-child|baseline|exemption"} -->
 
 ### a test double, ratchet or sweep
 
@@ -808,11 +810,13 @@ file-scoped worklist and receives no project-wide scanner output.
     real-clock deadline, never on a count? Enforcer: the governance ast-grep
     rules `turn-count-wait` and `turn-count-wait-test-hook`
     (`scripts/governance-rules/`, run by `npm run astgrep:self-scan`), with a
-    reasoned baseline. It does not see a count loop with no exit besides the
-    count (a pure `for (N) await yield` flush), a wait spelled as recursion, a
-    count written as iteration over a generated range
-    (`for (const _ of Array.from({ length: N }))`), or a loop that compares a
-    clock value for some other purpose. The broader `awaited-loop-wait` rule,
+    reasoned baseline. It also sees a pure count flush (a loop
+    with no exit besides the count whose every await is a syntactic yield).
+    It does not see a wait spelled as recursion, a count written as iteration
+    over a generated range (`for (const _ of Array.from({ length: N }))`), a
+    pure flush spelled through a member helper (`helpers.flush()`,
+    indistinguishable from a real-work member such as `logger.flush()`), or a
+    loop that compares a clock value for some other purpose. The broader `awaited-loop-wait` rule,
     which admits an awaited loop only on a real-clock deadline or a lone
     `waitFor`, sees all of these but ships disabled
     (`scripts/governance-rules/rules-disabled/`, #4865): at least 17 of its 669
@@ -830,6 +834,21 @@ file-scoped worklist and receives no project-wide scanner output.
     fields a producer returns without running it. Screen: was the double's
     result shape copied from a real run of the producer, or driven through
     `tests/support/fake-child.ts`, or written by hand?
+
+96. **Gate that passes an outcome it never named:** a verdict (a workflow
+    `if:`, a harness row, a policy check) lists the bad cases and lets
+    everything else through. Seen so far: a skipped upstream job read as
+    permission (`!cancelled()` plus `result == 'skipped'`), an empty list
+    that passes `[].every(...)`, and `NaN` timings compared as in budget.
+    Also seen: an install failure or thrown error read as skip or timeout,
+    and an omitted or self-contradicting policy field. Write the verdict as
+    a table of row kinds by outcomes, with one classifier deciding every
+    cell; it admits the named good outcomes and fails the rest. Census: not
+    countable as one command. Enforcer:
+    `tests/config/release-publish-gate.test.ts` (partial: release.yml only).
+    Screen: list the outcomes this gate can see, including empty, missing,
+    skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip
+    though nobody named them?
 
 </important>
 

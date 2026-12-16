@@ -31,7 +31,7 @@ import { BoundedLruCache } from "./bounded-cache.js";
 
 import * as fs from "node:fs";
 import * as path from "node:path";
-import { toPositiveFinite } from "./env-utils.js";
+import { positiveIntEnv } from "./env-utils.js";
 import { normalizeFilePath } from "./path-utils.js";
 
 /** Default median-stat threshold (microseconds) above which a workspace is
@@ -50,8 +50,10 @@ export interface SlowFsProbeResult {
 }
 
 function resolveThresholdMicros(): number {
-	const envValue = toPositiveFinite(process.env.PI_LENS_SLOW_FS_THRESHOLD_US);
-	return envValue > 0 ? envValue : DEFAULT_SLOW_FS_THRESHOLD_US;
+	return positiveIntEnv(
+		"PI_LENS_SLOW_FS_THRESHOLD_US",
+		DEFAULT_SLOW_FS_THRESHOLD_US,
+	);
 }
 
 function median(values: number[]): number {

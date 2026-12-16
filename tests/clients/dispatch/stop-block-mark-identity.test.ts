@@ -47,6 +47,7 @@ import { clearWidgetState } from "../../../clients/widget-state.js";
 import { createLensDiagnosticMarkTool } from "../../../tools/lens-diagnostic-mark.js";
 import { createMockRunner } from "../../mocks/runner-factory.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { reportEntries } from "../../support/runner-double.js";
 
 let projectRoot: string;
 let cleanup: () => void;
@@ -96,7 +97,9 @@ function writeTarget(): string {
 }
 
 function mypyDiagnostics(fileAbs: string): Diagnostic[] {
-	return parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot);
+	return (
+		reportEntries(parseMypyOutput(MYPY_OUTPUT, fileAbs, projectRoot)) ?? []
+	);
 }
 
 async function dispatchMypy(

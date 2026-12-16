@@ -629,6 +629,139 @@ describe("which calls pay for git status (#4732)", () => {
 		};
 	}
 
+	/** A pi `write` of `export const Store` into `target`, with `Store` cached for `owner`. */
+	async function writeDuplicateExport(
+		label: string,
+		owner: string,
+		target: string,
+	): Promise<string | undefined> {
+		const runtime = runtimeFor(`dup-export-${label}`);
+		const ownerPath = path.join(repoDir, owner);
+		const targetPath = path.join(repoDir, target);
+		runtime.cachedExports.set("Store", ownerPath);
+		// An existing target: a write to a missing one returns before the check.
+		fs.writeFileSync(targetPath, "// placeholder\n");
+		const write = {
+			toolName: "write",
+			toolCallId: `dup-export-${label}-write`,
+			input: { path: targetPath, content: "export const Store = 1;\n" },
+		};
+		const verdict = (await runHandlerExpectingNoThrow(() =>
+			handleToolCall(callDeps(runtime, write)),
+		)) as { block?: boolean; reason?: string } | undefined;
+		return verdict?.reason;
+	}
+
+	it("lets a test file define an export name another test file already has", async () => {
+		// Two test files with a local helper of the same name are not a
+		// duplicate; the STOP sent an agent to write the file through the shell.
+		expect(
+			await writeDuplicateExport("test-to-test", "a.test.ts", "b.test.ts"),
+		).toBeUndefined();
+	});
+
+	it("lets a source file define an export name only a test file has", async () => {
+		expect(
+			await writeDuplicateExport("test-owner", "a.test.ts", "store.ts"),
+		).toBeUndefined();
+	});
+
+	it("lets a test file define an export name a source file has", async () => {
+		expect(
+			await writeDuplicateExport("test-target", "store.ts", "b.test.ts"),
+		).toBeUndefined();
+	});
+
+	it("still stops a source file redefining another source file's export", async () => {
+		expect(
+			await writeDuplicateExport(
+				"source-to-source",
+				"store.ts",
+				"other-store.ts",
+			),
+		).toContain("Redefining existing export(s)");
+	});
+
+	it("stops the second source definition of an export name a test file first held", async () => {
+		// RECURRENCE GUARDED: PR #6131 review F5 (CodeRabbit thread 2). The
+		// owner-side exemption admits the first source definition of a
+		// test-held name, but the refresh then left the slot on the test file,
+		// so a SECOND source definition of the name also passed.
+		const runtime = runtimeFor("dup-export-f5");
+		const testOwner = path.join(repoDir, "a.test.ts");
+		const firstSource = path.join(repoDir, "store.ts");
+		const secondSource = path.join(repoDir, "other-store.ts");
+		// As session_start's export scan leaves it: a test file holds the name.
+		runtime.cachedExports.set("Store", testOwner);
+		// Existing targets: a write to a missing one returns before the check.
+		fs.writeFileSync(testOwner, "export const Store = 1;\n");
+		fs.writeFileSync(firstSource, "// placeholder\n");
+		fs.writeFileSync(secondSource, "// placeholder\n");
+		const write = (toolCallId: string, target: string) => ({
+			toolName: "write",
+			toolCallId,
+			input: { path: target, content: "export const Store = 1;\n" },
+		});
+
+		// The first source definition passes: its owner is a test file.
+		const firstEvent = write("dup-export-f5-1", firstSource);
+		expect(
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDeps(runtime, firstEvent)),
+			),
+		).toBeUndefined();
+		// What pi writes between the call and its result.
+		fs.writeFileSync(firstSource, "export const Store = 1;\n");
+		await handleToolResult(resultDeps(runtime, firstEvent));
+
+		// The second source definition is stopped: the refresh moved the slot
+		// to the source file that defined the name.
+		const secondVerdict = (await runHandlerExpectingNoThrow(() =>
+			handleToolCall(callDeps(runtime, write("dup-export-f5-2", secondSource))),
+		)) as { block?: boolean; reason?: string } | undefined;
+		expect(secondVerdict?.reason).toContain("Redefining existing export(s)");
+	});
+
+	it("keeps a source file's export slot when a test file defines the same name", async () => {
+		// The refresh's takeover is one-directional: a source write takes a
+		// test-held name, but a test write never takes a source file's name —
+		// otherwise the next source definition of it would pass too.
+		const runtime = runtimeFor("dup-export-f5-owner");
+		const sourceOwner = path.join(repoDir, "store.ts");
+		const testTarget = path.join(repoDir, "b.test.ts");
+		const thirdSource = path.join(repoDir, "other-store.ts");
+		runtime.cachedExports.set("Store", sourceOwner);
+		fs.writeFileSync(sourceOwner, "export const Store = 1;\n");
+		fs.writeFileSync(testTarget, "// placeholder\n");
+		fs.writeFileSync(thirdSource, "// placeholder\n");
+		// A test file defining the name passes (the target-side exemption) ...
+		const testWrite = {
+			toolName: "write",
+			toolCallId: "dup-export-f5-owner-test",
+			input: { path: testTarget, content: "export const Store = 1;\n" },
+		};
+		expect(
+			await runHandlerExpectingNoThrow(() =>
+				handleToolCall(callDeps(runtime, testWrite)),
+			),
+		).toBeUndefined();
+		// What pi writes between the call and its result.
+		fs.writeFileSync(testTarget, "export const Store = 1;\n");
+		await handleToolResult(resultDeps(runtime, testWrite));
+		// ... and the source file still owns the slot, so the next source
+		// definition of the name is still stopped.
+		const thirdVerdict = (await runHandlerExpectingNoThrow(() =>
+			handleToolCall(
+				callDeps(runtime, {
+					toolName: "write",
+					toolCallId: "dup-export-f5-owner-third",
+					input: { path: thirdSource, content: "export const Store = 1;\n" },
+				}),
+			),
+		)) as { block?: boolean; reason?: string } | undefined;
+		expect(thirdVerdict?.reason).toContain("Redefining existing export(s)");
+	});
+
 	it("drops an export a refused relative path's edit removed, so a pi write of that name lands", async () => {
 		// RECURRENCE GUARDED: #4737 r3 verify R3-F1. The cachedExports refresh
 		// stayed keyed on filePath, so a refused relative path skipped it. The
