@@ -31,16 +31,20 @@
  * In a file that can hold a client state (one that names `LSPClientState` in
  * code or imports the evidence module; today client.ts alone), every
  * `evidence` token is a hit unless `<x>.evidence` is the receiver of a field
- * access, the pair is `evidence: createDiagnosticEvidence()`, or it is a
- * `readonly` property signature. Elsewhere `evidence` names unrelated records
- * (install and probe evidence), so that rule does not run there.
+ * access, it is a `readonly` property signature, or the pair is
+ * `evidence: createDiagnosticEvidence()` directly inside the literal that
+ * initializes `const <name>: LSPClientState` (the same pair over a live state
+ * resets the record). Elsewhere `evidence` names unrelated records (install
+ * and probe evidence), so that rule does not run there.
  *
- * Does not prove: a write through a value read out of a container (an inner
- * map or an `AnswerableSends` record reached through `get`, which only the
- * owner's operations mutate today), or a computed key on `.evidence` in a file
- * that reaches a client state without naming its type or the evidence module
- * (no production file does: client.ts's exported functions take the state
- * from callers inside client.ts and from tests).
+ * Does not prove: a write through a value read out of a container (get,
+ * values, entries or for-of; an inner map or an `AnswerableSends` record,
+ * which only the owner's operations mutate today), or any use of the evidence
+ * record as a value (a computed key, Object.values, for-in, Object.assign,
+ * spread) in a file that reaches a client state without naming
+ * LSPClientState or importing the evidence module (no production file does:
+ * client.ts's exported functions take the state from callers inside client.ts
+ * and from tests).
  */
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -203,6 +207,34 @@ export function canHoldClientState(source: string): boolean {
 		);
 }
 
+/**
+ * The one legal `evidence` pair: `evidence: createDiagnosticEvidence()` as a
+ * direct member of the object literal that initializes
+ * `const <name>: LSPClientState`. The same pair anywhere else (an
+ * Object.assign or spread over a live state, a `let`, an alias type, a
+ * nested or unannotated literal) replaces a live record (#6259 r3, Zt).
+ */
+function isStateInitializerPair(token: SgNode): boolean {
+	const pair = token.parent();
+	if (kindOf(pair) !== "pair") return false;
+	const value = pair?.field("value")?.text().replace(/\s+/g, "");
+	if (value !== "createDiagnosticEvidence()") return false;
+	const literal = pair?.parent();
+	const declarator = literal?.parent();
+	if (
+		kindOf(literal) !== "object" ||
+		kindOf(declarator) !== "variable_declarator"
+	)
+		return false;
+	const type = declarator?.field("type")?.text().replace(/\s+/g, "");
+	const declaration = declarator?.parent();
+	return (
+		type === ":LSPClientState" &&
+		kindOf(declaration) === "lexical_declaration" &&
+		declaration?.field("kind")?.text() === "const"
+	);
+}
+
 /** Every refused token in one production source, as `<file>:<line> <what>`. */
 export function evidenceWriteHits(
 	rel: string,
@@ -234,14 +266,7 @@ export function evidenceWriteHits(
 			continue;
 		}
 		if (access && reachesField(access, fields)) continue;
-		const pair = token.parent();
-		if (
-			kindOf(pair) === "pair" &&
-			sameNode(pair?.field("key"), token) &&
-			pair?.field("value")?.text().replace(/\s+/g, "") ===
-				"createDiagnosticEvidence()"
-		)
-			continue;
+		if (isStateInitializerPair(token)) continue;
 		const where = kindOf(outerOf(access ?? token).parent());
 		at(token, `evidence record outside a field read (in ${where})`);
 	}
@@ -481,6 +506,55 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 		expect(hits.join("\n")).toContain(field);
 	});
 
+	// #6259 review r3 (CodeRabbit Zt): the factory pair is legal only in the
+	// client-state initializer. The same pair replacing a live record resets
+	// every evidence map and the global counter, so each other spelling is a
+	// hit (alias type, indirect literal, re-assignable binding included).
+	it.each([
+		[
+			"an Object.assign replacement",
+			"Object.assign(state, { evidence: createDiagnosticEvidence() });",
+		],
+		[
+			"a spread replacement",
+			"state = { ...state, evidence: createDiagnosticEvidence() };",
+		],
+		[
+			"an indirect literal",
+			"const fresh = { evidence: createDiagnosticEvidence() };\nObject.assign(state, fresh);",
+		],
+		[
+			"an alias-typed declarator",
+			"const s: ClientState = { evidence: createDiagnosticEvidence() };",
+		],
+		[
+			"a let initializer",
+			"let s: LSPClientState = { evidence: createDiagnosticEvidence() };",
+		],
+		[
+			"a satisfies literal",
+			"const s = { evidence: createDiagnosticEvidence() } satisfies LSPClientState;",
+		],
+		[
+			"another value in the initializer",
+			"const s: LSPClientState = { evidence: { pushDiagnostics: new Map() } };",
+		],
+		[
+			"a nested literal",
+			"const s: LSPClientState = { inner: { evidence: createDiagnosticEvidence() } };",
+		],
+	])("refuses the factory pair in %s", (_label, source) => {
+		const hits = evidenceWriteHits(
+			"clients/lsp/client.ts",
+			source,
+			FIELDS,
+			true,
+		);
+		expect(hits.join("\n")).toContain(
+			"evidence record outside a field read (in pair)",
+		);
+	});
+
 	it("admits the read forms, the read declarations and the one state literal", () => {
 		expect(
 			evidenceWriteHits(
@@ -492,7 +566,7 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 					"const n = state.evidence.diagnosticBindings.size;",
 					"const v = state.evidence.diagnosticsVersion + 1;",
 					"const w = { outcome: state.evidence.documentPullOutcome };",
-					"const s = { evidence: createDiagnosticEvidence() };",
+					"const s: LSPClientState = { evidence: createDiagnosticEvidence() };",
 					"interface C { readonly diagnosticsVersion: number }",
 					"interface S { readonly evidence: DiagnosticEvidence }",
 					"const o = { get diagnosticsVersion() { return state.evidence.diagnosticsVersion; } };",
