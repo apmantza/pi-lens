@@ -118,6 +118,26 @@ describe("anchorIgnorePattern (java glob, detekt)", () => {
 		expect(anchorIgnorePattern(pattern, ROOT, "java-glob")).toBeNull();
 	});
 
+	// Recurrence (#6253): SonarCloud S8786 flagged the trailing-slash trim in
+	// globRoot and the group strip in tailIsBounded; no test reached either, so a
+	// mutation that dropped them survived.
+	it("anchors at a root with a trailing slash once, and keeps a bare `/` root", () => {
+		expect(anchorIgnorePattern("**/x", "/repo/", "java-glob")).toEqual([
+			"/repo/x",
+			"/repo/**/x",
+		]);
+		expect(anchorIgnorePattern("**/x", "/", "java-glob")).toEqual([
+			"//x",
+			"//**/x",
+		]);
+	});
+
+	it("refuses a first segment that is only bracket or brace groups", () => {
+		expect(anchorIgnorePattern("**/[ab]/x", ROOT, "java-glob")).toBeNull();
+		expect(anchorIgnorePattern("**/{a,b}/x", ROOT, "java-glob")).toBeNull();
+		expect(anchorIgnorePattern("**/g[ab]/x", ROOT, "java-glob")).not.toBeNull();
+	});
+
 	it("escapes glob metacharacters in the root and keeps its slashes", () => {
 		expect(
 			anchorIgnorePattern("**/x/**", "C:\\w[1]\\{p}\\lane*", "java-glob"),

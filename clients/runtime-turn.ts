@@ -6783,7 +6783,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const lateAuxPart = isPrimaryPair
 						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
 						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
-					if (isPrimaryPair /* NOSONAR S3923 */) {
+					if (isPrimaryPair) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
 						// #4617: the part is about this file, which a no-write turn did not edit.
