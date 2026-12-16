@@ -51,8 +51,11 @@ import {
 import { createLensDiagnosticMarkTool } from "../../tools/lens-diagnostic-mark.js";
 import {
 	armObservedMutation,
+	_observedMutationStateForTests,
 	_setObservedTimeBoundsForTests,
+	refreshObservedMutationLedger,
 	resetObservedMutationNet,
+	runObservedSettledSweep,
 } from "../../clients/observed-mutation.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import {
@@ -3565,4 +3568,86 @@ describe("#5834: every verdict publication site answers its own write", () => {
 			},
 		);
 	});
+});
+
+describe("#5551 r2: the classified chain marks its write handled once, before its first await", () => {
+	// RECURRENCE GUARDED: the first slice-2 round dropped the `handled` column
+	// of `WRITER_STAGES`, so the recorder marked the chain's write a second
+	// time AFTER the client wait. When the host abandoned the handler at its
+	// wall and `agent_settled` ran meanwhile, the settle's refresh retired the
+	// first mark, the resumed chain set a second one, and the next foreign
+	// write to that file read as handled: the sweep reported no drift for a
+	// write no tool call explained (master: drifted 1, that round's head: 0).
+	it("a foreign write after the settle that retired the mark still drifts at the next sweep", async () => {
+		const env = setupTestEnvironment("pi-lens-5551-handled-once-");
+		try {
+			const filePath = path.join(env.tmpDir, "a.ts");
+			fs.writeFileSync(filePath, SOURCE);
+			const { runtime, cacheManager } = newSession(env.tmpDir);
+			const {
+				biomeClient: _biome,
+				ruffClient: _ruff,
+				...deps
+			} = toolResultDeps({
+				event: {
+					toolName: "write",
+					toolCallId: "w-5551-r2",
+					input: { path: filePath, content: SOURCE },
+					content: [{ type: "text", text: "wrote" }],
+				},
+				runtime,
+				cacheManager,
+			});
+			// Park the chain in the client wait: after its first mark, before
+			// the recorder.
+			let resumeChain: (clients: unknown) => void = () => {};
+			let parked = false;
+			requestBootstrapClients.mockImplementationOnce(() => {
+				parked = true;
+				return new Promise((resolve) => {
+					resumeChain = resolve;
+				});
+			});
+			const chain = handleToolResult({
+				...deps,
+				sessionId: "s-2430",
+				_bypassDebounce: true,
+			} as Parameters<typeof handleToolResult>[0]);
+			await waitFor(
+				() => parked,
+				(isParked) => isParked,
+			);
+			const handled = () => _observedMutationStateForTests().handled;
+			expect(handled()).toHaveLength(1);
+
+			const sweepArgs = (turnIndex: number, replays: string[]) => ({
+				turnIndex,
+				getTrackedPaths: () => [filePath],
+				record: (entry: { filePath: string }) => {
+					replays.push(entry.filePath);
+					return true;
+				},
+			});
+			// agent_settled while the chain is parked: the sweep, then the
+			// post-drain refresh that retires the mark.
+			const settleN = await runObservedSettledSweep(sweepArgs(1, []) as never);
+			await refreshObservedMutationLedger({});
+			expect(settleN.drifted).toEqual([]);
+			expect(handled()).toEqual([]);
+
+			resumeChain({ biomeClient: {}, ruffClient: {} });
+			await chain;
+
+			// The next run: a foreign writer changes the file.
+			fs.writeFileSync(filePath, `const foreign = 1;\n`);
+			const replays: string[] = [];
+			const settleNext = await runObservedSettledSweep(
+				sweepArgs(2, replays) as never,
+			);
+			expect(settleNext.drifted).toHaveLength(1);
+			expect(replays).toHaveLength(1);
+		} finally {
+			env.cleanup();
+		}
+	}, 30_000);
 });
