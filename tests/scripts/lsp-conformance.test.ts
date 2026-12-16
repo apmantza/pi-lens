@@ -638,6 +638,19 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			opts,
 		);
 		expect(init.declares).toEqual({ applyEdit: true, documentChanges: false });
+		// The pre-#6247 client: it declared neither.
+		const silent = wireRow(
+			{
+				type: "send-request",
+				timestamp: 0,
+				message: { id: 0, method: "initialize", params: { capabilities: {} } },
+			},
+			opts,
+		);
+		expect(silent.declares).toEqual({
+			applyEdit: false,
+			documentChanges: false,
+		});
 	});
 
 	it("keeps the edit rows when it bounds the rest of the log", () => {

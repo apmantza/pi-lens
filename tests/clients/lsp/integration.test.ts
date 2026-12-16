@@ -1824,6 +1824,25 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			expect(fs.readFileSync(open, "utf-8")).toBe("hello");
 		});
 
+		it("APPLY_EDIT_ANSWER: names a refused resource operation by its documentChanges index", async () => {
+			const edited = fileIn("edited.ts", "hello");
+			const existing = fileIn("existing.ts", "kept");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(edited), version: null },
+						edits: [insert("X")],
+					},
+					{ kind: "create", uri: uriOf(existing) },
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("create target already exists");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(edited, "utf-8")).toBe("hello");
+			expect(fs.readFileSync(existing, "utf-8")).toBe("kept");
+		});
+
 		it("VERSIONED_EDIT_STALE: applies a versioned edit at the version the client sent", async () => {
 			const open = fileIn("current.ts", "hello");
 			await client!.notify.open(open, "hello", "typescript");
