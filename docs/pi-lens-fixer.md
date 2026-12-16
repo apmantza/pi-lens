@@ -157,9 +157,12 @@ registry; other doubles only as `AGENTS.md` admits them.
   one row per direction, and quote the compile-valid red. The new test is the
   only red under at least one mutation. These rows are the PR mutation layer
   (AGENTS.md, #4005): there is no per-PR Stryker job, comment, or `MUTATION`
-  line. Use bounded hand probes locally; never run a full Stryker campaign in a
-  worktree. Paste the prove-diff report's `mutate` section beside the rows, not
-  instead of them. Its `survivors` are the mutants of the diff's own lines that
+  line. The `Guards:` lines of the hand-back's `## Self-attack` block are the
+  source of these rows. The PR body keeps one summary row per guard (file,
+  mutation, backticked failing result, failing test title) and does not repeat
+  the transcripts. Use bounded hand probes locally; never run a full Stryker
+  campaign in a worktree. Paste the prove-diff report's `mutate` section beside
+  the rows, not instead of them. Its `survivors` are the mutants of the diff's own lines that
   no test killed: evidence to weigh, which blocks only as a demonstrated
   correctness gap (`AGENTS.md` "Issue and PR design contract"). A limit (a range
   sample, a file or test cap, a file with no covering test, a report field the
@@ -312,8 +315,8 @@ checklist and the merge policy point here.
   (`docs/pi-lens-subagent.md`),
   put the same list in the body and the hand-back for the orchestrator to post
   and resolve. The disposition words and the merge condition are
-  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4
-  (`:34`, `:81`); this contract does not restate them. Recurrence: #4566 and
+  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4; this
+  contract does not restate them. Recurrence: #4566 and
   #4575 (2026-10-17), where the threads outlived the rounds that should have
   read them.
 - On `FIX ROUND` findings, reproduce each finding before fixing it, add a
@@ -348,6 +351,10 @@ run `node scripts/check-prose.mjs --comment --body-file <f>`
 
 ## Handoff
 
+- Start every hand-back from `docs/templates/fixer-handback.md`: its ORCHESTRATOR
+  SUMMARY skeleton and the `## Self-attack` line forms. A brief names that path
+  and does not paste the lines. The self-attack checker reads the block by its key
+  lines, so a line in another form refuses the hand-back.
 - Scaffold the body after the final commit (it diffs `<base>...HEAD`; a
   worker with grant `none` writes `PR_BODY.md` by hand from the template):
   `node scripts/pr-body-sections.mjs --base origin/master --tests <vitest-json>
@@ -480,10 +487,12 @@ unfilled `<...>` placeholder is incomplete.
 - **Fail closed.** Try the inputs the gate was not designed for: an alias, a
   computed or concatenated value, an empty or absent value, a malformed value
   and a legacy record. Name each and its result.
-- **Own CI.** Read `node scripts/ci-verdict.mjs <pr>` once on the pushed head,
-  after the push, and never wait for it. Exit 3 (pending) is a pass; copy the
-  line as printed. Exit 1 (a red) or 2 (a conflict) means fix it before the
-  hand-back. When the red is not the change's, add
+- **Own CI.** A fixer never waits for CI. Read `node scripts/ci-verdict.mjs <pr>`
+  once on the pushed head, right after the push, and report the head and the
+  checks as that one read shows them. Pending is a valid report: copy the line as
+  printed (exit 3 is a pass). The review starts without waiting, and a red found
+  later returns to you as a fold. Exit 1 (a red) or 2 (a conflict) read at push
+  time means fix it before the hand-back. When the red is not the change's, add
   `not-caused: <RED-ON-BASE evidence>`.
 - **Platform.** Name the Windows cell, the shim assertion or the run id that
   exercised the path. If only CI will, say so (`exercised: CI Windows cell
