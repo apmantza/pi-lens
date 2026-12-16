@@ -216,22 +216,16 @@ export function canHoldClientState(source: string): boolean {
  */
 function isStateInitializerPair(token: SgNode): boolean {
 	const pair = token.parent();
-	if (kindOf(pair) !== "pair") return false;
 	const value = pair?.field("value")?.text().replace(/\s+/g, "");
 	if (value !== "createDiagnosticEvidence()") return false;
-	const literal = pair?.parent();
-	const declarator = literal?.parent();
-	if (
-		kindOf(literal) !== "object" ||
-		kindOf(declarator) !== "variable_declarator"
-	)
-		return false;
+	// pair -> object literal -> declarator -> declaration. Any other parent
+	// chain (a call argument, an assignment, a cast, a nested pair) has no
+	// `type` field, and `var` or `let` has no `const` kind.
+	const declarator = pair?.parent()?.parent();
 	const type = declarator?.field("type")?.text().replace(/\s+/g, "");
-	const declaration = declarator?.parent();
 	return (
 		type === ":LSPClientState" &&
-		kindOf(declaration) === "lexical_declaration" &&
-		declaration?.field("kind")?.text() === "const"
+		declarator?.parent()?.field("kind")?.text() === "const"
 	);
 }
 
@@ -353,6 +347,11 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 			"alias of the container",
 			"const m = state.evidence.diagnosticBindings;\nm.delete(p);",
 			"diagnosticBindings outside a read form (property_identifier in variable_declarator)",
+		],
+		[
+			"a record taken from another initializer",
+			"const init: LSPClientState = { evidence: createDiagnosticEvidence() };\nstate.evidence = init.evidence;",
+			"evidence record outside a field read (in assignment_expression)",
 		],
 		[
 			"alias of the record",
@@ -538,6 +537,10 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 		[
 			"another value in the initializer",
 			"const s: LSPClientState = { evidence: { pushDiagnostics: new Map() } };",
+		],
+		[
+			"a var initializer",
+			"var s: LSPClientState = { evidence: createDiagnosticEvidence() };",
 		],
 		[
 			"a nested literal",
