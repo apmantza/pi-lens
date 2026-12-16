@@ -477,6 +477,24 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the launcher is the child-process boundary; the loader, registry compile and the server's own spawn are real and the asserted effect is the program and argv handed to it",
 		},
+	// 2026-12-16 (#5410): the store cells ask the real ClientRegistry
+	// whether it launches the stored server; the client it wraps the
+	// launched process in is the language-server boundary.
+	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"createLSPClient wraps the language-server child process (JSON-RPC over stdio); the real registry's spawn admission and launch are the subject, and the doubled launcher has already answered with a process",
+		},
+	// 2026-12-15 (#5410): the direct-command negative cache reads only the
+	// launcher's typed outcome (a process, or tool-not-found); the server row,
+	// the cache, the availability latch and the trust seam are real.
+	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/launch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the launcher is the child-process boundary: the stub answers a process or tool-not-found per root and trust, and the real interactive, toml and bash server rows, the installer's store read, the negative cache and the availability latch read that answer",
+		},
 	// 2026-10-27 (#4914): the effect-tsgo selection cells drive the real
 	// TypeScriptServer.spawn and the real project-trust gate; the installer is
 	// the host boundary and the launcher the child-process boundary, so nothing
@@ -2317,6 +2335,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a language-server client is a spawned process; the registry's lease, capacity and idle paths are driven by its liveness and busy answers",
 	},
+	// 2026-12-16 (#5410 V5-1): the registry cells' client double.
+	"service-double:clients/lsp/direct-lsp-miss-latch-5410.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the registry only stores the client its doubled createLSPClient returns and shuts it down, and the cell asserts the launch, not the client",
+		},
 	"service-double:clients/lsp/opt-in-auxiliary-4929.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:
