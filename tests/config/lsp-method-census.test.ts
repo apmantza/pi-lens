@@ -517,6 +517,23 @@ describe("the census admits only its known-good forms (#6247)", () => {
 			"declare const on: boolean;\nvoid c.trace(0, h, { sendNotification: on });",
 			"trace-sends",
 		],
+		// CodeRabbit on #6268: a value typed without `sendNotification` may
+		// still carry it at run time; only a fresh literal proves its keys.
+		[
+			"a trace option typed without sendNotification",
+			"declare const o: { traceFormat: 'json' };\nvoid c.trace(0, h, o);",
+			"trace-sends",
+		],
+		[
+			"a trace option literal with a spread",
+			"declare const o: { traceFormat: 'json' };\nvoid c.trace(0, h, { ...o });",
+			"trace-sends",
+		],
+		[
+			"a trace option literal with a computed key",
+			"declare const k: string;\nvoid c.trace(0, h, { [k]: true });",
+			"trace-sends",
+		],
 		[
 			"a trace with a spread option",
 			"declare const a: [0, () => void, true];\nvoid c.trace(...a);",

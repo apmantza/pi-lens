@@ -109,6 +109,7 @@ interface N extends Node {
 	readonly arguments?: readonly N[];
 	readonly parameters?: readonly N[];
 	readonly members?: readonly N[];
+	readonly properties?: readonly N[];
 	readonly initializer?: N;
 	readonly left?: N;
 	readonly operatorToken?: N;
@@ -677,7 +678,17 @@ class Census {
 		if (!options) return;
 		const type = this.checker.getTypeAtLocation(options);
 		if (isFalse(type)) return;
-		if (type && type.flags & TypeFlags.Object) {
+		// Only a fresh object literal proves its own keys: a value typed
+		// without `sendNotification` may still carry it at run time, and a
+		// spread or computed key adds keys the type does not list.
+		const literal =
+			options.kind === SyntaxKind.ObjectLiteralExpression &&
+			(options.properties ?? []).every(
+				(p) =>
+					p.kind !== SyntaxKind.SpreadAssignment &&
+					p.name?.kind !== SyntaxKind.ComputedPropertyName,
+			);
+		if (literal && type && type.flags & TypeFlags.Object) {
 			const flag = this.checker
 				.getPropertiesOfType(type)
 				.find((p) => p.name === "sendNotification");
