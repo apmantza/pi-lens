@@ -91,7 +91,7 @@ const CONSUMERS = [
 	"tests/config/flag-read-registry-sweep.test.ts",
 	"tests/config/install-kill-switch-census.test.ts",
 	"tests/config/lsp-override-copy-census.test.ts",
-	// #6247: every LSP method the client sends or handles, read by AST.
+	// #6247: lists the LSP method census population (censusSourceFiles).
 	"tests/config/lsp-method-census.test.ts",
 	// #5418: classifies every `createAvailabilityChecker` reference in
 	// clients/dispatch/runners, so a CLI probe that is not a literal call, a
@@ -103,7 +103,6 @@ const CONSUMERS = [
 	"tests/support/eviction-programs.ts",
 	"tests/support/factory-flag-read-scan.ts",
 	"tests/support/flag-read-scan.ts",
-	"tests/support/lsp-method-census.ts",
 	"tests/support/silent-catch-scan.ts",
 	"tests/support/worker-message-scan.ts",
 ];
@@ -186,13 +185,6 @@ interface AccessorAdmission {
  * anything reds too.
  */
 const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
-	{
-		file: "tests/support/lsp-method-census.ts",
-		text: "node ? node.namedChildren() : [];",
-		count: 1,
-		reason:
-			"#6247: `kids` reads ONE node's named children (a call's arguments, a function's parameters, an object's entries); every walk goes through parseNodes",
-	},
 	{
 		file: "tests/config/env-knob-parse-census.test.ts",
 		text: "return node ? node.namedChildren() : [];",

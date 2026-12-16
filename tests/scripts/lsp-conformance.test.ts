@@ -707,4 +707,11 @@ describe("the probe's clean-plus-comment edit (#6247)", () => {
 		expect(commentFor("bad.py")).toBe("#");
 		expect(commentFor("main.lua")).toBe("--");
 	});
+
+	it("writes a `--` comment for Lean, whose files `//` is not a comment in", () => {
+		// Recurrence: the #6268 review found the Dockerfile sweep missed Lean;
+		// Main.lean is a conformance fixture, and Lean 4 reads only `--` lines
+		// as comments.
+		expect(commentFor("tests/fixtures/tool-smoke/lean/Main.lean")).toBe("--");
+	});
 });

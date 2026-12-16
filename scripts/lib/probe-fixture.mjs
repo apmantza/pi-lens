@@ -73,7 +73,7 @@ export function commentFor(file) {
 		].includes(ext)
 	)
 		return "#";
-	if ([".lua", ".sql", ".hs"].includes(ext)) return "--";
+	if ([".lua", ".sql", ".hs", ".lean"].includes(ext)) return "--";
 	if ([".clj", ".ml", ".mli"].includes(ext)) return ";;"; // best-effort; ocaml uses (* *) but a trailing line is harmless bytes
 	return "//"; // js/ts/go/rust/c/cpp/java/kotlin/php/dart/zig/vue/svelte/prisma…
 }

@@ -297,7 +297,7 @@ export const SPEC_RULES = [
 			"The text document is referred to as an OptionalVersionedTextDocumentIdentifier to allow clients to check the text document version before an edit is applied.",
 		kind: "spec",
 		expected:
-			"a text document edit whose numeric version is not the client's current version of that document is refused before any write; a `null` version skips the check",
+			"a text document edit names the document version it was computed for, so the client can check that version before the edit is applied",
 		defaultHandler: "REFUSE_STALE_EDIT",
 		probe: "pending",
 	},
@@ -349,7 +349,7 @@ export const SPEC_RULES = [
 		sends: ["textDocument/codeAction", "codeAction/resolve"],
 		kind: "spec",
 		expected:
-			"codeAction/resolve goes only to a server whose codeActionProvider declares resolveProvider, and only for an action without an edit",
+			"codeAction/resolve goes only to a server whose codeActionProvider declares resolveProvider",
 		defaultHandler: "RESOLVE_ONLY_WHEN_PROVIDED",
 		probe: "pending",
 	},
@@ -479,7 +479,7 @@ export const SPEC_RULES = [
 		quote: "Clients can resend the request if they know how to do so.",
 		kind: "spec",
 		expected:
-			"a request that errors with ContentModified (-32801) may be resent, and the error is never read as an empty result",
+			"a request that errors with ContentModified (-32801) may be resent",
 		defaultHandler: "RETRY_ONCE_ON_CONTENT_MODIFIED",
 		probe: "pending",
 	},
@@ -543,7 +543,7 @@ export const SPEC_RULES = [
 			"As an example, a server announces that it can handle the textDocument/hover request, but it might not handle the workspace/symbol request.",
 		kind: "spec",
 		expected:
-			"a request goes only to a server that advertised its capability, statically or by registration; with no provider the answer reads unsupported, never no results",
+			"a request goes only to a server that advertised its capability, statically or by registration",
 		defaultHandler: "UNSUPPORTED_NOT_EMPTY",
 		probe: "pending",
 	},
@@ -681,8 +681,7 @@ export const SPEC_RULES = [
 			"textDocument/signatureHelp",
 		],
 		kind: "spec",
-		expected:
-			"null and an empty array both mean the server found nothing; a timeout, a dropped stale answer or a dead connection is not that answer",
+		expected: "null and an empty array both mean the server found nothing",
 		defaultHandler: "NULL_READS_EMPTY_FAILURE_DOES_NOT",
 		probe: "pending",
 	},

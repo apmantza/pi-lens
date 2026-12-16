@@ -1,43 +1,56 @@
 /**
  * #6247 slice 2: the census of every LSP method the client sends or handles.
  *
- * The census reads source, not the wire: every send and every handler exists
- * in the source at once, while a wire tap sees only the paths a test drives.
- * The state table is in the slice-2 PR body; in short, it admits four forms
- * and every other form is a hit:
+ * The census reads source through the TypeScript checker (the typescript 7
+ * `unstable/sync` API over the repo's tsconfig program), never through a list
+ * of spellings. The state table is in the slice-2 PR body. It admits these
+ * forms, and every other form is a hit:
  *
- * 1. A string literal as the method argument of a vscode-jsonrpc primitive
- *    (`sendRequest`, `sendNotification`, `onRequest`, `onNotification`) or of
- *    a derived wrapper. `sendProgress` and `onProgress` name `$/progress`.
- * 2. A parameter of a named function, passed on as a primitive's or a
- *    wrapper's method argument and never reassigned. The function becomes a
- *    wrapper with that argument index, and its own call sites are classified.
- * 3. An expression a {@link TypeResolver} row names, bound the way the row says,
- *    whose source type is a closed union of string literals. The union's
- *    members are the methods; TypeScript holds every writer to them.
- * 4. A primitive `sendRequest` that passes a cancellation token: vscode-jsonrpc
- *    sends `$/cancelRequest` for it, so the method joins the sent set as
- *    `wire`, the one method no source line names.
+ * 1. A primitive is a member of vscode-jsonrpc's `MessageConnection`,
+ *    identified by its declaration in the library. Every reference to it is
+ *    found by the checker's reference search, so a rename, a re-export or a
+ *    destructure arrives as a reference and is judged where it stands.
+ * 2. A primitive's or a wrapper's method argument is a site when the checker
+ *    types it as one string literal, or as a union whose every member is a
+ *    string literal (each member is a site and needs its own rule).
+ * 3. A method argument that is a parameter of an enclosing function, and never
+ *    an assignment target, makes that function a wrapper with one edge. The
+ *    wrapper's callable symbol (its name, or the variable a function
+ *    expression initialises) is searched the same way, so its callers'
+ *    arguments are classified in turn.
+ * 4. A primitive `sendRequest` with three or more arguments passes a
+ *    cancellation token: vscode-jsonrpc sends `$/cancelRequest` for it, so the
+ *    method joins the sent set as `wire`.
  *
- * Gates fail closed (principles §1): a computed, concatenated or templated
- * method, a local variable, a needle used other than as a callee or a
- * declaration (an alias, a destructure, `.call`, a value passed on), a string
- * literal spelling a needle (`connection["sendRequest"]`), a call through a
- * computed subscript, `onUnhandledNotification`, and a `trace` call that may
- * send `$/setTrace` are each a hit. The needle count over comment- and
- * string-blanked source must equal the count of AST identifier leaves, so a
- * needle in a comment is never evidence and an occurrence the AST pass did not
- * classify is a hit.
+ * A hit is anything the census cannot prove: a widened argument (an assertion
+ * is looked through, so the type is the checker's, never the author's), a
+ * missing or spread one, a reference that is not a direct call, a function
+ * with no callable symbol, a second edge, a written parameter, an identifier
+ * with a primitive or wrapper name the checker cannot resolve, a computed
+ * callee it cannot resolve, a string spelling a primitive name, a catch-all
+ * handler name anywhere, a `trace` that may send `$/setTrace`, and a
+ * population file the checker never saw.
  */
 
-import type { SgNode } from "@ast-grep/napi";
-import { parseNodes } from "./ast-census.js";
-import { literalOf, stripSource } from "./sweep-kit.js";
+import * as fs from "node:fs";
+import * as path from "node:path";
+import type { Node, SourceFile } from "typescript/unstable/ast";
+import { SyntaxKind } from "typescript/unstable/ast";
+import type { FileSystem } from "typescript/unstable/fs";
+import {
+	API,
+	type Checker,
+	type Project,
+	type Symbol as TsSymbol,
+	type Type,
+	TypeFlags,
+	type UnionType,
+} from "typescript/unstable/sync";
 
 export type MethodDirection = "send" | "handle";
 
-/** How a method reached the census: a literal, a resolver row, or the library. */
-export type MethodForm = "literal" | "resolver" | "wire";
+/** How a method reached the census: a literal type, a literal union, or the library. */
+export type MethodForm = "literal" | "union" | "wire";
 
 export interface MethodSite {
 	readonly file: string;
@@ -48,13 +61,18 @@ export interface MethodSite {
 }
 
 export type HitForm =
-	| "computed"
+	| "widened"
+	| "unseen"
 	| "aliased"
-	| "via-variable"
-	| "needle-as-string"
+	| "anonymous-wrapper"
+	| "two-edges"
+	| "written"
+	| "unresolved"
 	| "computed-callee"
-	| "unknown"
-	| "uncounted";
+	| "needle-as-string"
+	| "catch-all"
+	| "trace-sends"
+	| "unchecked";
 
 export interface CensusHit {
 	readonly file: string;
@@ -63,545 +81,643 @@ export interface CensusHit {
 	readonly text: string;
 }
 
-/**
- * A non-literal method argument the census may resolve through a declared
- * type. The row is an admission, and each of its claims is checked against the
- * source: the site, the binding, and the closed union.
- */
-export interface TypeResolver {
-	/** Repo-relative file of the site. */
-	readonly file: string;
-	/** The named function the site sits in. */
-	readonly inFunction: string;
-	/** The method argument's exact text at the site. */
-	readonly expression: string;
-	/** The local the expression reads, and the value its one declarator must have. */
-	readonly binding: { readonly name: string; readonly value: RegExp };
-	/** The interface or function whose `property` type is the closed union. */
-	readonly source: {
-		readonly file: string;
-		readonly owner: string;
-		readonly property: string;
-	};
-	readonly why: string;
-}
-
-export interface CensusFile {
-	/** Repo-relative posix path. */
-	readonly file: string;
-	readonly source: string;
-}
-
 export interface MethodCensus {
 	readonly sites: readonly MethodSite[];
 	readonly hits: readonly CensusHit[];
-	/** Every wrapper the census derived, name to method-argument index. */
+	/** Every wrapper the census derived, callable name to method-argument index. */
 	readonly wrappers: ReadonlyMap<string, number>;
-	/** The files {@link AMBIGUOUS} needles are read in. */
-	readonly boundFiles: readonly string[];
 }
 
-interface Sender {
+export interface CensusOptions {
+	/** Absolute repo root; population paths are relative to it. */
+	readonly root: string;
+	/** Absolute tsconfig whose program the checker builds. */
+	readonly tsconfig: string;
+	/** Repo-relative posix paths of every population source file, any extension. */
+	readonly population: readonly string[];
+	/** Absolute path to content, read in place of the disk (plants). */
+	readonly overlay?: Readonly<Record<string, string>>;
+}
+
+/** The fields this module reads off a node. */
+interface N extends Node {
+	readonly parent: N;
+	readonly name?: N;
+	readonly expression?: N;
+	readonly arguments?: readonly N[];
+	readonly parameters?: readonly N[];
+	readonly members?: readonly N[];
+	readonly initializer?: N;
+	readonly left?: N;
+	readonly operatorToken?: N;
+	readonly operator?: SyntaxKind;
+	readonly dotDotDotToken?: N;
+	readonly text?: string;
+}
+
+type MethodEdge = {
+	readonly kind: "method";
 	readonly index: number;
 	readonly direction: MethodDirection;
-	/** True for the vscode-jsonrpc request primitive: a token there means `$/cancelRequest`. */
-	readonly request?: boolean;
-}
-
-const PRIMITIVES: ReadonlyMap<string, Sender> = new Map([
-	["sendRequest", { index: 0, direction: "send", request: true }],
-	["sendNotification", { index: 0, direction: "send" }],
-	["onRequest", { index: 0, direction: "handle" }],
-	["onNotification", { index: 0, direction: "handle" }],
-]);
-
-/** Primitives whose method is fixed by the library. */
-const IMPLICIT: ReadonlyMap<string, MethodDirection> = new Map([
-	["sendProgress", "send"],
-	["onProgress", "handle"],
-]);
-
-/** Primitives that handle any method: never resolvable to a literal. */
-const UNRESOLVABLE = new Set([
-	"onUnhandledNotification",
-	"onUnhandledProgress",
-]);
-
-/** `connection.trace(value, tracer, options)` sends `$/setTrace` when asked to. */
-const TRACE = "trace";
-
-/**
- * Primitive names that are also everyday names (`options.onProgress`, a
- * logger's `trace`). They are read only in a file bound to vscode-jsonrpc: one
- * that imports it or names its `MessageConnection` type. The test pins that
- * file list, so a file that starts holding a connection reds there first.
- */
-const AMBIGUOUS = new Set([...IMPLICIT.keys(), ...UNRESOLVABLE, TRACE]);
-const BOUND = /vscode-jsonrpc|\bMessageConnection\b/;
-
-const FUNCTION_KINDS = new Set([
-	"function_declaration",
-	"generator_function_declaration",
-	"function_expression",
-	"function",
-	"arrow_function",
-	"method_definition",
-]);
-
-const IDENTIFIER_LEAVES = new Set([
-	"identifier",
-	"property_identifier",
-	"shorthand_property_identifier",
-	"shorthand_property_identifier_pattern",
-	"type_identifier",
-]);
-
-/** The one child-list read this module makes: a node's named children. */
-const kids = (node: SgNode | null | undefined): SgNode[] =>
-	node ? node.namedChildren() : [];
-
-const lineOf = (node: SgNode): number => node.range().start.line + 1;
-
-const inside = (node: SgNode, outer: SgNode): boolean => {
-	const a = node.range();
-	const b = outer.range();
-	return a.start.index >= b.start.index && a.end.index <= b.end.index;
+	/** The library's `sendRequest` only: a token there means `$/cancelRequest`. */
+	readonly request?: true;
 };
 
-/** Strip `as`, `satisfies`, `!` and parentheses: they change no value. */
-function unwrap(node: SgNode | undefined): SgNode | undefined {
+type Edge =
+	| MethodEdge
+	| { readonly kind: "progress"; readonly direction: MethodDirection }
+	| { readonly kind: "catch-all" }
+	| { readonly kind: "trace" };
+
+const PRIMITIVES: ReadonlyMap<string, Edge> = new Map<string, Edge>([
+	[
+		"sendRequest",
+		{ kind: "method", index: 0, direction: "send", request: true },
+	],
+	["sendNotification", { kind: "method", index: 0, direction: "send" }],
+	["onRequest", { kind: "method", index: 0, direction: "handle" }],
+	["onNotification", { kind: "method", index: 0, direction: "handle" }],
+	["sendProgress", { kind: "progress", direction: "send" }],
+	["onProgress", { kind: "progress", direction: "handle" }],
+	["onUnhandledNotification", { kind: "catch-all" }],
+	["onUnhandledProgress", { kind: "catch-all" }],
+	["trace", { kind: "trace" }],
+]);
+
+/**
+ * Names no other population code uses: any occurrence that is not a resolved
+ * call of the primitive is a hit, in every file.
+ */
+const CATCH_ALL_NAMES = new Set([
+	"onUnhandledNotification",
+	"onUnhandledProgress",
+	"sendProgress",
+]);
+
+const LIBRARY_DECLARATION = "/vscode-jsonrpc/lib/common/connection.d.ts";
+
+const FUNCTION_LIKE = new Set([
+	SyntaxKind.FunctionDeclaration,
+	SyntaxKind.FunctionExpression,
+	SyntaxKind.ArrowFunction,
+	SyntaxKind.MethodDeclaration,
+	SyntaxKind.Constructor,
+	SyntaxKind.GetAccessor,
+	SyntaxKind.SetAccessor,
+]);
+
+/**
+ * Layers that change no value. The census types the core under them, so an
+ * assertion (`x as "exit"`) is never read as the checker's proof.
+ */
+const VALUE_PRESERVING = new Set([
+	SyntaxKind.ParenthesizedExpression,
+	SyntaxKind.NonNullExpression,
+	SyntaxKind.SatisfiesExpression,
+	SyntaxKind.AsExpression,
+	SyntaxKind.TypeAssertionExpression,
+]);
+
+/**
+ * Primitive names that are also everyday words (a log level `"trace"`, an
+ * `options.onProgress` callback). Their identifiers are judged by symbol like
+ * every other; only a string spelling them is not a hit.
+ */
+const EVERYDAY_NAMES = new Set(["trace", "onProgress"]);
+
+const normal = (file: string): string => {
+	const posix = file.replace(/\\/g, "/");
+	return process.platform === "win32" ? posix.toLowerCase() : posix;
+};
+
+const sameNode = (a: Node | undefined, b: Node | undefined): boolean =>
+	a !== undefined &&
+	b !== undefined &&
+	a.pos === b.pos &&
+	a.end === b.end &&
+	a.kind === b.kind;
+
+const valueOf = (type: Type): string =>
+	String((type as Type & { value: unknown }).value);
+
+const isFalse = (type: Type | undefined): boolean =>
+	type !== undefined &&
+	(type.flags & TypeFlags.BooleanLiteral) !== 0 &&
+	(type as Type & { value?: unknown }).value === false;
+
+/** Every string-literal member of `type`, or undefined when one member is not. */
+function literalMembers(type: Type | undefined): string[] | undefined {
+	if (!type) return undefined;
+	if (type.flags & TypeFlags.StringLiteral) return [valueOf(type)];
+	if (!(type.flags & TypeFlags.Union)) return undefined;
+	const out: string[] = [];
+	for (const member of (type as UnionType).getTypes()) {
+		if (!(member.flags & TypeFlags.StringLiteral)) return undefined;
+		out.push(valueOf(member));
+	}
+	return out.length > 0 ? out : undefined;
+}
+
+/**
+ * True when `node` is written. This is TypeScript's own assignment-target
+ * grammar (`getAssignmentTargetKind`), which is closed: an assignment's left
+ * side, a `++`/`--` operand, a for-in/of head, or an element of a
+ * destructuring pattern in one of those.
+ */
+function isWriteTarget(node: N): boolean {
 	let current = node;
-	while (current) {
-		const kind = current.kind();
-		if (
-			kind === "as_expression" ||
-			kind === "satisfies_expression" ||
-			kind === "non_null_expression"
-		) {
-			current = kids(current)[0];
-		} else if (kind === "parenthesized_expression") {
-			current = kids(current)[0];
-		} else return current;
+	for (;;) {
+		const parent = current.parent;
+		if (!parent) return false;
+		switch (parent.kind) {
+			case SyntaxKind.BinaryExpression: {
+				const op = parent.operatorToken?.kind ?? SyntaxKind.Unknown;
+				return (
+					sameNode(parent.left, current) &&
+					op >= SyntaxKind.FirstAssignment &&
+					op <= SyntaxKind.LastAssignment
+				);
+			}
+			case SyntaxKind.PrefixUnaryExpression:
+			case SyntaxKind.PostfixUnaryExpression:
+				return (
+					parent.operator === SyntaxKind.PlusPlusToken ||
+					parent.operator === SyntaxKind.MinusMinusToken
+				);
+			case SyntaxKind.ForInStatement:
+			case SyntaxKind.ForOfStatement:
+				return sameNode(parent.initializer, current);
+			case SyntaxKind.ParenthesizedExpression:
+			case SyntaxKind.ArrayLiteralExpression:
+			case SyntaxKind.SpreadElement:
+			case SyntaxKind.NonNullExpression:
+			case SyntaxKind.AsExpression:
+			case SyntaxKind.SatisfiesExpression:
+			case SyntaxKind.TypeAssertionExpression:
+				current = parent;
+				continue;
+			case SyntaxKind.SpreadAssignment:
+				current = parent.parent;
+				continue;
+			case SyntaxKind.ShorthandPropertyAssignment:
+				if (!sameNode(parent.name, current)) return false;
+				current = parent.parent;
+				continue;
+			case SyntaxKind.PropertyAssignment:
+				if (sameNode(parent.name, current)) return false;
+				current = parent.parent;
+				continue;
+			default:
+				return false;
+		}
 	}
-	return undefined;
+}
+
+/** The call whose callee is `ref` (`f(...)`, `x.f(...)`, `x?.f(...)`), if any. */
+function callOf(ref: N): N | undefined {
+	const parent = ref.parent;
+	const callee =
+		parent?.kind === SyntaxKind.PropertyAccessExpression &&
+		sameNode(parent.name, ref)
+			? parent
+			: ref;
+	const call = callee.parent;
+	return call?.kind === SyntaxKind.CallExpression &&
+		sameNode(call.expression, callee)
+		? call
+		: undefined;
+}
+
+/** True inside a type (`typeof f`, `C["trace"]`), which never runs. */
+function inType(ref: N): boolean {
+	for (let n: N | undefined = ref.parent; n; n = n.parent)
+		if (n.kind >= SyntaxKind.FirstTypeNode && n.kind <= SyntaxKind.LastTypeNode)
+			return true;
+	return false;
 }
 
 /**
- * A call's callee. tree-sitter reads `await f<T>(x)` as a call whose function
- * is `await f`, so the `await` is looked through.
+ * True when `ref` names its own declaration, is an import or export specifier
+ * (the reference search returns the alias's own uses), or sits in a type.
  */
-function calleeOf(call: SgNode): SgNode | undefined {
-	const fn = call.field("function") ?? undefined;
-	return fn?.kind() === "await_expression" ? kids(fn)[0] : fn;
-}
-
-/** The simple callee name of a call: `f(...)` or `x.f(...)`. */
-function calleeName(call: SgNode): string | undefined {
-	const fn = calleeOf(call);
-	if (!fn) return undefined;
-	if (fn.kind() === "identifier") return fn.text();
-	if (fn.kind() === "member_expression") return fn.field("property")?.text();
-	return undefined;
-}
-
-/** The name a function is known by, or undefined when it has none. */
-function functionName(fn: SgNode): string | undefined {
-	const named = fn.field("name");
-	if (named) return named.text();
-	const parent = fn.parent();
-	if (parent?.kind() === "variable_declarator")
-		return parent.field("name")?.text();
-	return undefined;
-}
-
-/** A function's parameter names in order; a non-identifier pattern is `undefined`. */
-function parameterNames(fn: SgNode): Array<string | undefined> {
-	const single = fn.field("parameter");
-	if (single)
-		return [single.kind() === "identifier" ? single.text() : undefined];
-	return kids(fn.field("parameters")).map((param) => {
-		const pattern = param.field("pattern");
-		return pattern?.kind() === "identifier" ? pattern.text() : undefined;
-	});
-}
-
-function enclosingFunctions(node: SgNode): SgNode[] {
-	return node.ancestors().filter((a) => FUNCTION_KINDS.has(String(a.kind())));
-}
-
-/** A `"a" | "b"` type text, as its members; undefined for any other type. */
-function closedUnion(typeText: string): string[] | undefined {
-	const text = typeText.trim().replace(/^\|/, "").trim();
-	if (!/^"[^"\\]+"(\s*\|\s*"[^"\\]+")*$/.test(text)) return undefined;
-	return text.split("|").map((member) => member.trim().slice(1, -1));
-}
-
-export function runMethodCensus(
-	files: readonly CensusFile[],
-	resolvers: readonly TypeResolver[] = [],
-): MethodCensus {
-	const parsed = files.map((f) => ({
-		...f,
-		nodes: parseNodes(f.source),
-		bound: BOUND.test(stripSource(f.source, { strings: "keep" })),
-	}));
-	const boundFiles = new Set(parsed.filter((f) => f.bound).map((f) => f.file));
-	const hits: CensusHit[] = [];
-	const hit = (file: string, node: SgNode, form: HitForm): void => {
-		hits.push({
-			file,
-			line: lineOf(node),
-			form,
-			text: node.text().split("\n")[0].trim().slice(0, 120),
-		});
-	};
-
-	const resolved = resolveTypes(parsed, resolvers, hits);
-
-	// Derive wrappers to a fixpoint: a wrapper's parameter feeding another
-	// sender's method argument makes that function a sender too.
-	const senders = new Map<string, Sender>(PRIMITIVES);
-	const wrappers = new Map<string, number>();
-	const calls = parsed.flatMap(({ file, nodes }) =>
-		nodes
-			.filter((n) => n.kind() === "call_expression")
-			.map((call) => ({ file, call, name: calleeName(call) })),
-	);
-	for (let grew = true; grew;) {
-		grew = false;
-		for (const { call, name } of calls) {
-			const sender = name === undefined ? undefined : senders.get(name);
-			if (!sender) continue;
-			const arg = unwrap(kids(call.field("arguments"))[sender.index]);
-			const param = arg && wrapperParameter(arg);
-			if (!param || senders.has(param.name)) continue;
-			senders.set(param.name, {
-				index: param.index,
-				direction: sender.direction,
-			});
-			wrappers.set(param.name, param.index);
-			grew = true;
-		}
-	}
-
-	const sites: MethodSite[] = [];
-	for (const { file, call, name } of calls) {
-		if (name === undefined) {
-			const fn = calleeOf(call);
-			const index =
-				fn?.kind() === "subscript_expression" ? fn.field("index") : null;
-			// A number or a well-known symbol (`[Symbol.iterator]()`) names no method.
-			if (
-				index &&
-				index.kind() !== "number" &&
-				!/^Symbol\.[a-zA-Z]+$/.test(index.text())
-			)
-				hit(file, call, "computed-callee");
-			continue;
-		}
-		if (AMBIGUOUS.has(name) && !boundFiles.has(file)) continue;
-		if (UNRESOLVABLE.has(name)) {
-			hit(file, call, "unknown");
-			continue;
-		}
-		const implicit = IMPLICIT.get(name);
-		if (implicit) {
-			sites.push({
-				file,
-				line: lineOf(call),
-				direction: implicit,
-				method: "$/progress",
-				form: "literal",
-			});
-			continue;
-		}
-		if (name === TRACE) {
-			if (calleeOf(call)?.kind() === "member_expression")
-				classifyTrace(file, call, hit);
-			continue;
-		}
-		const sender = senders.get(name);
-		if (!sender) continue;
-		const args = kids(call.field("arguments"));
-		if (sender.request && args.length >= 3) {
-			sites.push({
-				file,
-				line: lineOf(call),
-				direction: "send",
-				method: "$/cancelRequest",
-				form: "wire",
-			});
-		}
-		const arg = unwrap(args[sender.index]);
-		if (!arg) {
-			hit(file, call, "unknown");
-			continue;
-		}
-		const literal = literalOf(arg);
-		if (literal !== undefined && literal.length > 0) {
-			sites.push({
-				file,
-				line: lineOf(call),
-				direction: sender.direction,
-				method: literal,
-				form: "literal",
-			});
-			continue;
-		}
-		if (wrapperParameter(arg)) continue; // classified at the wrapper's callers
-		const viaType = resolved.get(siteKey(file, call, arg));
-		if (viaType) {
-			for (const method of viaType)
-				sites.push({
-					file,
-					line: lineOf(call),
-					direction: sender.direction,
-					method,
-					form: "resolver",
-				});
-			continue;
-		}
-		const kind = arg.kind();
-		hit(
-			file,
-			arg,
-			kind === "identifier" || kind === "member_expression"
-				? "via-variable"
-				: kind === "binary_expression" ||
-					  kind === "template_string" ||
-					  kind === "call_expression" ||
-					  kind === "string"
-					? "computed"
-					: "unknown",
-		);
-	}
-
-	const plain = new Set(senders.keys());
-	const all = new Set([...plain, ...AMBIGUOUS]);
-	for (const { file, source, nodes, bound } of parsed) {
-		classifyNeedles(file, source, nodes, bound ? all : plain, hit);
-	}
-	return { sites, hits, wrappers, boundFiles: [...boundFiles] };
-}
-
-const siteKey = (file: string, call: SgNode, arg: SgNode): string =>
-	`${file}:${call.range().start.index}:${arg.text()}`;
-
-/**
- * The enclosing named function and index when `arg` is one of its
- * parameters, never reassigned and never shadowed between the two.
- */
-function wrapperParameter(
-	arg: SgNode,
-): { name: string; index: number } | undefined {
-	if (arg.kind() !== "identifier") return undefined;
-	const id = arg.text();
-	for (const fn of enclosingFunctions(arg)) {
-		const index = parameterNames(fn).indexOf(id);
-		if (index < 0) {
-			// A nested function that declares the name hides the parameter.
-			if (declares(fn, id)) return undefined;
-			continue;
-		}
-		const name = functionName(fn);
-		if (!name || declares(fn, id) || reassigns(fn, id)) return undefined;
-		return { name, index };
-	}
-	return undefined;
-}
-
-function declares(fn: SgNode, id: string): boolean {
-	return fn
-		.findAll({ rule: { kind: "variable_declarator" } })
-		.some((d) => d.field("name")?.text() === id);
-}
-
-function reassigns(fn: SgNode, id: string): boolean {
-	return fn
-		.findAll({
-			rule: {
-				any: [
-					{ kind: "assignment_expression" },
-					{ kind: "augmented_assignment_expression" },
-				],
-			},
-		})
-		.some((a) => a.field("left")?.text() === id);
-}
-
-/** `trace(v, t)` sends nothing; a third argument may ask for `$/setTrace`. */
-function classifyTrace(
-	file: string,
-	call: SgNode,
-	hit: (file: string, node: SgNode, form: HitForm) => void,
-): void {
-	const options = unwrap(kids(call.field("arguments"))[2]);
-	if (!options) return;
-	if (options.kind() === "false") return;
-	if (
-		options.kind() === "object" &&
-		!kids(options).some(
-			(entry) =>
-				entry.kind() !== "pair" ||
-				/^["']?sendNotification["']?$/.test(entry.field("key")?.text() ?? ""),
-		)
-	)
-		return;
-	hit(file, call, "unknown");
-}
-
-/**
- * Every needle occurrence in code. One the AST classifies as a callee, a
- * declaration name, an import or export specifier, or a type member is
- * admitted; any other is an alias. A string literal spelling a needle is a
- * hit. The blanked-source count must match the AST count.
- */
-function classifyNeedles(
-	file: string,
-	source: string,
-	nodes: readonly SgNode[],
-	needles: ReadonlySet<string>,
-	hit: (file: string, node: SgNode, form: HitForm) => void,
-): void {
-	const blanked = stripSource(source, { strings: "blank" });
-	const pattern = new RegExp(
-		`(?<![\\w$])(?:${[...needles].join("|")})(?![\\w$])`,
-		"g",
-	);
-	const blankedCount = [...blanked.matchAll(pattern)].length;
-	let astCount = 0;
-	for (const node of nodes) {
-		const kind = node.kind();
-		if (kind === "string" || kind === "template_string") {
-			const value = literalOf(node);
-			if (value !== undefined && needles.has(value))
-				hit(file, node, "needle-as-string");
-			continue;
-		}
-		if (!IDENTIFIER_LEAVES.has(String(kind)) || !needles.has(node.text()))
-			continue;
-		astCount++;
-		if (!admittedOccurrence(node)) hit(file, node, "aliased");
-	}
-	if (astCount !== blankedCount && nodes[0]) hit(file, nodes[0], "uncounted");
-}
-
-function admittedOccurrence(node: SgNode): boolean {
-	const parent = node.parent();
+function isDeclarationName(ref: N): boolean {
+	const parent = ref.parent;
 	if (!parent) return false;
-	const kind = parent.kind();
-	const isCallee = (callee: SgNode): boolean => {
-		const up = callee.parent();
-		const call = up?.kind() === "await_expression" ? up.parent() : up;
-		return (
-			call?.kind() === "call_expression" && calleeOf(call)?.id() === callee.id()
-		);
-	};
-	if (kind === "call_expression" || kind === "await_expression")
-		return isCallee(node);
-	if (kind === "member_expression")
-		return parent.field("property")?.id() === node.id() && isCallee(parent);
-	if (FUNCTION_KINDS.has(String(kind)))
-		return parent.field("name")?.id() === node.id();
-	if (kind === "variable_declarator") {
-		const value = parent.field("value");
-		return (
-			parent.field("name")?.id() === node.id() &&
-			value !== null &&
-			FUNCTION_KINDS.has(String(value.kind()))
-		);
-	}
+	if (
+		parent.kind === SyntaxKind.ImportSpecifier ||
+		parent.kind === SyntaxKind.ExportSpecifier ||
+		inType(ref)
+	)
+		return true;
 	return (
-		kind === "import_specifier" ||
-		kind === "export_specifier" ||
-		kind === "property_signature" ||
-		kind === "method_signature" ||
-		// `typeof f` in a type position reads the type, never the value.
-		kind === "type_query"
+		sameNode(parent.name, ref) &&
+		(FUNCTION_LIKE.has(parent.kind) ||
+			parent.kind === SyntaxKind.VariableDeclaration ||
+			parent.kind === SyntaxKind.MethodSignature ||
+			parent.kind === SyntaxKind.PropertySignature)
 	);
 }
 
-/** Check every resolver row against the source and map its site to the union. */
-function resolveTypes(
-	parsed: ReadonlyArray<CensusFile & { nodes: SgNode[] }>,
-	resolvers: readonly TypeResolver[],
-	hits: CensusHit[],
-): Map<string, string[]> {
-	const out = new Map<string, string[]>();
-	const refuse = (resolver: TypeResolver, why: string): void => {
-		hits.push({
-			file: resolver.file,
-			line: 0,
-			form: "via-variable",
-			text: `resolver ${resolver.inFunction}(${resolver.expression}): ${why}`,
-		});
-	};
-	for (const resolver of resolvers) {
-		const site = parsed.find((f) => f.file === resolver.file);
-		const source = parsed.find((f) => f.file === resolver.source.file);
-		if (!site || !source) {
-			refuse(resolver, "file not in the census");
-			continue;
-		}
-		const owner = source.nodes.find(
-			(n) =>
-				(n.kind() === "interface_declaration" ||
-					n.kind() === "function_declaration" ||
-					n.kind() === "type_alias_declaration") &&
-				n.field("name")?.text() === resolver.source.owner,
-		);
-		const property = owner
-			?.findAll({ rule: { kind: "property_signature" } })
-			.find((p) => p.field("name")?.text() === resolver.source.property);
-		const typeText = property?.field("type")?.text().replace(/^:/, "");
-		const union = typeText === undefined ? undefined : closedUnion(typeText);
-		if (!union) {
-			refuse(
-				resolver,
-				`type is not a closed union of string literals: ${typeText}`,
-			);
-			continue;
-		}
-		const fn = site.nodes.find(
-			(n) =>
-				FUNCTION_KINDS.has(String(n.kind())) &&
-				functionName(n) === resolver.inFunction,
-		);
-		const declarators = (
-			fn?.findAll({ rule: { kind: "variable_declarator" } }) ?? []
-		).filter((d) => d.field("name")?.text() === resolver.binding.name);
-		const value = declarators[0]?.field("value")?.text().replace(/\s+/g, " ");
-		if (
-			!fn ||
-			declarators.length !== 1 ||
-			value === undefined ||
-			!resolver.binding.value.test(value) ||
-			reassigns(fn, resolver.binding.name)
-		) {
-			refuse(
-				resolver,
-				`binding of ${resolver.binding.name} is not ${resolver.binding.value}`,
-			);
-			continue;
-		}
-		const matches = site.nodes.filter(
-			(n) =>
-				n.kind() === "call_expression" &&
-				inside(n, fn) &&
-				kids(n.field("arguments")).some(
-					(a) => unwrap(a)?.text() === resolver.expression,
-				),
-		);
-		if (matches.length === 0) {
-			refuse(resolver, "no call passes the expression");
-			continue;
-		}
-		for (const call of matches) {
-			const arg = kids(call.field("arguments"))
-				.map((a) => unwrap(a))
-				.find((a) => a?.text() === resolver.expression);
-			if (arg) out.set(siteKey(site.file, call, arg), union);
+/** The names a caller reaches a function by, or undefined when it has none. */
+function callableNames(fn: N): N[] | undefined {
+	const named = fn.name?.kind === SyntaxKind.Identifier ? fn.name : undefined;
+	if (
+		fn.kind === SyntaxKind.FunctionDeclaration ||
+		fn.kind === SyntaxKind.MethodDeclaration
+	)
+		return named ? [named] : undefined;
+	if (
+		fn.kind !== SyntaxKind.FunctionExpression &&
+		fn.kind !== SyntaxKind.ArrowFunction
+	)
+		return undefined;
+	const holder = fn.parent;
+	if (
+		holder?.kind !== SyntaxKind.VariableDeclaration ||
+		!sameNode(holder.initializer, fn) ||
+		holder.name?.kind !== SyntaxKind.Identifier
+	)
+		return undefined;
+	return named ? [holder.name, named] : [holder.name];
+}
+
+/** The disk, with `overlay` files (and their directories) laid over it. */
+function overlayFs(overlay: ReadonlyMap<string, string>): FileSystem {
+	if (overlay.size === 0) return {};
+	const dirs = new Map<string, Set<string>>();
+	for (const file of overlay.keys()) {
+		let child = file;
+		for (let dir = path.posix.dirname(file); dir !== child;) {
+			const entries = dirs.get(dir) ?? new Set<string>();
+			entries.add(path.posix.basename(child));
+			dirs.set(dir, entries);
+			child = dir;
+			dir = path.posix.dirname(dir);
 		}
 	}
-	return out;
+	return {
+		readFile: (file) => overlay.get(normal(file)),
+		fileExists: (file) => (overlay.has(normal(file)) ? true : undefined),
+		directoryExists: (dir) => (dirs.has(normal(dir)) ? true : undefined),
+		// A directory holding an overlay entry lists the disk's entries plus the
+		// overlay's; every other directory is the disk's alone.
+		getAccessibleEntries: (dir) => {
+			const at = normal(dir);
+			const entries = dirs.get(at);
+			if (!entries) return undefined;
+			const files = new Set<string>();
+			const directories = new Set<string>();
+			for (const entry of fs.existsSync(dir)
+				? fs.readdirSync(dir, { withFileTypes: true })
+				: []) {
+				const real = entry.isSymbolicLink()
+					? fs.statSync(path.join(dir, entry.name), { throwIfNoEntry: false })
+					: entry;
+				if (real?.isDirectory()) directories.add(entry.name);
+				else if (real?.isFile()) files.add(entry.name);
+			}
+			for (const entry of entries)
+				(overlay.has(`${at}/${entry}`) ? files : directories).add(entry);
+			return { files: [...files], directories: [...directories] };
+		},
+	};
+}
+
+export function runMethodCensus(options: CensusOptions): MethodCensus {
+	const overlay = new Map(
+		Object.entries(options.overlay ?? {}).map(([k, v]) => [normal(k), v]),
+	);
+	const api = new API({ cwd: options.root, fs: overlayFs(overlay) });
+	try {
+		const snapshot = api.updateSnapshot({ openProjects: [options.tsconfig] });
+		const project = snapshot.getProjects()[0];
+		if (!project) throw new Error(`no project for ${options.tsconfig}`);
+		return new Census(project, options).run();
+	} finally {
+		api.close();
+	}
+}
+
+class Census {
+	private readonly checker: Checker;
+	private readonly files: SourceFile[] = [];
+	private readonly relOf = new Map<string, string>();
+	private readonly sites: MethodSite[] = [];
+	private readonly hits: CensusHit[] = [];
+	private readonly seenHits = new Set<string>();
+	/** Wrapper function key to its one edge; `null` once it was refused. */
+	private readonly edges = new Map<string, MethodEdge | null>();
+	private readonly wrappers = new Map<string, number>();
+	/** Every call already classified, so a call reached twice counts once. */
+	private readonly classified = new Set<string>();
+	private readonly queue: Array<{ names: readonly N[]; edge: Edge }> = [];
+
+	constructor(
+		private readonly project: Project,
+		private readonly options: CensusOptions,
+	) {
+		this.checker = project.checker;
+	}
+
+	run(): MethodCensus {
+		const program = this.project.program;
+		const inProgram = new Set(program.getSourceFileNames().map(normal));
+		for (const rel of this.options.population) {
+			const abs = normal(path.join(this.options.root, rel));
+			this.relOf.set(abs, rel);
+			const file = inProgram.has(abs) ? program.getSourceFile(abs) : undefined;
+			if (!file) {
+				this.hits.push({ file: rel, line: 0, form: "unchecked", text: rel });
+				continue;
+			}
+			this.files.push(file);
+		}
+		for (const [name, member] of this.libraryMembers(inProgram)) {
+			const edge = PRIMITIVES.get(name);
+			if (edge) this.queue.push({ names: [member], edge });
+		}
+		for (let next = this.queue.shift(); next; next = this.queue.shift())
+			this.follow(next.names, next.edge);
+		this.scanNames();
+		return { sites: this.sites, hits: this.hits, wrappers: this.wrappers };
+	}
+
+	/** The name node of each primitive's declaration in `MessageConnection`. */
+	private libraryMembers(inProgram: ReadonlySet<string>): Map<string, N> {
+		const lib = [...inProgram].find((f) => f.endsWith(LIBRARY_DECLARATION));
+		const source = lib ? this.project.program.getSourceFile(lib) : undefined;
+		if (!source)
+			throw new Error(`${LIBRARY_DECLARATION} is not in the checker's program`);
+		const out = new Map<string, N>();
+		const visit = (node: Node): void => {
+			const n = node as N;
+			if (
+				n.kind === SyntaxKind.InterfaceDeclaration &&
+				n.name?.text === "MessageConnection"
+			) {
+				for (const member of n.members ?? []) {
+					const name = member.name?.text;
+					if (name && PRIMITIVES.has(name) && !out.has(name) && member.name)
+						out.set(name, member.name);
+				}
+			}
+			node.forEachChild(visit);
+		};
+		source.forEachChild(visit);
+		const missing = [...PRIMITIVES.keys()].filter((name) => !out.has(name));
+		if (missing.length > 0)
+			throw new Error(
+				`MessageConnection no longer declares ${missing.join(", ")}`,
+			);
+		return out;
+	}
+
+	private rel(node: Node): string | undefined {
+		return this.relOf.get(normal(node.getSourceFile().fileName));
+	}
+
+	private line(node: Node): number {
+		const file = node.getSourceFile();
+		return file.getLineAndCharacterOfPosition(node.getStart(file)).line + 1;
+	}
+
+	private key(node: Node): string {
+		return `${normal(node.getSourceFile().fileName)}:${node.pos}:${node.end}`;
+	}
+
+	private hit(node: Node, form: HitForm): void {
+		const id = `${this.key(node)}:${form}`;
+		if (this.seenHits.has(id)) return;
+		this.seenHits.add(id);
+		this.hits.push({
+			file: this.rel(node) ?? normal(node.getSourceFile().fileName),
+			line: this.line(node),
+			form,
+			text: node.getText().split("\n")[0].trim().slice(0, 120),
+		});
+	}
+
+	private site(
+		node: Node,
+		direction: MethodDirection,
+		method: string,
+		form: MethodForm,
+	): void {
+		this.sites.push({
+			file: this.rel(node) ?? "",
+			line: this.line(node),
+			direction,
+			method,
+			form,
+		});
+	}
+
+	/** Judge every population reference to the symbol `names` declare. */
+	private follow(names: readonly N[], edge: Edge): void {
+		for (const name of names) {
+			for (const entry of this.checker.getReferencedSymbolsForNode(
+				name,
+				name.getStart(),
+			)) {
+				for (const handle of entry.references) {
+					if (!this.relOf.has(normal(handle.path))) continue;
+					const ref = handle.resolve(this.project) as N | undefined;
+					if (!ref || isDeclarationName(ref)) continue;
+					const call = callOf(ref);
+					if (!call) {
+						this.hit(ref, "aliased");
+						continue;
+					}
+					if (this.classified.has(this.key(call))) continue;
+					this.classified.add(this.key(call));
+					this.classifyCall(call, edge);
+				}
+			}
+		}
+	}
+
+	private classifyCall(call: N, edge: Edge): void {
+		const args = call.arguments ?? [];
+		if (edge.kind === "catch-all") {
+			this.hit(call, "catch-all");
+			return;
+		}
+		if (edge.kind === "progress") {
+			this.site(call, edge.direction, "$/progress", "literal");
+			return;
+		}
+		if (edge.kind === "trace") {
+			this.classifyTrace(call, args);
+			return;
+		}
+		if (edge.request && args.length >= 3)
+			this.site(call, "send", "$/cancelRequest", "wire");
+		const spread = args.findIndex((a) => a.kind === SyntaxKind.SpreadElement);
+		const arg = args[edge.index];
+		if (!arg || (spread !== -1 && spread <= edge.index)) {
+			this.hit(call, "unseen");
+			return;
+		}
+		let core = arg;
+		while (VALUE_PRESERVING.has(core.kind) && core.expression)
+			core = core.expression;
+		if (
+			core.kind === SyntaxKind.Identifier &&
+			this.forwardParameter(core, edge)
+		)
+			return;
+		const members = literalMembers(this.checker.getTypeAtLocation(core));
+		if (!members) {
+			this.hit(arg, "widened");
+			return;
+		}
+		for (const method of members)
+			this.site(
+				call,
+				edge.direction,
+				method,
+				members.length > 1 ? "union" : "literal",
+			);
+	}
+
+	/**
+	 * A computed callee the checker types as a function declared outside
+	 * vscode-jsonrpc (`[Symbol.iterator]()`); an `any` callee, or one that
+	 * reaches a primitive, is not known.
+	 */
+	private knownComputedCallee(callee: N): boolean {
+		const type = this.checker.getTypeAtLocation(callee);
+		const declarations = type?.getSymbol()?.declarations ?? [];
+		return (
+			declarations.length > 0 &&
+			!declarations.some((d) => normal(d.path).endsWith(LIBRARY_DECLARATION))
+		);
+	}
+
+	/**
+	 * When `id` is a parameter of an enclosing function, record that function
+	 * as a wrapper (or refuse it) and return true: its callers carry the method.
+	 */
+	private forwardParameter(id: N, edge: MethodEdge): boolean {
+		const symbol = this.checker.getSymbolAtLocation(id);
+		const declaration = symbol?.declarations[0];
+		if (!symbol || declaration?.kind !== SyntaxKind.Parameter) return false;
+		const param = declaration.resolve(this.project) as N | undefined;
+		const fn = param?.parent;
+		if (!param || !fn) return false;
+		const params = fn.parameters ?? [];
+		const index = params.findIndex((p) => sameNode(p, param));
+		// A rest parameter collects several arguments, and a `this` parameter
+		// shifts every index: neither maps to one caller argument.
+		if (param.dotDotDotToken || params[0]?.name?.text === "this") {
+			this.hit(id, "widened");
+			return true;
+		}
+		if (this.written(symbol, fn)) {
+			this.hit(id, "written");
+			return true;
+		}
+		const fnKey = this.key(fn);
+		const known = this.edges.get(fnKey);
+		if (known !== undefined) {
+			if (
+				known !== null &&
+				(known.index !== index || known.direction !== edge.direction)
+			) {
+				this.edges.set(fnKey, null);
+				this.hit(fn.name ?? fn, "two-edges");
+			}
+			return true;
+		}
+		const names = callableNames(fn);
+		if (!names) {
+			this.edges.set(fnKey, null);
+			this.hit(fn, "anonymous-wrapper");
+			return true;
+		}
+		const next: MethodEdge = {
+			kind: "method",
+			index,
+			direction: edge.direction,
+		};
+		this.edges.set(fnKey, next);
+		this.wrappers.set(names[0].text ?? "", index);
+		this.queue.push({ names, edge: next });
+		return true;
+	}
+
+	private written(symbol: TsSymbol, fn: N): boolean {
+		return this.checker
+			.getReferencesToSymbolInFile(fn.getSourceFile().fileName, symbol)
+			.some((handle) => {
+				const ref = handle.resolve(this.project) as N | undefined;
+				return ref !== undefined && isWriteTarget(ref);
+			});
+	}
+
+	/** `trace(v, t)` sends nothing; a third argument may ask for `$/setTrace`. */
+	private classifyTrace(call: N, args: readonly N[]): void {
+		if (args.some((a) => a.kind === SyntaxKind.SpreadElement)) {
+			this.hit(call, "trace-sends");
+			return;
+		}
+		const options = args[2];
+		if (!options) return;
+		const type = this.checker.getTypeAtLocation(options);
+		if (isFalse(type)) return;
+		if (type && type.flags & TypeFlags.Object) {
+			const flag = this.checker
+				.getPropertiesOfType(type)
+				.find((p) => p.name === "sendNotification");
+			if (!flag || isFalse(this.checker.getTypeOfSymbol(flag))) return;
+		}
+		this.hit(call, "trace-sends");
+	}
+
+	/**
+	 * Every population identifier and string the reference search cannot
+	 * vouch for: a primitive or wrapper name the checker cannot resolve, a
+	 * catch-all name outside a classified call, a string spelling a
+	 * primitive, and a computed callee the checker cannot resolve.
+	 */
+	private scanNames(): void {
+		const names = new Set([...PRIMITIVES.keys(), ...this.wrappers.keys()]);
+		for (const file of this.files) {
+			const identifiers: N[] = [];
+			const visit = (node: Node): void => {
+				const n = node as N;
+				if (n.kind === SyntaxKind.Identifier) {
+					if (names.has(n.text ?? "")) identifiers.push(n);
+				} else if (
+					(n.kind === SyntaxKind.StringLiteral ||
+						n.kind === SyntaxKind.NoSubstitutionTemplateLiteral) &&
+					PRIMITIVES.has(n.text ?? "") &&
+					!EVERYDAY_NAMES.has(n.text ?? "")
+				)
+					this.hit(n, "needle-as-string");
+				else if (
+					n.kind === SyntaxKind.CallExpression &&
+					n.expression?.kind === SyntaxKind.ElementAccessExpression &&
+					!this.knownComputedCallee(n.expression)
+				)
+					this.hit(n, "computed-callee");
+				node.forEachChild(visit);
+			};
+			file.forEachChild(visit);
+			if (identifiers.length === 0) continue;
+			const symbols = this.checker.getSymbolAtLocation(identifiers);
+			identifiers.forEach((id, i) => {
+				if (!symbols[i]) {
+					this.hit(id, "unresolved");
+					return;
+				}
+				const call = callOf(id);
+				if (
+					CATCH_ALL_NAMES.has(id.text ?? "") &&
+					!(call && this.classified.has(this.key(call)))
+				)
+					this.hit(id, "catch-all");
+			});
+		}
+	}
 }
