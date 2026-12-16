@@ -235,10 +235,9 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/dispatch/runners/helm-render.ts regex x2": OUTPUT,
 	"clients/dispatch/runners/javac.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/ktlint.ts regex x1": OUTPUT,
-	"clients/dispatch/runners/markdownlint.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/taplo.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/utils/spawn-outcome.ts regex x1": OUTPUT,
-	"clients/dispatch/runners/yamllint.ts regex x1": OUTPUT,
+	"clients/dispatch/runners/utils/tool-failure.ts regex x1": OUTPUT,
 	"clients/dispatch/runners/zig-check.ts regex x1": OUTPUT,
 	"clients/dispatch/suppress-writer.ts regex x1":
 		"writes a suppression comment in the target line's own ending: it reads the line's trailing CR, which `lineEndingAtLine` ties to CRLF (a lone-CR file is LF there by design)",
