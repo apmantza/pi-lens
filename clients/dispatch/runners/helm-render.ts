@@ -103,7 +103,12 @@ import type {
 import { cleanResult, findingsResult, hasEntries, skipped } from "../types.js";
 import { describeUnavailability } from "./utils/availability-policy.js";
 import { spawnTimedOut } from "./utils/spawn-outcome.js";
-import { skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	readReport,
+	type ReportShape,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolBinaryVerdict,
@@ -463,6 +468,41 @@ export interface RenderedTrivyReport {
 }
 
 /**
+ * The rendered-tree `trivy config --format json` report: a `Results` array
+ * whose misconfiguration rows carry their `ID`. A row without one makes the
+ * report unreadable (#6216); it was dropped, so a report of only such rows
+ * read as scanned and clean. The fields the parser defaults stay `unknown`.
+ */
+const RENDERED_TRIVY_REPORT = {
+	fields: {
+		Results: {
+			list: {
+				fields: {
+					Target: { optional: "unknown" },
+					Misconfigurations: {
+						optional: {
+							list: {
+								fields: {
+									ID: "nonempty",
+									Title: { optional: "unknown" },
+									Severity: { optional: "unknown" },
+									Resolution: { optional: "unknown" },
+									CauseMetadata: {
+										optional: {
+											fields: { StartLine: { optional: "unknown" } },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
+
+/**
  * Map `trivy config --format json` over the rendered tree onto source
  * templates. Deliberately separate from `trivy-config.ts`'s parser: that one
  * pins every finding to the single file it was handed, while this one has to
@@ -473,78 +513,74 @@ export function parseRenderedTrivyOutput(
 	raw: string,
 	locate: (target: string) => { filePath: string; detail: string },
 ): RenderedTrivyReport {
-	if (!raw.trim()) {
-		return { understood: false, diagnostics: [], problem: "empty report" };
-	}
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw) as unknown;
-	} catch {
+	const { diagnostics, report } = readReport(raw, (output, sink) => {
+		const parsed = sink.json(output, RENDERED_TRIVY_REPORT);
+		if (!parsed) return null;
+		const found = parsed.Results.flatMap((entry) => {
+			const located = locate(
+				typeof entry.Target === "string" ? entry.Target : "",
+			);
+			return (entry.Misconfigurations ?? []).map((misconfig) =>
+				renderedFinding(misconfig, located),
+			);
+		});
+		return hasEntries(found) ? found : EMPTY_REPORT;
+	});
+	if (report.kind === "not-a-report")
 		return {
 			understood: false,
 			diagnostics: [],
-			problem: "report was not valid JSON",
+			problem: raw.trim()
+				? "report was no JSON with a Results array, or held a row without an ID"
+				: "empty report",
 		};
-	}
-	const results = (parsed as { Results?: unknown })?.Results;
-	if (!Array.isArray(results)) {
-		return {
-			understood: false,
-			diagnostics: [],
-			problem: "report carried no Results array",
-		};
-	}
+	return { understood: true, diagnostics: withMessageIds([...diagnostics]) };
+}
 
-	const diagnostics: Diagnostic[] = [];
-	for (const entry of results) {
-		if (!entry || typeof entry !== "object") continue;
-		const target = (entry as { Target?: unknown }).Target;
-		const rows = (entry as { Misconfigurations?: unknown }).Misconfigurations;
-		if (!Array.isArray(rows)) continue;
-		const located = locate(typeof target === "string" ? target : "");
-		for (const row of rows) {
-			if (!row || typeof row !== "object") continue;
-			const misconfig = row as Record<string, unknown>;
-			const id = typeof misconfig.ID === "string" ? misconfig.ID : undefined;
-			if (!id) continue;
-			const cause = (misconfig.CauseMetadata ?? {}) as { StartLine?: unknown };
-			const renderedLine =
-				typeof cause.StartLine === "number" && cause.StartLine > 0
-					? cause.StartLine
-					: undefined;
-			const severity =
-				typeof misconfig.Severity === "string"
-					? misconfig.Severity.toUpperCase()
-					: "UNKNOWN";
-			const title =
-				typeof misconfig.Title === "string" && misconfig.Title
-					? misconfig.Title
-					: id;
-			const resolution =
-				typeof misconfig.Resolution === "string" && misconfig.Resolution
-					? ` ${misconfig.Resolution}`
-					: "";
-			const at = renderedLine
-				? `${located.detail}:${renderedLine}`
-				: located.detail;
-			const message =
-				`[${id}] ${title} (${severity}) in ${at}.${resolution}`.trim();
-			diagnostics.push({
-				id: `helm-render-${id}`,
-				message,
-				filePath: located.filePath,
-				line: 1,
-				column: 1,
-				severity: severity === "CRITICAL" ? "error" : "warning",
-				semantic: severity === "CRITICAL" ? "blocking" : "warning",
-				defectClass: "safety",
-				tool: "helm-render",
-				rule: id,
-				fixable: false,
-			});
-		}
-	}
-	return { understood: true, diagnostics: withMessageIds(diagnostics) };
+function renderedFinding(
+	misconfig: {
+		ID: string;
+		Title?: unknown;
+		Severity?: unknown;
+		Resolution?: unknown;
+		CauseMetadata?: { StartLine?: unknown } | null;
+	},
+	located: { filePath: string; detail: string },
+): Diagnostic {
+	const id = misconfig.ID;
+	const startLine = misconfig.CauseMetadata?.StartLine;
+	const renderedLine =
+		typeof startLine === "number" && startLine > 0 ? startLine : undefined;
+	const severity =
+		typeof misconfig.Severity === "string"
+			? misconfig.Severity.toUpperCase()
+			: "UNKNOWN";
+	const title =
+		typeof misconfig.Title === "string" && misconfig.Title
+			? misconfig.Title
+			: id;
+	const resolution =
+		typeof misconfig.Resolution === "string" && misconfig.Resolution
+			? ` ${misconfig.Resolution}`
+			: "";
+	const at = renderedLine
+		? `${located.detail}:${renderedLine}`
+		: located.detail;
+	const message =
+		`[${id}] ${title} (${severity}) in ${at}.${resolution}`.trim();
+	return {
+		id: `helm-render-${id}`,
+		message,
+		filePath: located.filePath,
+		line: 1,
+		column: 1,
+		severity: severity === "CRITICAL" ? "error" : "warning",
+		semantic: severity === "CRITICAL" ? "blocking" : "warning",
+		defectClass: "safety",
+		tool: "helm-render",
+		rule: id,
+		fixable: false,
+	};
 }
 
 /**

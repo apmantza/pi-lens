@@ -31,11 +31,18 @@
  * | ANY   | none                                           | the `any` keyword      |
  * | TSDIR | none                                           | a `@ts-` comment       |
  * | DECL  | none                                           | a `declare` statement  |
- * | JSON  | `JSON.parse`, `Object.create` under `as      | any other position     |
- * |       |   <vocab>` or a declarator annotated with one  |                        |
- * | OBJ   | `Object.create/getPrototypeOf/prototype/keys/  | any other `Object.` or |
- * |       |   values/entries/fromEntries/hasOwn/freeze/    |   `Reflect.` member    |
- * |       |   isFrozen` (reads, or `create` under JSON)    |                        |
+ * | JSON  | `JSON.stringify` (#6216: a report is read by   | any other `JSON` or    |
+ * |       |   the owner's `ReportSink.json`, which checks  |   `globalThis` use,    |
+ * |       |   each record against its parser's shape);     |   any other `.json`    |
+ * |       |   `sink.json` on a `sink` the file binds only  |   member               |
+ * |       |   as a parameter                               |                        |
+ * | GLOBAL| a free name in RUNNER_GLOBALS (none decodes    | any other free name:   |
+ * |       |   text)                                        |   `Response`, `eval`,  |
+ * |       |                                                |   `Function`, `fetch`  |
+ * | OBJ   | `Object.getPrototypeOf/prototype/keys/values/  | any other `Object.` or |
+ * |       |   entries/fromEntries/hasOwn/freeze/isFrozen`; |   `Reflect.` member    |
+ * |       |   `Object.create` under `as <vocab>` or a      |                        |
+ * |       |   declarator annotated with one                |                        |
  * | IMP   | a plain named import of an owner module        | a namespace, default,  |
  * |       |                                                |   renamed, dynamic or  |
  * |       |                                                |   re-exported one; an  |
@@ -55,8 +62,25 @@
  *
  * Residuals (stated, not covered): a name imported from a module outside the
  * runners is trusted by its declared type, so a helper elsewhere that returns
- * `any` reaches a parser unseen; the brand is a compile-time fact, so a
- * runtime caller that bypasses `tsc` is unchecked.
+ * `any` reaches a parser unseen. Two live helpers decode JSON that way
+ * (`parseProjectJsonBytes` in clients/json-cache-read.ts and `parseReportJson`
+ * in clients/report-scan.ts), and a YAML decoder would too. No runner reads a
+ * report through one: markdownlint-api imports `readProjectJson` for a
+ * project's config, and no report. Closing it takes an admit-list of imported
+ * names for ~70 modules, which #6250 r1 judged dearer than the gap. The brand
+ * is a compile-time fact, so a runtime caller that bypasses `tsc` is
+ * unchecked.
+ *
+ * Accepted residual (#6250 r2, F6): seven spellings still pass with no hit, and
+ * each needs deliberate evasion by an author who could as well write a cast.
+ * They are `.constructor` chains to `Function` (an arrow's and a String's),
+ * `process.getBuiltinModule("vm")`, a computed `["json"]` or `["js" + "on"]`
+ * member, a global shadowed by a binding elsewhere in the file (scope is
+ * ignored on purpose), and an imported decoder (above). Two rounds of new
+ * spellings on this gate is the signal to stop: it admits a short list and
+ * refuses the rest, and patching each further spelling is the enumeration that
+ * "gates fail closed" forbids. A new spelling is a finding for review, not a
+ * rule here.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -166,7 +190,7 @@ const STRUCTURAL = new Set([
 	"interface_body",
 ]);
 const OBJECT_MEMBERS = new Set([
-	// `create` answers `any`: the JSON rule asks for its stated type.
+	// `create` answers `any`: the OBJ rule asks for its stated type.
 	"create",
 	"getPrototypeOf",
 	"prototype",
@@ -358,6 +382,94 @@ function importHits(root: SgNode, file: string): Hit[] {
 	return hits;
 }
 
+/**
+ * The globals a runner may name (#6250 F3). None decodes text: `JSON` and
+ * `globalThis` are judged by the JSON rule and `Object` by the OBJ rule. Any
+ * other free name (`Response`, `eval`, `Function`, `fetch`, `require`,
+ * `structuredClone`, ...) is a hit, so a new reader of text past the owner
+ * needs an entry here, with a reviewer reading it.
+ */
+const RUNNER_GLOBALS = new Set([
+	"Array",
+	"Boolean",
+	"Buffer",
+	"Date",
+	"Error",
+	"JSON",
+	"Map",
+	"Math",
+	"NodeJS",
+	"Number",
+	"Object",
+	"Promise",
+	"RegExp",
+	"Set",
+	"String",
+	"Symbol",
+	"WeakMap",
+	"clearInterval",
+	"globalThis",
+	"parseInt",
+	"performance",
+	"process",
+	"setInterval",
+]);
+
+/** How a source binds a name: as a parameter, or in any other way. */
+type Binding = "param" | "other";
+
+/**
+ * Every name the source binds, by how it binds it. Scope is ignored on
+ * purpose: a name bound anywhere counts as bound everywhere, so a local
+ * `Response` hides the global one. That only widens what is NOT a free global,
+ * and a local value is built from forms the other rules judge.
+ */
+function bindings(root: SgNode): Map<string, Set<Binding>> {
+	const bound = new Map<string, Set<Binding>>();
+	const add = (name: string, how: Binding) => {
+		const hows = bound.get(name) ?? new Set<Binding>();
+		hows.add(how);
+		bound.set(name, hows);
+	};
+	for (const id of root.findAll({
+		rule: {
+			any: [
+				{ kind: "identifier" },
+				{ kind: "shorthand_property_identifier_pattern" },
+			],
+		},
+	})) {
+		const parent = id.parent();
+		if (!parent) continue;
+		const kind = String(parent.kind());
+		const is = (field: string) => parent.field(field)?.id() === id.id();
+		if (id.kind() === "shorthand_property_identifier_pattern")
+			add(id.text(), "other");
+		else if (
+			((kind === "required_parameter" || kind === "optional_parameter") &&
+				is("pattern")) ||
+			(kind === "arrow_function" && is("parameter"))
+		)
+			add(id.text(), "param");
+		else if (
+			is("name") ||
+			(kind === "assignment_pattern" && is("left")) ||
+			(kind === "pair_pattern" && is("value")) ||
+			(kind === "for_in_statement" && is("left")) ||
+			[
+				"import_specifier",
+				"import_clause",
+				"namespace_import",
+				"array_pattern",
+				"rest_pattern",
+				"catch_clause",
+			].includes(kind)
+		)
+			add(id.text(), "other");
+	}
+	return bound;
+}
+
 /** The forge hits of one runner source (every rule but CLAIM). */
 function forgeHits(root: SgNode, file: string): Hit[] {
 	const hits: Hit[] = importHits(root, file);
@@ -410,10 +522,76 @@ function forgeHits(root: SgNode, file: string): Hit[] {
 			at(node, "TSDIR", "a `@ts-` directive switches the type check off");
 	for (const node of root.findAll({ rule: { kind: "ambient_declaration" } }))
 		at(node, "DECL", "a `declare` statement states a value no code builds");
+	// #6216: a report is read through the owner (`ReportSink.json`), which
+	// checks each record against the fields its parser declared. The one
+	// admitted use of `JSON` is `JSON.stringify`; every other reference
+	// (`JSON.parse`, a computed member, an alias, `JSON` passed or destructured)
+	// reads text past the owner and is a hit, as is a reach for `JSON` through
+	// the global object.
+	for (const id of root.findAll({
+		rule: {
+			any: [
+				{ kind: "identifier", regex: "^(JSON|globalThis)$" },
+				{ kind: "property_identifier", regex: "^JSON$" },
+			],
+		},
+	})) {
+		const parent = id.parent();
+		const stringify =
+			id.kind() === "identifier" &&
+			id.text() === "JSON" &&
+			parent?.kind() === "member_expression" &&
+			parent.field("object")?.id() === id.id() &&
+			parent.field("property")?.text() === "stringify";
+		if (stringify) continue;
+		at(
+			id,
+			"JSON",
+			`\`${parent?.text().slice(0, 40) ?? id.text()}\` reads text past the owner; read a report through \`sink.json(text, shape)\``,
+		);
+	}
+	// #6250 F3: a global the runners do not use decodes nothing the owner
+	// checks (`new Response(raw).json()`, `eval`, `new Function`, `fetch`,
+	// `structuredClone`, `require`), so a free name outside RUNNER_GLOBALS is a
+	// hit; and the one admitted `.json` member is the owner's sink, which the
+	// file binds only as a parameter.
+	const bound = bindings(root);
+	for (const id of root.findAll({
+		rule: {
+			any: [{ kind: "identifier" }, { kind: "shorthand_property_identifier" }],
+		},
+	}))
+		if (!bound.has(id.text()) && !RUNNER_GLOBALS.has(id.text()))
+			at(
+				id,
+				"GLOBAL",
+				`\`${id.text()}\` is a global the runners do not use; add it to RUNNER_GLOBALS only if it decodes no text`,
+			);
+	const sinkIsParameter = [...(bound.get("sink") ?? [])].join() === "param";
+	for (const member of root.findAll({ rule: { kind: "member_expression" } })) {
+		const property = member.field("property");
+		if (
+			property?.kind() !== "property_identifier" ||
+			property.text() !== "json"
+		)
+			continue;
+		const object = member.field("object");
+		if (
+			sinkIsParameter &&
+			object?.kind() === "identifier" &&
+			object.text() === "sink"
+		)
+			continue;
+		at(
+			member,
+			"JSON",
+			`\`${member.text().slice(0, 40)}\` reads text past the owner; the one admitted \`.json\` is a \`sink\` parameter's`,
+		);
+	}
 	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
 		const callee = call.field("function");
 		const name = callee?.text().replace(/\s+/g, "");
-		if (name !== "JSON.parse" && name !== "Object.create") continue;
+		if (name !== "Object.create") continue;
 		let parent = call.parent();
 		while (parent?.kind() === "parenthesized_expression")
 			parent = parent.parent();
@@ -430,7 +608,7 @@ function forgeHits(root: SgNode, file: string): Hit[] {
 		}
 		at(
 			call,
-			"JSON",
+			"OBJ",
 			`\`${name}\` answers \`any\`; state its type with \`as\` or an annotation`,
 		);
 	}
@@ -569,7 +747,9 @@ const TRIVY =
 const PS_EMPTY =
 	"the runner's own PowerShell script prints the literal `[]` when Invoke-ScriptAnalyzer returns nothing (`if ($results.Count -eq 0) { Write-Output '[]' }`); every other text must be a ConvertTo-Json object or array whose items carry string RuleName and Severity, or it answers null (#6205 F19)";
 const PS_CLEAN =
-	"the runner's tail: EMPTY_REPORT from parsePSAnalyzerOutput (the script's `[]`) is the one clean answer, reached after the empty-stdout and unreadable-stdout checks above";
+	"the runner's tail: no entry read from parsePSAnalyzerOutput (the script's `[]`, through readReport) is the one clean answer, reached after the empty-stdout and unreadable-stdout checks above";
+const CARGO_STREAM =
+	"cargo prints its JSON message stream on every run, a clean one included (`compiler-artifact`, `build-finished`; fixture rust-clippy/real, clean run): EMPTY_REPORT only after such a line was read and no `compiler-message` named a finding; none answers null (#6205 F11)";
 const STATUS =
 	"statusIsVerdict: a row of tests/helpers/status-verdict-runners.ts with its fixture or documented contract; the set-equality test below keeps the two in step";
 const SILENT =
@@ -586,13 +766,11 @@ const PARSED_RUN =
 const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce":
 		READ_REPORT,
-	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce~2":
-		READ_REPORT,
-	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:ec58c89a":
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:d4bf594e":
 		READ_REPORT,
 	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
-	"clients/dispatch/runners/eslint.ts#eslintRunner:c8e87952": READ_REPORT,
+	"clients/dispatch/runners/eslint.ts#eslintRunner:b3cc09e2": READ_REPORT,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a465bcce":
 		READ_REPORT,
 	"clients/dispatch/runners/hadolint.ts#parseHadolintOutput:a465bcce":
@@ -634,14 +812,16 @@ const CLAIMS: Record<string, string> = {
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a941558f":
 		GOLANGCI,
-	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:dbe2bb94":
+	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:abb1a2cc":
 		TRIVY,
 	"clients/dispatch/runners/psscriptanalyzer.ts#parsePSAnalyzerOutput:3d4fd363":
 		PS_EMPTY,
-	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4":
+	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:677076b5":
 		PS_CLEAN,
-	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4~2":
-		PS_CLEAN,
+	"clients/dispatch/runners/helm-render.ts#parseRenderedTrivyOutput:25708c4a":
+		READ_REPORT,
+	"clients/dispatch/runners/rust-clippy.ts#parseClippyOutput:5eab8dc3":
+		CARGO_STREAM,
 	"clients/dispatch/runners/cpp-check.ts#cppCheckRunner:4075614e": STATUS,
 	"clients/dispatch/runners/dart-analyze.ts#dartAnalyzeRunner:4075614e": STATUS,
 	"clients/dispatch/runners/detekt.ts#detektRunner:4075614e": STATUS,
@@ -685,6 +865,12 @@ const CLAIMS: Record<string, string> = {
 
 /** Forge hits a source cannot avoid, each with its reason. */
 const EXEMPT: Record<string, string> = {
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:bf71eafa":
+		"JSON: a pre-read of biome's `category` strings to ask `biome explain` for each rule's fix tier; any failure yields no categories, and the report itself is read by parseBiomeJson through the owner",
+	"clients/dispatch/runners/oxlint.ts#decideOxlintNoFiles:b7a0f681":
+		"JSON: the no-files decision admits one exact five-key summary object and refuses every other key, value or shape as unconfirmed (#1998); it states no finding and no clean reading",
+	"clients/dispatch/runners/phpstan.ts#anchorPhpstanConfig:5c74fbe2":
+		"JSON: `phpstan dump-parameters` output, the project config (excludePaths, ignoreErrors) to anchor; no report, and anything unreadable returns `unapplied`, which withholds the clean verdict",
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:56da3e04":
 		"a cached query row cast to TreeSitterQuery (pre-existing): a query record, never a verdict or a reading",
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:614b9d34":
@@ -789,7 +975,7 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				scannedCount: scanned,
 				minScanned: 60,
 				remediation:
-					"build a verdict only through clients/dispatch/types.ts (`cleanResult`, `findingsResult`) and a reading only through `parseToolRun`/`readReport`; state a parsed document's type with `as` a vocabulary type (`unknown`, a local shape, `Record<string, unknown>`), never `any`, an owner type or a `@ts-` directive",
+					"build a verdict only through clients/dispatch/types.ts (`cleanResult`, `findingsResult`) and a reading only through `parseToolRun`/`readReport`; read a report's JSON through `sink.json(text, shape)` with the fields its records must carry (#6216), and register a JSON read that is no report in EXEMPT with its reason; never `any`, an owner type or a `@ts-` directive",
 			});
 			expect(audit.problems).toEqual([]);
 		},
@@ -923,6 +1109,44 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				"JSON.parse under an any annotation",
 				`export function p(raw: string) { const o: any = JSON.parse(raw); return o; }`,
 			],
+			// #6216: a report parsed past the owner states fields nobody checked.
+			// sqlfluff `[{filepath, error}]` cast to its shape read as clean.
+			[
+				"JSON.parse cast to unknown",
+				`export const p = (raw: string) => JSON.parse(raw) as unknown;`,
+			],
+			[
+				"JSON.parse cast to a local tool shape",
+				`interface R { files: unknown[] }\nexport const p = (raw: string) => JSON.parse(raw) as R;`,
+			],
+			[
+				"JSON.parse under a vocabulary annotation",
+				`interface R { files: unknown[] }\nexport function p(raw: string) { const o: R = JSON.parse(raw); return o; }`,
+			],
+			[
+				"a computed JSON member",
+				`export const p = (raw: string) => JSON["parse"](raw) as unknown;`,
+			],
+			[
+				"JSON bound to another name",
+				`const codec = JSON;\nexport const p = (raw: string) => codec.parse(raw) as unknown;`,
+			],
+			[
+				"parse destructured from JSON",
+				`const { parse } = JSON;\nexport const p = (raw: string) => parse(raw) as unknown;`,
+			],
+			[
+				"JSON reached through the global object",
+				`export const p = (raw: string) => globalThis.JSON.parse(raw) as unknown;`,
+			],
+			[
+				"the global object indexed by name",
+				`export const p = (raw: string) => globalThis["JSO" + "N"].parse(raw) as unknown;`,
+			],
+			[
+				"JSON passed to a helper",
+				`import { read } from "./elsewhere.js";\nexport const p = () => read(JSON);`,
+			],
 			// Imports: the census reads an owner name only through a plain import.
 			[
 				"a namespace import of an owner",
@@ -960,6 +1184,119 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			],
 		])("refuses %s", (_name, source) => {
 			expect(hitsOf(source).length).toBeGreaterThan(0);
+		});
+
+		// #6250 r1 F3: the JSON rule once refused `JSON` and `globalThis` only, so
+		// a report read past the owner by `new Response(raw).json()`, `eval` or
+		// `new Function` raised no hit. The census now admits one reader, the
+		// owner's `sink.json`, and one list of globals; any other global, and
+		// any other `.json` member, is a hit.
+		it.each([
+			[
+				"Response(...).json()",
+				`export const p = async (raw: string) => (await new Response(raw).json()) as { files: unknown[] };`,
+				["GLOBAL", "JSON"],
+			],
+			[
+				"Response bound to another name",
+				`const R = Response;\nexport const p = (raw: string) => new R(raw);`,
+				["GLOBAL"],
+			],
+			[
+				"eval",
+				`export const p = (raw: string) => eval("(" + raw + ")");`,
+				["GLOBAL"],
+			],
+			[
+				"an indirect eval",
+				`export const p = (raw: string) => (0, eval)(raw);`,
+				["GLOBAL"],
+			],
+			[
+				"new Function",
+				`export const p = (raw: string) => new Function("return " + raw)();`,
+				["GLOBAL"],
+			],
+			[
+				"Function called",
+				`export const p = (raw: string) => Function("return " + raw)();`,
+				["GLOBAL"],
+			],
+			[
+				"eval reached through a shorthand property",
+				`export const p = (raw: string) => { const o = { eval }; return o.eval(raw); };`,
+				["GLOBAL"],
+			],
+			["fetch", `export const p = (u: string) => fetch(u);`, ["GLOBAL"]],
+			[
+				"structuredClone",
+				`export const p = (x: unknown) => structuredClone(x);`,
+				["GLOBAL"],
+			],
+			[
+				"require",
+				`export const p = () => require("./report.json");`,
+				["GLOBAL"],
+			],
+			[
+				"an imported object's json()",
+				`import { res } from "./elsewhere.js";\nexport const p = () => res.json();`,
+				["JSON"],
+			],
+			[
+				"a json member on an object literal",
+				`export const p = (raw: string) => ({ json: (t: string) => t }).json(raw);`,
+				["JSON"],
+			],
+			[
+				"sink.json on a sink that is no parameter",
+				`import { make } from "./elsewhere.js";\nconst sink = make();\nexport const p = (raw: string) => sink.json(raw, {});`,
+				["JSON"],
+			],
+			[
+				"sink.json where sink is also rebound",
+				`export function p(raw: string, sink: unknown) {\n\tconst { sink: other } = { sink };\n\tconst sink2 = other;\n\treturn sink.json(raw, {});\n}\nexport const { sink } = { sink: 1 };`,
+				["JSON"],
+			],
+			[
+				"json on another object named like the sink",
+				`export function p(raw: string, tool: { sink: { json(t: string): unknown } }) { return tool.sink.json(raw); }`,
+				["JSON"],
+			],
+		])("refuses %s, as the named rules", (_name, source, rules) => {
+			expect([...new Set(hitsOf(source).map((h) => h.rule))].sort()).toEqual(
+				[...rules].sort(),
+			);
+		});
+
+		// A file holding a real `sink` parameter still refuses every other
+		// object's `.json`: the one admitted reader is the sink's own.
+		it("refuses another object's json() beside a sink parameter, and only that one", () => {
+			const source = `import { res } from "./elsewhere.js";\nexport function p(raw: string, sink: { json(t: string, s: string): unknown }) {\n\treturn [sink.json(raw, "text"), res.json()];\n}`;
+			expect(hitsOf(source).map((h) => [h.rule, h.lineIndex])).toEqual([
+				["JSON", 2],
+			]);
+		});
+
+		it.each([
+			[
+				"sink.json on a ReportSink parameter",
+				`import type { ReportSink } from "./utils/tool-failure.js";\nexport function p(raw: string, sink: ReportSink) { return sink.json(raw, "text"); }`,
+			],
+			[
+				"sink.json on an untyped arrow parameter",
+				`${owner}export const r = (raw: string) => readReport(raw, (out, sink) => (sink.json(out, "text") ? EMPTY_REPORT : null));`,
+			],
+			[
+				"the globals a runner uses today",
+				`export const p = (a: unknown[]) => [Array.isArray(a), new Map(), new Set(), Number(a), String(a), Boolean(a), Math.max(1), Date.now(), parseInt("1"), new RegExp("x"), process.platform, Buffer.from("x"), Symbol("x"), new WeakMap(), Promise.resolve(), performance.now(), new Error("x")];`,
+			],
+			[
+				"a local that shadows no global",
+				`export function p(raw: string) { const parts = raw.split("\\n"); return parts.map((line) => line.trim()); }`,
+			],
+		])("admits %s", (_name, source) => {
+			expect(hitsOf(source)).toEqual([]);
 		});
 
 		it.each([
@@ -1010,32 +1347,38 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 		});
 
 		it.each([
-			["a cast to unknown", `export const r = x as unknown;`],
-			["a cast to a record", `export const r = x as Record<string, unknown>;`],
+			["a cast to unknown", `export const r = (x: unknown) => x as unknown;`],
+			[
+				"a cast to a record",
+				`export const r = (x: unknown) => x as Record<string, unknown>;`,
+			],
 			[
 				"a cast to a tool shape",
-				`export const r = x as { Results?: unknown; n: 1 | 2 }[];`,
+				`export const r = (x: unknown) => x as { Results?: unknown; n: 1 | 2 }[];`,
 			],
 			[
 				"a cast to a local tool interface",
-				`interface Item { RuleName: string; extra?: Array<{ a: number }> }\nexport const r = x as Item[];`,
+				`interface Item { RuleName: string; extra?: Array<{ a: number }> }\nexport const r = (x: unknown) => x as Item[];`,
 			],
 			["as const", `export const r = ["a"] as const;`],
-			["an errno cast", `export const r = e as NodeJS.ErrnoException;`],
+			[
+				"an errno cast",
+				`export const r = (e: unknown) => e as NodeJS.ErrnoException;`,
+			],
 			[
 				"never as a parameter type",
-				`export const r = x as { findAll(config: never): unknown[] };`,
-			],
-			["a satisfies check", `export const r = x satisfies unknown;`],
-			[
-				"JSON.parse cast to unknown",
-				`export const p = (raw: string) => JSON.parse(raw) as unknown;`,
+				`export const r = (x: unknown) => x as { findAll(config: never): unknown[] };`,
 			],
 			[
-				"JSON.parse under a vocabulary annotation",
-				`interface R { files: unknown[] }\nexport function p(raw: string) { const o: R = JSON.parse(raw); return o; }`,
+				"a satisfies check",
+				`export const r = (x: unknown) => x satisfies unknown;`,
 			],
-			["Object.keys", `export const k = Object.keys(x);`],
+			["JSON.stringify", `export const t = (x: unknown) => JSON.stringify(x);`],
+			[
+				"Object.create cast to unknown",
+				`export const o = Object.create(null) as unknown;`,
+			],
+			["Object.keys", `export const k = (x: object) => Object.keys(x);`],
 			[
 				"plain owner imports and a finishParsedRun literal",
 				`${owner}export const r = (x) => finishParsedRun({ tool: "x", ctx: x, result: x, diagnostics: [], statusIsVerdict: true });`,

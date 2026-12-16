@@ -533,6 +533,673 @@ describe.skipIf(POSIX_ONLY)(
 	},
 );
 
+// #6216: a parser declares the fields each record of its report carries, and a
+// record without one makes the report unreadable. Recurrence prevented: each
+// of these reports at exit 0 parsed to no finding (the record was dropped or
+// defaulted) and read as a clean file; `[{filePath, messages:[{}]}]` threw in
+// eslint, and actionlint's `[{}]` became a blocker with a made-up message.
+describe.skipIf(POSIX_ONLY)(
+	"a report holding a record without its required fields reads as not checked (#6216)",
+	() => {
+		const CREDO_PROJECT = {
+			"mix.exs": "defmodule A.MixProject do\nend\n",
+			".credo.exs": "%{}\n",
+		};
+		const PHPSTAN_PROJECT = { "phpstan.neon": "parameters:\n  level: 1\n" };
+		const VALE_PROJECT = {
+			".vale.ini": "StylesPath = styles\n[*.md]\nBasedOnStyles = Vale\n",
+		};
+		const ESLINT_PROJECT = {
+			"package.json": '{"type":"module"}\n',
+			"eslint.config.js": "export default [];\n",
+		};
+		interface Cell {
+			label: string;
+			runner: string;
+			tool: string;
+			file: string;
+			/** The report, given the target's absolute path. */
+			body: (abs: string) => string;
+			project?: Record<string, string>;
+		}
+		const json = (value: unknown) => JSON.stringify(value);
+		const UNREADABLE: Cell[] = [
+			{
+				label: "sqlfluff [{filepath, error}]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", error: "wrapper failed" }]),
+			},
+			{
+				label: "sqlfluff violations:[{}]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", violations: [{}] }]),
+			},
+			{
+				label: "stylelint [{source: other.css, error}]",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: () => json([{ source: "other.css", error: "wrapper failed" }]),
+			},
+			{
+				label: "swiftlint [{rule_id}]",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: () => json([{ rule_id: "colon" }]),
+			},
+			{
+				label: "tflint {errors: {message}}",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () => json({ errors: { message: "plugin failed" } }),
+			},
+			{
+				label: "vale {<target>: [{}]}",
+				runner: "vale",
+				tool: "vale",
+				file: "a.md",
+				body: (abs) => json({ [abs]: [{}] }),
+				project: VALE_PROJECT,
+			},
+			{
+				label: "ktlint [{}]",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: () => "[{}]",
+			},
+			{
+				label: "ktlint [{file, errors: [{}]}]",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: (abs) => json([{ file: abs, errors: [{}] }]),
+			},
+			{
+				label: "shellcheck [{file, level}]",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) => json([{ file: abs, level: "error" }]),
+			},
+			{
+				label: "oxlint {diagnostics: [{}]}",
+				runner: "oxlint",
+				tool: "oxlint",
+				file: "a.js",
+				body: () => json({ diagnostics: [{}], number_of_files: 1 }),
+			},
+			{
+				label: "eslint [{filePath, messages: [{}]}]",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				body: (abs) => json([{ filePath: abs, messages: [{}] }]),
+				project: ESLINT_PROJECT,
+			},
+			{
+				label: "actionlint [{}]",
+				runner: "actionlint",
+				tool: "actionlint",
+				file: ".github/workflows/ci.yml",
+				body: () => "[{}]",
+			},
+			{
+				label: "credo {issues: [{}]}",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () => json({ issues: [{}] }),
+				project: CREDO_PROJECT,
+			},
+			{
+				label: "phpstan {files: {<target>: {messages: [{}]}}}",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: (abs) =>
+					json({ files: { [abs]: { errors: 1, messages: [{}] } }, errors: [] }),
+				project: PHPSTAN_PROJECT,
+			},
+			{
+				label: "rubocop {files: [{path, offenses: [{}]}]}",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) => json({ files: [{ path: abs, offenses: [{}] }] }),
+			},
+			{
+				label: "typos {type: typo} without its word",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "typo", path: "a.md" }),
+			},
+			// #6250 r5 F3: the empty side of these `nonempty` sites (their parsers
+			// are not exported; the rest are in nonempty-text-sweep.test.ts).
+			// Recurrence: turning one back into `string` passed every test and an
+			// empty field read as a finding with no text.
+			{
+				label: "typos {type: typo} with an empty word",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "typo", path: "a.md", line_num: 1, typo: "" }),
+			},
+			{
+				label: "shellcheck [{file, line, message: ''}]",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) =>
+					json([{ file: abs, line: 1, column: 1, code: 2086, message: "" }]),
+			},
+			{
+				label: "pyright {generalDiagnostics: [{message: ''}]}",
+				runner: "pyright",
+				tool: "pyright",
+				file: "a.py",
+				body: (abs) =>
+					json({
+						generalDiagnostics: [{ file: abs, severity: "error", message: "" }],
+					}),
+				project: { "pyrightconfig.json": "{}" },
+			},
+			// #6250 r5 F2: credo prints `line_no: null` for an issue with no line;
+			// a missing key is still no credo report.
+			{
+				label: "credo {issues: [{check, message, priority}]} without line_no",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () =>
+					json({
+						issues: [{ check: "Credo.Check.X", message: "m", priority: 1 }],
+					}),
+				project: CREDO_PROJECT,
+			},
+		];
+		const CLEAN: Cell[] = [
+			{
+				label: "sqlfluff violations:[]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", violations: [] }]),
+			},
+			{
+				label: "stylelint warnings:[]",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: (abs) => json([{ source: abs, warnings: [] }]),
+			},
+			{
+				label: "swiftlint []",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: () => "[]",
+			},
+			{
+				label: "tflint {issues: [], errors: []}",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () => json({ issues: [], errors: [] }),
+			},
+			{
+				label: "vale {<target>: []}",
+				runner: "vale",
+				tool: "vale",
+				file: "a.md",
+				body: (abs) => json({ [abs]: [] }),
+				project: VALE_PROJECT,
+			},
+			{
+				label: "ktlint []",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: () => "[]",
+			},
+			{
+				label: "credo {issues: []}",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () => json({ issues: [] }),
+				project: CREDO_PROJECT,
+			},
+			{
+				label: "phpstan {files: []}",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: () => json({ files: [], errors: [] }),
+				project: PHPSTAN_PROJECT,
+			},
+			{
+				label: "rubocop offenses: []",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) => json({ files: [{ path: abs, offenses: [] }] }),
+			},
+			{
+				label: "typos {type: binary_file}",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "binary_file", path: "a.md" }),
+			},
+		];
+
+		async function run(cell: Cell) {
+			const abs = path.join(env.tmpDir, cell.file);
+			plantShim(cell.tool, cell.body(abs));
+			return dispatchRunner(cell.runner, cell.file, "x\n", cell.project);
+		}
+
+		it.each(UNREADABLE)(
+			"$label at exit 0 reads as not checked",
+			async (cell) => {
+				const { outcome, inconclusive } = await run(cell);
+				expect(verdictOf(outcome, inconclusive, cell.runner)).toBe(
+					"no-verdict",
+				);
+				expect(outcome?.skipFault).toBe("report-unreadable");
+				const rows = getDegradationSummary().filter(
+					(row) => row.kind === "runner-parsed-nothing",
+				);
+				expect(rows.map((row) => row.latestReasons[0]?.subject)).toEqual([
+					cell.runner,
+				]);
+			},
+		);
+
+		it.each(CLEAN)(
+			"$label at exit 0 reads as clean (the control)",
+			async (cell) => {
+				const { outcome, inconclusive } = await run(cell);
+				expect(verdictOf(outcome, inconclusive, cell.runner)).toBe("clean");
+			},
+		);
+	},
+);
+
+// #6250 r1 F2: master passed these tools' message and rule text through, blank
+// or not. A parser that required it non-blank read a real report holding one
+// whitespace message as unreadable and dropped every finding beside it (real
+// eslint 9.39.5 with a custom rule reporting " ": two warnings on master,
+// report-unreadable with none on the head under review).
+describe.skipIf(POSIX_ONLY)(
+	"a finding whose text is blank still reads as a finding (#6250 F2)",
+	() => {
+		const json = (value: unknown) => JSON.stringify(value);
+		interface Cell {
+			label: string;
+			runner: string;
+			tool: string;
+			file: string;
+			body: (abs: string) => string;
+			project?: Record<string, string>;
+		}
+		const CELLS: Cell[] = [
+			{
+				label: "eslint: a blank message beside a real no-unused-vars",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				body: (abs) =>
+					json([
+						{
+							filePath: abs,
+							messages: [
+								{
+									ruleId: "local/blank",
+									severity: 1,
+									message: " ",
+									line: 1,
+									column: 1,
+								},
+								{
+									ruleId: "no-unused-vars",
+									severity: 1,
+									message: "'unused' is assigned a value but never used.",
+									line: 1,
+									column: 7,
+								},
+							],
+						},
+					]),
+				project: {
+					"package.json": '{"type":"module"}\n',
+					"eslint.config.js": "export default [];\n",
+				},
+			},
+			{
+				label: "stylelint: a blank text",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: (abs) =>
+					json([
+						{
+							source: abs,
+							warnings: [
+								{
+									line: 1,
+									column: 1,
+									severity: "warning",
+									rule: "custom/blank",
+									text: " ",
+								},
+							],
+						},
+					]),
+			},
+			{
+				label: "ktlint: a blank message",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							errors: [{ line: 1, column: 1, message: " ", rule: "custom" }],
+						},
+					]),
+			},
+			{
+				label: "credo: a blank message",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () =>
+					json({
+						issues: [
+							{
+								check: "Credo.Check.Custom",
+								message: " ",
+								line_no: 1,
+								priority: 1,
+							},
+						],
+					}),
+				project: {
+					"mix.exs": "defmodule A.MixProject do\nend\n",
+					".credo.exs": "%{}\n",
+				},
+			},
+			{
+				label: "rubocop: a blank message",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) =>
+					json({
+						files: [
+							{
+								path: abs,
+								offenses: [
+									{
+										severity: "warning",
+										message: " ",
+										cop_name: "Custom/Blank",
+										location: { line: 1, column: 1 },
+									},
+								],
+							},
+						],
+					}),
+			},
+			{
+				label: "phpstan: a blank message",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: (abs) =>
+					json({
+						files: {
+							[abs]: { errors: 1, messages: [{ message: " ", line: 1 }] },
+						},
+						errors: [],
+					}),
+				project: { "phpstan.neon": "parameters:\n  level: 1\n" },
+			},
+			{
+				label: "biome: a blank message",
+				runner: "biome-check-json",
+				tool: "biome",
+				file: "a.ts",
+				body: (abs) =>
+					json({
+						diagnostics: [
+							{
+								severity: "warning",
+								category: "lint/custom",
+								message: " ",
+								location: {
+									path: abs,
+									start: { line: 1, column: 1 },
+								},
+							},
+						],
+					}),
+				project: { "biome.json": "{}" },
+			},
+			{
+				label: "hadolint: a blank message",
+				runner: "hadolint",
+				tool: "hadolint",
+				file: "Dockerfile",
+				body: () =>
+					json([
+						{
+							code: "DL3000",
+							message: " ",
+							line: 1,
+							level: "warning",
+							column: 1,
+							file: "Dockerfile",
+						},
+					]),
+			},
+			{
+				label: "golangci-lint: a blank Text",
+				runner: "golangci-lint",
+				tool: "golangci-lint",
+				file: "a.go",
+				body: (abs) =>
+					json({
+						Issues: [
+							{
+								FromLinter: "custom",
+								Text: " ",
+								Pos: { Filename: abs, Line: 1, Column: 1 },
+							},
+						],
+					}),
+				project: {
+					"go.mod": "module demo\n\ngo 1.21\n",
+					".golangci.yml": 'version: "2"\n',
+				},
+			},
+			{
+				label: "tflint: a blank message",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () =>
+					json({
+						issues: [
+							{
+								rule: { name: "custom_rule", severity: "warning" },
+								message: " ",
+								range: { start: { line: 1, column: 1 } },
+							},
+						],
+						errors: [],
+					}),
+			},
+			// #6250 r4 F2 sweep: master kept a whitespace-only message as the finding's
+			// text (it tested only for an empty one, or made one up), so these
+			// fields read as `nonempty`, not `text`. Recurrence: a blank text beside
+			// a real report read the whole report unreadable (PRRT_kwDORt8rec7E3HAN).
+			{
+				label: "shellcheck: a blank message",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							line: 1,
+							column: 1,
+							level: "warning",
+							code: 2086,
+							message: " ",
+						},
+					]),
+			},
+			{
+				label: "spellcheck: a blank typo",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () =>
+					json({
+						type: "typo",
+						path: "a.md",
+						line_num: 1,
+						byte_offset: 0,
+						typo: " ",
+						corrections: ["x"],
+					}),
+			},
+			{
+				label: "sqlfluff: a blank description",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: (abs) =>
+					json([
+						{
+							filepath: abs,
+							violations: [
+								{ code: "LT01", description: " ", line_no: 1, line_pos: 1 },
+							],
+						},
+					]),
+				project: { ".sqlfluff": "[sqlfluff]\n" },
+			},
+			{
+				label: "swiftlint: a blank reason",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							line: 1,
+							character: 1,
+							severity: "warning",
+							rule_id: "custom",
+							reason: " ",
+						},
+					]),
+			},
+			{
+				label: "pyright: a blank message",
+				runner: "pyright",
+				tool: "pyright",
+				file: "a.py",
+				body: (abs) =>
+					json({
+						generalDiagnostics: [
+							{
+								file: abs,
+								severity: "error",
+								message: " ",
+								range: {
+									start: { line: 0, character: 0 },
+									end: { line: 0, character: 1 },
+								},
+							},
+						],
+						summary: { errorCount: 1 },
+					}),
+				project: { "pyrightconfig.json": "{}" },
+			},
+		];
+
+		it.each(CELLS)("$label", async (cell) => {
+			const abs = path.join(env.tmpDir, cell.file);
+			plantShim(cell.tool, cell.body(abs));
+			const { outcome, inconclusive } = await dispatchRunner(
+				cell.runner,
+				cell.file,
+				"x\n",
+				cell.project,
+			);
+			expect(verdictOf(outcome, inconclusive, cell.runner)).toBe("findings");
+			expect(outcome?.skipFault).toBeUndefined();
+		});
+	},
+);
+
+// #6250 r1 F4: real typos 1.53 prints a typo in a file's NAME with no `line_num`
+// ({type: typo, path: recieve.md, byte_offset: 0, typo: recieve}). The owner's
+// shape called that record malformed, so a file whose only typo was its name
+// read as a parser error and, beside content typos, the name typo was dropped.
+describe.skipIf(POSIX_ONLY)(
+	"a typos record with no line_num is a finding about the file (#6250 F4)",
+	() => {
+		it("reads a file-name typo at line 1, alone and beside a content typo", async () => {
+			const name = {
+				type: "typo",
+				path: "a.md",
+				byte_offset: 0,
+				typo: "recieve",
+				corrections: ["receive"],
+			};
+			const content = {
+				type: "typo",
+				path: "a.md",
+				line_num: 3,
+				byte_offset: 9,
+				typo: "teh",
+				corrections: ["the"],
+			};
+			for (const records of [[name], [name, content]]) {
+				plantShim("typos", records.map((r) => JSON.stringify(r)).join("\n"), {
+					exit: 2,
+				});
+				const { outcome, inconclusive } = await dispatchRunner(
+					"spellcheck",
+					"a.md",
+					"x\n",
+				);
+				expect(verdictOf(outcome, inconclusive, "spellcheck")).toBe("findings");
+				expect(outcome?.diagnostics.map((d) => [d.line, d.message])).toEqual([
+					[1, 'Typo: "recieve" → receive'],
+					...(records.length > 1 ? [[3, 'Typo: "teh" → the']] : []),
+				]);
+			}
+		});
+	},
+);
+
 // #6205 r3 F35: golangci-lint prints `Issues` as null or an array; any other
 // value is no report of it, not a clean file.
 describe.skipIf(POSIX_ONLY)(
@@ -573,5 +1240,107 @@ describe.skipIf(POSIX_ONLY)(
 				expect(verdictOf(outcome, inconclusive, "golangci-lint")).toBe("clean");
 			},
 		);
+	},
+);
+
+// #6250 r5: a declared report shape stricter than the master parser it replaced.
+// Recurrence F1: a rust-clippy message the owner rejected was skipped while a
+// crate-mate's message kept cargo's stream readable, and the runner keeps only
+// the edited file's findings, so the edited file read clean where master
+// reported "Clippy warning". Recurrence F2: credo prints `line_no: null` for an
+// issue with no line (Credo.Issue defaults it to nil), and one such issue made
+// the whole credo report unreadable where master kept it.
+describe.skipIf(POSIX_ONLY)(
+	"a record master read stays read, never clean (#6250 r5)",
+	() => {
+		const json = (value: unknown) => JSON.stringify(value);
+		// The crate sits below the fixture root: the root is above the fixture's
+		// HOME, and the cwd walk never reads a marker at or above HOME.
+		const CARGO_PROJECT = {
+			"crate/Cargo.toml": '[package]\nname = "p"\nversion = "0.1.0"\n',
+		};
+		const message = (file: string, text: unknown) =>
+			json({
+				reason: "compiler-message",
+				message: {
+					code: { code: "clippy::x" },
+					message: text,
+					level: "warning",
+					spans: [{ file_name: file, line_start: 1, column_start: 1 }],
+				},
+			});
+		const FINISHED = json({ reason: "build-finished", success: true });
+		async function clippy(lines: string[]) {
+			fs.mkdirSync(path.join(env.tmpDir, "crate/src"), { recursive: true });
+			fs.writeFileSync(path.join(env.tmpDir, "crate/src/b.rs"), "fn b() {}\n");
+			// Only the lint run prints the stream; clippy's `--version` probe
+			// exits 0 with nothing.
+			plantShim("cargo", lines.join("\n"), { onlyFor: "message-format" });
+			const { outcome, inconclusive } = await dispatchRunner(
+				"rust-clippy",
+				"crate/src/a.rs",
+				"fn main() {}\n",
+				CARGO_PROJECT,
+			);
+			return verdictOf(outcome, inconclusive, "rust-clippy");
+		}
+
+		it("reads an empty-message record for the edited file beside a crate-mate's as no verdict", async () => {
+			expect(
+				await clippy([
+					message("src/b.rs", "mate warning"),
+					message("src/a.rs", ""),
+					FINISHED,
+				]),
+			).toBe("no-verdict");
+		});
+
+		it("reads the crate-mate's message alone as clean, and a real target message as a finding (the controls)", async () => {
+			expect(
+				await clippy([message("src/b.rs", "mate warning"), FINISHED]),
+			).toBe("clean");
+			expect(
+				await clippy([
+					message("src/b.rs", "mate warning"),
+					message("src/a.rs", "target warning"),
+					FINISHED,
+				]),
+			).toBe("findings");
+		});
+
+		it("reads a credo issue with a null line_no at line 1, beside its siblings", async () => {
+			plantShim(
+				"mix",
+				json({
+					issues: [
+						{
+							check: "Credo.Check.Readability.ModuleDoc",
+							message: "Modules should have a @moduledoc tag.",
+							line_no: null,
+							column: null,
+							priority: 1,
+						},
+						{
+							check: "Credo.Check.Warning.IoInspect",
+							message: "There should be no calls to IO.inspect/1.",
+							line_no: 7,
+							column: 5,
+							priority: 20,
+						},
+					],
+				}),
+			);
+			const { outcome, inconclusive } = await dispatchRunner(
+				"credo",
+				"lib/a.ex",
+				"x\n",
+				{
+					"mix.exs": "defmodule A.MixProject do\nend\n",
+					".credo.exs": "%{}\n",
+				},
+			);
+			expect(verdictOf(outcome, inconclusive, "credo")).toBe("findings");
+			expect(outcome?.diagnostics.map((d) => d.line)).toEqual([1, 7]);
+		});
 	},
 );

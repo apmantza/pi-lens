@@ -33,6 +33,8 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 
@@ -43,14 +45,6 @@ const PHPSTAN_EXIT_CODES: ToolExitCodes = { ran: [1] };
 
 const phpstan = createAvailabilityChecker("phpstan", ".bat");
 
-interface PhpstanError {
-	message: string;
-	line: number | null;
-	ignorable?: boolean;
-	/** phpstan 1.10+ error identifier, e.g. "return.type". */
-	identifier?: string;
-}
-
 /**
  * Real `phpstan analyse --error-format=json` output, verified against phpstan
  * 2.2.8 — see tests/fixtures/runner-output/phpstan/real.captured.json.
@@ -58,18 +52,35 @@ interface PhpstanError {
  * `errors` is the error COUNT, a number; the findings live in `messages`. This
  * parser read `errors` as the array (#1937), so `for...of` threw on a number,
  * the catch swallowed it, and a configured phpstan project reported zero
- * findings while the CLI exited 1 — the #1933 vale shape.
+ * findings while the CLI exited 1 — the #1933 vale shape. A file entry with no
+ * `messages`, a message with no text, or a blank top-level error makes the
+ * report unreadable (#6216).
  */
-interface PhpstanFileErrors {
-	errors: number;
-	messages: PhpstanError[];
-}
+const PHPSTAN_FILE = {
+	fields: {
+		messages: {
+			list: {
+				fields: {
+					message: "string",
+					line: { optional: "number" },
+					identifier: { optional: "string" },
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
-interface PhpstanOutput {
-	totals?: unknown;
-	files: Record<string, PhpstanFileErrors>;
-	errors: string[];
-}
+// PHP encodes an empty `files` map as `[]` (a clean run), a full one as an
+// object keyed by path.
+const PHPSTAN_REPORT = {
+	fields: {
+		totals: { optional: "unknown" },
+		files: {
+			optional: { either: [{ map: PHPSTAN_FILE }, { list: PHPSTAN_FILE }] },
+		},
+		errors: { optional: { list: "text" } },
+	},
+} as const satisfies ReportShape;
 
 // phpstan analyses the target file PLUS its dependency closure and keys errors
 // by the real file in `output.files`. Attribute each diagnostic to that key
@@ -81,77 +92,68 @@ export function parsePhpstanJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const output: PhpstanOutput = JSON.parse(raw);
-		// A phpstan report is an object with `totals`, `files` or `errors`.
-		if (
-			typeof output !== "object" ||
-			output === null ||
-			Array.isArray(output) ||
-			(output.totals === undefined &&
-				output.files === undefined &&
-				output.errors === undefined)
-		)
-			return null;
-		const diagnostics: Diagnostic[] = [];
+	const output = sink.json(raw, PHPSTAN_REPORT);
+	// A phpstan report is an object with `totals`, `files` or `errors`.
+	if (
+		!output ||
+		(output.totals == null && output.files == null && output.errors == null)
+	)
+		return null;
+	const diagnostics: Diagnostic[] = [];
 
-		for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
-			const filePath =
-				file && file.trim()
-					? path.isAbsolute(file)
-						? file
-						: path.resolve(cwd, file)
-					: fallbackPath;
-			for (const err of fileErrors?.messages ?? []) {
-				diagnostics.push({
-					id: `phpstan:${err.line ?? 1}:${err.message.slice(0, 40)}`,
-					message: err.message,
-					filePath,
-					line: err.line ?? 1,
-					column: 1,
-					severity: "error",
-					semantic: "blocking",
-					tool: "phpstan",
-					rule: err.identifier || "phpstan",
-					fixable: false,
-				});
-			}
-		}
-
-		// #1937 round 2: the top-level `errors[]` array carries phpstan's
-		// FILE-INDEPENDENT findings — internal errors, and ignore patterns that
-		// matched nothing. A run can report `totals.errors: 1` with `files: {}`
-		// and exit 1, and reading only `files` turned that into zero
-		// diagnostics: the same defect class as the `errors`-vs-`messages` bug
-		// above, one level up. Pinned by
-		// tests/fixtures/runner-output/phpstan/top-level-errors.captured.json.
-		//
-		// These have no file or line, so they attach to the edited file at line
-		// 1. That is the honest placement: the reader needs to see them, and
-		// there is nowhere truer to put them.
-		for (const message of output.errors ?? []) {
-			if (typeof message !== "string" || !message.trim()) continue;
+	for (const [file, fileErrors] of Object.entries(output.files ?? {})) {
+		const filePath =
+			file && file.trim()
+				? path.isAbsolute(file)
+					? file
+					: path.resolve(cwd, file)
+				: fallbackPath;
+		for (const err of fileErrors.messages) {
 			diagnostics.push({
-				id: `phpstan:global:${message.slice(0, 40)}`,
-				message,
-				filePath: fallbackPath,
-				line: 1,
+				id: `phpstan:${err.line ?? 1}:${err.message.slice(0, 40)}`,
+				message: err.message,
+				filePath,
+				line: err.line ?? 1,
 				column: 1,
 				severity: "error",
 				semantic: "blocking",
 				tool: "phpstan",
-				rule: "phpstan/analysis",
+				rule: err.identifier || "phpstan",
 				fixable: false,
 			});
 		}
-
-		// An object with `totals`, `files` or `errors`: phpstan's report, empty.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
 	}
+
+	// #1937 round 2: the top-level `errors[]` array carries phpstan's
+	// FILE-INDEPENDENT findings — internal errors, and ignore patterns that
+	// matched nothing. A run can report `totals.errors: 1` with `files: {}`
+	// and exit 1, and reading only `files` turned that into zero
+	// diagnostics: the same defect class as the `errors`-vs-`messages` bug
+	// above, one level up. Pinned by
+	// tests/fixtures/runner-output/phpstan/top-level-errors.captured.json.
+	//
+	// These have no file or line, so they attach to the edited file at line
+	// 1. That is the honest placement: the reader needs to see them, and
+	// there is nowhere truer to put them.
+	for (const message of output.errors ?? []) {
+		diagnostics.push({
+			id: `phpstan:global:${message.slice(0, 40)}`,
+			message,
+			filePath: fallbackPath,
+			line: 1,
+			column: 1,
+			severity: "error",
+			semantic: "blocking",
+			tool: "phpstan",
+			rule: "phpstan/analysis",
+			fixable: false,
+		});
+	}
+
+	// An object with `totals`, `files` or `errors`: phpstan's report, empty.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 async function resolvePhpstan(cwd: string): Promise<LocalBinLookup | null> {
@@ -502,7 +504,7 @@ const phpstanRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"phpstan",
 			{ result, exitCodes: PHPSTAN_EXIT_CODES },
-			(out) => parsePhpstanJson(out, ctx.filePath, cwd),
+			(out, sink) => parsePhpstanJson(out, ctx.filePath, cwd, sink),
 			{ parseOutput: result.stdout ?? "" },
 		);
 		if (run.skipped) return run.skipped;

@@ -30,7 +30,7 @@ import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { parseValeOutput } from "../../../../clients/dispatch/runners/vale.js";
 import valeRunner from "../../../../clients/dispatch/runners/vale.js";
 import { setupTestEnvironment } from "../../test-utils.js";
-import { reportEntries } from "../../../support/runner-double.js";
+import { readEntries } from "../../../support/runner-double.js";
 
 // Process boundary only: `vale` is not on the CI image, so every spawn
 // (the availability probe and the run) answers a clean exit.
@@ -102,8 +102,8 @@ const REAL_ERROR_OUTPUT = JSON.stringify({
 describe("vale parseValeOutput (real binary shape, #1933 review F1)", () => {
 	it("parses a real warning-severity alert from the flat-map shape", () => {
 		const diagnostics =
-			reportEntries(
-				parseValeOutput(REAL_WARNING_SUGGESTION_OUTPUT, "AGENTS.md", "."),
+			readEntries(REAL_WARNING_SUGGESTION_OUTPUT, (o, s) =>
+				parseValeOutput(o, "AGENTS.md", ".", s),
 			) ?? [];
 
 		// Pre-fix: this was always [] -- `Data.Files` never existed on real
@@ -121,8 +121,8 @@ describe("vale parseValeOutput (real binary shape, #1933 review F1)", () => {
 
 	it("parses a real suggestion-severity alert and maps it to 'info'", () => {
 		const diagnostics =
-			reportEntries(
-				parseValeOutput(REAL_WARNING_SUGGESTION_OUTPUT, "AGENTS.md", "."),
+			readEntries(REAL_WARNING_SUGGESTION_OUTPUT, (o, s) =>
+				parseValeOutput(o, "AGENTS.md", ".", s),
 			) ?? [];
 
 		const claim = diagnostics.find((d) => d.rule === "Google.ExcessiveClaims");
@@ -133,7 +133,9 @@ describe("vale parseValeOutput (real binary shape, #1933 review F1)", () => {
 
 	it("parses a real error-severity alert and marks it blocking", () => {
 		const diagnostics =
-			reportEntries(parseValeOutput(REAL_ERROR_OUTPUT, "sample.md", ".")) ?? [];
+			readEntries(REAL_ERROR_OUTPUT, (o, s) =>
+				parseValeOutput(o, "sample.md", ".", s),
+			) ?? [];
 
 		// Pre-fix: this was also always [] -- the exact defect the reviewer
 		// flagged: a real vale run with real errors silently read as
@@ -147,13 +149,21 @@ describe("vale parseValeOutput (real binary shape, #1933 review F1)", () => {
 
 	// #5411: `null` is output that is not a vale report; `[]` is a report read.
 	it("tells an empty report from output that is not a report", () => {
-		expect(reportEntries(parseValeOutput("", "AGENTS.md", "."))).toBeNull();
-		expect(reportEntries(parseValeOutput("not json", "AGENTS.md", "."))).toBe(
-			null,
-		);
-		expect(reportEntries(parseValeOutput("[]", "AGENTS.md", "."))).toBe(null);
+		expect(
+			readEntries("", (o, s) => parseValeOutput(o, "AGENTS.md", ".", s)),
+		).toBeNull();
+		expect(
+			readEntries("not json", (o, s) =>
+				parseValeOutput(o, "AGENTS.md", ".", s),
+			),
+		).toBe(null);
+		expect(
+			readEntries("[]", (o, s) => parseValeOutput(o, "AGENTS.md", ".", s)),
+		).toBe(null);
 		// An empty flat map (vale ran, found nothing) is a real, valid shape.
-		expect(reportEntries(parseValeOutput("{}", "AGENTS.md", "."))).toEqual([]);
+		expect(
+			readEntries("{}", (o, s) => parseValeOutput(o, "AGENTS.md", ".", s)),
+		).toEqual([]);
 	});
 });
 
@@ -255,5 +265,69 @@ describe("vale target argument (#5556)", () => {
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+// #6250 r4 (PRRT_kwDORt8rec7E3HAN, on r3): vale 3.24.0 prints an alert whose
+// message is spaces unchanged. `Message: "text"` read that one alert as an
+// unreadable report, so the report lost both alerts; master kept both, because
+// it tested `!alert.Message`. Recurrence: an exit-0 alert whose text is blank
+// beside a real alert read as report-unreadable and dropped the real one.
+const WHITESPACE_BESIDE_NORMAL = JSON.stringify({
+	"AGENTS.md": [
+		{
+			Span: [3, 25],
+			Check: "Google.Headings",
+			Severity: "warning",
+			Message: "   ",
+			Line: 1,
+		},
+		{
+			Span: [36, 39],
+			Check: "Google.ExcessiveClaims",
+			Severity: "suggestion",
+			Message: "Avoid the unverifiable claim 'best'.",
+			Line: 129,
+		},
+	],
+});
+
+describe("vale: a message that is blank beside a normal alert (#6250 r4)", () => {
+	it("keeps both alerts when one message is whitespace-only", () => {
+		const diagnostics = readEntries(WHITESPACE_BESIDE_NORMAL, (o, s) =>
+			parseValeOutput(o, "AGENTS.md", ".", s),
+		);
+		expect(diagnostics).not.toBeNull();
+		expect(diagnostics?.map((d) => d.rule)).toEqual([
+			"Google.Headings",
+			"Google.ExcessiveClaims",
+		]);
+	});
+
+	// Guard for the r4 fix: an EMPTY message is still no message, so the report
+	// stays unreadable (the #6216 rule). A `string` kind would read it as a
+	// finding with empty text, and this cell reds.
+	it("keeps an empty message unreadable beside a normal alert", () => {
+		const raw = JSON.stringify({
+			"AGENTS.md": [
+				{
+					Span: [3, 25],
+					Check: "Google.Headings",
+					Severity: "warning",
+					Message: "",
+					Line: 1,
+				},
+				{
+					Span: [36, 39],
+					Check: "Google.ExcessiveClaims",
+					Severity: "suggestion",
+					Message: "Avoid it.",
+					Line: 129,
+				},
+			],
+		});
+		expect(
+			readEntries(raw, (o, s) => parseValeOutput(o, "AGENTS.md", ".", s)),
+		).toBeNull();
 	});
 });

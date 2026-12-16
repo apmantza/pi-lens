@@ -395,146 +395,61 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d83692fc4f46f8f9",
 		reason: PRE_RULE,
 	}, // :20
-	"clients/dispatch/runners/actionlint.ts": {
-		silent: 2,
-		sites: "a5df29ff87e4a21f",
-		reason: PRE_RULE,
-	}, // :89, :103
 	"clients/dispatch/runners/ast-grep-napi.ts": {
 		silent: 8,
 		sites: "8fd91cd049d57fdf",
 		reason: PRE_RULE,
 	}, // :730, :803, :1277, :1357, :1467, :1484, :1492, :1499
 	"clients/dispatch/runners/biome-check.ts": {
-		silent: 2,
-		sites: "683706ac2f1549dd",
+		silent: 1,
+		sites: "7ec58c31ffa69a8a",
 		reason: PRE_RULE,
-	}, // :150, :335
+	}, // :361
 	"clients/dispatch/runners/cpp-check.ts": {
 		silent: 1,
 		sites: "766eb517557cede4",
 		reason: PRE_RULE,
 	}, // :69
-	"clients/dispatch/runners/credo.ts": {
-		silent: 1,
-		sites: "79ae10883cb1a589",
-		reason: PRE_RULE,
-	}, // :87
 	"clients/dispatch/runners/cue-vet.ts": {
 		silent: 1,
 		sites: "7ec58c31ffa69a8a",
 		reason: PRE_RULE,
 	}, // :395
-	"clients/dispatch/runners/eslint.ts": {
-		silent: 1,
-		sites: "ac830631b9510425",
-		reason: PRE_RULE,
-	}, // :122
-	"clients/dispatch/runners/golangci-lint.ts": {
-		silent: 1,
-		sites: "904f5051c7464bf7",
-		reason: PRE_RULE,
-	}, // :156
-	"clients/dispatch/runners/hadolint.ts": {
-		silent: 1,
-		sites: "3ab91ad507852e0b",
-		reason: PRE_RULE,
-	}, // :70
 	"clients/dispatch/runners/helm-render.ts": {
-		silent: 6,
-		sites: "46cdf3c5d374f9f6",
+		silent: 5,
+		sites: "d59f6a1c0dd381d9",
 		reason: PRE_RULE,
-	}, // :176, :226, :240, :449, :621, :677
-	"clients/dispatch/runners/ktlint.ts": {
-		silent: 2,
-		sites: "92c55bfedc6cd800",
-		reason: PRE_RULE,
-	}, // :68, :129
+	}, // :176, :248, :262, :711, :767
 	"clients/dispatch/runners/lsp.ts": {
 		silent: 2,
 		sites: "391f3eb189232b0e",
 		reason: PRE_RULE,
 	}, // :302, :486
 	"clients/dispatch/runners/oxlint.ts": {
-		silent: 2,
-		sites: "29484c17f7214fa4",
-		reason: PRE_RULE,
-	}, // :402, :495
-	"clients/dispatch/runners/phpstan.ts": {
 		silent: 1,
-		sites: "f07ff4eb06e8132e",
+		sites: "1af742bf2f3dfef6",
 		reason: PRE_RULE,
-	}, // :147
+	}, // :393
 	"clients/dispatch/runners/psscriptanalyzer.ts": {
-		silent: 2,
-		sites: "ac2f670eca9c62b0",
-		reason: PRE_RULE,
-	}, // :309, :522
-	"clients/dispatch/runners/rubocop.ts": {
 		silent: 1,
-		sites: "ddc55a9a099ec33d",
+		sites: "1d9a24ddc4b286ef",
 		reason: PRE_RULE,
-	}, // :100
-	"clients/dispatch/runners/ruff.ts": {
-		silent: 1,
-		sites: "255e59844cb3e4b1",
-		reason: PRE_RULE,
-	}, // :77
-	"clients/dispatch/runners/rust-clippy.ts": {
-		silent: 2,
-		sites: "f74c924dbb6c8094",
-		reason: PRE_RULE,
-	}, // :169, :374
-	"clients/dispatch/runners/shellcheck.ts": {
-		silent: 1,
-		sites: "d61834fd841e30dd",
-		reason: PRE_RULE,
-	}, // :146
-	"clients/dispatch/runners/spellcheck.ts": {
-		silent: 1,
-		sites: "43fff604c5462f21",
-		reason: PRE_RULE,
-	}, // :109
+	}, // :625
 	"clients/dispatch/runners/spotbugs.ts": {
 		silent: 4,
 		sites: "bec7217f87913f67",
 		reason: PRE_RULE,
 	}, // :64, :76, :274, :300
-	"clients/dispatch/runners/sqlfluff.ts": {
-		silent: 1,
-		sites: "1baeb9ab310e782f",
-		reason: PRE_RULE,
-	}, // :151
-	"clients/dispatch/runners/stylelint.ts": {
-		silent: 1,
-		sites: "54832ebd28c7fe50",
-		reason: PRE_RULE,
-	}, // :152
-	"clients/dispatch/runners/swiftlint.ts": {
-		silent: 1,
-		sites: "f825b1f3cefbc909",
-		reason: PRE_RULE,
-	}, // :161; now `return null` (#5411): the unreadable verdict is finishParsedRun's.
-	"clients/dispatch/runners/terragrunt.ts": {
-		silent: 1,
-		sites: "ba3c1eaa22c636d4",
-		reason: PRE_RULE,
-	}, // :77
-	"clients/dispatch/runners/tflint.ts": {
-		silent: 1,
-		sites: "d17d8dd961771f48",
-		reason: PRE_RULE,
-	}, // :87
 	"clients/dispatch/runners/tree-sitter.ts": {
 		silent: 3,
 		sites: "99292046b77db9b0",
 		reason: PRE_RULE,
 	}, // :74, :627, :717
 	"clients/dispatch/runners/trivy-config.ts": {
-		silent: 2,
-		sites: "30db6ca3428871e5",
+		silent: 1,
+		sites: "7ec58c31ffa69a8a",
 		reason: PRE_RULE,
-	}, // :121, :217
+	}, // :236
 	"clients/dispatch/runners/utils.ts": {
 		silent: 1,
 		sites: "f4171a74b7f7d5f4",
@@ -550,11 +465,6 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "b6b2d5e26c2dcaf0",
 		reason: PRE_RULE,
 	}, // :416, :464, :588, :627, :841, :1518, :1880
-	"clients/dispatch/runners/vale.ts": {
-		silent: 1,
-		sites: "c21e0be686c8f997",
-		reason: PRE_RULE,
-	}, // :125; now `return null` (#5411): the unreadable verdict is finishParsedRun's.
 	"clients/dispatch/runners/yaml-rule-parser.ts": {
 		silent: 5,
 		sites: "e2430659b97fd8d8",
@@ -1469,7 +1379,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 // in `probe-home-state.ts` and `canonicalDirectory`'s in `git-identity.ts`.
 // 1163 -> 1162 (#5410 D2): `detectRunner`'s `which pytest` spawn and its
 // handler became a PATH walk that does not throw.
-const PINNED_TOTAL = 1138;
+// 1138 -> 1112 (#6216): the report owner reads each report, so 21 handlers
+// that guarded a bare `JSON.parse` are gone and 5 more rows shrank by one.
+const PINNED_TOTAL = 1112;
 
 interface Census {
 	byFile: Map<string, CatchSite[]>;
