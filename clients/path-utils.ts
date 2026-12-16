@@ -1349,7 +1349,7 @@ export function homeRelativePath(
 ): string {
 	if (filePath.length === 0) return filePath;
 	const candidate = toPosix(filePath);
-	const home = toPosix(homeDir).replace(/\/+$/, "");
+	const home = toPosix(homeDir).replace(/(?<!\/)\/+$/, "");
 	if (home.length === 0) return filePath;
 	// Windows paths are case-insensitive, so the COMPARISON folds case there
 	// while the returned tail keeps the caller's own casing.

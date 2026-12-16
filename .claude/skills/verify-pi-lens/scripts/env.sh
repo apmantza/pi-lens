@@ -10,7 +10,7 @@
 # (survives cleanup), plus HOME, PI_LENS_HOME, PILENS_DATA_DIR and the XDG and
 # uv cache dirs pinned inside RUN.
 
-if [ -z "${TMPDIR:-}" ]; then
+if [[ -z "${TMPDIR:-}" ]]; then
 	echo "verify-pi-lens: TMPDIR is unset; export the lane TMPDIR first" >&2
 	return 1 2>/dev/null || exit 1
 fi
