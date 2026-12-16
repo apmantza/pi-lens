@@ -47,8 +47,8 @@ const RUBOCOP_REPORT = {
 						list: {
 							fields: {
 								severity: "string",
-								message: "text",
-								cop_name: "text",
+								message: "string",
+								cop_name: "string",
 								correctable: { optional: "boolean" },
 								location: { fields: { line: "number", column: "number" } },
 							},

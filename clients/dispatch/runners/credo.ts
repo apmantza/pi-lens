@@ -46,8 +46,8 @@ const CREDO_REPORT = {
 		issues: {
 			list: {
 				fields: {
-					check: "text",
-					message: "text",
+					check: "string",
+					message: "string",
 					line_no: "number",
 					priority: "number",
 					filename: { optional: "string" },

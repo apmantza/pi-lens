@@ -33,8 +33,8 @@ const TFLINT_REPORT = {
 			optional: {
 				list: {
 					fields: {
-						rule: { fields: { name: "text", severity: "string" } },
-						message: "text",
+						rule: { fields: { name: "string", severity: "string" } },
+						message: "string",
 						range: {
 							fields: {
 								filename: { optional: "string" },
@@ -45,7 +45,7 @@ const TFLINT_REPORT = {
 				},
 			},
 		},
-		errors: { optional: { list: { fields: { message: "text" } } } },
+		errors: { optional: { list: { fields: { message: "string" } } } },
 	},
 } as const satisfies ReportShape;
 

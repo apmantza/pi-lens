@@ -61,7 +61,7 @@ const PHPSTAN_FILE = {
 		messages: {
 			list: {
 				fields: {
-					message: "text",
+					message: "string",
 					line: { optional: "number" },
 					identifier: { optional: "string" },
 				},

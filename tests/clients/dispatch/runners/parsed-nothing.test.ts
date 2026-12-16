@@ -1030,6 +1030,7 @@ describe("readReport and readReportLines (#6205)", () => {
 			list: {
 				fields: {
 					message: "text",
+					note: "string",
 					line: "line",
 					column: { optional: "number" },
 					fix: { nullable: "string" },
@@ -1038,7 +1039,7 @@ describe("readReport and readReportLines (#6205)", () => {
 				},
 			},
 		} as const;
-		const GOOD = { message: "m", line: 1, fix: null };
+		const GOOD = { message: "m", note: "n", line: 1, fix: null };
 
 		/** What the owner reads when the parser answers EMPTY_REPORT on a null read. */
 		async function readAs(raw: string) {
@@ -1064,14 +1065,16 @@ describe("readReport and readReportLines (#6205)", () => {
 		);
 
 		it.each([
-			["no message", { line: 1, fix: null }],
+			["no message", { note: "n", line: 1, fix: null }],
+			["no note", { message: "m", line: 1, fix: null }],
+			["a note that is no string", { ...GOOD, note: 3 }],
 			["a blank message", { ...GOOD, message: "  " }],
 			["a message that is no string", { ...GOOD, message: 3 }],
 			["line 0", { ...GOOD, line: 0 }],
 			["a fractional line", { ...GOOD, line: 1.5 }],
 			["a line that is a string", { ...GOOD, line: "1" }],
 			["a column that is a string", { ...GOOD, column: "1" }],
-			["no nullable field at all", { message: "m", line: 1 }],
+			["no nullable field at all", { message: "m", note: "n", line: 1 }],
 			["a map value of the wrong kind", { ...GOOD, tags: { a: "yes" } }],
 			["a record that is null", null],
 			["a record that is a list", [GOOD]],
@@ -1086,6 +1089,9 @@ describe("readReport and readReportLines (#6205)", () => {
 
 		it.each([
 			["only its required fields", GOOD],
+			// `string` passes a blank value through, as the tools' own parsers did
+			// before the owner (#6250 F2); `text` refuses it above.
+			["a blank string field", { ...GOOD, note: " " }],
 			["optional fields absent or null", { ...GOOD, column: null }],
 			["a nullable field set", { ...GOOD, fix: "x", column: 2 }],
 			["a map of its kind", { ...GOOD, tags: { a: true } }],

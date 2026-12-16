@@ -47,8 +47,8 @@ const KTLINT_FILE = {
 				fields: {
 					line: "number",
 					column: "number",
-					message: "text",
-					rule: "text",
+					message: "string",
+					rule: "string",
 				},
 			},
 		},

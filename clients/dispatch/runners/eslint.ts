@@ -84,7 +84,7 @@ const ESLINT_REPORT = {
 			messages: {
 				list: {
 					fields: {
-						message: "text",
+						message: "string",
 						severity: "number",
 						ruleId: { optional: "string" },
 						line: { optional: "number" },

@@ -791,6 +791,239 @@ describe.skipIf(POSIX_ONLY)(
 	},
 );
 
+// #6250 r1 F2: master passed these tools' message and rule text through, blank
+// or not. A parser that required it non-blank read a real report holding one
+// whitespace message as unreadable and dropped every finding beside it (real
+// eslint 9.39.5 with a custom rule reporting " ": two warnings on master,
+// report-unreadable with none on the head under review).
+describe.skipIf(POSIX_ONLY)(
+	"a finding whose text is blank still reads as a finding (#6250 F2)",
+	() => {
+		const json = (value: unknown) => JSON.stringify(value);
+		interface Cell {
+			label: string;
+			runner: string;
+			tool: string;
+			file: string;
+			body: (abs: string) => string;
+			project?: Record<string, string>;
+		}
+		const CELLS: Cell[] = [
+			{
+				label: "eslint: a blank message beside a real no-unused-vars",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				body: (abs) =>
+					json([
+						{
+							filePath: abs,
+							messages: [
+								{
+									ruleId: "local/blank",
+									severity: 1,
+									message: " ",
+									line: 1,
+									column: 1,
+								},
+								{
+									ruleId: "no-unused-vars",
+									severity: 1,
+									message: "'unused' is assigned a value but never used.",
+									line: 1,
+									column: 7,
+								},
+							],
+						},
+					]),
+				project: {
+					"package.json": '{"type":"module"}\n',
+					"eslint.config.js": "export default [];\n",
+				},
+			},
+			{
+				label: "stylelint: a blank text",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: (abs) =>
+					json([
+						{
+							source: abs,
+							warnings: [
+								{
+									line: 1,
+									column: 1,
+									severity: "warning",
+									rule: "custom/blank",
+									text: " ",
+								},
+							],
+						},
+					]),
+			},
+			{
+				label: "ktlint: a blank message",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: (abs) =>
+					json([
+						{
+							file: abs,
+							errors: [{ line: 1, column: 1, message: " ", rule: "custom" }],
+						},
+					]),
+			},
+			{
+				label: "credo: a blank message",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () =>
+					json({
+						issues: [
+							{
+								check: "Credo.Check.Custom",
+								message: " ",
+								line_no: 1,
+								priority: 1,
+							},
+						],
+					}),
+				project: {
+					"mix.exs": "defmodule A.MixProject do\nend\n",
+					".credo.exs": "%{}\n",
+				},
+			},
+			{
+				label: "rubocop: a blank message",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) =>
+					json({
+						files: [
+							{
+								path: abs,
+								offenses: [
+									{
+										severity: "warning",
+										message: " ",
+										cop_name: "Custom/Blank",
+										location: { line: 1, column: 1 },
+									},
+								],
+							},
+						],
+					}),
+			},
+			{
+				label: "phpstan: a blank message",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: (abs) =>
+					json({
+						files: {
+							[abs]: { errors: 1, messages: [{ message: " ", line: 1 }] },
+						},
+						errors: [],
+					}),
+				project: { "phpstan.neon": "parameters:\n  level: 1\n" },
+			},
+			{
+				label: "biome: a blank message",
+				runner: "biome-check-json",
+				tool: "biome",
+				file: "a.ts",
+				body: (abs) =>
+					json({
+						diagnostics: [
+							{
+								severity: "warning",
+								category: "lint/custom",
+								message: " ",
+								location: {
+									path: abs,
+									start: { line: 1, column: 1 },
+								},
+							},
+						],
+					}),
+				project: { "biome.json": "{}" },
+			},
+			{
+				label: "hadolint: a blank message",
+				runner: "hadolint",
+				tool: "hadolint",
+				file: "Dockerfile",
+				body: () =>
+					json([
+						{
+							code: "DL3000",
+							message: " ",
+							line: 1,
+							level: "warning",
+							column: 1,
+							file: "Dockerfile",
+						},
+					]),
+			},
+			{
+				label: "golangci-lint: a blank Text",
+				runner: "golangci-lint",
+				tool: "golangci-lint",
+				file: "a.go",
+				body: (abs) =>
+					json({
+						Issues: [
+							{
+								FromLinter: "custom",
+								Text: " ",
+								Pos: { Filename: abs, Line: 1, Column: 1 },
+							},
+						],
+					}),
+				project: {
+					"go.mod": "module demo\n\ngo 1.21\n",
+					".golangci.yml": 'version: "2"\n',
+				},
+			},
+			{
+				label: "tflint: a blank message",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () =>
+					json({
+						issues: [
+							{
+								rule: { name: "custom_rule", severity: "warning" },
+								message: " ",
+								range: { start: { line: 1, column: 1 } },
+							},
+						],
+						errors: [],
+					}),
+			},
+		];
+
+		it.each(CELLS)("$label", async (cell) => {
+			const abs = path.join(env.tmpDir, cell.file);
+			plantShim(cell.tool, cell.body(abs));
+			const { outcome, inconclusive } = await dispatchRunner(
+				cell.runner,
+				cell.file,
+				"x\n",
+				cell.project,
+			);
+			expect(verdictOf(outcome, inconclusive, cell.runner)).toBe("findings");
+			expect(outcome?.skipFault).toBeUndefined();
+		});
+	},
+);
+
 // #6205 r3 F35: golangci-lint prints `Issues` as null or an array; any other
 // value is no report of it, not a clean file.
 describe.skipIf(POSIX_ONLY)(

@@ -345,9 +345,11 @@ export interface OtherFileFinding {
 }
 
 /**
- * The kind of one field a tool prints (#6216): `text` is a non-blank string,
- * `number` a finite one, `line` a positive integer, `unknown` any value that is
- * present.
+ * The kind of one field a tool prints (#6216): `string` is any string, blank
+ * included, and `text` a non-blank one: a field the tool's parser passed
+ * through blank is `string`, so one blank message never makes a real report
+ * unreadable (#6250 F2). `number` is a finite number, `line` a positive
+ * integer, `unknown` any value that is present.
  */
 type FieldKind = "string" | "text" | "number" | "line" | "boolean" | "unknown";
 

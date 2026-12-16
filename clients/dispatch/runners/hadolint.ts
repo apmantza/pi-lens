@@ -27,8 +27,8 @@ import { hasEntries, semanticFor } from "../types.js";
 const HADOLINT_REPORT = {
 	list: {
 		fields: {
-			code: "text",
-			message: "text",
+			code: "string",
+			message: "string",
 			line: "number",
 			level: "string",
 			column: { optional: "number" },

@@ -53,7 +53,7 @@ const BIOME_REPORT = {
 				fields: {
 					severity: "string",
 					category: { optional: "string" },
-					message: "text",
+					message: "string",
 					location: {
 						fields: {
 							path: { optional: "string" },

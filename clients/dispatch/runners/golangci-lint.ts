@@ -71,8 +71,8 @@ const GOLANGCI_REPORT = {
 			nullable: {
 				list: {
 					fields: {
-						FromLinter: "text",
-						Text: "text",
+						FromLinter: "string",
+						Text: "string",
 						Severity: { optional: "string" },
 						Pos: {
 							fields: { Filename: "string", Line: "number", Column: "number" },
