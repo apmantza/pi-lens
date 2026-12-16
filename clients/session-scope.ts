@@ -63,12 +63,14 @@ export interface LineageHandle extends GenerationHandle {
  */
 export function sessionFencedFixedThisTurn(
 	set: PathSetLike,
-	handle: Pick<GenerationHandle, "guardedWrite">,
+	handle: Pick<LineageHandle, "guardedWrite" | "scopeId">,
 ): PathSetLike {
 	const fixedThisTurn: PathSetLike = {
 		...set,
+		// #6226: the mark names the scope that made it, so this scope's own turn
+		// end clears it and a concurrent session's turn end leaves it alone.
 		add: (fixedPath) => {
-			handle.guardedWrite(fixedPath, () => set.add(fixedPath));
+			handle.guardedWrite(fixedPath, () => set.add(fixedPath, handle.scopeId));
 			return fixedThisTurn;
 		},
 	};

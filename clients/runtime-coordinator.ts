@@ -184,11 +184,25 @@ function recordViewIncomplete(
 
 export type DeferredMutationKind = "autofix" | "format";
 
+/**
+ * Owner recorded for a fixed-this-turn mark whose caller held no session scope
+ * (the MCP route and harnesses). Scope tickets start above 0, so an unscoped
+ * mark is dropped only by an unscoped — process-wide — clear.
+ */
+const UNSCOPED_FIXED_MARK = 0;
+
+/**
+ * A per-turn path set. `add` may name the OWNER of the mark — the session scope
+ * ticket that made it — and `clear(owner)` then drops only that owner's marks,
+ * so a turn end clears its own session's marks and never a concurrent
+ * session's (#6226). `clear()` with no owner still drops every mark, which is
+ * what a session reset means.
+ */
 export interface PathSetLike {
-	add(value: string): PathSetLike;
+	add(value: string, owner?: number): PathSetLike;
 	has(value: string): boolean;
 	delete(value: string): boolean;
-	clear(): void;
+	clear(owner?: number): void;
 }
 
 export interface DeferredMutationRecord {
@@ -663,7 +677,17 @@ export class RuntimeCoordinator {
 		string,
 		ComplexityBaseline
 	>(MAX_BASELINE_FILES);
-	private readonly _fixedThisTurn = new PathKeyedMap<true>(normalizeMapKey);
+	/**
+	 * Path → the session scope ticket that marked it fixed this turn, or
+	 * {@link UNSCOPED_FIXED_MARK} when the caller held no scope.
+	 *
+	 * #6226: one coordinator serves concurrent secondary sessions, so this set
+	 * is process-wide, but the CLEAR is per session. Before the owner was
+	 * recorded, a secondary's turn end emptied the set and the primary's next
+	 * edit of the same file re-ran the immediate autofix it had already run
+	 * (`pipeline.ts` skips a fixer on `fixedThisTurn.has`).
+	 */
+	private readonly _fixedThisTurn = new PathKeyedMap<number>(normalizeMapKey);
 	private readonly _writtenThisTurn = new PathKeyedMap<true>(normalizeMapKey);
 	private readonly _autofixDemotedThisTurn = new PathKeyedMap<true>(
 		normalizeMapKey,
@@ -3260,13 +3284,25 @@ export class RuntimeCoordinator {
 		// instead of re-entering this getter and allocating a new one per call
 		// (sonar S7725).
 		const facade: PathSetLike = {
-			add: (filePath) => {
-				this._fixedThisTurn.set(filePath, true);
+			add: (filePath, owner) => {
+				this._fixedThisTurn.set(filePath, owner ?? UNSCOPED_FIXED_MARK);
 				return facade;
 			},
 			has: (filePath) => this._fixedThisTurn.has(filePath),
 			delete: (filePath) => this._fixedThisTurn.delete(filePath),
-			clear: () => this._fixedThisTurn.clear(),
+			// #6226: a scoped clear drops only the marks that scope made; the
+			// unscoped clear (a session reset) still drops every mark.
+			clear: (owner) => {
+				if (owner === undefined) {
+					this._fixedThisTurn.clear();
+					return;
+				}
+				const owned: string[] = [];
+				for (const [filePath, markOwner] of this._fixedThisTurn) {
+					if (markOwner === owner) owned.push(filePath);
+				}
+				for (const filePath of owned) this._fixedThisTurn.delete(filePath);
+			},
 		};
 		return facade;
 	}

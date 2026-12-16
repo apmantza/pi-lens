@@ -1332,6 +1332,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		depChecker,
 		testRunnerClient,
 		sessionId,
+		sessionScope,
 		host = "pi",
 		owner,
 		resetLSPService,
@@ -1619,7 +1620,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// The forced turn_end drops the worklist too, so it settles it first.
 		settleWorklistWrites(Date.now());
 		clearOwnedTurnState();
-		runtime.fixedThisTurn.clear();
+		runtime.fixedThisTurn.clear(sessionScope?.scopeId);
 		resetFormatService();
 		return;
 	}
@@ -7325,7 +7326,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			}
 			settleHolds(true);
 			clearOwnedTurnState();
-			runtime.fixedThisTurn.clear();
+			runtime.fixedThisTurn.clear(sessionScope?.scopeId);
 			logTurnEndRow("duplicate");
 			resetFormatService();
 			return;
@@ -7591,7 +7592,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 
-	runtime.fixedThisTurn.clear();
+	// #6226: the marks this turn's own fixers made. A concurrent session's turn
+	// end used to drop them here, and the next edit of the same file then ran a
+	// second immediate autofix.
+	runtime.fixedThisTurn.clear(sessionScope?.scopeId);
 	// #3613: only this turn's session's records; a concurrent session drains
 	// its own at its own turn end.
 	runtime.clearActionableWarnings(sessionId);
