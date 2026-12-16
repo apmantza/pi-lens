@@ -1,0 +1,316 @@
+// flake-shape: none — `collectFacts` runs against an injected spawn double, the
+// real process boundary, and writes only under a private temp dir.
+/**
+ * #6239 — the post-publish check's decisions.
+ *
+ * Recurrence: a published artifact that does not load. 4.6.2 published while a
+ * `git:` install of it failed under Bun and pnpm (#6193), and the registry's
+ * package was first installed by the next nightly. `judge` is the verdict: it
+ * admits the one known-good form of each outcome and refuses everything else,
+ * so a missing fact, a lookalike version and a pi that loaded nothing all read
+ * FAIL. `collectFacts` is held to the commands a user's `pi install` runs.
+ */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
+import {
+	collectFacts,
+	judge,
+	listsPublishedSpec,
+	main,
+	POST_PUBLISH_PMS,
+	PUBLISHED_VERSION,
+} from "../../scripts/post-publish-check.mjs";
+import { RPC_LOAD_CHECK } from "../../scripts/git-install-smoke.mjs";
+
+const VERSION = "4.6.3";
+const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+const cleanFacts = () => ({
+	install: ok("Installed npm:pi-lens@4.6.3\n"),
+	list: ok(
+		`User packages:\n  npm:pi-lens@${VERSION}\n    /home/x/.pi/agent/npm/node_modules/pi-lens\n`,
+	),
+	installedVersion: VERSION,
+	piLoad: ok("pi-exit: running\nPASS: pi-lens loaded\n"),
+});
+const verdict = (facts: unknown) =>
+	Object.fromEntries(judge(VERSION, facts).map((o) => [o.name, o.ok]));
+
+describe("post-publish-check judge (#6239)", () => {
+	it("passes every outcome for a clean install that loads", () => {
+		expect(verdict(cleanFacts())).toEqual({
+			install: true,
+			registered: true,
+			version: true,
+			"pi-loads": true,
+		});
+	});
+
+	// The planted load failure: the install exits 0 and the package is the
+	// published version, but pi cannot load it. This is the case the job is for.
+	it("fails pi-loads, and only it, when pi cannot load a package that installed", () => {
+		const facts = {
+			...cleanFacts(),
+			piLoad: {
+				status: 1,
+				stdout: "pi-exit: code=1 signal=null\n",
+				stderr: "Failed to load extension: Cannot find module 'x'",
+			},
+		};
+		expect(verdict(facts)).toEqual({
+			install: true,
+			registered: true,
+			version: true,
+			"pi-loads": false,
+		});
+		const detail = judge(VERSION, facts).find(
+			(o) => o.name === "pi-loads",
+		)?.detail;
+		expect(detail).toContain("Cannot find module 'x'");
+	});
+
+	it("fails every outcome that was not reached, never passes one", () => {
+		expect(verdict({})).toEqual({
+			install: false,
+			registered: false,
+			version: false,
+			"pi-loads": false,
+		});
+		for (const [missing, outcome] of [
+			["list", "registered"],
+			["installedVersion", "version"],
+			["piLoad", "pi-loads"],
+		] as const) {
+			const facts: Record<string, unknown> = { ...cleanFacts() };
+			delete facts[missing];
+			expect(verdict(facts)[outcome]).toBe(false);
+		}
+	});
+
+	it("fails an install that did not run or exited non-zero", () => {
+		expect(
+			verdict({ ...cleanFacts(), install: { status: 1, stderr: "boom" } })
+				.install,
+		).toBe(false);
+		expect(
+			verdict({ ...cleanFacts(), install: { error: new Error("ENOENT") } })
+				.install,
+		).toBe(false);
+	});
+
+	it("fails an installed manifest whose version is not the published one", () => {
+		// A cached older package would satisfy `pi list` and load, and prove
+		// nothing about what this release published.
+		for (const installedVersion of ["4.6.2", "4.6.30", "", undefined]) {
+			expect(verdict({ ...cleanFacts(), installedVersion }).version).toBe(
+				false,
+			);
+		}
+	});
+
+	it("admits only the exact spec on a line of its own in `pi list`", () => {
+		const list = (stdout: string) => ({ status: 0, stdout, stderr: "" });
+		for (const stdout of [
+			"npm:pi-lens@4.6.30\n",
+			"npm:pi-lens@4.6.3-beta.1\n",
+			"npm:pi-lens@4.6.2\n",
+			"  git:github.com/apmantza/pi-lens@4.6.3\n",
+			"my npm:pi-lens@4.6.3 note\n",
+			"",
+		]) {
+			expect(verdict({ ...cleanFacts(), list: list(stdout) }).registered).toBe(
+				false,
+			);
+		}
+		expect(
+			verdict({
+				...cleanFacts(),
+				list: { status: 1, stdout: "npm:pi-lens@4.6.3" },
+			}).registered,
+		).toBe(false);
+		expect(listsPublishedSpec("  npm:pi-lens@4.6.3  \n", "4.6.3")).toBe(true);
+	});
+
+	it("treats a pi load that spawned nothing as a failure", () => {
+		expect(
+			verdict({ ...cleanFacts(), piLoad: { error: new Error("spawn pi") } })[
+				"pi-loads"
+			],
+		).toBe(false);
+	});
+});
+
+describe("post-publish-check usage (#6239)", () => {
+	it("lists the three package managers pi's installer supports", () => {
+		expect([...POST_PUBLISH_PMS]).toEqual(["npm", "pnpm", "bun"]);
+	});
+
+	// Recurrence (#6209 verify r2, F15): a manager list kept in two places drifts
+	// until a cell is silently missing. The script's list is the one pi supports;
+	// the workflow's matrix must run every entry of it.
+	it("is run by the release workflow under every one of them", () => {
+		const workflow = yaml.load(
+			fs.readFileSync(
+				path.resolve(
+					import.meta.dirname,
+					"../../.github/workflows/release.yml",
+				),
+				"utf8",
+			),
+		) as {
+			jobs: Record<string, { strategy?: { matrix?: { pm?: string[] } } }>;
+		};
+		expect(workflow.jobs["post-publish"].strategy?.matrix?.pm).toEqual([
+			...POST_PUBLISH_PMS,
+		]);
+	});
+
+	it.each([
+		["a range", "^4.6.0"],
+		["a dist-tag", "latest"],
+		["a path", "../4.6.3"],
+		["a shell word", "4.6.3;id"],
+		["a spec", "npm:pi-lens@4.6.3"],
+		["the empty string", ""],
+	])("refuses %s as the version", (_name, version) => {
+		expect(PUBLISHED_VERSION.test(version)).toBe(false);
+	});
+
+	it("accepts x.y.z and a prerelease", () => {
+		expect(PUBLISHED_VERSION.test("4.6.3")).toBe(true);
+		expect(PUBLISHED_VERSION.test("4.7.0-rc.1")).toBe(true);
+	});
+
+	it("exits 2, running nothing, for a manager or version it does not list", () => {
+		const errors: unknown[] = [];
+		const original = console.error;
+		console.error = (...a: unknown[]) => void errors.push(a);
+		try {
+			const base = ["--version", VERSION, "--pi", "pi", "--work", "/w"];
+			expect(main(["--pm", "yarn", ...base])).toBe(2);
+			expect(
+				main([
+					"--pm",
+					"npm",
+					"--version",
+					"latest",
+					"--pi",
+					"pi",
+					"--work",
+					"/w",
+				]),
+			).toBe(2);
+			expect(main(["--pm", "npm", "--version", VERSION, "--pi", "pi"])).toBe(2);
+			expect(main(["--pm"])).toBe(2);
+		} finally {
+			console.error = original;
+		}
+		expect(errors).toHaveLength(4);
+	});
+});
+
+describe("post-publish-check collectFacts (#6239)", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const d of dirs.splice(0))
+			fs.rmSync(d, { recursive: true, force: true });
+	});
+	const scratch = () => {
+		const d = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-post-publish-"));
+		dirs.push(d);
+		return d;
+	};
+	type Call = { command: string; args: string[]; env?: Record<string, string> };
+
+	function drive(pm: "npm" | "pnpm" | "bun", failAt?: "install" | "load") {
+		const work = scratch();
+		const calls: Call[] = [];
+		const agentDir = path.join(work, "home", ".pi", "agent");
+		const facts = collectFacts({
+			pm,
+			version: VERSION,
+			pi: "/tools/pi",
+			work,
+			run: (command, args, options) => {
+				calls.push({ command, args, env: options?.env });
+				if (command === "/tools/pi" && args[0] === "install") {
+					if (failAt === "install") return { status: 1, stderr: "ETARGET" };
+					// What pi's installer leaves behind.
+					const dir = path.join(agentDir, "npm", "node_modules", "pi-lens");
+					fs.mkdirSync(dir, { recursive: true });
+					fs.writeFileSync(
+						path.join(dir, "package.json"),
+						JSON.stringify({ name: "pi-lens", version: VERSION }),
+					);
+					return ok("Installed\n");
+				}
+				if (command === "/tools/pi" && args[0] === "list")
+					return ok(`  npm:pi-lens@${VERSION}\n`);
+				if (args[0] === RPC_LOAD_CHECK)
+					return failAt === "load"
+						? { status: 1, stdout: "pi-exit: code=1 signal=null\n", stderr: "" }
+						: ok("PASS\n");
+				return ok();
+			},
+		});
+		return { facts, calls, agentDir };
+	}
+
+	it.each(["npm", "pnpm", "bun"] as const)(
+		"drives pi's own installer with npmCommand=%s, never the manager directly",
+		(pm) => {
+			const { facts, calls, agentDir } = drive(pm);
+			expect(
+				JSON.parse(
+					fs.readFileSync(path.join(agentDir, "settings.json"), "utf8"),
+				).npmCommand,
+			).toEqual([pm]);
+			const install = calls.find((c) => c.args[0] === "install");
+			expect(install).toMatchObject({
+				command: "/tools/pi",
+				args: ["install", `npm:pi-lens@${VERSION}`],
+			});
+			// No call runs the package manager itself: pi's installer does.
+			expect(calls.some((c) => c.command === pm)).toBe(false);
+			expect(verdict(facts)).toEqual({
+				install: true,
+				registered: true,
+				version: true,
+				"pi-loads": true,
+			});
+		},
+	);
+
+	it("pins one scratch home and agent dir for pi and the load check alike", () => {
+		const { calls, agentDir } = drive("npm");
+		const work = path.dirname(path.dirname(path.dirname(agentDir)));
+		const piCalls = calls.filter(
+			(c) => c.command === "/tools/pi" || c.args[0] === RPC_LOAD_CHECK,
+		);
+		expect(piCalls.length).toBe(3);
+		for (const c of piCalls) {
+			expect(c.env?.HOME).toBe(path.join(work, "home"));
+			expect(c.env?.PI_LENS_HOME).toBe(path.join(work, "home"));
+			expect(c.env?.PI_CODING_AGENT_DIR).toBe(agentDir);
+		}
+	});
+
+	it("stops after a failed install: the probes never run and every outcome fails", () => {
+		const { facts, calls } = drive("npm", "install");
+		expect(calls.some((c) => c.args[0] === "list")).toBe(false);
+		expect(calls.some((c) => c.args[0] === RPC_LOAD_CHECK)).toBe(false);
+		expect(Object.values(verdict(facts))).toEqual([false, false, false, false]);
+	});
+
+	it("reports a planted load failure as the pi-loads outcome", () => {
+		const { facts } = drive("bun", "load");
+		expect(verdict(facts)).toEqual({
+			install: true,
+			registered: true,
+			version: true,
+			"pi-loads": false,
+		});
+	});
+});

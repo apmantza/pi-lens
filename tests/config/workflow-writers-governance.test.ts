@@ -176,6 +176,7 @@ const SCRIPT_WRITERS: Record<string, string> = {
 	"scripts/lib/drift-issue.mjs": "gh issue create/edit/comment/close",
 	"scripts/notify-clean-signal-drift.mjs": "tracking issue",
 	"scripts/notify-install-smoke-drift.mjs": "tracking issue",
+	"scripts/notify-post-publish.mjs": "tracking issue",
 	"scripts/notify-tool-smoke-red.mjs": "gh issue create/edit/close",
 	"scripts/prune-actions-cache.mjs": "gh cache delete (--apply only)",
 	"scripts/upsert-tracking-issue.mjs": "tracking issue",
@@ -461,7 +462,8 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/compat-smoke.yml": 1,
 	".github/workflows/strict-install.yml": 1,
 	".github/workflows/labels.yml": 1,
-	".github/workflows/release.yml": 4,
+	// #6239: +1, the p1 tracking-issue writer `post-publish-notify`.
+	".github/workflows/release.yml": 5,
 	// #6193: each calls the read-only install-cells.yml (registered above).
 	".github/workflows/install-smoke.yml": 1,
 	".github/workflows/shuffle-census-nightly.yml": 1,
@@ -484,6 +486,7 @@ const WRITE_SCOPED_JOBS: Record<string, string> = {
 	".github/workflows/compat-smoke.yml:compat-smoke-alert": "issues",
 	".github/workflows/strict-install.yml:host-latest-notify": "issues",
 	".github/workflows/labels.yml:sync": "issues",
+	".github/workflows/release.yml:post-publish-notify": "issues",
 	".github/workflows/release.yml:publish-npm": "id-token",
 	".github/workflows/release.yml:release": "contents",
 	".github/workflows/shuffle-census-nightly.yml:publish-issue": "issues",

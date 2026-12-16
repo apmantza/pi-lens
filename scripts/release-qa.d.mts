@@ -66,10 +66,13 @@ export interface RunnerOptions {
 	out: string;
 	pollCapMs: number;
 	gitRef?: string;
+	mode: RunMode;
 	keep: boolean;
 	scratchRoot?: string;
 }
 
+export type RunMode = "working-tree" | "release";
+export const RUN_MODES: readonly RunMode[];
 export const BASELINE_TABLE_MARKER: string;
 export const BASELINE_COLUMNS: readonly string[];
 export const TOOL_SMOKE_INSTALL_ROW_ID: string;
@@ -185,6 +188,7 @@ export function shipVerdict(
 		blockedReason?: string;
 		candidateFailure?: string;
 		inconclusiveReason?: string;
+		mode?: string;
 	},
 ): Verdict;
 export function runToolSmokeInstallProbe(ctx: {
