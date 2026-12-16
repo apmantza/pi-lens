@@ -463,11 +463,12 @@ a block inside a code fence is not read.
 | `Acceptance:` | `#<N> <criterion> \| met: <evidence>` or `... \| not met: <what is missing>`, then `Refs #<N> \| remaining: <the named remainder>` | acceptance criterion of each `Closes #N`, read from the issue and its comments; then each `Refs` |
 | `Siblings:` | `grep: <the command> \| found: <what it returned>` | sweep for same-shape sites, or for the dependents of a deletion |
 | `Fail closed:` | `<gate> \| inputs: <inputs tried> \| result: <what each did>` | gate, verdict or parser the diff adds or changes |
-| `Own CI:` | `<head sha7> \| ci-verdict: exit <N> (<kind>)` or `<head sha7> \| pending: <gating checks>` | pushed head |
+| `Own CI:` | `<head sha7> \| ci-verdict: exit <N> (<kind>)`, the line the script prints, or `<head sha7> \| pending: <gating checks or run id>` | pushed head |
 | `Platform:` | `<path touched> \| exercised: <how>` | Windows or other platform-specific path the diff touches |
 
-A key with nothing to report is `<Key>: none: <reason of 12 or more
-characters>`. A key that is missing, empty, `tbd`, `n/a`, `unknown`, `?` or an
+A key other than `Own CI:` with nothing to report is `<Key>: none: <reason of
+12 or more characters>`. `Own CI:` has no `none:` form: the hook reads it only
+when the PR has a pushed head. A key that is missing, empty, `tbd`, `n/a`, `unknown`, `?` or an
 unfilled `<...>` placeholder is incomplete.
 
 - **Guards.** Neuter the guard in the built twin (`scripts/mutate.mjs`) and
@@ -479,9 +480,11 @@ unfilled `<...>` placeholder is incomplete.
 - **Fail closed.** Try the inputs the gate was not designed for: an alias, a
   computed or concatenated value, an empty or absent value, a malformed value
   and a legacy record. Name each and its result.
-- **Own CI.** Read `node scripts/ci-verdict.mjs <pr>` on the pushed head, after
-  the push. Exit 1 (a red) or 2 (a conflict) means fix it before the hand-back.
-  When the red is not the change's, add `not-caused: <RED-ON-BASE evidence>`.
+- **Own CI.** Read `node scripts/ci-verdict.mjs <pr>` once on the pushed head,
+  after the push, and never wait for it. Exit 3 (pending) is a pass; copy the
+  line as printed. Exit 1 (a red) or 2 (a conflict) means fix it before the
+  hand-back. When the red is not the change's, add
+  `not-caused: <RED-ON-BASE evidence>`.
 - **Platform.** Name the Windows cell, the shim assertion or the run id that
   exercised the path. If only CI will, say so (`exercised: CI Windows cell
   only`).
@@ -493,11 +496,8 @@ Acceptance: #6001 a stale row is evicted | met: x.test.ts "evicts a stale row"
 Acceptance: Refs #6002 | remaining: the Windows path
 Siblings: grep: rg -n 'skipEmpty' clients tools | found: 3 callers, all call the new filter
 Fail closed: row filter | inputs: empty, null, "000", a legacy row | result: all refused
-Own CI: 0a1b2c3 | ci-verdict: exit 0 (success)
+Own CI: 0a1b2c3 | ci-verdict: exit 3 (pending)
 Platform: none: no spawn, shell or path change in this diff
 ```
 
-The orchestrator's hand-back check reads the block. A hand-back whose block is
-missing, unparseable or has an incomplete line goes back to the fixer, not to
-review. The reviewer checks the block's claims first
-(`docs/pi-lens-reviewer.md` Core).
+The reviewer checks the block's claims first (`docs/pi-lens-reviewer.md` Core).
