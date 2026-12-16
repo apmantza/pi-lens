@@ -6,14 +6,19 @@
  * otherwise declares a deviation from a named rule here, with what was
  * observed and where it was measured; an undeclared server is read as
  * conformant. The nightly conformance probe (`scripts/probe-lsp-conformance.mjs`)
- * iterates {@link RULE_IDS}, so every installed server gets one matrix row per
- * rule, and a rule whose probe has not landed yet reads `pending`.
+ * iterates {@link RULE_IDS}: every installed server gets one matrix row per
+ * rule the server decides, one client row holds the rules marked
+ * `decidedBy: "client"`, and a rule whose probe has not landed yet reads
+ * `pending`.
  *
  * `defaultHandler` names the client behaviour that implements the rule for a
  * conformant server. The names are the keys of the client's handler table;
  * the client does not dispatch on them yet, and the per-server flags in
  * `server-traits.ts` and `wait-policy/strategies.ts` still decide behaviour
- * until they move onto deviations.
+ * until they move onto deviations. The edit family (#6247 slice 3) has no
+ * flags: its rules are implemented for every server by
+ * `answerWorkspaceEdit` and the edit parser in `edits.ts`, which name the
+ * rule ids at each site.
  *
  * `sends` and `handles` name the methods a rule governs. The method census
  * (`tests/config/lsp-method-census.test.ts`) holds both lists to the code: a
@@ -37,9 +42,12 @@ export type SpecVersion =
 
 /** The probes the nightly runs; `pending` marks a rule with none yet. */
 export type ProbeKey =
+	| "resend-identical"
 	| "initialize-raw"
 	| "publish-version"
-	| "republish-on-change";
+	| "republish-on-change"
+	| "workspace-edit-shape"
+	| "apply-edit-answer";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -77,6 +85,14 @@ export interface SpecRule {
 	readonly defaultHandler: string;
 	/** The matrix probe that measures the rule, or `pending`. */
 	readonly probe: ProbeKey | "pending";
+	/**
+	 * `client`: the outcome is what the client sends or answers, the same on
+	 * every server, so the nightly reports the rule once in its client row
+	 * instead of once per server (#6279). Absent: the server decides it, or
+	 * the outcome depends on the server, as with a push sent only to servers
+	 * with settings or a notice sent only for registered filters.
+	 */
+	readonly decidedBy?: "client";
 }
 
 export const SPEC_RULES = [
@@ -159,7 +175,7 @@ export const SPEC_RULES = [
 		expected:
 			"a change that carries the bytes the server already holds is still a change: the server publishes for the new version",
 		defaultHandler: "RESEND_EXPECTS_ANSWER",
-		probe: "pending",
+		probe: "resend-identical",
 	},
 	{
 		id: "SAVE_CHANGES_ANSWER",
@@ -275,7 +291,7 @@ export const SPEC_RULES = [
 		expected:
 			"an edit carries `changes` or `documentChanges`; when both are present, `documentChanges` is applied and `changes` is not",
 		defaultHandler: "PREFER_DOCUMENT_CHANGES",
-		probe: "pending",
+		probe: "workspace-edit-shape",
 	},
 	{
 		id: "RESOURCE_OPERATION_ORDER",
@@ -310,9 +326,9 @@ export const SPEC_RULES = [
 		handles: ["workspace/applyEdit"],
 		kind: "spec",
 		expected:
-			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`",
+			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`, plus the index of the failing change in `failedChange` under the client's declared `failureHandling` (the nightly reads `applied` and the reason; the real-handler tests pin `failedChange`)",
 		defaultHandler: "ANSWER_APPLIED_OR_REASON",
-		probe: "pending",
+		probe: "apply-edit-answer",
 	},
 	{
 		id: "EXECUTE_COMMAND_EDITS",
@@ -392,6 +408,7 @@ export const SPEC_RULES = [
 			"initialized goes once, after the initialize result and before any other request or notification",
 		defaultHandler: "SEND_INITIALIZED_ONCE",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "SHUTDOWN_THEN_EXIT",
@@ -405,6 +422,7 @@ export const SPEC_RULES = [
 			"shutdown first, exit after its response, and nothing but exit after shutdown",
 		defaultHandler: "SHUTDOWN_BEFORE_EXIT",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "OPEN_CLOSE_BALANCED",
@@ -417,6 +435,7 @@ export const SPEC_RULES = [
 		expected: "a document is opened at most once until it is closed",
 		defaultHandler: "BALANCE_OPEN_CLOSE",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "CLOSE_AFTER_OPEN",
@@ -429,6 +448,7 @@ export const SPEC_RULES = [
 		expected: "only an open document is closed",
 		defaultHandler: "CLOSE_ONLY_OPEN",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "CHANGE_VERSION_INCREASES",
@@ -442,6 +462,7 @@ export const SPEC_RULES = [
 			"every didChange carries a version greater than the document's previous one",
 		defaultHandler: "INCREASE_VERSION_PER_CHANGE",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "SAVE_AFTER_CHANGE_ORDER",
@@ -495,6 +516,7 @@ export const SPEC_RULES = [
 			"one answer per requested item, in item order, and null for a setting the client cannot provide",
 		defaultHandler: "ANSWER_PER_ITEM",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "CONFIGURATION_PUSH",
@@ -533,6 +555,7 @@ export const SPEC_RULES = [
 		expected: "the answer lists the client's open workspace folders",
 		defaultHandler: "ANSWER_ONE_ROOT",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	// Capability gating.
 	{
@@ -546,6 +569,7 @@ export const SPEC_RULES = [
 			"a request goes only to a server that advertised its capability, statically or by registration",
 		defaultHandler: "UNSUPPORTED_NOT_EMPTY",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "DYNAMIC_REGISTRATION",
@@ -585,6 +609,7 @@ export const SPEC_RULES = [
 			"the client answers the request, after which the server reports against the token",
 		defaultHandler: "ACCEPT_PROGRESS_TOKEN",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "SHOW_MESSAGE",
@@ -598,6 +623,7 @@ export const SPEC_RULES = [
 			"a notification the client may display; it answers nothing and changes no document state",
 		defaultHandler: "OBSERVE_SHOW_MESSAGE",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "TELEMETRY_EVENT",
@@ -611,6 +637,7 @@ export const SPEC_RULES = [
 			"the payload is the server's own; the protocol gives it no meaning",
 		defaultHandler: "READ_TELEMETRY_AS_VENDOR_DATA",
 		probe: "pending",
+		decidedBy: "client",
 	},
 	{
 		id: "SERVER_STATUS_READY",

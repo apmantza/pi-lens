@@ -1,0 +1,12 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":3,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"completionProvider":{"triggerCharacters":["/"]},"hoverProvider":{},"definitionProvider":{},"documentHighlightProvider":{},"documentSymbolProvider":{},"codeActionProvider":{},"documentLinkProvider":{},"documentFormattingProvider":{},"renameProvider":{"prepareProvider":true},"executeCommandProvider":{"commands":["dockerLspServer.telemetry.callback"]},"semanticTokensProvider":{"legend":{"tokenTypes":["type","class","string","variable","property","keyword","operator","number","comment"],"tokenModifiers":[]},"range":false,"full":true},"inlayHintProvider":{},"inlineCompletionProvider":{}},"serverInfo":{"name":"docker-language-server","version":"v0.20.1"}}}
+{"t":3,"dir":"send","kind":"notification","method":"initialized"}
+{"t":4,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/Dockerfile","version":1}
+{"t":5,"dir":"recv","kind":"request","method":"workspace/configuration","id":0}
+{"t":5,"dir":"send","kind":"response","id":0}
+{"t":813,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","version":1,"count":1,"ranges":[[1,0]]}
+{"t":6004,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":2}
+{"t":12007,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":3}
+{"t":12256,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","version":3,"count":1,"ranges":[[3,0]]}
+{"t":18012,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":4}
+{"t":32027,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/Dockerfile"}

@@ -66,7 +66,11 @@ import {
 	hashDiagnosticContent,
 	type StoredDiagnosticBinding,
 } from "./diagnostic-binding.js";
-import { applyWorkspaceEdit, normalizeWorkspaceEditToUtf16 } from "./edits.js";
+import {
+	type ApplyWorkspaceEditAnswer,
+	answerWorkspaceEdit,
+	normalizeWorkspaceEditToUtf16,
+} from "./edits.js";
 import type { LSPProcess } from "./launch.js";
 import { normalizeMapKey, uriToPath } from "./path-utils.js";
 import {
@@ -1096,6 +1100,21 @@ export const CLIENT_CAPABILITIES = {
 	// acts on a server that then sends the notification.
 	experimental: { serverStatusNotification: true },
 	workspace: {
+		// #6247 APPLY_EDIT_ANSWER: the client answers `workspace/applyEdit`
+		// (inside an executeCommand window), so it says so; ruff 0.17.3 refuses
+		// every edit command of a client that does not. WORKSPACE_EDIT_SHAPE:
+		// `documentChanges` is applied in preference to `changes`, with every
+		// resource operation `applyWorkspaceEdit` executes. `abort` because
+		// there is no rollback: a change that fails validation stops the edit
+		// before any write, and a write that fails after it stops the rest,
+		// keeping what landed. `failedChange` names the failing change and says
+		// nothing about which others ran.
+		applyEdit: true,
+		workspaceEdit: {
+			documentChanges: true,
+			resourceOperations: ["create", "rename", "delete"],
+			failureHandling: "abort",
+		},
 		workspaceFolders: true,
 		configuration: true,
 		didChangeWatchedFiles: { dynamicRegistration: true },
@@ -3373,13 +3392,13 @@ export function setupIncomingHandlers(
 	// Server-initiated edits (the mutation vector for executeCommand). Honored
 	// ONLY while an explicit executeCommand is in flight (serverEditsAllowed > 0);
 	// an unsolicited applyEdit outside that window is refused so a server can't
-	// push edits to disk at will. Applied through the same applyWorkspaceEdit path
+	// push edits to disk at will. Applied through the same applyWorkspaceEdit core
 	// as every other edit.
 	state.connection.onRequest(
 		"workspace/applyEdit",
 		async (params: {
 			edit?: { changes?: unknown; documentChanges?: unknown };
-		}): Promise<{ applied: boolean; failureReason?: string }> => {
+		}): Promise<ApplyWorkspaceEditAnswer> => {
 			if (state.serverEditsAllowed <= 0 || !params?.edit) {
 				return { applied: false, failureReason: "edit not solicited" };
 			}
@@ -3411,23 +3430,18 @@ export function setupIncomingHandlers(
 				tool: "lsp-workspace-applyEdit",
 				source: "lsp-execute-command",
 			};
-			try {
-				await applyWorkspaceEdit(
-					params.edit as Parameters<typeof applyWorkspaceEdit>[0],
-					state.root,
-					{
-						positionEncoding: state.positionEncoding,
-						documentVersions: state.documentVersions,
-						mutationContext: telemetryContext,
-					},
-				);
-				return { applied: true };
-			} catch (err) {
-				return {
-					applied: false,
-					failureReason: err instanceof Error ? err.message : String(err),
-				};
-			}
+			// #6247 WORKSPACE_EDIT_SHAPE, VERSIONED_EDIT_STALE, APPLY_EDIT_ANSWER:
+			// the applier applies `documentChanges` over `changes`, refuses a
+			// stale versioned edit, and answers with the failing change.
+			return answerWorkspaceEdit(
+				params.edit as Parameters<typeof answerWorkspaceEdit>[0],
+				state.root,
+				{
+					positionEncoding: state.positionEncoding,
+					documentVersions: state.documentVersions,
+					mutationContext: telemetryContext,
+				},
+			);
 		},
 	);
 	// #983: the LSP spec requires the response array to have exactly one entry

@@ -109,8 +109,18 @@ produce zero confirmed rows with `matched: []`.
    `"source": "reviewer"` and `"matched": []`. On a first review, copy it to
    `FINDINGS_<pr>.blind.json` before your first read of bot output, and never
    edit the copy: it proves the order and feeds the scoreboard.
-7. Read CI once (`docs/pi-lens-subagent.md`), confirm Unit tests executed, and
-   read the log of every failing check to judge infra against code. Then read
+7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
+   check to judge infra against code. CI may still run on the head you receive.
+   Confirm whether Unit tests executed green on the exact head, or name them as
+   still running, or as absent when its table row reads `absent` (the exit
+   reason does not name it). A check this step names (Unit tests) with no row
+   in the printed table is absent, whatever branch protection requires; an
+   absent check is never green;
+   step 5 reads that answer. Name the rows that were running in
+   the report. On `ci-verdict` exit 3, name the rows still running and write
+   `CI pending at verdict`. On exit 1, the red goes back to the same fixer as a
+   forced fix round, and the verdict is not merge-ready. Do not review around a
+   red. Then read
    the bot record and the review threads, probe each bot finding, and fill in
    `FINDINGS_<pr>.json` only: bot rows, `matched`, and `status`. The bots and
    you review the same head, so the comparison measures the bots against your
@@ -129,7 +139,7 @@ does not ship.
 | Diff touches | Check | Evidence to quote | Recurrence |
 | --- | --- | --- | --- |
 | A new `it(` or `test(` title, or a case added to a table test | Red first: the case fails on the pre-fix source, with the failure the defect names (principles §2 "Red first") | The pre-fix transcript, with its `Tests N failed` line naming the new titles | #4577 (Greptile, 2026-10-17: round-4 cases shipped with no red) |
-| A new guard, branch, filter, cap or fallback | Mutation red on that predicate, both directions, in a compile-valid change (principles §2 "Mutation output is quoted") | The `scripts/mutate.mjs` transcript and its `RED` status line, with the one test it reds | #4575 (Greptile r4304045025: no mutation red for the saveOnly rule) |
+| A new guard, branch, filter, cap or fallback | Mutation red on that predicate, both directions, in a compile-valid change (principles §2 "Mutation output is quoted") | The `scripts/mutate.mjs` transcript and its `RED` status line, with the one test it reds; or the `Guards:` line of the hand-back's `## Self-attack` block, whose `red:` field quotes the failing result | #4575 (Greptile r4304045025: no mutation red for the saveOnly rule) |
 | A mapped file, `formal/`, or a path `formal/switch-pins.json` names | Apply AGENTS "Issue and PR design contract"; a flipped constant flips its config and pin (shape 68) | The retained-family declaration or model verdict, and the pin test for a flipped constant | #4575 (Greptile r4304045020: the model did not move with the code), #4387, #4393 |
 | A spawn, shell or path seam: `clients/package-manager.ts`, `clients/lsp/launch.ts`, `clients/path-utils.ts`, `clients/safe-spawn.ts`, or any `trySpawn` caller | Read the Windows lane, and keep a shim cell that asserts the platform command (AGENTS "Test requirements"; `docs/invariants/dispatch-runners.md` "Dispatch, runners, formatters, and installers") | The `Unit tests Windows` row on the head, or the shim cell's platform assertion | #4566 (Greptile r4304149666: the `.cmd` cells), #4356, #4263 |
 | A rung that can execute project code | Judge the rung by the resolved target under every trust state, never by the name it was called with (`docs/invariants/lsp-trust-exec.md` "LSP, trust, and process execution") | The target table: each spelling, its resolved path, and the verdict under trusted, unknown and denied | #4566 (an empty `PATH` and a global link each ran project code), #4530 |
@@ -162,9 +172,11 @@ Row 1 is file-level: a changed test file owes one fenced red-first transcript
 that names it and shows a failure from it, or a Controls row naming it with a
 reason. The lint does not read a title, a table row or a suite chain, so a red
 from the file proves the file whatever the new case is called (#4605). Row 3
-stays a reviewer judgement row; the lint never decides what a model means. Confirm the lint passed on the head, then spend
-this pass on the rest — a quoted mutation-table red is not a red-first
-transcript, and a body that names the right file is still yours to judge.
+stays a reviewer judgement row; the lint never decides what a model means.
+Read the lint result on the head; a row still running gets a pending note and
+is never waited for. Then spend this pass on the rest — a quoted mutation-table
+red is not a red-first transcript, and a body that names the right file is
+still yours to judge.
 
 ## Test smells in added lines
 
@@ -422,11 +434,10 @@ the rate they remove them.
 - Judge every exemption a round adds (`DECLARED_EXCEPTIONS`,
   `EXEMPT_SESSION_STATE_FILES`, a hook-await pin, a generation-guard exemption)
   as silencing or registration, per entry, with the reason quoted (#2654).
-- Route the round per principles §3 and `docs/pi-lens-merge-policy.md`
-  "Round routing", and say it in the verdict:
-  "contract-only; merge on green" when every finding is a body claim, comment,
-  literal, changelog line, or a prescribed remedy with its quoted red. A
-  verdict, guard direction, lifecycle hook, or failsafe keeps the verify.
+- Route the round per `docs/pi-lens-merge-policy.md` "Round routing"
+  (verify-class and description-class: merge-policy step 3), and say it in the verdict: "description-only; merge on green" when
+  every remedy is description-class. A verify-class remedy, a prescribed one
+  included, keeps the same-reviewer verify.
 
 ## Materiality
 
@@ -479,8 +490,8 @@ merge-order interactions with other open PRs, plus:
   signal, and let your own pass stand alone. On a first review, list the
   threads after the blind write. No `merge-ready` verdict while
   any thread or alert stays undisposed; the merge condition is
-  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4
-  (`:34`, `:81`). Recurrence: #4566 and #4575 (2026-10-17), where the threads
+  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4.
+  Recurrence: #4566 and #4575 (2026-10-17), where the threads
   outlived the rounds that should have read them.
 
 Beside the prose report, write `FINDINGS_<pr>.json` at the worktree root, and

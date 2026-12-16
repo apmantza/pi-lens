@@ -26,7 +26,7 @@ One red-first transcript per changed test file, cut to the failing lines (at mos
 
 ### Mutations
 
-One table row per new guard, branch, filter, cap or fallback, and per relaxed or rewritten assertion: the file, the mutation, the result as a backticked `1 failed`, and the failing test's title in backticks. Delete this section when the diff adds none.
+One summary row per new guard, branch, filter, cap or fallback, and per relaxed or rewritten assertion. Each row names the file, the mutation, the result as a backticked `1 failed`, and the failing test's title in backticks. The `Guards:` lines of the hand-back's `## Self-attack` block are the full source, so do not repeat their transcripts here. Delete this section when the diff adds none.
 
 ### Class sweep
 

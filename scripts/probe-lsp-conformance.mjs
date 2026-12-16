@@ -13,7 +13,9 @@
  *
  *   didOpen v1, then one full-text didChange per later text of
  *   `probeSequence` (scripts/lib/lsp-conformance.mjs), waiting after each;
- *   drain; didClose.
+ *   drain; didClose; then, for a server that advertises a command in
+ *   `EDIT_COMMAND_PROBES`, that command on its own document through the
+ *   client's executeCommand (#6247 slice 3, the edit family).
  *
  * With clean text the texts are seed, clean, clean + a comment, seed + a
  * comment. v3 changes clean text to clean text, the case the #6175
@@ -23,9 +25,17 @@
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
- * the records into wire rows and owns every classifier and cell; this file
- * is the driver. A rule whose probe has not landed reads `pending`, so the
- * pending count is the visible coverage debt.
+ * the records into wire rows and owns every classifier, cell and
+ * declared-versus-observed verdict; this file is the driver. Rules the
+ * client decides (`decidedBy: "client"`) go in one client row, and the
+ * matrix ends with the per-flag evidence (`flagEvidence`). A rule whose
+ * probe has not landed reads `pending`, so the pending count is the visible
+ * coverage debt.
+ *
+ * #6279: the sends follow `sendPlan`: after the drain the last text goes
+ * once more, unchanged, as `resendVersion`, with one more wait, and
+ * RESEND_IDENTICAL_ANSWERED asks whether that version-only change is
+ * answered.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
@@ -46,21 +56,28 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+	artifactRows,
+	carryNights,
+	clientRuleRows,
+	editCommandProbe,
+	evaluation,
+	flagEvidence,
+	MATRIX_SCHEMA,
+	probeSequence,
+	renderSummary,
+	sendPlan,
+	serverFlags,
+	serverRuleRows,
+	splitRules,
+	tallyCells,
+	wireRow,
+} from "./lib/lsp-conformance.mjs";
+import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	fixtureTrustRefusal,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
-import {
-	artifactRows,
-	carryNights,
-	MATRIX_SCHEMA,
-	probeSequence,
-	renderSummary,
-	serverRuleRows,
-	tallyCells,
-	wireRow,
-} from "./lib/lsp-conformance.mjs";
 import { commentFor } from "./lib/probe-fixture.mjs";
 
 const repoRoot = path.resolve(
@@ -91,9 +108,10 @@ if (!outDirFlag) {
 	process.exit(2);
 }
 const outDir = path.resolve(outDirFlag);
-// The design's budget: 25 minutes for the step, 60 s per server, and a 6 s
-// window per send (the save-verdict probe's window).
-const budgetMs = Number(flagValue("--budget-seconds", "1500")) * 1000;
+// The budget: 2000 s for the step (#6279: tool-smoke.yml states the
+// arithmetic), 60 s per server, and a 6 s window per send (the
+// save-verdict probe's window).
+const budgetMs = Number(flagValue("--budget-seconds", "2000")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // After the last send the capture stays open this long before didClose, so
 // an answer still in flight lands in the last window instead of past its
@@ -102,6 +120,11 @@ const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
 const perServerMs = Number(flagValue("--per-server-seconds", "60")) * 1000;
 const CLIENT_WAIT_MS = 30000;
+// #6247 slice 3: the edit command's bound, and the settle on each side of
+// it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
+// the open on the maintainer host).
+const EDIT_COMMAND_MS = 10000;
+const EDIT_SETTLE_MS = 2000;
 const SHUTDOWN_WAIT_MS = 5000;
 
 /**
@@ -154,8 +177,11 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
-const { RULE_IDS, SPEC_RULES, deviationFor, ruleProbeKey } = await imp(
+const { SPEC_RULES, deviationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
+);
+const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
+	"dist/clients/lsp/wait-policy/strategies.js",
 );
 await adoptFixtureProjectTrust({ repoRoot });
 
@@ -165,7 +191,9 @@ setLspWireTap((client, record) => {
 	tapped.push({ client, record });
 });
 
-const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
+// #6279: a rule the client decides reads the same on every server, so it is
+// reported once, in the client row.
+const { server: rules, client: clientRules } = splitRules(SPEC_RULES);
 const lsp = getLSPService();
 
 /** Thrown inside a probe once its server's bound has passed. */
@@ -229,13 +257,17 @@ let budgetExhausted = false;
  * Write the matrix as it stands. Called after every server and at the end, so
  * a run cut by its step bound keeps every row it measured.
  */
-function writeMatrix(complete) {
-	const measured = Object.values(servers).filter(
-		(s) => s.status === "measured",
-	);
+function writeMatrix(finished) {
+	// #6279 F4: a night the budget cut is never complete.
+	const { complete, evaluated } = evaluation({
+		servers,
+		notReached,
+		budgetExhausted,
+		fixtures: fixtures.length,
+	});
 	const matrix = {
 		schema: MATRIX_SCHEMA,
-		complete,
+		complete: finished && complete,
 		date: new Date().toISOString(),
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
@@ -250,23 +282,21 @@ function writeMatrix(complete) {
 					since: rule.since,
 					kind: rule.kind,
 					probe: rule.probe,
+					...(rule.decidedBy ? { decidedBy: rule.decidedBy } : {}),
 				},
 			]),
 		),
-		evaluated: {
-			measured: measured.length,
-			expected: Object.keys(servers).length,
-			budgetExhausted,
-			notReached,
-		},
+		evaluated,
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
 			compared: carryNights(servers, previous.matrix),
 		},
 		servers,
+		client: { rows: clientRuleRows(clientRules) },
 	};
 	matrix.cells = tallyCells(servers);
+	matrix.flags = flagEvidence(servers, matrix.rules, notReached);
 	fs.writeFileSync(
 		path.join(outDir, "lsp-conformance-matrix.json"),
 		`${JSON.stringify(matrix, null, 2)}\n`,
@@ -311,6 +341,10 @@ for (const fx of fixtures) {
 	servers[entry.serverId] = {
 		status: interrupted ?? entry.status ?? "unavailable",
 		fixture: fx.lang,
+		flags: serverFlags(
+			entry.info,
+			SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		rows:
@@ -320,6 +354,7 @@ for (const fx of fixtures) {
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
+		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
 	};
@@ -327,6 +362,48 @@ for (const fx of fixtures) {
 		`[${fx.lang}] server=${entry.serverId} status=${servers[entry.serverId].status}${entry.detail ? ` — ${entry.detail}` : ""}`,
 	);
 	writeMatrix(false);
+}
+
+/**
+ * Open the probe's document, run its command, and close it. The wire tap
+ * holds the applyEdit request and the client's answer, which the edit
+ * classifiers read; the command's own outcome is returned, so a command that
+ * timed out or was rejected reads inconclusive rather than "sent no edit"
+ * (#6276 r1 C5). The settle after the command covers a server that answers
+ * the command before its edit arrives (ruff 0.17.3 does).
+ */
+async function runEditCommandProbe(client, probe, workspace, bound) {
+	const filePath = path.join(workspace, probe.file);
+	fs.writeFileSync(filePath, probe.text);
+	const uri = pathToFileURL(filePath).href;
+	await client.connection.sendNotification("textDocument/didOpen", {
+		textDocument: {
+			uri,
+			languageId: probe.languageId,
+			version: 1,
+			text: probe.text,
+		},
+	});
+	await bound.sleep(EDIT_SETTLE_MS);
+	let outcome = "executed";
+	const running = client
+		.executeCommand(probe.command, probe.args(filePath))
+		.then(
+			(result) => {
+				if (result?.executed !== true) outcome = "not executed";
+			},
+			() => {
+				outcome = "rejected";
+			},
+		);
+	if ((await settleWithin(running, EDIT_COMMAND_MS)) === "timeout")
+		outcome = "timeout";
+	await bound.sleep(EDIT_SETTLE_MS);
+	await client.connection.sendNotification("textDocument/didClose", {
+		textDocument: { uri },
+	});
+	bound.checkpoint();
+	return { command: probe.command, outcome };
 }
 
 async function probeFixture(fx, entry, bound) {
@@ -383,24 +460,33 @@ async function probeFixture(fx, entry, bound) {
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
-		for (const [i, text] of sequence.texts.entries()) {
-			const version = i + 1;
-			if (version === 1)
-				await connection.sendNotification("textDocument/didOpen", {
-					textDocument: { uri, languageId, version, text },
-				});
-			else
-				await connection.sendNotification("textDocument/didChange", {
-					textDocument: { uri, version },
-					contentChanges: [{ text }],
-				});
-			await bound.sleep(waitMs);
+		const pause = { wait: waitMs, drain: drainMs };
+		for (const { method, version, text, after } of sendPlan(sequence)) {
+			await connection.sendNotification(
+				method,
+				method === "textDocument/didOpen"
+					? { textDocument: { uri, languageId, version, text } }
+					: {
+							textDocument: { uri, version },
+							contentChanges: [{ text }],
+						},
+			);
+			for (const step of after) await bound.sleep(pause[step]);
 		}
-		await bound.sleep(drainMs);
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
 		bound.checkpoint();
+		// #6247 slice 3, the edit family: a server that advertises an edit
+		// command the driver knows runs it through the client's real
+		// executeCommand, so its workspace/applyEdit meets the real handler.
+		// It runs on its own document after the probed one closed, so no
+		// publish it causes lands in a send window above.
+		const editCommand = editCommandProbe(client.getAdvertisedCommands());
+		const editProbe = editCommand
+			? await runEditCommandProbe(client, editCommand, workspace, bound)
+			: undefined;
+		if (editProbe) entry.editProbe = editProbe;
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 		const own = tapped.filter(
@@ -422,6 +508,8 @@ async function probeFixture(fx, entry, bound) {
 			uri: relUri,
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
+			resendVersion: sequence.resendVersion,
+			editProbe,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;

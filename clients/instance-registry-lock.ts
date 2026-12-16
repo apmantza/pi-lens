@@ -8,6 +8,7 @@ import { incrementDegradationCount } from "./degradation-ledger.js";
 import {
 	type GenerationHold,
 	isLockContention,
+	ownsTopGeneration,
 	pidFileIsStale,
 	pidFileOwner,
 	releaseGeneration,
@@ -17,18 +18,47 @@ import { getProcessSingleton } from "./process-singletons.js";
 
 const OWN_HOLDS_FAMILY = "instance-registry.lock-own-holds";
 /** Bump when the cell's shape changes. */
-const OWN_HOLDS_VERSION = 1;
+const OWN_HOLDS_VERSION = 2; // a set of holds, was a count (#6081 r5)
+
+interface OwnHold {
+	/** `path.resolve` of the registry file the hold covers. */
+	readonly target: string;
+	readonly hold: GenerationHold;
+	/** Taken before the attempt, so never later than the lock files' stamps. */
+	readonly attemptedAt: number;
+}
 
 /**
- * How many async holds of the registry lock are in flight in this process.
- * A process singleton, not module scope: pi evaluates this module more than
- * once per process (#2146), and the holder and a sync waiter can sit in
- * different evaluations.
+ * The async holds of the registry lock in flight in this process, one entry
+ * per hold: two can cover one target once a later op took over an aged
+ * hold, and each op removes only its own. A process singleton, not module
+ * scope: pi evaluates this module more than once per process (#2146), and
+ * the holder and a sync waiter can sit in different evaluations.
  */
-function ownAsyncHolds(): { count: number } {
-	return getProcessSingleton(OWN_HOLDS_FAMILY, OWN_HOLDS_VERSION, () => ({
-		count: 0,
-	}));
+function ownAsyncHolds(): Set<OwnHold> {
+	return getProcessSingleton(
+		OWN_HOLDS_FAMILY,
+		OWN_HOLDS_VERSION,
+		() => new Set<OwnHold>(),
+	);
+}
+
+/**
+ * #6081 r5: an own hold on `target` that no peer can share yet: inside the
+ * lease and still the top generation. An aged hold may have been taken over
+ * already, and a hold on another file says nothing about this one.
+ */
+function holdsFresh(target: string): boolean {
+	const key = path.resolve(target);
+	for (const own of ownAsyncHolds()) {
+		if (
+			own.target === key &&
+			Date.now() - own.attemptedAt < LOCK_STALE_MS &&
+			ownsTopGeneration(own.hold)
+		)
+			return true;
+	}
+	return false;
 }
 
 const LOCK_STALE_MS = 5_000;
@@ -174,6 +204,7 @@ export async function withInstanceRegistryLock<T>(
 ): Promise<T | undefined> {
 	const deadline = Date.now() + waitMs;
 	while (Date.now() <= deadline) {
+		const attemptedAt = Date.now();
 		const hold = tryAcquire(target);
 		if (hold === "failed") return undefined;
 		if (hold === "busy") {
@@ -182,11 +213,12 @@ export async function withInstanceRegistryLock<T>(
 			continue;
 		}
 		const holds = ownAsyncHolds();
-		holds.count += 1;
+		const own = { target: path.resolve(target), hold, attemptedAt };
+		holds.add(own);
 		try {
 			return await op();
 		} finally {
-			holds.count -= 1;
+			holds.delete(own);
 			release(target, hold);
 		}
 	}
@@ -198,18 +230,38 @@ export async function withInstanceRegistryLock<T>(
  * The sync wait blocks the event loop, so it can never get a lock an async op
  * of this process holds: that op needs the loop to release it. It returns
  * `undefined` at once then, and the caller queues behind the holder.
+ *
+ * `processExiting` (#6081 r3): the caller is an `exit` listener. No later
+ * turn of the loop runs, so an async op of this process that holds the lock
+ * takes no further JS step, and `op` runs under that hold rather than keep
+ * the row, but only under a fresh hold on this exact target (r5). Any other
+ * own hold gives no exclusion here, so the listener acquires as usual, to
+ * the deadline: a peer that holds the target or took over an aged hold keeps
+ * the row with a lock timeout, as on master. A rename the op already queued
+ * in the libuv pool can still run after the listener and bring the row back
+ * (r4). The bypass records the own hold, so a row that survives names its
+ * cause. The lock files stay behind as a dead holder's, which the next
+ * writer takes over.
+ *
+ * Every call makes one attempt, even with `deadlineAt` already past: a quit
+ * whose drain spent the budget still removes its row from a free lock.
  */
 export function withInstanceRegistryLockSync<T>(
 	target: string,
 	op: () => T,
 	deadlineAt = Date.now() + LOCK_WAIT_MS,
+	processExiting = false,
 ): T | undefined {
-	if (ownAsyncHolds().count > 0) {
+	if (!processExiting && ownAsyncHolds().size > 0) {
 		recordOwnHold(target);
 		return undefined;
 	}
+	if (processExiting && holdsFresh(target)) {
+		recordOwnHold(target);
+		return op();
+	}
 	const deadline = deadlineAt;
-	while (Date.now() <= deadline) {
+	do {
 		const hold = tryAcquire(target);
 		if (hold === "failed") return undefined;
 		if (hold === "busy") {
@@ -221,7 +273,7 @@ export function withInstanceRegistryLockSync<T>(
 		} finally {
 			release(target, hold);
 		}
-	}
+	} while (Date.now() <= deadline);
 	recordLockTimeout(target);
 	return undefined;
 }
