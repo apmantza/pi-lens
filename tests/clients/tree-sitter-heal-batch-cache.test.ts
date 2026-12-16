@@ -137,8 +137,15 @@ describe("tree-sitter batch cache healing (#3834)", () => {
 
 		// One earlier one-off leaves r1 retryable. The second compile passes its
 		// check and remains in flight while the batch builds.
-		const compileRaw = () =>
-			state.compileRawQuery(rule.id, rule.query, rule.metavars ?? [], "python");
+		const compileRaw = async () => {
+			const raw = (await state.compileRawQuery(
+				rule.id,
+				rule.query,
+				rule.metavars ?? [],
+				"python",
+			)) as { compiled?: unknown };
+			return raw.compiled ?? null;
+		};
 		expect(await compileRaw()).toBeNull();
 		const pendingRaw = compileRaw();
 

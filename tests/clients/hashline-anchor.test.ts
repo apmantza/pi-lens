@@ -196,6 +196,15 @@ describe("#2423 resolving an anchor against a file", () => {
 		expect(resolveHashlineAnchor(file, anchors[0]!)).toEqual({ line: 1 });
 		expect(resolveHashlineAnchor(file, anchors[1]!)).toEqual({ line: 2 });
 	});
+
+	// #6167: the fold is `normalizeToLF`'s, so a lone CR is a line end here as
+	// it is in the host edit; a CRLF-only fold would read this file as one line.
+	it("folds a lone CR the way the extension does", () => {
+		const anchors = computeHashlineAnchors("alpha\nbeta\ngamma\n")!;
+		fs.writeFileSync(file, "alpha\rbeta\rgamma\r", "utf8");
+		expect(resolveHashlineAnchor(file, anchors[1]!)).toEqual({ line: 2 });
+		expect(resolveHashlineAnchor(file, anchors[2]!)).toEqual({ line: 3 });
+	});
 });
 
 /**

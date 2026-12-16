@@ -125,7 +125,7 @@ function seedResolvedBlocker(
 ): void {
 	fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
 	runtime.bumpFileSeq(target);
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		target,
 		SUMMARY,
 		3,
@@ -135,7 +135,7 @@ function seedResolvedBlocker(
 		blockerDiagnostics(2),
 	);
 	// The next dispatch of the same file comes back clean under a later write.
-	runtime.clearInlineBlockers(target, 5);
+	runtime.blockers.clearInlineBlockers(target, 5);
 	cacheManager.addModifiedRange(
 		target,
 		{ start: 1, end: 1 },
@@ -192,7 +192,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				const cacheManager = new CacheManager(false);
 				const target = path.join(env.tmpDir, "a.ts");
 				fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					target,
 					SUMMARY,
 					runtime.nextWriteIndex(),
@@ -204,7 +204,9 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				// `lens_diagnostics` reserves a turn-leading order token (#3540).
 				const order = runtime.nextWriteOrderToken();
 				expect(
-					runtime.retireInlineBlockerOnConfirmedClean(target, order, ["lsp"]),
+					runtime.blockers.retireInlineBlockerOnConfirmedClean(target, order, [
+						"lsp",
+					]),
 				).toBe(true);
 				expect(cacheManager.readTurnState(env.tmpDir).files).toEqual({});
 
@@ -237,7 +239,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			fs.writeFileSync(target, "const a = 1;\n");
 			runtime.bumpFileSeq(target);
 			// A clean dispatch for a file that never had a blocker.
-			expect(runtime.clearInlineBlockers(target, 1)).toBe(true);
+			expect(runtime.blockers.clearInlineBlockers(target, 1)).toBe(true);
 			cacheManager.addModifiedRange(
 				target,
 				{ start: 1, end: 1 },
@@ -297,7 +299,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			for (let index = 0; index < 11; index += 1) {
 				const file = path.join(env.tmpDir, `file-${index}.ts`);
 				fs.writeFileSync(file, "const a = 1;\n");
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					file,
 					SUMMARY,
 					index + 1,
@@ -306,7 +308,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					undefined,
 					blockerDiagnostics(2),
 				);
-				runtime.clearInlineBlockers(file, index + 1);
+				runtime.blockers.clearInlineBlockers(file, index + 1);
 			}
 			const first = path.join(env.tmpDir, "file-0.ts");
 			cacheManager.addModifiedRange(
@@ -319,7 +321,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 
 			const content = await runTurnEnd(runtime, cacheManager, env.tmpDir);
 			const later: string[] = [];
-			while (runtime.hasResolvedBlockerFiles() && later.length < 10) {
+			while (runtime.blockers.hasResolvedBlockerFiles() && later.length < 10) {
 				runtime.beginTurn();
 				later.push(await runTurnEnd(runtime, cacheManager, env.tmpDir));
 			}
@@ -354,7 +356,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			const target = path.join(env.tmpDir, "a.ts");
 			fs.writeFileSync(target, "const a = 1;\n");
 			runtime.bumpFileSeq(target);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				SUMMARY,
 				1,
@@ -363,9 +365,9 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				undefined,
 				blockerDiagnostics(2),
 			);
-			runtime.clearInlineBlockers(target, 2);
+			runtime.blockers.clearInlineBlockers(target, 2);
 			// A later edit re-records the blocker; the current truth is blocking.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				SUMMARY,
 				3,
@@ -438,7 +440,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				[22, "22nd"],
 			];
 			for (const [index, ordinal] of cases) {
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					target,
 					SUMMARY,
 					0,
@@ -447,7 +449,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					undefined,
 					blockerDiagnostics(2),
 				);
-				runtime.clearInlineBlockers(target, index);
+				runtime.blockers.clearInlineBlockers(target, index);
 				cacheManager.addModifiedRange(
 					target,
 					{ start: 1, end: 1 },
@@ -477,7 +479,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			const cacheManager = new CacheManager(false);
 			const target = path.join(env.tmpDir, "a.ts");
 			fs.writeFileSync(target, "const a = 1;\n");
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				SUMMARY,
 				3,
@@ -486,7 +488,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				undefined,
 				blockerDiagnostics(2),
 			);
-			expect(runtime.clearInlineBlockers(target)).toBe(true);
+			expect(runtime.blockers.clearInlineBlockers(target)).toBe(true);
 			cacheManager.addModifiedRange(
 				target,
 				{ start: 1, end: 1 },
@@ -516,15 +518,23 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			for (let index = 0; index < 11; index += 1) {
 				const file = path.join(env.tmpDir, `file-${index}.ts`);
 				fs.writeFileSync(file, "const a = 1;\n");
-				runtime.recordInlineBlockers(file, SUMMARY, 1, ["lsp"], [1, 2]);
-				runtime.clearInlineBlockers(file, 2);
+				runtime.blockers.recordInlineBlockers(
+					file,
+					SUMMARY,
+					1,
+					["lsp"],
+					[1, 2],
+				);
+				runtime.blockers.clearInlineBlockers(file, 2);
 			}
 
-			expect(runtime.consumeResolvedBlockerFiles(() => true)).toEqual({
+			expect(runtime.blockers.consumeResolvedBlockerFiles(() => true)).toEqual({
 				files: [],
 				dropped: 0,
 			});
-			const delivered = runtime.consumeResolvedBlockerFiles(() => false);
+			const delivered = runtime.blockers.consumeResolvedBlockerFiles(
+				() => false,
+			);
 			expect(delivered.files).toHaveLength(10);
 			expect(delivered.dropped).toBe(1);
 		} finally {
@@ -564,16 +574,30 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			runtime.beginTurn();
 			const target = path.join(env.tmpDir, "a.ts");
 			fs.writeFileSync(target, "const a = 1;\n");
-			runtime.recordInlineBlockers(target, SUMMARY, 1, ["lsp"], [1, 2]);
-			runtime.clearInlineBlockers(target, 2);
-			expect(runtime.hasResolvedBlockerFiles()).toBe(true);
-			runtime.recordInlineBlockers(target, SUMMARY, 3, ["lsp"], [1, 2]);
+			runtime.blockers.recordInlineBlockers(
+				target,
+				SUMMARY,
+				1,
+				["lsp"],
+				[1, 2],
+			);
+			runtime.blockers.clearInlineBlockers(target, 2);
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
+			runtime.blockers.recordInlineBlockers(
+				target,
+				SUMMARY,
+				3,
+				["lsp"],
+				[1, 2],
+			);
 
-			expect(runtime.hasResolvedBlockerFiles()).toBe(false);
-			expect(runtime.consumeResolvedBlockerFiles(() => false)).toEqual({
-				files: [],
-				dropped: 0,
-			});
+			expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
+			expect(runtime.blockers.consumeResolvedBlockerFiles(() => false)).toEqual(
+				{
+					files: [],
+					dropped: 0,
+				},
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -600,7 +624,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						const target = path.join(env.tmpDir, "a.ts");
 						fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
 						runtime.bumpFileSeq(target);
-						runtime.recordInlineBlockers(
+						runtime.blockers.recordInlineBlockers(
 							target,
 							SUMMARY,
 							3,
@@ -622,7 +646,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						const spy = vi
 							.spyOn(runtime, "consumeCascadeRuns")
 							.mockImplementation(() => {
-								runtime.clearInlineBlockers(target, 9);
+								runtime.blockers.clearInlineBlockers(target, 9);
 								return consumeCascadeRuns();
 							});
 
@@ -733,7 +757,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				const cacheManager = new CacheManager(false);
 				const target = path.join(env.tmpDir, "a.ts");
 				fs.writeFileSync(target, "const a = 1;\nconst b = 2;\n");
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					target,
 					SUMMARY,
 					3,
@@ -742,7 +766,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					undefined,
 					blockerDiagnostics(2),
 				);
-				runtime.clearInlineBlockers(target, 5);
+				runtime.blockers.clearInlineBlockers(target, 5);
 				cacheManager.addModifiedRange(
 					target,
 					{ start: 1, end: 1 },
@@ -802,7 +826,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				{ length: rows },
 				(_, index) => `  L${index + 1}: blocker ${index}${pad}`,
 			).join("\n");
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				file,
 				`🔴 STOP — ${rows} issue(s) must be fixed:\n${body}`,
 				1,
@@ -823,8 +847,8 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			const file = path.join(cwd, name);
 			fs.mkdirSync(path.dirname(file), { recursive: true });
 			fs.writeFileSync(file, "const a = 1;\n");
-			runtime.recordInlineBlockers(file, SUMMARY, 1, ["lsp"], [1, 2]);
-			expect(runtime.clearInlineBlockers(file, 2)).toBe(true);
+			runtime.blockers.recordInlineBlockers(file, SUMMARY, 1, ["lsp"], [1, 2]);
+			expect(runtime.blockers.clearInlineBlockers(file, 2)).toBe(true);
 		}
 
 		const line = (name: string, label = "Resolved this turn") =>
@@ -837,7 +861,10 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 			cwd: string,
 		): Promise<string[]> {
 			const messages = [await runTurnEnd(runtime, cacheManager, cwd)];
-			while (runtime.hasResolvedBlockerFiles() && messages.length < 11) {
+			while (
+				runtime.blockers.hasResolvedBlockerFiles() &&
+				messages.length < 11
+			) {
 				runtime.beginTurn();
 				messages.push(await runTurnEnd(runtime, cacheManager, cwd));
 			}
@@ -896,7 +923,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						expect(content).toContain(
 							"Resolved this turn: a.ts (2 blocker(s) cleared by the 5th write)",
 						);
-						expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+						expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 						expect(resolvedBlockerFileCounts()).toEqual([1]);
 					} finally {
 						env.cleanup();
@@ -928,7 +955,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				expect(content).toContain("... (truncated)");
 				expect(content).toContain(`${line("file-0.ts")}\n… and 1 more\n\n`);
 				expect(content).not.toContain("file-1.ts");
-				expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 				expect(resolvedBlockerFileCounts()).toEqual([1]);
 			} finally {
 				env.cleanup();
@@ -986,7 +1013,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					listedFirst.length,
 					...listedLater.map((listed) => listed.length),
 				]);
-				expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 			} finally {
 				env.cleanup();
 			}
@@ -1028,7 +1055,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 							expect(content).toContain(line(name));
 						}
 						expect(content.includes(line(names[2]!))).toBe(over === 0);
-						expect(runtime.hasResolvedBlockerFiles()).toBe(over === 1);
+						expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(over === 1);
 						expect(resolvedBlockerFileCounts()).toEqual([3 - over]);
 					} finally {
 						env.cleanup();
@@ -1066,7 +1093,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				);
 				expect(resolved!.length).toBeLessThanOrEqual(400);
 				expect(content).not.toContain("(truncated)");
-				expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 				expect(resolvedBlockerFileCounts()).toEqual([1]);
 			} finally {
 				env.cleanup();
@@ -1148,7 +1175,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 					expect(content).toContain(blockerSection(`blocked-${index}.ts`, 3));
 				}
 				expect(content).toContain("Resolved this turn: src/module-0/");
-				expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 			} finally {
 				env.cleanup();
 			}
@@ -1188,7 +1215,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						messages.filter((text) => text.includes(`src/module-${index}/`)),
 					).toHaveLength(1);
 				}
-				expect(runtime.hasResolvedBlockerFiles()).toBe(false);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(false);
 			} finally {
 				env.cleanup();
 			}
@@ -1239,7 +1266,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 						expect(content).not.toContain("(truncated)");
 						expect(content).toContain(blocker);
 						expect(content.includes(line(names[2]!))).toBe(over === 0);
-						expect(runtime.hasResolvedBlockerFiles()).toBe(over === 1);
+						expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(over === 1);
 					} finally {
 						env.cleanup();
 					}
@@ -1268,7 +1295,7 @@ describe("turn-end resolved blockers (#3218 criterion 2)", () => {
 				expect(content).toContain(blockerSection("tall-1.ts", 5));
 				expect(content).toContain(`${line("file-0.ts")}\n`);
 				expect(content).toContain("… and 1 more");
-				expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+				expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 			} finally {
 				env.cleanup();
 			}

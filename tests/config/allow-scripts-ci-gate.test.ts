@@ -1,6 +1,6 @@
 // Pins the CI half of the lifecycle-script policy (#1185): the pinned-npm
 // `--strict-allow-scripts` installs, the `check:allow-scripts` step, and the
-// release-blocking `npm-strict` packed-tarball job in install-smoke.yml.
+// release-blocking `npm-strict` packed-tarball job in install-cells.yml.
 // The checker itself is tests/scripts/check-allow-scripts.test.ts.
 //
 // Shell is scanned comment-blanked (a full-line `#` comment is dropped), so a
@@ -11,6 +11,7 @@ import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { hostPackageDir } from "../support/pi-session.js";
 import yaml from "../../clients/deps/js-yaml.js";
+import { INSTALL_PATHS } from "../../scripts/ci-changed-files.mjs";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 
@@ -72,7 +73,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	// catches in 30 days, #3995 slice A). #5002: it moved to its own workflow
 	// file, strict-install.yml, with no pull_request trigger, so a pull request
 	// shows no skipped row for it. It runs on a master push and a manual
-	// dispatch (not merge_group), so the cold cache install still runs on every
+	// dispatch, so the cold cache install still runs on every
 	// commit that reaches master (after the merge; no nightly schedule exists
 	// for it). A PR that changes the manifests keeps a strict install through
 	// `npm-strict`, pinned by the next test; this one reds if that substitute
@@ -81,7 +82,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		const workflow = load("strict-install.yml");
 		const job = workflow.jobs?.["strict-install-cold-cache"];
 		expect(job, "strict-install-cold-cache").toBeDefined();
-		expect(job?.if).toBeUndefined();
+		expect(job?.if).toBe("github.event_name != 'schedule'");
 		expect(job?.["continue-on-error"]).toBeUndefined();
 		// Recurrence (2026-10-07, #4067 r2): `${{ runner.temp }}` in job-level
 		// `env:` made GitHub reject the whole ci.yml, so no pull_request run
@@ -118,7 +119,9 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	// Recurrence (#5112): the strict install left ci.yml's pull_request trigger,
 	// so a PR that adds a dependency with an unreviewed lifecycle script is
 	// refused only by `npm-strict`. That job is the substitute, and it is
-	// reachable on a pull request only through install-smoke.yml's `paths`.
+	// reachable on a pull request only through install-smoke.yml's `paths` and
+	// its call of install-cells.yml, which runs when the diff touches
+	// INSTALL_PATHS (both manifests are in it, #6193).
 	it("a pull request that changes the manifests still reaches npm-strict (#5112)", () => {
 		const on = (
 			yaml.load(
@@ -131,8 +134,26 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 		expect(on.pull_request.paths).toEqual(
 			expect.arrayContaining(["package.json", "package-lock.json"]),
 		);
-		expect(load("install-smoke.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
+		const caller = load("install-smoke.yml").jobs?.["install-cells"] as
+			| (Job & { uses?: string })
+			| undefined;
+		expect(caller?.uses).toBe("./.github/workflows/install-cells.yml");
+		expect(caller?.if).toBe(
+			"github.event_name != 'pull_request' || needs.scope.outputs.install != 'false'",
+		);
+		expect(INSTALL_PATHS).toEqual(
+			expect.arrayContaining(["package.json", "package-lock.json"]),
+		);
+		expect(load("install-cells.yml").jobs?.["npm-strict"]?.if).toBeUndefined();
 	});
+
+	it.each(["actionlint-markdownlint", "oxfmt", "knip"])(
+		"installs %s in CI without running dependency scripts",
+		(job) => {
+			const install = step(load("ci.yml"), job, "Install ");
+			expect(code(install.run)).toMatch(/^npm install .*--ignore-scripts\b/m);
+		},
+	);
 
 	// Recurrence: #1176. The tree installed with the runner's bundled npm, which
 	// does not enforce allowScripts, so an undecided script was never refused.
@@ -162,13 +183,16 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 	});
 
 	// Recurrence: the from-source `--omit=dev` installs (the git: path) are the
-	// production tree; a script landing there must be a reviewed one.
+	// production tree; a script landing there must be a reviewed one. The
+	// clean-clone install now runs pi's own npm arguments through
+	// scripts/git-install-smoke.mjs (#6193), so the workspace install is the one
+	// pinned-npm install left here.
 	it("ci.yml prod-install-build: every pinned-npm install is --strict-allow-scripts", () => {
 		const installs = pinnedInstalls(
 			load("ci.yml"),
 			"prod-install-build",
 		).filter((l) => / install\b/.test(l));
-		expect(installs).toHaveLength(2);
+		expect(installs).toHaveLength(1);
 		for (const line of installs) {
 			expect(line, line).toContain("--strict-allow-scripts");
 		}
@@ -176,7 +200,7 @@ describe("strict lifecycle-script policy in CI installs (#1185)", () => {
 });
 
 describe("npm-strict packed-tarball job (#1185)", () => {
-	const workflow = load("install-smoke.yml");
+	const workflow = load("install-cells.yml");
 	// Lazy, so a missing job reds each test legibly instead of aborting collection.
 	const job = () => workflow.jobs?.["npm-strict"];
 	const all = () =>
@@ -234,8 +258,11 @@ describe("npm-strict packed-tarball job (#1185)", () => {
 	// load-bearing for the selftest this job runs; a PR touching only it ran no
 	// npm-strict. Every path the job's selftest imports must be in the filter.
 	it("runs on a change to the selftest's own helper modules", () => {
+		// install-smoke.yml's triggers start the call of install-cells.yml.
 		const on = (
-			workflow as unknown as { on: Record<string, { paths?: string[] }> }
+			load("install-smoke.yml") as unknown as {
+				on: Record<string, { paths?: string[] }>;
+			}
 		).on;
 		for (const event of ["push", "pull_request"]) {
 			expect(on[event]?.paths, event).toEqual(

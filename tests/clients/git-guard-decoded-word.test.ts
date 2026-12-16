@@ -1733,6 +1733,10 @@ describe("reads a command string with the grammar that runs it (#5652 r2)", () =
 		expect(guarded('pwsh -NonInteractive -Command "git commit -m x"')).toBe(
 			true,
 		);
+		// The cluster arm itself: `-xc` is no spelled-out switch, so only a
+		// cluster ending in `c` reads it (the arm's positive half, #6253).
+		expect(guarded('pwsh -xc "git commit -m x"')).toBe(true);
+		expect(guarded('pwsh -xc "echo hello"')).toBe(false);
 	});
 
 	it("refuses past depth 3 in both guards", () => {

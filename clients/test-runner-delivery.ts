@@ -11,15 +11,11 @@
 import type { CacheManager } from "./cache-manager.js";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { emitBounded } from "./bounded-telemetry.js";
-import {
-	boundDeferredTargets,
-	mergeDeferredTargets,
-	TEST_RUNNER_MAX_PERSISTED_TARGETS,
-} from "./deferred-test-targets.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { logLatency } from "./latency-logger.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import { consumeTestFindings, peekTestFindings } from "./runtime-context.js";
+import { commitTestRunRecord, contentGeneration } from "./test-run-record.js";
 import type {
 	DeferredTestTarget,
 	TestRunnerFindingsCache,
@@ -135,19 +131,12 @@ function settleDeliveredVerdicts(
 	}
 
 	if (data && stale.length > 0) {
-		cacheManager.writeCache(
-			"test-runner-findings",
-			{
-				...data,
-				content: `${staleVerdictNotice(stale)}\n${data.content}`,
-				deferredTargets: boundDeferredTargets(
-					mergeDeferredTargets(data.deferredTargets ?? [], rerunEntries),
-					TEST_RUNNER_MAX_PERSISTED_TARGETS,
-					(entry) => entry.sessionId === delivery.sessionId,
-				),
-			},
-			cwd,
-		);
+		commitTestRunRecord(cacheManager, cwd, {
+			kind: "requeue-stale",
+			sessionId: delivery.sessionId,
+			notice: staleVerdictNotice(stale),
+			rerun: rerunEntries,
+		});
 	}
 
 	logLatency({
@@ -177,22 +166,6 @@ export interface TestRunnerDeliveryOwner {
 		cwd?: string;
 		isIdle?: () => boolean;
 	};
-}
-
-/**
- * #5259: the generation whose batch wrote the record's `content`. A delivery
- * is current while this equals its own generation, and superseded once a newer
- * batch publishes. `testRunGeneration` is the launch high-water mark: the
- * turn_end pre-run write bumps it while the content stays the older batch's,
- * so delivery never reads it. Every publish stamps
- * `provenance.revision.generation`; a record without provenance predates that
- * stamp, and its `testRunGeneration` is the only generation it carries.
- */
-function contentGeneration(
-	data: TestRunnerFindingsCache | undefined,
-): number | undefined {
-	const stamped = data?.provenance?.revision?.generation;
-	return typeof stamped === "number" ? stamped : data?.testRunGeneration;
 }
 
 function key(cwd: string, sessionId: string, ownerId?: string): string {
@@ -386,26 +359,17 @@ export function deliverTestRunnerFindings(args: {
 		return;
 	}
 	delivery.eligible = true;
-	const current = args.cacheManager.readCache<TestRunnerFindingsCache>(
-		"test-runner-findings",
-		cwd,
-	)?.data;
-	if (!current?.content || contentGeneration(current) !== delivery.generation) {
+	// The owner writes the marker only over this generation's own content.
+	const marked = commitTestRunRecord(args.cacheManager, cwd, {
+		kind: "mark-eligible",
+		sessionId: delivery.sessionId,
+		generation: delivery.generation,
+		eligibleAt: Date.now(),
+	});
+	if (!marked) {
 		pending.delete(deliveryKey);
 		return;
 	}
-	args.cacheManager.writeCache(
-		"test-runner-findings",
-		{
-			...current,
-			deliveryEligible: {
-				sessionId: delivery.sessionId,
-				generation: delivery.generation,
-				eligibleAt: Date.now(),
-			},
-		},
-		cwd,
-	);
 	record(deliveryKey, "eligible", delivery, {
 		ageMs: Math.max(0, Date.now() - delivery.createdAt),
 		deliveryBoundary: args.boundary ?? "agent_settled",

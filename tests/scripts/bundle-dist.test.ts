@@ -68,7 +68,7 @@ describe("buildEsbuildExecInvocation (#2594 review F2)", () => {
 		const execPrefix = createIsolatedExecPrefix();
 		try {
 			const { options, argv } = buildEsbuildExecInvocation({
-				npmCli: "/fake/npm-cli.js",
+				runnerCli: "/fake/npm-cli.js",
 				execPrefix,
 			});
 
@@ -102,7 +102,7 @@ describe("buildEsbuildExecInvocation (#2594 review F2)", () => {
 			);
 			const spec = `esbuild@${lock.packages["node_modules/esbuild"].version}`;
 			const { argv } = build({
-				npmCli: "/fake/npm-cli.js",
+				runnerCli: "/fake/npm-cli.js",
 				execPrefix: "/fake/empty-prefix",
 			});
 			expect(argv[argv.indexOf("--package") + 1]).toBe(spec);
@@ -125,11 +125,11 @@ describe("buildSplitEsbuildExecInvocation (#3219)", () => {
 		const execPrefix = createIsolatedExecPrefix();
 		try {
 			const split = buildSplitEsbuildExecInvocation({
-				npmCli: "/fake/npm-cli.js",
+				runnerCli: "/fake/npm-cli.js",
 				execPrefix,
 			});
 			const index = buildEsbuildExecInvocation({
-				npmCli: "/fake/npm-cli.js",
+				runnerCli: "/fake/npm-cli.js",
 				execPrefix,
 			});
 			expect(split.options.cwd).toBe(root);

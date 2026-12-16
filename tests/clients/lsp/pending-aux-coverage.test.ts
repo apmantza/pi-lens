@@ -15,15 +15,20 @@ import {
 	MAX_PENDING_AUX_ENTRIES,
 	captureAuxPublicationBacklog,
 	clearPendingAuxiliaryCoverage,
+	hasNewerLatePublication,
 	isAuxBacklogPublished,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
 	isPendingAuxiliaryPastRearmTtl,
+	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
+	peekLatePrimaryPairsToSettle,
 	pendingAuxiliaryCoverageSize,
 	readLateAuxRearmTtlMs,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
+	settleDrainedPendingPair,
 } from "../../../clients/lsp/pending-aux-coverage.js";
 
 beforeEach(() => {
@@ -279,5 +284,136 @@ describe("pending auxiliary coverage store (#2001/#2002)", () => {
 
 		process.env.PI_LENS_LATE_AUX_REARM_TTL_MS = "-5";
 		expect(readLateAuxRearmTtlMs()).toBe(DEFAULT_LATE_AUX_REARM_TTL_MS);
+	});
+});
+
+// #6206: the store's one post-drain write. Recurrence: the turn-end drain
+// repeated this order in five branches and one copy (#6174 r7 ETUrf, the
+// probe-failure branch) skipped the foreign step, spending another
+// session's retry budget. Each cell reads the live store after the call.
+describe("settleDrainedPendingPair owns the post-drain order (#6206)", () => {
+	const FILE = "/proj/src/main.rs";
+
+	function drainOne() {
+		const [pair] = drainPendingAuxiliaryCoverage();
+		if (!pair) throw new Error("nothing drained");
+		return pair;
+	}
+
+	it("puts another session's pair back verbatim, even at its ceiling", () => {
+		markPendingAuxiliaryCoverage(
+			FILE,
+			["rust"],
+			1000,
+			2000,
+			MAX_LATE_AUX_REARMS,
+			undefined,
+			"primary",
+			"session-a",
+		);
+		const pair = drainOne();
+		expect(
+			settleDrainedPendingPair(pair, { drainSessionId: "session-b" }),
+		).toBe("restored");
+		const [back] = peekLatePrimaryPairsToSettle();
+		expect(back).toBe(pair);
+		expect(back?.rearmCount).toBe(MAX_LATE_AUX_REARMS);
+	});
+
+	it("leaves a replacement marked during the await alone", () => {
+		markPendingLatePrimaryCoverage(
+			FILE,
+			["rust"],
+			1000,
+			undefined,
+			"session-a",
+		);
+		const pair = drainOne();
+		markPendingLatePrimaryCoverage(
+			FILE,
+			["rust"],
+			5000,
+			undefined,
+			"session-a",
+		);
+		const [replacement] = peekLatePrimaryPairsToSettle();
+		expect(
+			settleDrainedPendingPair(pair, {
+				drainSessionId: "session-a",
+				nowMs: 6000,
+			}),
+		).toBe("superseded");
+		const [live] = peekLatePrimaryPairsToSettle();
+		expect(live).toBe(replacement);
+		expect(live?.rearmCount).toBeUndefined();
+	});
+
+	it("writes nothing when the caller's guard refuses, and says so", () => {
+		markPendingLatePrimaryCoverage(
+			FILE,
+			["rust"],
+			1000,
+			undefined,
+			"session-a",
+		);
+		const pair = drainOne();
+		expect(
+			settleDrainedPendingPair(pair, {
+				drainSessionId: "session-a",
+				guard: () => undefined,
+				nowMs: 2000,
+			}),
+		).toBe("stale-scope");
+		expect(pendingAuxiliaryCoverageSize()).toBe(0);
+	});
+
+	it("keeps a delivered blocker's pair with its watermark and baseline", () => {
+		markPendingLatePrimaryCoverage(
+			FILE,
+			["rust"],
+			1000,
+			undefined,
+			"session-a",
+		);
+		const pair = drainOne();
+		expect(
+			settleDrainedPendingPair(pair, {
+				drainSessionId: "session-a",
+				deliveredBlockerAtMs: 3000,
+				nowMs: 4000,
+			}),
+		).toBe("kept");
+		const [kept] = peekLatePrimaryPairsToSettle();
+		expect(kept?.markedAtMs).toBe(1000);
+		expect(kept?.deliveredAnswerAtMs).toBe(3000);
+		expect(kept?.rearmCount).toBe(1);
+	});
+
+	// The watermark is what stops a kept pair from reading the answer it
+	// already delivered as new (and re-delivering its warnings each turn).
+	it("reads only a publication newer than the mark and the delivered answer as new", () => {
+		const pending = { filePath: FILE, serverId: "rust", markedAtMs: 1000 };
+		expect(hasNewerLatePublication(pending, undefined)).toBe(false);
+		expect(hasNewerLatePublication(pending, 1000)).toBe(false);
+		expect(hasNewerLatePublication(pending, 1001)).toBe(true);
+		const kept = { ...pending, deliveredAnswerAtMs: 3000 };
+		expect(hasNewerLatePublication(kept, 2000)).toBe(false);
+		expect(hasNewerLatePublication(kept, 3000)).toBe(false);
+		expect(hasNewerLatePublication(kept, 3001)).toBe(true);
+	});
+
+	it("stores frozen entries, so a peek cannot change the record", () => {
+		markPendingLatePrimaryCoverage(
+			FILE,
+			["rust"],
+			1000,
+			undefined,
+			"session-a",
+		);
+		const [entry] = peekLatePrimaryPairsToSettle();
+		expect(() => {
+			(entry as { markedAtMs: number }).markedAtMs = 9999;
+		}).toThrow(TypeError);
+		expect(peekLatePrimaryPairsToSettle()[0]?.markedAtMs).toBe(1000);
 	});
 });

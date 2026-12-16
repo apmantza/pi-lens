@@ -21,6 +21,12 @@ a brief supplies only `lane=<name>`, scope, and the grant.
 - Facts about master come from a fetched `origin/master`, never the local
   checkout (#2693).
 
+- **Self-attack block.** Read the fixer's `## Self-attack` block first
+  (`docs/pi-lens-fixer.md` "Self-attack block"). Re-run the `Siblings:` grep,
+  and check the `Acceptance:` lines against the issue and the `Own CI:` line
+  against `ci-verdict` on the head. Re-run at most one `Guards:` mutation (the
+  Verification cap). A claim that does not reproduce, or an empty line, is a
+  finding.
 - **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
   and its live population (how many sites in the tree hit it today). The
   verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
@@ -33,6 +39,13 @@ a brief supplies only `lane=<name>`, scope, and the grant.
   *follow-up issue* (p2 or higher only, with its seam group), or *stay
   specific* (with the reason). A missing verdict is a finding (#3622; the
   optional ast-grep assist is #3684).
+- **Seam-owner screen.** For each new decision branch in the diff (a
+  filter, freshness or verdict check, retire/keep rule, resolver,
+  install, or budget), name the owner it calls from the `AGENTS.md`
+  "Seam owners" table, or confirm by grep that the table has no owner
+  for it. A branch that re-derives an owner's rule is a shape-83
+  finding, severity by the drift it allows (#6149 r3, maintainer
+  decision 2026-12-14).
 - **Blind pass.** On the first review of a PR, read no bot output until you write
   your findings (step 6). Bot output is a bot review or review thread, the bot
   record, a bot-written block of the PR body, a bot-authored PR comment, and a
@@ -96,8 +109,18 @@ produce zero confirmed rows with `matched: []`.
    `"source": "reviewer"` and `"matched": []`. On a first review, copy it to
    `FINDINGS_<pr>.blind.json` before your first read of bot output, and never
    edit the copy: it proves the order and feeds the scoreboard.
-7. Read CI once (`docs/pi-lens-subagent.md`), confirm Unit tests executed, and
-   read the log of every failing check to judge infra against code. Then read
+7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
+   check to judge infra against code. CI may still run on the head you receive.
+   Confirm whether Unit tests executed green on the exact head, or name them as
+   still running, or as absent when its table row reads `absent` (the exit
+   reason does not name it). A check this step names (Unit tests) with no row
+   in the printed table is absent, whatever branch protection requires; an
+   absent check is never green;
+   step 5 reads that answer. Name the rows that were running in
+   the report. On `ci-verdict` exit 3, name the rows still running and write
+   `CI pending at verdict`. On exit 1, the red goes back to the same fixer as a
+   forced fix round, and the verdict is not merge-ready. Do not review around a
+   red. Then read
    the bot record and the review threads, probe each bot finding, and fill in
    `FINDINGS_<pr>.json` only: bot rows, `matched`, and `status`. The bots and
    you review the same head, so the comparison measures the bots against your
@@ -116,7 +139,7 @@ does not ship.
 | Diff touches | Check | Evidence to quote | Recurrence |
 | --- | --- | --- | --- |
 | A new `it(` or `test(` title, or a case added to a table test | Red first: the case fails on the pre-fix source, with the failure the defect names (principles §2 "Red first") | The pre-fix transcript, with its `Tests N failed` line naming the new titles | #4577 (Greptile, 2026-10-17: round-4 cases shipped with no red) |
-| A new guard, branch, filter, cap or fallback | Mutation red on that predicate, both directions, in a compile-valid change (principles §2 "Mutation output is quoted") | The `scripts/mutate.mjs` transcript and its `RED` status line, with the one test it reds | #4575 (Greptile r4304045025: no mutation red for the saveOnly rule) |
+| A new guard, branch, filter, cap or fallback | Mutation red on that predicate, both directions, in a compile-valid change (principles §2 "Mutation output is quoted") | The `scripts/mutate.mjs` transcript and its `RED` status line, with the one test it reds; or the `Guards:` line of the hand-back's `## Self-attack` block, whose `red:` field quotes the failing result | #4575 (Greptile r4304045025: no mutation red for the saveOnly rule) |
 | A mapped file, `formal/`, or a path `formal/switch-pins.json` names | Apply AGENTS "Issue and PR design contract"; a flipped constant flips its config and pin (shape 68) | The retained-family declaration or model verdict, and the pin test for a flipped constant | #4575 (Greptile r4304045020: the model did not move with the code), #4387, #4393 |
 | A spawn, shell or path seam: `clients/package-manager.ts`, `clients/lsp/launch.ts`, `clients/path-utils.ts`, `clients/safe-spawn.ts`, or any `trySpawn` caller | Read the Windows lane, and keep a shim cell that asserts the platform command (AGENTS "Test requirements"; `docs/invariants/dispatch-runners.md` "Dispatch, runners, formatters, and installers") | The `Unit tests Windows` row on the head, or the shim cell's platform assertion | #4566 (Greptile r4304149666: the `.cmd` cells), #4356, #4263 |
 | A rung that can execute project code | Judge the rung by the resolved target under every trust state, never by the name it was called with (`docs/invariants/lsp-trust-exec.md` "LSP, trust, and process execution") | The target table: each spelling, its resolved path, and the verdict under trusted, unknown and denied | #4566 (an empty `PATH` and a global link each ran project code), #4530 |
@@ -149,9 +172,11 @@ Row 1 is file-level: a changed test file owes one fenced red-first transcript
 that names it and shows a failure from it, or a Controls row naming it with a
 reason. The lint does not read a title, a table row or a suite chain, so a red
 from the file proves the file whatever the new case is called (#4605). Row 3
-stays a reviewer judgement row; the lint never decides what a model means. Confirm the lint passed on the head, then spend
-this pass on the rest — a quoted mutation-table red is not a red-first
-transcript, and a body that names the right file is still yours to judge.
+stays a reviewer judgement row; the lint never decides what a model means.
+Read the lint result on the head; a row still running gets a pending note and
+is never waited for. Then spend this pass on the rest — a quoted mutation-table
+red is not a red-first transcript, and a body that names the right file is
+still yours to judge.
 
 ## Test smells in added lines
 
@@ -319,8 +344,9 @@ instead of rebuilding the probe.
 - **Flake shapes.** A new real spawn, elapsed-time assertion, raw timer wait,
   or `vi.waitFor(` outside `vi.useFakeTimers()` needs a
   `// flake-shape: <detector> — <reason>` header and `wallClockBudgetInclude`
-  membership (#2547). A pinned file whose count falls below its pin needs its
-  baseline tightened; a stale ceiling re-admits regrowth.
+  membership (#2547). The baseline counts are ceilings (#6207): a pinned file
+  whose count falls needs no edit, and the regrowth up to the old count is the
+  accepted residual.
 - **Flake fixes, budget raises and flake closes.** On a PR that changes the
   budget, wait, retry, skip or quarantine of a test that failed (a failing CI
   run id or a linked flake issue names it), that raises the budget of an
@@ -345,13 +371,23 @@ instead of rebuilding the probe.
   each such change in the review and judge whether it loosens the gate (a
   raised ceiling, a new exemption, a narrowed scan, a removed row); a review
   that does not name it is incomplete. Record the verdict in `gateChanges`
-  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches.
+  (`FINDINGS_<pr>.json`, below): one row per gate file the diff touches. Only a
+  loosening that the maintainer has not accepted blocks the land step (#6244).
+  You record every row; the orchestrator never edits it:
+  - `neutral` and `tightens` land with no maintainer step.
+  - `loosens` is a loosening you cannot justify. Name what the gate now admits.
+    It blocks the land step until the maintainer accepts it; the orchestrator
+    then lands with `GATE_CHANGE_OK=<reason>`, and you do not re-record it.
+  - `loosens-justified` is a loosening you judge right. Put the reason in the
+    `note`. It lands when the reason is non-empty, with no maintainer step; an
+    empty or whitespace-only reason refuses.
+  - A gate file with no row, and any other verdict, still refuses.
 - **Hot-path timing.** When the diff touches dispatch, `session_start`, LSP
   diagnostics, a cache lookup or turn-end, re-run the body's before/after
   timing on the real path, at a small and a large input (file size, file
   count). A regression the body does not name and justify is a finding (#4344
   r1: replay went from 6 ms to 321 ms; #4368 r1: import extraction took 190 ms
-  at 1.6k lines and 9.2 s at 12k). Read the `Hot-path latency (advisory)` job
+  at 1.6k lines and 9.2 s at 12k). Read the `Hot-path latency` job
   summary on the head (#4363) first; it covers `session_start`, dispatch and
   replay, and a red there is a finding unless the body justifies it. Green
   means no regression of 1.25x and 5 ms; a "slower, below threshold" row is
@@ -398,11 +434,10 @@ the rate they remove them.
 - Judge every exemption a round adds (`DECLARED_EXCEPTIONS`,
   `EXEMPT_SESSION_STATE_FILES`, a hook-await pin, a generation-guard exemption)
   as silencing or registration, per entry, with the reason quoted (#2654).
-- Route the round per principles §3 and `docs/pi-lens-merge-policy.md`
-  "Round routing", and say it in the verdict:
-  "contract-only; merge on green" when every finding is a body claim, comment,
-  literal, changelog line, or a prescribed remedy with its quoted red. A
-  verdict, guard direction, lifecycle hook, or failsafe keeps the verify.
+- Route the round per `docs/pi-lens-merge-policy.md` "Round routing"
+  (verify-class and description-class: merge-policy step 3), and say it in the verdict: "description-only; merge on green" when
+  every remedy is description-class. A verify-class remedy, a prescribed one
+  included, keeps the same-reviewer verify.
 
 ## Materiality
 
@@ -455,8 +490,8 @@ merge-order interactions with other open PRs, plus:
   signal, and let your own pass stand alone. On a first review, list the
   threads after the blind write. No `merge-ready` verdict while
   any thread or alert stays undisposed; the merge condition is
-  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4
-  (`:34`, `:81`). Recurrence: #4566 and #4575 (2026-10-17), where the threads
+  `docs/pi-lens-merge-policy.md` "The loop, per PR" step 1 and step 4.
+  Recurrence: #4566 and #4575 (2026-10-17), where the threads
   outlived the rounds that should have read them.
 
 Beside the prose report, write `FINDINGS_<pr>.json` at the worktree root, and
@@ -464,7 +499,7 @@ never commit it. The orchestrator's validator reads it before routing the
 round. Shape:
 
 ```json
-{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
+{"pr": 4710, "head": "<40-hex sha reviewed>", "verdict": "merge-ready|needs changes|redesign|conflicted", "oneWayDoors": ["..."], "gateChanges": [{"file": "<gate file the diff touches>", "verdict": "tightens|neutral|loosens|loosens-justified", "note": "one sentence"}], "findings": [{"id": "F1", "severity": "<one of the five severity words>", "file": "path", "line": 1, "claim": "one sentence", "probe": "command or probe name whose output proves it", "remedy": "the prescribed change, or null", "addsMechanism": true, "class": "fold|accepted residual|file", "source": "reviewer|blind-adversarial|greptile|coderabbit|qodo|sourcery", "matched": ["<other sources>"], "status": "confirmed|refuted"}]}
 ```
 
 Write one entry per finding, with the same ids as the prose. `remedy: null`
@@ -473,8 +508,9 @@ remedy adds a guard, branch, state, record, or lifecycle step, rather than a
 fix to an existing line. `gateChanges` carries one row per gate file the diff
 touches (see **Self-judging gate**), and `[]` when it touches none; the
 orchestrator's `land.sh` refuses a review artifact that changes a gate file
-without a row. `source` is `reviewer` for your blind pass, `blind-adversarial`
-for a row from `BLIND_ATTACKS_<pr>.json`, or the
+without a row, a row with a `loosens` or unknown verdict, and a
+`loosens-justified` row with an empty reason. `source` is `reviewer` for your
+blind pass, `blind-adversarial` for a row from `BLIND_ATTACKS_<pr>.json`, or the
 exact bot name (`greptile`, `coderabbit`, `qodo`, `sourcery`) for a row you
 added from a bot finding. The names stand for the GitHub logins
 `greptile-apps`, `coderabbitai`, `qodo-code-review` and `sourcery-ai`, in that

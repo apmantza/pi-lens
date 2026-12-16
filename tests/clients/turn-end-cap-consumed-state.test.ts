@@ -222,7 +222,7 @@ function fillerBlocker(rig: Rig, chars: number, sessionId?: string): string {
 		"\n",
 	);
 	expect(prefix.length + summary.length).toBe(chars);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		summary,
 		rig.runtime.nextWriteIndex(),
@@ -239,7 +239,7 @@ function fillerBlocker(rig: Rig, chars: number, sessionId?: string): string {
 
 /** Retire the filler so the next turn has room. */
 function clearFiller(rig: Rig, file: string): void {
-	rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+	rig.runtime.blockers.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
 }
 
 function ledgerCount(kind: string): number {
@@ -288,7 +288,7 @@ const PAD = "z".repeat(220);
 /** A past-EOF demoted record: cites line 999 of a one-line file. */
 function pastEofRecord(rig: Rig, name: string, pad = PAD): string {
 	const file = touch(rig, name);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		`🔴 L999 ${name} cited past EOF ${pad}`,
 		rig.runtime.nextWriteIndex(),
@@ -299,7 +299,7 @@ function pastEofRecord(rig: Rig, name: string, pad = PAD): string {
 }
 
 function pending(rig: Rig, file: string): boolean {
-	return rig.runtime
+	return rig.runtime.blockers
 		.getInlineBlockersSnapshot()
 		.some((record) => record.filePath === file);
 }
@@ -343,7 +343,7 @@ describe("M1: past-EOF retirement vs the cap (#3813)", () => {
 		try {
 			const fillerFile = touch(rig, "filler.ts");
 			// 19 short lines: ~100 chars, far under the char axis.
-			rig.runtime.recordInlineBlockers(
+			rig.runtime.blockers.recordInlineBlockers(
 				fillerFile,
 				Array.from({ length: 18 }, (_, i) => `L${i}`).join("\n"),
 				rig.runtime.nextWriteIndex(),
@@ -454,14 +454,14 @@ describe("one bounded record and a held note (#3813)", () => {
 /** A record the freshness gate demoted for dependency drift. */
 function driftRecord(rig: Rig, name: string): string {
 	const file = touch(rig, name);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		`🔴 L1 ${name} a real blocker ${PAD}`,
 		rig.runtime.nextWriteIndex(),
 		["eslint"],
 		[1],
 	);
-	rig.runtime.markInlineBlockerStale(file, "dependency-drift");
+	rig.runtime.blockers.markInlineBlockerStale(file, "dependency-drift");
 	return file;
 }
 
@@ -476,9 +476,9 @@ describe("M2: dependency-drift delivery count vs the cap (#3813)", () => {
 				fillerBlocker(rig, filler);
 				const file = driftRecord(rig, "drift-a.ts");
 				await endTurn(rig);
-				expect(rig.runtime.peekInlineBlockerStaleDeliveryCount(file)).toBe(
-					reached ? 1 : 0,
-				);
+				expect(
+					rig.runtime.blockers.peekInlineBlockerStaleDeliveryCount(file),
+				).toBe(reached ? 1 : 0);
 			} finally {
 				rig.cleanup();
 			}
@@ -491,7 +491,7 @@ describe("M2: dependency-drift delivery count vs the cap (#3813)", () => {
 			const fillerFile = fillerBlocker(rig, 1000);
 			const file = driftRecord(rig, "drift-a.ts");
 			for (let i = 0; i < DEPENDENCY_DRIFT_MAX_DELIVERIES - 1; i++)
-				rig.runtime.incrementInlineBlockerStaleDelivery(file);
+				rig.runtime.blockers.incrementInlineBlockerStaleDelivery(file);
 
 			await endTurn(rig);
 			expect(pending(rig, file)).toBe(true);
@@ -1572,14 +1572,14 @@ describe("F6: a resolved retirement the signature dedupe would suppress (#3813)"
 				"Resolved this turn: a.ts (2 blocker(s) cleared by the 5th write)";
 			const retire = () => {
 				const target = touch(rig, "a.ts", "const a = 1;\nconst b = 2;\n");
-				rig.runtime.recordInlineBlockers(
+				rig.runtime.blockers.recordInlineBlockers(
 					target,
 					"🔴 STOP — 2 issue(s) must be fixed:\n  L1: b0\n  L2: b1",
 					3,
 					["lsp"],
 					[1, 2],
 				);
-				rig.runtime.clearInlineBlockers(target, 5);
+				rig.runtime.blockers.clearInlineBlockers(target, 5);
 			};
 			retire();
 			expect(await endTurn(rig)).toContain(line);
@@ -1609,7 +1609,7 @@ describe("F21: the dedupe rewrite owns the record it writes (#4733 r5)", () => {
 			const source = "eval(x);\n";
 			const blocker = () => {
 				const file = touch(rig, "a.ts", source);
-				rig.runtime.recordInlineBlockers(
+				rig.runtime.blockers.recordInlineBlockers(
 					file,
 					"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 					rig.runtime.nextWriteIndex(),
@@ -1640,7 +1640,10 @@ describe("F21: the dedupe rewrite owns the record it writes (#4733 r5)", () => {
 				record()?.carriedBlockers?.map((partition) => partition.sessionId),
 			).toEqual(["another-session"]);
 			// The fix: this session retires its own entry, with no whole-file verdict.
-			rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+			rig.runtime.blockers.clearInlineBlockers(
+				file,
+				rig.runtime.nextWriteIndex(),
+			);
 			syncGitGuardRecord(rig.runtime, rig.cacheManager, rig.cwd, file);
 			// Only the other session's section is left, and it is still theirs.
 			expect(record()?.sessionId).toBe("another-session");
@@ -1695,7 +1698,7 @@ describe("#4738: a --lens-guard-off turn end keeps another session's blocker", (
 				rig.cwd,
 			);
 			const file = touch(rig, "a.ts", "eval(x);\n");
-			rig.runtime.recordInlineBlockers(
+			rig.runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 				rig.runtime.nextWriteIndex(),
@@ -1761,7 +1764,7 @@ describe("#4738: the turn-end composer reads another session's record at any age
 					}),
 				);
 				const file = touch(rig, "a.ts", "eval(x);\n");
-				rig.runtime.recordInlineBlockers(
+				rig.runtime.blockers.recordInlineBlockers(
 					file,
 					"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 					rig.runtime.nextWriteIndex(),
@@ -1889,14 +1892,14 @@ async function laneBlockerOfSessionA(rig: Rig): Promise<string> {
 /** A findings turn with no blocker of its own: a retirement forces the write. */
 function retirement(rig: Rig): void {
 	const file = touch(rig, "noise.ts");
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		"🔴 STOP — 1 issue(s) must be fixed:\n  L1: b0",
 		rig.runtime.nextWriteIndex(),
 		["lsp"],
 		[1],
 	);
-	rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+	rig.runtime.blockers.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
 }
 
 /**
@@ -1961,7 +1964,7 @@ describe("#4750: another session's text no file owns stays until its owner re-ru
 			const b = secondSession(rig, true);
 			const blocker = () => {
 				const file = touch(b, "b.ts", "eval(x);\n");
-				b.runtime.recordInlineBlockers(
+				b.runtime.blockers.recordInlineBlockers(
 					file,
 					"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 					b.runtime.nextWriteIndex(),
@@ -2000,7 +2003,7 @@ describe("#4750: another session's text no file owns stays until its owner re-ru
 			const b = secondSession(rig, true);
 			const blocker = () => {
 				const file = touch(b, "b.ts", "eval(x);\n");
-				b.runtime.recordInlineBlockers(
+				b.runtime.blockers.recordInlineBlockers(
 					file,
 					"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 					b.runtime.nextWriteIndex(),
@@ -2098,7 +2101,7 @@ function markedBlocker(rig: Rig, name: string): string {
 		rule: "no-eval",
 	};
 	const bytes = fs.readFileSync(file);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		"🔴 STOP — alpha is unsafe",
 		rig.runtime.nextWriteIndex(),
@@ -2162,7 +2165,7 @@ describe("F1: a retire a hold commits re-derives the commit-gate latch (#3813 r1
 			rig.lensGuard = true;
 			const file = driftRecord(rig, "drift-a.ts");
 			for (let i = 0; i < DEPENDENCY_DRIFT_MAX_DELIVERIES - 1; i++)
-				rig.runtime.incrementInlineBlockerStaleDelivery(file);
+				rig.runtime.blockers.incrementInlineBlockerStaleDelivery(file);
 			rig.runtime.updateGitGuardStatus(false, "");
 			expect(rig.runtime.gitGuardHasBlockers).toBe(true);
 
@@ -2192,7 +2195,7 @@ function linesBlocker(
 	);
 	const summary = lines.join("\n");
 	expect(prefix.length + summary.length).toBe(chars);
-	rig.runtime.recordInlineBlockers(
+	rig.runtime.blockers.recordInlineBlockers(
 		file,
 		summary,
 		rig.runtime.nextWriteIndex(),
@@ -2527,7 +2530,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				// A different side blocker each turn changes the set, so the turn end
 				// is fresh, never a duplicate.
 				const side = touch(rig, `side-${turn}.ts`);
-				rig.runtime.recordInlineBlockers(
+				rig.runtime.blockers.recordInlineBlockers(
 					side,
 					`side blocker ${turn}`,
 					rig.runtime.nextWriteIndex(),
@@ -2549,7 +2552,10 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 					consumeTurnEndFindings(rig.cacheManager, rig.cwd, rig.runtime)
 						?.messages?.[0]?.content ?? "",
 				);
-				rig.runtime.clearInlineBlockers(side, rig.runtime.nextWriteIndex());
+				rig.runtime.blockers.clearInlineBlockers(
+					side,
+					rig.runtime.nextWriteIndex(),
+				);
 			}
 			// A turn end can stay silent (it dedupes against the last one); judge
 			// the deliveries that reached the agent.
@@ -2581,7 +2587,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 		const file = touch(rig, name);
 		const prefix = `Unresolved from this turn — ${name}:\n`;
 		const body = `${name} `.padEnd(chars - prefix.length, "z");
-		rig.runtime.recordInlineBlockers(
+		rig.runtime.blockers.recordInlineBlockers(
 			file,
 			body,
 			rig.runtime.nextWriteIndex(),
@@ -2602,7 +2608,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				const name = `stuck-${index}.ts`;
 				const { file } = namedBlocker(rig, name, 120);
 				for (let n = 0; n < BLOCKER_FULL_DELIVERY_CAP; n++)
-					rig.runtime.recordBlockerDelivery(file, "full", name);
+					rig.runtime.blockers.recordBlockerDelivery(file, "full", name);
 			}
 			await endTurn(rig);
 			await readOnlyTurn(rig);
@@ -2649,7 +2655,8 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 				expect(
 					admitBlockerReplay({
 						surface: "turn-end-replay",
-						fullDeliveries: rig.runtime.peekBlockerFullDeliveryCount(file),
+						fullDeliveries:
+							rig.runtime.blockers.peekBlockerFullDeliveryCount(file),
 					}).shown === "collapse",
 				).toBe(shown >= BLOCKER_FULL_DELIVERY_CAP);
 			}
@@ -2673,7 +2680,7 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 			);
 			const dep = path.join(rig.cwd, "dep.ts");
 			fs.writeFileSync(dep, "export const other = 1;\n");
-			rig.runtime.recordInlineBlockers(
+			rig.runtime.blockers.recordInlineBlockers(
 				consumer,
 				"🔴 L1 a real blocker",
 				rig.runtime.nextWriteIndex(),
@@ -3025,7 +3032,10 @@ describe("#5240: a duplicate turn end stages a repeat of its live blockers", () 
 					const rig = makeRig("pi-lens-5999-parts-");
 					try {
 						const { file } = namedBlocker(rig, "fixed.ts", 60);
-						rig.runtime.clearInlineBlockers(file, rig.runtime.nextWriteIndex());
+						rig.runtime.blockers.clearInlineBlockers(
+							file,
+							rig.runtime.nextWriteIndex(),
+						);
 						namedBlocker(rig, "a.ts", 60);
 						namedBlocker(rig, "b.ts", 60);
 						await turnEnd(rig, address);
@@ -3465,7 +3475,7 @@ describe("#5790: the commit gate's record keeps only cascade sections that show 
 		try {
 			rig.lensGuard = true;
 			const file = touch(rig, "a.ts", "eval(x);\n");
-			rig.runtime.recordInlineBlockers(
+			rig.runtime.blockers.recordInlineBlockers(
 				file,
 				"🔴 STOP — 1 issue(s) must be fixed:\n  L1: eval() is banned",
 				rig.runtime.nextWriteIndex(),

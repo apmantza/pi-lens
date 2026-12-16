@@ -106,11 +106,21 @@ describe("probeSlowFs", () => {
 		expect(result).toEqual({ slow: false, medianStatMicros: 0, samples: 0 });
 	});
 
-	it("respects PI_LENS_SLOW_FS_THRESHOLD_US override — a near-zero threshold flags real stats as slow", () => {
+	it("respects PI_LENS_SLOW_FS_THRESHOLD_US override — a 1 microsecond threshold flags real stats as slow", () => {
+		const dir = makeTempDir(10);
+		process.env.PI_LENS_SLOW_FS_THRESHOLD_US = "1";
+		const result = probeSlowFs(dir);
+		expect(result.slow).toBe(true);
+	});
+
+	// #6166: the threshold reads the one numeric text rule (a whole number, an
+	// optional `ms`), so a fraction is refused and the 500 us default applies; it
+	// used to keep `0.001` as a sub-microsecond threshold.
+	it("refuses a fractional threshold env value and falls back to the default", () => {
 		const dir = makeTempDir(10);
 		process.env.PI_LENS_SLOW_FS_THRESHOLD_US = "0.001";
 		const result = probeSlowFs(dir);
-		expect(result.slow).toBe(true);
+		expect(result.slow).toBe(false);
 	});
 
 	it("rejects a non-finite threshold env value and falls back to the default", () => {

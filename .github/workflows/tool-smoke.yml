@@ -246,13 +246,17 @@ jobs:
     # Measured max over last 10 successful master runs: 855s (14m15s); sized at
     # ~2x + margin. #5949: the phase grid took the clean-gate step from about
     # 70 s to 12m12s (run 48260700687), which puts a full night near 26 min,
-    # so the bound moves to ~2x of that.
-    timeout-minutes: 55
+    # so the bound moves to ~2x of that. #6247: the conformance matrix step
+    # adds at most its own 30-minute bound after a night that ran 48 min
+    # (run 49696084753), so the job bound moves to 85.
+    timeout-minutes: 85
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
       issues: read
       pull-requests: read
+      # #6247: the conformance step reads last night's matrix artifact.
+      actions: read
     outputs:
       tool_layer: ${{ steps.tool_layer.outcome }}
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
@@ -263,6 +267,7 @@ jobs:
       format_layer: ${{ steps.format_layer.outcome }}
       resolution_layer: ${{ steps.resolution_layer.outcome }}
       evaluated_floor: ${{ steps.evaluated_floor.outcome }}
+      lsp_budgets: ${{ steps.lsp_budgets.outcome }}
       docs_changed: ${{ steps.docs_diff.outputs.changed }}
       promoted: ${{ steps.idle_promote.outputs.promoted }}
       runner_drift: ${{ steps.runner_recapture.outputs.drifted }}
@@ -330,7 +335,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
-      - uses: ruby/setup-ruby@7eaac3fe3108dfb746bef3a3c1a21344d57923c7 # v1
+      - uses: ruby/setup-ruby@d04e0ade5751d863a3a446549819cebffb0a6973 # v1
         continue-on-error: true
         with:
           ruby-version: '3.3'
@@ -925,16 +930,88 @@ jobs:
           set -o pipefail
           node scripts/assert-evaluated.mjs --records "$PI_LENS_EVALUATED_DIR" --docs 2>&1 | tee "$RUNNER_TEMP/tool-smoke-evaluated-floor.log"
 
-      # #4358: save the tool tree once every `--install` layer above has run.
-      # The key is first-wins for the week, so a tree saved after an early red
-      # layer (the later layers skipped, their tools never installed) would be
-      # restored all week and re-download the rest each night. A red layer that
-      # still let the last install step run saves a complete tree, so the gate
-      # is that step's outcome, not the job's. Skipped on an exact hit, and on
-      # a cancel, which can leave a half-written tree. A save problem never
-      # reds the job.
+      # Production-budget layer (#6163): `lsp_handshake` above remains gating
+      # as the install/spawn/initialize floor (`--min-pass=40`), while this
+      # layer is added on top of it based on the #6161/#6162/opengrep fire data
+      # (where generous-budget handshakes passed while warm clean edits burned
+      # their full budget and sweeps lost findings). It judges each server at
+      # the budgets users run with — a warm clean edit that waits out its
+      # budget, a seeded finding on the edit path, the mode=full sweep and turn
+      # end, and an auxiliary seeded finding in one touch. It GATES: no
+      # continue-on-error, so a BUDGET-BURN or LOST-PATH row reds the night,
+      # except the declared known-red baseline
+      # (scripts/lib/lsp-production-budgets.mjs), whose stale pass reds as
+      # stale and whose cited issues (including `intermittent: true` rows) are
+      # checked live before the run (`--budget-issues=check`, #6164 F5) so a
+      # closed issue stops masking. It runs AFTER the evaluated floor so its
+      # worst-case runtime cannot consume the job's 55 minutes before the floor
+      # runs, and before the tool-tree save below, whose claim is that every
+      # --install layer succeeded. HOME/XDG, TMPDIR, and the child caches (npm
+      # for the fixture installs) are pinned to a step-private scratch home;
+      # PI_LENS_HOME/PILENS_DATA_DIR stay on the job-level shared tool tree
+      # above, never moved by this step.
+      - name: LSP production budgets (warm clean, path parity, auxiliary)
+        id: lsp_budgets
+        if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        env:
+          HOME: ${{ runner.temp }}/pi-lens-budgets-home
+          XDG_DATA_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.local/share
+          XDG_CONFIG_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.config
+          XDG_CACHE_HOME: ${{ runner.temp }}/pi-lens-budgets-home/.cache
+          PIP_CACHE_DIR: ${{ runner.temp }}/pi-lens-budgets-home/.cache/pip
+          TMPDIR: ${{ runner.temp }}/pi-lens-budgets-home/tmp
+        run: |
+          set -o pipefail
+          mkdir -p "$HOME/.local/share" "$HOME/.config" "$HOME/.cache" "$HOME/.npm" "$TMPDIR"
+          status=0
+          node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
+          exit "$status"
+
+      # #6247: the LSP conformance matrix, one row per spec rule
+      # (clients/lsp/spec-contract.ts) per server the steps above installed.
+      # Report-only: continue-on-error, no `--install` (so it stays out of
+      # the tool-tree save's gate list below), and it writes only the
+      # artifact and the step summary. It runs after the last gating layer,
+      # so its worst case cannot starve one: 25 minutes of budget, 60 s per
+      # server (a server past it is stopped and reads `timeout`), inside a
+      # 30-minute step bound; the matrix is rewritten after every server.
+      # Last night's artifact, when one downloads, lets each cell say whether
+      # it reproduced (the design's two-night rule); a failed download leaves
+      # every cell `reproduced: null` and measures the same.
+      - name: LSP conformance matrix (report-only)
+        id: lsp_conformance
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$RUNNER_TEMP/lsp-conformance-previous"
+          for id in $(gh run list --workflow tool-smoke.yml --branch master --status completed --limit 3 --json databaseId --jq '.[].databaseId'); do
+            gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
+          done || true
+          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 1500 --per-server-seconds 60 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
+        with:
+          name: lsp-conformance-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/lsp-conformance
+          if-no-files-found: warn
+          retention-days: 30
+
+      # #4358 / #6164 F1: save the tool tree only when EVERY `--install` step
+      # above succeeded. The key is first-wins for the week, so a tree saved
+      # after an early red layer (later layers skipped, their tools never
+      # installed) or a failed `--install` step would be restored all week and
+      # re-download the rest each night. Checking `outcome == 'success'` on
+      # every `--install` step admits only the complete-tree state and refuses
+      # any failed, skipped, or unknown outcome — even when the final install
+      # step runs under `!cancelled()`. Skipped on an exact hit and on cancel.
+      # A save problem never reds the job.
       - name: Save the managed tool tree
-        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.lsp_cascade.outcome != 'skipped' }}
+        if: ${{ !cancelled() && steps.tool_tree.outputs.cache-hit != 'true' && steps.tool_layer.outcome == 'success' && steps.lsp_handshake.outcome == 'success' && steps.lsp_gate.outcome == 'success' && steps.lsp_matrix.outcome == 'success' && steps.clean_signal.outcome == 'success' && steps.save_verdict.outcome == 'success' && steps.server_capabilities.outcome == 'success' && steps.format_layer.outcome == 'success' && steps.lens_full.outcome == 'success' && steps.lsp_cascade.outcome == 'success' && steps.lsp_budgets.outcome == 'success' }}
         continue-on-error: true
         uses: ./.github/actions/tool-tree-cache
         with:
@@ -1205,8 +1282,7 @@ jobs:
       # #5062: a PR opened or updated with the repository GITHUB_TOKEN starts
       # no `pull_request` run, so the required checks stayed absent until a
       # maintainer closed and reopened it. `workflow_dispatch` is the one event
-      # a GITHUB_TOKEN can start, so the same job dispatches every workflow that
-      # produces a required check (those with a `merge_group` trigger, #3754) on
+      # a GITHUB_TOKEN can start, so the same job dispatches CI and advisory lint on
       # the branch it just pushed. The dispatched jobs report under the
       # required names on the head commit only: they are not in the PR's
       # statusCheckRollup, which branch protection reads, so they do not
@@ -1227,7 +1303,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/lsp-docs-refresh
-          gh workflow run hot-path-latency.yml --ref bot/lsp-docs-refresh
           gh workflow run lint.yml --ref bot/lsp-docs-refresh
 
       # #5062: this PR is always opened with GITHUB_TOKEN, so it always needs
@@ -1242,7 +1317,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/lsp-idle-evict-promote
-          gh workflow run hot-path-latency.yml --ref bot/lsp-idle-evict-promote
           gh workflow run lint.yml --ref bot/lsp-idle-evict-promote
 
       # #5951: opened with GITHUB_TOKEN like the promotion PR, so it needs the
@@ -1258,7 +1332,6 @@ jobs:
         run: |
           set -euo pipefail
           gh workflow run ci.yml --ref bot/runner-fixture-drift
-          gh workflow run hot-path-latency.yml --ref bot/runner-fixture-drift
           gh workflow run lint.yml --ref bot/runner-fixture-drift
 
   # The tracking-issue writers (#4077): the only job here with `issues: write`
@@ -1402,6 +1475,11 @@ jobs:
           # tracked layers)" for a step whose evidence it has in hand.
           SAVE_VERDICT_OUTCOME: ${{ needs.tool-smoke.outputs.save_verdict }}
           SAVE_VERDICT_LOG: ${{ runner.temp }}/tool-smoke-save-verdict.log
+          # #6163/#6164 F3: lsp_budgets is gating (no continue-on-error), so a
+          # budget-only red night must file under its own layer name with its
+          # failing rows instead of "(outside the tracked layers)".
+          LSP_BUDGETS_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_budgets }}
+          LSP_BUDGETS_LOG: ${{ runner.temp }}/tool-smoke-lsp-budgets.log
           # #2723 review F3: a job failure BEFORE the eight tracked layers
           # even start (checkout, a best-effort setup action, npm install,
           # build:dist — twelve steps, none of which set an *_OUTCOME above)

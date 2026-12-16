@@ -6,15 +6,20 @@ import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 // Per-cwd cached `--version` probes (#120). Before this, each dispatch
@@ -37,7 +42,7 @@ const elixirc = createAvailabilityChecker("elixirc", ".bat");
 // Older Elixir put the location on the line immediately after `warning:` and
 // reported compile errors as a single `** (Kind) path:line:col: message` line.
 // We support both so the runner works across toolchain versions.
-const ELIXIR_SNIPPET_LOCATION = /└─\s+(.+?):(\d+)(?::(\d+))?(?::|$)/;
+const ELIXIR_SNIPPET_LOCATION = /└─\s+(.+?):(\d+)(?::(\d+))?(?::|$)/; // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated `└─ ` (#6253)
 
 function parseElixirOutput(
 	raw: string,
@@ -70,7 +75,7 @@ function parseElixirOutput(
 
 		// Legacy one-line compile error: ** (CompileError) path:line:col: message
 		const syntax = line.match(
-			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/,
+			/^\*\* \(([^)]+)\)\s+(.+?):(\d+):(?:(\d+):)?\s*(.+)$/, // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a CR (20k chars 126 ms) (#6253)
 		);
 		if (syntax) {
 			const [, kind, sourcePath, lineStr, colStr, message] = syntax;
@@ -91,7 +96,7 @@ function parseElixirOutput(
 		}
 
 		// error:/warning: header — may be bare (legacy) or indented (1.16+).
-		const header = line.match(/^\s*(error|warning):\s+(.+)$/);
+		const header = line.match(/^\s*(error|warning):\s+(.+)$/); // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 		if (!header) continue;
 		const [, severityLabel, message] = header;
 		const severity = severityLabel === "error" ? "error" : "warning";
@@ -133,7 +138,7 @@ function parseElixirOutput(
 		if (located) continue;
 
 		// Legacy format: location on the immediately following line.
-		const location = lines[index + 1]?.match(/^\s+(.+?):(\d+):(?:(\d+):)?$/);
+		const location = lines[index + 1]?.match(/^\s+(.+?):(\d+):(?:(\d+):)?$/); // NOSONAR S8786: one line of mix compile output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
 		if (!location) continue;
 		const [, sourcePath, lineStr, colStr] = location;
 		if (!matchesTarget(sourcePath)) continue;
@@ -160,17 +165,27 @@ const elixirCheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "elixir-check");
 		const absPath = path.resolve(cwd, ctx.filePath);
 
 		let command: string | undefined;
 		let args: string[] = [];
+		// #6130 R3: ONE wall deadline for the serial mix-then-elixirc search,
+		// drawn once and passed down (the dart-analyze seam): each checker's
+		// first-use budget otherwise restarts per candidate, and a hanging mix
+		// plus a hanging elixirc ran past the 10 s tool_result_edit wall before
+		// either verdict could render.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
 		const mixProject = hasToolConfig("mix", cwd);
-		if (mixProject && (await mix.isAvailableAsync(cwd))) {
+		if (
+			mixProject &&
+			(await mix.isAvailableAsync(cwd, availabilityDeadlineAt))
+		) {
 			command = "mix";
 			args = ["compile", "--warnings-as-errors"];
-		} else if (await elixirc.isAvailableAsync(cwd)) {
+		} else if (await elixirc.isAvailableAsync(cwd, availabilityDeadlineAt)) {
 			const outDir = path.join(getProjectDataDir(cwd), "elixir-check");
 			fs.mkdirSync(outDir, { recursive: true });
 			command = "elixirc";
@@ -198,20 +213,24 @@ const elixirCheckRunner: RunnerDefinition = {
 				exitCodes: { ran: [1, 2] },
 			},
 			(out) =>
-				parseElixirOutput(out, ctx.filePath, cwd).map((d) =>
-					hasProjectContext
-						? d
-						: {
-								...d,
-								// A direct elixirc invocation cannot resolve Mix dependencies.
-								// Standalone findings inform the agent, but cannot block it.
-								semantic: "warning" as const,
-							},
+				entriesOnly(
+					parseElixirOutput(out, ctx.filePath, cwd).map((d) =>
+						hasProjectContext
+							? d
+							: {
+									...d,
+									// A direct elixirc invocation cannot resolve Mix dependencies.
+									// Standalone findings inform the agent, but cannot block it.
+									semantic: "warning" as const,
+								},
+					),
 				),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "elixir-check",
+			// #5258 known-good form: a compile: exit 0 is "it compiled"; its clean run prints `Compiling...` lines (fixture elixir-check/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

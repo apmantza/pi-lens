@@ -8,7 +8,7 @@
  */
 
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import { hasToolConfig } from "../../tool-config-presence.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
@@ -20,13 +20,19 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
 	createCwdCachedProbe,
 	resolveToolCommand,
 } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 const ESLINT_PROBE_BUDGET_MS = 5000;
@@ -66,69 +72,76 @@ function getEslintProbe(cmd: string) {
 	return created;
 }
 
-interface EslintMessage {
-	ruleId: string | null;
-	severity: 1 | 2;
-	message: string;
-	line: number;
-	column: number;
-	fix?: unknown;
-}
+// eslint's JSON report is an array of file results, each with its `messages`
+// (fixture runner-output/eslint). A result or message that misses a field the
+// finding is built from makes the report unreadable (#6205 F28, #6216); a
+// file-level message (an ignored file) carries no position, so line and column
+// stay optional.
+const ESLINT_REPORT = {
+	list: {
+		fields: {
+			filePath: { optional: "string" },
+			messages: {
+				list: {
+					fields: {
+						message: "string",
+						severity: "number",
+						ruleId: { optional: "string" },
+						line: { optional: "number" },
+						column: { optional: "number" },
+						fix: { optional: "unknown" },
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
-interface EslintFileResult {
-	filePath: string;
-	messages: EslintMessage[];
-}
-
+/** `null` is "no eslint report" (#5258). */
 function parseEslintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): { diagnostics: Diagnostic[]; parseError?: string } {
-	try {
-		const results: EslintFileResult[] = JSON.parse(raw);
-		const autofix = getAutofixCapability("eslint");
-		const diagnostics: Diagnostic[] = [];
-		const absTarget = path.resolve(cwd, filePath);
+	sink: ReportSink,
+): Diagnostic[] | null {
+	const results = sink.json(raw, ESLINT_REPORT);
+	if (!results) return null;
+	const autofix = getAutofixCapability("eslint");
+	const diagnostics: Diagnostic[] = [];
+	const absTarget = path.resolve(cwd, filePath);
 
-		for (const fileResult of results) {
-			// #3295: flat config `files`/`ignores` and a directory argv both put a
-			// SECOND result in this array; each names its own `filePath`.
-			if (
-				fileResult.filePath &&
-				!pathsEqual(path.resolve(cwd, fileResult.filePath), absTarget)
-			)
-				continue;
-			for (const msg of fileResult.messages) {
-				const severity = msg.severity === 2 ? "error" : "warning";
-				diagnostics.push({
-					id: `eslint:${msg.ruleId ?? "unknown"}:${msg.line}`,
-					message: msg.ruleId ? `${msg.ruleId}: ${msg.message}` : msg.message,
-					filePath,
-					line: msg.line ?? 1,
-					column: msg.column ?? 1,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "eslint",
-					rule: msg.ruleId ?? undefined,
-					fixable: !!msg.fix,
-					autoFixAvailable:
-						!!msg.fix && (autofix?.safePipelineAutofix ?? false),
-					fixKind:
-						!!msg.fix && autofix?.fixKind !== "none"
-							? autofix?.fixKind
-							: undefined,
-				});
-			}
+	for (const fileResult of results) {
+		// #3295: flat config `files`/`ignores` and a directory argv both put a
+		// SECOND result in this array; each names its own `filePath`.
+		if (
+			fileResult.filePath &&
+			!pathsEqual(path.resolve(cwd, fileResult.filePath), absTarget)
+		) {
+			continue;
 		}
-
-		return { diagnostics };
-	} catch (err) {
-		return {
-			diagnostics: [],
-			parseError: err instanceof Error ? err.message : String(err),
-		};
+		for (const msg of fileResult.messages) {
+			const severity = msg.severity === 2 ? "error" : "warning";
+			diagnostics.push({
+				id: `eslint:${msg.ruleId ?? "unknown"}:${msg.line}`,
+				message: msg.ruleId ? `${msg.ruleId}: ${msg.message}` : msg.message,
+				filePath,
+				line: msg.line ?? 1,
+				column: msg.column ?? 1,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "eslint",
+				rule: msg.ruleId ?? undefined,
+				fixable: !!msg.fix,
+				autoFixAvailable: !!msg.fix && (autofix?.safePipelineAutofix ?? false),
+				fixKind:
+					!!msg.fix && autofix?.fixKind !== "none"
+						? autofix?.fixKind
+						: undefined,
+			});
+		}
 	}
+
+	return diagnostics;
 }
 
 const eslintRunner: RunnerDefinition = {
@@ -138,7 +151,7 @@ const eslintRunner: RunnerDefinition = {
 	requiresConfig: (cwd) => hasToolConfig("eslint", cwd),
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		// `cwd` is where the child starts (the config's directory, #5541); the
 		// package the file lives in still answers the install lookup. The gate
 		// stays at `cwd`: an anchor is an ESLint config, so it cannot disagree
@@ -197,7 +210,14 @@ const eslintRunner: RunnerDefinition = {
 				// EXIT TABLE (ESLint 9.10 docs https://eslint.org/docs/latest/use/command-line-interface): 0 clean; 1 findings; 2 fatal findings/error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(rawOutput) => parseEslintJson(rawOutput, ctx.filePath, cwd).diagnostics,
+			(rawOutput, sink) => {
+				const read = parseEslintJson(rawOutput, ctx.filePath, cwd, sink);
+				// #5258: a report that did not parse (or is no results array) is no
+				// report, not an empty one.
+				if (read === null) return null;
+				// A results array whose entries name nothing for this file.
+				return hasEntries(read) ? read : EMPTY_REPORT;
+			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -206,6 +226,7 @@ const eslintRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,
+			report: parsed.report,
 		});
 	},
 };

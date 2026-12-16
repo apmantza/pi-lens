@@ -200,4 +200,39 @@ describe("PythonDeadCodeClient (vulture) — project-first resolution (#1731)", 
 		expect(args.some((a) => a.startsWith("--min-confidence="))).toBe(true);
 		expect(args.some((a) => a.startsWith("--exclude="))).toBe(true);
 	});
+
+	// #6166: `PI_LENS_VULTURE_MIN_CONFIDENCE` is a non-negative knob (zero reports
+	// every finding) read through `nonNegativeIntEnv` with a ceiling of 100, the
+	// percentage vulture accepts. The reader choice and the ceiling are pinned at
+	// the consumer: a positive reader turns `0` into 60, and a missing ceiling
+	// hands vulture `--min-confidence=500`.
+	it.each([
+		["unset", undefined, 60],
+		["zero", "0", 0],
+		["a value", "75", 75],
+		["a ms suffix", "75ms", 75],
+		["the ceiling", "100", 100],
+		["a value past the ceiling", "500", 100],
+		["a negative", "-5", 60],
+		["a fraction", "7.5", 60],
+		["seconds", "10s", 60],
+	])("passes --min-confidence for %s", async (_label, raw, expected) => {
+		vi.stubEnv("PI_LENS_VULTURE_MIN_CONFIDENCE", raw);
+		const env = setupTestEnvironment("pi-lens-vulture-confidence-");
+		tmpDirs.push(env.tmpDir);
+		const { PythonDeadCodeClient } =
+			await import("../../clients/dead-code-client.js");
+		const client = new PythonDeadCodeClient() as unknown as {
+			runAnalyze(root: string): Promise<unknown>;
+		};
+		try {
+			await client.runAnalyze(env.tmpDir);
+			const [, args] = safeSpawnAsync.mock.calls[0] as [string, string[]];
+			expect(args.filter((a) => a.startsWith("--min-confidence="))).toEqual([
+				`--min-confidence=${expected}`,
+			]);
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
 });

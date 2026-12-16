@@ -2,7 +2,7 @@
 	"provenance": {
 		"runner": "dart-analyze",
 		"tool": "dart",
-		"version": "3.14.3",
+		"version": "3.14.4",
 		"command": "dart analyze --format=machine bad.dart",
 		"argv": [
 			"analyze",
@@ -14,7 +14,7 @@
 		],
 		"workspace": "tests/fixtures/tool-smoke/dart",
 		"platform": "linux-x64",
-		"capturedAt": "2026-12-09"
+		"capturedAt": "2026-12-15"
 	},
 	"availability": [
 		{
@@ -22,9 +22,9 @@
 			"argv": [
 				"--version"
 			],
-			"version": "3.14.3",
+			"version": "3.14.4",
 			"exitCode": 0,
-			"stdout": "Dart SDK version: 3.14.3 (stable) (Tue Dec 8 00:01:08 2026 -0800) on \"linux_x64\"\n",
+			"stdout": "Dart SDK version: 3.14.4 (stable) (Tue Dec 15 00:00:34 2026 -0800) on \"linux_x64\"\n",
 			"stderr": ""
 		}
 	],
@@ -36,7 +36,7 @@
 			"--format=machine",
 			"bad.dart"
 		],
-		"version": "3.14.3",
+		"version": "3.14.4",
 		"exitCode": 0,
 		"stdout": "",
 		"stderr": ""

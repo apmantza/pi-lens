@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * #2613 (review S2/T3): makes a genuine install-smoke `host-latest-smoke`
+ * #2613 (review S2/T3): makes a genuine strict-install.yml `host-latest-smoke`
  * nightly failure ACTIONABLE, and closes the tracker once it resolves — the
  * acceptance criterion this PR's first round missed ("closed when green
  * again"). File-or-update a SINGLE persistent tracking issue on failure,
@@ -51,6 +51,8 @@
  *
  *   node scripts/notify-install-smoke-drift.mjs                    # real gh calls
  *   node scripts/notify-install-smoke-drift.mjs --dry-run          # compute + print the plan, no gh calls
+ *   node scripts/notify-install-smoke-drift.mjs --run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>] [--dry-run]
+ *                                    # judge a finished scheduled run of the named workflow (#6238)
  *
  * Never lets an internal error escape as a nonzero exit — this step's own
  * `continue-on-error`/advisory framing means filing/closing an issue is a
@@ -64,8 +66,13 @@ import { upsertTrackingIssue } from "./lib/drift-issue.mjs";
 import {
 	buildInstallSmokeDriftBody,
 	buildInstallSmokeDriftComment,
+	buildInstallSmokeRedBody,
+	buildInstallSmokeRedComment,
 	decideAction,
+	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
+	redSetMarker,
+	scheduledRedTitle,
 } from "./lib/install-smoke-drift.mjs";
 
 const STEP_NAMES = /** @type {const} */ ([
@@ -177,7 +184,7 @@ function main(env) {
 			label: "area:installer,area:tests",
 			clean: true,
 			closeWhenClean: true,
-			closeComment: `Nightly install-smoke ran \`@latest\` (${report.version}) cleanly — self-resolved, closing (#2613).`,
+			closeComment: `Nightly strict-install.yml ran \`@latest\` (${report.version}) cleanly — self-resolved, closing (#2613).`,
 			gh,
 		});
 		if (result.action === "closed") {
@@ -194,6 +201,154 @@ function main(env) {
 			`[notify-install-smoke-drift] gh issue close failed: ${e?.message ?? e}`,
 		);
 	}
+}
+
+/** The value after `flag` in argv, or `undefined`. */
+function flagValue(flag) {
+	const at = argv.indexOf(flag);
+	return at >= 0 ? argv[at + 1] : undefined;
+}
+
+/**
+ * One job per line, as `gh api --jq` prints it: the job table #6238 judges,
+ * read from the attempt the completed event names (the plain `/jobs` endpoint
+ * answers for the LATEST attempt, which a rerun can have moved on from before
+ * this notice is processed). A non-JSON line throws, so a malformed answer is
+ * an error, never an empty job list.
+ */
+function readRunJobs(repo, runId, attempt) {
+	const out = gh([
+		"api",
+		"--paginate",
+		`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
+		"--jq",
+		".jobs[] | {name, conclusion, labels, steps: (.steps | length)}",
+	]);
+	return out
+		.split("\n")
+		.filter((line) => line.trim() !== "")
+		.map((line) => JSON.parse(line));
+}
+
+/**
+ * `--run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>]`
+ * (#6238): judge a finished SCHEDULED run of the named workflow (install-smoke,
+ * grammar-health) from its job conclusions, the
+ * mode `.github/workflows/install-smoke-notify.yml` calls. Returns the exit
+ * code. Unlike the step-outcome mode, failing to read or write is the verdict
+ * here (nothing else reports a run this notifier could not judge), so it
+ * exits 1 and the notify run itself goes red.
+ */
+function mainRun(env) {
+	const runId = flagValue("--run");
+	const attempt = Number(flagValue("--attempt"));
+	const workflow = flagValue("--workflow") ?? "";
+	const repo = env.GITHUB_REPOSITORY;
+	if (
+		!/^\d+$/.test(runId ?? "") ||
+		!Number.isInteger(attempt) ||
+		attempt < 1 ||
+		!/^[^\r\n]{1,100}$/.test(workflow) ||
+		!repo
+	) {
+		console.error(
+			"::error::[notify-install-smoke-drift] --run needs a numeric run id, --attempt (>= 1), a one-line --workflow name and GITHUB_REPOSITORY",
+		);
+		return 1;
+	}
+	const started = Date.parse(flagValue("--started") ?? "");
+	const day = new Date(Number.isNaN(started) ? Date.now() : started)
+		.toISOString()
+		.slice(0, 10);
+	const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${runId}`;
+
+	const decision = decideRunAction({
+		jobs: readRunJobs(repo, runId, attempt),
+		runConclusion: flagValue("--conclusion"),
+		attempt,
+	});
+	const { red } = decision;
+	let { action } = decision;
+	const names = red.map((job) => job.name).join("; ");
+	const title = scheduledRedTitle(workflow);
+	const opts = { workflow, runUrl, attempt, day };
+	if (dryRun) {
+		console.log(
+			`[notify-install-smoke-drift] DRY RUN (run ${runId}, attempt ${attempt}) — action=${action}\n`,
+		);
+		console.log(
+			red.length > 0 ? buildInstallSmokeRedBody(red, opts) : "(no red job)",
+		);
+		return 0;
+	}
+
+	if (action === "retry") {
+		try {
+			gh(["run", "rerun", runId, "--failed", "--repo", repo]);
+			console.log(
+				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); reran the failed jobs once, no notice yet.`,
+			);
+			return 0;
+		} catch (e) {
+			// A retry that never started must not swallow the notice: no second
+			// attempt will exist to report this run.
+			console.log(
+				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
+			);
+			action = "file-or-refresh";
+		}
+	}
+
+	if (action === "file-or-refresh") {
+		const body = buildInstallSmokeRedBody(red, opts);
+		const dir = fs.mkdtempSync(
+			`${process.env.TMPDIR ?? "/tmp"}/pilens-install-red-`,
+		);
+		const bodyFile = `${dir}/body.md`;
+		fs.writeFileSync(bodyFile, body);
+		const result = upsertTrackingIssue({
+			title,
+			label: "area:installer,area:tests",
+			body,
+			bodyFile,
+			comment: buildInstallSmokeRedComment(red, opts),
+			unchangedMarker: redSetMarker(red, day),
+			gh,
+		});
+		const issue = result.issueNumber ? ` #${result.issueNumber}` : "";
+		console.log(
+			`[notify-install-smoke-drift] red set (${names}): tracking issue ${result.action}${issue}.`,
+		);
+		return 0;
+	}
+
+	const result = upsertTrackingIssue({
+		title,
+		label: "area:installer,area:tests",
+		clean: true,
+		closeWhenClean: true,
+		closeComment: `Scheduled ${workflow} run ${runUrl} finished with every job \`success\` or \`skipped\` — closing (#6238).`,
+		gh,
+	});
+	console.log(
+		result.action === "closed"
+			? `[notify-install-smoke-drift] closed tracking issue #${result.issueNumber} (every job green).`
+			: "[notify-install-smoke-drift] every job green, no open tracking issue — nothing to do.",
+	);
+	return 0;
+}
+
+if (argv.includes("--run")) {
+	let code;
+	try {
+		code = mainRun(process.env);
+	} catch (e) {
+		console.error(
+			`::error::[notify-install-smoke-drift] could not judge the run: ${e?.message ?? e}`,
+		);
+		code = 1;
+	}
+	process.exit(code);
 }
 
 try {

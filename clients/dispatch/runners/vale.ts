@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
@@ -11,10 +11,17 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
 /**
@@ -50,76 +57,75 @@ import { semanticFor } from "../types.js";
  * undefined, so every real Vale run -- however many errors it actually
  * found -- silently parsed to zero diagnostics and reported "succeeded".
  */
-interface ValeAlert {
-	Line?: number;
-	Span?: [number, number];
-	Severity?: string;
-	Message?: string;
-	Check?: string;
-	Action?: unknown;
-}
-
-type ValeOutput = Record<string, ValeAlert[]>;
+// An alert with no `Message` is no finding the parser can state, so it makes
+// the report unreadable (#6216); the fields it defaults stay optional.
+const VALE_REPORT = {
+	map: {
+		list: {
+			fields: {
+				Message: "nonempty",
+				Line: { optional: "number" },
+				Span: { optional: { list: "number" } },
+				Severity: { optional: "string" },
+				Check: { optional: "string" },
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 /**
- * `null` is "this output is not a vale report" (#5411); `[]` is a report that
- * was read and holds nothing for this file. `finishParsedRun` tells them apart.
+ * `null` is "this output is not a vale report" (#5411); `EMPTY_REPORT` is a
+ * report that was read and holds nothing for this file. `finishParsedRun`
+ * tells them apart.
  */
 export function parseValeOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	// A vale report maps each linted path to an array of alerts.
+	const parsed = sink.json(raw, VALE_REPORT);
+	if (!parsed) return null;
 	const diagnostics: Diagnostic[] = [];
-
-	if (!raw.trim()) return diagnostics;
 	const absTarget = path.resolve(cwd, filePath);
 
-	try {
-		const parsed = JSON.parse(raw) as ValeOutput;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed))
-			return null;
-
-		// #3295: vale's top level is keyed BY the linted file's path — the only
-		// place the reported path appears. `Object.values` dropped it, so a
-		// `.vale.ini` glob or a directory argv charged a second file's alerts to
-		// the dispatched one.
-		for (const [reported, alerts] of Object.entries(parsed)) {
-			if (!Array.isArray(alerts)) continue;
-			if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget))
-				continue;
-
-			for (const alert of alerts) {
-				if (!alert.Message) continue;
-
-				const severityMap: Record<string, "error" | "warning" | "info"> = {
-					error: "error",
-					warning: "warning",
-					info: "info",
-					suggestion: "info",
-				};
-				const severity =
-					severityMap[alert.Severity?.toLowerCase() ?? ""] ?? "warning";
-
-				diagnostics.push({
-					id: `vale-${alert.Line}-${alert.Check ?? "unknown"}`,
-					message: `[${alert.Check ?? "vale"}] ${alert.Message}`,
-					filePath,
-					line: alert.Line ?? 1,
-					column: alert.Span?.[0] ?? 1,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "vale",
-					rule: alert.Check ?? "vale",
-					fixable: false,
-				});
-			}
+	// #3295: vale's top level is keyed BY the linted file's path — the only
+	// place the reported path appears. `Object.values` dropped it, so a
+	// `.vale.ini` glob or a directory argv charged a second file's alerts to
+	// the dispatched one.
+	for (const [reported, alerts] of Object.entries(parsed)) {
+		if (reported && !pathsEqual(path.resolve(cwd, reported), absTarget)) {
+			continue;
 		}
-	} catch {
-		return null;
+
+		for (const alert of alerts) {
+			const severityMap: Record<string, "error" | "warning" | "info"> = {
+				error: "error",
+				warning: "warning",
+				info: "info",
+				suggestion: "info",
+			};
+			const severity =
+				severityMap[alert.Severity?.toLowerCase() ?? ""] ?? "warning";
+
+			diagnostics.push({
+				id: `vale-${alert.Line}-${alert.Check ?? "unknown"}`,
+				message: `[${alert.Check ?? "vale"}] ${alert.Message}`,
+				filePath,
+				line: alert.Line ?? 1,
+				column: alert.Span?.[0] ?? 1,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "vale",
+				rule: alert.Check ?? "vale",
+				fixable: false,
+			});
+		}
 	}
 
-	return diagnostics;
+	// A vale object of alert arrays (the owner read each): `{}` is its clean report.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const valeRunner: RunnerDefinition = {
@@ -129,7 +135,7 @@ const valeRunner: RunnerDefinition = {
 	skipTestFiles: false,
 	requiresConfig: (cwd) => hasToolConfig("vale", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "vale");
 
 		// Config-gated: skip unless a .vale.ini is found
@@ -171,7 +177,7 @@ const valeRunner: RunnerDefinition = {
 				// error, never a clean file (#5411).
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw) => parseValeOutput(raw, ctx.filePath, cwd),
+			(raw, sink) => parseValeOutput(raw, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 
@@ -180,7 +186,7 @@ const valeRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 		});
 	},
 };

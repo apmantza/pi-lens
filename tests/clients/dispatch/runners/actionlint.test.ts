@@ -1,6 +1,7 @@
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
+import { readEntries } from "../../../support/runner-double.js";
 
 // vi.hoisted ensures this is available when the mock factory below runs.
 const safeSpawnAsync = vi.hoisted(() => vi.fn());
@@ -95,11 +96,15 @@ describe("isGitHubWorkflowFile", () => {
 describe("parseActionlintJson", () => {
 	const filePath = "/repo/.github/workflows/ci.yml";
 
-	it("returns empty array for empty input", async () => {
+	it("reads blank input as no report (#6205: the owner reads blank output)", async () => {
 		const { parseActionlintJson } =
 			await import("../../../../clients/dispatch/runners/actionlint.js");
-		expect(parseActionlintJson("", filePath, ".")).toEqual([]);
-		expect(parseActionlintJson("   ", filePath, ".")).toEqual([]);
+		expect(
+			readEntries("", (o, s) => parseActionlintJson(o, filePath, ".", s)),
+		).toBeNull();
+		expect(
+			readEntries("   ", (o, s) => parseActionlintJson(o, filePath, ".", s)),
+		).toBeNull();
 	});
 
 	it("parses a JSON array of issues", async () => {
@@ -114,7 +119,9 @@ describe("parseActionlintJson", () => {
 				kind: "expression",
 			},
 		]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result =
+			readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)) ??
+			[];
 		expect(result).toHaveLength(2);
 		expect(result[0].message).toBe("unknown workflow key");
 		expect(result[0].line).toBe(5);
@@ -135,7 +142,9 @@ describe("parseActionlintJson", () => {
 			column: 1,
 			kind: "id",
 		});
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result =
+			readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)) ??
+			[];
 		expect(result).toHaveLength(1);
 		expect(result[0].message).toBe("bad step id");
 	});
@@ -155,7 +164,10 @@ describe("parseActionlintJson", () => {
 			column: 1,
 			kind: "syntax",
 		});
-		const result = parseActionlintJson(`${line1}\n${line2}`, filePath, ".");
+		const result =
+			readEntries(`${line1}\n${line2}`, (o, s) =>
+				parseActionlintJson(o, filePath, ".", s),
+			) ?? [];
 		expect(result).toHaveLength(2);
 		expect(result[0].message).toBe("err one");
 		expect(result[1].message).toBe("err two");
@@ -171,20 +183,35 @@ describe("parseActionlintJson", () => {
 			kind: "syntax",
 		});
 		const raw = `actionlint: some preamble text\n${validLine}\nanother stray line`;
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result =
+			readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)) ??
+			[];
 		expect(result).toHaveLength(1);
 		expect(result[0].message).toBe("real error");
 	});
 
-	it("uses fallback values for missing fields", async () => {
+	it("uses fallback values for missing position and kind", async () => {
 		const { parseActionlintJson } =
 			await import("../../../../clients/dispatch/runners/actionlint.js");
-		const raw = JSON.stringify([{ message: "" }]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const raw = JSON.stringify([{ message: "bad" }]);
+		const result =
+			readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)) ??
+			[];
 		expect(result[0].line).toBe(1);
 		expect(result[0].column).toBe(1);
 		expect(result[0].rule).toBe("actionlint");
-		expect(result[0].message).toBe("GitHub Actions workflow issue");
+		expect(result[0].message).toBe("bad");
+	});
+
+	// #6216: a record without a message read as a blocker with a made-up
+	// message ("GitHub Actions workflow issue"); it is no actionlint report.
+	it("reads a record without a message as no report", async () => {
+		const { parseActionlintJson } =
+			await import("../../../../clients/dispatch/runners/actionlint.js");
+		for (const raw of ["[{}]", JSON.stringify([{ message: "" }])])
+			expect(
+				readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)),
+			).toBeNull();
 	});
 
 	it("attaches snippet as matchedText", async () => {
@@ -193,7 +220,9 @@ describe("parseActionlintJson", () => {
 		const raw = JSON.stringify([
 			{ message: "bad key", line: 1, column: 1, snippet: "on: push" },
 		]);
-		const result = parseActionlintJson(raw, filePath, ".");
+		const result =
+			readEntries(raw, (o, s) => parseActionlintJson(o, filePath, ".", s)) ??
+			[];
 		expect(result[0].matchedText).toBe("on: push");
 	});
 });
@@ -271,13 +300,19 @@ describe("actionlintRunner.run", () => {
 		expect(result.diagnostics[0].line).toBe(1);
 	});
 
-	it("returns succeeded on empty output with zero exit", async () => {
+	// #6205 F11: actionlint prints `[]` for a clean workflow (fixture
+	// actionlint/real, clean run), so a run that printed nothing wrote no report.
+	// It read as a clean file.
+	it("reads empty output with zero exit as not checked, and its empty report as clean", async () => {
 		safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "", stderr: "" });
 		const runner = (
 			await import("../../../../clients/dispatch/runners/actionlint.js")
 		).default;
 		const ctx = makeCtx("/repo/.github/workflows/ci.yml");
 		const result = await runner.run(ctx as never);
-		expect(result.status).toBe("succeeded");
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
+		safeSpawnAsync.mockResolvedValue({ status: 0, stdout: "[]\n", stderr: "" });
+		expect((await runner.run(ctx as never)).status).toBe("succeeded");
 	});
 });

@@ -132,6 +132,10 @@ const ADMITTED_CLIENT_MODULES: Readonly<
 	"finding-identity": ["hashText"],
 	"generation-guard": "*",
 	"go-client": "*",
+	// The #2523 wall-budget table: pure frozen constants with zero imports, so
+	// a runner importing it reads no config and decides nothing (#6130:
+	// dart-analyze bounds its availability probes by the edit wall).
+	"hook-budgets": "*",
 	"installer/index": "*",
 	"language-policy": "*",
 	"latency-logger": "*",

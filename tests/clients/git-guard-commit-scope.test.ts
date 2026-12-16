@@ -66,10 +66,17 @@ function commit(command: string) {
 /** The blocker a write records, with the verdict `tool_result` latches. */
 function blockerIn(runtime: RuntimeCoordinator, file: string, summary: string) {
 	const bytes = fs.readFileSync(file);
-	runtime.recordInlineBlockers(file, summary, undefined, ["tsc"], [1], {
-		size: bytes.byteLength,
-		sha256: createHash("sha256").update(bytes).digest("hex"),
-	});
+	runtime.blockers.recordInlineBlockers(
+		file,
+		summary,
+		undefined,
+		["tsc"],
+		[1],
+		{
+			size: bytes.byteLength,
+			sha256: createHash("sha256").update(bytes).digest("hex"),
+		},
+	);
 	runtime.updateGitGuardStatus(true, summary, file);
 }
 
@@ -160,19 +167,20 @@ describe("#4941: the commit gate's blocker state is read per working tree", () =
 	it("scopes a verdict that names its file, and keeps one that names none a blocker for every tree", () => {
 		// RECURRENCE GUARDED: #4941: the latest write's own verdict
 		// (`updateGitGuardStatus(true, …)`) is counted beside the records. One
-		// that names its file belongs to that file's tree; one that names none
-		// (a fail-closed default for a caller that cannot say) belongs to no
-		// tree to exclude, whichever directory the command targets.
+		// that names its file is that file's record (#5999), which belongs to
+		// that file's tree; one that names none (a fail-closed default for a
+		// caller that cannot say) belongs to no tree to exclude, whichever
+		// directory the command targets.
 		const env = setupTestEnvironment("pi-lens-4941-verdict-");
 		try {
 			const repoA = repo(env.tmpDir, "a");
 			const repoB = repo(env.tmpDir, "b");
 			const named = new RuntimeCoordinator();
-			named.updateGitGuardStatus(
-				true,
-				"verdict in A",
-				path.join(repoA, "src", "a.ts"),
-			);
+			const inA = path.join(repoA, "src", "a.ts");
+			fs.mkdirSync(path.dirname(inA), { recursive: true });
+			fs.writeFileSync(inA, "export const a = 1;\n");
+			named.blockers.recordInlineBlockers(inA, "verdict in A", 1, ["lsp"]);
+			named.updateGitGuardStatus(true, "verdict in A", inA);
 			expect(verdictOf(named, repoA, COMMIT).block).toBe(true);
 			expect(verdictOf(named, repoB, COMMIT)).toEqual({ block: false });
 			const unnamed = new RuntimeCoordinator();
@@ -197,7 +205,7 @@ describe("#4941: the commit gate's blocker state is read per working tree", () =
 			const runtime = new RuntimeCoordinator();
 			const file = path.join(repoA, "src", "a.ts");
 			blockerIn(runtime, file, "blocker in A");
-			runtime.applyInlineBlockerPolicyVerdicts([file]);
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([file]);
 			runtime.updateGitGuardStatus(false, "");
 			fs.writeFileSync(file, "export const x = 2;\n");
 			const inA = verdictOf(runtime, repoA, COMMIT);

@@ -148,7 +148,7 @@ async function dispatchOutcome(
 				observedStatus = runnerResult.status;
 				observedSemantic = runnerResult.semantic;
 				observedSkipFault = runnerResult.skipFault;
-				observedDiagnostics = runnerResult.diagnostics;
+				observedDiagnostics = [...runnerResult.diagnostics];
 			},
 		);
 		return {
@@ -794,7 +794,9 @@ describe("secondary language fallback runners", () => {
 			await pendingStore.settlePendingRunnerFindingsForTests();
 
 			expect(absorbSettledRunnerBlockers(runtime, env.tmpDir).recorded).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics(filePath) ?? []).toEqual([]);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics(filePath) ?? [],
+			).toEqual([]);
 		} finally {
 			pendingStore.resetPendingRunnerFindings();
 			env.cleanup();

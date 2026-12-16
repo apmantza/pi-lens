@@ -300,7 +300,7 @@ const REGEX_OPENER_KEYWORD = /(?:^|[^A-Za-z0-9_$])(?:return|typeof|case)$/;
  * over-recognition would corrupt real code.
  */
 function isRegexOpenerPosition(line: string, at: number): boolean {
-	const before = line.slice(0, at).replace(/[ \t]+$/, "");
+	const before = line.slice(0, at).replace(/[ \t]+$/, ""); // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long blank run before a non-blank (#6253)
 	if (before === "") return true; // line start (modulo leading whitespace)
 	if (REGEX_OPENER_KEYWORD.test(before)) return true;
 	return REGEX_OPENER_PUNCTUATION.has(before.at(-1) ?? "");

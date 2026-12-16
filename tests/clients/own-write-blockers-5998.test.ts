@@ -94,7 +94,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			lineHash: lineHashOf("bad();"),
 			...extra,
 		};
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			file,
 			"STOP",
 			undefined,
@@ -106,7 +106,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			readAt,
 			sessionId,
 		);
-		runtime.setAnalysisAnchor(
+		runtime.blockers.setAnalysisAnchor(
 			file,
 			boundedAnchor(lineHashesOf(text), new Map()),
 		);
@@ -115,12 +115,16 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 	}
 
 	const record = (file: string) =>
-		runtime.getInlineBlockersSnapshot().find((r) => r.filePath === file);
+		runtime.blockers
+			.getInlineBlockersSnapshot()
+			.find((r) => r.filePath === file);
 
 	/** What the commit gate does first, then whether the record survived. */
 	const heldAtGate = (file: string): boolean => {
-		runtime.retireInlineBlockersChangedOnDisk({ sessionId: undefined });
-		return runtime.hasInlineBlocker(file);
+		runtime.blockers.retireInlineBlockersChangedOnDisk({
+			sessionId: undefined,
+		});
+		return runtime.blockers.hasInlineBlocker(file);
 	};
 
 	const ownWrite = (file: string, text: string) => {
@@ -144,7 +148,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		// What the refused commit quotes.
 		expect(runtime.gitGuardStatus().summary).toContain("L3:");
 		// The next write aligns from the new bytes.
-		expect(runtime.getAnalysisAnchor(file)?.lineHashes).toEqual(
+		expect(runtime.blockers.getAnalysisAnchor(file)?.lineHashes).toEqual(
 			lineHashesOf(AFTER),
 		);
 		expect(heldAtGate(file)).toBe(true);
@@ -177,24 +181,55 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 		expect(heldAtGate(file)).toBe(false);
 	});
 
-	it("moves bytes a refused clear found blocked, and leaves the verdict's", () => {
-		// The second baseline (#5932): an outside edit, then a look that still
-		// found the blocker. The rows stay about the verdict's bytes.
+	it("follows a re-armed record's bytes through the write", () => {
+		// #5998: an outside edit, then a look that still found the blocker,
+		// re-armed the record at the bytes and line it read (one binding, #5999).
+		// pi-lens's own write after it moves that binding, as for any verdict.
 		const file = blocked("reobserved.ts");
 		const outside = "const  b = 2;\nconst  a = 1;\nbad();\n";
 		fs.writeFileSync(file, outside);
-		runtime.clearInlineBlockers(file, undefined, undefined, {
+		const [row] = record(file)?.diagnostics ?? [];
+		runtime.blockers.clearInlineBlockers(file, undefined, undefined, {
 			authored: false,
 			...baseline(outside),
 			blocking: 1,
 			readAtMs: readAt + 1,
+			observed: row ? [{ ...row, line: 3 }] : [],
+			anchor: boundedAnchor(lineHashesOf(outside), new Map()),
 		});
-		ownWrite(file, "const b = 2;\nconst a = 1;\nbad();\n");
+		expect(record(file)).toMatchObject({
+			recordedHash: baseline(outside).sha256,
+			lines: [3],
+		});
+		const formatted = "const b = 2;\nconst a = 1;\nbad();\n";
+		ownWrite(file, formatted);
 		expect(heldAtGate(file)).toBe(true);
 		expect(record(file)).toMatchObject({
-			recordedHash: baseline(BEFORE).sha256,
-			lines: [2],
+			recordedHash: baseline(formatted).sha256,
+			lines: [3],
 		});
+	});
+
+	// RECURRENCE GUARDED: PR #6200 review CR1. A look ordered only against the
+	// verdict's read re-armed the record at the bytes it read before pi-lens's
+	// own write, so the binding went back to bytes no longer on disk and the
+	// next commit gate retired a blocker the file still held.
+	it("keeps the write's binding against a look that read the bytes before it", () => {
+		const file = blocked("late-look.ts");
+		ownWrite(file, AFTER);
+		const [row] = record(file)?.diagnostics ?? [];
+		runtime.blockers.clearInlineBlockers(file, undefined, undefined, {
+			authored: false,
+			...baseline(BEFORE),
+			blocking: 1,
+			readAtMs: readAt + 1,
+			observed: row ? [{ ...row, line: 2 }] : [],
+		});
+		expect(record(file)).toMatchObject({
+			recordedHash: baseline(AFTER).sha256,
+			lines: [3],
+		});
+		expect(heldAtGate(file)).toBe(true);
 	});
 
 	it("gives the file back to the disk rule once every writer has ended", () => {
@@ -213,7 +248,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 
 	describe("a collect-later run around the write", () => {
 		const settled = (file: string, markedAtMs: number, text: string) =>
-			runtime.retireUnobservedRunnerBlockers(file, {
+			runtime.blockers.retireUnobservedRunnerBlockers(file, {
 				runnerId: "lsp",
 				observed: [],
 				markedAtMs,
@@ -226,7 +261,7 @@ describe("a blocker record across pi-lens's own write (#5998)", () => {
 			const file = blocked("late-run.ts");
 			ownWrite(file, AFTER);
 			expect(settled(file, readAt + 1, AFTER)).toBe(0);
-			expect(runtime.hasInlineBlocker(file)).toBe(true);
+			expect(runtime.blockers.hasInlineBlocker(file)).toBe(true);
 		});
 
 		it("started after the write retires what it no longer observes", () => {

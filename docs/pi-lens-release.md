@@ -2,8 +2,14 @@
 
 ## Build, packaging, and release
 
-`main` and `pi.extensions` point to `dist/index.js`; `dist/` is generated and
-not committed. `prepare` builds it for git and package installs. `build:dist`
+`main` and `pi.extensions[0]` point to `dist/index.js`; `dist/` is generated and
+not committed. `prepare` builds it for git and package installs. pi drops a
+manifest entry whose file is missing without an error, so `pi.extensions[1]` is
+the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
+load with one clear message (#6210). That error stops pi itself, not only
+pi-lens, at startup in `-p` and rpc modes, and in interactive mode once the project
+is trusted (`pi -ne` still starts). pnpm 12 skips `prepare`; the
+`git-install-pnpm12` cell and row hold that refusal. `build:dist`
 bundles pure-JS dependencies while keeping host-provided and lazy native
 packages external. Package-root resource resolution is depth-robust; pi
 resolves `pi.skills` entries relative to the package root, so manifests use
@@ -36,5 +42,65 @@ release PR:
    (what `release.yml` passes) puts that block on top of the release body, and
    `rollup-changelog.mjs --check` refuses a malformed file. `CHANGELOG-USER.md`
    stays count-only. No model runs in CI and no step needs a secret.
+
+### Release gates, in the order a release meets them
+
+1. `install-cells` (`install-cells.yml`) judge the release commit before the tag
+   exists: a `git:` install under npm, Bun and pnpm, and the packed tarball
+   under npm's strict script policy. A red cell leaves no tag, no GitHub release
+   and no npm package (#6193).
+2. `release-qa` is the maintainer's readiness pass. The run that decides a
+   release is `node scripts/release-qa.mjs --mode release --git-ref <sha>`: in
+   that mode a SKIPPED or UNTESTED `git-install-*` row is exit 3, no ship
+   verdict, where the default `--mode working-tree` still ends in the expected
+   exit 2 (`docs/release-qa-baseline.md` "Outcomes", #6239).
+3. `post-publish` ("Post-publish check" below, #6239) installs what
+   `publish-npm` published.
+
+### Post-publish check
+
+`release.yml`'s `post-publish` job `needs: publish-npm`. It runs three cells,
+`post-publish · npm`, `· pnpm` and `· bun`, each with the latest pi
+(`@earendil-works/pi-coding-agent@latest`). A cell runs
+`scripts/post-publish-check.mjs`: it sets pi's `npmCommand` to the manager,
+runs pi's own installer, `pi install npm:pi-lens@<version>`, and passes only if
+`pi list` shows that exact spec, the installed `package.json` says that version,
+and `scripts/rpc-load-check.mjs` shows pi loading pi-lens through start, warm-up
+and a first turn. The matrix has no `exclude`: a skipped cell is not a green one.
+
+**Recurrence it covers:** a published artifact that does not load. The cells
+before the publish judge the commit and a tarball packed from it; the package
+the registry serves was first installed by the next 06:00 nightly, which
+notifies nobody (#6238). 4.6.2 published while a `git:` install of it failed
+under Bun and pnpm (#6193). The older install jobs caught nothing in the 30
+days before the 2026-12-15 audit, so this job earns its place only by the
+recurrence above; the issue it files is the count of its fires.
+
+**Cost:** three jobs per release, each about 1 to 2 billed minutes (the work is
+about 20 s: pi installs in 8 s, `pi install` in 1 to 4 s, the load check in 7 s;
+the rest is runner start and setup), so 3 to 6 runner minutes per release. The
+notifier job runs only on a red result and costs at most 1 minute.
+
+**On a red:** `post-publish-notify` opens one issue per version, titled
+`release: published pi-lens@<version> does not install and load`, labelled
+`priority:p1` and `area:installer`. The package is already on npm and cannot be
+republished, so the job cannot stop it, only name it.
+
+1. Open the run from the issue and read each red `post-publish` cell's log: its
+   four lines (`install`, `registered`, `version`, `pi-loads`) say which step
+   failed.
+2. Re-run only the red cells once. A cell that passes on the re-run was a
+   registry or runner blip: close the issue and say so in it. Nothing retries a
+   cell for you.
+3. A cell that stays red is a published artifact that users cannot load.
+   Reproduce it with `node scripts/post-publish-check.mjs --pm <npm|pnpm|bun>
+   --version <version> --pi <pi bin> --work <empty dir>`, and cut the fix as the
+   next patch release. Whether to `npm deprecate` the bad version meanwhile is
+   the maintainer's call.
+4. The issue is never closed by a later green run. Close it once the fix
+   release's own `post-publish` cells are green.
+
+A `workflow_dispatch` republish runs the job too; a dispatch from another
+branch skips it with `publish-npm`.
 
 </important>

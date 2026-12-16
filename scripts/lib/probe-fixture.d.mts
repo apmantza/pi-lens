@@ -98,6 +98,16 @@ export function createProbeFixture(deps: {
 export const SILENCE_PHASES_MS: number;
 
 /**
+ * #5960 r7 / #6083 r2: why a silence window's touch result cannot count as
+ * silence, or `undefined` when it can. Exported for the unit pin in
+ * `tests/scripts/clean-signal.test.ts`.
+ */
+export function unmeasuredTouch(
+	touched: unknown,
+	serverId: string,
+): string | undefined;
+
+/**
  * The trailing-comment prefix for a file's syntax (`#`, `//`, `--`, `;;`), used
  * by the clean-signal probe's diagnostic-neutral edit and by the save-verdict
  * probe's `savedWrite` arm. Both need bytes that differ while the finding set

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseSqlfluffOutput } from "../../../../clients/dispatch/runners/sqlfluff.js";
+import { readEntries } from "../../../support/runner-double.js";
 
 function violationJson(
 	violations: Array<{
@@ -33,7 +34,10 @@ describe("parseSqlfluffOutput — fixable propagation (#112 slice)", () => {
 				line_pos: 1,
 			},
 		]);
-		const diags = parseSqlfluffOutput(raw, "queries/example.sql", ".");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		for (const d of diags) {
 			expect(d.tool).toBe("sqlfluff");
@@ -57,7 +61,10 @@ describe("parseSqlfluffOutput — fixable propagation (#112 slice)", () => {
 				line_pos: 3,
 			},
 		]);
-		const diags = parseSqlfluffOutput(raw, "queries/example.sql", ".");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		for (const d of diags) {
 			expect(d.fixable).toBe(false);
@@ -65,12 +72,29 @@ describe("parseSqlfluffOutput — fixable propagation (#112 slice)", () => {
 		}
 	});
 
-	it("handles empty and malformed JSON gracefully", () => {
-		expect(parseSqlfluffOutput("", "queries/example.sql", ".")).toEqual([]);
-		expect(parseSqlfluffOutput("not json", "queries/example.sql", ".")).toEqual(
-			[],
-		);
-		expect(parseSqlfluffOutput("{}", "queries/example.sql", ".")).toEqual([]);
+	// #5258: `[]` is a report that was read and holds nothing; `null` is output
+	// that is no sqlfluff report, never a clean file.
+	it("answers [] for an empty report and null for blank or foreign output", () => {
+		expect(
+			readEntries("", (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			),
+		).toBeNull();
+		expect(
+			readEntries("[]", (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			),
+		).toEqual([]);
+		expect(
+			readEntries("not json", (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			),
+		).toBeNull();
+		expect(
+			readEntries("{}", (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			),
+		).toBeNull();
 	});
 
 	it("falls back to code 'SQL' when sqlfluff omits a code (never matches the allowlist)", () => {
@@ -86,9 +110,44 @@ describe("parseSqlfluffOutput — fixable propagation (#112 slice)", () => {
 				],
 			},
 		]);
-		const diags = parseSqlfluffOutput(raw, "queries/example.sql", ".");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].rule).toBe("SQL");
 		expect(diags[0].fixable).toBe(false);
+	});
+
+	// sqlfluff 3+ prints `start_line_*`; a parser reading only the `line_*`
+	// spelling older versions wrote put every real finding on 1:1 (#6250 r1).
+	it("places a finding at start_line_no/start_line_pos, and at line_no/line_pos for an older sqlfluff", () => {
+		const raw = JSON.stringify([
+			{
+				filepath: "queries/example.sql",
+				violations: [
+					{
+						code: "LT01",
+						description: "Expected single whitespace.",
+						start_line_no: 3,
+						start_line_pos: 9,
+					},
+					{
+						code: "LT01",
+						description: "Expected single whitespace.",
+						line_no: 4,
+						line_pos: 2,
+					},
+				],
+			},
+		]);
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSqlfluffOutput(o, "queries/example.sql", ".", s),
+			) ?? [];
+		expect(diags.map((d) => [d.line, d.column])).toEqual([
+			[3, 9],
+			[4, 2],
+		]);
 	});
 });

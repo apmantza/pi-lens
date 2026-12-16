@@ -1,0 +1,2331 @@
+// flake-shape: real-process-spawn — the progress/publish order comes from a real server over stdio; a stub cannot send that sequence
+// flake-shape: elapsed-time-assertion — five bounds, each the behaviour itself (the edit adds no begin-window wait or wait for a late begin; an abort ends the window wait; the tool returns at the check's publish, not the window's end; the window wait never outlives the touch budget, read as two touches under one load) and each at least 2x clear of the warm measurement and of the wait it pins; spawn and import sit before every clock, and a fake clock cannot time a child's publish
+// flake-shape: raw-timer-wait — the sleeps order the test against the fixture's own windows (the real 1500 ms begin grace, the publish times), which no fake clock can do for a child's progress token
+/**
+ * #6094: a primary server's error that arrives after the clean verdict
+ * reaches nobody.
+ *
+ * The fixture server (`tests/fixtures/fake-lsp-server.mjs`,
+ * `FAKE_LSP_PROGRESS_CHECK=1`) models rust-analyzer without clippy: it
+ * announces `window.workDoneProgress`-gated `$/progress`, answers the pull
+ * empty at once (native analysis), and publishes the flycheck error
+ * 1200 ms later, then ends progress. The real `LSPService` and
+ * `createLSPClient` run over stdio; the
+ * server id is the registry id `rust`, whose strategy row declares the progress trait.
+ *
+ * Channels pinned through the real session path:
+ *  - inline/next edit: the first touch is inconclusive (`server-progress`),
+ *    never clean, and returns before the check publishes (no extra wait);
+ *  - next edit: a re-touch after the publish returns the error (a staged
+ *    finding reaching the next request is witnessed in
+ *    `tests/index-4921-session-owned-blockers.test.ts`, not here);
+ *  - turn end: the marked primary pair drains through `handleTurnEnd` and
+ *    delivers, recording the blocker;
+ *  - commit gate: `absorbLatePrimaryBlockers` records it and
+ *    `evaluateGitGuard` blocks while it holds.
+ */
+
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
+import { CacheManager } from "../../../clients/cache-manager.js";
+import {
+	absorbLatePrimaryBlockers,
+	recordLatePrimaryBlockers,
+} from "../../../clients/deferred-runner-blockers.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
+import {
+	evaluateGitGuard,
+	retireInlineBlockerAndResyncGuard,
+} from "../../../clients/git-guard.js";
+import { getLSPService } from "../../../clients/lsp/capabilities.js";
+import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { LSPService } from "../../../clients/lsp/index.js";
+import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import {
+	canRearmPendingAuxiliary,
+	clearPendingAuxiliaryPairIfSame,
+	MAX_LATE_AUX_REARMS,
+	markPendingAuxiliaryCoverage,
+	markPendingLatePrimaryCoverage,
+	peekPendingLatePrimaryCoverage,
+	rearmPendingAuxiliaryCoverage,
+	resetPendingAuxiliaryCoverage,
+} from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	_setRecentPhasesForTest,
+	getRecentLoggedPhases,
+} from "../../../clients/latency-logger.js";
+// #6206: read through the namespace so this file still loads on a tree
+// without the settle peek, where the Y_ cells then fail on their assertions.
+import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
+import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
+import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
+import { handleToolCall } from "../../../clients/runtime-tool-call.js";
+import { handleTurnEnd } from "../../../clients/runtime-turn.js";
+import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { runHandlerExpectingNoThrow } from "../../support/handler-verdict.js";
+import {
+	installLspService,
+	installLspServiceDouble,
+} from "../../support/lsp-service-seam.js";
+import { removeTempDirSync, setupTestEnvironment } from "../test-utils.js";
+
+const { getServersForFileWithConfig } = vi.hoisted(() => ({
+	getServersForFileWithConfig: vi.fn(),
+}));
+
+const DIRTY =
+	"let v = Vec::new();\nlet w = v;\nuse(v);\nfn use(_: Vec<i32>) {}\n";
+const CLEAN = "// fake-lsp-clean\nfn main() {}\n";
+
+describe("a primary still checking is not a clean file (#6094)", () => {
+	let tmp: string;
+	let service: LSPService;
+	const procs: LSPProcess[] = [];
+	// Recurrence (#6174 r14, R14-F2): the first dynamic import of the tool sat
+	// inside the timed region of the WIN cells, so a loaded runner spent the
+	// bound on module loading. It is imported once, before any clock starts.
+	let createLspDiagnosticsTool: typeof import("../../../tools/lsp-diagnostics.js").createLspDiagnosticsTool;
+	beforeAll(async () => {
+		({ createLspDiagnosticsTool } =
+			await import("../../../tools/lsp-diagnostics.js"));
+	});
+
+	beforeEach(() => {
+		_setServersForFileForTests(getServersForFileWithConfig);
+		tmp = fs.realpathSync(
+			fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-late-primary-")),
+		);
+		service = new LSPService();
+		resetPendingAuxiliaryCoverage();
+	});
+	afterEach(async () => {
+		await service.shutdown();
+		procs.length = 0;
+		resetPendingAuxiliaryCoverage();
+		removeTempDirSync(tmp);
+	});
+
+	function register(extraEnv: Record<string, string>): string {
+		const filePath = path.join(tmp, "main.fkr");
+		const server = {
+			id: "rust",
+			name: "fake-rust-progress",
+			extensions: [".fkr"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeLspServer({
+					cwd: tmp,
+					env: {
+						...process.env,
+						FAKE_LSP_PROGRESS_CHECK: "1",
+						FAKE_LSP_PROGRESS_PUBLISH_MS: "1200",
+						FAKE_LSP_RESPOND_PULL_WITH: "empty",
+						...extraEnv,
+					},
+				});
+				procs.push(proc);
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".fkr") ? [server] : [],
+		);
+		return filePath;
+	}
+
+	const touch = (filePath: string, content: string, sessionId?: string) => {
+		fs.writeFileSync(filePath, content);
+		return service.touchFile(filePath, content, {
+			diagnostics: "document",
+			collectDiagnostics: true,
+			clientScope: "primary",
+			source: "dispatch",
+			...(sessionId !== undefined && { sessionId }),
+		});
+	};
+
+	/**
+	 * Spawn and initialize the server before a clock starts (#6174 r14,
+	 * R14-F2). Acquiring the client opens no document, so no check cycle
+	 * begins: the timed touch that follows is the first to send bytes, as
+	 * before, and the child's start-up (a node process under whatever load
+	 * the runner has) is not part of any bound.
+	 */
+	async function spawnServerBeforeTiming(filePath: string) {
+		expect(await service.getClientForFile(filePath)).toBeDefined();
+	}
+
+	/**
+	 * Warm the spawn: touch until the first check's publish lands, so no
+	 * earlier cycle's progress or publish overlaps the check under test.
+	 */
+	async function warmUntilCheckPublished(filePath: string) {
+		const warmDeadline = Date.now() + 15_000;
+		let warmed: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < warmDeadline) {
+			warmed = await touch(filePath, CLEAN);
+			if ((warmed?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(warmed?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+	}
+
+	it("reads not-finished while the check runs, then a re-touch after the publish returns the late error (#6094 CR ZG)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		await spawnServerBeforeTiming(filePath);
+		const first = await touch(filePath, DIRTY);
+		// The verdict never reads clean while the check runs…
+		expect(first?.inconclusive).toBe(true);
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		expect(first?.inconclusiveServerIds).toEqual(["rust"]);
+		// …and it costs no extra wait: a touch that waited for the check would
+		// carry its error. No wall bound (#6174 r14): the empty answer is the
+		// event that the touch returned before the 1200 ms publish.
+		expect(first?.diags ?? []).toEqual([]);
+
+		// Re-touch: once the check publishes and progress ends, a re-touch
+		// of the unchanged bytes returns the error.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, DIRTY);
+			if ((again?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+		expect(again?.inconclusive).toBeUndefined();
+	}, 30_000);
+
+	// Recurrence (#6174 r12, CodeRabbit FB): every wire case read its verdict
+	// inside the 1500 ms begin grace, which answers `server-progress` alone,
+	// so forcing `hasActiveProgress()` false left the file green. Here the
+	// check stays open 5 s and the touch reads past the grace: only the
+	// active-token arm can keep the empty answer unconfirmed.
+	it("an active progress token keeps the empty answer unconfirmed past the begin grace (#6094 CR FB)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "5000",
+		});
+		await spawnServerBeforeTiming(filePath);
+		const first = await touch(filePath, DIRTY);
+		const firstReturned = Date.now();
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		// The change was sent before the first touch returned, so 1600 ms
+		// after that return the begin grace has passed. The bytes do not
+		// change, so the re-touch moves no change stamp.
+		await new Promise((r) =>
+			setTimeout(r, Math.max(0, 1600 - (Date.now() - firstReturned))),
+		);
+		const later = await touch(filePath, DIRTY);
+		// Still before the 5 s publish: a read after it would carry the error,
+		// so the empty answer below is the event, not a wall bound.
+		expect(later?.inconclusive).toBe(true);
+		expect(later?.inconclusiveReason).toBe("server-progress");
+		expect(later?.inconclusiveServerIds).toEqual(["rust"]);
+		expect(later?.diags ?? []).toEqual([]);
+	}, 30_000);
+
+	it("a clean check costs no extra wait on the edit (#6094)", async () => {
+		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "0" });
+		await spawnServerBeforeTiming(filePath);
+		const started = Date.now();
+		const first = await touch(filePath, CLEAN);
+		const elapsed = Date.now() - started;
+		// Not finished, but fast: the edit did not wait out the 1500 ms begin
+		// window. Warm, it returns in ~300 ms (measured, 1 core + 8 burners);
+		// the wait this pins would take the whole window, so 700 ms keeps
+		// more than 2x on both sides.
+		expect(first?.inconclusive).toBe(true);
+		expect(elapsed).toBeLessThan(700);
+
+		// Once the check ends empty, the file reads confirmed clean.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, CLEAN);
+			if (again && !again.inconclusive) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again).toBeDefined();
+		expect(again?.inconclusive).toBeUndefined();
+		expect(again?.diags ?? []).toEqual([]);
+	}, 30_000);
+
+	it("a warm save whose progress begins after the pull never reads clean (#6094 r3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_BEGIN_MS: "1400",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
+		});
+		// Warm the spawn: poll until the first check's publish lands.
+		await warmUntilCheckPublished(filePath);
+		// The warm dirty save: the pull answers empty before progress begins
+		// (1400 ms later), so the verdict must not read clean — and must not
+		// wait for the begin either (warm ~300 ms, a wait for the begin 1400).
+		const started = Date.now();
+		const first = await touch(filePath, DIRTY);
+		const elapsed = Date.now() - started;
+		expect(first).toBeDefined();
+		expect(first?.inconclusive).toBe(true);
+		expect(first?.inconclusiveReason).toBe("server-progress");
+		expect(first?.diags ?? []).toEqual([]);
+		expect(elapsed).toBeLessThan(700);
+		// Once the delayed check publishes, a re-touch returns the error.
+		const deadline = Date.now() + 10_000;
+		let again: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			again = await touch(filePath, DIRTY);
+			if ((again?.diags ?? []).some((d: any) => d.code === "FAKE6094")) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(again?.diags ?? []).toEqual([
+			expect.objectContaining({ code: "FAKE6094" }),
+		]);
+	}, 30_000);
+
+	it("an abort during the progress-begin window wait ends the touch promptly (#6094 CR fW)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_BEGIN_MS: "700",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
+		});
+		await warmUntilCheckPublished(filePath);
+		fs.writeFileSync(filePath, DIRTY);
+		const controller = new AbortController();
+		setAmbientAbortSignal(controller.signal);
+		const abortTimer = setTimeout(() => controller.abort(), 150);
+		const started = Date.now();
+		let result: Awaited<ReturnType<typeof touch>> | undefined;
+		try {
+			result = await service.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+				waitOutProgressBeginWindow: true,
+			});
+		} finally {
+			clearTimeout(abortTimer);
+			setAmbientAbortSignal(undefined);
+		}
+		const elapsed = Date.now() - started;
+		expect(result).toBeDefined();
+		// The window remainder is up to the 1500 ms grace; the abort at ~150 ms
+		// must end the touch well before it expires (measured ~280 ms warm; an
+		// ignored abort runs the window out, so 700 ms keeps 2x on both sides).
+		expect(elapsed).toBeLessThan(700);
+	}, 30_000);
+
+	it("a server that never sends progress keeps its measured clean (#6094 inverse)", async () => {
+		// No FAKE_LSP_PROGRESS_CHECK: the fixture publishes nothing and sends
+		// no progress; the empty pull is the measured complete answer.
+		const filePath = path.join(tmp, "main.fkr");
+		const server = {
+			id: "rust",
+			name: "fake-rust-quiet",
+			extensions: [".fkr"],
+			idleEviction: "resident" as const,
+			root: async () => tmp,
+			spawn: async () => {
+				const proc = await spawnFakeLspServer({
+					cwd: tmp,
+					env: {
+						...process.env,
+						FAKE_LSP_RESPOND_PULL_WITH: "empty",
+					},
+				});
+				procs.push(proc);
+				return { process: proc, source: "test" };
+			},
+		};
+		getServersForFileWithConfig.mockImplementation((fp: string) =>
+			fp.endsWith(".fkr") ? [server] : [],
+		);
+		// Inside the trait's begin window the first touch is unsettled
+		// (#6094 r3); with no progress ever arriving it settles clean once
+		// the window passes — never permanently inconclusive.
+		const deadline = Date.now() + 10_000;
+		let result: Awaited<ReturnType<typeof touch>> | undefined;
+		while (Date.now() < deadline) {
+			result = await touch(filePath, CLEAN);
+			if (result && !result.inconclusive) break;
+			await new Promise((r) => setTimeout(r, 100));
+		}
+		expect(result).toBeDefined();
+		expect(result?.inconclusive).toBeUndefined();
+		expect(result?.diags ?? []).toEqual([]);
+	}, 30_000);
+
+	// Recurrence (#6174 r11, CodeRabbit ETUr2): the producer call in touchFile
+	// and its sessionId, backlog and startedAt arguments had no test. Every
+	// consumer case inserts its pair by hand, so deleting the call or any
+	// argument left all 23 cases green. This case drives a real touch with a
+	// sessionId and reads back the pair that touch leaves.
+	//
+	// Recurrence (#6174 r12, CodeRabbit FG): with an instant pull the mark ran
+	// inside the same window as the touch start, so dropping `startedAt` (the
+	// mark then defaults to its own clock) stayed green. The pull is delayed
+	// 600 ms here, so the touch start and the mark fall in disjoint intervals.
+	it("a touch that marks a late primary pair records its session, backlog and start (#6094 CR ETUr2)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_DELAY_FIRST_PULL: "1",
+			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "600",
+		});
+		const before = Date.now();
+		const first = await touch(filePath, DIRTY, "session-p");
+		const after = Date.now();
+		// The mark is taken after the delayed pull answered.
+		expect(after - before).toBeGreaterThanOrEqual(600);
+		expect(first?.inconclusive).toBe(true);
+		const pairs = peekPendingLatePrimaryCoverage();
+		expect(pairs).toHaveLength(1);
+		expect(pairs[0]?.serverId).toBe("rust");
+		expect(pairs[0]?.sessionId).toBe("session-p");
+		expect(pairs[0]?.backlog?.readPublished()).toEqual(expect.any(Number));
+		// The baseline is the touch start, not the mark time: it sits in the
+		// start interval, well before the pull answered.
+		expect(pairs[0]?.markedAtMs).toBeGreaterThanOrEqual(before);
+		expect(pairs[0]?.markedAtMs).toBeLessThan(before + 300);
+	}, 30_000);
+
+	// Recurrence (#6174 r12, CodeRabbit FS): the begin-window wait was capped
+	// at the whole `maxClientWaitMs`, not what the pull left of it, so a
+	// touch whose pull spent the budget slept up to one budget more
+	// (measured: 307 ms without the wait, 409 ms with it, budget 100).
+	it("the progress-begin window wait never runs past the touch budget (#6094 CR FS)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_DELAY_FIRST_PULL: "1",
+			FAKE_LSP_DELAY_AFTER_FIRST_PULL_MS: "600",
+		});
+		await touch(filePath, DIRTY);
+		const timed = async (content: string, waitOut: boolean) => {
+			fs.writeFileSync(filePath, content);
+			const started = Date.now();
+			const result = await service.touchFile(filePath, content, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "lsp_diagnostics",
+				maxClientWaitMs: 400,
+				waitOutProgressBeginWindow: waitOut,
+			});
+			return { result, elapsed: Date.now() - started };
+		};
+		// Each change restarts the begin window, and the 600 ms pull spends
+		// the 400 ms budget, so the window wait has nothing left to spend.
+		const without = await timed(`// change 1\n`, false);
+		const withWait = await timed(`// change 2\n`, true);
+		// The bug added min(window remainder, 400) ms here (measured
+		// 1057 ms without the wait, 1455 ms with it).
+		expect(withWait.elapsed).toBeLessThan(without.elapsed + 200);
+		expect(withWait.result?.inconclusiveReason).toBe("server-progress");
+	}, 30_000);
+
+	// Recurrence (#6257): the begin-window wait resolved on its timer alone, and
+	// a timer can fire a millisecond before `Date.now()` reaches the deadline
+	// (5 of 167 waits under 8 burners). The verdict read right after asks
+	// `Date.now() - changedAtMs < 1500`, so the empty answer of a clean rust
+	// file read unsettled and the tool printed "Primary LSP: check timed out"
+	// (master run 49753512287). The real client's wait runs; only the two clocks
+	// are doubles: the timer fires on the fake queue, `Date.now()` is a value
+	// this cell moves, so "the timer fired a millisecond early" is stated.
+	it("the begin-window wait stays pending when its timer fires a millisecond before the deadline (#6257)", async () => {
+		const filePath = register({});
+		const served = await service.getClientForFile(filePath);
+		expect(served).toBeDefined();
+		const client = served!.client;
+		let now = 1_000_000;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+		try {
+			let ended = false;
+			const wait = client.waitForStoredFindings?.(filePath, now + 1_500);
+			void wait?.then(() => {
+				ended = true;
+			});
+
+			now += 1_499;
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect(ended).toBe(false);
+
+			now += 1;
+			await vi.advanceTimersByTimeAsync(1);
+			expect(ended).toBe(true);
+		} finally {
+			dateNow.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
+	/** The real `lsp_diagnostics` handler on this describe's service. */
+	async function runDiagnosticsTool(filePath: string) {
+		const result = (await createLspDiagnosticsTool(
+			undefined,
+			undefined,
+			() => service as never,
+		).execute(
+			"probe-6094-window",
+			{ path: filePath, waitMs: 3000, serverScope: "primary" },
+			undefined,
+			null,
+			{ cwd: tmp },
+		)) as { content: Array<{ text?: string }> };
+		return String(result.content[0]?.text);
+	}
+
+	// Recurrence (#6174 r13, R13-WIN): the begin-window wait slept blind
+	// after the merge had already read the cache, so a check that published
+	// inside the 1500 ms window was dropped and the tool printed "Primary LSP
+	// (rust): confirmed clean." with the error stored. The fixture publishes at
+	// 600 ms, not the verifier's 1200 ms (#6174 r14, R14-F2): at 1200 ms a
+	// loaded runner pushed the publish past the window and the tool rightly
+	// read "check timed out", a margin red and not a verdict. Any publish
+	// before the window ends reproduces the old drop.
+	it("lsp_diagnostics returns a check error published inside the begin window, never confirmed clean (#6094 r13 WIN)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "600",
+		});
+		await spawnServerBeforeTiming(filePath);
+		fs.writeFileSync(filePath, DIRTY);
+		const text = await runDiagnosticsTool(filePath);
+		expect(text).not.toContain("confirmed clean");
+		expect(text).toContain("FAKE6094");
+	}, 30_000);
+
+	// The begin-window wait ends on the first stored finding, not at the
+	// window's end (state table P2; the r13 brief's "one wait primitive"):
+	// a check that publishes 100 ms after the change is the answer at
+	// ~250 ms (150 ms quiet window), while a wait that ran out the 1500 ms
+	// window would return past it. Placement alone (wait before the merge)
+	// keeps the answer right; only this bound pins the early end. Spawn and
+	// the tool import sit before the clock; measured warm ~330 ms at 1 core
+	// plus 8 burners, so 750 ms keeps 2x on both sides of the 1500 ms window.
+	it("lsp_diagnostics returns at the check's publish, not at the end of the begin window (#6094 r13 WIN early)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "100",
+		});
+		await spawnServerBeforeTiming(filePath);
+		fs.writeFileSync(filePath, DIRTY);
+		const started = Date.now();
+		const text = await runDiagnosticsTool(filePath);
+		const elapsed = Date.now() - started;
+		expect(text).toContain("FAKE6094");
+		expect(elapsed).toBeLessThan(750);
+	}, 30_000);
+
+	// The inverse cell (state table P2e): an EMPTY check published inside
+	// the window does not end the wait early (the r3 grace rule would read
+	// it not-finished); the window expires and the file reads clean. The
+	// check publishes 600 ms in, not at the 1200 ms default: under a loaded
+	// pre-push run the fixture's progress end landed past the 1500 ms window
+	// and the touch rightly read not-finished, a timing red, not a verdict.
+	it("lsp_diagnostics reads a clean check published inside the begin window as confirmed clean (#6094 r13 WIN inverse)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "0",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "600",
+		});
+		await spawnServerBeforeTiming(filePath);
+		fs.writeFileSync(filePath, CLEAN);
+		const text = await runDiagnosticsTool(filePath);
+		expect(text).toContain("Primary LSP (rust): confirmed clean.");
+	}, 30_000);
+
+	// Recurrence (#6174 r13, state table P3): between progress end and the
+	// client storing the debounced publish (rust: 150 ms), the cache still
+	// holds the earlier empty pull with no token active and the begin window
+	// gone, so a touch read confirmed clean with the error in flight.
+	it("a touch while the check's publish waits in the quiet window never reads clean (#6094 r13 P3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "2000",
+		});
+		const retouch = () =>
+			service.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+			});
+		await warmUntilCheckPublished(filePath);
+		fs.writeFileSync(filePath, DIRTY);
+		const started = Date.now();
+		await retouch();
+		// The check publishes at ~2000 ms and ends progress 5 ms later; the
+		// client stores the receipt 150 ms after it. A re-touch spends ~255 ms
+		// in its pull retry, so one started at 1820 ms reads inside that gap
+		// (pre-fix: 4/4 runs read clean at ~2078 ms).
+		await new Promise((r) =>
+			setTimeout(r, Math.max(0, 1820 - (Date.now() - started))),
+		);
+		const falseCleans: number[] = [];
+		let found = false;
+		while (!found && Date.now() - started < 6000) {
+			const again = await retouch();
+			found = (again?.diags ?? []).some((d: any) => d.code === "FAKE6094");
+			// Each re-touch spends its own pull retry, so no sleep paces it.
+			if (!found && again?.inconclusive !== true)
+				falseCleans.push(Date.now() - started);
+		}
+		expect(falseCleans).toEqual([]);
+		expect(found).toBe(true);
+	}, 30_000);
+
+	// Recurrence (#6174 r13, CodeRabbit Db3): the same quiet-window gap
+	// reached the commit-gate absorb, which read the earlier empty pull as
+	// the check's clean answer and consumed the pair with no record
+	// (verifier: `2661:p0:rec0:ret0:rows0`, then a re-touch returned the
+	// error). The absorb is polled across the 2500 ms publish.
+	it("the commit-gate absorb polled across the check's publish never consumes the pair without a record (#6094 r13 Db3)", async () => {
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "2500",
+		});
+		// The absorb reads the process singleton; install this case's real
+		// service there. A shuffled run that met the second block's double
+		// first failed on `owned.shutdown is not a function` when the case
+		// built its own service through the installed lifecycle.
+		installLspService(service);
+		getLSPService(); // the absorb peeks the singleton; it never builds one
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmp;
+		try {
+			fs.writeFileSync(filePath, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(filePath, past, past);
+			const first = await service.touchFile(filePath, DIRTY, {
+				diagnostics: "document",
+				collectDiagnostics: true,
+				clientScope: "primary",
+				source: "dispatch",
+			});
+			expect(first?.inconclusive).toBe(true);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			const silentConsumes: number[] = [];
+			const started = Date.now();
+			while (
+				peekPendingLatePrimaryCoverage().length > 0 &&
+				Date.now() - started < 8000
+			) {
+				const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
+				const rows =
+					runtime.blockers.getInlineBlockerDiagnostics?.(filePath) ?? [];
+				if (
+					peekPendingLatePrimaryCoverage().length === 0 &&
+					absorbed.recorded === 0 &&
+					absorbed.retired === 0 &&
+					rows.length === 0
+				)
+					silentConsumes.push(Date.now() - started);
+				if (rows.length > 0) break;
+				await new Promise((r) => setTimeout(r, 5));
+			}
+			expect(silentConsumes).toEqual([]);
+			expect(
+				(runtime.blockers.getInlineBlockerDiagnostics?.(filePath) ?? []).length,
+			).toBeGreaterThan(0);
+		} finally {
+			await installLspServiceDouble(null);
+		}
+	}, 30_000);
+});
+
+const readCachedDiagnosticsForServers = vi.hoisted(() => vi.fn());
+
+describe("turn end and the commit gate read a late primary answer (#6094)", () => {
+	beforeEach(async () => {
+		await installLspServiceDouble({ readCachedDiagnosticsForServers });
+		readCachedDiagnosticsForServers.mockReset();
+		resetPendingAuxiliaryCoverage();
+	});
+	afterEach(() => {
+		resetPendingAuxiliaryCoverage();
+	});
+
+	function lateError() {
+		return [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 5 },
+				},
+				severity: 1,
+				code: "E0382",
+				source: "rustc",
+				message: "borrow of moved value: `v`",
+			},
+		];
+	}
+
+	it("turn end delivers the late primary error and records its blocker", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-turn-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-primary-turn" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "main.rs");
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"late-primary-turn",
+			);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 2000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			// The touch that marked the pair created the service; mirror that here
+			// so the pre-snapshot absorb's peek finds the installed double.
+			getLSPService();
+			await handleTurnEnd({
+				ctxCwd: env.tmpDir,
+				// lens-guard on: the writer branch that stamps hasBlockers on the record.
+				getFlag: (name: string) => name === "lens-guard",
+				dbg: () => {},
+				runtime,
+				cacheManager,
+				knipClient: {
+					ensureAvailable: async () => false,
+					analyze: async () => ({
+						success: true,
+						issues: [],
+						unusedExports: [],
+						unusedFiles: [],
+						unusedDeps: [],
+						summary: "skipped",
+					}),
+				},
+				deadCodeClients: [],
+				depChecker: { ensureAvailable: async () => false },
+				testRunnerClient: { getTestRunTarget: () => null },
+				resetLSPService: () => {},
+				resetFormatService: () => {},
+			} as any);
+			const stored = cacheManager.readCache<{
+				content: string;
+				hasBlockers?: boolean;
+			}>("turn-end-findings", env.tmpDir)?.data;
+			const content = stored?.content ?? "";
+			// CR J3: the blocking survivor is delivered by the blocker replay
+			// and the persisted record claims it — not advisory-only text.
+			expect(stored?.hasBlockers).toBe(true);
+			expect(content).not.toContain("Late primary diagnostics");
+			expect(content).toContain("borrow of moved value");
+			// The same record the commit gate reads now holds the blocker.
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBeGreaterThan(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the commit gate blocks while the late primary error holds, and only then", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-gate-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "main.rs");
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			// The touch that marked the pair created the service; mirror that
+			// here so the absorb's peek finds the installed double.
+			getLSPService();
+			const absorbed = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(absorbed.recorded).toBeGreaterThan(0);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the tool_call commit path absorbs the late primary error before the guard (#6094)", async () => {
+		const env = setupTestEnvironment("pi-lens-late-primary-toolcall-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "main.rs");
+			fs.writeFileSync(file, DIRTY);
+			const past = new Date(Date.now() - 10_000);
+			fs.utimesSync(file, past, past);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			getLSPService();
+			// The production commit path: handleToolCall awaits the absorb
+			// before evaluateGitGuard, so a neutered call site reds here.
+			const result = await runHandlerExpectingNoThrow(() =>
+				handleToolCall({
+					event: {
+						toolName: "bash",
+						input: { command: "git commit -m probe" },
+					},
+					ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+					lensEnabled: true,
+					getFlag: (name: string) => name === "lens-guard",
+					dbg: () => {},
+					runtime,
+					cacheManager,
+					ensureLSPConfigInitialized: async () => {},
+					updateLspStatus: () => {},
+				} as any),
+			);
+			expect((result as any).block).toBe(true);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBeGreaterThan(0);
+			// CR Js: the absorb's blocker is persisted in the guard record, so
+			// a fresh process still sees it.
+			expect(
+				cacheManager.readCache<{ hasBlockers?: boolean }>(
+					"turn-end-findings",
+					env.tmpDir,
+				)?.data?.hasBlockers,
+			).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	function turnDeps(
+		env: any,
+		runtime: any,
+		cacheManager: any,
+		extra: any = {},
+	) {
+		return {
+			ctxCwd: env.tmpDir,
+			getFlag: () => false,
+			dbg: () => {},
+			runtime,
+			cacheManager,
+			knipClient: {
+				ensureAvailable: async () => false,
+				analyze: async () => ({
+					success: true,
+					issues: [],
+					unusedExports: [],
+					unusedFiles: [],
+					unusedDeps: [],
+					summary: "skipped",
+				}),
+			},
+			deadCodeClients: [],
+			depChecker: { ensureAvailable: async () => false },
+			testRunnerClient: { getTestRunTarget: () => null },
+			resetLSPService: () => {},
+			resetFormatService: () => {},
+			...extra,
+		} as any;
+	}
+
+	function setupGateEnv(prefix: string) {
+		const env = setupTestEnvironment(prefix) as any;
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = env.tmpDir;
+		const cacheManager = new CacheManager(false);
+		const file = path.join(env.tmpDir, "main.rs");
+		fs.writeFileSync(file, DIRTY);
+		const past = new Date(Date.now() - 10_000);
+		fs.utimesSync(file, past, past);
+		getLSPService();
+		return { env, runtime, cacheManager, file };
+	}
+
+	it("absorb stamps the publishing server, and a warning-only answer reconciles the recorded error away (#6094 CR)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-reconcile-",
+		);
+		try {
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 500);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			const first = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(first.recorded).toBeGreaterThan(0);
+			const row = runtime.blockers.getInlineBlockerDiagnostics?.(
+				file,
+			)?.[0] as any;
+			expect(row?.runnerId).toBe("rust");
+			expect(row?.serverId).toBe("rust");
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			// The repair lands as a warning-only publish for the same bytes.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{
+								diags: [
+									{
+										range: {
+											start: { line: 0, character: 0 },
+											end: { line: 0, character: 2 },
+										},
+										severity: 2,
+										code: "W6094",
+										source: "rustc",
+										message: "unused variable",
+									},
+								],
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(0);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb does not clear a pair re-marked during its probe (#6094 CR)", async () => {
+		const { env, runtime, file } = setupGateEnv("pi-lens-late-primary-remark-");
+		try {
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(file, ["rust"], mark);
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				// A collecting touch re-marks the same pair while the probe awaits.
+				markPendingLatePrimaryCoverage(file, ["rust"], Date.now());
+				return new Map([["rust", { diags: [], publishedAt: mark + 1000 }]]);
+			});
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			const pairs = peekPendingLatePrimaryCoverage();
+			expect(pairs).toHaveLength(1);
+			expect(pairs[0].markedAtMs).toBeGreaterThan(mark);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r14, R14-F4 / CodeRabbit Yj): the absorb's probe catch
+	// recorded nothing, so a commit gate that could not read the server's cache
+	// looked the same as one whose pair had no answer yet; the silent-catch
+	// admission said the failure "is counted there" (the drain), which is false
+	// whenever the drain's own probe succeeds.
+	it("a failed absorb probe keeps the pair and records one degradation per file (#6094 r14 R14-F4)", async () => {
+		const { env, runtime, file } = setupGateEnv("pi-lens-late-primary-probe-");
+		resetDegradationLedger();
+		try {
+			const other = path.join(env.tmpDir, "other.rs");
+			fs.writeFileSync(other, DIRTY);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 5000);
+			markPendingLatePrimaryCoverage(other, ["rust"], Date.now() - 5000);
+			readCachedDiagnosticsForServers.mockRejectedValue(
+				new Error("pipe closed"),
+			);
+			// Three commit attempts: the same failing files are one event each.
+			for (let attempt = 0; attempt < 3; attempt += 1)
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+			const group = getDegradationSummary().find(
+				(g) => g.kind === "late-primary-probe-failed",
+			);
+			expect(group?.count).toBe(2);
+			expect(group?.latestReasons.map((r) => r.subject).sort()).toEqual([
+				"absorb:main.rs",
+				"absorb:other.rs",
+			]);
+			expect(group?.latestReasons[0]?.reason).toContain("pipe closed");
+		} finally {
+			resetDegradationLedger();
+			env.cleanup();
+		}
+	});
+
+	it("absorb and turn end do not retire on an empty answer given under active progress (#6094 CR)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-progress-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "prog" });
+			runtime.beginTurn();
+			// CR R7-T4: mark older than rust's 1500 ms progressBeginGraceMs so
+			// only the progressActive guard keeps the pair pending.
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"prog",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			// The provisional native pull: empty, newer than the mark, but the
+			// deferred check is still running.
+			let progressProbeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				progressProbeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{ diags: [], publishedAt: Date.now(), progressActive: true },
+					],
+				]);
+			});
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
+			expect(progressProbeCalls).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			// CR R7-T4: record a modified range so handleTurnEnd reaches the drain
+			// instead of taking the #4698 quiet-turn early return.
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"prog",
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "prog" }),
+			);
+			// Call 2 is turn-end absorb, call 3 is turn-end drain.
+			expect(progressProbeCalls).toBe(3);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			const remaining = peekPendingLatePrimaryCoverage();
+			expect(remaining).toHaveLength(1);
+			expect(remaining[0]?.rearmCount).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a primary pair keeps its producing session across drains (#6094 CR)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-session-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				Date.now() - 500,
+				undefined,
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			// Session B's turn end does not consume session A's pair.
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			expect(peekPendingLatePrimaryCoverage()[0].sessionId).toBe("session-a");
+			// CR Ea6XG: B's commit-gate absorb already recorded the blocker under
+			// A, so the snapshot alone passes without A's turn end. Only A's turn
+			// end delivers A's answer and stages delivery to A; since #6206 it
+			// keeps the delivered blocker's pair for a later clean publish, so
+			// the pair is no longer pending (owed an answer). The modified range
+			// keeps A's turn end past the #4698 quiet-turn return.
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(
+				peekPendingLatePrimaryCoverage().some(
+					(p) => p.sessionId === "session-a",
+				),
+			).toBe(false);
+			const owned = runtime.blockers.getInlineBlockersSnapshot({
+				sessionId: "session-a",
+			});
+			expect(owned.length).toBeGreaterThan(0);
+			const staged = cacheManager.readCache<{
+				content?: string;
+				deliverTo?: string;
+			}>("turn-end-findings", env.tmpDir)?.data;
+			expect(staged?.deliverTo).toBe("session-a");
+			expect(staged?.content).toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("two sessions keep separate pending primary pairs, and a foreign turn end spends none of the owner's retry budget (#6094 CR)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-partition-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const markedAt = Date.now() - 500;
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				markedAt,
+				undefined,
+				"session-a",
+			);
+			// Session A has already spent 7 of its 8 re-arms on its own probes.
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				markedAt,
+				Date.now(),
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				markedAt,
+				undefined,
+				"session-b",
+			);
+			// EHS3J: B's mark must not overwrite A's ownership.
+			const both = peekPendingLatePrimaryCoverage();
+			expect(both).toHaveLength(2);
+			expect(both.map((p) => p.sessionId).sort()).toEqual([
+				"session-a",
+				"session-b",
+			]);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			// Still waiting: nothing published yet for either session.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: undefined }]]),
+			);
+			// EHS3S: B's turn end drains B (re-arming its own pair) and must
+			// leave A's pair verbatim — no rearmCount spent, no TTL moved.
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			const afterForeign = peekPendingLatePrimaryCoverage();
+			const aPair = afterForeign.find((p) => p.sessionId === "session-a");
+			expect(aPair).toBeDefined();
+			expect(aPair?.rearmCount).toBe(7);
+			// CR Ea6XQ: clearing is partitioned. Clearing B's exact pair returns
+			// true and removes B, and A's entry stays the same object, so a no-op
+			// clear and a clear that drops every session's pair both fail here.
+			const bPair = afterForeign.find((p) => p.sessionId === "session-b");
+			expect(bPair).toBeDefined();
+			expect(clearPendingAuxiliaryPairIfSame(bPair!)).toBe(true);
+			const afterClear = peekPendingLatePrimaryCoverage();
+			expect(afterClear.some((p) => p.sessionId === "session-b")).toBe(false);
+			expect(afterClear.find((p) => p.sessionId === "session-a")).toBe(aPair);
+			// A's own turn end can still spend its last re-arm and keep waiting.
+			// CR FM: A's modified range keeps its turn end past the #4698
+			// quiet-turn return, so it reaches A's drain; the pair surviving
+			// with 8 proves that drain ran and spent the last re-arm (removing
+			// the call left the pair at 7, green).
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			const aAfterOwn = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aAfterOwn?.rearmCount).toBe(8);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a foreign drain does not overwrite the owner's newer pair marked during its probe (#6094 CR fn)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-restore-race-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			const newerMarkedAt = Date.now() - 100;
+			// The drain's probe await is the interleaving point: the turn-end
+			// absorb probes first (call 1, still waiting), then the drain probes
+			// (call 2) — and session A's collecting touch re-marks its pair
+			// (newer baseline) while B's drain waits on that probe.
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 2)
+					(markPendingLatePrimaryCoverage as any)(
+						file,
+						["rust"],
+						newerMarkedAt,
+						undefined,
+						"session-a",
+					);
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBeDefined();
+			expect(aPair?.markedAtMs).toBe(newerMarkedAt);
+			expect(aPair?.rearmCount).not.toBe(7);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("the absorb does not retire on an empty answer while the pair's publication backlog is outstanding (#6094 CR)", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-backlog-",
+		);
+		try {
+			let published = 0;
+			(markPendingLatePrimaryCoverage as any)(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				{
+					unpublished: 1,
+					publishedAtMark: 0,
+					readPublished: () => published,
+				},
+				undefined,
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			// A newer EMPTY answer, outside the begin window — but the send
+			// this pair was marked with has not published yet (EHS3F), so it
+			// cannot be the deferred check's completion.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
+			);
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
+			// Once the backlog publishes, the same empty answer retires.
+			published = 1;
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(0);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a confirmed clean primary check retires a delivered late primary blocker (#6094 CR ETUq4)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-retire-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 2000,
+				undefined,
+				"session-a",
+			);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			const row = runtime.blockers.getInlineBlockerDiagnostics?.(file)?.[0];
+			expect(row?.runnerId).toBe("rust");
+			expect(row?.serverId).toBe("rust");
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			// Server clears; a confirmed clean primary check covers ["lsp"]
+			// (coveredSourcesForCheck) and must retire the late primary row.
+			const retired = retireInlineBlockerAndResyncGuard({
+				runtime,
+				cacheManager,
+				cwd: env.tmpDir,
+				filePath: file,
+				coveredSources: ["lsp"],
+				lensGuardEnabled: true,
+			});
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			expect(retired).toBe(true);
+			expect(row?.tool).toBe("lsp");
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+
+			// Same primary tool convention when the error arrives between absorb
+			// and the turn-end drain (runtime-turn.ts convertLspDiagnostics).
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 2000,
+				undefined,
+				"session-a",
+			);
+			let calls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				calls += 1;
+				if (calls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			const drainRow =
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.[0];
+			expect(drainRow?.tool).toBe("lsp");
+			expect(
+				retireInlineBlockerAndResyncGuard({
+					runtime,
+					cacheManager,
+					cwd: env.tmpDir,
+					filePath: file,
+					coveredSources: ["lsp"],
+					lensGuardEnabled: true,
+				}),
+			).toBe(true);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("an owner drain re-arm does not overwrite or charge a replacement marked during its probe (#6094 CR ETUrf)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-rearm-race-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			const newerMarkedAt = Date.now() - 100;
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb; call 2 is the drain probe.
+				if (probeCalls === 2) {
+					markPendingLatePrimaryCoverage(
+						file,
+						["rust"],
+						newerMarkedAt,
+						undefined,
+						"session-a",
+					);
+				}
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBeDefined();
+			expect(aPair?.markedAtMs).toBe(newerMarkedAt);
+			expect(aPair?.rearmCount).toBeUndefined();
+			expect(aPair ? canRearmPendingAuxiliary(aPair) : false).toBe(true);
+			// Direct re-arm (the #3813 delivery hold's onHeld form) also refuses
+			// to overwrite the distinct replacement object.
+			expect(
+				rearmPendingAuxiliaryCoverage({
+					filePath: file,
+					serverId: "rust",
+					role: "primary",
+					sessionId: "session-a",
+					markedAtMs: oldMarkedAt,
+					rearmCount: 7,
+				}),
+			).toBe(false);
+			expect(peekPendingLatePrimaryCoverage()[0]?.rearmCount).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("a foreign drain whose probe rejects restores the owner's pair verbatim without spending its retry budget (#6094 CR ETUrf)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-foreign-catch-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-b" });
+			runtime.beginTurn();
+			const oldMarkedAt = Date.now() - 5000;
+			markPendingAuxiliaryCoverage(
+				file,
+				["rust"],
+				oldMarkedAt,
+				Date.now() - 1000,
+				7,
+				undefined,
+				"primary",
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-b",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 2) throw new Error("transient cache probe failure");
+				return new Map([
+					["rust", { diags: [], publishedAt: undefined }] as any,
+				]);
+			});
+			// CR DcN: the surviving pair must be this exact object, put back
+			// after the rejecting probe actually ran (call 2, the drain).
+			const original = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			await handleTurnEnd(turnDeps(env, runtime, cacheManager));
+			expect(probeCalls).toBe(2);
+			const aPair = peekPendingLatePrimaryCoverage().find(
+				(p) => p.sessionId === "session-a",
+			);
+			expect(aPair).toBe(original);
+			expect(aPair?.rearmCount).toBe(7);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb empty-answer clear does not delete a same-millisecond replacement marked during its probe (#6094 CR ETUrL)", async () => {
+		const { env, runtime, file } = setupGateEnv(
+			"pi-lens-late-primary-same-ms-",
+		);
+		try {
+			const sameMs = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				sameMs,
+				undefined,
+				"session-a",
+			);
+			const initial = peekPendingLatePrimaryCoverage()[0];
+			let replacement: typeof initial | undefined;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				// Distinct replacement object stamped with the SAME millisecond.
+				markPendingLatePrimaryCoverage(
+					file,
+					["rust"],
+					sameMs,
+					undefined,
+					"session-a",
+				);
+				replacement = peekPendingLatePrimaryCoverage()[0];
+				return new Map([["rust", { diags: [], publishedAt: sameMs + 1000 }]]);
+			});
+			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "session-a");
+			const remaining = peekPendingLatePrimaryCoverage();
+			expect(replacement).toBeDefined();
+			expect(replacement).not.toBe(initial);
+			expect(remaining).toHaveLength(1);
+			expect(remaining[0]).toBe(replacement);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("absorb bails when the coordinator resets to a new session mid-probe (#6094 CR ETUqz)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-gen-reset-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			let resolveProbe: ((value: unknown) => void) | undefined;
+			readCachedDiagnosticsForServers.mockImplementation(
+				() =>
+					new Promise((resolve) => {
+						resolveProbe = resolve;
+					}),
+			);
+			const absorbPromise = absorbLatePrimaryBlockers(
+				runtime,
+				env.tmpDir,
+				"session-a",
+			);
+			runtime.resetForSession(Date.now() + 1000);
+			resetPendingAuxiliaryCoverage();
+			resolveProbe?.(
+				new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
+			);
+			const result = await absorbPromise;
+			expect(result.recorded).toBe(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain retires a recorded late primary blocker when its probe settles clean (#6094 CR R7-T3)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-clean-retire-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb: sees the late error and records it.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: lateError(), publishedAt: Date.now() }],
+					]);
+				}
+				// Call 2 is the turn-end drain: a repair settled clean before drain.
+				return new Map([["rust", { diags: [], publishedAt: Date.now() }]]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain delivers the resolution notice in the message its prune removed the blocker from (#6094 CR Ea6W7)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-clean-notice-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				Date.now() - 5000,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1, the absorb, records the error before the replay snapshot;
+				// call 2, the drain, settles clean and prunes the replay part.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: lateError(), publishedAt: Date.now() }],
+					]);
+				}
+				return new Map([["rust", { diags: [], publishedAt: Date.now() }]]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			// The message no longer lists the file as unresolved, so its notice
+			// is not held for the next turn end: it rides this message.
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("Resolved this turn");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+			expect(
+				runtime.blockers.consumeResolvedBlockerFiles(() => false, {
+					sessionId: "session-a",
+				}).files,
+			).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("turn-end drain does not record a late primary blocker when the coordinator resets mid-probe (#6094 CR R7-M7)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-gen-reset-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			const mark = Date.now() - 5000;
+			markPendingLatePrimaryCoverage(
+				file,
+				["rust"],
+				mark,
+				undefined,
+				"session-a",
+			);
+			cacheManager.addModifiedRange(
+				file,
+				{ start: 1, end: 1 },
+				false,
+				env.tmpDir,
+				"session-a",
+			);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				// Call 1 is turn-end absorb: unpublished, leaves pair pending for drain.
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				// Call 2 is the turn-end drain probe: coordinator resets to a new
+				// session while the probe is in flight.
+				runtime.resetForSession(Date.now() + 1000);
+				resetPendingAuxiliaryCoverage();
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	/** A pending session-a primary pair, five seconds old (past the grace). */
+	function markOwnPair(env: any, cacheManager: any, file: string) {
+		markPendingLatePrimaryCoverage(
+			file,
+			["rust"],
+			Date.now() - 5000,
+			undefined,
+			"session-a",
+		);
+		cacheManager.addModifiedRange(
+			file,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"session-a",
+		);
+	}
+
+	function lateWarning() {
+		return [
+			{
+				range: {
+					start: { line: 0, character: 0 },
+					end: { line: 0, character: 2 },
+				},
+				severity: 2,
+				code: "W6094",
+				source: "rustc",
+				message: "unused variable",
+			},
+		];
+	}
+
+	// Recurrence (#6174 r13, Db3 at the drain, state table P6d): the drain
+	// shares the absorb's empty-settle condition, so a probe answered while
+	// the check's publish sat in the client's quiet window consumed the pair
+	// as clean. Call 1 (the absorb) sees nothing published; call 2 (the
+	// drain) sees the earlier empty pull with the receipt still pending.
+	it("turn-end drain keeps the pair while the check's publish waits in the quiet window (#6094 r13 Db3 drain)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-receipt-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const original = peekPendingLatePrimaryCoverage()[0];
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					[
+						"rust",
+						{ diags: [], publishedAt: Date.now(), publishPending: true },
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			const pairs = peekPendingLatePrimaryCoverage();
+			expect(pairs).toHaveLength(1);
+			expect(pairs[0]?.markedAtMs).toBe(original?.markedAtMs);
+			expect(pairs[0]?.rearmCount).toBe(1);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit Ez): the drain recorded a
+	// warning-only answer's blockers (none) but never reconciled the error
+	// the absorb had recorded, so the gate kept blocking on an error the
+	// server no longer reports (verifier: rowsAfterDrain=1 gateBlocks=true,
+	// "STOP" beside the warning). The absorb already reconciles it.
+	it("turn-end drain reconciles a recorded error away on a warning-only answer (#6094 r13 Ez)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-warning-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : lateWarning(),
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+			expect(staged?.content ?? "").toContain("unused variable");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit E8): a blocker the drain recorded
+	// for a publish after the replay snapshot was kept out of the advisory
+	// (the replay owns blockers) but was not in the replay either, so this
+	// turn's message and persisted record omitted it until the next turn.
+	it("turn-end drain delivers a blocker it records after the replay snapshot in this turn's message (#6094 r13 E8)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-late-blocker-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (probeCalls === 1) {
+					return new Map([
+						["rust", { diags: [], publishedAt: undefined }] as any,
+					]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: Date.now() }],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			const staged = cacheManager.readCache<{
+				content?: string;
+				hasBlockers?: boolean;
+			}>("turn-end-findings", env.tmpDir)?.data;
+			expect(staged?.content ?? "").toContain("borrow of moved value");
+			expect(staged?.hasBlockers).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r13, CodeRabbit Et): a clean settle that retired
+	// only the rust row of a file that also held another runner's blocker
+	// left the retired error in this turn's replay part (verifier:
+	// rowsAfter=['ruff:OTHER-RUNNER-BLOCKER'] contentHasRetiredRust=true).
+	// The drain now re-renders the part from the live record.
+	it("turn-end drain re-renders a partly retired file's replay from the live record (#6094 r13 Et)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-drain-partial-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const other = convertLspDiagnostics(
+				[
+					{
+						...lateError()[0]!,
+						severity: 1 as const,
+						code: "R1",
+						message: "OTHER-RUNNER-BLOCKER",
+					},
+				],
+				file,
+			);
+			expect(
+				recordLatePrimaryBlockers(
+					runtime,
+					file,
+					"ruff",
+					other,
+					// Older than the rust pair's mark, so the drain's settle is
+					// newer than every row it may retire.
+					Date.now() - 10_000,
+					fs.readFileSync(file),
+					"session-a",
+				),
+			).toBe(1);
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				return new Map([
+					[
+						"rust",
+						{
+							diags: probeCalls === 1 ? lateError() : [],
+							publishedAt: Date.now(),
+						},
+					],
+				]);
+			});
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
+			);
+			expect(probeCalls).toBe(2);
+			expect(
+				(runtime.blockers.getInlineBlockerDiagnostics?.(file) ?? []).map(
+					(d: any) => d.runnerId,
+				),
+			).toEqual(["ruff"]);
+			const staged = cacheManager.readCache<{ content?: string }>(
+				"turn-end-findings",
+				env.tmpDir,
+			)?.data;
+			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
+			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206, CodeRabbit Ea6Y_ on #6174): the turn-end drain
+	// consumed the pair of the blocker it delivered, so a later clean
+	// publish from the same primary had no pair to settle and the gate kept
+	// blocking (r14 verifier: pairs=0 rows=1 gateBlock=true after the clean
+	// publish). The delivered pair now stays, watermarked with the answer it
+	// delivered, until a newer answer settles it.
+	it("a clean publish after a delivered late primary blocker releases the commit gate (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-absorb-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			// Delivered, so no longer pending; kept for its release.
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// The production commit path: handleToolCall absorbs, then guards.
+			const commit = () =>
+				runHandlerExpectingNoThrow(() =>
+					handleToolCall({
+						event: {
+							toolName: "bash",
+							input: { command: "git commit -m probe" },
+						},
+						ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+						lensEnabled: true,
+						getFlag: (name: string) => name === "lens-guard",
+						dbg: () => {},
+						runtime,
+						cacheManager,
+						sessionId: "session-a",
+						ensureLSPConfigInitialized: async () => {},
+						updateLspStatus: () => {},
+					} as any),
+				);
+			// The answer it already delivered settles nothing: still blocked.
+			expect(((await commit()) as any)?.block).toBe(true);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Same bytes; the server checks again and publishes clean.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
+			);
+			expect(((await commit()) as any)?.block).not.toBe(true);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence: as above, read by the other consumer. The clean publish
+	// lands between the next turn end's absorb (which still reads the
+	// delivered error) and its drain.
+	it("a clean publish after a delivered late primary blocker releases the gate at the next turn-end drain (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-drain-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			let cleanAt: number | undefined;
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (cleanAt !== undefined && probeCalls === 4) {
+					return new Map([["rust", { diags: [], publishedAt: cleanAt }]]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: errorAt }],
+				]);
+			});
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(2);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			cleanAt = Date.now();
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(4);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206): the delivered pair is kept only while it guards a
+	// blocker, and only within the waiting pair's budget. A warning-only
+	// answer has nothing for a later publish to release; a kept pair that
+	// outlives its re-arm ceiling drops and leaves the row latched until the
+	// next edit (fail closed, never a false clean).
+	it("a delivered late primary pair is kept only for a blocker, within its re-arm budget (#6206 Y_ bound)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-bound-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						["rust", { diags: lateWarning(), publishedAt: Date.now() }],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+
+			// A blocker with a warning beside it: the advisory part carries the
+			// warning, and the pair is kept once that part is delivered.
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{
+								diags: [...lateError(), ...lateWarning()],
+								publishedAt: errorAt,
+							},
+						],
+					]),
+			);
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
+				runtime.beginTurn();
+				await handleTurnEnd(deps);
+			}
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	/** This turn end's row of `phase`, read back from the phase ring. */
+	function phaseRow(phase: string): Record<string, unknown> | undefined {
+		return getRecentLoggedPhases().find((entry) => entry.phase === phase)
+			?.metadata;
+	}
+
+	// Recurrence (6249 F1, F4): a kept pair re-sent its late-primary advisory
+	// on every newer republish of the same answer (rust-analyzer republishes
+	// on every flycheck), up to the re-arm ceiling, and each turn counted it
+	// as a scanner still owing an answer. Base sent the advisory once.
+	it("a delivered late primary answer is not sent again on a republish or a quiet turn (#6206 Y_-dup)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-dup-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let publishedAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{ diags: [...lateError(), ...lateWarning()], publishedAt },
+						],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			const advisories: boolean[] = [];
+			const rows: Array<Record<string, unknown> | undefined> = [];
+			const holdRows: Array<Record<string, unknown> | undefined> = [];
+			// Turn 0 delivers; turns 1 and 2 see a newer republish of the same
+			// answer; turn 3 sees no new publication at all.
+			for (let turn = 0; turn < 4; turn += 1) {
+				if (turn > 0) {
+					if (turn < 3) publishedAt = Date.now() + turn;
+					runtime.beginTurn();
+					cacheManager.addModifiedRange(
+						file,
+						{ start: 1, end: 1 },
+						false,
+						env.tmpDir,
+						"session-a",
+					);
+				}
+				cacheManager.writeCache?.(
+					"turn-end-findings",
+					{ content: "" },
+					env.tmpDir,
+				);
+				_setRecentPhasesForTest([]);
+				await handleTurnEnd(deps);
+				const content =
+					cacheManager.readCache<{ content?: string }>(
+						"turn-end-findings",
+						env.tmpDir,
+					)?.data?.content ?? "";
+				advisories.push(content.includes("unused variable"));
+				rows.push(phaseRow("late_auxiliary_findings"));
+				holdRows.push(phaseRow("late_auxiliary_holds"));
+			}
+			expect(advisories).toEqual([true, false, false, false]);
+			// Turn 0's part carried the warning beside the blocker; its
+			// delivery kept the pair.
+			expect(holdRows[0]).toMatchObject({ kept: 1 });
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Kept, never a scanner still scanning.
+			for (const row of rows.slice(1)) {
+				expect(row).toMatchObject({ kept: 1, rearmed: 0, stuckPairs: [] });
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (6249 F3, mutations D and E): each consumer reads a kept
+	// pair's watermark, not its mark. An answer already delivered and then
+	// cleared (a fresh clean run cleared the row) must not be recorded again
+	// when the same publication is read once more.
+	it("a delivered answer read again after its row was cleared records nothing (#6206 Y_ watermark)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-cleared-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			runtime.blockers.clearInlineBlockers(file);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			// The commit gate's absorb reads the same publication.
+			const absorbed = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(absorbed.recorded).toBe(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			// And so does the next turn end's drain.
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+		} finally {
+			env.cleanup();
+		}
+	});
+});

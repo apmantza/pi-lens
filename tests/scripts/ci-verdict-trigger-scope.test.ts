@@ -320,7 +320,7 @@ describe("ci-verdict gates only on checks from this commit's PR/push CI (#4090)"
 		expect(v.out).not.toContain("Advisory by trigger");
 	});
 
-	it.each(["push", "merge_group", "pull_request_target"])(
+	it.each(["push", "pull_request_target"])(
 		"a failing check from a %s run still gates",
 		async (event) => {
 			const v = await verdictOf({
@@ -624,7 +624,7 @@ describe("ci-verdict trigger scope on the REST transport (#4090)", () => {
 		process.env.GH_TOKEN = "test-token";
 		delete process.env.GITHUB_TOKEN;
 		const rows: Row[] = [
-			...REQUIRED_GREEN,
+			{ name: "CI gate", suite: 1 },
 			{ name: "Stryker shard 0 (12 files)", suite: 3, conclusion: "failure" },
 		];
 		const runs = [...REQUIRED_RUNS, workflowRun(3, "workflow_dispatch")];
@@ -682,7 +682,7 @@ describe("computeVerdict reads the stamped workflow_event (#4090)", () => {
 	});
 	const payload = (...rows: ReturnType<typeof stamped>[]) => ({
 		check_runs: [
-			{ ...checkRun({ name: "Unit tests", suite: 1 }), workflow_event: "push" },
+			{ ...checkRun({ name: "CI gate", suite: 1 }), workflow_event: "push" },
 			{
 				...checkRun({ name: "Lint & type-check", suite: 2 }),
 				workflow_event: "push",
@@ -714,7 +714,7 @@ describe("computeVerdict reads the stamped workflow_event (#4090)", () => {
 		const verdict = computeVerdict({
 			check_runs: [
 				{
-					...checkRun({ name: "Unit tests", suite: 1, conclusion: "failure" }),
+					...checkRun({ name: "CI gate", suite: 1, conclusion: "failure" }),
 					workflow_event: "schedule",
 				},
 				{ ...checkRun({ name: "Lint & type-check", suite: 2 }) },
@@ -733,7 +733,6 @@ describe("isNonPrCiEvent (#4090)", () => {
 		["pull_request", false],
 		["pull_request_target", false],
 		["push", false],
-		["merge_group", false],
 		["issues", false],
 		["", false],
 		[undefined, false],

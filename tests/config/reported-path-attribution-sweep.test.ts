@@ -200,9 +200,11 @@ const PARSE_MARKERS: ReadonlyArray<{
 	 * Every JSON reporter. Catches actionlint, biome-check, credo, eslint,
 	 * golangci-lint, hadolint, ktlint, oxlint, phpstan, psscriptanalyzer,
 	 * pyright, rubocop, ruff, rust-clippy, shellcheck, spellcheck, sqlfluff,
-	 * stylelint, swiftlint, terragrunt, tflint, trivy-config, vale.
+	 * stylelint, swiftlint, terragrunt, tflint, trivy-config, vale. Since #6216
+	 * a runner reads its JSON through the owner's `sink.json(...)`, so a call of
+	 * any `.json(` counts as well as `JSON.parse(`.
 	 */
-	{ id: "json", needle: /\bJSON\.parse\s*\(/ },
+	{ id: "json", needle: /\bJSON\.parse\s*\(|\.\s*json\s*\(/ },
 	/**
 	 * Every regex parse of textual output. Catches biome-check, cue-vet,
 	 * elixir-check, fish-indent, gleam-check, go-vet, helm-lint, helm-render,

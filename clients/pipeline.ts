@@ -106,7 +106,7 @@ import type { GenerationHandle } from "./generation-guard.js";
 import { resolveAnalysisRoot, type AnalysisRootMode } from "./analysis-root.js";
 import { getProjectTrustState } from "./project-trust.js";
 import { emitBounded } from "./bounded-telemetry.js";
-import { MAX_TIMER_DELAY_MS } from "./env-utils.js";
+import { MAX_TIMER_DELAY_MS, positiveIntEnv } from "./env-utils.js";
 import { logLatency } from "./latency-logger.js";
 import {
 	boundModifiedFiles,
@@ -173,10 +173,7 @@ const AUTOFIX_CHANGED_FILE_SCAN_LIMIT = 5000;
  * proceeds; the dispatch LSP runner, which has its own 30s cap, still tries).
  */
 function lspSyncBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_LSP_SYNC_BUDGET_MS);
-	return Number.isFinite(raw) && raw > 0
-		? Math.min(raw, MAX_TIMER_DELAY_MS)
-		: 3000;
+	return positiveIntEnv("PI_LENS_LSP_SYNC_BUDGET_MS", 3000, MAX_TIMER_DELAY_MS);
 }
 
 type FileSnapshot = Map<string, { mtimeMs: number; size: number }>;
@@ -505,6 +502,13 @@ export interface PipelineResult {
 	 * baseline cap.
 	 */
 	inlineBlockerFileContent?: { size: number; sha256: string };
+	/**
+	 * #5998: for a run without authorship (#3226), the blocking rows it still
+	 * holds (its observation and the recorded rows it carried), stamped like
+	 * `inlineBlockerDiagnostics`. It births no record; a refused clear re-arms
+	 * the file's existing record at these rows (`rearmOnReobservation`).
+	 */
+	reobservedBlockerDiagnostics?: Diagnostic[];
 	/**
 	 * #4484: how many blockers this run's observation still holds after the
 	 * deleted-path gate, new or held back by the delta, whether or not the run
@@ -2946,16 +2950,14 @@ async function analysePipeline(
 	// The record's blockers: every live one, withheld like the STOP block from
 	// a run without authorship (#3226). G2: and the quiet ones, which the
 	// record keeps but no surface reports.
-	const recordBlockers = allowAutonomousWriters
-		? quietBlockers.size > 0
-			? [...liveBlockers, ...quietBlockers]
-			: liveBlockers
-		: [];
+	const heldBlockers =
+		quietBlockers.size > 0 ? [...liveBlockers, ...quietBlockers] : liveBlockers;
+	const recordBlockers = allowAutonomousWriters ? heldBlockers : [];
 	const stillUnfixed = recordBlockers.filter(
 		(b) => !newBlockers.has(b) && !quietBlockers.has(b),
 	);
 	// #3190: ONE gate, applied once here, for EVERY surface. The durable record
-	// this function hands `runtime.recordInlineBlockers` (and through it the
+	// this function hands `runtime.blockers.recordInlineBlockers` (and through it the
 	// turn-end `Unresolved from this turn` re-serve) used to be built from the
 	// UNGATED `dispatchResult.blockerOutput`/`blockers`, so a blocker retracted
 	// from the tool result above was re-delivered at turn end — and the ungated
@@ -3307,6 +3309,17 @@ async function analysePipeline(
 							!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
 					)
 				: undefined,
+		// #5998: a run without authorship records nothing, but what it still
+		// holds re-arms a record the file already has (`rearmOnReobservation`).
+		...(!allowAutonomousWriters &&
+			heldBlockers.length > 0 && {
+				reobservedBlockerDiagnostics: stampLineHashes(
+					heldBlockers,
+					fileContent,
+					(d) =>
+						!d.filePath || normalizeEphemeralMapKey(d.filePath) === ownFile,
+				),
+			}),
 		// #4484: what a clear must find empty, whatever the authorship.
 		currentBlockerCount: liveBlockers.length,
 		...(withheldBlockerLine !== undefined && { withheldBlockerLine }),

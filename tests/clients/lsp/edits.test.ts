@@ -9,6 +9,8 @@ import {
 	__planWorkspaceEditForTest,
 	isSameFsIdentity,
 	mergeWorkspaceTextEditsByPriority,
+	normalizeWorkspaceEditToUtf16,
+	workspaceEditDiskPaths,
 } from "../../../clients/lsp/edits.js";
 import { measureMaxSyncBlockMs } from "../../support/perf-harness.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
@@ -323,20 +325,26 @@ describe("LSP workspace edits", () => {
 			},
 		};
 		try {
+			// #6247: text and resource operations together are one
+			// `documentChanges` list; `changes` beside it is ignored by spec.
 			const result = await applyWorkspaceEdit(
 				{
-					changes: {
-						[pathToFileURL(filePath).href]: [
-							{
-								range: {
-									start: { line: 0, character: 6 },
-									end: { line: 0, character: 9 },
-								},
-								newText: "new",
-							},
-						],
-					},
 					documentChanges: [
+						{
+							textDocument: {
+								uri: pathToFileURL(filePath).href,
+								version: null,
+							},
+							edits: [
+								{
+									range: {
+										start: { line: 0, character: 6 },
+										end: { line: 0, character: 9 },
+									},
+									newText: "new",
+								},
+							],
+						},
 						{ kind: "create", uri: pathToFileURL(createdPath).href },
 					],
 				},
@@ -479,18 +487,22 @@ describe("LSP workspace edits", () => {
 		try {
 			const result = await applyWorkspaceEdit(
 				{
-					changes: {
-						[pathToFileURL(oldPath).href]: [
-							{
-								range: {
-									start: { line: 0, character: 13 },
-									end: { line: 0, character: 20 },
-								},
-								newText: "newName",
-							},
-						],
-					},
 					documentChanges: [
+						{
+							textDocument: {
+								uri: pathToFileURL(oldPath).href,
+								version: null,
+							},
+							edits: [
+								{
+									range: {
+										start: { line: 0, character: 13 },
+										end: { line: 0, character: 20 },
+									},
+									newText: "newName",
+								},
+							],
+						},
 						{
 							kind: "rename",
 							oldUri: pathToFileURL(oldPath).href,
@@ -1287,22 +1299,26 @@ describe("LSP workspace edits", () => {
 			const tmpDir = fs.mkdtempSync(
 				path.join(os.tmpdir(), "pi-lens-lsp-edits-plan-"),
 			);
-			const changes: Record<string, unknown[]> = {};
+			// #6247: one `documentChanges` list, a text edit and a create per
+			// file (`changes` beside it would be ignored by spec).
 			const documentChanges: unknown[] = [];
 			const count = 400;
 			for (let index = 0; index < count; index++) {
 				const filePath = path.join(tmpDir, `file-${index}.ts`);
 				fs.writeFileSync(filePath, "old", "utf-8");
 				const uri = pathToFileURL(filePath).href;
-				changes[uri] = [
-					{
-						range: {
-							start: { line: 0, character: 0 },
-							end: { line: 0, character: 3 },
+				documentChanges.push({
+					textDocument: { uri, version: null },
+					edits: [
+						{
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 3 },
+							},
+							newText: "new",
 						},
-						newText: "new",
-					},
-				];
+					],
+				});
 				documentChanges.push({
 					kind: "create",
 					uri,
@@ -1314,7 +1330,7 @@ describe("LSP workspace edits", () => {
 				let cpuMs = 0;
 				const maxBlock = await measureMaxSyncBlockMs(async () => {
 					const start = process.cpuUsage();
-					planned = __planWorkspaceEditForTest({ changes, documentChanges });
+					planned = __planWorkspaceEditForTest({ documentChanges });
 					const { user, system } = process.cpuUsage(start);
 					cpuMs = (user + system) / 1000;
 				});
@@ -2175,5 +2191,180 @@ describe("LSP workspace edits — mixed line endings take the edited range's end
 		expect(insertAt("a\nb\n", 0, 1, "\nx")).toBe("a\nx\nb\n");
 		expect(insertAt("a\r\nb\r\n", 0, 1, "\nx")).toBe("a\r\nx\r\nb\r\n");
 		expect(insertAt("ab", 0, 1, "\nx")).toBe("a\nxb");
+	});
+});
+
+// #6247 WORKSPACE_EDIT_SHAPE on every other reader of an edit's contents. The
+// rename, code-action and willRenameFiles paths merge, normalize and list the
+// paths of a server's edit before applying it; each must read the shape the
+// applier applies. Recurrence: before slice 3 the merge took both shapes, so
+// a rename answer carrying both inserted its text twice.
+describe("LSP workspace edits: documentChanges over changes on every reader (#6247)", () => {
+	const at0 = {
+		start: { line: 0, character: 0 },
+		end: { line: 0, character: 0 },
+	};
+
+	it("merges only the documentChanges of an edit that carries both", () => {
+		const uri = "file:///tmp/both.ts";
+		const result = mergeWorkspaceTextEditsByPriority([
+			{
+				serverId: "typescript",
+				edit: {
+					changes: { [uri]: [{ range: at0, newText: "C" }] },
+					documentChanges: [
+						{
+							textDocument: { uri, version: null },
+							edits: [{ range: at0, newText: "D" }],
+						},
+					],
+				},
+			},
+		]);
+		expect(result.inputEditCount).toBe(1);
+		expect(Object.values(result.edit.changes).flat()).toEqual([
+			{ range: at0, newText: "D" },
+		]);
+	});
+
+	it("lists only the paths documentChanges writes", () => {
+		const changed = path.join(os.tmpdir(), "only-in-changes.ts");
+		const documented = path.join(os.tmpdir(), "only-in-document-changes.ts");
+		const paths = workspaceEditDiskPaths({
+			changes: {
+				[pathToFileURL(changed).href]: [{ range: at0, newText: "C" }],
+			},
+			documentChanges: [
+				{
+					textDocument: { uri: pathToFileURL(documented).href, version: null },
+					edits: [{ range: at0, newText: "D" }],
+				},
+			],
+		});
+		expect(paths.map((p) => path.basename(p))).toEqual([
+			"only-in-document-changes.ts",
+		]);
+	});
+
+	it("normalizes a utf-8 server's edit to documentChanges alone", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6247-shape-"));
+		try {
+			const file = path.join(dir, "a.ts");
+			fs.writeFileSync(file, "héllo");
+			const uri = pathToFileURL(file).href;
+			const after3 = {
+				start: { line: 0, character: 3 },
+				end: { line: 0, character: 3 },
+			};
+			const normalized = await normalizeWorkspaceEditToUtf16(
+				{
+					changes: { [uri]: [{ range: after3, newText: "C" }] },
+					documentChanges: [
+						{
+							textDocument: { uri, version: null },
+							edits: [{ range: after3, newText: "D" }],
+						},
+					],
+				},
+				"utf-8",
+				dir,
+			);
+			// utf-8 offset 3 is after "hé" (é is two bytes): utf-16 offset 2.
+			const at2 = {
+				start: { line: 0, character: 2 },
+				end: { line: 0, character: 2 },
+			};
+			expect(normalized).toEqual({
+				documentChanges: [
+					{
+						textDocument: { uri, version: null },
+						edits: [{ range: at2, newText: "D" }],
+					},
+				],
+			});
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
+});
+
+// #6276 r1 C3: a rename onto the source under another name. The recurrence is
+// the deleted file: the preflight read a directory-link alias as a case-only
+// rename, and the apply cleared the destination name, which was the source.
+describe("LSP workspace edits: a rename onto its own file (#6276 r1 C3)", () => {
+	const rename = (from: string, to: string) => ({
+		documentChanges: [
+			{
+				kind: "rename",
+				oldUri: pathToFileURL(from).href,
+				newUri: pathToFileURL(to).href,
+				options: { overwrite: true },
+			},
+		],
+	});
+	const recorder = () => {
+		const events: Array<{ filePath: string; type: number }> = [];
+		return {
+			events,
+			sink: {
+				async notifyExternalFileChange(filePath: string, type: number) {
+					events.push({ filePath, type });
+				},
+			},
+		};
+	};
+
+	it("moves nothing and announces nothing through a directory link", async () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
+		try {
+			const real = path.join(dir, "real");
+			fs.mkdirSync(real);
+			const file = path.join(real, "a.txt");
+			fs.writeFileSync(file, "PRECIOUS");
+			const link = path.join(dir, "link");
+			fs.symlinkSync(real, link, "junction");
+			const { events, sink } = recorder();
+			await applyWorkspaceEdit(rename(file, path.join(link, "a.txt")), dir, {
+				watchedFileSink: sink,
+			});
+			expect(fs.readFileSync(file, "utf-8")).toBe("PRECIOUS");
+			// A server told the file was deleted would drop it from its index.
+			expect(events).toEqual([]);
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
+
+	it("still clears a hard link's other name, which is a second entry", async () => {
+		// The alias rule must not swallow a hard link: same file, two entries,
+		// so the overwrite removes the destination name and the move happens.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
+		try {
+			const from = path.join(dir, "from.txt");
+			const onto = path.join(dir, "onto.txt");
+			fs.writeFileSync(from, "PRECIOUS");
+			fs.linkSync(from, onto);
+			await applyWorkspaceEdit(rename(from, onto), dir);
+			expect(fs.readdirSync(dir)).toEqual(["onto.txt"]);
+			expect(fs.readFileSync(onto, "utf-8")).toBe("PRECIOUS");
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
+
+	it("keeps the bytes of a case-only overwriting rename", async () => {
+		// On a case-insensitive filesystem (Windows, macOS) both spellings are
+		// one entry; on Linux this is a plain rename. Either way the bytes move.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
+		try {
+			const lower = path.join(dir, "case.txt");
+			const upper = path.join(dir, "Case.txt");
+			fs.writeFileSync(lower, "PRECIOUS");
+			await applyWorkspaceEdit(rename(lower, upper), dir);
+			expect(fs.readdirSync(dir)).toEqual(["Case.txt"]);
+			expect(fs.readFileSync(upper, "utf-8")).toBe("PRECIOUS");
+		} finally {
+			removeTempDirSync(dir);
+		}
 	});
 });

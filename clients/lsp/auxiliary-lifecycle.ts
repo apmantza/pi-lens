@@ -26,6 +26,7 @@
  * (tests/clients/lsp/aggregation.test.ts). Named as a #1756 stage-2 residual.
  */
 
+import { nonNegativeIntEnv } from "../env-utils.js";
 import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
 
 /**
@@ -41,11 +42,7 @@ import { getSuccessfulLspSpawnDurationMs } from "./spawn-history.js";
  * {@link DEFAULT_AUX_GRACE_CEILING_MS} at both of them.
  */
 export function readEnvAuxGraceMs(): number | undefined {
-	const raw = process.env.PI_LENS_AUX_GRACE_MS;
-	if (raw === undefined) return undefined;
-	const parsed = Number.parseInt(raw, 10);
-	if (!Number.isFinite(parsed) || parsed < 0) return undefined;
-	return parsed;
+	return nonNegativeIntEnv("PI_LENS_AUX_GRACE_MS", undefined);
 }
 
 export const DEFAULT_AUX_GRACE_CEILING_MS = 2000;

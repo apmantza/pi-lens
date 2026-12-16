@@ -2224,6 +2224,40 @@ describe("lsp_diagnostics tool", () => {
 			}
 		});
 
+		// #6083 review F3: the warm route derives the unpublished-primary
+		// cause sentence from the DTO verdict, as the local branch does.
+		it("a warm-attached unpublished primary renders the cause sentence", async () => {
+			mocked.cascadeTier = "tier3-silent";
+			mocked.warmAttached = true;
+			mocked.attachedDiagnostics.mockResolvedValue({
+				available: true,
+				response: {
+					diagnostics: [],
+					primaryAnswered: false,
+					inconclusive: false,
+					binding: { boundToCurrentDisk: true },
+				},
+			});
+			const tmpDir = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-warm-unpublished-cause-"),
+			);
+			const file = path.join(tmpDir, "README.md");
+			fs.writeFileSync(file, "# Example\n");
+
+			try {
+				const result = await runMarkdown(
+					{ path: file, severity: "all", serverScope: "primary" },
+					[file],
+				);
+				expect(result.details?.unconfirmed).toBe(true);
+				expect(String(result.content[0]?.text)).toContain(
+					"a custom server with no pull provider has not published",
+				);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+
 		it("a real Marksman diagnostic remains a finding", async () => {
 			mocked.cascadeTier = "tier3-silent";
 			(mocked.service as any).touchFile = vi.fn().mockResolvedValue({
@@ -3771,7 +3805,16 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 	const unpublished = (...diags: object[]): Touch => ({
 		diags,
 		confirmation: "confirmed",
+		// #6083: the producer's own verdict now carries the shared answer.
+		primaryAnswered: false,
 		diagnosticsUnsupportedServerIds: ["typescript"],
+	});
+	// #6083: the same verdict with no ids beside it (the warm-attach shape,
+	// where ids never cross the socket) must still read unproven.
+	const unpublishedByVerdict = (...diags: object[]): Touch => ({
+		diags,
+		confirmation: "confirmed",
+		primaryAnswered: false,
 	});
 	const stillLoading = (...diags: object[]): Touch => ({
 		diags,
@@ -3791,6 +3834,11 @@ describe("lsp_diagnostics rows beside an unproven primary (#6034)", () => {
 				"a primary still loading its workspace",
 				stillLoading,
 				"server still loading the workspace",
+			],
+			[
+				"a primary the touch verdict says did not answer",
+				unpublishedByVerdict,
+				"a custom server with no pull provider has not published",
 			],
 		];
 

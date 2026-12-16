@@ -425,7 +425,7 @@ export async function sweepAtomicWriteStages(
  * live in the ONE process-table seam (#2443): `scripts/lib/process-scan.mjs`,
  * reached from clients/ through `clients/process-snapshot.ts`. This file used
  * to carry its own copy of each, which is how the three queries below drifted
- * apart from the two in `clients/resource-sampler.ts` and the two in
+ * apart from the ones in `clients/resource-sampler.ts` and the two in
  * `scripts/`. `windowsExe` is re-exported by the seam and imported above.
  */
 
@@ -1006,7 +1006,7 @@ export interface TerminateScannerChildOptions {
 	 * (`enumerateManagedProcesses`, `findPidsByMarkerWindows`,
 	 * `queryCommandLines`; one scan per cooldown window,
 	 * `BACKSTOP_SCAN_TIMEOUT_MS`) and the resource sampler's process-table
-	 * queries (`sampleProcessesWindows`, `findDescendantPidsWindows`; every
+	 * query (`sampleProcessesWindows`; every
 	 * heartbeat/spawn-bracket tick, `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS`).
 	 * A hardcoded kind here mis-attributed every sampler escalation to the
 	 * backstop (defect shape: a record's subject must be its producer) — the
@@ -1139,7 +1139,7 @@ function splitWindowsCommandLine(command: string): string[] | undefined {
 	return tokens;
 }
 
-const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0];
+const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0]; // NOSONAR S8786: an argv[0] or script path of a process, at most the kernel's 128 KiB per-argument limit on Linux; quadratic on a long slash-free run (#6253)
 
 /** The flag that carries the launched file for runtimes that take it so. */
 const LAUNCH_FLAG: Readonly<Record<string, string>> = {

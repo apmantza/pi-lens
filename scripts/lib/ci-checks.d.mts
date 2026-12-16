@@ -1,11 +1,12 @@
-export declare const REQUIRED_CHECKS: string[];
 export declare const BRANCH_PROTECTION_CONTEXTS: readonly string[];
 export declare const CI_JOB_NAMES: Readonly<{
 	CHANGELOG_FRAGMENT: string;
 	LINT_AND_TYPECHECK: string;
 	KNIP: string;
 	UNIT_TESTS: string;
+	TLA_CHECKS: string;
 }>;
+export declare const TLA_SHARD_PATTERN: RegExp;
 export declare function isUnitTestsJobName(name: unknown): boolean;
 export declare function isUnitTestsShardJobName(name: unknown): boolean;
 export declare const ADVISORY_CHECKS: Set<string>;
@@ -19,7 +20,7 @@ export declare function isUncertainConclusion(
 ): boolean;
 /**
  * The aggregate a sharded job row belongs to (`"X (shard 3/5)"` -> `"X"`), or
- * null. The aggregate is the required context that judges its shards.
+ * null. The aggregate judges its shards for CI gate.
  */
 export declare function shardAggregateName(name: unknown): string | null;
 /** Names every one of whose runs came from a non-PR-CI event (#4090). */

@@ -56,6 +56,7 @@ import {
 	projectLintChoice,
 } from "../../../clients/tool-policy.js";
 import { useLanguageConfigFixture } from "../../support/language-config-fixture.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const fx = useLanguageConfigFixture("pi-lens-language-lint-");
 
@@ -107,7 +108,7 @@ function countingRunner(
 	const counters: Counters = { whenCalls: 0, runCalls: 0 };
 	return {
 		counters,
-		runner: {
+		runner: asRunner({
 			id,
 			appliesTo: ["jsts"],
 			priority: 10,
@@ -119,7 +120,7 @@ function countingRunner(
 				counters.runCalls += 1;
 				return result;
 			},
-		},
+		}),
 	};
 }
 

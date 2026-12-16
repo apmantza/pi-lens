@@ -211,6 +211,7 @@ import {
 } from "./clients/instance-reaper.js";
 import {
 	deregisterInstance,
+	settleRegistryWritesBeforeExit,
 	deregisterInstanceRoot,
 	readInstanceRegistry,
 	recordRootDeregistrationFailure,
@@ -1505,8 +1506,10 @@ function activateExtension(hostPi: ExtensionAPI) {
 	const widgetHideWhenClean = globalConfig?.widget?.hideWhenClean === true;
 
 	/** True when a mouse event is the widget's collapse toggle: an unmodified
-	 * left `click` on row 0, or on row 1 while collapsed. A one-line frame has no
-	 * body to hide, so it takes no toggle at all (#6049 review). */
+	 * left `click` on row 0, on row 1 while collapsed, or on the last row while
+	 * expanded (the `click to collapse` hint, always the expanded frame's last
+	 * row when it has more than one line). A one-line frame has no body to hide,
+	 * so it takes no toggle at all (#6049 review). */
 	function isWidgetCollapseClick(
 		event: LensWidgetMouseEvent,
 		collapsed: boolean,
@@ -1515,7 +1518,11 @@ function activateExtension(hostPi: ExtensionAPI) {
 		if (contentLines <= 1) return false;
 		if (event.type !== "click" || event.button !== "left") return false;
 		if (event.shift || event.alt || event.ctrl) return false;
-		return event.y === 0 || (collapsed && event.y === 1);
+		return (
+			event.y === 0 ||
+			(collapsed && event.y === 1) ||
+			(!collapsed && event.y === contentLines - 1)
+		);
 	}
 
 	/** Flip the widget's collapsed state for one event. Kept beside the mount
@@ -2828,7 +2835,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 						dbg(
 							`session_start: ${sessionStartDecision.classification} detected (count=${sessionStartDecision.secondaryCount}, sameRoot=${sessionStartDecision.sameRoot}) — skipping handleSessionStart`,
 						);
+						// #6192: on a module instance no start has bound (pi
+						// re-evaluated the extension for this load), this session is
+						// the root's only claimant; a bound root stays (#473).
+						const boundRoot =
+							typeof sessionStartCwd === "string" &&
+							runtime.bindProjectRootIfUnbound(sessionStartCwd);
 						logConcurrentSessionBind({
+							boundRoot,
 							secondaryCount: sessionStartDecision.secondaryCount,
 							sessionReason,
 							sameCwd: (ctx as { cwd?: string })?.cwd === process.cwd(),
@@ -4830,12 +4844,9 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// itself join the same serialized writer drain. Returning the promise keeps
 			// pi's awaited shutdown boundary without delaying synchronous lifecycle work
 			// for existing embedders that call handlers directly.
-			const ndjsonDrain = bounded(flushAllNdjsonWriters(), {
-				ms: HOOK_WALL_BUDGET_MS[shutdownBudgetKey],
-				signal: undefined,
-				hook: "session_shutdown",
-				label: "ndjson-writers",
-			});
+			const shutdownDeadline =
+				Date.now() + HOOK_WALL_BUDGET_MS[shutdownBudgetKey];
+			const ndjsonDrain = flushAllNdjsonWriters();
 
 			const switchesSessionFile =
 				typeof shutdownEvent?.targetSessionFile === "string" &&
@@ -4849,11 +4860,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 			}
 
 			cancelLSPIdleReset();
-			// #449 slice 1: SYNC-only deregistration (no child spawns — see the
-			// processExiting note below); safe to call unconditionally here.
+			// Registration intent ends synchronously; quit leaves row removal to
+			// the exit listener after the awaited registry join (#6081).
 			// #5699: on a quit the entry outlives this call while LSP children
 			// are held; the exit hook removes it once their kills are confirmed.
-			deregisterInstance({ processExiting: shutdownReason === "quit" });
+			deregisterInstance({
+				processExiting: shutdownReason === "quit",
+				deadlineAt: shutdownDeadline,
+			});
 			// #2467: no analyzer bootstrap may START loading from here on. A demand
 			// already in flight keeps its promise and still settles — the gate is
 			// checked only when no flight exists. Nothing is spawned, which is what
@@ -4894,7 +4908,19 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// process from exiting (the #1097 lesson: what survives IS the leak).
 			// No-op unless PI_LENS_DEBUG_HANDLES=1.
 			dumpActiveHandles("session_shutdown");
-			return ndjsonDrain;
+			return bounded(
+				shutdownReason === "quit"
+					? Promise.all([settleRegistryWritesBeforeExit(), ndjsonDrain]).then(
+							() => undefined,
+						)
+					: ndjsonDrain,
+				{
+					ms: shutdownDeadline - Date.now(),
+					signal: undefined,
+					hook: "session_shutdown",
+					label: "ndjson-writers",
+				},
+			);
 		} finally {
 			// A non-last leave keeps the activation current for its siblings,
 			// and gives its session id back to the lookup (#4965).
@@ -5191,7 +5217,7 @@ function activateExtension(hostPi: ExtensionAPI) {
 					// fix drops the record and a mark sets `policySuppressed`. Not the
 					// commit-gate latch, which another session's blocker keeps true
 					// (#5254 r1 F1).
-					blockersLive: runtime
+					blockersLive: runtime.blockers
 						.getInlineBlockersSnapshot({ sessionId: readerSessionId })
 						.some((entry) => entry.policySuppressed !== true),
 				},

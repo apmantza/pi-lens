@@ -8,7 +8,10 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
-import { PR_SMOKE_PATHS } from "../../scripts/ci-changed-files.mjs";
+import {
+	INSTALL_PATHS,
+	PR_SMOKE_PATHS,
+} from "../../scripts/ci-changed-files.mjs";
 import { stripCommentsAndStrings } from "../support/session-state-scan.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
@@ -35,6 +38,11 @@ type Doc = {
 	on?: { pull_request?: { paths?: string[] }; push?: { paths?: string[] } };
 	jobs: Record<string, Job>;
 };
+// INSTALL_PATHS entries the install-smoke filter does not list. #6197 landed a
+// baseline of 22 that #6193 emptied, because a Bun git install broke in the
+// unlisted `prepare` chain. ci.yml holds `Install test`, which runs on every
+// pull request, so it stays out. Shrink-only.
+const OUTSIDE_THE_FILTER = [".github/workflows/ci.yml"];
 const doc = yaml.load(readFileSync(resolve(ROOT, WORKFLOW), "utf8")) as Doc;
 
 describe("PR_SMOKE_PATHS entries (#4291)", () => {
@@ -138,6 +146,22 @@ describe("PR_SMOKE_PATHS entries (#4291)", () => {
 			expect(doc.on?.pull_request?.paths).toContain(entry);
 		},
 	);
+
+	// Recurrence (#6197 review F1): `git-install` gates on INSTALL_PATHS but the
+	// workflow's own filter omitted `pnpm-workspace.yaml` and the cell's script,
+	// so a PR that loosened only the verdict script started no install-smoke run
+	// and the gate changed with no pre-merge run of it. INSTALL_PATHS and the
+	// filter were written separately; this is the baseline of entries that were
+	// already outside when the check landed. Reconciling them is a cost decision
+	// (install-smoke would start on every prepare-chain edit), so the baseline
+	// only shrinks: an entry added to INSTALL_PATHS without the filter reds, and
+	// so does a baselined entry the filter now lists (remove it here).
+	it("lists every INSTALL_PATHS entry in the filter except the baselined ones", () => {
+		const filter = doc.on?.pull_request?.paths ?? [];
+		assertNonEmptyScan("install-smoke pull_request paths", filter.length);
+		const outside = INSTALL_PATHS.filter((entry) => !filter.includes(entry));
+		expect([...outside].sort()).toEqual([...OUTSIDE_THE_FILTER].sort());
+	});
 
 	// Recurrence: push and pull_request filters diverging, so master runs the
 	// workflow for a path the PR did not (the YAML alias is what keeps them one).

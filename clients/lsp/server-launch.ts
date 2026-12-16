@@ -8,11 +8,13 @@
 import { BoundedFifoMap } from "../bounded-cache.js";
 import { recordDegradationOnce } from "../degradation-ledger.js";
 import {
+	type AvailabilityLatch,
 	classifyProbeFailure,
+	createAvailabilityLatch,
 	describeInstallAttempt,
 	logAvailabilityDecision,
 } from "../dispatch/runners/utils/availability-policy.js";
-import { isLspInstallDisabled } from "../env-utils.js";
+import { isLspInstallDisabled, positiveIntEnv } from "../env-utils.js";
 import { getGlobalPiLensDir } from "../file-utils.js";
 import {
 	createGenerationSource,
@@ -26,7 +28,11 @@ import {
 } from "../installer/index.js";
 import { logLatency } from "../latency-logger.js";
 import { commandSearchReachesProject } from "../package-manager.js";
-import { isFullyQualified, pathsEqual } from "../path-utils.js";
+import {
+	isFullyQualified,
+	normalizeMapKey,
+	pathsEqual,
+} from "../path-utils.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import {
 	hasSpawnFailureKind,
@@ -62,15 +68,31 @@ export function canInstall(allowInstall?: boolean): boolean {
 
 const DIRECT_LSP_NEGATIVE_TTL_MS = Math.max(
 	30_000,
-	Number.parseInt(
-		process.env.PI_LENS_DIRECT_LSP_NEGATIVE_TTL_MS ?? "600000",
-		10,
-	) || 600_000,
+	positiveIntEnv("PI_LENS_DIRECT_LSP_NEGATIVE_TTL_MS", 600_000),
 );
 
-const directLspCommandUnavailableUntil = new Map<string, number>();
+/**
+ * #5410: a direct LSP command that came back `tool-not-found`, held in the
+ * shared availability latch. The key is the lookup that missed, the command
+ * and the root it was searched from (relative PATH entries and the trust
+ * scope both resolve against the root), so a miss at one root never answers
+ * for another. The latch drops the verdict when pi's trust answer changes, as
+ * every runner verdict does (#4530); the TTL still re-arms a command installed
+ * mid-session.
+ */
+interface DirectLspCommandMiss {
+	latch: AvailabilityLatch;
+	until: number;
+	skipLogged: boolean;
+}
+const MAX_DIRECT_LSP_COMMAND_MISSES = 256;
+const directLspCommandMisses = new BoundedFifoMap<string, DirectLspCommandMiss>(
+	MAX_DIRECT_LSP_COMMAND_MISSES,
+);
 
-const directLspCommandSkipLoggedUntil = new Map<string, number>();
+function directLspCommandMissKey(command: string, root: string): string {
+	return `${command}\0${normalizeMapKey(root)}`;
+}
 
 // Availability rows are emitted from the same async launch path that owns the
 // live LSP generation. A session reset can retire that generation while a
@@ -199,8 +221,7 @@ function captureInstallAttempt(
 
 /** Re-arm direct-command availability for the next session. */
 export function resetDirectLspCommandAvailability(): void {
-	directLspCommandUnavailableUntil.clear();
-	directLspCommandSkipLoggedUntil.clear();
+	directLspCommandMisses.clear();
 	lspLaunchNotFoundByServer.clear();
 }
 
@@ -240,20 +261,9 @@ function noteLspLaunchNotFound(
 /** Test seam for seeding the real negative-cache path. */
 export function _markDirectLspCommandUnavailableForTests(
 	command: string,
+	root: string,
 ): void {
-	markDirectLspCommandUnavailable(command);
-}
-
-function pruneExpiredDirectLspNegativeEntries(now = Date.now()): void {
-	for (const [command, until] of directLspCommandUnavailableUntil) {
-		if (until <= now) {
-			directLspCommandUnavailableUntil.delete(command);
-			directLspCommandSkipLoggedUntil.delete(command);
-		}
-	}
-	for (const [command, until] of directLspCommandSkipLoggedUntil) {
-		if (until <= now) directLspCommandSkipLoggedUntil.delete(command);
-	}
+	markDirectLspCommandUnavailable(command, root);
 }
 
 function isSimpleCommand(command: string): boolean {
@@ -266,31 +276,35 @@ function isSimpleCommand(command: string): boolean {
 
 export function isDirectLspCommandTemporarilyUnavailable(
 	command: string,
+	root: string,
 ): boolean {
+	const key = directLspCommandMissKey(command, root);
+	const miss = directLspCommandMisses.get(key);
+	if (!miss) return false;
 	const now = Date.now();
-	pruneExpiredDirectLspNegativeEntries(now);
-	const until = directLspCommandUnavailableUntil.get(command);
-	if (!until || until <= now) {
-		directLspCommandUnavailableUntil.delete(command);
+	// `read()` is `null` once pi's trust answer changed since the miss.
+	if (miss.until <= now || miss.latch.read() !== false) {
+		directLspCommandMisses.delete(key);
 		return false;
 	}
-	const loggedUntil = directLspCommandSkipLoggedUntil.get(command) ?? 0;
-	if (loggedUntil <= now) {
+	if (!miss.skipLogged) {
 		logSessionStart(
-			`lsp direct command ${command}: skipped by negative availability cache (${Math.max(0, until - now)}ms remaining)`,
+			`lsp direct command ${command} at ${root}: skipped by negative availability cache (${Math.max(0, miss.until - now)}ms remaining)`,
 		);
-		directLspCommandSkipLoggedUntil.set(command, until);
+		miss.skipLogged = true;
 	}
 	return true;
 }
 
-function markDirectLspCommandUnavailable(command: string): void {
+function markDirectLspCommandUnavailable(command: string, root: string): void {
 	if (!isSimpleCommand(command)) return;
-	directLspCommandUnavailableUntil.set(
-		command,
-		Date.now() + DIRECT_LSP_NEGATIVE_TTL_MS,
-	);
-	directLspCommandSkipLoggedUntil.delete(command);
+	const latch = createAvailabilityLatch();
+	latch.noteUnavailable("missing", "not-found");
+	directLspCommandMisses.set(directLspCommandMissKey(command, root), {
+		latch,
+		until: Date.now() + DIRECT_LSP_NEGATIVE_TTL_MS,
+		skipLogged: false,
+	});
 }
 
 const PI_LENS_BIN_DIR = path.join(getGlobalPiLensDir(), "bin");
@@ -607,9 +621,44 @@ export async function resolveAndLaunch(
 				globalInstallDisabled: isLspInstallDisabled(),
 			},
 		});
-		// #5674: repairable candidates exhausted this stage, not the caller's
-		// later stages. Refusals retain their decision and candidate records.
-		return undefined;
+		// #5410: refusing installs is discovery-only, not no-discovery (#241).
+		// A copy already in pi-lens's own store starts; it is not project code,
+		// so no trust is needed. Nothing on PATH is probed and nothing is
+		// installed; the read spawns no store shim, so `launchLSP` and its
+		// trimmed PATH run it.
+		const stored = spec.managedToolId
+			? await getToolPath(spec.managedToolId, { storeOnly: true })
+			: undefined;
+		if (staleLaunch(generation, `${toolLabel}:storeOnly`) || !stored) {
+			// #5674: repairable candidates exhausted this stage, not the caller's
+			// later stages. Refusals retain their decision and candidate records.
+			return undefined;
+		}
+		try {
+			const proc = await launchLSP(stored, spec.args, {
+				cwd: spec.cwd,
+				env: spec.env,
+			});
+			if (staleLaunch(generation, `${toolLabel}:launchLSP:stored`, proc)) {
+				return undefined;
+			}
+			logSessionStart(
+				`lsp launch managed success tool=${spec.managedToolId} command=${stored} source=managed storeOnly=true`,
+			);
+			return { process: proc, source: "managed" };
+		} catch (err) {
+			// none: a failure from a retired generation; staleLaunch records it.
+			if (staleLaunch(generation, `${toolLabel}:launchLSP:stored`)) {
+				return undefined;
+			}
+			// A store copy that cannot be found when launched (a shim whose
+			// interpreter is gone) is the same policy outcome as no store copy:
+			// the registry's install-disabled decline, a cooldown and no count
+			// toward the permanent breaker (#6201 CR5). Any other failure is
+			// the server's.
+			if (hasSpawnFailureKind(err, "tool-not-found")) return undefined;
+			throw err;
+		}
 	}
 
 	// Step 3 — managed install via installer registry (#4515: store only after
@@ -1227,7 +1276,7 @@ export function createInteractiveServer(
 			// (C#, Java, Swift, etc. require their SDK; cannot npm/pip install them)
 			if (
 				isSimpleCommand(command) &&
-				isDirectLspCommandTemporarilyUnavailable(command)
+				isDirectLspCommandTemporarilyUnavailable(command, root)
 			) {
 				return undefined;
 			}
@@ -1249,7 +1298,7 @@ export function createInteractiveServer(
 				return { process: proc, source: "direct", initialization };
 			} catch (err) {
 				if (hasSpawnFailureKind(err, "tool-not-found")) {
-					markDirectLspCommandUnavailable(command);
+					markDirectLspCommandUnavailable(command, root);
 					generation.guardedWrite(spec.id + ":launch-not-found", () =>
 						noteLspLaunchNotFound(spec.id, spec.name, [command]),
 					);

@@ -256,7 +256,7 @@ async function dispatchGoVet(
 			(_runnerId, runnerResult) => {
 				observedStatus = runnerResult.status;
 				observedSemantic = runnerResult.semantic;
-				observedDiagnostics = runnerResult.diagnostics;
+				observedDiagnostics = [...runnerResult.diagnostics];
 			},
 		);
 		return {

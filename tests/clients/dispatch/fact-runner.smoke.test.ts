@@ -76,6 +76,7 @@ describe("runProviders smoke test", () => {
 			id: "fact.test.tracking.noop",
 			provides: ["test.tracking.noop"],
 			requires: [],
+			coverage: null,
 			appliesTo: () => true,
 			run: async () => {
 				callCount++;

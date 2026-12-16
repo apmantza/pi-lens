@@ -95,6 +95,27 @@ describe("lane B project-loading diagnostic strategies (#3402)", () => {
 	// records a publish. (fsharp left this list in #6050: its reason was a
 	// missing initialization option, #5916, and with it the publish lands at
 	// about 2 s, see below.)
+	// #6173: fallow-lsp publishes only on open and on didSave, never on
+	// didChange (raw probe: didChange silent 3 s, didSave publishes at the
+	// current version in 577-600 ms). Round 2: its row moves exactly one
+	// field off the default, `changeAnsweredOnSave` (the save publish answers
+	// the change's own send; negotiation permission only). It must NOT carry
+	// `rescansOnSave`: that #3482 trait counts the save as an ADDITIONAL
+	// publication, which withholds fallow's answer behind a mark expecting 2.
+	it("marks fallow changeAnsweredOnSave, never rescansOnSave (#6173)", () => {
+		expect(getStrategy("fallow")).toEqual({
+			...defaults,
+			seedFirstPush: true,
+			changeAnsweredOnSave: true,
+		});
+	});
+
+	it("resets both save traits on a fallow command override (#6173)", () => {
+		const override = getStrategy("fallow", "override");
+		expect(override.changeAnsweredOnSave).toBeUndefined();
+		expect(override.rescansOnSave).toBeUndefined();
+	});
+
 	it("gives expert/vue no strategy entry at all", () => {
 		for (const serverId of ["expert", "vue"]) {
 			expect(getStrategy(serverId), serverId).toEqual(defaults);
@@ -193,13 +214,54 @@ describe("fsharp diagnostic strategy (#6050) — measured against the real fsaut
 	});
 
 	// Recurrence (#3402 r3): a row that moves an unmeasured field with the one
-	// that was measured. The trace also measures the analysis notification.
-	it("moves the two measured fields and no other", () => {
+	// that was measured. The trace also measures the analysis notification, and
+	// #6218 measured the save order.
+	it("moves the three measured fields and no other", () => {
 		expect(getStrategy("fsharp")).toEqual({
 			...defaults,
 			aggregateWaitMs: 5000,
 			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
+			didSaveOvertakesChange: true,
 		});
+	});
+
+	// Recurrence (#6218): a declared spec deviation with no measurement behind
+	// it. The row may declare that fsautocomplete handles a save ahead of its
+	// change only while the artifact shows the save sent at once answered wrong
+	// bytes and the save held for the change's publish answered right ones.
+	it("declares the save-order deviation the artifact measured", () => {
+		const { cells } = JSON.parse(
+			fs.readFileSync(
+				new URL(
+					"../../fixtures/lsp-wait-measurements/fsharp-save-order-6218.json",
+					import.meta.url,
+				),
+				"utf8",
+			),
+		) as {
+			cells: Record<
+				string,
+				{
+					runs: number;
+					wrongAnswers: number;
+					wrongVersionStamps?: number;
+					answers?: Array<{ send: string; published: string[] }>;
+				}
+			>;
+		};
+		const atOnce = cells.rangedChangeThenSaveAtOnce;
+		const held = cells.rangedChangeSaveOnPublish;
+		expect(atOnce?.wrongAnswers).toBe(atOnce?.runs);
+		expect(
+			atOnce?.answers?.find((a) => a.send === "didChange R v1")?.published,
+		).toEqual(["v1 10@249"]);
+		expect(held?.runs).toBeGreaterThanOrEqual(3);
+		expect(held?.wrongAnswers).toBe(0);
+		expect(held?.wrongVersionStamps).toBe(0);
+		expect(getStrategy("fsharp").didSaveOvertakesChange).toBe(true);
+		// A command-override launch keeps it: resetting would send the save at
+		// once to the same server program.
+		expect(getStrategy("fsharp", "override").didSaveOvertakesChange).toBe(true);
 	});
 });
 
@@ -255,6 +317,85 @@ describe("deno diagnostic strategy (#5464) — measured against the real deno 2.
 		expect(getStrategy("deno").aggregateWaitMs).toBeGreaterThan(
 			defaults.aggregateWaitMs,
 		);
+	});
+});
+
+describe("marksman silent quiet window (#6161) — measured warm publish latency", () => {
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/marksman-6161.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		samplesMs: number[];
+		derived: { n: number; p50: number; p95: number; max: number };
+		chosenWindowMs: number;
+	};
+
+	it("the window clears the slowest warm publish the artifact records, with the stated margin", () => {
+		const sorted = [...measured.samplesMs].sort((a, b) => a - b);
+		expect(sorted).toHaveLength(measured.derived.n);
+		expect(sorted[Math.floor(sorted.length / 2)]).toBe(measured.derived.p50);
+		expect(Math.max(...sorted)).toBe(measured.derived.max);
+		const window = getStrategy("marksman").silentQuietWindowMs;
+		expect(window).toBe(measured.chosenWindowMs);
+		expect(window!).toBeGreaterThanOrEqual(
+			Math.ceil(measured.derived.max * 1.5),
+		);
+		expect(window!).toBeLessThan(getStrategy("marksman").aggregateWaitMs);
+	});
+});
+
+describe("typescript cold-spawn sync bound (#6172) — measured cold sync answers", () => {
+	const measured = JSON.parse(
+		fs.readFileSync(
+			new URL(
+				"../../fixtures/lsp-wait-measurements/typescript-6172.json",
+				import.meta.url,
+			),
+			"utf8",
+		),
+	) as {
+		loadedSamplesMs: number[];
+		samplesMsByCell: Record<string, number[]>;
+		derived: { n: number; p99: number; max: number };
+		chosenBoundMs: number;
+	};
+
+	// Recurrence: #6180's first cut held a 2,500 ms literal in clients/lsp/index.ts
+	// with no measurement behind it (17 of the 120 cold touches the artifact
+	// records fit under it). The bound lives on the typescript row, derived the
+	// way marksman-6161 derives its window.
+	it("the bound is the loaded p99 x 1.5 rounded up to 100 ms, and clears every cold sync answer the artifact records", () => {
+		const loaded = [...measured.loadedSamplesMs].sort((a, b) => a - b);
+		expect(loaded).toHaveLength(measured.derived.n);
+		const rank = Math.ceil(0.99 * loaded.length) - 1;
+		expect(loaded[rank]).toBe(measured.derived.p99);
+		const bound = getStrategy("typescript", "classic").coldSpawnSyncConfirmMs;
+		expect(bound).toBe(measured.chosenBoundMs);
+		expect(bound!).toBe(Math.ceil((measured.derived.p99 * 1.5) / 100) * 100);
+		const everySample = Object.values(measured.samplesMsByCell).flat();
+		expect(bound!).toBeGreaterThanOrEqual(Math.max(...everySample));
+	});
+
+	// Recurrence: #5348, where the classic-only silent-on-clean marker leaked to
+	// a typescript-go launch through the shared server id. The bound was
+	// measured on the classic server on its catalog binary only.
+	it("a typescript-go launch, a command override and every other server keep the push budget", () => {
+		expect(
+			getStrategy("typescript", "native-ts7").coldSpawnSyncConfirmMs,
+		).toBeUndefined();
+		expect(
+			getStrategy("typescript", "override").coldSpawnSyncConfirmMs,
+		).toBeUndefined();
+		for (const [id, row] of Object.entries(SERVER_DIAGNOSTIC_STRATEGIES)) {
+			if (id !== "typescript") {
+				expect(row.coldSpawnSyncConfirmMs, id).toBeUndefined();
+			}
+		}
 	});
 });
 
@@ -333,13 +474,24 @@ describe("rust diagnostic strategy (#5485) — measured against the real rust-an
 	// reading clean, so a row now only buys speed, at a per-touch cost), so the guard refuses the row,
 	// not one field of it: a 6000 / 1500 row clears a pull-retry-only check and
 	// still ends the touch at 1500 ms.
-	it("has no rust row until the cold-touch trade is decided", () => {
+	// #6094 supersedes the no-row guard for ONE field only: the row exists
+	// to declare `workDoneProgress`, and every timing field stays at the
+	// measured default #5485 pinned — the cold-touch budget trade above is
+	// still refused (a row that ends the touch earlier keeps reading a
+	// loading rust-analyzer as clean; the slowest catch took
+	// ${slowestCatchMs} ms). Mutating any timing field reds this test.
+	it("rust row declares only the progress trait, at default timings (#6094)", () => {
 		expect(
 			SERVER_DIAGNOSTIC_STRATEGIES.rust,
-			`A rust row needs a measured cold-touch trade (#5485, #5487). The slowest ` +
-				`cold touch that caught the finding took ${slowestCatchMs} ms ` +
-				`(tests/fixtures/lsp-wait-measurements/rust-5485.json); a row that ends ` +
-				`the touch earlier keeps reading a loading rust-analyzer as clean.`,
-		).toBeUndefined();
+			`Any timing move here reopens the #5485 cold-touch trade (slowest catch ${slowestCatchMs} ms).`,
+		).toEqual({
+			seedFirstPush: false,
+			pullRetryBudgetMs: 250,
+			debounceMs: 150,
+			aggregateWaitMs: 1500,
+			expectSemanticSecondPush: false,
+			workDoneProgress: true,
+			progressBeginGraceMs: 1500,
+		});
 	});
 });

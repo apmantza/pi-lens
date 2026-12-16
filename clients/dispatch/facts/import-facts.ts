@@ -38,7 +38,7 @@ export interface ReExportEntry {
 }
 
 function stripQuotes(raw: string): string {
-	return raw.replace(/^["'`]+|["'`]+$/g, "");
+	return raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, bounded only by the file size; quadratic on a long quote run after a non-quote (#6253)
 }
 
 /** Parse a top-level `import_statement` node into an ImportEntry. */
@@ -105,6 +105,7 @@ export const importFactProvider: FactProvider = {
 	id: "fact.file.imports",
 	provides: ["file.imports", "file.reexports", "file.importFactsCoverage"],
 	requires: ["file.content"],
+	coverage: "file.importFactsCoverage",
 	appliesTo(ctx) {
 		return importFactsApplyTo(ctx.filePath);
 	},

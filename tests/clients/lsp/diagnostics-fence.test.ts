@@ -166,7 +166,7 @@ async function replay(
 	await wait;
 	return {
 		waitedMs: Date.now() - started,
-		result: h.state.pushDiagnostics.get(KEY),
+		result: h.state.evidence.pushDiagnostics.get(KEY),
 	};
 }
 
@@ -271,7 +271,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		h.publish({ uri: URI, diagnostics: [FRESH] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
-		expect(h.state.pushDiagnostics.get(KEY)).toEqual([FRESH]);
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toEqual([FRESH]);
 		// The reply also settles the fence's bound: no timer is left behind.
 		expect(vi.getTimerCount()).toBe(0);
 	});
@@ -285,7 +285,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
 		expect(h.state.diagnosticFences.size).toBe(1);
-		expect(h.state.pushDiagnostics.get(KEY)).toEqual([FRESH]);
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toEqual([FRESH]);
 	});
 
 	it("lifts the fence on an error reply", async () => {
@@ -298,7 +298,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		h.publish({ uri: URI, diagnostics: [FRESH] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
-		expect(h.state.pushDiagnostics.get(KEY)).toEqual([FRESH]);
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toEqual([FRESH]);
 	});
 
 	it("lifts an unanswered fence at the diagnostics wait ceiling and records it", async () => {
@@ -310,7 +310,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		h.publish({ uri: URI, diagnostics: [FRESH] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
-		expect(h.state.pushDiagnostics.get(KEY)).toEqual([FRESH]);
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toEqual([FRESH]);
 		expect(h.state.diagnosticFences.size).toBe(0);
 		const rows = logLatency.mock.calls
 			.map(
@@ -338,7 +338,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
 		expect(fences).toBe(2);
-		expect(h.state.pushDiagnostics.get(KEY)).toBeUndefined();
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toBeUndefined();
 	});
 
 	it("sends no fence to an unmarked versioned server, whose own guards drop the stale publish", async () => {
@@ -422,7 +422,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		await vi.advanceTimersByTimeAsync(WAIT_MS + 10);
 		await wait;
 
-		expect(h.state.pushDiagnostics.get(KEY)).toEqual([FRESH]);
+		expect(h.state.evidence.pushDiagnostics.get(KEY)).toEqual([FRESH]);
 		expect(h.wire).not.toContain("textDocument/documentSymbol");
 	});
 
@@ -479,10 +479,14 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 			const touch = handleNotifyOpen(h.state, FILE, "content 1", "php");
 			await vi.advanceTimersByTimeAsync(0);
 			expect(h.state.diagnosticFences.size).toBe(1);
-			if (cached) h.state.pushDiagnostics.set(KEY, [STALE]);
+			if (cached) h.state.evidence.pushDiagnostics.set(KEY, [STALE]);
 			// A stand-in handle: only the map entry's presence is read here.
 			const timer = {} as ReturnType<typeof setTimeout>;
-			if (pending) h.state.pendingDiagnostics.set(KEY, timer);
+			if (pending)
+				h.state.evidence.pendingDiagnostics.set(KEY, {
+					timer,
+					hasEligibleFinding: () => false,
+				});
 
 			h.publish({ uri: URI, diagnostics });
 
@@ -500,7 +504,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 						]
 					: [],
 			);
-			h.state.pendingDiagnostics.delete(KEY);
+			h.state.evidence.pendingDiagnostics.delete(KEY);
 			h.change.resolve();
 			await touch;
 		},

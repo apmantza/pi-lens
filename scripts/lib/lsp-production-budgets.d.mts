@@ -1,0 +1,102 @@
+// Type declarations for lsp-production-budgets.mjs (#6163).
+
+export const BUDGET_BURN_SLACK_MS: number;
+
+export function isValidTiming(elapsedMs: number, budgetMs: number): boolean;
+
+export function isBudgetBurn(elapsedMs: number, budgetMs: number): boolean;
+
+export function productionBudgetMs(
+	strategyWaitMs: number,
+	dispatchCeilingMs: number,
+): number;
+
+export interface BudgetRowVerdict {
+	state: "pass" | "fail" | "skip" | "known-defect";
+	verdict: string;
+	detail: string;
+}
+
+export interface SeededDiagnosticExpectation {
+	expectedMessage?: string;
+	expectMessageMatch?: string;
+	expectServerId?: string;
+	expectDiagnosticCode?: string;
+}
+
+export function seededDiagnosticFound(
+	diags:
+		| ReadonlyArray<{
+				message?: string;
+				source?: string;
+				serverId?: string;
+				code?: string | number;
+				rule?: string;
+		  }>
+		| undefined,
+	fx?: SeededDiagnosticExpectation,
+): boolean;
+
+export interface BudgetKnownRedEntry {
+	verdict: string;
+	issue: string;
+	intermittent?: boolean;
+}
+
+export const LSP_BUDGET_KNOWN_RED: Record<string, BudgetKnownRedEntry>;
+
+export function applyBudgetBaseline(
+	verdict: BudgetRowVerdict,
+	entry: BudgetKnownRedEntry | undefined,
+): BudgetRowVerdict;
+
+export function budgetBaselineOwningIssue(
+	entry: BudgetKnownRedEntry | undefined,
+): number | null;
+
+export function budgetBaselineCitedIssues(
+	baseline?: Record<string, BudgetKnownRedEntry>,
+): number[];
+
+export function budgetBaselineIssueProblems(
+	baseline?: Record<string, BudgetKnownRedEntry>,
+	issueStates?: Map<number, string> | Record<string, string>,
+): string[];
+
+export function classifyLandingUnconfirmed(obs: {
+	elapsedMs: number;
+	ceilingMs: number;
+	attempts: number;
+}): BudgetRowVerdict;
+
+export function classifyServerCeiling(obs: {
+	cell: string;
+	elapsedMs: number;
+	ceilingMs: number;
+}): BudgetRowVerdict;
+
+export function classifyWarmClean(obs: {
+	elapsedMs: number;
+	budgetMs: number;
+	confirmed: boolean;
+	diagCount: number;
+}): BudgetRowVerdict;
+
+export function classifySeededPath(obs: {
+	pathCell: string;
+	found: boolean;
+	elapsedMs: number;
+	budgetMs: number;
+}): BudgetRowVerdict;
+
+export function classifyTurnEndCell(obs: {
+	inlineFound: boolean;
+	pendingCollected: boolean;
+}): BudgetRowVerdict;
+
+export function classifyAuxiliaryPublish(obs: {
+	found: boolean;
+	elapsedMs: number;
+	budgetMs: number;
+	available?: boolean;
+}): BudgetRowVerdict;

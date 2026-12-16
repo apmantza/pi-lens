@@ -7,7 +7,11 @@ import { rotateMessageEndAttribution } from "./message-end-attribution.js";
 import type { CacheManager } from "./cache-manager.js";
 import { createDeadline, yieldIfOverBudget } from "./cooperative-budget.js";
 import { bounded, withBudget } from "./deadline-utils.js";
-import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "./env-utils.js";
 import type { DeadCodeResult } from "./dead-code-client.js";
 import { deadCodeIssueCount } from "./dead-code-client.js";
 import { readProjectJsonAsync } from "./json-cache-read.js";
@@ -755,9 +759,11 @@ function resolveStartupMode(
 // the one that fires. An outer `bounded()` alone abandons the whole call and
 // drops that recovery.
 function sequenceReadBudgetMs(): number {
-	const raw = Number(process.env.PI_LENS_SEQUENCE_READ_BUDGET_MS ?? 250);
-	const budget = Number.isFinite(raw) && raw > 0 ? raw : 250;
-	return Math.min(budget, HOOK_WALL_BUDGET_MS.session_start);
+	return positiveIntEnv(
+		"PI_LENS_SEQUENCE_READ_BUDGET_MS",
+		250,
+		HOOK_WALL_BUDGET_MS.session_start,
+	);
 }
 
 // #1162 review follow-up (P3): the sentinel used ONLY for the snapshot

@@ -258,7 +258,7 @@ describe("tree-sitter runner — entity extraction skip threshold (#885)", () =>
 			});
 			ctx.facts.setFileFact(filePath, "file.content", buffer);
 			await treeSitterRunner.run(ctx);
-			// Rule queries go through runQueriesOnFile (#888); the only per-rule
+			// Rule queries go through runQueriesChecked (#888); the only per-rule
 			// walks left are the entity snapshot's — and they must parse the
 			// buffer, not the on-disk copy missing unsavedEntity.
 			const entityCalls = spy.mock.calls.filter(([queryDef]) =>
@@ -275,9 +275,9 @@ describe("tree-sitter runner — entity extraction skip threshold (#885)", () =>
 });
 
 describe("tree-sitter runner — batched per-edit queries (#888)", () => {
-	it("walks the tree once via runQueriesOnFile, never per-rule", async () => {
+	it("walks the tree once via runQueriesChecked, never per-rule", async () => {
 		const client = getSharedTreeSitterClient()!;
-		const batchSpy = vi.spyOn(client, "runQueriesOnFile");
+		const batchSpy = vi.spyOn(client, "runQueriesChecked");
 		const perRuleSpy = vi.spyOn(client, "runQueryOnFile");
 		try {
 			const { ctx } = env.addFile("single-walk.ts", MIXED_SRC, {

@@ -65,12 +65,17 @@ describe("published package entry points (dist mode, #182)", () => {
 		expect(pkg.main).toBe("./dist/index.js");
 	});
 
-	it("every pi.extensions entry is a compiled dist .js file", () => {
+	it("every pi.extensions entry is a compiled dist .js file, or the build guard", () => {
 		const exts = pkg.pi?.extensions ?? [];
 		expect(exts.length).toBeGreaterThan(0);
+		// #6210: pi drops a missing manifest entry without an error, so the
+		// committed guard is the one entry that is always there to refuse an
+		// install that has no build. It is the only entry allowed off dist/.
 		for (const e of exts) {
+			if (e === "./extension-build-guard.mjs") continue;
 			expect(e, e).toMatch(/^\.\/dist\/.+\.js$/);
 		}
+		expect(exts[0]).toMatch(/^\.\/dist\/.+\.js$/);
 	});
 
 	it("ships the bundled dist entries and never TypeScript source in the npm tarball", () => {
@@ -410,6 +415,7 @@ describe("host-provided peers are open; the supported window lives in install-sm
 		"1.6.1",
 		"1.7.0",
 		"1.8.0",
+		"1.10.0",
 	];
 	const VERIFIED_MINOR_LINES = [
 		"0.86",
@@ -424,6 +430,7 @@ describe("host-provided peers are open; the supported window lives in install-sm
 		"1.6",
 		"1.7",
 		"1.8",
+		"1.10",
 	];
 
 	it("declares a window at all", () => {

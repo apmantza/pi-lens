@@ -107,10 +107,13 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 	// Recurrence: #4077, a write token on the job that runs the smoke, so a
 	// branch dispatch held it while running unreviewed branch code.
 	it("keeps the smoke job read-only and the notify job at issues: write only", () => {
+		// `actions: read`: the conformance step downloads last night's matrix
+		// artifact (#6247); every grant on the smoke job stays a read.
 		expect(smokeJob.permissions).toEqual({
 			contents: "read",
 			issues: "read",
 			"pull-requests": "read",
+			actions: "read",
 		});
 		expect(notifyJob.permissions).toEqual({
 			contents: "read",
@@ -209,6 +212,13 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 		expect(env.SAVE_VERDICT_LOG).toBe(
 			"${{ runner.temp }}/tool-smoke-save-verdict.log",
 		);
+		// #6163/#6164 F3: the eleventh gating step, LSP production budgets.
+		expect(env.LSP_BUDGETS_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.lsp_budgets }}",
+		);
+		expect(env.LSP_BUDGETS_LOG).toBe(
+			"${{ runner.temp }}/tool-smoke-lsp-budgets.log",
+		);
 	});
 
 	// Recurrence: an output wired to the wrong step id reads "" in the notifier,
@@ -225,6 +235,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"resolution_layer",
 			"evaluated_floor",
 			"save_verdict",
+			"lsp_budgets",
 		]) {
 			expect(smokeJob.outputs?.[id]).toBe(`\${{ steps.${id}.outcome }}`);
 		}
@@ -247,6 +258,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"evaluated_floor",
 		);
 		expect(findStep(workflow, "LSP save verdict").id).toBe("save_verdict");
+		expect(findStep(workflow, "LSP production budgets").id).toBe("lsp_budgets");
 	});
 
 	// #2723 review F3: disambiguates "the job failed before the six
@@ -283,6 +295,7 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 			"Format layer",
 			"Resolution layer",
 			"LSP evaluated floor",
+			"LSP production budgets",
 		])
 			expect(stage).toBeGreaterThan(index(layer));
 		expect(steps[stage].if).toBe("always()");
@@ -464,6 +477,7 @@ describe("each gating layer step's pipe keeps set -o pipefail (#2723 review F4)"
 		"Resolution layer",
 		"LSP evaluated floor",
 		"LSP save verdict",
+		"LSP production budgets",
 	];
 
 	it.each(LAYER_STEP_NAMES)("%s's run script sets pipefail", (name) => {
@@ -562,6 +576,8 @@ describe("each layer's tee log filename matches the notify step's *_LOG env (#27
 		["LSP save verdict", "SAVE_VERDICT_LOG"],
 		// #5949/#5965: gating layer; its log feeds the tool-smoke red notifier.
 		["Live LSP suites", "LIVE_SUITES_LOG"],
+		// #6163/#6164 F3: gating production-budget layer.
+		["LSP production budgets", "LSP_BUDGETS_LOG"],
 	])("%s's tee target matches env.%s", (stepName, envVar) => {
 		const step = findStep(workflow, stepName);
 		const fromTee = teeLogFilename(step.run as string);

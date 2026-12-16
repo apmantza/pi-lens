@@ -53,6 +53,7 @@ export async function probeAvailabilityCandidates(
 	probeArgs: readonly string[],
 	timeoutMs: number,
 ): Promise<CandidateSweepResult> {
+	const deadlineAt = Date.now() + timeoutMs;
 	let sawTransient = false;
 	let transientCause: AvailabilityCause = "probe-timeout";
 	let hostStallMs = 0;
@@ -86,8 +87,9 @@ export async function probeAvailabilityCandidates(
 			let result: Awaited<ReturnType<typeof probeToolAsync>>;
 			let stallMs: number;
 			try {
+				const remainingMs = Math.max(0, deadlineAt - Date.now());
 				result = await probeToolAsync(candidate, probeArgs, {
-					timeout: timeoutMs,
+					timeout: remainingMs,
 				});
 			} finally {
 				stallMs = sampler.stop();

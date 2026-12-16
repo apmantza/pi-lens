@@ -369,6 +369,14 @@ describe("#5408 config presence: policy and runner agree", () => {
 				>("../../../../clients/tool-policy.js");
 
 				const policy = getLinterPolicyForCwd(sql, env.tmpDir);
+				// sqlfluff's clean report (fixture sqlfluff/real, clean run); an empty
+				// stdout is no report (#6205 F11).
+				safeSpawn.mockReturnValue({
+					error: null,
+					status: 0,
+					stdout: '[{"filepath": "q.sql", "violations": []}]',
+					stderr: "",
+				});
 				const result = await runRunner("sqlfluff", sql, env.tmpDir, "sql");
 				const ran = spawnedArgs().length > 0;
 

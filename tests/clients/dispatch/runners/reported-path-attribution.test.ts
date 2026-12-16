@@ -250,7 +250,7 @@ async function dispatch(
 			(_runnerId, result) => {
 				status = result.status;
 				semantic = result.semantic;
-				diagnostics = result.diagnostics;
+				diagnostics = [...result.diagnostics];
 			},
 		);
 		if (safeSpawnAsync.mock.calls.length === 0) {
@@ -1471,7 +1471,9 @@ describe("no-predicate runner reported-path attribution (#3295 r3)", () => {
 		attached: { status: "failed", semantic: "warning" },
 		output: (reported) => ({
 			status: 2,
+			// Real typos JSONL names each record's `type` (#6216 reads it).
 			stdout: JSON.stringify({
+				type: "typo",
 				path: reported,
 				line_num: 4,
 				byte_offset: 5,

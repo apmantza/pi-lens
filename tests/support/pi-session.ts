@@ -87,8 +87,8 @@
  *        (`node_modules/@earendil-works/pi-coding-agent/dist/core/extensions/runner.js`),
  *        and emitting `session_shutdown` therefore runs the copy's own shutdown
  *        handler: its primary release, its registry deregistration, and its
- *        writer drain (`index.ts` returns
- *        `bounded(flushAllNdjsonWriters(), …)`). That handler's effects are what
+ *        bounded shutdown work, including the registry join on quit. That
+ *        handler's effects are what
  *        the helper's contract test reads back;
  *      - the NDJSON writer map is process-global
  *        (`clients/ndjson-logger.ts`, `Symbol.for("pi-lens.ndjson-logger.state")`),

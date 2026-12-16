@@ -27,15 +27,15 @@ const { launchLSP, safeSpawnAsync } = vi.hoisted(() => ({
 	launchLSP: vi.fn(),
 	safeSpawnAsync: vi.fn(),
 }));
-const { findManagedToolBinary, ensureTool, getInstallAttempt } = vi.hoisted(
-	() => ({
+const { findManagedToolBinary, ensureTool, getInstallAttempt, getToolPath } =
+	vi.hoisted(() => ({
 		findManagedToolBinary: vi.fn(
 			async (_toolId: string) => undefined as string | undefined,
 		),
 		ensureTool: vi.fn(async () => null as string | null),
 		getInstallAttempt: vi.fn(),
-	}),
-);
+		getToolPath: vi.fn(async () => undefined as string | undefined),
+	}));
 vi.mock("../../../clients/lsp/launch.js", () => ({
 	launchLSP,
 	launchViaNode: vi.fn(),
@@ -52,6 +52,8 @@ vi.mock("../../../clients/installer/index.js", () => ({
 	getToolEnvironment: () => ({}),
 	findManagedToolBinary,
 	getInstallAttempt,
+	// The store-only read of a launch whose installs are refused (#5410).
+	getToolPath,
 }));
 
 import {
@@ -90,6 +92,8 @@ beforeEach(() => {
 	ensureTool.mockReset();
 	getInstallAttempt.mockReset();
 	getInstallAttempt.mockReturnValue({ outcome: "succeeded", at: Date.now() });
+	getToolPath.mockReset();
+	getToolPath.mockResolvedValue(undefined);
 });
 
 describe("resolveAndLaunch — managed-bin fast path (#2140)", () => {
@@ -677,5 +681,98 @@ describe("resolveAndLaunch — managed-bin availability telemetry (#2140)", () =
 		} finally {
 			launch.restore();
 		}
+	});
+});
+
+/**
+ * #5410 V2: with installs refused, the launcher reads pi-lens's store and
+ * starts the copy it finds there. The LSP service can retire (session_start,
+ * shutdown, the idle reset) during the read or the launch: a launch that
+ * settles after it must hand back no process, and a launch that fails while
+ * the service is current must surface its error, never read as "no server".
+ * Recurrence pinned: verify r3 found every generation and error guard of this
+ * branch surviving its mutation.
+ */
+describe("resolveAndLaunch — store copy with installs refused (#5410)", () => {
+	const storePath =
+		"/home/user/.pi-lens/tools/node_modules/.bin/bash-language-server";
+	const spec = {
+		candidates: ["bash-language-server"],
+		args: ["start"],
+		cwd: "/tmp/proj",
+		managedToolId: "bash-language-server",
+	};
+	const toolNotFound = () =>
+		Object.assign(new Error("bash-language-server not found"), {
+			kind: "tool-not-found" as const,
+		});
+	const storeLaunches = () =>
+		launchLSP.mock.calls.filter(([command]) => command === storePath);
+
+	beforeEach(() => {
+		getToolPath.mockResolvedValue(storePath);
+	});
+
+	it("starts the store copy while the generation holds", async () => {
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command !== storePath) throw toolNotFound();
+			return fakeProc;
+		});
+
+		expect(await resolveAndLaunch(spec, false)).toEqual({
+			process: fakeProc,
+			source: "managed",
+		});
+		expect(getToolPath).toHaveBeenCalledWith("bash-language-server", {
+			storeOnly: true,
+		});
+	});
+
+	it("never launches a store copy read after the LSP generation resets", async () => {
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command !== storePath) throw toolNotFound();
+			return fakeProc;
+		});
+		const read = suspendAt(getToolPath, async () => storePath);
+		try {
+			const launching = resolveAndLaunch(spec, false);
+			await read.admitted;
+			resetLspLaunchAvailabilityGeneration();
+			read.release();
+			expect(await launching).toBeUndefined();
+			expect(storeLaunches()).toHaveLength(0);
+		} finally {
+			read.restore();
+		}
+	});
+
+	it("drops a store-copy launch that settles after the LSP generation resets", async () => {
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command !== storePath) throw toolNotFound();
+			resetLspLaunchAvailabilityGeneration();
+			return fakeProc;
+		});
+
+		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
+		expect(storeLaunches()).toHaveLength(1);
+	});
+
+	it("drops a store-copy launch failure that lands after the LSP generation resets", async () => {
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command !== storePath) throw toolNotFound();
+			resetLspLaunchAvailabilityGeneration();
+			throw new Error("spawn EACCES");
+		});
+
+		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
+	});
+
+	it("surfaces a store-copy launch failure while the generation holds", async () => {
+		launchLSP.mockImplementation(async (command: string) => {
+			if (command !== storePath) throw toolNotFound();
+			throw new Error("spawn EACCES");
+		});
+
+		await expect(resolveAndLaunch(spec, false)).rejects.toThrow("spawn EACCES");
 	});
 });

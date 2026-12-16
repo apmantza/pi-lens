@@ -2,6 +2,7 @@ import {
 	blockCommentInteriorMask,
 	templateLiteralInteriorMask,
 } from "./dispatch/indent-detect.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 
 /**
  * Anchors the interior-mask lexer to the real file instead of the agent's
@@ -36,7 +37,7 @@ function computeInteriorMasks(
 	fileContext: IndentRetargetFileContext | undefined,
 ): { commentInterior: boolean[]; templateInterior: boolean[] } {
 	if (fileContext) {
-		const fileLines = fileContext.content.replace(/\r\n/g, "\n").split("\n");
+		const fileLines = normalizeToLF(fileContext.content).split("\n");
 		const start = fileContext.startLine - 1;
 		const end = start + oldLines.length;
 		if (start >= 0 && end <= fileLines.length) {
@@ -97,8 +98,8 @@ export function retargetReplacementIndentation(
 	fileContext?: IndentRetargetFileContext,
 ): string | undefined {
 	const newline = newText.includes("\r\n") ? "\r\n" : "\n";
-	const oldLines = oldText.replace(/\r\n/g, "\n").split("\n");
-	const correctedLines = correctedOldText.replace(/\r\n/g, "\n").split("\n");
+	const oldLines = normalizeToLF(oldText).split("\n");
+	const correctedLines = normalizeToLF(correctedOldText).split("\n");
 	if (oldLines.length !== correctedLines.length) return undefined;
 	const { commentInterior, templateInterior } = computeInteriorMasks(
 		oldLines,
@@ -169,7 +170,7 @@ export function retargetReplacementIndentation(
 	}
 
 	let changed = false;
-	const newLines = newText.replace(/\r\n/g, "\n").split("\n");
+	const newLines = normalizeToLF(newText).split("\n");
 	const retargetedLines: string[] = [];
 
 	for (const line of newLines) {

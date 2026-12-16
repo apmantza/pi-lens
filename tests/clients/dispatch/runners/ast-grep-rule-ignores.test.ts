@@ -74,9 +74,9 @@ describe("no-console-except-error ignores CLI scripts and logger sinks (#965)", 
 			'console.log("leftover debug output");\n',
 		);
 		const result = await astGrepNapiRunner.run(ctx);
-		expect(linesFor(result.diagnostics, "no-console-except-error")).toEqual([
-			1,
-		]);
+		expect(
+			linesFor([...result.diagnostics], "no-console-except-error"),
+		).toEqual([1]);
 	});
 
 	it("does not flag console output inside scripts/**", async () => {
@@ -85,7 +85,9 @@ describe("no-console-except-error ignores CLI scripts and logger sinks (#965)", 
 			'console.log("benchmark result: 12ms");\n',
 		);
 		const result = await astGrepNapiRunner.run(ctx);
-		expect(linesFor(result.diagnostics, "no-console-except-error")).toEqual([]);
+		expect(
+			linesFor([...result.diagnostics], "no-console-except-error"),
+		).toEqual([]);
 	});
 
 	it("ignores nested scripts/bin directories but not similarly named paths", async () => {
@@ -95,9 +97,9 @@ describe("no-console-except-error ignores CLI scripts and logger sinks (#965)", 
 		]) {
 			const { ctx } = env.addFile(relPath, 'console.log("cli output");\n');
 			const result = await astGrepNapiRunner.run(ctx);
-			expect(linesFor(result.diagnostics, "no-console-except-error")).toEqual(
-				[],
-			);
+			expect(
+				linesFor([...result.diagnostics], "no-console-except-error"),
+			).toEqual([]);
 		}
 
 		for (const relPath of [
@@ -110,9 +112,9 @@ describe("no-console-except-error ignores CLI scripts and logger sinks (#965)", 
 				'console.log("application output");\n',
 			);
 			const result = await astGrepNapiRunner.run(ctx);
-			expect(linesFor(result.diagnostics, "no-console-except-error")).toEqual([
-				1,
-			]);
+			expect(
+				linesFor([...result.diagnostics], "no-console-except-error"),
+			).toEqual([1]);
 		}
 	});
 
@@ -122,7 +124,9 @@ describe("no-console-except-error ignores CLI scripts and logger sinks (#965)", 
 			"export function warn(msg: string) { console.warn(msg); }\n",
 		);
 		const result = await astGrepNapiRunner.run(ctx);
-		expect(linesFor(result.diagnostics, "no-console-except-error")).toEqual([]);
+		expect(
+			linesFor([...result.diagnostics], "no-console-except-error"),
+		).toEqual([]);
 	});
 });
 
@@ -177,7 +181,7 @@ describe("project rules override the bundled catalog for the same id (#3041)", (
 	const consoleLinesFor = async (relPath: string) => {
 		const { ctx } = overrideEnv.addFile(relPath, 'console.log("output");\n');
 		const result = await astGrepNapiRunner.run(ctx);
-		return linesFor(result.diagnostics, "no-console-except-error");
+		return linesFor([...result.diagnostics], "no-console-except-error");
 	};
 
 	it("flags scripts/** when the project rule declares no ignores", async () => {

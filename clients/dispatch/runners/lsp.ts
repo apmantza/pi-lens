@@ -12,13 +12,17 @@
  * unified runner that delegates to the LSP service.
  */
 
+import {
+	findingsPastEof,
+	resyncDocumentOnPastEof,
+} from "../../diagnostic-line-freshness.js";
 import { logExtension } from "../../extension-log.js";
 import { getLspCapableKinds } from "../../language-policy.js";
 import { exceedsLspSyncLimits } from "../../lsp/content-limits.js";
 import {
 	primaryUnavailableCause,
 	readBoundToCurrentDisk,
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	touchCoverageGap,
 	warmAnswerBinding,
 } from "../../lsp/diagnostic-binding.js";
@@ -39,13 +43,22 @@ import type {
 	DispatchContext,
 	RunnerDefinition,
 	RunnerResult,
+	RunnerVerdict,
+	VerdictFields,
 } from "../types.js";
 import {
 	faultResult,
-	findingsResult,
+	faultSkip,
 	skipped,
 	spanOverlapsModifiedRanges,
+	withVerdictFields,
 } from "../types.js";
+import {
+	checkCompleted,
+	checkUnchecked,
+	finishLaneRun,
+	type LaneCheck,
+} from "./utils/tool-failure.js";
 import { convertLspDiagnostics } from "../utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../../lsp/inferred-project.js";
 import type { TsserverProjectIdentity } from "../../lsp/tsserver-sync.js";
@@ -151,7 +164,7 @@ const lspRunner: RunnerDefinition = {
 	priority: PRIORITY.LSP_PRIMARY,
 	timeoutMs: LSP_RUNNER_TIMEOUT_MS,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const diagnosticPath = resolveRunnerPath(ctx.cwd, ctx.filePath);
 		// Only run if LSP is not disabled via --no-lsp
 		if (ctx.pi.getFlag("no-lsp")) {
@@ -190,6 +203,9 @@ const lspRunner: RunnerDefinition = {
 		// Always sync current file content before reading diagnostics so dispatch
 		// does not operate on stale LSP snapshots.
 		let lspDiags: import("../../lsp/client.js").LSPDiagnostic[] = [];
+		// #5258 r2 F3: the answer held a row of the primary (or of no named
+		// server) that the lane could not place, so it read only part of it.
+		let primaryRowsUnplaceable = false;
 		let serverFailed = false;
 		// touchFile resolves to `undefined` when no LSP client was ready (a cold
 		// spawn that didn't complete in the budget, or LSP unavailable for this
@@ -313,6 +329,10 @@ const lspRunner: RunnerDefinition = {
 						...(answer.answeredServerIds !== undefined && {
 							answeredServerIds: answer.answeredServerIds,
 						}),
+						// #6083: the incumbent's shared primary-answer verdict
+						// crosses as a DTO field; an older incumbent's
+						// confirmation stands in for it.
+						primaryAnswered: touchPrimaryAnswered(answer),
 						...(answer.skipReason === "outside-project-root" && {
 							skipReason: "outside-project-root" as const,
 						}),
@@ -330,7 +350,18 @@ const lspRunner: RunnerDefinition = {
 						maxClientWaitMs: LSP_SPAWN_BUDGET_MS,
 						maxDiagnosticsWaitMs: LSP_DIAGNOSTICS_WAIT_MS,
 						source: "dispatch-lsp-runner",
+						// #6173 r2: this judged touch is a saved touch — one file,
+						// caller-initiated, bytes just written to disk and now
+						// judged — joining the #3405 invariant's enumerated saved
+						// callers. It is the only foreground path that reaches
+						// auxiliary servers (the pipeline's saved touch is
+						// primary-scoped), so a save-only auxiliary (fallow,
+						// whose change answer arrives via didSave) answers here
+						// and nowhere else. Background touches (sweep, cascade,
+						// warm-up) keep `saved` unset and send no save.
+						saved: true,
 						readStamp,
+						sessionId: ctx.sessionId,
 					});
 			// #6105: the touch declined the file and asked no server, so its empty
 			// list is no answer. The skip states its own cause: no server failed.
@@ -368,9 +399,80 @@ const lspRunner: RunnerDefinition = {
 				answeredServerIds = touched.answeredServerIds ?? [];
 				// #5051: the cascade's confirmed-touch display reads the same
 				// verdict through the same reader.
-				primaryAnswerStale = readBoundToCurrentDisk(touched) === false;
-				primaryAnswered =
-					touchCompletedConfirmationPolicy(touched) && !primaryAnswerStale;
+				// #6218: a row citing a line this file does not have is the answer's
+				// own proof that its server checked other bytes (a mid-write snapshot
+				// it was last sent), whatever the binding could say. The resync goes
+				// to the local service only: on the warm-attach path it has no client
+				// for this file and would start a second server (#6222 F4).
+				const pastEof = findingsPastEof({
+					store: "lsp-runner",
+					cwd: ctx.cwd,
+					filePath: ctx.filePath,
+					findings: lspDiags,
+					lineOf: (d) =>
+						d.range?.start?.line === undefined
+							? undefined
+							: d.range.start.line + 1,
+					...(!usedWarmAttach && { resync: resyncDocumentOnPastEof }),
+				});
+				// #6222 F3: an auxiliary's row past the end is that auxiliary's stale
+				// answer. Its rows are withheld and it reads unconfirmed; the
+				// primary's current rows still stand. A row of the primary, or of no
+				// named server, withholds the whole answer as a stale-bound one is.
+				const auxiliary = new Set(auxiliaryServerIds);
+				const staleAuxiliaries = new Set(
+					pastEof.flatMap((d) =>
+						d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (staleAuxiliaries.size > 0) {
+					lspDiags = lspDiags.flatMap((d) =>
+						d.serverId !== undefined && staleAuxiliaries.has(d.serverId)
+							? []
+							: [d],
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...staleAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.flatMap((id) =>
+						staleAuxiliaries.has(id) ? [] : [id],
+					);
+				}
+				// #5258 r2 F3: rows with no range are judged per row, by the server that
+				// sent them. An auxiliary's are its own malformed answer: withheld, it
+				// reads unconfirmed, and the primary's answer stands. A row of the
+				// primary, or of no named server, means the lane read only part of the
+				// answer: the placed rows stand and the run is not a checked one.
+				const placed = (d: (typeof lspDiags)[number]): boolean =>
+					d.range?.start?.line !== undefined;
+				const malformedAuxiliaries = new Set(
+					lspDiags.flatMap((d) =>
+						!placed(d) && d.serverId !== undefined && auxiliary.has(d.serverId)
+							? [d.serverId]
+							: [],
+					),
+				);
+				if (malformedAuxiliaries.size > 0) {
+					lspDiags = lspDiags.filter(
+						(d) =>
+							d.serverId === undefined || !malformedAuxiliaries.has(d.serverId),
+					);
+					unconfirmedServerIds = [
+						...new Set([...unconfirmedServerIds, ...malformedAuxiliaries]),
+					];
+					answeredServerIds = answeredServerIds.filter(
+						(id) => !malformedAuxiliaries.has(id),
+					);
+				}
+				primaryRowsUnplaceable = lspDiags.some((d) => !placed(d));
+				primaryAnswerStale =
+					readBoundToCurrentDisk(touched) === false ||
+					pastEof.some(
+						(d) => d.serverId === undefined || !auxiliary.has(d.serverId),
+					);
+				primaryAnswered = touchPrimaryAnswered(touched) && !primaryAnswerStale;
 				if (primaryAnswerStale) {
 					// #4231, #5017: a stale-bound answer is not an observation of these
 					// bytes, so a row stays only with provenance that its server
@@ -518,66 +620,61 @@ const lspRunner: RunnerDefinition = {
 		const answered = answeredServerIds.length > 0 && {
 			answeredServerIds: [...answeredServerIds],
 		};
+		// #6105: this runner's check completed only with the proof that the
+		// primary answered these bytes (`touchPrimaryAnswered`, and not stale
+		// bound, #5008 review r2 F4). Without it the answer is a deferred run whose
+		// findings may still arrive, or a skip, which is this runner's no-verdict
+		// status (`reachedNoVerdict`): the primary's recorded blockers stay
+		// pending, and no clean file is claimed. #5017: a stale-bound findings run
+		// lands here too, its rows withheld.
+		const checkWith = (fields: VerdictFields): LaneCheck =>
+			primaryAnswered
+				? checkCompleted()
+				: checkUnchecked(
+						deferredServerIds.length > 0
+							? {
+									status: "deferred",
+									diagnostics: [],
+									semantic: "none",
+									...fields,
+								}
+							: {
+									status: "skipped",
+									diagnostics: [],
+									semantic: "none",
+									...fields,
+								},
+					);
 		if (lspDiags.length === 0) {
 			// #5008: the primary's empty answer is a verdict about ITS blockers even
 			// while an auxiliary is unconfirmed or deferred. The named ids are what
 			// withdraws the claim of FULL coverage (the coverage notice) and keeps
-			// that auxiliary's own recorded blockers.
-			if (deferredServerIds.length > 0) {
-				return {
-					status: primaryAnswered ? "succeeded" : "deferred",
-					diagnostics: [],
-					semantic: "none",
-					unconfirmedServerIds: [...unconfirmedServerIds],
-					deferredServerIds: [...deferredServerIds],
-					...answered,
-				};
-			}
-			if (unconfirmedServerIds.length > 0) {
-				// #1470/#1493: an auxiliary never reported — cut off by the aux grace
-				// timer, or silent with nothing published for this content — so this
-				// empty merged result is missing whatever that scanner would have said.
-				// A hung OR silent opengrep must not read as a clean bill of health on
-				// the security lane. The correlated server ids therefore keep the run
-				// from claiming FULL coverage (the coverage notice names them), and the
-				// result stays `skipped` unless the touch says the primary completed its
-				// policy (#5008) — a silent scanner withdraws the coverage claim, never
-				// the primary's answer. Nothing is thrown away either way: the primary
-				// answered with zero findings, so there is nothing to report; when it
-				// DOES have findings the branch below still reports them, which is how a
-				// trustworthy primary stays trustworthy under a silent scanner.
-				return {
-					status: primaryAnswered ? "succeeded" : "skipped",
-					diagnostics: [],
-					semantic: "none",
-					unconfirmedServerIds: [...unconfirmedServerIds],
-					...answered,
-				};
-			}
-			if (!primaryAnswered) {
-				// #6105: an empty list is clean only with the proof that the primary
-				// answered these bytes. Nothing here names the gap: the answer
-				// describes other bytes (#5008 review r2, F4; a stale-bound findings
-				// run lands here too, its rows withheld, #5017), or it carries no
-				// confirmation (a server that publishes no diagnostics, an incumbent
-				// built before the field, a touch result added later). `skipped` is
-				// this runner's no-verdict status (`reachedNoVerdict`), so the
-				// primary's recorded blockers stay pending.
-				return {
-					status: "skipped",
-					diagnostics: [],
-					semantic: "none",
-					...answered,
-				};
-			}
-			return {
-				status: "succeeded",
-				diagnostics: [],
-				semantic: "none",
-				rawOutput: "no-diagnostics",
-				...(withheldNotice !== undefined && { withheldNotice }),
-				...answered,
-			};
+			// that auxiliary's own recorded blockers. #1470/#1493: a hung or silent
+			// scanner must not read as a clean bill of health on the security lane.
+			const fields: VerdictFields =
+				deferredServerIds.length > 0
+					? {
+							unconfirmedServerIds: [...unconfirmedServerIds],
+							deferredServerIds: [...deferredServerIds],
+							...answered,
+						}
+					: unconfirmedServerIds.length > 0
+						? { unconfirmedServerIds: [...unconfirmedServerIds], ...answered }
+						: {
+								rawOutput: "no-diagnostics",
+								...(withheldNotice !== undefined && { withheldNotice }),
+								...answered,
+							};
+			return finishLaneRun({
+				findings: [],
+				check: checkWith(
+					// The unchecked answer names the gap, not the clean run's output.
+					deferredServerIds.length > 0 || unconfirmedServerIds.length > 0
+						? fields
+						: { ...answered },
+				),
+				fields,
+			});
 		}
 
 		// Convert LSP diagnostics to our format
@@ -585,6 +682,17 @@ const lspRunner: RunnerDefinition = {
 		const rawValidLspDiags = lspDiags.filter(
 			(d) => d.range?.start?.line !== undefined,
 		);
+		// The answer held rows and the lane could place none of them (no range): the
+		// server said something about this file and the lane read none of it, which
+		// is no clean file (#5258).
+		if (rawValidLspDiags.length === 0) {
+			return withVerdictFields(faultSkip("report-unreadable"), {
+				...(unconfirmedServerIds.length > 0 && {
+					unconfirmedServerIds: [...unconfirmedServerIds],
+				}),
+				...answered,
+			});
+		}
 		// #1640: the per-edit path renders the same authority as the mode=full
 		// sweep, so it applies the same demotion. Costs one bounded `projectInfo`
 		// request, and only when the file already has a TypeScript ERROR — an edit
@@ -727,32 +835,19 @@ const lspRunner: RunnerDefinition = {
 		}
 
 		const hasErrors = keptDiagnostics.some((d) => d.semantic === "blocking");
-		const resultSemantic = hasErrors
-			? "blocking"
-			: keptDiagnostics.length > 0
-				? "warning"
-				: "none";
-
-		return {
-			// "failed" here means the file has blocking type errors — the check ran
-			// fine; findingsResult tags it so it never reads as a runner crash.
-			...findingsResult(keptDiagnostics, {
-				status: hasErrors
-					? "failed"
-					: deferredServerIds.length > 0 && !primaryAnswered
-						? "deferred"
-						: "succeeded",
-				semantic: resultSemantic,
-			}),
-			// #5008: findings a run DOES report do not make it a verdict about the
-			// primary's own recorded blockers when the primary did not answer. A
-			// `failed` run with its own findings is `hasUsableResult`, so without
-			// this flag it would retire them (the inverse cell of the state table),
-			// and a settled collect-later run would too. #6105: the proof is the
-			// primary's own answer, as on the empty returns above: a lapsed deadline,
-			// a primary never acquired and one that gives no diagnostics all lack it.
-			// The servers in `answeredServerIds` still judge their own blockers.
-			...(!primaryAnswered && { inconclusive: true as const }),
+		// "failed" here means the file has blocking type errors — the check ran
+		// fine; findingsResult tags it so it never reads as a runner crash.
+		const deferred = deferredServerIds.length > 0 && !primaryAnswered;
+		// #5008: findings a run DOES report do not make it a verdict about the
+		// primary's own recorded blockers when the primary did not answer: the
+		// seam marks such a run `inconclusive` (`finishLaneRun`), since a `failed`
+		// run with its own findings is `hasUsableResult` and would otherwise
+		// retire them (the inverse cell of the state table), and a settled
+		// collect-later run would too. #6105: the proof is the primary's own
+		// answer, as on the empty return above: a lapsed deadline, a primary never
+		// acquired and one that gives no diagnostics all lack it. The servers in
+		// `answeredServerIds` still judge their own blockers.
+		const fields: VerdictFields = {
 			...(inconclusiveReason !== undefined && { inconclusiveReason }),
 			...(unconfirmedServerIds.length > 0 && {
 				unconfirmedServerIds: [...unconfirmedServerIds],
@@ -766,6 +861,20 @@ const lspRunner: RunnerDefinition = {
 			...(outOfEditScope.length > 0 && { outOfEditScope }),
 			...(withheldNotice !== undefined && { withheldNotice }),
 		};
+		return finishLaneRun({
+			findings: keptDiagnostics,
+			// No finding means no blocking one: deferred, or clean. A primary row the
+			// lane could not place withdraws the claim that it read the answer.
+			check:
+				primaryRowsUnplaceable && primaryAnswered
+					? checkUnchecked(faultSkip("report-unreadable"))
+					: checkWith(fields),
+			fields,
+			classify: () => ({
+				status: hasErrors ? "failed" : deferred ? "deferred" : "succeeded",
+				semantic: hasErrors ? "blocking" : "warning",
+			}),
+		});
 	},
 };
 

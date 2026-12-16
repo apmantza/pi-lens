@@ -816,7 +816,9 @@ const DRIVERS: Record<string, Driver> = {
 		status: "failed",
 		reply: ({ filePath }) => ({
 			status: 2,
+			// Real typos JSONL names each record's `type` (#6216 reads it).
 			stdout: json({
+				type: "typo",
 				path: filePath,
 				line_num: 4,
 				byte_offset: 5,
@@ -1291,11 +1293,13 @@ describe("runner findings carry failureKind when they fail the check (#3781)", (
 			"parser_error",
 		],
 		[
+			// #6205 F10: the JSON failure is a typed parse error through
+			// `finishParsedRun` (it was an untyped `failed` with no diagnostic).
 			"pyright JSON catch",
 			"pyright",
 			() => ({ status: 1, stdout: `Traceback ${MARKER}` }),
-			[],
-			undefined,
+			["pyright:parse-error:1"],
+			"parser_error",
 		],
 		[
 			"cue-vet unattributable output",

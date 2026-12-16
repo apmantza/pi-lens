@@ -56,6 +56,8 @@ import {
 	isTestMode,
 	MAX_TIMER_DELAY_MS,
 	nonNegativeIntEnv,
+	positiveIntEnv,
+	testNpmScriptOverride,
 } from "../env-utils.js";
 import {
 	pmBinary,
@@ -125,8 +127,11 @@ export function maxPerSession(): number {
 }
 
 export function refreshTimeoutMs(): number {
-	return Math.min(
-		nonNegativeIntEnv("PI_LENS_INSTALL_TIMEOUT_MS", DEFAULT_TIMEOUT_MS),
+	// Zero is invalid for this knob (#6166): the installer reads the same variable
+	// with the same rule, and a 0 ms spawn budget times out before it starts.
+	return positiveIntEnv(
+		"PI_LENS_INSTALL_TIMEOUT_MS",
+		DEFAULT_TIMEOUT_MS,
 		MAX_TIMER_DELAY_MS,
 	);
 }
@@ -722,10 +727,7 @@ async function performNpmRefresh(
 	const toolsDir = getManagedToolsDir();
 	const previousVersion = await readInstalledVersion(packageName);
 	const pm = await resolveNodePackageManager(toolsDir);
-	const testNpmScript =
-		process.env.PI_LENS_TEST_MODE === "1"
-			? process.env.PI_LENS_TEST_NPM_SCRIPT
-			: undefined;
+	const testNpmScript = testNpmScriptOverride();
 	const command = testNpmScript ? process.execPath : pmBinary(pm);
 	const args = [
 		...(testNpmScript ? [testNpmScript] : []),
@@ -1195,14 +1197,25 @@ async function validateOpengrepPack(
 		return `opengrep --validate failed: ${detail}`.slice(0, 240);
 	}
 	// Colour codes can sit between the count and `rule(s)` (AGENTS.md shape 63).
-	const count = /(\d+) rule\(s\)/.exec(
+	const count = parseOpengrepRuleCount(
 		stripAnsi(`${spawned.stdout}\n${spawned.stderr}`),
 	);
-	const rules = count ? Number(count[1]) : 0;
+	const rules = count ?? 0;
 	if (rules < PACK_MIN_RULES) {
-		return `opengrep --validate reported ${count ? rules : "no"} rules (floor ${PACK_MIN_RULES})`;
+		return `opengrep --validate reported ${count === undefined ? "no" : rules} rules (floor ${PACK_MIN_RULES})`;
 	}
 	return undefined;
+}
+
+/**
+ * The rule count in an `opengrep --validate` summary. `(?<!\d)` starts a match
+ * only at the head of a digit run: a suffix of a run matches only if the whole
+ * run does, so the answer is the same and a long digit run is scanned once, not
+ * once per digit (#6253).
+ */
+export function parseOpengrepRuleCount(output: string): number | undefined {
+	const count = /(?<!\d)(\d+) rule\(s\)/.exec(output);
+	return count ? Number(count[1]) : undefined;
 }
 
 /** A candidate this old belongs to a refresh that died; nothing live is that slow. */

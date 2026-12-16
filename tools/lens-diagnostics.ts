@@ -178,6 +178,7 @@ import {
 	createLspDiagnosticsTool,
 	LSP_SEVERITY_FILTERS,
 	renderBatchOutcomeLines,
+	unknownSeverityRefusal,
 	mergeWithheld,
 	withheldCompileNote,
 	type BatchOutcomeDetail,
@@ -850,18 +851,8 @@ export function createLensDiagnosticsTool(
 			// answer EVERY unknown tier as a match. Refuse before any finding is
 			// rendered. The `source=lsp` route returns above and is guarded by
 			// `createLspDiagnosticsTool`'s own check.
-			if (!(LSP_SEVERITY_FILTERS as readonly string[]).includes(severity)) {
-				return {
-					content: [
-						{
-							type: "text" as const,
-							text: `Unknown severity "${severity}". Accepted tiers: ${LSP_SEVERITY_FILTERS.join(", ")}.`,
-						},
-					],
-					isError: true,
-					details: {},
-				};
-			}
+			const refused = unknownSeverityRefusal(severity);
+			if (refused) return refused;
 			const refreshRunners = params.refreshRunners;
 			const parsePositiveInt = (value: unknown): number | undefined =>
 				typeof value === "number" && Number.isFinite(value) && value > 0
@@ -891,9 +882,11 @@ export function createLensDiagnosticsTool(
 			// leaves the store and the commit gate before the all-clear reads it.
 			const sessionRuntime = getRuntime?.();
 			if (sessionRuntime) {
-				for (const retired of sessionRuntime.retireInlineBlockersChangedOnDisk({
-					sessionId: ctx.sessionManager?.getSessionId?.(),
-				})) {
+				for (const retired of sessionRuntime.blockers.retireInlineBlockersChangedOnDisk(
+					{
+						sessionId: ctx.sessionManager?.getSessionId?.(),
+					},
+				).retired) {
 					// The write that recorded the blocker persisted it in the
 					// project root's guard record (`turnStateCwd`), which this read's
 					// cwd need not be (PR #5948 review CR3).
@@ -944,7 +937,7 @@ export function createLensDiagnosticsTool(
 					undefined,
 					{ stalePaths: scopedStalePaths, host: ctx.host ?? "pi" },
 					undefined,
-					blockerRecordsFor(getRuntime?.(), {
+					blockerRecordsFor(getRuntime?.()?.blockers, {
 						host: ctx.host ?? "pi",
 						cwd,
 						sessionId: ctx.sessionManager?.getSessionId?.(),
@@ -2135,6 +2128,11 @@ const UNCONFIRMED_REASON_SENTENCE: Record<
 	primary_trust_mixed: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.eitherTrust})`,
 	primary_disabled: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabled})`,
 	primary_disabled_fallback: `no primary language server answered (${PRIMARY_UNAVAILABLE_CAUSE.disabledFallback})`,
+	// #6083: the touch completed, but the primary published no diagnostics
+	// for this file — a custom server with no pull provider that has not
+	// published yet. Not a timeout, and not a clean result.
+	primary_no_diagnostics:
+		"the primary language server has not published diagnostics for this file (a custom server with no pull provider publishes none yet, or it gives no diagnostics)",
 };
 
 // Short per-reason label used only when MORE than one reason is present, so
@@ -2156,6 +2154,7 @@ const UNCONFIRMED_REASON_COUNT_LABEL: Record<
 	primary_trust_mixed: "primary refused (project not trusted) or not started",
 	primary_disabled: "primary disabled in config",
 	primary_disabled_fallback: "primary disabled, fallback did not answer",
+	primary_no_diagnostics: "primary published no diagnostics",
 };
 
 /**
@@ -3276,7 +3275,7 @@ async function formatFullMode(
 				...(extracted.aborted ? ["aborted"] : []),
 			],
 		},
-		blockerRecordsFor(options.runtime, {
+		blockerRecordsFor(options.runtime?.blockers, {
 			host: options.host ?? "pi",
 			cwd,
 			sessionId: options.sessionId,
@@ -3831,16 +3830,16 @@ function uncheckedFilesLine(
  * stays held.
  */
 function blockerRecordsFor(
-	runtime:
+	blockers:
 		| Pick<
-				import("../clients/runtime-coordinator.js").RuntimeCoordinator,
+				import("../clients/blocker-ledger.js").BlockerLedger,
 				"getInlineBlockersSnapshot"
 		  >
 		| undefined,
 	args: { host: LensToolHost; cwd: string; sessionId: string | undefined },
 ): NonNullable<Parameters<typeof formatAllMode>[9]> {
 	const records = (
-		runtime?.getInlineBlockersSnapshot({ sessionId: args.sessionId }) ?? []
+		blockers?.getInlineBlockersSnapshot({ sessionId: args.sessionId }) ?? []
 	).flatMap((held) => {
 		const policy = applyInlineBlockerPolicy(held, args.cwd);
 		if (policy.body === undefined) return [];
@@ -3887,7 +3886,7 @@ async function formatAllMode(
 	},
 	/**
 	 * #5788 review F6: the commit gate's blocker records
-	 * (`RuntimeCoordinator.getInlineBlockersSnapshot`) and the host that words
+	 * (`BlockerLedger.getInlineBlockersSnapshot`) and the host that words
 	 * them. A scan can clear the session cache while a record still holds a
 	 * blocker, so the delivery gate withholds the all-clear over one.
 	 */

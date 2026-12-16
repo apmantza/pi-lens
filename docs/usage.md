@@ -222,7 +222,14 @@ honours the host's `packages[].skills` filters (for example `[]`,
 `!skills/<name>/SKILL.md`, or `-skills/<name>/SKILL.md`). Loading the extension
 file directly (`pi --extension ./index.js`) does not read that manifest and
 loads no pi-lens skills. To install from git, run
-`pi install git:github.com/apmantza/pi-lens`.
+`pi install git:github.com/apmantza/pi-lens`. A git install builds `dist/` on
+your machine, and is supported with npm, Bun and pnpm 10 and 11. pnpm 12 skips
+that build and still exits 0; pi then fails to load pi-lens with "pi-lens was
+installed without its build" (#6210). That error stops pi itself, not only pi-lens, at
+startup in `-p` and rpc modes, and in interactive mode once the project is
+trusted, until you reinstall with npm, run
+`npm run build:dist` in the clone, or remove the package (`pi -ne` starts
+without extensions).
 
 > **npm v12 users:** dependency lifecycle scripts (e.g. `@ast-grep/cli`'s
 > `postinstall`) now require explicit approval — if `npm install` warns about
@@ -233,6 +240,9 @@ loads no pi-lens skills. To install from git, run
 > (maintainers: see CONTRIBUTING.md "Lifecycle-script approvals"). Installing from a git source (`pi install
 > git:...` / `pi update --extension git:...`) may similarly prompt for
 > git-dependency approval; accept it to let the `prepare` build step run.
+> With Bun as pi's package manager, a git install reads pi-lens's own
+> `trustedDependencies`, which lists the same approved packages, so no
+> extra step is needed.
 
 #### Android and Termux fallback
 

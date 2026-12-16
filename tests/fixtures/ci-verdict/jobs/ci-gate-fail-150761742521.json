@@ -1,0 +1,52 @@
+{
+  "id": 150761742521,
+  "run_id": 49012787407,
+  "workflow_name": "CI",
+  "head_branch": "issue/5505-ci-gate",
+  "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49012787407",
+  "run_attempt": 1,
+  "node_id": "CR_kwDORt8rec8AAAAjGhmguQ",
+  "head_sha": "2cf76ea38ea96646e4c25e5c079e66b496fb8dbd",
+  "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/150761742521",
+  "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49012787407/job/150761742521",
+  "status": "completed",
+  "conclusion": "failure",
+  "created_at": "2026-12-12T19:12:09Z",
+  "started_at": "2026-12-12T19:12:10Z",
+  "completed_at": "2026-12-12T19:12:13Z",
+  "name": "CI gate",
+  "steps": [
+    {
+      "name": "Set up job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 1,
+      "started_at": "2026-12-12T19:12:11Z",
+      "completed_at": "2026-12-12T19:12:11Z"
+    },
+    {
+      "name": "Require passing checks",
+      "status": "completed",
+      "conclusion": "failure",
+      "number": 2,
+      "started_at": "2026-12-12T19:12:11Z",
+      "completed_at": "2026-12-12T19:12:11Z"
+    },
+    {
+      "name": "Complete job",
+      "status": "completed",
+      "conclusion": "success",
+      "number": 3,
+      "started_at": "2026-12-12T19:12:11Z",
+      "completed_at": "2026-12-12T19:12:11Z"
+    }
+  ],
+  "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/150761742521",
+  "labels": [
+    "ubuntu-latest"
+  ],
+  "runner_id": 1000410996,
+  "runner_name": "GitHub Actions 1000410996",
+  "runner_group_id": 0,
+  "runner_group_name": "GitHub Actions"
+}

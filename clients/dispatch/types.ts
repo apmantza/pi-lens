@@ -532,8 +532,11 @@ export interface RunnerDefinition {
 	 * copy of the bytes beside the file instead (`prepareSeedLaneRun`).
 	 */
 	lintsGivenContent?: true;
-	/** Execute the runner */
-	run(ctx: DispatchContext): Promise<RunnerResult>;
+	/**
+	 * Execute the runner. A `succeeded` answer is a {@link RunnerVerdict}, which
+	 * only this module's builders produce (#5258, #6205).
+	 */
+	run(ctx: DispatchContext): Promise<RunnerVerdict>;
 }
 
 /** Closed telemetry taxonomy for expected runner skips (#3968 added the two
@@ -687,12 +690,27 @@ export function isNotApplicableSkipReason(
 /**
  * #4130: why an invoked tool produced no result. The non-`ran` kinds of
  * `classifyRunOutcome` (`runners/utils/spawn-outcome.ts`), so a new outcome
- * kind fails to compile at `skipUnlessToolRan` until it is named here.
+ * kind fails to compile at `skipUnlessToolRan` until it is named here, and
+ * `report-unreadable` (#5258): the tool exited 0 and printed something that is
+ * no report of its own, which `finishParsedRun` refuses to read as clean.
  */
 export type RunnerSkipFault =
 	| "did-not-run"
 	| "rejected-invocation"
-	| "report-missing";
+	| "report-missing"
+	| "report-unreadable";
+
+/**
+ * The cause a notice states for a runner fault skip ({@link RunnerSkipFault}):
+ * the tool was invoked and broke, so the sentence names the break, never an
+ * install the user could perform.
+ */
+export const SKIP_FAULT_PHRASE: Record<RunnerSkipFault, string> = {
+	"did-not-run": "did not run",
+	"rejected-invocation": "rejected its invocation",
+	"report-missing": "wrote no report",
+	"report-unreadable": "wrote a report the runner could not read",
+};
 
 /** Runtime guard for untyped/plugin-provided runner results. */
 export function isRunnerSkipReason(value: unknown): value is RunnerSkipReason {
@@ -718,8 +736,8 @@ export function isRunnerClaimSource(
 
 export interface RunnerResult {
 	status: "succeeded" | "failed" | "skipped" | "deferred";
-	/** Diagnostics found */
-	diagnostics: Diagnostic[];
+	/** Diagnostics found. Read-only, so a verdict cannot be emptied in place. */
+	diagnostics: readonly Diagnostic[];
 	/** Output semantic for these diagnostics */
 	semantic: OutputSemantic;
 	/** Raw output string (if runner returns text instead of structured) */
@@ -795,7 +813,7 @@ export interface RunnerResult {
 	 * lane answered, the lane's copy stands for the run's finding on each line
 	 * the lane flagged, and the run's other findings deliver.
 	 */
-	coveredBy?: { runnerId: string; serverId?: string };
+	coveredBy?: RunnerLane;
 	/**
 	 * #4403: why no primary language server answered, when the runner knows:
 	 * the operator disabled it, it could not be started (or was still
@@ -830,6 +848,99 @@ export interface RunnerResult {
 }
 
 /**
+ * The brand a `succeeded` runner answer carries (#5258, #6205). An ES private
+ * name makes it nominal: an object literal lacks it, a spread copy drops it,
+ * and a direct `as` cast is refused (TS2352), so a runner cannot state a clean
+ * file by hand. Type-only: nothing exists at runtime.
+ */
+declare class OwnedVerdict {
+	// oxlint-disable-next-line no-unused-private-class-members -- a type-only brand: the private name is the nominal type, never read at runtime (#6205).
+	#owned: true;
+}
+
+/** A list that holds at least one finding. */
+export type NonEmptyDiagnostics = [Diagnostic, ...Diagnostic[]];
+
+/**
+ * Whether `list` holds an entry: the narrowing {@link findingsResult} and a
+ * report parser's answer need (#6205).
+ */
+export function hasEntries<T>(list: readonly T[]): list is [T, ...T[]] {
+	return list.length > 0;
+}
+
+/**
+ * What a runner answers the dispatcher (#5258, #6205). Every `failed`,
+ * `skipped` or `deferred` result is one as written. A `succeeded` one carries
+ * the {@link OwnedVerdict} brand, so it comes only from {@link findingsResult}
+ * (a non-empty list: never a clean file) or {@link cleanResult} (the one clean
+ * claim, whose callers the clean-exit census registers one by one). Its
+ * diagnostics are read-only, so a verdict with findings cannot be emptied in
+ * place. A `RunnerVerdict` is a `RunnerResult` to every consumer.
+ */
+export type RunnerVerdict =
+	| (RunnerResult & { status: "failed" | "skipped" | "deferred" })
+	| (Omit<RunnerResult, "status" | "diagnostics"> &
+			OwnedVerdict & {
+				readonly status: "succeeded";
+				readonly diagnostics: readonly Diagnostic[];
+			});
+
+/**
+ * A runner answer that is no clean file: `failed`, `skipped` or `deferred`
+ * (#5258). {@link faultResult}, {@link faultSkip} and {@link skipped} build one,
+ * and it is the only thing an in-process lane may hand `checkUnchecked`
+ * (`runners/utils/tool-failure.ts`), so "the check did not complete" can never
+ * be spelled as a `succeeded` verdict.
+ */
+export type UncheckedVerdict = RunnerResult & {
+	status: "failed" | "skipped" | "deferred";
+};
+
+/** The fields a verdict may carry beside its status, findings and semantic. */
+export type VerdictFields = Omit<
+	RunnerResult,
+	"status" | "diagnostics" | "semantic"
+>;
+
+/**
+ * `verdict` with `fields` added (an `inconclusive` mark, a coverage note). Its
+ * status, findings and semantic stay as they are, so this never turns a
+ * verdict into a clean one; a spread copy would drop the brand instead.
+ */
+export function withVerdictFields(
+	verdict: RunnerVerdict,
+	fields: VerdictFields,
+): RunnerVerdict {
+	// SAFETY: the copy restates the verdict's own status, findings and
+	// semantic over the added fields, so it claims nothing the verdict did not.
+	return {
+		...verdict,
+		...fields,
+		status: verdict.status,
+		diagnostics: verdict.diagnostics,
+		semantic: verdict.semantic,
+	} as unknown as RunnerVerdict;
+}
+
+/**
+ * The one clean answer: `succeeded`, no finding (#5258, #6205). Every call
+ * outside `finishParsedRun` is a registered row of
+ * `tests/clients/dispatch/clean-exit-census.test.ts` with the reason the
+ * runner may claim a clean file without reading a report through the owner.
+ */
+export function cleanResult(fields: VerdictFields = {}): RunnerVerdict {
+	// SAFETY: this is the brand's one clean mint; every caller is a registered
+	// census row, and the brand is type-only.
+	return {
+		...fields,
+		status: "succeeded",
+		diagnostics: [],
+		semantic: "none",
+	} as unknown as RunnerVerdict;
+}
+
+/**
  * The `failureKind` that says a `failed` run completed its check and its own
  * findings failed it — not a runner fault (#3781). `findingsResult` stamps it,
  * and {@link hasUsableResult} is the one reader of the coverage rule.
@@ -849,17 +960,22 @@ export const BLOCKING_DIAGNOSTICS_FAILURE_KIND = "blocking_diagnostics";
  * through here: its arm returns `failed` with its own kind, or with none.
  */
 export function findingsResult(
-	diagnostics: Diagnostic[],
+	diagnostics: NonEmptyDiagnostics,
 	verdict: Pick<RunnerResult, "status" | "semantic">,
-): RunnerResult {
+	fields: VerdictFields = {},
+): RunnerVerdict {
 	if (verdict.status === "failed") {
 		return {
+			...fields,
 			...verdict,
+			status: "failed",
 			diagnostics,
 			failureKind: BLOCKING_DIAGNOSTICS_FAILURE_KIND,
 		};
 	}
-	return { ...verdict, diagnostics };
+	// SAFETY: `diagnostics` is non-empty by its type, so this is a findings
+	// verdict, never the clean one, whatever `verdict.status` says.
+	return { ...fields, ...verdict, diagnostics } as unknown as RunnerVerdict;
 }
 
 /**
@@ -875,7 +991,7 @@ export function faultResult(
 	fault: { kind: string; failureMessage: string },
 	diagnostic: Pick<Diagnostic, "id" | "message" | "filePath" | "tool"> &
 		Partial<Pick<Diagnostic, "line" | "column" | "rule" | "fixable">>,
-): RunnerResult {
+): UncheckedVerdict {
 	return {
 		status: "failed",
 		diagnostics: [
@@ -897,7 +1013,7 @@ export function faultResult(
  * (#4130). An absent tool returns a bare skip instead: there is nothing to
  * blame, and nothing was invoked.
  */
-export function faultSkip(fault: RunnerSkipFault): RunnerResult {
+export function faultSkip(fault: RunnerSkipFault): UncheckedVerdict {
 	return {
 		status: "skipped",
 		diagnostics: [],
@@ -913,7 +1029,7 @@ export function faultSkip(fault: RunnerSkipFault): RunnerResult {
  * language tool is missing, timed out, or failed to run"
  * (`tests/clients/dispatch/bare-skip-census.test.ts` bounds those).
  */
-export function skipped(reason: RunnerSkipReason): RunnerResult {
+export function skipped(reason: RunnerSkipReason): UncheckedVerdict {
 	return {
 		status: "skipped",
 		diagnostics: [],
@@ -1043,7 +1159,7 @@ export function checkedWholeFile(
  * `inconclusiveSources`. A runner that skipped, broke, is still in flight or
  * answered for part of the file speaks for nothing, which is why this is the
  * evidence a retire of another file's row asks for
- * (`RuntimeCoordinator.retireForeignRows`). A run that failed on findings
+ * (`BlockerLedger.retireForeignRows`). A run that failed on findings
  * speaks only through the caller's own guard: the retire also needs the run to
  * hold no blocker of its own on the file (`stillReported` in
  * `publishInlineVerdict`), so mypy answering `b.py` while reporting `c.py`
@@ -1130,6 +1246,12 @@ export function verdictSourceIds(
  * pins both halves: that the constructor normalizes, and that no call site
  * re-normalizes.
  */
+/** A runner lane a covered skip defers to: the runner, and the server it names. */
+export interface RunnerLane {
+	runnerId: string;
+	serverId?: string;
+}
+
 export interface DispatchContext {
 	/** Root ownership selected by the shared analysis-root seam. */
 	readonly analysisRootMode?: AnalysisRootMode;
@@ -1218,6 +1340,15 @@ export interface DispatchContext {
 	 * (napi's Gate B).
 	 */
 	readonly recordedRunnerIds?: ReadonlySet<string>;
+	/**
+	 * #5410 (#6201 decision B): did `lane` answer this file earlier in the
+	 * runner's own group, in this dispatch? `runGroup` sets it from what ran;
+	 * nothing predicts. A runner that would defer to a primary server's lane
+	 * skips only on `true`, so a lane that was disabled, skipped, refused,
+	 * crashed or is still pending leaves the runner to run. Absent reads
+	 * `false`.
+	 */
+	readonly coveringLaneAnswered?: (lane: RunnerLane) => boolean;
 	/** Ordered per-file pipeline token used by widget reconciliation (#1198). */
 	readonly writeIndex?: number;
 	/**

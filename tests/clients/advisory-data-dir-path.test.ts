@@ -127,17 +127,17 @@ function makeProject(label: string, withLegacyDir: boolean): string {
 	return cwd;
 }
 
+const savedDataDir = process.env.PILENS_DATA_DIR;
+
+beforeEach(() => {
+	delete process.env.PILENS_DATA_DIR;
+});
+afterEach(() => {
+	if (savedDataDir === undefined) delete process.env.PILENS_DATA_DIR;
+	else process.env.PILENS_DATA_DIR = savedDataDir;
+});
+
 describe("#2521 turn-end advisories name the RESOLVED project-data path", () => {
-	const savedDataDir = process.env.PILENS_DATA_DIR;
-
-	beforeEach(() => {
-		delete process.env.PILENS_DATA_DIR;
-	});
-	afterEach(() => {
-		if (savedDataDir === undefined) delete process.env.PILENS_DATA_DIR;
-		else process.env.PILENS_DATA_DIR = savedDataDir;
-	});
-
 	// The reporter's exact scenario: a fresh project, no legacy directory, no
 	// PILENS_DATA_DIR. Pre-fix this said `.pi-lens/cache/...`, which does not
 	// exist under `cwd`.
@@ -302,12 +302,6 @@ describe("#2521 turn-end advisories name the RESOLVED project-data path", () => 
 });
 
 describe("#2521 displayProjectDataPath", () => {
-	const savedDataDir = process.env.PILENS_DATA_DIR;
-	afterEach(() => {
-		if (savedDataDir === undefined) delete process.env.PILENS_DATA_DIR;
-		else process.env.PILENS_DATA_DIR = savedDataDir;
-	});
-
 	// AGENTS.md's read-guard path-key invariant, applied to display: a Windows
 	// caller can hand this either separator form and must get one answer.
 	it("is separator-agnostic on its input (cross-form, #210 shape)", () => {

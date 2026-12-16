@@ -8,11 +8,15 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { faultSkip } from "../types.js";
 import { PRIORITY } from "../priorities.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 
 // zig rejects `--version`; the version subcommand is `zig version`. Using the
 // default probe would make this runner skip on every machine.
@@ -27,7 +31,7 @@ function parseZigOutput(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
-			/^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/,
+			/^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/, // NOSONAR S8786: one line of zig output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		);
 		if (!match) continue;
 
@@ -60,7 +64,7 @@ const zigCheckRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "zig-check");
 		if (!(await zig.isAvailableAsync(cwd))) {
 			return toolAbsentSkip(cwd, { checker: zig });
@@ -87,11 +91,13 @@ const zigCheckRunner: RunnerDefinition = {
 				// EXIT TABLE (Zig 0.13 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) => parseZigOutput(output, ctx.filePath, cwd),
+			(output) => entriesOnly(parseZigOutput(output, ctx.filePath, cwd)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "zig-check",
+			// #5258 known-good form: a compiler: exit 0 is "it compiled"; notes at exit 0 are free-form.
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

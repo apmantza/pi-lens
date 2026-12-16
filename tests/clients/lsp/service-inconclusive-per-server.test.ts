@@ -307,6 +307,7 @@ async function touchOnce(
 			| {
 					diags: Array<{ message: string }>;
 					confirmation?: string;
+					primaryAnswered?: boolean;
 					inconclusive?: boolean;
 					inconclusiveServerIds?: string[];
 					inconclusiveReason?: string;
@@ -668,6 +669,37 @@ describe("#1549 — per-server touch verdict", () => {
 	// Recurrence: #6073's class. The probe read the mode before its wait, so a
 	// custom server that registered its pull during the wait was latched as
 	// having no pull provider, and no later touch of the session waited for it.
+	// #6083: the touch itself carries the shared "did the primary answer?"
+	// verdict, so a consumer that never reads the unsupported ids (the
+	// mode=full sweep) cannot read an unpublished custom primary as clean.
+	it("says primaryAnswered:false for a custom primary that never publishes", async () => {
+		const service = await mountService({
+			primary: makeClient(100, [], {
+				serverId: "dexter",
+				customServer: true,
+			}),
+			aux: makeClient(100, [], { serverId: "opengrep" }),
+		});
+		const result = await touchOnce(service);
+		expect(result?.diagnosticsUnsupportedServerIds).toEqual(["dexter"]);
+		expect(result?.primaryAnswered).toBe(false);
+	});
+
+	it("says primaryAnswered:true for a primary that publishes clean", async () => {
+		const service = await mountService({
+			primary: makeClient(100, [], {
+				serverId: "ts-primary",
+				publishesWhenClean: true,
+			}),
+			aux: makeClient(100, [], {
+				serverId: "opengrep",
+				publishesWhenClean: true,
+			}),
+		});
+		const result = await touchOnce(service);
+		expect(result?.primaryAnswered).toBe(true);
+	});
+
 	it("does not latch a custom primary that registered a pull during first contact", async () => {
 		const primary = makeClient(100, [], {
 			serverId: "dexter",

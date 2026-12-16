@@ -585,6 +585,11 @@ const WRITE_SITES: Record<string, SiteRow> = {
 		cls: "no-write",
 		why: 'import("node:fs") type annotations',
 	},
+	"clients/probe-home-state.ts": {
+		sites: 2,
+		cls: "state",
+		why: "creates the redirected log directory and exclusively creates its own .gitignore, not project source (#6128)",
+	},
 	"clients/project-changes.ts": {
 		sites: 4,
 		cls: "state",
@@ -799,12 +804,21 @@ describe("the writer table", () => {
 		for (const route of WRITERS)
 			for (const recorder of route.recorders)
 				(byRecorder[recorder] ??= []).push(route.id);
-		// The routes still recorded apart from `recordMutationOutcome`: the
-		// classified chain's own recorder (`tool-result`, #5551's stay verdict)
-		// and the writers that record nothing. A fold that lands moves its
-		// routes into the first list.
+		// The routes each recorder reaches. `tool-result` lists the routes
+		// whose capture, handled mark, own-write stamp or deferral the
+		// classified chain still runs itself; `none`, the writers that record
+		// nothing. A fold that lands moves its routes into the first list.
 		expect(byRecorder).toEqual({
 			recordMutationOutcome: [
+				"host-write",
+				"host-edit",
+				"host-edit-partial",
+				"codemode-nested",
+				"bash-recognised",
+				"bash-mtime-preserving",
+				"bash-opaque",
+				"bash-script-credited",
+				"foreign-path-less",
 				"foreign-named",
 				"foreign-bridge",
 				"mcp-attached-tool",
@@ -816,6 +830,7 @@ describe("the writer table", () => {
 				"lens-diagnostic-mark",
 				"runner-format-autofix",
 				"agent-end-lsp-quickfix",
+				"runner-whole-package-fix",
 			],
 			"tool-result": [
 				"host-write",
@@ -828,12 +843,9 @@ describe("the writer table", () => {
 				"bash-script-credited",
 				"foreign-path-less",
 				"runner-format-autofix",
-			],
-			none: [
-				"fix-run-restore",
 				"runner-whole-package-fix",
-				"tsbuildinfo-cleanup",
 			],
+			none: ["fix-run-restore", "tsbuildinfo-cleanup"],
 		});
 		const unprobed = Object.fromEntries(
 			WRITER_CONSUMERS.map((consumer) => [
@@ -846,13 +858,14 @@ describe("the writer table", () => {
 		expect(unprobed).toEqual({
 			dispatch: 7,
 			"inline-stop": 3,
-			"change-log": 8,
+			"change-log": 7,
 			"commit-gate": 7,
 			"pre-edit-baseline": 13,
 			"fix-run-capture": 14,
 			"deferred-queue": 12,
 			"lsp-documents": 9,
-			"read-guard": 8,
+			"read-guard": 7,
+			"sweep-handled": 20,
 			"word-index": 23,
 		});
 	});

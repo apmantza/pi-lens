@@ -63,6 +63,8 @@ function job(stem: string, logOverride?: string): Job {
 const UNIT_FAIL = () => job("unit-tests-fail-101554674114");
 const LINT_INSTALL_FAIL = () => job("lint-install-fail-101496353689");
 const POST_MERGE = () => job("checkout-fail-post-merge-101528749222");
+// A `CI gate` that failed because two of its inputs did (PR #6123).
+const GATE_FAIL = () => job("ci-gate-fail-150761742521");
 const UNIT_FAIL_MERGE_BASE = "01442e987f8c2f88b68d08878027d7148b1b7038";
 
 function row(
@@ -108,16 +110,14 @@ interface World {
 	owner: string;
 	viewer: string | null;
 	master: string | null;
+	/** branch protection's contexts; the pre-cutover pair when absent. */
+	required?: string[];
 	prs: PrFixture[];
 	jobs: Job[];
 	logThrows?: boolean;
 	listThrows?: boolean;
 	listTransientFailures?: number;
 	prStateThrows?: boolean;
-	/** #3754: whether master has a merge queue (the GraphQL `mergeQueue{id}` read). */
-	mergeQueueEnabled?: boolean;
-	/** #3754: an unreadable queue read (`readMergeQueueState` returns null). */
-	graphqlThrows?: boolean;
 	/** closing issues per merged PR number, and each issue's state. */
 	closing?: Record<number, number[]>;
 	issueStates?: Record<number, string>;
@@ -158,17 +158,6 @@ function ghFor(w: World) {
 	) => {
 		w.calls.push(args.join(" "));
 		if (args[0] === "repo") return `${w.owner}/pi-lens`;
-		if (args[0] === "api" && args[1] === "graphql") {
-			if (w.graphqlThrows) throw new Error("HTTP 502: graphql unavailable");
-			return JSON.stringify({
-				data: {
-					repository: {
-						mergeQueue: w.mergeQueueEnabled ? { id: "MQ_test" } : null,
-						pullRequest: { isInMergeQueue: false, mergeQueueEntry: null },
-					},
-				},
-			});
-		}
 		if (args[0] === "run" && args[1] === "rerun") {
 			w.mutations.push(args.join(" "));
 			if (w.rerunThrows) throw new Error("HTTP 403: rerun refused");
@@ -254,7 +243,11 @@ function ghFor(w: World) {
 		const bySha = (sha: string) =>
 			w.prs.find((p) => (p.sha ?? shaOf(p.number)) === sha);
 		if (endpoint.endsWith("/branches/master/protection"))
-			throw new Error("HTTP 404: Not Found");
+			return JSON.stringify({
+				required_status_checks: {
+					contexts: w.required ?? ["Unit tests", "Lint & type-check"],
+				},
+			});
 		if (endpoint.endsWith("/branches/master")) {
 			if (w.master === null) throw new Error("HTTP 502");
 			return JSON.stringify({ commit: { sha: w.master } });
@@ -730,40 +723,7 @@ describe("run — rerun and update-branch remedies (#3700)", () => {
 		expect(out).toContain(
 			`hint: master moved since this failure's merge base (${UNIT_FAIL_MERGE_BASE.slice(0, 9)} -> bbbbbbbbb): gh run rerun replays the old merge commit and cannot pick up what master gained -- use gh pr update-branch 3688`,
 		);
-	});
-
-	// #3754 recurrence: the update-branch hint told the orchestrator to push to a
-	// PR that a merge queue tests on the latest master anyway; the push re-runs
-	// every check and ejects a queued PR.
-	it("withdraws the update-branch hint when master has a merge queue", async () => {
-		const unit = UNIT_FAIL();
-		const w = world({
-			prs: [{ number: 3688, checkRuns: [jobRow(unit), GREEN[1]] }],
-			jobs: [unit],
-			master: "b".repeat(40),
-			mergeQueueEnabled: true,
-		});
-		const { out } = await cli(["3688"], w);
-		expect(out).toContain(
-			`hint: master moved since this failure's merge base (${UNIT_FAIL_MERGE_BASE.slice(0, 9)} -> bbbbbbbbb): the merge queue tests the PR on the latest master, so do not update-branch 3688`,
-		);
-		expect(out).not.toContain("use gh pr update-branch 3688");
-	});
-
-	// #3754: the queue read is optional; an unreadable one (`?.enabled` on null)
-	// must keep the pre-queue update-branch hint instead of throwing the verdict
-	// into a transport error.
-	it("keeps the update-branch hint when the queue read is unreadable", async () => {
-		const unit = UNIT_FAIL();
-		const w = world({
-			prs: [{ number: 3688, checkRuns: [jobRow(unit), GREEN[1]] }],
-			jobs: [unit],
-			master: "b".repeat(40),
-			graphqlThrows: true,
-		});
-		const { exitCode, out } = await cli(["3688"], w);
-		expect(exitCode).toBe(EXIT_FAILURE);
-		expect(out).toContain("use gh pr update-branch 3688");
+		expect(w.calls.join("\n")).not.toContain("api graphql");
 	});
 
 	it("gives no update-branch hint when the merge base is still master's head", async () => {
@@ -995,6 +955,75 @@ describe("run — post-merge noise is not a failure (#3700)", () => {
 		});
 		const { exitCode } = await cli(["2623"], w);
 		expect(exitCode).toBe(EXIT_PENDING);
+	});
+
+	// Recurrence (#5505, CodeRabbit on #6123): the gate fails whenever an input
+	// does, so one post-merge checkout failure left a second red row behind, and
+	// the PR rollup repeats that red once the gate is the required check.
+	it.each([
+		["before the cutover", ["Unit tests", "Lint & type-check"]],
+		["after the cutover", ["CI gate"]],
+	])(
+		"excuses the CI gate that only noise turned red, %s",
+		async (_when, required) => {
+			const { j, rows } = noisy();
+			const gate = GATE_FAIL();
+			const w = world({
+				required,
+				prs: [
+					{ number: 2623, state: "MERGED", checkRuns: [...rows, jobRow(gate)] },
+				],
+				jobs: [j, gate],
+			});
+			const { exitCode, out, reason } = await cli(["2623"], w);
+			expect(reason).toContain("post-merge noise, not a failure");
+			expect(reason).toContain("CI gate");
+			expect(reason).toContain("Install test (macos-latest)");
+			expect(exitCode).toBe(EXIT_SUCCESS);
+			expect(out).toContain("Gating: 4 checks, 0 failing");
+		},
+	);
+
+	it("keeps the CI gate red when a real failure sits beside the noise", async () => {
+		const { j } = noisy();
+		const unit = UNIT_FAIL();
+		const gate = GATE_FAIL();
+		const w = world({
+			required: ["CI gate"],
+			prs: [
+				{
+					number: 2623,
+					state: "MERGED",
+					checkRuns: [jobRow(unit), GREEN[1], jobRow(j), jobRow(gate)],
+				},
+			],
+			jobs: [j, unit, gate],
+		});
+		const { exitCode, lines } = await cli(["2623"], w);
+		expect(exitCode).toBe(EXIT_FAILURE);
+		expect(lines).toContain(
+			"Gating: 4 checks, 2 failing: CI gate (failure), Unit tests (failure)",
+		);
+	});
+
+	it("keeps the CI gate red when the only noise is an advisory row, which never feeds it", async () => {
+		const { j } = noisy();
+		j.json.name = "Diff coverage (advisory)";
+		const gate = GATE_FAIL();
+		const w = world({
+			required: ["CI gate"],
+			prs: [
+				{
+					number: 2623,
+					state: "MERGED",
+					checkRuns: [...GREEN, jobRow(j), jobRow(gate)],
+				},
+			],
+			jobs: [j, gate],
+		});
+		const { exitCode, reason } = await cli(["2623"], w);
+		expect(exitCode).toBe(EXIT_FAILURE);
+		expect(reason).toContain("CI gate (failure)");
 	});
 });
 

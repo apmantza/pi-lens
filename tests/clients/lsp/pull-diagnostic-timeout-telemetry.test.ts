@@ -124,7 +124,7 @@ describe("#1713 pull-diagnostic timeout emits a latency.log record", () => {
 
 	it("carries hadPreviousResultId: true when a prior pull left a resultId", async () => {
 		const state = pullState();
-		state.pullResultIds.set(TEST_KEY, "prior-result-id");
+		state.evidence.pullResultIds.set(TEST_KEY, "prior-result-id");
 		installSendRequest(state, (method) =>
 			method !== "textDocument/diagnostic"
 				? Promise.resolve(undefined)

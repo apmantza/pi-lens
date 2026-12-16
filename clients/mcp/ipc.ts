@@ -405,6 +405,14 @@ export interface WarmDiagnosticsResponse {
 	 */
 	confirmation?: "confirmed" | "partial";
 	/**
+	 * #6083: the incumbent touch's shared primary-answer verdict
+	 * (`TouchFileResult.primaryAnswered`, read on the far side through
+	 * `touchPrimaryAnswered`). Absent from an incumbent built before the
+	 * field, whose reader falls back to `confirmation` above. An older
+	 * reader ignores it, so the schema version stays 1.
+	 */
+	primaryAnswered?: boolean;
+	/**
 	 * #1470/#1493: server ids the incumbent's touch carries no evidence for — every
 	 * auxiliary that never reported, whether the aux grace timer cut its push wait
 	 * off (#1470) or it stayed silent with no stored publication for this content

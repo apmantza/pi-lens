@@ -18,6 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { truncateForLedger } from "../../../clients/ledger-bounds.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
 
 const getServersForFileWithConfig = vi.fn();
 const createLSPClient = vi.fn();
@@ -72,12 +73,25 @@ function makeClient(
 	openDocuments: Set<string>,
 	behaviour: {
 		onOpen?: (filePath: string, content: string) => Promise<void> | void;
+		/** The client's project root, as a launched client carries it. */
+		root?: string;
+		/**
+		 * Report the landed payload and an idle queue, as a real client does, so
+		 * the service's skip gate decides instead of failing closed.
+		 */
+		reportsSent?: boolean;
 	} = {},
 	serverId = "typescript",
 ) {
 	const received: string[] = [];
+	const sent = new Map<string, { hash: string }>();
 	return {
 		received,
+		root: behaviour.root,
+		getSentContent: behaviour.reportsSent
+			? (filePath: string) => sent.get(path.resolve(filePath))
+			: undefined,
+		hasNotifyInFlight: behaviour.reportsSent ? () => false : undefined,
 		serverId,
 		isAlive: () => true,
 		shutdown: vi.fn(async () => {}),
@@ -99,6 +113,9 @@ function makeClient(
 				await behaviour.onOpen?.(filePath, content);
 				openDocuments.add(path.resolve(filePath));
 				received.push(content);
+				sent.set(path.resolve(filePath), {
+					hash: hashDiagnosticContent(content),
+				});
 			}),
 			change: vi.fn(async () => {}),
 			watchedFileChange: vi.fn(),
@@ -140,7 +157,7 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();
 		const openDocuments = new Set<string>();
-		const client = makeClient(openDocuments);
+		const client = makeClient(openDocuments, { root: dir });
 		getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
 		loadReverseDependencyIndexFromSnapshot.mockReturnValue(null);
 		getReverseDepsFromIndex.mockReturnValue([]);
@@ -1085,5 +1102,342 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 		const next = await service.sweepDocumentDrift({ force: true });
 		expect(next?.resynced).toBe(1);
 		expect(client.received).toHaveLength(before + 5);
+	});
+
+	// #4535 D5: the drift heartbeat publishes what it healed. Recurrence:
+	// `drift-heartbeat` was a declared origin and the consumer census marked the
+	// diagnostics cache `subscriber` for it, but no production code published
+	// it. The census checks registration against the row and the cell's own
+	// test published by hand, so a held document rewritten outside pi was
+	// healed on its server while every cached entry depending on it kept
+	// serving. The consumer below is the real diagnostics-cache clock.
+	describe("the drift heartbeat's disk-change publish (#4535 D5)", () => {
+		type Seen = { root: string; paths: unknown; kind: string };
+		const unsubscribe: Array<() => void> = [];
+
+		afterEach(() => {
+			for (const stop of unsubscribe.splice(0)) stop();
+		});
+
+		async function heartbeat() {
+			const session =
+				await import("../../../clients/lsp/workspace-diagnostics-session.js");
+			const disk = await import("../../../clients/disk-changes.js");
+			const ledger = await import("../../../clients/degradation-ledger.js");
+			session.resetWorkspaceDiagnosticsCacheSession();
+			ledger.resetDegradationLedger();
+			const seen: Seen[] = [];
+			unsubscribe.push(
+				disk.subscribeDiskChange(
+					"test-heartbeat-observer",
+					(change) => {
+						seen.push({
+							root: change.root,
+							paths: change.paths,
+							kind: change.kind,
+						});
+					},
+					["drift-heartbeat"],
+				),
+			);
+			/** When the cache last refused entries depending on `file` under `dir`. */
+			const refusedAt = () =>
+				session.workspaceFileCreatedAtFor(
+					() => false,
+					(root) => root === normalizeMapKey(dir),
+					(creation) => creation.path === normalizeMapKey(file),
+				);
+			return { seen, refusedAt, ledger };
+		}
+
+		it("refuses the diagnostics-cache entries depending on a held document rewritten outside pi", async () => {
+			const { service, client } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk();
+			expect(refusedAt()).toBe(0);
+			const before = Date.now();
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+
+			expect(pass?.resynced).toBe(1);
+			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			// Awaited inside the pass: a caller that awaits the sweep reads a
+			// cache that already refused the entry.
+			expect(refusedAt()).toBeGreaterThanOrEqual(before);
+			expect(seen).toEqual([
+				{
+					root: normalizeMapKey(dir),
+					paths: [normalizeMapKey(file)],
+					kind: "observed",
+				},
+			]);
+		});
+
+		it("publishes nothing for a touch that left the bytes as the server holds them", async () => {
+			const { service } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			const future = new Date(Date.now() + 5_000);
+			await fs.utimes(file, future, future);
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+
+			expect(pass?.unchanged).toBe(1);
+			expect(seen).toEqual([]);
+			expect(refusedAt()).toBe(0);
+		});
+
+		it("publishes nothing for a resync that never lands, however many passes retry it", async () => {
+			// Review r1 F1: a rewrite past the sync bound is never framed to the
+			// server, so the resync fails and the old record stays. Publishing on
+			// the read instead of the landing refused every dependent cache entry
+			// on each pass (3 passes, 3 publishes), though the server's view never
+			// changed.
+			const { service, client } = await primeService();
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk("export const x = 1;\n".repeat(5_001));
+
+			for (let pass = 0; pass < 3; pass++) {
+				const result = await service.sweepDocumentDrift({ force: true });
+				expect(result?.failed).toBe(1);
+			}
+
+			expect(client.received).toEqual([ORIGINAL]);
+			expect(seen).toHaveLength(0);
+			expect(refusedAt()).toBe(0);
+		});
+
+		/**
+		 * A service whose client reports its landed payload, holding `file` and
+		 * `peers` at ORIGINAL, so the real skip gate decides each touch.
+		 */
+		async function primeReportingService(peers: readonly string[]) {
+			const { LSPService } = await import("../../../clients/lsp/index.js");
+			const service = new LSPService();
+			const client = makeClient(new Set<string>(), {
+				root: dir,
+				reportsSent: true,
+			});
+			getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
+			createLSPClient.mockResolvedValue(client);
+			for (const target of [...peers, file]) {
+				await fs.writeFile(target, ORIGINAL, "utf-8");
+				await service.touchFile(target, ORIGINAL, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+			}
+			const touch = (target: string, content: string) =>
+				service.touchFile(target, content, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+			return { service, client, touch };
+		}
+
+		it("feeds the diagnostics cache and not the touch-skip clock, so no held file re-sends its same bytes", async () => {
+			// Review r2 C2.1 and r3 F1: the heal's record reached the root-wide
+			// #4320 clock in the skip gate, so after any heal every held file in
+			// the root (the healed one, and one with no import relation to it)
+			// re-sent identical bytes and cleared its client's answer. The heal
+			// already sent the new bytes to every holding server, so the clock
+			// leaves its record out; the cache still refuses dependents.
+			const peer = path.join(dir, "peer.ts");
+			const { service, client, touch } = await primeReportingService([peer]);
+			const { seen, refusedAt } = await heartbeat();
+			await bulkEditOnDisk();
+			await service.sweepDocumentDrift({ force: true });
+			expect(client.received).toEqual([ORIGINAL, ORIGINAL, BULK_EDITED]);
+			expect(seen).toHaveLength(1);
+
+			await touch(peer, ORIGINAL);
+			await touch(file, BULK_EDITED);
+
+			expect(client.received).toEqual([ORIGINAL, ORIGINAL, BULK_EDITED]);
+			expect(refusedAt()).toBeGreaterThan(0);
+			// New bytes still send.
+			await touch(file, SAME_LENGTH_EDIT);
+			expect(client.received).toEqual([
+				ORIGINAL,
+				ORIGINAL,
+				BULK_EDITED,
+				SAME_LENGTH_EDIT,
+			]);
+		});
+
+		it("re-sends neither file after one pass heals two", async () => {
+			const other = path.join(dir, "other.ts");
+			const { service, client, touch } = await primeReportingService([other]);
+			await heartbeat();
+			const future = new Date(Date.now() + 5_000);
+			for (const target of [file, other]) {
+				await fs.writeFile(target, BULK_EDITED, "utf-8");
+				await fs.utimes(target, future, future);
+			}
+
+			const pass = await service.sweepDocumentDrift({ force: true });
+			expect(pass?.resynced).toBe(2);
+			const healed = client.received.length;
+
+			await touch(file, BULK_EDITED);
+			await touch(other, BULK_EDITED);
+
+			expect(client.received).toHaveLength(healed);
+		});
+
+		it("keeps another origin's change to a file from being hidden by a later heal of that file", async () => {
+			// One record per path would let the heal's flag overwrite the
+			// out-of-band record for the same file, and the clock would lose a
+			// change the server was never sent: the peer would skip, unlike master.
+			const peer = path.join(dir, "peer.ts");
+			const { service, client, touch } = await primeReportingService([peer]);
+			await heartbeat();
+			const disk = await import("../../../clients/disk-changes.js");
+			const { ensureDiskChangeSubscribers } =
+				await import("../../../clients/disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			await disk.publishDiskChange({
+				root: dir,
+				origin: "out-of-band",
+				sources: ["declarations"],
+				paths: [file],
+			});
+			await bulkEditOnDisk();
+			const pass = await service.sweepDocumentDrift({ force: true });
+			expect(pass?.resynced).toBe(1);
+			const before = client.received.length;
+
+			await touch(peer, ORIGINAL);
+
+			expect(client.received).toHaveLength(before + 1);
+		});
+
+		it("still re-sends a held file's same bytes after another origin's change in its root (#4320, as on master)", async () => {
+			// The heal's exclusion is by origin: an out-of-band change was never
+			// sent to the server by pi-lens, so the clock still asks for a re-check.
+			const peer = path.join(dir, "peer.ts");
+			const { client, touch } = await primeReportingService([peer]);
+			await heartbeat();
+			const disk = await import("../../../clients/disk-changes.js");
+			const { ensureDiskChangeSubscribers } =
+				await import("../../../clients/disk-change-subscribers.js");
+			ensureDiskChangeSubscribers();
+			const declaration = path.join(dir, "types.d.ts");
+			await fs.writeFile(declaration, "export {};\n", "utf-8");
+			await disk.publishDiskChange({
+				root: dir,
+				origin: "out-of-band",
+				sources: ["declarations"],
+				paths: [declaration],
+			});
+			const before = client.received.length;
+
+			await touch(peer, ORIGINAL);
+
+			expect(client.received).toHaveLength(before + 1);
+		});
+
+		it("does not publish a target queued for resync", async () => {
+			// The queue's writers either published their change themselves (the
+			// HEAD look, the bash path) or are pi's own writes (the pipeline drain,
+			// the late formatter), so the heartbeat names none of them.
+			const { service, client } = await primeService();
+			const { seen } = await heartbeat();
+			const original = await fs.stat(file);
+			await fs.writeFile(file, SAME_LENGTH_EDIT, "utf-8");
+			await fs.utimes(file, original.atime, original.mtime);
+
+			await service.resyncGitChangedFiles([file]);
+
+			expect(client.received).toEqual([ORIGINAL, SAME_LENGTH_EDIT]);
+			expect(seen).toEqual([]);
+		});
+
+		it("publishes once for a pass two callers joined", async () => {
+			const { service } = await primeService();
+			const { seen } = await heartbeat();
+			await bulkEditOnDisk();
+
+			await Promise.all([
+				service.sweepDocumentDrift({ force: true }),
+				service.sweepDocumentDrift({ force: true }),
+			]);
+
+			expect(seen).toHaveLength(1);
+		});
+
+		it("publishes under the root of the client holding the document and no other", async () => {
+			// Two live clients, one per root. A root whose client never opened the
+			// document names no entry that depends on its bytes.
+			const otherDir = await fs.mkdtemp(
+				path.join(os.tmpdir(), "pi-lens-drift-b-"),
+			);
+			try {
+				const otherFile = path.join(otherDir, "other.ts");
+				await fs.writeFile(otherFile, ORIGINAL, "utf-8");
+				const { service, client } = await primeService();
+				const other = makeClient(new Set<string>(), { root: otherDir });
+				getServersForFileWithConfig.mockImplementation((filePath: string) => [
+					makeServer(filePath.startsWith(otherDir) ? otherDir : dir),
+				]);
+				createLSPClient.mockResolvedValue(other);
+				await service.touchFile(otherFile, ORIGINAL, {
+					diagnostics: "none",
+					clientScope: "primary",
+					source: "lsp_sync",
+				});
+				expect(other.received).toEqual([ORIGINAL]);
+				const { seen } = await heartbeat();
+				await bulkEditOnDisk();
+
+				await service.sweepDocumentDrift({ force: true });
+
+				expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+				expect(seen.map((change) => change.root)).toEqual([
+					normalizeMapKey(dir),
+				]);
+			} finally {
+				await fs.rm(otherDir, { recursive: true, force: true });
+			}
+		});
+
+		it("records one bounded row when the publish fails, and keeps the pass's own heal", async () => {
+			// A registry cell another build left under the same version but with
+			// another shape: adoptable, so registration and fan-out throw on it.
+			const singletons = await import("../../../clients/process-singletons.js");
+			const { service, client } = await primeService();
+			const { refusedAt, ledger } = await heartbeat();
+			singletons._seedProcessSingletonCellForTests("disk-changes.subscribers", {
+				schema: "pi-lens.process-singletons",
+				version: 1,
+				value: {},
+			});
+			try {
+				await bulkEditOnDisk();
+
+				const pass = await service.sweepDocumentDrift({ force: true });
+
+				expect(pass?.resynced).toBe(1);
+				expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+				expect(
+					ledger
+						.getDegradationSummary()
+						.filter(
+							(group) => group.kind === "disk-change-heartbeat-publish-failed",
+						),
+				).toHaveLength(1);
+				expect(refusedAt()).toBe(0);
+			} finally {
+				singletons._seedProcessSingletonCellForTests(
+					"disk-changes.subscribers",
+					{
+						schema: "pi-lens.process-singletons",
+						version: 1,
+						value: new Map(),
+					},
+				);
+			}
+		});
 	});
 });

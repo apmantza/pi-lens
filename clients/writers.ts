@@ -55,7 +55,9 @@ export const SHARED_WRITER_CONSUMERS = [
  * `noteAgentMutation` protects the write from a running whole-package fixer
  * (#3598). `deferred-queue`: the write queues the `agent_settled` autofix and
  * format pass (`deferMutation`, `deferFormat`); the queue takes only bytes the
- * route authored (#5551).
+ * route authored (#5551). `sweep-handled`: the write's handled mark
+ * (`noteMutationHandled`), so the next `agent_settled` sweep re-baselines its
+ * bytes instead of replaying them as drift no tool call explains (#2430).
  */
 export const AUTHORED_WRITER_CONSUMERS = [
 	"dispatch",
@@ -65,6 +67,7 @@ export const AUTHORED_WRITER_CONSUMERS = [
 	"pre-edit-baseline",
 	"fix-run-capture",
 	"deferred-queue",
+	"sweep-handled",
 ] as const;
 
 export const WRITER_CONSUMERS = [
@@ -82,11 +85,17 @@ export type WriterCell =
 
 /**
  * Where a route's post-write record runs. `recordMutationOutcome`
- * (`clients/mutation-bridge.ts`) is the one body; the direct LSP branch and
- * the agent_end drain (its `drain` writer) folded onto it in #5551.
- * `tool-result` is the classified chain's own recorder in `handleToolResult`:
- * its stamp, turn-state ranges and receipt range are inputs only that chain
- * computes, so it stays apart until the maintainer decides #5551's verdict.
+ * (`clients/mutation-bridge.ts`) is the one body; the direct LSP branch, the
+ * agent_end drain (its `drain` writer) and the in-band pipeline's side-effect
+ * files (its `pipeline` writer) folded onto it in #5551, and the classified
+ * chain's turn-state ranges and change-log row for its own call's write (its
+ * `tool-result` writer, one range per hunk) followed.
+ * `tool-result` is what that chain still records itself in
+ * `handleToolResult`, because only it has the timing or the inputs: the
+ * fix-run capture and the handled mark before its first await, its own-write
+ * stamp, and the deferral after its pipeline. The pipeline's row for the
+ * dispatched file stays there too: that file already holds the agent's
+ * ranges.
  */
 export type WriterRecorder = "recordMutationOutcome" | "tool-result" | "none";
 
@@ -154,6 +163,12 @@ const G6_PROBE =
 	"[skips noteAgentMutation for a direct LSP edit and reaches it through the bridge]";
 const G6_SKIP =
 	"the direct LSP branch passes recordMutationOutcome a no-op noteAgentMutation, as it never called it before #5551 (G6); reaching it needs the maintainer's buy-in";
+const HANDLED_CHAIN =
+	"settle: by reading, handleToolResult marks the file before its first await; seed the sweep, write, then settle";
+const HANDLED_SEAM =
+	"settle: by reading, recordMutationOutcome marks every file it records; seed the sweep, write, then settle";
+const PIPELINE_HANDLED_PROBE =
+	"[leaves a sibling the pipeline rewrote out of the next settled sweep's drift]";
 const DRAIN_NOT_AGENT =
 	"by design: pi-lens's own format or fix is not an agent mutation, so a fix run never restores the agent's bytes over it (#3598); the drain records as the `drain` writer, which skips the capture";
 
@@ -175,7 +190,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the named path",
 		authorship: "whole-file",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("write"),
 			"inline-stop": reaches("write"),
@@ -189,6 +204,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("write: didChange"),
 			"read-guard": reaches("write: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -201,7 +217,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the named path",
 		authorship: "range",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("edit"),
 			"inline-stop": reaches("edit"),
@@ -219,19 +235,20 @@ export const WRITERS: readonly WriterRoute[] = [
 				"an edit needs a read first, so the file is already covered and gains no authorship",
 			),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
 		id: "host-edit-partial",
 		anchor: {
 			file: "clients/runtime-tool-result.ts",
-			symbol: "recordProjectChange",
+			symbol: "recordToolResultWrite",
 		},
 		names: "one path",
 		writes: "the applied spans of the named path",
 		authorship: "range",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("partial-edit"),
 			"inline-stop": reaches("partial-edit: PARTIAL APPLY"),
@@ -245,6 +262,7 @@ export const WRITERS: readonly WriterRoute[] = [
 				"an edit needs a read first; the partial apply logs edit_partial_apply and credits no new authorship",
 			),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -257,7 +275,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "what the nested write or bash writes",
 		authorship: "whole-file",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("codemode-write"),
 			"inline-stop": reaches("codemode-write"),
@@ -269,6 +287,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("codemode-write: didChange"),
 			"read-guard": reaches("codemode-write: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -283,7 +302,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the paths the command parser recognises",
 		authorship: "whole-file",
 		attribution: "command-parse",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("bash-redirect, bash-sed, bash-git-checkout-path"),
 			"inline-stop": reaches("bash-sed: STOP in the bash result"),
@@ -297,6 +316,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("bash-sed: didChange and watched-files"),
 			"read-guard": reaches("bash-redirect: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -310,7 +330,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"the named destination or directory, with its old mtime kept (mv, cp -p, rsync -a, tar x)",
 		authorship: "whole-file",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches(
 				"[recovers a recognized mv overwrite when the destination keeps an old mtime (#5552)]",
@@ -336,6 +356,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"word-index": unprobed(
 				"settle: the audit saw the moved source still indexed (idx-bash-mv) before #5581; re-run after it",
 			),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -349,7 +370,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"whatever the script writes over a file that was dirty before the call, that another writer pi-lens recorded touched in its window, or after a failed call or a cut dirty set (#5616)",
 		authorship: "none",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("bash-opaque"),
 			"inline-stop": silent("bash-opaque", UNAUTHORED),
@@ -365,6 +386,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("bash-opaque: didChange and external resync"),
 			"read-guard": silent("bash-opaque: written=[]", UNAUTHORED),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -381,7 +403,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		// pi-lens's format and autofix leave the bytes alone (review F10).
 		authorship: "unknown",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("[credits a node script that creates a new file]"),
 			"inline-stop": reaches("[credits a node script that creates a new file]"),
@@ -403,6 +425,7 @@ export const WRITERS: readonly WriterRoute[] = [
 				"settle: the authorship sidecar after #5616's credited witness; the bytes stay UNKNOWN by design",
 			),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -415,7 +438,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "whatever the tool writes",
 		authorship: "none",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("foreign-blind"),
 			"inline-stop": silent("foreign-blind: result done", UNAUTHORED),
@@ -431,6 +454,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("foreign-blind: didChange"),
 			"read-guard": silent("foreign-blind: written=[]", UNAUTHORED),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_CHAIN),
 		},
 	},
 	{
@@ -457,6 +481,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("foreign-tool: didChange"),
 			"read-guard": reaches("foreign-tool: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -486,6 +511,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("foreign-bridge: didChange"),
 			"read-guard": reaches("foreign-bridge: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -532,6 +558,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("astgrep-apply: didChange and watched-files"),
 			"read-guard": reaches("astgrep-apply: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -555,6 +582,9 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("lsp-rename-apply: didChange on both"),
 			"read-guard": reaches("lsp-rename-apply: written=[a.ts,b.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": reaches(
+				"[reports ZERO drift for a DIRECT-path rename (runtime/cacheManager threaded), while still reporting the untouched control]",
+			),
 		},
 	},
 	{
@@ -578,6 +608,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			),
 			"read-guard": reaches("lsp-rename-file: written=[c.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -599,6 +630,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("lsp-executecommand: didChange"),
 			"read-guard": reaches("lsp-executecommand: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -639,6 +671,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"lsp-documents": reaches("mark-suppress: didChange"),
 			"read-guard": reaches("mark-suppress: written=[a.ts]"),
 			"word-index": unprobed(WORD_INDEX_UNPROBED),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -673,6 +706,7 @@ export const WRITERS: readonly WriterRoute[] = [
 				"the pass rewrites a file the agent's write already seeded",
 			),
 			"deferred-queue": na("a format or autofix pass queues no further pass"),
+			"sweep-handled": unprobed(HANDLED_SEAM),
 		},
 	},
 	{
@@ -726,12 +760,21 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "every file the fixer rewrites in the package",
 		authorship: "none",
 		attribution: "none",
-		recorders: ["none"],
+		// In band, the dispatched file's row is the classified chain's and the
+		// other files record as the `pipeline` writer; at agent_end, the drain's.
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			...unread("settle: #5310's census of write-capable runners"),
 			"fix-run-capture": na(
 				"the fixer is the run the capture protects agent bytes from",
 			),
+			"change-log": reaches(
+				"[records the sibling's change-log row and its whole-file turn-state range]",
+			),
+			"read-guard": reaches(
+				"[keeps a native edit and the sibling its pipeline rewrote editable with their mtimes long past (#3520 no-drop)]",
+			),
+			"sweep-handled": reaches(PIPELINE_HANDLED_PROBE),
 		},
 	},
 	{
@@ -758,6 +801,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"deferred-queue": na(
 				"a deleted build-info file has nothing to format or fix",
 			),
+			"sweep-handled": na("a deleted build-info file has no bytes to replay"),
 		},
 	},
 ];

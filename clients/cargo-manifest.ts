@@ -46,7 +46,7 @@ import { readFile } from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { logExtension } from "./extension-log.js";
-import { stripBom } from "./host-edit-normalize.js";
+import { normalizeToLF, stripBom } from "./host-edit-normalize.js";
 import {
 	findNearestMarkerRoot,
 	realpathOrResolve,
@@ -87,16 +87,20 @@ function stripTomlLineComment(line: string): string {
 }
 
 /**
- * Normalize CRLF to LF and strip `#`-to-EOL comments line by line. Every
- * regex-based reader below runs on the result.
+ * Normalize CRLF and a lone CR to LF (`normalizeToLF`, the one owner) and
+ * strip `#`-to-EOL comments line by line. Every regex-based reader below runs
+ * on the result.
  *
- * The CRLF→LF pass is DEFENSIVE, not the fix for a real match failure —
- * review round 2, F2 originally claimed a CRLF manifest's `\r` broke the
+ * The CRLF→LF pass is DEFENSIVE for a CRLF manifest, not the fix for a real
+ * match failure — review round 2, F2 originally claimed a CRLF manifest's `\r` broke the
  * heading/terminator `$` anchor; it does not, because ECMAScript's
  * multiline `$`/`^` treat a bare `\r` as a line terminator on its own (same
- * as `\n`), so the `adv-e-crlf` fixture passes this suite even with this
- * `.replace(/\r\n/g, "\n")` call removed (review round 3, F2 — verified by
- * mutation: dropping the line left all tests green). It stays as
+ * as `\n`), so the `adv-e-crlf` fixture passes this suite even with the
+ * CRLF half of the fold removed (review round 3, F2 — verified by
+ * mutation: dropping the line left all tests green). The lone-CR half is
+ * load-bearing: the per-line comment strip below splits on `\n`, so a
+ * `# comment` before a lone CR would otherwise swallow the lines after it
+ * (#6167). It stays as
  * belt-and-braces normalization — a single LF-only code path for every
  * downstream regex is simpler to reason about than "also correct on `\r\n`
  * by an ECMAScript technicality" — and because `.split("\n")` below would
@@ -121,8 +125,7 @@ function stripTomlLineComment(line: string): string {
  * 2, F4).
  */
 export function normalizeToml(content: string): string {
-	return stripBom(content)
-		.text.replace(/\r\n/g, "\n")
+	return normalizeToLF(stripBom(content).text)
 		.split("\n")
 		.map(stripTomlLineComment)
 		.join("\n");
@@ -339,8 +342,9 @@ export function readCargoDependencyNames(content: string): string[] {
 	// `normalizeToml` pass (quote-aware). A second, non-quote-aware
 	// `line.split("#", 1)[0]` re-strip here was redundant AND could wrongly
 	// truncate a line whose value legitimately contains a `#` inside a quoted
-	// string — deleted (review round 3, F4).
-	for (const rawLine of section.split(/\r?\n/)) {
+	// string — deleted (review round 3, F4). It is LF-folded too, so the split
+	// needs no CR arm.
+	for (const rawLine of section.split("\n")) {
 		const line = rawLine.trim();
 		const match = line.match(/^([A-Za-z0-9_-]+)\s*=/);
 		if (match) names.push(match[1]);

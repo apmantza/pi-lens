@@ -5,6 +5,7 @@ import type { RunnerGroup } from "../../../../clients/dispatch/types.js";
 import { plantGateConfig } from "../../../support/gate-config-fixtures.js";
 import { makeRunnerCtx } from "../../../support/runner-ctx.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { asRunner } from "../../../support/runner-double.js";
 
 const safeSpawnAsync = vi.fn();
 
@@ -148,15 +149,17 @@ describe("eslint runner", () => {
 			const registry = new RunnerRegistry();
 			registry.register({ ...eslintRunner, priority: 1 });
 			for (const id of ["oxlint", "biome-check-json"]) {
-				registry.register({
-					id,
-					appliesTo: ["jsts"],
-					priority: id === "oxlint" ? 2 : 3,
-					async run() {
-						downstreamRuns++;
-						return { status: "succeeded", diagnostics: [], semantic: "none" };
-					},
-				});
+				registry.register(
+					asRunner({
+						id,
+						appliesTo: ["jsts"],
+						priority: id === "oxlint" ? 2 : 3,
+						async run() {
+							downstreamRuns++;
+							return { status: "succeeded", diagnostics: [], semantic: "none" };
+						},
+					}),
+				);
 			}
 
 			const groups: RunnerGroup[] = [
@@ -224,22 +227,35 @@ describe("eslint runner", () => {
 		}
 	});
 
-	it("does not parse stderr noise on a healthy exit-0 run (#1954 review P3)", async () => {
+	// #1954 review P3: stderr feeds the parser only when a FAILING run's stdout
+	// went missing. #6205 F27: the first version of this test printed `[]` on
+	// stdout, so it could not tell the stdout-only selector from
+	// `stdout || stderr` (the mutation survived). Here stderr holds a VALID
+	// eslint report with a finding for the file: read, it would become that
+	// finding; unread, blank stdout at exit 0 is no report (#6205 F11).
+	it("never reads stderr as the report of a healthy exit-0 run (#1954 review P3)", async () => {
 		const env = setupTestEnvironment("pi-lens-eslint-stderr-gating-");
 		try {
 			const filePath = path.join(env.tmpDir, "sample.ts");
 			fs.writeFileSync(filePath, "export const ok = 1;\n");
-
-			// Exit 0 with empty stdout and deprecation-style chatter on stderr.
-			// The old `stdout || stderr` fallback would feed that prose to the
-			// JSON parser and fabricate a parse-error finding on a clean save;
-			// stderr only feeds the parser when a FAILING run's stdout went
-			// missing. Pins clients/dispatch/runners/eslint.ts:157-160.
 			safeSpawnAsync.mockResolvedValue({
 				error: null,
 				status: 0,
 				stdout: "",
-				stderr: "Warning: You are using an unsupported version of Node.js\n",
+				stderr: JSON.stringify([
+					{
+						filePath,
+						messages: [
+							{
+								ruleId: "no-unused-vars",
+								severity: 2,
+								message: "'ok' is assigned a value but never used.",
+								line: 1,
+								column: 14,
+							},
+						],
+					},
+				]),
 			});
 
 			const runner = (
@@ -247,9 +263,35 @@ describe("eslint runner", () => {
 			).default;
 			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
 
-			expect(result.status).toBe("succeeded");
-			expect(result.semantic).toBe("none");
+			expect(result.status).toBe("skipped");
+			expect(result.skipFault).toBe("report-unreadable");
 			expect(result.diagnostics).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// #6205 F28: a JSON string is valid JSON and no eslint results array; it
+	// iterated as no file and read clean.
+	it("reads a JSON string on stdout at exit 0 as no report", async () => {
+		const env = setupTestEnvironment("pi-lens-eslint-json-string-");
+		try {
+			const filePath = path.join(env.tmpDir, "sample.ts");
+			fs.writeFileSync(filePath, "export const ok = 1;\n");
+			safeSpawnAsync.mockResolvedValue({
+				error: null,
+				status: 0,
+				stdout: '""',
+				stderr: "",
+			});
+
+			const runner = (
+				await import("../../../../clients/dispatch/runners/eslint.js")
+			).default;
+			const result = await runner.run(createCtx(filePath, env.tmpDir) as never);
+
+			expect(result.status).toBe("skipped");
+			expect(result.skipFault).toBe("report-unreadable");
 		} finally {
 			env.cleanup();
 		}

@@ -40,6 +40,7 @@ import { createLspDiagnosticsTool } from "../../../tools/lsp-diagnostics.js";
 import { useConfigPath } from "../../support/global-config.js";
 import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
 import { removeTempDirSync } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const setConfigPath = useConfigPath();
 
@@ -66,14 +67,14 @@ function finding(filePath: string, rule = "no-eval"): Diagnostic {
 }
 
 function runnerReporting(diagnostics: Diagnostic[]): RunnerDefinition {
-	return {
+	return asRunner({
 		id: "ast-grep",
 		appliesTo: ["jsts"],
 		priority: 10,
 		async run() {
 			return { status: "succeeded", diagnostics, semantic: "warning" };
 		},
-	};
+	});
 }
 
 /** Dispatch one file the way the pipeline does: `projectRoot` = the repo. */

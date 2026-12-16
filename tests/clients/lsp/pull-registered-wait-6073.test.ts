@@ -92,9 +92,12 @@ function unregister(state: LSPClientState, id = "pull"): void {
 /** What the publish handler does with a publish past its quiet window. */
 function publish(state: LSPClientState): void {
 	const key = normalizeMapKey(FILE);
-	state.pushDiagnostics.set(key, [FINDING as never]);
-	state.pushDiagnosticTimestamps.set(key, Date.now());
-	state.diagnosticsVersionsByPath.set(key, ++state.diagnosticsVersion);
+	state.evidence.pushDiagnostics.set(key, [FINDING as never]);
+	state.evidence.pushDiagnosticTimestamps.set(key, Date.now());
+	state.evidence.diagnosticsVersionsByPath.set(
+		key,
+		++state.evidence.diagnosticsVersion,
+	);
 	state.diagnosticEmitter.emit("diagnostics", key);
 }
 
@@ -366,6 +369,35 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		expect(seen).toEqual({ outcome: "answered", atMs: 50 });
 	});
 
+	// #6114: a real timer can wake just before the hold ends. The owner's
+	// 5 ms floor admits a retry at 245 ms and refuses one at 246 ms.
+	it.each([245, 246])(
+		"uses the usable retry floor after a %i ms hold (#6114)",
+		async (interval) => {
+			vi.stubEnv("PI_LENS_LSP_PULL_RETRY_INTERVAL_MS", String(interval));
+			vi.resetModules();
+			const fresh = await import("../../../clients/lsp/client.js");
+			const ledger = await import("../../../clients/degradation-ledger.js");
+			const { state, pulls } = pullingState((n) =>
+				n === 1 ? clean() : found(),
+			);
+			register(state);
+			const seen = track(fresh.clientWaitForDiagnostics(state, FILE, BUDGET));
+			await vi.advanceTimersByTimeAsync(BUDGET);
+
+			expect(pulls).toHaveLength(interval === 245 ? 2 : 1);
+			expect(seen).toEqual({
+				outcome: "answered",
+				atMs: interval === 245 ? 245 : 250,
+			});
+			expect(
+				ledger
+					.getDegradationSummary()
+					.find((row) => row.kind === "lsp-pull-skipped-budget-exhausted"),
+			).toBeUndefined();
+		},
+	);
+
 	it("a dropped answer takes no stored finding with it", async () => {
 		const { state } = pullingState((n, token) =>
 			n === 1 ? clean() : held(n, token),
@@ -378,7 +410,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		await vi.advanceTimersByTimeAsync(BUDGET * 2);
 
 		expect(seen.outcome).toBeDefined();
-		expect(state.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([FINDING]);
+		expect(state.evidence.pushDiagnostics.get(normalizeMapKey(FILE))).toEqual([
+			FINDING,
+		]);
 	});
 
 	// Recurrence (review r3, F7): nothing is stored after a failed pull, and the
@@ -417,7 +451,9 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 		);
 
 		const known = [normalizeMapKey(FILE)];
-		expect([...state.documentPullDiagnosticTimestamps.keys()]).toEqual(known);
+		expect([...state.evidence.documentPullDiagnosticTimestamps.keys()]).toEqual(
+			known,
+		);
 	});
 
 	it("the pull after a dropped answer keeps the ambient abort captured at the start", async () => {

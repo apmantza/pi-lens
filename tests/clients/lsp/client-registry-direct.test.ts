@@ -1580,7 +1580,7 @@ describe("ClientRegistry skip records and cooldown expiry (#4449)", () => {
 	it("skips a command that is temporarily unavailable, and says which", async () => {
 		const f = ensureFixture("zz");
 		(f.info as { availabilityKey?: string }).availabilityKey = "zz-lsp-bin";
-		_markDirectLspCommandUnavailableForTests("zz-lsp-bin");
+		_markDirectLspCommandUnavailableForTests("zz-lsp-bin", f.root);
 		await expect(f.ensure()).resolves.toBeUndefined();
 		expect(f.spawn).not.toHaveBeenCalled();
 		expect(latencyRecords("lsp_client_skipped_unavailable_command")).toEqual([

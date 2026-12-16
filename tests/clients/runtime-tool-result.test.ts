@@ -18,6 +18,11 @@ import {
 	vi,
 } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	type CascadeWrite,
+	noteCascadeWrite,
+	settleCascadePendingAfterWrite,
+} from "../../clients/cascade-format.js";
 import { evaluateGitGuard } from "../../clients/git-guard.js";
 import {
 	AgentBehaviorClient,
@@ -58,7 +63,13 @@ import {
 	getGlobalPiLensDir,
 	getProjectDataDir,
 	getProjectIgnoreMatcher,
+	isRecordableProjectPath,
 } from "../../clients/file-utils.js";
+import {
+	_setObservedTimeBoundsForTests,
+	resetObservedMutationNet,
+	runObservedSettledSweep,
+} from "../../clients/observed-mutation.js";
 import {
 	normalizeFilePath,
 	normalizeMapKey,
@@ -4397,7 +4408,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 						tmpDir,
 					);
 
-					if (suppress) runtime.applyInlineBlockerPolicyVerdicts([filePath]);
+					if (suppress)
+						runtime.blockers.applyInlineBlockerPolicyVerdicts([filePath]);
 					// The fix: no blocker left, but no whole-file verdict either (a
 					// server went unconfirmed), so `fileVerdictComplete` is absent.
 					await write(filePath, {
@@ -4819,8 +4831,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6257,8 +6271,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 				setTelemetryIdentity: () => {},
 				updateGitGuardStatus: () => {},
 				appendCascadeResult: () => {},
-				recordInlineBlockers: () => {},
-				clearInlineBlockers: () => {},
+				blockers: {
+					recordInlineBlockers: () => {},
+					clearInlineBlockers: () => {},
+				},
 				// #3506 r1 F8: the handler's session capture; this runtime never resets.
 				captureSessionGeneration: () => ({
 					guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6347,8 +6363,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6421,8 +6439,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6492,8 +6512,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6583,8 +6605,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6670,8 +6694,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6809,8 +6835,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -6892,8 +6920,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -7096,8 +7126,10 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					setTelemetryIdentity: () => {},
 					updateGitGuardStatus: () => {},
 					appendCascadeResult: () => {},
-					recordInlineBlockers: () => {},
-					clearInlineBlockers: () => {},
+					blockers: {
+						recordInlineBlockers: () => {},
+						clearInlineBlockers: () => {},
+					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
@@ -7335,7 +7367,7 @@ describe("#3246 inline blocker provenance", () => {
 				// biome-ignore lint/suspicious/noExplicitAny: partial dep surface.
 			} as any);
 
-			const record = runtime.getInlineBlockersSnapshot()[0];
+			const record = runtime.blockers.getInlineBlockersSnapshot()[0];
 			expect(record?.summary).toContain("eval() is banned");
 			expect(record?.diagnostics).toEqual([blocker]);
 		} finally {
@@ -8731,6 +8763,192 @@ describe("the read-guard refresh tells the edited file by identity (#2556)", () 
 				const lowerDrive = real.slice(0, 1).toLowerCase() + real.slice(1);
 				const stamped = await editWithChangedFile(real, lowerDrive, env.tmpDir);
 				expect(stamped.map(([stampedPath]) => stampedPath)).toEqual([]);
+			} finally {
+				env.cleanup();
+			}
+		},
+	);
+});
+
+/**
+ * #5551: a file pi-lens's in-band pipeline rewrote as a side effect of an
+ * agent's write records through the one writer recorder
+ * (`recordMutationOutcome`, the `pipeline` writer), so it reaches every
+ * consumer that recorder reaches.
+ *
+ * Recurrence this prevents: the classified chain's own side-effect loop took
+ * the change-log row and the turn-state range by hand and skipped the handled
+ * mark (`noteMutationHandled`). The next `agent_settled` sweep then read
+ * pi-lens's own autofix of the sibling as drift no tool call explains and
+ * replayed it through the bridge as `settled-sweep`.
+ *
+ * Driven through `handleToolResult` with a real `RuntimeCoordinator` and
+ * `CacheManager`, then the real `runObservedSettledSweep` as `index.ts` wires
+ * it. The pipeline is this file's one double: a real whole-package fixer
+ * needs a toolchain. Each sweep carries a control file an outside writer
+ * changed in the same window, so a sweep that reports nothing is not
+ * mistaken for the fix.
+ */
+interface PipelineFixture {
+	root: string;
+	main: string;
+	sibling: string;
+	control: string;
+	runtime: RuntimeCoordinator;
+	cacheManager: CacheManager;
+}
+
+function pipelineFixture(root: string): PipelineFixture {
+	const runtime = new RuntimeCoordinator();
+	runtime.projectRoot = root;
+	return {
+		root,
+		main: createTempFile(root, "src/main.rs", "mod helper;\n"),
+		sibling: createTempFile(root, "src/helper.rs", "pub fn h() {}\n"),
+		control: createTempFile(root, "src/control.rs", "pub fn c() {}\n"),
+		runtime,
+		cacheManager: new CacheManager(false),
+	};
+}
+
+/**
+ * One settle's sweep over the sibling and the control, as index.ts runs it.
+ *
+ * It asserts the pass reached both files. The sweep parks at a 200 ms wall
+ * budget and reports a parked pass as `drifted: []`, which a loaded Windows
+ * runner hit between the two stats: the control's drift went unseen and the
+ * positive arm failed with `expected [] to include ...` (#5813). A parked
+ * pass now fails here, by name, and the describe widens the budget.
+ */
+async function sweepSiblingAndControl(
+	f: PipelineFixture,
+	turnIndex: number,
+): Promise<string[]> {
+	const result = await runObservedSettledSweep({
+		turnIndex,
+		getTrackedPaths: () => [f.sibling, f.control],
+		record: () => true,
+		isRecordable: (candidate) => isRecordableProjectPath(candidate, f.root),
+	});
+	expect(result.reason).toBeUndefined();
+	expect(result.scanned).toBe(2);
+	return result.drifted;
+}
+
+/**
+ * The agent writes main.rs; the pipeline's fixer rewrites helper.rs too.
+ * `beforeFix` runs inside the pipeline, before that rewrite.
+ */
+async function writeWithSiblingFix(
+	f: PipelineFixture,
+	beforeFix?: () => void,
+): Promise<void> {
+	const { runPipeline } = await import("../../clients/pipeline.js");
+	vi.mocked(runPipeline).mockImplementationOnce((async () => {
+		beforeFix?.();
+		fs.writeFileSync(f.sibling, "pub fn h() -> u32 { 1 }\n");
+		return {
+			output: "",
+			hasBlockers: false,
+			isError: false,
+			fileModified: false,
+			checkedClean: false,
+			changedFiles: [f.sibling],
+		};
+	}) as never);
+	await handleToolResult({
+		event: {
+			toolName: "write",
+			input: { path: f.main, content: "mod helper;\n" },
+			content: [{ type: "text", text: "wrote" }],
+		},
+		getFlag: () => false,
+		dbg: () => {},
+		runtime: f.runtime,
+		cacheManager: f.cacheManager,
+		resetLSPService: () => {},
+		readGuard: f.runtime.readGuard,
+		agentBehaviorRecord: () => [],
+		formatBehaviorWarnings: () => "",
+	} as never);
+	expect(vi.mocked(runPipeline)).toHaveBeenCalled();
+}
+
+describe("#5551: the in-band pipeline's side-effect writes record as the pipeline writer", () => {
+	beforeEach(() => {
+		// RECURRENCE GUARDED: #5813 (the sweep's 200 ms budget parked the pass on a
+		// loaded Windows runner). These cases assert WHAT the sweep saw, not how
+		// fast the machine is.
+		_setObservedTimeBoundsForTests({ captureMs: 30_000 });
+		resetObservedMutationNet();
+	});
+
+	afterEach(() => {
+		_setObservedTimeBoundsForTests({});
+	});
+
+	it("leaves a sibling the pipeline rewrote out of the next settled sweep's drift", async () => {
+		const env = setupTestEnvironment("pi-lens-5551-pipeline-handled-");
+		try {
+			const f = pipelineFixture(env.tmpDir);
+			expect(await sweepSiblingAndControl(f, 1)).toEqual([]);
+			await writeWithSiblingFix(f);
+			fs.writeFileSync(f.control, "pub fn c() -> u32 { 2 }\n");
+			const drifted = await sweepSiblingAndControl(f, 2);
+			// The sweep keys each drift by normalizeMapKey(path.resolve(file)).
+			// Compare through that key: on win32 a host spelling never matches, so
+			// the negative arm would pass without testing anything (the Windows
+			// unit job of #6198 r1). The positive arm proves the key matches.
+			expect(drifted).toContain(normalizeMapKey(path.resolve(f.control)));
+			expect(drifted).not.toContain(normalizeMapKey(path.resolve(f.sibling)));
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("records the sibling's change-log row and its whole-file turn-state range", async () => {
+		const env = setupTestEnvironment("pi-lens-5551-pipeline-records-");
+		try {
+			const f = pipelineFixture(env.tmpDir);
+			await writeWithSiblingFix(f);
+			const rows = readChangesSince(f.root, 0).map((row) => [
+				path.basename(row.filePath),
+				row.source,
+			]);
+			expect(rows).toContainEqual(["helper.rs", "autofix"]);
+			const files = f.cacheManager.readTurnState(f.root).files;
+			const sibling = Object.entries(files).find(
+				([file]) => path.basename(file) === "helper.rs",
+			)?.[1];
+			expect(sibling?.modifiedRanges).toEqual([{ start: 1, end: 2 }]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// The guard on the sibling loop's cascade note: master's `if (!resultLive)
+	// continue` (#3596) became a record that always runs plus this guard in
+	// #5551. Without the guard a replaced session's late pipeline re-bumps the
+	// sibling's latest write, so the claim the new session took on that file
+	// can no longer answer (the #5812 F2 latch). A live pipeline's sibling
+	// write is a later write and detaches the claim, so both arms are pinned.
+	it.each([
+		{ replaced: true, answerable: true },
+		{ replaced: false, answerable: false },
+	])(
+		"a pipeline sibling write with replaced=$replaced leaves the claim answerable=$answerable",
+		async ({ replaced, answerable }) => {
+			const env = setupTestEnvironment("pi-lens-5551-pipeline-claim-");
+			try {
+				const f = pipelineFixture(env.tmpDir);
+				const seen: { claim?: CascadeWrite } = {};
+				await writeWithSiblingFix(f, () => {
+					if (replaced) f.runtime.resetForSession();
+					seen.claim = noteCascadeWrite(f.sibling, []);
+				});
+				expect(seen.claim).toBeDefined();
+				seen.claim?.answer(["lsp"]);
+				expect(settleCascadePendingAfterWrite(f.sibling, 1)).toBe(answerable);
 			} finally {
 				env.cleanup();
 			}

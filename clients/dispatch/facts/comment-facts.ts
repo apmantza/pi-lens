@@ -9,8 +9,9 @@ export interface CommentSummary {
 
 export const commentFactProvider: FactProvider = {
 	id: "fact.file.comments",
-	provides: ["file.comments"],
+	provides: ["file.comments", "file.commentFactsCoverage"],
 	requires: ["file.content"],
+	coverage: "file.commentFactsCoverage",
 	appliesTo(ctx) {
 		return isTypeScriptFile(ctx.filePath);
 	},
@@ -34,6 +35,7 @@ export const commentFactProvider: FactProvider = {
 				});
 				return { "file.comments": comments };
 			},
+			"file.commentFactsCoverage",
 		);
 	},
 };

@@ -104,7 +104,7 @@ describe.each([false, true])(
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
 					expect(
-						h.runtime.retireInlineBlockerOnConfirmedClean(
+						h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 							file,
 							h.runtime.nextWriteOrderToken(),
 							["lsp"],
@@ -710,7 +710,7 @@ describe.each([false, true])(
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
 					expect(
-						h.runtime.retireInlineBlockerOnConfirmedClean(
+						h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 							file,
 							h.runtime.nextWriteOrderToken(),
 							["lsp"],
@@ -823,7 +823,7 @@ describe.each([false, true])(
 					const file = h.write("src/value.ts", "export const value = 1;\n");
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
-					h.runtime.retireInlineBlockerOnConfirmedClean(
+					h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 						file,
 						h.runtime.nextWriteOrderToken(),
 						["lsp"],
@@ -1178,7 +1178,7 @@ describe.each([false, true])(
 					const file = h.write("src/value.ts", "export const value = 1;\n");
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
-					h.runtime.retireInlineBlockerOnConfirmedClean(
+					h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 						file,
 						h.runtime.nextWriteOrderToken(),
 						["lsp"],
@@ -1236,7 +1236,7 @@ describe.each([false, true])(
 					h.runtime.beginTurn();
 					const edited = h.edit("src/e.ts", "export const e = 1;\n");
 					h.blocker("src/v.ts", "L1: type mismatch");
-					h.runtime.retireInlineBlockerOnConfirmedClean(
+					h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 						resolved,
 						h.runtime.nextWriteOrderToken(),
 						["lsp"],
@@ -2279,7 +2279,7 @@ describe.each([false, true])(
 					const file = h.write("src/value.ts", "export const value = 1;\n");
 					h.runtime.beginTurn();
 					h.blocker("src/value.ts", "L1: type mismatch");
-					h.runtime.retireInlineBlockerOnConfirmedClean(
+					h.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 						file,
 						h.runtime.nextWriteOrderToken(),
 						["lsp"],

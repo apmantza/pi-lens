@@ -5,14 +5,6 @@ on:
     branches: [master]
   pull_request:
     branches: [master]
-  # #3754: the merge queue tests each queued PR merged onto the latest master
-  # in a `gh-readonly-queue/master/pr-N-<sha>` ref and waits for the required
-  # checks to report on THAT commit. Every workflow that produces a required
-  # check must therefore also run on `merge_group`, or the queue waits forever
-  # (tests/config/merge-queue-workflows.test.ts pins the list). PR-only jobs
-  # carry `if: github.event_name == 'pull_request'` and are skipped there.
-  merge_group:
-    types: [checks_requested]
   # #5062: a PR a workflow opens with GITHUB_TOKEN starts no `pull_request` run.
   # The opening job dispatches this workflow on the bot branch instead; the run
   # reports the same required check names on the branch head and takes the
@@ -20,7 +12,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # #5420: one transient registry 5xx must not red npm ci or npx; npm's default
@@ -44,17 +36,12 @@ jobs:
   # every other event keeps formal=true. Every doubt (unreadable or empty file
   # list, API cap) resolves to the full suite too.
   #
-  # `TLA+ models` is a REQUIRED check and never skips at job level: a job `if:`
-  # that evaluates false reports `skipped`, which GitHub counts as passing, but
-  # ci-verdict demands a literal `success` on a
-  # required row (#2618). The aggregate `tla-models` therefore always starts and
-  # reports. The four `tla-shards` MATRIX jobs are not required rows, so they
+  # `TLA+ models` always reports to CI gate. The four `tla-shards` jobs
   # skip at job level when `formal` is proven 'false' (#5082): a skipped job
   # takes no runner, where the step-level skip they used before held one of the
-  # 20 concurrent slots for each of four jobs on 72 of 73 pull requests. The
-  # name of this job ends in `(advisory)`: it reports, never gates.
+  # 20 concurrent slots for each of four jobs on 72 of 73 pull requests.
   changes:
-    name: Changed files (advisory)
+    name: Changed files
     runs-on: ubuntu-latest
     # A sparse checkout, one API read and a script: 10 min is the repo's floor
     # (refs #3123).
@@ -64,6 +51,7 @@ jobs:
       pull-requests: read
     outputs:
       formal: ${{ steps.classify.outputs.formal }}
+      hotpath: ${{ steps.classify.outputs.hotpath }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -81,9 +69,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT_NAME: ${{ github.event_name }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          # #3878: a master push model-checks only a model or tooling change
-          # (full TLC otherwise runs nightly). The range needs the history that
-          # fetch-depth: 0 above fetches; an unreadable range keeps formal=true.
+          # An unreadable range keeps both formal and hotpath true.
           BEFORE: ${{ github.event.before }}
           AFTER: ${{ github.sha }}
         run: node scripts/ci-changed-files.mjs --event "$EVENT_NAME" --repo "$GITHUB_REPOSITORY" --pr "$PR_NUMBER" --before "$BEFORE" --after "$AFTER"
@@ -96,11 +82,43 @@ jobs:
   # which still runs the full changelog-entries.test.ts as part of the suite.
   changelog-fragment-fastfail:
     name: Changelog fragment (fast-fail)
-    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     # refs #3123: bounds a hang against GitHub's 360-min default. This job runs
     # on pull_request so --branch master matched no runs; measured max over 6
     # successful runs regardless of branch: 10s; timeout = floor of 10 min.
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: No pull request diff to validate
+        if: github.event_name != 'pull_request'
+        run: echo 'Changelog fragments need a pull request base and head.'
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: github.event_name == 'pull_request'
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - name: Fetch the PR base for the fragment-diff check
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+
+      - name: Fetch the PR head for the fragment-diff check
+        if: github.event_name == 'pull_request'
+        run: git fetch --no-tags origin "${{ github.event.pull_request.head.sha }}"
+
+      # Compare the PR head with the event base. The merge ref also contains
+      # master commits made after a stale PR base; diffing it would count those
+      # master-only fragments as additions by this PR (#4033).
+      - name: Validate changelog fragments
+        if: github.event_name == 'pull_request'
+        run: node scripts/check-changelog-fragments.mjs --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+
+  # Keep both linters reporting when one fails (#5002).
+  actionlint-markdownlint:
+    name: actionlint & markdownlint
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: read
@@ -110,25 +128,193 @@ jobs:
           ref: ${{ github.ref }}
           persist-credentials: false
 
-      - name: Fetch the PR base for the fragment-diff check
-        run: git fetch --no-tags origin "${{ github.event.pull_request.base.sha }}"
+      - name: Download and verify actionlint v1.7.12 (linux_amd64)
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: actionlint
+          version: v1.7.12
+          url: https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          sha256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+          path: ${{ runner.temp }}/actionlint_1.7.12_linux_amd64.tar.gz
 
-      - name: Fetch the PR head for the fragment-diff check
-        run: git fetch --no-tags origin "${{ github.event.pull_request.head.sha }}"
+      - name: Unpack actionlint v1.7.12
+        if: ${{ !cancelled() }}
+        run: |
+          set -eu
+          tar -xzf "$RUNNER_TEMP/actionlint_1.7.12_linux_amd64.tar.gz" actionlint
 
-      # Compare the PR head with the event base. The merge ref also contains
-      # master commits made after a stale PR base; diffing it would count those
-      # master-only fragments as additions by this PR (#4033).
-      - name: Validate changelog fragments
-        run: node scripts/check-changelog-fragments.mjs --base "${{ github.event.pull_request.base.sha }}" --head "${{ github.event.pull_request.head.sha }}"
+      - name: Lint workflows
+        if: ${{ !cancelled() }}
+        run: ./actionlint -color
 
-  # #3918: TLC over formal/*/*.cfg runs as parallel `--shard i/N` jobs, N being
-  # the matrix length (`strategy.job-total`, so the count has ONE source). The
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: ${{ !cancelled() }}
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Install markdownlint-cli2 (no npx, no lifecycle scripts)
+        if: ${{ !cancelled() }}
+        run: npm install --no-save --no-audit --no-fund --ignore-scripts markdownlint-cli2@0.23.2
+
+      - name: Lint markdown
+        if: ${{ !cancelled() }}
+        run: ./node_modules/.bin/markdownlint-cli2
+
+  oxfmt:
+    name: oxfmt format check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Install oxfmt (version pinned by the devDependency)
+        run: |
+          set -eu
+          version=$(node -p "require('./package.json').devDependencies.oxfmt")
+          npm install --no-save --no-audit --no-fund --ignore-scripts "oxfmt@${version}"
+
+      - name: Check formatting
+        run: npm run fmt:check
+
+  knip:
+    name: knip
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Install knip (version pinned by the devDependency)
+        run: |
+          set -eu
+          version=$(node -p "require('./package.json').devDependencies.knip")
+          npm install --no-save --no-audit --no-fund --ignore-scripts "knip@${version}"
+
+      - name: Run knip
+        run: node scripts/run-knip.mjs
+
+  latency:
+    name: Hot-path latency
+    needs: changes
+    runs-on: ubuntu-latest
+    # The sampler's own budget is ten minutes (#4363).
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: No hot-path files changed
+        if: needs.changes.outputs.hotpath == 'false'
+        run: |
+          line="no hot-path files changed: nothing to time, passing"
+          echo "$line"
+          echo "$line" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        if: needs.changes.outputs.hotpath != 'false'
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: needs.changes.outputs.hotpath != 'false'
+        with:
+          package-manager-cache: true
+          node-version: "22"
+
+      - name: Install dependencies
+        if: needs.changes.outputs.hotpath != 'false'
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Build head
+        if: needs.changes.outputs.hotpath != 'false'
+        run: npm run build
+
+      # The merge ref's first parent is the base branch tip.
+      - name: Build base
+        if: needs.changes.outputs.hotpath != 'false'
+        run: |
+          set -eu
+          base_sha=$(git rev-parse HEAD^1)
+          echo "base $base_sha, head $(git rev-parse HEAD)"
+          git worktree add --detach "$RUNNER_TEMP/base" "$base_sha"
+          ln -s "$PWD/node_modules" "$RUNNER_TEMP/base/node_modules"
+          cd "$RUNNER_TEMP/base"
+          npm run build
+
+      - name: Time the hot paths on base and head
+        if: needs.changes.outputs.hotpath != 'false'
+        run: |
+          node scripts/check-hot-path-latency.mjs \
+            --base "$RUNNER_TEMP/base" --head "$PWD" --runs 15 \
+            --scratch "$RUNNER_TEMP/hot-path-scratch" \
+            --json "$RUNNER_TEMP/hot-path-latency.json"
+
+  # The shard aggregates own teardown-race decisions. A failed dependency must not skip this job.
+  ci-gate:
+    name: CI gate
+    if: always()
+    needs:
+      - changes
+      - changelog-fragment-fastfail
+      - actionlint-markdownlint
+      - oxfmt
+      - knip
+      - latency
+      - lint-and-typecheck
+      - unit-tests
+      - unit-tests-windows
+      - prod-install-build
+      - install-test
+      - tla-models
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    env:
+      PASSED: >-
+        ${{ needs.changes.result == 'success' &&
+            needs.changelog-fragment-fastfail.result == 'success' &&
+            needs.actionlint-markdownlint.result == 'success' &&
+            needs.oxfmt.result == 'success' &&
+            needs.knip.result == 'success' &&
+            needs.latency.result == 'success' &&
+            needs.lint-and-typecheck.result == 'success' &&
+            needs.unit-tests.result == 'success' &&
+            needs.unit-tests-windows.result == 'success' &&
+            needs.prod-install-build.result == 'success' &&
+            needs.install-test.result == 'success' &&
+            (needs.tla-models.result == 'success' ||
+             (needs.tla-models.result == 'skipped' && needs.changes.outputs.formal == 'false')) }}
+    steps:
+      - name: Require passing checks
+        run: test "$PASSED" = true
+
+  # #3918: TLC over formal/*/*.cfg runs as parallel `--shard i/N` jobs.
+  # Each shard checks its denominator against the matrix length. The
   # single job reached its 12-minute cap at 514 configs (master 623 s; PR heads
   # cancelled at 736 s, 881 s and 12m15s), because the population outgrew the
   # estimate this comment used to carry. The job id `tla-models` and the check
-  # name `TLA+ models` stay with the aggregate below (the ruleset requires that
-  # name); the shard jobs are `tla-shards`.
+  # name `TLA+ models` stay with the aggregate below; the shard jobs are `tla-shards`.
   # Measured per-shard WALL time on master run 39380875926 (attempt 1):
   # 268 s, 349 s, 494 s and 726 s -- the round-robin split was unbalanced by
   # ~2.7x and shard 4 owned the tail. That shard hit the 12-minute cap TWICE,
@@ -154,7 +340,8 @@ jobs:
   # first CI run on this change observes it (a ci.yml or checker edit is a
   # `formal` trigger).
   tla-shards:
-    name: TLA+ models (shard ${{ matrix.shard }}/${{ strategy.job-total }})
+    # GitHub appends the axis value on a run but prints the raw name on skip.
+    name: TLA+ checks
     needs: changes
     # #3801 (verify r2 V1): failed classification must not skip the model
     # shards. Empty `formal` output runs every config; only a proven 'false'
@@ -168,7 +355,7 @@ jobs:
       # then names its own mismatched models.
       fail-fast: false
       matrix:
-        shard: [1, 2, 3, 4]
+        shard: [shard 1/4, shard 2/4, shard 3/4, shard 4/4]
     # refs #3572, #3517: each shard runs its configs through the CPU-sized
     # concurrency pool in scripts/check-tla-models.mjs, one TLC worker per
     # config (deterministic first violation).
@@ -225,12 +412,15 @@ jobs:
       # The runner image ships a JDK on PATH; the checker reads the jar and
       # verifies its sha256 before running it.
       - name: Model-check formal/ against each config's expected verdict
+        env:
+          SHARD: ${{ matrix.shard }}
         run: |
           java -version
-          node scripts/check-tla-models.mjs --shard ${{ matrix.shard }}/${{ strategy.job-total }}
+          test "${SHARD##*/}" = "${{ strategy.job-total }}"
+          node scripts/check-tla-models.mjs --shard "${SHARD#shard }"
 
-  # #3918: the ONE check-run named exactly `TLA+ models`, the name branch
-  # protection requires. A job whose `needs` failed is SKIPPED by default, and
+  # #3918: `TLA+ models` judges the shards for CI gate.
+  # A job whose `needs` failed is SKIPPED by default, and
   # GitHub counts a skipped required check as passing, so `if: always()` is
   # what makes a red shard red here instead of green-by-skip.
   #
@@ -285,7 +475,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           GITHUB_RUN_ID: ${{ github.run_id }}
-          SHARD_JOB_PATTERN: '^TLA\+ models \(shard [0-9]+/[0-9]+\)$'
+          SHARD_JOB_PATTERN: '^TLA\+ checks \(shard [0-9]+/[0-9]+\)$'
           SHARD_CHECK_STEP: "Model-check formal/ against each config's expected verdict"
         run: |
           echo "TLA+ models shard jobs (tla-shards): ${SHARDS_RESULT}"
@@ -510,10 +700,12 @@ jobs:
   # #5854: runs red-first verification and diff-scoped mutation over every pull
   # request (scripts/prove-diff.mjs). Advisory at first: not in branch
   # protection, named "(advisory)" (ci-verdict reads the suffix), and
-  # continue-on-error so PRs with legitimate non-failing reverts (refactors,
-  # test-only PRs, or tests importing new symbols) stay visible without gating
-  # merges. The tree is GitHub's merge of the head into the base tip, so HEAD^1
-  # is the diff base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
+  # continue-on-error so a red stays visible without gating merges. Red-first
+  # is judged only for a bug fix (#6254): the script reads the PR's title, body
+  # and closing-issue labels (the event payload, then the API, so it needs the
+  # read scopes and token below) and prints `not judged` for any other PR. The
+  # tree is GitHub's merge of the head into the base tip, so HEAD^1 is the diff
+  # base. Budget: MUTATION_BUDGET_MINUTES (60) + prove-diff's
   # MUTATE_SLACK_MINUTES (15) = 75 min driver backstop; step cap 85 min leaves
   # 10 min for the revert and HEAD builds/tests, and job cap 90 min stays 30 min
   # above MUTATION_BUDGET_MINUTES (at least 20 min, pinned in
@@ -526,6 +718,11 @@ jobs:
     timeout-minutes: 90
     permissions:
       contents: read
+      # #6254: the PR's live body and the labels of the issues it closes, as
+      # the `PR body (advisory)` job reads them (pr-metadata.yml). An unreadable
+      # PR is judged, never skipped.
+      issues: read
+      pull-requests: read
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -549,6 +746,9 @@ jobs:
         env:
           # The interleaving kit's waitFor budget scales by this (#4437).
           PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          # #6254: read-only, for the PR metadata. The script drops it before
+          # it runs any of the PR's own code.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           export PATH="$GITHUB_WORKSPACE/node_modules/.bin:$PATH"
           node scripts/prove-diff.mjs --base HEAD^1
@@ -557,7 +757,7 @@ jobs:
   # matrix length (`strategy.job-total`, so the count has ONE source). This job
   # id stays `test` (the matrix-shard aggregate `needs:` it, and a matrix
   # job's `needs.test.result` is success only when EVERY shard
-  # succeeded). The check-run the ruleset requires is the `unit-tests`
+  # succeeded). CI gate requires the `unit-tests`
   # aggregate below, named exactly `Unit tests`.
   #
   # Why five, and why balanced (#3771, #3801): vitest's own `--shard` assigns
@@ -914,8 +1114,7 @@ jobs:
           free -m
           exit 0
 
-  # #3753: the ONE check-run named exactly `Unit tests`, the name the ruleset
-  # requires and every tool (ci-verdict) keys on. A job
+  # #3753: CI gate and ci-verdict read the `Unit tests` aggregate. A job
   # whose `needs` failed is SKIPPED by default, and GitHub
   # counts a skipped required check as passing, so `if: always()` is what
   # makes a red shard red here instead of green-by-skip.
@@ -976,7 +1175,7 @@ jobs:
   # runs the real `win32` gates, and advisory reds were waved through (#4566
   # r14's `.cmd` branch, #4551). It therefore starts on every event like the
   # Unit shards, and it is not named `(advisory)` any more, so
-  # ci-verdict gates it, and branch protection requires it.
+  # both CI gate and ci-verdict check its result.
   unit-tests-windows:
     name: Unit tests Windows
     runs-on: windows-latest
@@ -1128,6 +1327,14 @@ jobs:
         run: |
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
           npx -y "npm@${npm_pin}" install --omit=dev --strict-allow-scripts --no-audit --no-fund
+          # The root prepare must not rewrite tracked source (moved here from the
+          # clean-clone step, which now runs pi's own npm arguments, #6193).
+          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
+            echo "ERROR: npm install --omit=dev changed tracked source files"
+            git status --short --untracked-files=no
+            git diff
+            exit 1
+          fi
 
       - name: Build dist from source under --omit=dev (the prepare path)
         run: npm run build:dist
@@ -1174,48 +1381,32 @@ jobs:
           echo "Production --omit=dev build + load OK"
 
       # The faithful reproduction of `pi install git:github.com/apmantza/pi-lens`
-      # (#437): pi CLONES the repo and runs `npm install --omit=dev` in a PRISTINE
-      # tree (no pre-existing node_modules / dev artifacts), which runs the WHOLE
-      # `prepare` — build:dist (npx-resolved tsc, since typescript is a devDep and
-      # global tsc was removed above) AND the grammar download. This catches the
-      # from-source install class end-to-end, the way a real user hits it.
-      - name: Simulate `pi install git:…` (clean clone + --omit=dev)
-        run: |
-          set -e
-          rm -rf "$RUNNER_TEMP/gh-install"
-          git clone --quiet . "$RUNNER_TEMP/gh-install"
-          cd "$RUNNER_TEMP/gh-install"
+      # (#437, #6193): pi CLONES the repo and runs npm with its own git-install
+      # arguments in a PRISTINE tree, which runs the WHOLE `prepare` (build:dist
+      # with an npx-resolved tsc, since global tsc was removed above, and the
+      # grammar download). scripts/git-install-smoke.mjs does exactly that under
+      # the pinned npm and ends in pi itself loading the clone
+      # (scripts/rpc-load-check.mjs), the same verdict install-smoke's
+      # `git-install` cells give for Bun and pnpm.
+      - name: Install pi and the pinned npm for the git-install cell
+        run: | # zizmor: ignore[adhoc-packages]
+          set -euo pipefail
           npm_pin="$(node -p "require('./package.json').packageManager.replace(/^npm@/, '')")"
-          npx -y "npm@${npm_pin}" install --omit=dev --strict-allow-scripts --no-audit --no-fund
-          if [[ -n "$(git status --porcelain --untracked-files=no)" ]]; then
-            echo "ERROR: npm install --omit=dev changed tracked source files"
-            git status --short --untracked-files=no
-            git diff
-            exit 1
-          fi
-          test -f dist/index.js || \
-            (echo "ERROR: dist/index.js not built from a clean clone under --omit=dev" && exit 1)
-          # #1926: the clean clone is the shape real users get. Assert pi's
-          # host-provided packages were not vendored into it.
-          node scripts/check-prod-install-shape.mjs
-          # Then supply them, as pi does, so the load check can still see a
-          # genuinely missing dep instead of stopping at the first host package.
-          SUPPLY=scripts/supply-host-provided-deps.mjs
-          HOST_PKGS=()
-          while IFS= read -r pkg; do
-            [ -n "$pkg" ] && HOST_PKGS+=("$pkg")
-          done < <(node "$SUPPLY" --install-args)
-          echo "Supplying: ${HOST_PKGS[*]}"
-          npm install --no-save --no-audit --no-fund "${HOST_PKGS[@]}"
-          ALLOW=$(node scripts/supply-host-provided-deps.mjs --allow-pattern)
-          node dist/index.js 2>&1 | tee /tmp/gh-load.txt || true
-          if grep -q "ERR_MODULE_NOT_FOUND\|Cannot find module" /tmp/gh-load.txt \
-             && ! grep -Eq "$ALLOW" /tmp/gh-load.txt; then
-            echo "FAILED: missing runtime module from a clean GitHub-style install"
-            cat /tmp/gh-load.txt
-            exit 1
-          fi
-          echo "GitHub-style install (clean clone + --omit=dev) OK"
+          pi_pin="$(node -p "require('./package-lock.json').packages['node_modules/@earendil-works/pi-coding-agent'].version")"
+          npm install --prefix "$RUNNER_TEMP/tools" --no-audit --no-fund "npm@${npm_pin}" "@earendil-works/pi-coding-agent@${pi_pin}"
+
+      - name: Git install under npm (pi's arguments; every outcome must pass)
+        shell: bash
+        run: |
+          set -euxo pipefail
+          mkdir -p "$RUNNER_TEMP/git-install"
+          # The pinned npm first on PATH for this step only: pi runs `npm`.
+          PATH="$RUNNER_TEMP/tools/node_modules/.bin:$PATH" node scripts/git-install-smoke.mjs --pm npm --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"
+
+      # #1926: the clean clone is the shape real users get. pi's host-provided
+      # packages must not be vendored into it.
+      - name: Verify the git install vendored no host-provided package (#1926)
+        run: node scripts/check-prod-install-shape.mjs "$RUNNER_TEMP/git-install/pi-lens"
 
       # #2700 (refs #2587): #2587's manifest entry escaped four releases
       # because nothing inspected the published tarball. `npm pack` runs the
@@ -1233,7 +1424,7 @@ jobs:
 
       # publint is a devDependency, but this job installed --omit=dev above
       # (the shape under test), so it is fetched here as a single pinned
-      # binary -- same pattern as lint.yml's oxfmt job: version read from the
+      # binary -- same pattern as the oxfmt job: version read from the
       # devDependency pin (single source of truth), --no-save keeps it off
       # package.json/package-lock.json, --ignore-scripts blocks lifecycle
       # script execution (SonarCloud S6505, the #1923 posture).
@@ -1280,17 +1471,16 @@ jobs:
     # tests. Every required check on this workflow still runs to completion.
     #
     # #5112: ALWAYS REPORTS, INSTALLS ONLY WHEN IT CAN CATCH SOMETHING. The three
-    # legs are required contexts (`Install test (ubuntu-latest|windows-latest|
+    # legs feed CI gate (`Install test (ubuntu-latest|windows-latest|
     # macos-latest)`) and cost 10,875 runner minutes in 30 days for 0 real
     # catches (#3995 slice A). On a pull request the first step asks
     # scripts/ci-changed-files.mjs whether the diff touches INSTALL_PATHS
     # (manifests, install and postinstall scripts, the scripts this job runs,
     # `bin/`, the install workflows). When it does not, every step after it is
     # skipped and the leg passes in seconds with the line "no install files
-    # changed". The job is never skipped at job level: a skipped job reports
-    # `skipped`, and ci-verdict demands a literal `success` on a required row
-    # (#2618), the way hot-path-latency.yml reports. A master push, the merge
-    # queue and a dispatch run every step: the script
+    # changed". CI gate requires a literal `success` (#2618).
+    # A master push and a dispatch
+    # run every step: the script
     # reads any non-pull_request event as install=true, and so does an
     # unreadable or empty file list (shape 48, doubt installs).
     permissions:
