@@ -4710,7 +4710,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// --- Test runner: fire once per turn after all edits are done ---
 	// Runs for each unique test target across modified files; results remain in
 	// the pull-diagnostics cache and are delivered after the agent settles.
-	if (!getFlag("no-tests") && files.length > 0) {
+	//
+	// #6208 (maintainer decision 2026-12-15): a secondary (subagent) session
+	// runs none. The project keeps one test-run record, and a secondary's batch
+	// raced the primary's on it: both could allocate the same next generation.
+	// One selection row per primary turn says why its edits ran nothing.
+	const turnEndTests = !getFlag("no-tests") && files.length > 0;
+	if (turnEndTests && isSecondarySession) {
+		emitBounded(
+			"turn_end_test_selection",
+			`${cwd}:secondary:${sessionId ?? runtime.telemetrySessionId}`,
+			{
+				filePath: cwd,
+				durationMs: 0,
+				metadata: {
+					sessionId: sessionId ?? runtime.telemetrySessionId,
+					skipped: "secondary-session",
+					candidates: files.length,
+					selected: 0,
+				},
+			},
+			{ capPerTurn: { limit: 1, turnIndex: runtime.turnIndex } },
+		);
+	}
+	if (turnEndTests && !isSecondarySession) {
 		const seen = new Set<string>();
 		type TurnEndTestTarget = NonNullable<
 			ReturnType<TestRunnerClient["getTestRunTarget"]>
