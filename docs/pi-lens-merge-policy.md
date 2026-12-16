@@ -662,9 +662,9 @@ operator's private notes, so a different orchestrator can run the same train.
     (the reviewer's judgment, with a non-empty reason in the note) lands with no
     maintainer step. A missing row or an unknown verdict still refuses.
   - **Tier C — no reviewer agent:** other docs, comments, rename-only, data
-    files. Orchestrator read plus CI on the exact head. An edit to
-    `docs/pi-lens-*.md`, `docs/templates/` or AGENTS.md is not Tier C: it gets
-    one scoped reviewer pass (#4379, "Common mistakes").
+    files. Orchestrator read plus CI on the exact head. A verify-class doc edit
+    is not Tier C: it gets one scoped reviewer pass (#4379, "Common mistakes";
+    verify-class and description-class: merge-policy step 3).
   - **Routine PRs (head branch `cloud/routine-*`):** one review pass at the
     depth the diff's tier sets, with `pi-lens-reviewer-light` for a Tier B
     diff. LOW findings fold as trailing commits or drop, and each round
