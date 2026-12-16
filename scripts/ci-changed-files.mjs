@@ -320,7 +320,7 @@ const KNOWN_ROOT_FILES = [
 	".oxfmtrc.json",
 	".oxlintrc.json",
 	".pi-lens.json",
-	".sonarcloud.properties",
+	"sonar-project.properties",
 	".vale.ini",
 	".yamllint",
 	"INLINE-CONTRACT.txt",

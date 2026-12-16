@@ -7,11 +7,15 @@ import {
 	updateWordIndexDocument,
 } from "../../clients/word-index.js";
 import { measureMaxSyncBlockMs } from "../support/perf-harness.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 
+// #6266: the lane's own scale widens the first ceiling below. The nightly
+// coverage run (PI_LENS_TEST_TIMEOUT_SCALE 6) timed out at 30 s here (18.0 s
+// plain, 37.4 s under V8 coverage); a lane with no scale keeps its 30 s.
 describe("incremental word-index persist occupancy (#2068)", () => {
 	it(
 		"measures dirty-fraction scaling on the review fixture",
-		{ timeout: 30_000 },
+		{ timeout: scaledTestTimeout(30_000) },
 		() => {
 			// #2202: this guard used to assert a same-run wall-clock ratio
 			// (dirty=750 ms < fullMs * 1.5). A reviewer replicated it 20x under

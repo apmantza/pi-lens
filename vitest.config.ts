@@ -40,7 +40,7 @@ process.env.JITI_CACHE = "0";
 // raw `mkdtemp(os.tmpdir())` callers and the product agree. Same directory,
 // never a relocation (AGENTS.md: do not move the harness home via TEMP).
 // SonarCloud typescript:S5443 flags the two assignments below; this file is
-// classified as a test file in .sonarcloud.properties for that reason.
+// classified as a test file in sonar-project.properties for that reason.
 if (process.platform === "win32") {
 	try {
 		const longTmp = fs.realpathSync.native(os.tmpdir());
