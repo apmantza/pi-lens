@@ -13,7 +13,7 @@
  *
  *   didOpen(seeded bytes) v1, wait; didChange(seeded bytes + a comment) v2,
  *   wait; didChange(the fixture's clean text) v3, wait, when the fixture has
- *   one; didClose.
+ *   one; drain; didClose.
  *
  * The client's wire tap (`setLspWireTap`) records every message both ways,
  * the `initialize` reply included. `scripts/lib/lsp-conformance.mjs` turns
@@ -22,7 +22,13 @@
  * pending count is the visible coverage debt.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
- *       [--budget-seconds <n>] [--wait-ms <n>] [--per-server-seconds <n>]
+ *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
+ *       [--per-server-seconds <n>] [--previous <matrix file or dir>]
+ *
+ * The matrix is rewritten after every server (`complete: false` until the
+ * last), so a run killed by its step bound still leaves every row it
+ * measured. `--previous` is last night's matrix: each cell then says whether
+ * it reproduced and for how many nights (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
  * measures the servers earlier steps installed. It exits 1 only when it
@@ -41,6 +47,7 @@ import {
 } from "./lib/lsp-fixture-workspace.mjs";
 import {
 	artifactRows,
+	carryNights,
 	MATRIX_SCHEMA,
 	renderSummary,
 	serverRuleRows,
@@ -58,7 +65,9 @@ const flagNames = new Set([
 	"--out-dir",
 	"--budget-seconds",
 	"--wait-ms",
+	"--drain-ms",
 	"--per-server-seconds",
+	"--previous",
 ]);
 const flagValue = (name, fallback) => {
 	const i = argv.indexOf(name);
@@ -79,8 +88,50 @@ const outDir = path.resolve(outDirFlag);
 // window per send (the save-verdict probe's window).
 const budgetMs = Number(flagValue("--budget-seconds", "1500")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
+// After the last send the capture stays open this long before didClose, so
+// an answer still in flight lands in the last window instead of past its
+// edge (a server answering 7 s after each send read `lagging` on 6 s
+// windows alone).
+const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
 const perServerMs = Number(flagValue("--per-server-seconds", "60")) * 1000;
 const CLIENT_WAIT_MS = 30000;
+const SHUTDOWN_WAIT_MS = 5000;
+
+/**
+ * Last night's matrix from `--previous <file or directory>` (the newest
+ * `lsp-conformance-matrix.json` under a directory). Anything else is
+ * recorded and reads as absent: the comparison is bookkeeping, never a
+ * reason to skip the measurement.
+ */
+function readPrevious(target) {
+	if (!target) return { status: "not-given" };
+	const found = [];
+	const walk = (p) => {
+		let stat;
+		try {
+			stat = fs.statSync(p);
+		} catch {
+			return;
+		}
+		if (stat.isDirectory()) {
+			for (const name of fs.readdirSync(p)) walk(path.join(p, name));
+		} else if (path.basename(p) === "lsp-conformance-matrix.json") {
+			found.push({ p, mtime: stat.mtimeMs });
+		}
+	};
+	walk(path.resolve(target));
+	const newest = found.sort((a, b) => b.mtime - a.mtime)[0];
+	if (!newest) return { status: "not-found" };
+	try {
+		return {
+			status: "read",
+			matrix: JSON.parse(fs.readFileSync(newest.p, "utf8")),
+		};
+	} catch (e) {
+		return { status: `unreadable: ${e?.message ?? e}` };
+	}
+}
+const previous = readPrevious(flagValue("--previous", undefined));
 
 // Pin PI_LENS_HOME/PILENS_DATA_DIR before the first dist/ import (#2670).
 withScratchHome();
@@ -109,24 +160,53 @@ setLspWireTap((client, record) => {
 
 const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
 const lsp = getLSPService();
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Thrown inside a probe once its server's bound has passed. */
+class ProbeAborted extends Error {}
+
+/**
+ * One server's bound. `checkpoint` throws once the bound has passed, so a
+ * probe that resumes after its server was given up stops before it touches
+ * the capture or the matrix; `sleep` wakes early when the bound passes.
+ */
+function serverBound() {
+	const bound = { aborted: false, wake: new Set() };
+	bound.checkpoint = () => {
+		if (bound.aborted) throw new ProbeAborted("per-server bound passed");
+	};
+	bound.sleep = (ms) =>
+		new Promise((resolve) => {
+			const timer = setTimeout(done, ms);
+			function done() {
+				clearTimeout(timer);
+				bound.wake.delete(done);
+				resolve();
+			}
+			bound.wake.add(done);
+		}).then(bound.checkpoint);
+	bound.abort = () => {
+		bound.aborted = true;
+		for (const wake of bound.wake) wake();
+	};
+	return bound;
+}
+
+/** Resolve with `promise`, or with "timeout" after `ms`. */
+function settleWithin(promise, ms) {
+	let timer;
+	const guard = new Promise((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), ms);
+	});
+	return Promise.race([promise.then(() => "done"), guard]).finally(() =>
+		clearTimeout(timer),
+	);
+}
 
 /** The server the matrix measures for a fixture: its auxiliary, else its primary. */
 function probeServerId(fx, servers) {
 	const auxId = fx.auxiliaryServerIds?.[0];
 	if (auxId) return auxId;
 	return servers.find((server) => !isAuxiliary(server))?.id;
-}
-
-function withTimeout(promise, ms) {
-	let timer;
-	const guard = new Promise((_, reject) => {
-		timer = setTimeout(
-			() => reject(new Error(`per-server timeout after ${ms}ms`)),
-			ms,
-		);
-	});
-	return Promise.race([promise, guard]).finally(() => clearTimeout(timer));
 }
 
 fs.mkdirSync(outDir, { recursive: true });
@@ -138,6 +218,55 @@ const servers = {};
 const notReached = [];
 let budgetExhausted = false;
 
+/**
+ * Write the matrix as it stands. Called after every server and at the end, so
+ * a run cut by its step bound keeps every row it measured.
+ */
+function writeMatrix(complete) {
+	const measured = Object.values(servers).filter(
+		(s) => s.status === "measured",
+	);
+	const matrix = {
+		schema: MATRIX_SCHEMA,
+		complete,
+		date: new Date().toISOString(),
+		os: process.platform,
+		piLensSha: process.env.GITHUB_SHA ?? "unknown",
+		runner: process.env.CI ? "ci" : "dev",
+		waitMs,
+		drainMs,
+		rules: Object.fromEntries(
+			SPEC_RULES.map((rule) => [
+				rule.id,
+				{
+					section: rule.section,
+					since: rule.since,
+					kind: rule.kind,
+					probe: rule.probe,
+				},
+			]),
+		),
+		evaluated: {
+			measured: measured.length,
+			expected: Object.keys(servers).length,
+			budgetExhausted,
+			notReached,
+		},
+		previous: {
+			status: previous.status,
+			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
+			compared: carryNights(servers, previous.matrix),
+		},
+		servers,
+	};
+	matrix.cells = tallyCells(servers);
+	fs.writeFileSync(
+		path.join(outDir, "lsp-conformance-matrix.json"),
+		`${JSON.stringify(matrix, null, 2)}\n`,
+	);
+	return matrix;
+}
+
 for (const fx of fixtures) {
 	if (Date.now() - startedAt > budgetMs) {
 		budgetExhausted = true;
@@ -145,26 +274,34 @@ for (const fx of fixtures) {
 		continue;
 	}
 	const entry = { fixture: fx.lang };
-	const running = probeFixture(fx, entry);
-	try {
-		await withTimeout(running, perServerMs);
-	} catch (e) {
-		entry.detail = `error: ${e?.message ?? e}`;
-		// The race does not cancel the probe; let it finish its own waits so
-		// its records cannot land in the next server's buffer.
-		await running.catch(() => undefined);
+	const bound = serverBound();
+	const running = probeFixture(fx, entry, bound).catch((e) => {
+		if (!(e instanceof ProbeAborted))
+			entry.detail = `error: ${e?.message ?? e}`;
+	});
+	if ((await settleWithin(running, perServerMs)) === "timeout") {
+		// The bound passed: wake the probe so it stops at its next checkpoint,
+		// stop its server, and give the server up. Late records from it carry
+		// its own server id and root, so they never enter the next capture.
+		bound.abort();
+		entry.timedOut = true;
+		entry.detail = `per-server timeout after ${perServerMs}ms`;
+		const stopping = entry.client?.shutdown({ fast: true });
+		if (stopping) await settleWithin(stopping, SHUTDOWN_WAIT_MS);
+		await settleWithin(running, SHUTDOWN_WAIT_MS);
 	}
 	tapped = [];
 	if (!entry.serverId || servers[entry.serverId]?.status === "measured")
 		continue;
 	servers[entry.serverId] = {
-		status: entry.status ?? "unavailable",
+		status: entry.timedOut ? "timeout" : (entry.status ?? "unavailable"),
 		fixture: fx.lang,
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		rows:
-			entry.rows ??
+			(!entry.timedOut && entry.rows) ||
 			serverRuleRows(rules, {
+				timedOut: entry.timedOut === true && entry.client !== undefined,
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
@@ -174,9 +311,10 @@ for (const fx of fixtures) {
 	console.error(
 		`[${fx.lang}] server=${entry.serverId} status=${servers[entry.serverId].status}${entry.detail ? ` — ${entry.detail}` : ""}`,
 	);
+	writeMatrix(false);
 }
 
-async function probeFixture(fx, entry) {
+async function probeFixture(fx, entry, bound) {
 	const { workspace, absFile, cleanup } = await bootstrapFixtureWorkspace(fx, {
 		initLSPConfig,
 		repoRoot,
@@ -184,6 +322,7 @@ async function probeFixture(fx, entry) {
 	});
 	let client;
 	try {
+		bound.checkpoint();
 		const candidates = getServersForFileWithConfig(absFile);
 		entry.serverId = probeServerId(fx, candidates);
 		if (!entry.serverId) {
@@ -193,12 +332,14 @@ async function probeFixture(fx, entry) {
 		if (servers[entry.serverId]?.status === "measured") return;
 		entry.info = candidates.find((s) => s.id === entry.serverId);
 		if (fx.setup) {
+			// Synchronous: the bound cannot cut it, only stop what follows.
 			const setup = runFixtureSetup(fx.setup, workspace, false);
 			if (!setup.ok) {
 				entry.detail = `setup failed: ${setup.detail}`;
 				return;
 			}
 		}
+		bound.checkpoint();
 		const spawned = fx.auxiliaryServerIds?.length
 			? (
 					await lsp.getAuxiliaryClientsForFile(
@@ -209,6 +350,9 @@ async function probeFixture(fx, entry) {
 					)
 				).find((s) => s.info.id === entry.serverId)
 			: await lsp.getClientForFile(absFile, CLIENT_WAIT_MS);
+		client = spawned?.client;
+		entry.client = client;
+		bound.checkpoint();
 		if (!spawned || spawned.info.id !== entry.serverId) {
 			entry.status = "unavailable";
 			entry.detail =
@@ -216,7 +360,6 @@ async function probeFixture(fx, entry) {
 				`server did not start${spawned ? ` (got ${spawned.info.id})` : ""}`;
 			return;
 		}
-		client = spawned.client;
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
 		const seed = fs.readFileSync(absFile, "utf8");
@@ -225,24 +368,26 @@ async function probeFixture(fx, entry) {
 		await connection.sendNotification("textDocument/didOpen", {
 			textDocument: { uri, languageId, version: 1, text: seed },
 		});
-		await sleep(waitMs);
+		await bound.sleep(waitMs);
 		await connection.sendNotification("textDocument/didChange", {
 			textDocument: { uri, version: 2 },
 			contentChanges: [
 				{ text: `${seed}\n${commentFor(fx.file)} conformance probe edit\n` },
 			],
 		});
-		await sleep(waitMs);
+		await bound.sleep(waitMs);
 		if (clean !== undefined) {
 			await connection.sendNotification("textDocument/didChange", {
 				textDocument: { uri, version: 3 },
 				contentChanges: [{ text: clean }],
 			});
-			await sleep(waitMs);
+			await bound.sleep(waitMs);
 		}
+		await bound.sleep(drainMs);
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
+		bound.checkpoint();
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 		const own = tapped.filter(
@@ -277,42 +422,18 @@ async function probeFixture(fx, entry) {
 		);
 		entry.status = "measured";
 	} finally {
-		try {
-			await client?.shutdown({ fast: true });
-		} catch {
-			// A server that will not shut down is reaped by the reset below.
+		if (!bound.aborted) {
+			try {
+				await client?.shutdown({ fast: true });
+			} catch {
+				// A server that will not shut down is reaped by the reset below.
+			}
 		}
 		cleanup();
 	}
 }
 
-const measured = Object.values(servers).filter((s) => s.status === "measured");
-const matrix = {
-	schema: MATRIX_SCHEMA,
-	date: new Date().toISOString(),
-	os: process.platform,
-	piLensSha: process.env.GITHUB_SHA ?? "unknown",
-	runner: process.env.CI ? "ci" : "dev",
-	waitMs,
-	rules: Object.fromEntries(
-		SPEC_RULES.map((rule) => [
-			rule.id,
-			{ section: rule.section, since: rule.since, probe: rule.probe },
-		]),
-	),
-	evaluated: {
-		measured: measured.length,
-		expected: Object.keys(servers).length,
-		budgetExhausted,
-		notReached,
-	},
-	servers,
-};
-matrix.cells = tallyCells(servers);
-fs.writeFileSync(
-	path.join(outDir, "lsp-conformance-matrix.json"),
-	`${JSON.stringify(matrix, null, 2)}\n`,
-);
+const matrix = writeMatrix(true);
 const summary = renderSummary(matrix);
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) {
@@ -330,7 +451,7 @@ try {
 	await resetLSPService?.({ fast: true });
 } catch {}
 
-if (measured.length === 0) {
+if (matrix.evaluated.measured === 0) {
 	console.error(
 		`probe-lsp-conformance: measured NO server${budgetExhausted ? " (budget exhausted first)" : ""}; this run proved nothing`,
 	);

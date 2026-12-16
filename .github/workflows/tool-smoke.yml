@@ -255,6 +255,8 @@ jobs:
       # #5949: the clean-gate step reads the phase grid's cited issue states.
       issues: read
       pull-requests: read
+      # #6247: the conformance step reads last night's matrix artifact.
+      actions: read
     outputs:
       tool_layer: ${{ steps.tool_layer.outcome }}
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
@@ -973,13 +975,24 @@ jobs:
       # the tool-tree save's gate list below), and it writes only the
       # artifact and the step summary. It runs after the last gating layer,
       # so its worst case cannot starve one: 25 minutes of budget, 60 s per
-      # server, inside a 30-minute step bound.
+      # server (a server past it is stopped and reads `timeout`), inside a
+      # 30-minute step bound; the matrix is rewritten after every server.
+      # Last night's artifact, when one downloads, lets each cell say whether
+      # it reproduced (the design's two-night rule); a failed download leaves
+      # every cell `reproduced: null` and measures the same.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
         if: ${{ !cancelled() }}
         continue-on-error: true
         timeout-minutes: 30
-        run: node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 1500 --per-server-seconds 60 --wait-ms 6000
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$RUNNER_TEMP/lsp-conformance-previous"
+          for id in $(gh run list --workflow tool-smoke.yml --branch master --status completed --limit 3 --json databaseId --jq '.[].databaseId'); do
+            gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
+          done || true
+          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 1500 --per-server-seconds 60 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
         with:
