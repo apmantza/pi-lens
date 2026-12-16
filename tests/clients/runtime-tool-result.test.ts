@@ -66,6 +66,7 @@ import {
 	isRecordableProjectPath,
 } from "../../clients/file-utils.js";
 import {
+	_setObservedTimeBoundsForTests,
 	resetObservedMutationNet,
 	runObservedSettledSweep,
 } from "../../clients/observed-mutation.js";
@@ -8789,7 +8790,15 @@ function pipelineFixture(root: string): PipelineFixture {
 	};
 }
 
-/** One settle's sweep over the sibling and the control, as index.ts runs it. */
+/**
+ * One settle's sweep over the sibling and the control, as index.ts runs it.
+ *
+ * It asserts the pass reached both files. The sweep parks at a 200 ms wall
+ * budget and reports a parked pass as `drifted: []`, which a loaded Windows
+ * runner hit between the two stats: the control's drift went unseen and the
+ * positive arm failed with `expected [] to include ...` (#5813). A parked
+ * pass now fails here, by name, and the describe widens the budget.
+ */
 async function sweepSiblingAndControl(
 	f: PipelineFixture,
 	turnIndex: number,
@@ -8800,6 +8809,8 @@ async function sweepSiblingAndControl(
 		record: () => true,
 		isRecordable: (candidate) => isRecordableProjectPath(candidate, f.root),
 	});
+	expect(result.reason).toBeUndefined();
+	expect(result.scanned).toBe(2);
 	return result.drifted;
 }
 
@@ -8844,7 +8855,15 @@ async function writeWithSiblingFix(
 
 describe("#5551: the in-band pipeline's side-effect writes record as the pipeline writer", () => {
 	beforeEach(() => {
+		// RECURRENCE GUARDED: #5813 (the sweep's 200 ms budget parked the pass on a
+		// loaded Windows runner). These cases assert WHAT the sweep saw, not how
+		// fast the machine is.
+		_setObservedTimeBoundsForTests({ captureMs: 30_000 });
 		resetObservedMutationNet();
+	});
+
+	afterEach(() => {
+		_setObservedTimeBoundsForTests({});
 	});
 
 	it("leaves a sibling the pipeline rewrote out of the next settled sweep's drift", async () => {

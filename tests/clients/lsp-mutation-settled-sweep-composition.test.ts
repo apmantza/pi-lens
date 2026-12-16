@@ -35,7 +35,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CacheManager } from "../../clients/cache-manager.js";
 import { isRecordableProjectPath } from "../../clients/file-utils.js";
@@ -43,6 +43,7 @@ import { applyWorkspaceEdit } from "../../clients/lsp/edits.js";
 import type { LspMutationContext } from "../../clients/lsp-mutation.js";
 import { registerMutationBridge } from "../../clients/mutation-bridge.js";
 import {
+	_setObservedTimeBoundsForTests,
 	type ObservedReplayEntry,
 	resetObservedMutationNet,
 	runObservedSettledSweep,
@@ -92,7 +93,15 @@ registerMutationBridge({
 });
 
 beforeEach(() => {
+	// RECURRENCE GUARDED: #5813. The sweep parks at a 200 ms wall budget and
+	// reports `drifted: []`; a loaded runner then misses the control's drift.
+	// These cases assert WHAT the sweep saw, not how fast the machine is.
+	_setObservedTimeBoundsForTests({ captureMs: 30_000 });
 	resetObservedMutationNet();
+});
+
+afterEach(() => {
+	_setObservedTimeBoundsForTests({});
 });
 
 function writeFixture(filePath: string): void {
