@@ -293,7 +293,7 @@ export function findingMarks<T extends DispositionCandidate>(
 	);
 	for (const { diagnostic, candidate } of expanded) {
 		const mark = byCandidate.get(candidate);
-		if (mark && !marks.has(diagnostic)) marks.set(diagnostic, mark);
+		if (mark) marks.set(diagnostic, mark);
 	}
 	return marks;
 }
