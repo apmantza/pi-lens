@@ -39,6 +39,8 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
+import { getStrategy } from "../../clients/lsp/wait-policy/strategies.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import {
 	cleanupTestEnvironmentsDrained,
 	setupTestEnvironment,
@@ -102,6 +104,19 @@ function source(dir: string, name: string, body = "let x = 1\n"): string {
 
 type ToolOutput = { text: string; details: Record<string, unknown> };
 
+// #6257: the caller's `waitMs` runs from the touch start. A rust-analyzer's
+// empty answer is unsettled until its begin window (the strategy row's
+// `progressBeginGraceMs`, 1500 ms) has passed since the bytes reached the
+// server, and the touch waits that window out inside the same budget, so the
+// cold spawn of the shim (a node start, `initialize`, `didOpen`) spends what
+// the window leaves. The flat 3000 ms left 1500 ms for it. Measured cold spawn
+// before the window starts, under 8 burners pinned to the lane's cores: up to
+// 1.2 s on 4 cores, 1.5 to 2.1 s on 2 (24 of 25 runs of the Cargo cell read
+// "check timed out" there). The spawn is CPU-bound, so the lane's own scale
+// (3 on the CI unit legs) widens its share; the window is the product's.
+const RUST_BEGIN_WINDOW_MS = getStrategy("rust").progressBeginGraceMs ?? 0;
+const QUERY_WAIT_MS = RUST_BEGIN_WINDOW_MS + scaledTestTimeout(1500);
+
 async function runTool(
 	cwd: string,
 	params: Record<string, unknown>,
@@ -112,7 +127,7 @@ async function runTool(
 		await import("../../tools/lsp-diagnostics.js");
 	const result = (await createLspDiagnosticsTool().execute(
 		"probe-3750",
-		{ waitMs: 3000, serverScope: "primary", ...params },
+		{ waitMs: QUERY_WAIT_MS, serverScope: "primary", ...params },
 		undefined,
 		null,
 		{ cwd },

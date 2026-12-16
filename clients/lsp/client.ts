@@ -5794,9 +5794,9 @@ function waitForStoredFindings(
 ): Promise<void> {
 	const holdsFinding = () =>
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0;
-	const remaining = deadlineAt - Date.now();
-	if (holdsFinding() || remaining <= 0) return Promise.resolve();
+	if (holdsFinding() || deadlineAt - Date.now() <= 0) return Promise.resolve();
 	return new Promise<void>((resolve) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		const finish = () => {
 			clearTimeout(timer);
 			state.diagnosticEmitter.off("diagnostics", onStored);
@@ -5806,8 +5806,20 @@ function waitForStoredFindings(
 			if (normalizeMapKey(storedPath) === normalizedPath && holdsFinding())
 				finish();
 		};
-		const timer = setTimeout(finish, remaining);
-		timer.unref?.();
+		// #6257: a timer can fire a millisecond before `Date.now()` reaches the
+		// deadline (measured: 5 of 167 waits under load), and the verdict read
+		// after this wait asks `Date.now() - changedAtMs < grace`. Resolving on
+		// the timer alone left that read one millisecond inside the window, and
+		// an empty answer read "check timed out". The deadline is the clock the
+		// caller reads, so the wait re-arms until that clock has reached it.
+		const arm = () => {
+			timer = setTimeout(() => {
+				if (deadlineAt - Date.now() > 0) arm();
+				else finish();
+			}, deadlineAt - Date.now());
+			timer.unref?.();
+		};
+		arm();
 		state.diagnosticEmitter.on("diagnostics", onStored);
 	});
 }
