@@ -112,8 +112,8 @@ produce zero confirmed rows with `matched: []`.
 7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
    check to judge infra against code. CI may still run on the head you receive.
    Confirm whether Unit tests executed green on the exact head, or name them as
-   still running, or as absent when the check has not registered (`ci-verdict`
-   prints exit 3 with an "absent" reason). An absent check is never green;
+   still running, or as absent when its table row reads `absent` (the exit
+   reason does not name it). An absent check is never green;
    step 5 reads that answer. Name the rows that were running in
    the report. On `ci-verdict` exit 3, name the rows still running and write
    `CI pending at verdict`. On exit 1, the red goes back to the same fixer as a
@@ -432,11 +432,9 @@ the rate they remove them.
 - Judge every exemption a round adds (`DECLARED_EXCEPTIONS`,
   `EXEMPT_SESSION_STATE_FILES`, a hook-await pin, a generation-guard exemption)
   as silencing or registration, per entry, with the reason quoted (#2654).
-- Route the round per `docs/pi-lens-merge-policy.md` "Round routing", and say
-  it in the verdict: "description-only; merge on green" when every remedy
-  changes only the PR body, the changelog, a code comment, or doc text that
-  states no rule. A remedy that changes code, tests, or any rule in
-  `docs/pi-lens-*.md`, `docs/templates/` or AGENTS.md, a prescribed one
+- Route the round per `docs/pi-lens-merge-policy.md` "Round routing"
+  (verify-class and description-class: merge-policy step 3), and say it in the verdict: "description-only; merge on green" when
+  every remedy is description-class. A verify-class remedy, a prescribed one
   included, keeps the same-reviewer verify.
 
 ## Materiality
