@@ -1220,6 +1220,14 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			});
 			getServersForFileWithConfig.mockReturnValue([makeServer(dir)]);
 			createLSPClient.mockResolvedValue(client);
+			// A held dependent, pushed before the heal.
+			const dependent = path.join(dir, "dependent.ts");
+			await fs.writeFile(dependent, ORIGINAL, "utf-8");
+			await service.touchFile(dependent, ORIGINAL, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
 			await service.touchFile(file, ORIGINAL, {
 				diagnostics: "none",
 				clientScope: "primary",
@@ -1228,8 +1236,22 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			const { seen, refusedAt } = await heartbeat();
 			await bulkEditOnDisk();
 			await service.sweepDocumentDrift({ force: true });
-			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			expect(client.received).toEqual([ORIGINAL, ORIGINAL, BULK_EDITED]);
 			expect(seen).toHaveLength(1);
+
+			// The dependent's same bytes: re-sent, because the healed file's record
+			// is a change in its scope (the #4320 rule the guard keeps).
+			await service.touchFile(dependent, ORIGINAL, {
+				diagnostics: "none",
+				clientScope: "primary",
+				source: "lsp_sync",
+			});
+			expect(client.received).toEqual([
+				ORIGINAL,
+				ORIGINAL,
+				BULK_EDITED,
+				ORIGINAL,
+			]);
 
 			await service.touchFile(file, BULK_EDITED, {
 				diagnostics: "none",
@@ -1237,8 +1259,13 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 				source: "lsp_sync",
 			});
 
-			// Same bytes: skipped.
-			expect(client.received).toEqual([ORIGINAL, BULK_EDITED]);
+			// The healed file's same bytes: skipped.
+			expect(client.received).toEqual([
+				ORIGINAL,
+				ORIGINAL,
+				BULK_EDITED,
+				ORIGINAL,
+			]);
 			// The dependents' refusal is the record, and it stays.
 			expect(refusedAt()).toBeGreaterThan(0);
 			// New bytes: still sent.
@@ -1249,7 +1276,9 @@ describe("LSPService disk-drift backstop (#1783)", () => {
 			});
 			expect(client.received).toEqual([
 				ORIGINAL,
+				ORIGINAL,
 				BULK_EDITED,
+				ORIGINAL,
 				SAME_LENGTH_EDIT,
 			]);
 		});
