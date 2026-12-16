@@ -296,7 +296,7 @@ const UNBUILT = [
 ];
 const REFUSED = {
 	status: 1,
-	stdout: `FAIL: pi exited during "x" (code 1, signal null)\npi stderr (tail):\nError: Failed to load extension "/w/pi-lens/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\nHint: Start without extensions using "pi -ne".\n`,
+	stdout: `pi-exit: code=1 signal=null\nFAIL: pi exited during "x" (code 1, signal null)\npi stderr (tail):\nError: Failed to load extension "/w/pi-lens/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\nHint: Start without extensions using "pi -ne".\n`,
 	stderr: "",
 };
 
@@ -677,6 +677,30 @@ describe("pnpm 12 missing-build acceptance (#6210)", () => {
 				stdout: `Failed to load extension: ${MISSING_BUILD_MESSAGE.replace("npm", "pnpm")}\n`,
 			},
 			"pi did not start": { status: null, error: new Error("spawn ENOENT") },
+			// #6251 V1: this script's status is 1 for each of these, so only the
+			// `pi-exit:` line it prints tells them from pi's exit-1 refusal.
+			"the message after a pi exit 0": {
+				...REFUSED,
+				stdout: REFUSED.stdout.replace(
+					"code=1 signal=null",
+					"code=0 signal=null",
+				),
+			},
+			"the message from a pi still running at the timeout": {
+				...REFUSED,
+				stdout: REFUSED.stdout.replace("code=1 signal=null", "running"),
+			},
+			"the message from a pi killed by a signal": {
+				...REFUSED,
+				stdout: REFUSED.stdout.replace(
+					"code=1 signal=null",
+					"code=null signal=SIGKILL",
+				),
+			},
+			"the message with no pi-exit line": {
+				...REFUSED,
+				stdout: REFUSED.stdout.replace(/^pi-exit: .*\n/, ""),
+			},
 		};
 		for (const [name, piLoad] of Object.entries(cases)) {
 			expect(verdict("pnpm", unbuilt({ piLoad }))["pi-loads"], name).toBe(

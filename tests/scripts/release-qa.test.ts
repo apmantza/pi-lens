@@ -2870,7 +2870,7 @@ describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
 	describe("pnpm 12 row (#6210)", () => {
 		const refused = {
 			status: 1,
-			stdout: `pi stderr (tail):\nError: Failed to load extension "/w/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\n`,
+			stdout: `pi-exit: code=1 signal=null\npi stderr (tail):\nError: Failed to load extension "/w/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\n`,
 			stderr: "",
 		};
 		const unbuilt = (over: Record<string, unknown> = {}) => ({

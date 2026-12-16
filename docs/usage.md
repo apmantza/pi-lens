@@ -225,8 +225,9 @@ loads no pi-lens skills. To install from git, run
 `pi install git:github.com/apmantza/pi-lens`. A git install builds `dist/` on
 your machine, and is supported with npm, Bun and pnpm 10 and 11. pnpm 12 skips
 that build and still exits 0; pi then fails to load pi-lens with "pi-lens was
-installed without its build" (#6210). That error stops pi at startup in `-p` and
-rpc modes, not only pi-lens, until you reinstall with npm, run
+installed without its build" (#6210). That error stops pi itself, not only pi-lens, at
+startup in `-p` and rpc modes, and in interactive mode once the project is
+trusted, until you reinstall with npm, run
 `npm run build:dist` in the clone, or remove the package (`pi -ne` starts
 without extensions).
 

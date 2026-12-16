@@ -312,12 +312,32 @@ export function judge(pm, facts) {
 		// nothing and exiting 0, or failing for another reason) is not it.
 		const refusal = `Failed to load extension: ${MISSING_BUILD_MESSAGE}`;
 		const shown = `${load.stdout ?? ""}${load.stderr ?? ""}`;
+		// rpc-load-check's own `pi-exit:` line, its first (pi's text follows it).
+		// The script's status is 1 whatever pi did, so only this line says pi
+		// exited with a nonzero code; a code of 0, a signal, a pi still running
+		// at the stage timeout and a missing line are all not a refusal (#6251 V1).
+		const piExit = /^pi-exit: (running|code=(\d+) signal=\S+)$/m.exec(
+			load.stdout ?? "",
+		);
 		if (load.error || load.status === 0) {
 			out.push(
 				outcome(
 					"pi-loads",
 					false,
 					`pi did not refuse the unbuilt clone: ${load.error ? failed(load) : "exit 0"}`,
+				),
+			);
+		} else if (!piExit || piExit[1] === "running" || piExit[2] === "0") {
+			const why = !piExit
+				? "rpc-load-check reported no pi exit"
+				: piExit[1] === "running"
+					? "pi was still running at the stage timeout"
+					: "pi exited 0";
+			out.push(
+				outcome(
+					"pi-loads",
+					false,
+					`pi did not exit with a nonzero code (${why}), so the message is not a refusal: ${tail(load)}`,
 				),
 			);
 		} else if (!shown.includes(refusal)) {

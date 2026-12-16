@@ -6,8 +6,9 @@
 not committed. `prepare` builds it for git and package installs. pi drops a
 manifest entry whose file is missing without an error, so `pi.extensions[1]` is
 the committed `extension-build-guard.mjs`: with no `dist/index.js` it fails the
-load with one clear message (#6210). That error stops pi itself at startup in
-`-p` and rpc modes, not only pi-lens (`pi -ne` still starts). pnpm 12 skips `prepare`; the
+load with one clear message (#6210). That error stops pi itself, not only
+pi-lens, at startup in `-p` and rpc modes, and in interactive mode once the project
+is trusted (`pi -ne` still starts). pnpm 12 skips `prepare`; the
 `git-install-pnpm12` cell and row hold that refusal. `build:dist`
 bundles pure-JS dependencies while keeping host-provided and lazy native
 packages external. Package-root resource resolution is depth-robust; pi
