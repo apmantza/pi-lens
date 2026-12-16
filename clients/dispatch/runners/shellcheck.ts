@@ -37,7 +37,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import {
-	coveringLaneAvailable,
+	coveringLaneAnswered,
 	lspPrimaryCoversFile,
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
@@ -168,14 +168,14 @@ const shellcheckRunner: RunnerDefinition = {
 
 		// #233, generalized (#3968): when the file's selected primary LSP
 		// declares a covers fact for THIS RUNNER's capability (the old literal
-		// `bash` server-id match could not express that), and the covering lane
-		// can actually run, the warm server already produces these diagnostics —
-		// skip the redundant CLI scan. Stays active when the covering lane is
-		// absent so shell coverage never regresses.
+		// `bash` server-id match could not express that), and that server's
+		// lane answered this file earlier in the group, its diagnostics are
+		// these — skip the redundant CLI scan. A lane that gave no answer
+		// leaves the CLI to run, so shell coverage never regresses (#5410).
 		const cover = lspPrimaryCoversFile(ctx, "shellcheck");
 		if (
 			cover &&
-			(await coveringLaneAvailable(ctx, cover)) &&
+			coveringLaneAnswered(ctx, cover) &&
 			(await ctx.hasTool("shellcheck"))
 		) {
 			return {
@@ -186,8 +186,7 @@ const shellcheckRunner: RunnerDefinition = {
 				// WHO claimed (#3968 F2): declared (the row's own covers, gated
 				// on the custom row's own command) or builtin-fact.
 				claimSource: cover.claimSource,
-				// #4484 round 8: the skip is a verdict only when that server's
-				// lane answers; the dispatcher voids it otherwise.
+				// #4484 round 8: the lane this skip defers to (it answered).
 				coveredBy: { runnerId: "lsp", serverId: cover.serverId },
 			};
 		}

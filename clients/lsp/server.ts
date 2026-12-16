@@ -365,7 +365,7 @@ export interface LSPServerInfo {
 	 * `requiresProjectRoot` only words an empty answer; this trait gates a spawn.
 	 */
 	spawnNeedsProjectFile?: boolean;
-	/** Simple command name whose absence disables spawn attempts briefly across roots. */
+	/** Simple command name whose absence at a root disables spawn attempts there briefly (#5410: per root, re-armed by a trust change). */
 	availabilityKey?: string;
 	/** Simple binary name whose project-local install must be refused for adopted roots. */
 	projectLocalCommand?: string;

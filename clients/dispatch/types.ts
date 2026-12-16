@@ -813,7 +813,7 @@ export interface RunnerResult {
 	 * lane answered, the lane's copy stands for the run's finding on each line
 	 * the lane flagged, and the run's other findings deliver.
 	 */
-	coveredBy?: { runnerId: string; serverId?: string };
+	coveredBy?: RunnerLane;
 	/**
 	 * #4403: why no primary language server answered, when the runner knows:
 	 * the operator disabled it, it could not be started (or was still
@@ -1235,6 +1235,12 @@ export function verdictSourceIds(
  * pins both halves: that the constructor normalizes, and that no call site
  * re-normalizes.
  */
+/** A runner lane a covered skip defers to: the runner, and the server it names. */
+export interface RunnerLane {
+	runnerId: string;
+	serverId?: string;
+}
+
 export interface DispatchContext {
 	/** Root ownership selected by the shared analysis-root seam. */
 	readonly analysisRootMode?: AnalysisRootMode;
@@ -1323,6 +1329,15 @@ export interface DispatchContext {
 	 * (napi's Gate B).
 	 */
 	readonly recordedRunnerIds?: ReadonlySet<string>;
+	/**
+	 * #5410 (#6201 decision B): did `lane` answer this file earlier in the
+	 * runner's own group, in this dispatch? `runGroup` sets it from what ran;
+	 * nothing predicts. A runner that would defer to a primary server's lane
+	 * skips only on `true`, so a lane that was disabled, skipped, refused,
+	 * crashed or is still pending leaves the runner to run. Absent reads
+	 * `false`.
+	 */
+	readonly coveringLaneAnswered?: (lane: RunnerLane) => boolean;
 	/** Ordered per-file pipeline token used by widget reconciliation (#1198). */
 	readonly writeIndex?: number;
 	/**

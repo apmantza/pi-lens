@@ -85,6 +85,7 @@ vi.mock("../../../clients/lsp/launch.js", async (importOriginal) => {
 
 import { withLspProjectCodePermission } from "../../../clients/lsp/launch.js";
 import {
+	BashServer,
 	PythonJediServer,
 	PythonServer,
 	TypeScriptServer,
@@ -866,12 +867,48 @@ describe("resolveAndLaunch after a trust refusal, project bin dir on PATH (#4515
 });
 
 describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
-	it("keeps an untrusted project unexecuted with the registry's allowInstall=false", async () => {
-		// Review r1 F3: the registry passes allowInstall=false under untrusted
-		// (assertInstallAllowed), so the store is not consulted and nothing is
-		// installed, exactly as before #4515.
-		setProjectTrustState("untrusted");
-		seedStoreIntelephense();
+	// #5410: the registry passes allowInstall=false under untrusted and unknown
+	// trust (assertInstallAllowed). Refusing installs is discovery-only (#241),
+	// so a copy already in pi-lens's store starts, as the covering-lane gate
+	// reads it; the project's binary never runs and nothing is installed.
+	it.each(["untrusted", "unknown"] as const)(
+		"starts the store copy, never the project's, under %s trust with installs refused",
+		async (trust) => {
+			setProjectTrustState(trust);
+			const shim = seedStoreIntelephense();
+			const { spec, marker } = makeProject("intelephense", true);
+
+			expect(await resolveAndLaunch(spec, false)).toEqual({
+				process: fakeProc,
+				source: "managed",
+			});
+			expect(decisionRows("project-local-binary")).toHaveLength(1);
+
+			expect(managedLaunch).toHaveBeenCalledWith(
+				shim,
+				["--stdio"],
+				expect.anything(),
+			);
+			expect(getInstallAttempt("intelephense")).toBeUndefined();
+			expect(fs.existsSync(marker)).toBe(false);
+		},
+	);
+
+	// #5410: the read behind an install refusal is the store alone. A PATH
+	// lookup there would run `<cmd> --version` through the project's bin dir.
+	it("never runs the project's binary through PATH when installs are refused and the store is empty", async () => {
+		setProjectTrustState("unknown");
+		const { bin, spec, marker } = makeProject("intelephense", true);
+		process.env.PATH = [bin, outsideBin].join(path.delimiter);
+
+		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
+
+		expect(managedLaunch).not.toHaveBeenCalled();
+		expect(fs.existsSync(marker)).toBe(false);
+	});
+
+	it("returns no process and records the refusal when installs are blocked and the store is empty", async () => {
+		setProjectTrustState("unknown");
 		const { spec, marker } = makeProject("intelephense", true);
 
 		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
@@ -879,18 +916,6 @@ describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
 
 		expect(managedLaunch).not.toHaveBeenCalled();
 		expect(getInstallAttempt("intelephense")).toBeUndefined();
-		expect(fs.existsSync(marker)).toBe(false);
-	});
-
-	it("returns no process and records the refusal when installs are blocked", async () => {
-		setProjectTrustState("unknown");
-		seedStoreIntelephense();
-		const { spec, marker } = makeProject("intelephense", true);
-
-		expect(await resolveAndLaunch(spec, false)).toBeUndefined();
-		expect(decisionRows("project-local-binary")).toHaveLength(1);
-
-		expect(managedLaunch).not.toHaveBeenCalled();
 		expect(fs.existsSync(marker)).toBe(false);
 	});
 
@@ -935,6 +960,62 @@ describe("resolveAndLaunch trust-refusal surface (#4515)", () => {
 		expect(decisionRows("project-local-binary")).toHaveLength(1);
 	});
 });
+
+/**
+ * #5410 V1: the store reads behind an install refusal and behind
+ * `lookupManagedTool`'s store-only repair verified an npm shim by running its
+ * `--version` under this process's PATH. The shim is `#!/usr/bin/env node`,
+ * so a PATH entry that reaches a root not admitted for project code ran the
+ * root's own `node`; only the launch drops those entries. Recurrence pinned:
+ * a project-planted `node` ran in a session that refused the project's code
+ * (nine npm servers: bash, yaml, fish, svelte, css, html, json, dockerfile,
+ * ast-grep). The launch of a store binary is the doubled boundary.
+ */
+describe.skipIf(process.platform === "win32")(
+	"a store npm shim is read, never run, before its launch (#5410 V1)",
+	() => {
+		const savedDisable = process.env.PI_LENS_DISABLE_LSP_INSTALL;
+		afterEach(() => {
+			if (savedDisable === undefined)
+				delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
+			else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedDisable;
+		});
+
+		// Rows: unknown and untrusted (installs refused), install-off, and a
+		// trusted session whose root lacks project-code permission.
+		it.each([
+			["unknown", false, false],
+			["untrusted", false, false],
+			["trusted", true, true],
+			["trusted", true, false],
+		] as const)(
+			"never runs the root's node through the store shim (trust=%s allowInstall=%s install-off=%s)",
+			async (trust, allowInstall, disableInstall) => {
+				setProjectTrustState(trust);
+				if (disableInstall) process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
+				fs.mkdirSync(storeBin(), { recursive: true });
+				const shim = path.join(storeBin(), "bash-language-server");
+				fs.writeFileSync(shim, "#!/usr/bin/env node\n", { mode: 0o755 });
+				const { spec, bin, marker } = makeProject("node", false, "bin");
+				plantRecorder(path.join(bin, "node"), marker);
+				process.env.PATH = [bin, outsideBin].join(path.delimiter);
+
+				const result = await withLspProjectCodePermission(false, () =>
+					BashServer.spawn(spec.cwd, { allowInstall }),
+				);
+
+				expect(fs.existsSync(marker)).toBe(false);
+				expect(result?.source).toBe("managed");
+				expect(managedLaunch).toHaveBeenCalledWith(
+					shim,
+					["start"],
+					expect.anything(),
+				);
+				expect(getInstallAttempt("bash-language-server")).toBeUndefined();
+			},
+		);
+	},
+);
 
 describe("commandSearchReachesProject (#4515)", () => {
 	it("counts a project-local bin dir of an ancestor of the root", () => {
