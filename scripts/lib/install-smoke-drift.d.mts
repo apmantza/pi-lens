@@ -38,7 +38,7 @@ export function buildInstallSmokeDriftComment(
 ): string;
 
 // #6238: the scheduled-run job table.
-export const INSTALL_SMOKE_RED_TITLE: string;
+export function scheduledRedTitle(workflow: string): string;
 
 export interface RunJob {
 	name: string;
@@ -73,7 +73,12 @@ export function redSetMarker(red: { name: string }[], day: string): string;
 
 export function buildInstallSmokeRedBody(
 	red: RedJob[],
-	opts: { runUrl?: string | null; attempt: number; day: string },
+	opts: {
+		workflow: string;
+		runUrl?: string | null;
+		attempt: number;
+		day: string;
+	},
 ): string;
 
 export function buildInstallSmokeRedComment(

@@ -168,7 +168,7 @@ export function buildInstallSmokeDriftComment(report) {
 //
 // The functions above judge ONE job's step outcomes (strict-install.yml's
 // host-latest lane). install-smoke.yml's scheduled run fans out into ~30 jobs
-// and had no notifier: 7 of 15 nightly runs were red between 2026-11-30 and
+// and had no notifier: 7 of 14 nightly runs were red between 2026-11-30 and
 // 2026-12-15 and none was reported. All 7 were red ONLY because a macOS leg was
 // `cancelled` with no step run ("The job was not acquired by Runner of type
 // hosted even after multiple attempts", a macOS arm64 capacity shortage; runs
@@ -180,8 +180,18 @@ export function buildInstallSmokeDriftComment(report) {
 // known-good values; every other value (`failure`, `cancelled`, `timed_out`,
 // `startup_failure`, `action_required`, a missing or future value) is red.
 
-export const INSTALL_SMOKE_RED_TITLE =
-	"install-smoke: a scheduled job failed or was cancelled";
+/**
+ * One tracker per scheduled workflow: the title carries the workflow's own
+ * name, so two workflows red on the same night never share (or close) one
+ * issue. `workflow` is the triggering run's `name`, from the workflow_run
+ * event.
+ *
+ * @param {string} workflow
+ * @returns {string}
+ */
+export function scheduledRedTitle(workflow) {
+	return `${workflow}: a scheduled job failed or was cancelled`;
+}
 
 /** Job conclusions that count as not red. `skipped` is an ordinary `if:`. */
 const OK_JOB_CONCLUSIONS = /** @type {const} */ (["success", "skipped"]);
@@ -224,9 +234,11 @@ export function redJobs(jobs, runConclusion) {
 	const red = jobs
 		.filter(
 			(job) =>
+				// The raw value, never String(): a one-element array would print as
+				// "success" and read clean.
 				!(
-					/** @type {readonly string[]} */ (OK_JOB_CONCLUSIONS).includes(
-						String(job.conclusion),
+					/** @type {readonly unknown[]} */ (OK_JOB_CONCLUSIONS).includes(
+						job.conclusion,
 					)
 				),
 		)
@@ -288,7 +300,7 @@ export function redSetMarker(red, day) {
 		)
 		.digest("hex")
 		.slice(0, 12);
-	return `<!-- install-smoke-red set=${key} day=${day} -->`;
+	return `<!-- scheduled-red set=${key} day=${day} -->`;
 }
 
 /** @param {{ conclusion: string, unacquired: boolean }} job */
@@ -300,13 +312,13 @@ function causeOf(job) {
 
 /**
  * @param {ReturnType<typeof redJobs>} red
- * @param {{ runUrl?: string | null, attempt: number, day: string }} opts
+ * @param {{ workflow: string, runUrl?: string | null, attempt: number, day: string }} opts
  * @returns {string}
  */
 export function buildInstallSmokeRedBody(red, opts) {
 	const count = `${red.length} red job${red.length === 1 ? "" : "s"}`;
 	return [
-		`The scheduled \`install-smoke.yml\` run (attempt ${opts.attempt}, ${opts.day}) ended with ${count}: a conclusion other than \`success\` or \`skipped\` (#6238).`,
+		`The scheduled \`${opts.workflow}\` run (attempt ${opts.attempt}, ${opts.day}) ended with ${count}: a conclusion other than \`success\` or \`skipped\` (#6238).`,
 		"",
 		"| job | conclusion |",
 		"| --- | --- |",

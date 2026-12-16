@@ -3,13 +3,16 @@ import {
 	buildInstallSmokeDriftBody,
 	buildInstallSmokeDriftComment,
 	decideAction,
+	buildInstallSmokeRedBody,
 	decideRunAction,
-	redJobs,
-	redSetMarker,
 	firstFailingStep,
 	hasDrift,
 	isCleanRun,
+	isUnacquiredMacosLeg,
 	isValidReport,
+	redJobs,
+	redSetMarker,
+	scheduledRedTitle,
 } from "../../scripts/lib/install-smoke-drift.mjs";
 
 const cleanReport = {
@@ -180,7 +183,7 @@ describe("buildInstallSmokeDriftComment (#2613)", () => {
 
 // ── Scheduled-run job table (#6238) ─────────────────────────────────────────
 //
-// Recurrence: 7 of 15 scheduled install-smoke runs (2026-11-30 to 2026-12-15)
+// Recurrence: 7 of 14 scheduled install-smoke runs (2026-11-30 to 2026-12-15)
 // were red because macOS legs were `cancelled` with no step run, and the step
 // table above reads a cancelled-only mix as "no action", so nobody was told.
 // The job table admits a short list of known-good conclusions and refuses
@@ -323,6 +326,77 @@ describe("decideRunAction: the scheduled-run outcome table (#6238)", () => {
 		expect(red.map((r) => r.name)).toEqual(["bad"]);
 	});
 
+	// Recurrence (review F3 on #6260): the gate admitted a value through
+	// String(), so a one-element array printed as "success" and read clean.
+	// Unreachable from `gh api` JSON, but a gate admits the literal, not what a
+	// value prints as.
+	it.each([
+		["a one-element array", ["success"]],
+		["a boxed string", Object("success")],
+		["an array holding skipped", ["skipped"]],
+	])(
+		"a conclusion that only prints as a clean one (%s) is red",
+		(_label, conclusion) => {
+			const { action, red } = decideRunAction({
+				jobs: [j("a", "success"), j("bad", conclusion as unknown as string)],
+				runConclusion: "success",
+				attempt: 2,
+			});
+			expect(action).toBe("file-or-refresh");
+			expect(red.map((r) => r.name)).toEqual(["bad"]);
+		},
+	);
+
+	// Recurrence (review F7 on #6260): a mutation that dropped the `cancelled`
+	// test from the retry predicate survived every cell, so a macOS leg that
+	// failed or timed out before running a step would have been rerun as if no
+	// runner had been acquired. Only a `cancelled` leg is a shortage.
+	it.each([
+		"failure",
+		"timed_out",
+		"startup_failure",
+		"action_required",
+		"success",
+		"skipped",
+		"",
+		null,
+		undefined,
+	])(
+		"a macOS leg with no step and conclusion %j is not an unacquired leg",
+		(conclusion) => {
+			expect(
+				isUnacquiredMacosLeg(j("m", conclusion as string, 0, ["macos-latest"])),
+			).toBe(false);
+		},
+	);
+
+	it.each(["failure", "timed_out", "startup_failure"])(
+		"a first attempt red only for a stepless macOS leg that %s is noticed, never rerun",
+		(conclusion) => {
+			const { action } = decideRunAction({
+				jobs: [j("a", "success"), j("m", conclusion, 0, ["macos-latest"])],
+				runConclusion: "failure",
+				attempt: 1,
+			});
+			expect(action).toBe("file-or-refresh");
+		},
+	);
+
+	it("a stepless cancelled leg asking for a macOS runner is the one unacquired shape", () => {
+		expect(isUnacquiredMacosLeg(j("m", "cancelled", 0, ["macos-latest"]))).toBe(
+			true,
+		);
+		expect(
+			isUnacquiredMacosLeg(j("m", "cancelled", 0, ["macos-15-intel"])),
+		).toBe(true);
+		expect(isUnacquiredMacosLeg(j("m", "cancelled", 1, ["macos-latest"]))).toBe(
+			false,
+		);
+		expect(
+			isUnacquiredMacosLeg(j("u", "cancelled", 0, ["ubuntu-latest"])),
+		).toBe(false);
+	});
+
 	it("names every red job, in the order GitHub reported them", () => {
 		const red = redJobs(
 			[j("z", "failure"), j("a", "success"), macUnacquired("m")],
@@ -347,5 +421,28 @@ describe("redSetMarker (#6238)", () => {
 		expect(redSetMarker(a, "2026-12-15")).not.toBe(
 			redSetMarker(a, "2026-12-16"),
 		);
+	});
+});
+
+describe("one tracker per scheduled workflow (#6238, review F1 on #6260)", () => {
+	// Recurrence: grammar-health.yml has the same unnotified shape as
+	// install-smoke.yml; a shared title would let one workflow's clean run
+	// close the other's tracker.
+	it("the title carries the workflow's name, so two workflows never share one", () => {
+		expect(scheduledRedTitle("install-smoke")).toBe(
+			"install-smoke: a scheduled job failed or was cancelled",
+		);
+		expect(scheduledRedTitle("Grammar health (nightly)")).toBe(
+			"Grammar health (nightly): a scheduled job failed or was cancelled",
+		);
+	});
+
+	it("the body names the workflow it reports", () => {
+		const body = buildInstallSmokeRedBody(
+			[{ name: "m", conclusion: "failure", unacquired: false }],
+			{ workflow: "Grammar health (nightly)", attempt: 2, day: "2026-12-15" },
+		);
+		expect(body).toContain("The scheduled `Grammar health (nightly)` run");
+		expect(body).not.toContain("install-smoke.yml");
 	});
 });

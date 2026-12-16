@@ -51,8 +51,8 @@
  *
  *   node scripts/notify-install-smoke-drift.mjs                    # real gh calls
  *   node scripts/notify-install-smoke-drift.mjs --dry-run          # compute + print the plan, no gh calls
- *   node scripts/notify-install-smoke-drift.mjs --run <id> --attempt <n> --conclusion <c> [--started <iso>] [--dry-run]
- *                                    # judge a finished scheduled install-smoke.yml run (#6238)
+ *   node scripts/notify-install-smoke-drift.mjs --run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>] [--dry-run]
+ *                                    # judge a finished scheduled run of the named workflow (#6238)
  *
  * Never lets an internal error escape as a nonzero exit — this step's own
  * `continue-on-error`/advisory framing means filing/closing an issue is a
@@ -71,8 +71,8 @@ import {
 	decideAction,
 	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
-	INSTALL_SMOKE_RED_TITLE,
 	redSetMarker,
+	scheduledRedTitle,
 } from "./lib/install-smoke-drift.mjs";
 
 const STEP_NAMES = /** @type {const} */ ([
@@ -210,15 +210,17 @@ function flagValue(flag) {
 }
 
 /**
- * One job per line, as `gh api --jq` prints it: the job table #6238 judges.
- * A non-JSON line throws, so a malformed answer is an error, never an empty
- * job list.
+ * One job per line, as `gh api --jq` prints it: the job table #6238 judges,
+ * read from the attempt the completed event names (the plain `/jobs` endpoint
+ * answers for the LATEST attempt, which a rerun can have moved on from before
+ * this notice is processed). A non-JSON line throws, so a malformed answer is
+ * an error, never an empty job list.
  */
-function readRunJobs(repo, runId) {
+function readRunJobs(repo, runId, attempt) {
 	const out = gh([
 		"api",
 		"--paginate",
-		`repos/${repo}/actions/runs/${runId}/jobs?per_page=100`,
+		`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
 		"--jq",
 		".jobs[] | {name, conclusion, labels, steps: (.steps | length)}",
 	]);
@@ -229,8 +231,9 @@ function readRunJobs(repo, runId) {
 }
 
 /**
- * `--run <id> --attempt <n> --conclusion <c> [--started <iso>]` (#6238): judge
- * a finished SCHEDULED install-smoke.yml run from its job conclusions, the
+ * `--run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>]`
+ * (#6238): judge a finished SCHEDULED run of the named workflow (install-smoke,
+ * grammar-health) from its job conclusions, the
  * mode `.github/workflows/install-smoke-notify.yml` calls. Returns the exit
  * code. Unlike the step-outcome mode, failing to read or write is the verdict
  * here (nothing else reports a run this notifier could not judge), so it
@@ -239,10 +242,17 @@ function readRunJobs(repo, runId) {
 function mainRun(env) {
 	const runId = flagValue("--run");
 	const attempt = Number(flagValue("--attempt"));
+	const workflow = flagValue("--workflow") ?? "";
 	const repo = env.GITHUB_REPOSITORY;
-	if (!/^\d+$/.test(runId ?? "") || !Number.isInteger(attempt) || !repo) {
+	if (
+		!/^\d+$/.test(runId ?? "") ||
+		!Number.isInteger(attempt) ||
+		attempt < 1 ||
+		!/^[^\r\n]{1,100}$/.test(workflow) ||
+		!repo
+	) {
 		console.error(
-			"::error::[notify-install-smoke-drift] --run needs a numeric run id, --attempt and GITHUB_REPOSITORY",
+			"::error::[notify-install-smoke-drift] --run needs a numeric run id, --attempt (>= 1), a one-line --workflow name and GITHUB_REPOSITORY",
 		);
 		return 1;
 	}
@@ -253,14 +263,15 @@ function mainRun(env) {
 	const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${runId}`;
 
 	const decision = decideRunAction({
-		jobs: readRunJobs(repo, runId),
+		jobs: readRunJobs(repo, runId, attempt),
 		runConclusion: flagValue("--conclusion"),
 		attempt,
 	});
 	const { red } = decision;
 	let { action } = decision;
 	const names = red.map((job) => job.name).join("; ");
-	const opts = { runUrl, attempt, day };
+	const title = scheduledRedTitle(workflow);
+	const opts = { workflow, runUrl, attempt, day };
 	if (dryRun) {
 		console.log(
 			`[notify-install-smoke-drift] DRY RUN (run ${runId}, attempt ${attempt}) — action=${action}\n`,
@@ -296,7 +307,7 @@ function mainRun(env) {
 		const bodyFile = `${dir}/body.md`;
 		fs.writeFileSync(bodyFile, body);
 		const result = upsertTrackingIssue({
-			title: INSTALL_SMOKE_RED_TITLE,
+			title,
 			label: "area:installer,area:tests",
 			body,
 			bodyFile,
@@ -312,11 +323,11 @@ function mainRun(env) {
 	}
 
 	const result = upsertTrackingIssue({
-		title: INSTALL_SMOKE_RED_TITLE,
+		title,
 		label: "area:installer,area:tests",
 		clean: true,
 		closeWhenClean: true,
-		closeComment: `Scheduled install-smoke run ${runUrl} finished with every job \`success\` or \`skipped\` — closing (#6238).`,
+		closeComment: `Scheduled ${workflow} run ${runUrl} finished with every job \`success\` or \`skipped\` — closing (#6238).`,
 		gh,
 	});
 	console.log(

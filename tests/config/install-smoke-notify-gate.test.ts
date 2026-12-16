@@ -1,5 +1,5 @@
 // Pins .github/workflows/install-smoke-notify.yml (#6238), the workflow that
-// reports a scheduled install-smoke.yml run. A `workflow_run` workflow cannot
+// reports the scheduled runs of install-smoke.yml and grammar-health.yml. A `workflow_run` workflow cannot
 // be run from a branch, so these tests are the only pre-merge read of its
 // gate: they load the REAL file with yaml and evaluate the LOADED `if:` string
 // (never a hand-copied restatement) against synthetic `workflow_run` contexts,
@@ -12,11 +12,13 @@ import yaml from "../../clients/deps/js-yaml.js";
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const NOTIFY_PATH = ".github/workflows/install-smoke-notify.yml";
 const SMOKE_PATH = ".github/workflows/install-smoke.yml";
+const GRAMMAR_PATH = ".github/workflows/grammar-health.yml";
 
 type Step = {
 	name?: string;
 	run?: string;
 	uses?: string;
+	with?: Record<string, unknown>;
 	env?: Record<string, string>;
 };
 type Workflow = {
@@ -76,9 +78,9 @@ function evaluateIf(expr: string, ctx: Ctx): boolean {
 describe("install-smoke-notify.yml (#6238)", () => {
 	// Recurrence: the notifier reading a workflow other than the one it was
 	// written for, or an event nobody can start from a branch.
-	it("fires on the completion of install-smoke.yml, and on nothing else", () => {
+	it("fires on the completion of install-smoke.yml and grammar-health.yml, and on nothing else", () => {
 		expect(notify.on?.workflow_run).toEqual({
-			workflows: [load(SMOKE_PATH).name],
+			workflows: [load(SMOKE_PATH).name, load(GRAMMAR_PATH).name],
 			types: ["completed"],
 		});
 		expect(Object.keys(notify.on ?? {})).toEqual(["workflow_run"]);
@@ -123,33 +125,78 @@ describe("install-smoke-notify.yml (#6238)", () => {
 		});
 	});
 
-	// Recurrence (#6116 review): two notifiers interleaving let an older clean
-	// run close the tracker a newer red run had opened.
-	it("serializes notifiers and never cancels one mid-write", () => {
+	// Recurrence (#6116 review): two notifiers for one run interleaving let an
+	// older clean attempt close the tracker a newer red attempt had opened.
+	// Recurrence (CodeRabbit on #6260): one shared group let a pull_request
+	// completion replace a pending scheduled notifier, so the group is keyed by
+	// the triggering workflow AND run.
+	it("serializes the notifiers of one run, never cancels one mid-write, and gives every other run its own group", () => {
 		expect(notify.concurrency).toEqual({
-			group: "install-smoke-notify",
+			group:
+				"scheduled-run-notify-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.id }}",
 			"cancel-in-progress": false,
 		});
+		const groupOf = (name: string, id: number) =>
+			(notify.concurrency?.group ?? "")
+				.replace("${{ github.event.workflow_run.name }}", name)
+				.replace("${{ github.event.workflow_run.id }}", String(id));
+		// attempt 1 and attempt 2 of one run: the same group.
+		expect(groupOf("install-smoke", 5)).toBe(groupOf("install-smoke", 5));
+		// another run, or another workflow: a different group.
+		expect(groupOf("install-smoke", 5)).not.toBe(groupOf("install-smoke", 6));
+		expect(groupOf("install-smoke", 5)).not.toBe(
+			groupOf("Grammar health (nightly)", 5),
+		);
+	});
+
+	// Recurrence (review F2 on #6260): `ref: <workflow_run.head_sha>` with
+	// persisted credentials on a job that holds `actions: write` and
+	// `issues: write` is a pwn request. It passed actionlint and every test
+	// under tests/config, so only this pin keeps the next edit from shipping it.
+	it("checks out the default branch's scripts with no credentials and runs nothing from the triggering run", () => {
+		const checkout = job?.steps?.find((s) =>
+			s.uses?.startsWith("actions/checkout@"),
+		);
+		expect(checkout?.with).toEqual({
+			"persist-credentials": false,
+			"sparse-checkout": "scripts\n",
+		});
+		// No step takes a workflow_run value inline (`run:` text, `with:` input,
+		// `uses:` ref): they reach the script through `env:` only.
+		for (const step of job?.steps ?? []) {
+			expect(step.run ?? "").not.toContain("github.event.workflow_run");
+			expect(JSON.stringify(step.with ?? {})).not.toContain(
+				"github.event.workflow_run",
+			);
+			expect(step.uses ?? "").not.toContain("github.event.workflow_run");
+		}
 	});
 
 	// Recurrence: an argument dropped here reaches the notifier as a missing
 	// value; the attempt decides the retry, the conclusion decides the close.
-	it("hands the notifier the run id, attempt, conclusion and start day through env, not inline", () => {
+	it("hands the notifier the run id, attempt, workflow name, conclusion and start day through env, not inline", () => {
 		const step = job?.steps?.find((s) =>
 			s.run?.includes("notify-install-smoke-drift.mjs"),
 		);
 		expect(step?.run).not.toContain("${{");
 		expect(step?.run).toContain("--run");
 		expect(step?.run).toContain("--attempt");
+		expect(step?.run).toContain("--workflow");
 		expect(step?.run).toContain("--conclusion");
 		expect(step?.run).toContain("--started");
 		expect(step?.env).toMatchObject({
 			RUN_ID: "${{ github.event.workflow_run.id }}",
 			RUN_ATTEMPT: "${{ github.event.workflow_run.run_attempt }}",
+			RUN_WORKFLOW: "${{ github.event.workflow_run.name }}",
 			RUN_CONCLUSION: "${{ github.event.workflow_run.conclusion }}",
 			RUN_STARTED_AT: "${{ github.event.workflow_run.run_started_at }}",
 		});
-		for (const name of ["RUN_ID", "RUN_ATTEMPT", "RUN_CONCLUSION"]) {
+		for (const name of [
+			"RUN_ID",
+			"RUN_ATTEMPT",
+			"RUN_WORKFLOW",
+			"RUN_CONCLUSION",
+		]) {
 			expect(step?.run).toContain(`"$${name}"`);
 		}
 	});

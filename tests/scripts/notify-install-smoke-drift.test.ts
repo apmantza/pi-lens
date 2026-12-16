@@ -373,7 +373,7 @@ describe("notify-install-smoke-drift.mjs against a real (stubbed) gh — round-2
 
 // ── Scheduled-run mode (#6238) ──────────────────────────────────────────────
 //
-// Recurrence: install-smoke.yml's scheduled run went red 7 times in 15 nights
+// Recurrence: install-smoke.yml's scheduled run went red 7 times in 14 nights
 // (2026-11-30 to 2026-12-15) because macOS legs were `cancelled` with no step
 // run, and nothing reported it: the notifier read a cancelled mix as "no
 // action". `--run` judges the run's JOB table instead. Every case runs the real
@@ -456,6 +456,7 @@ function runScheduled(
 		conclusion?: string;
 		started?: string;
 		run?: string;
+		workflow?: string | null;
 		extra?: string[];
 	} = {},
 ): RunOutcome {
@@ -467,6 +468,9 @@ function runScheduled(
 		opts.run ?? "49426636794",
 		"--attempt",
 		String(opts.attempt ?? 1),
+		...(opts.workflow === null
+			? []
+			: ["--workflow", opts.workflow ?? "install-smoke"]),
 		"--conclusion",
 		opts.conclusion ?? "failure",
 		"--started",
@@ -703,5 +707,105 @@ describe("notify-install-smoke-drift.mjs --run (#6238)", () => {
 		expect(out.status).toBe(0);
 		expect(out.stdout).toContain("action=retry");
 		expect(verbs(out.calls)).toEqual(NONE);
+	});
+});
+
+// ── One tracker per scheduled workflow (#6238, review F1/C2 on #6260) ────────
+
+const GRAMMAR = "Grammar health (nightly)";
+const GRAMMAR_TITLE =
+	"Grammar health (nightly): a scheduled job failed or was cancelled";
+
+describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
+	// Recurrence: grammar-health.yml (3 of 30 scheduled runs red, each only a
+	// cancelled macos-latest leg: runs 48395116404, 47354545283, 45860106174)
+	// had the same unnotified shape as install-smoke.yml.
+	it("grammar-health: an unacquired macOS leg on attempt 1 is rerun once, no notice", () => {
+		const out = runScheduled(
+			{
+				jobs: [
+					job("Grammar-load guard (ubuntu-latest)", "success"),
+					unacquired("Grammar-load guard (macos-latest)"),
+				],
+			},
+			{ workflow: GRAMMAR },
+		);
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(["run rerun"]);
+	});
+
+	it("grammar-health: the same set on attempt 2 files its OWN tracker, named for the workflow", () => {
+		const out = runScheduled(
+			{
+				jobs: [
+					job("Grammar-load guard (ubuntu-latest)", "success"),
+					unacquired("Grammar-load guard (macos-latest)"),
+				],
+			},
+			{ workflow: GRAMMAR, attempt: 2 },
+		);
+		const create = out.calls.find((c) => c.args[1] === "create");
+		expect(create?.args).toContain(GRAMMAR_TITLE);
+		expect(create?.body).toContain(
+			"The scheduled `Grammar health (nightly)` run",
+		);
+		expect(create?.body).toContain(
+			"| Grammar-load guard (macos-latest) | cancelled, no runner",
+		);
+	});
+
+	// Recurrence: a shared title would let install-smoke's tracker absorb a
+	// grammar-health notice, or grammar-health's clean run close install-smoke's.
+	it("an open install-smoke tracker is neither refreshed by a grammar-health red run nor closed by its clean run", () => {
+		const issues = [
+			{ number: 77, title: RED_TRACKER_TITLE, body: "install-smoke is red" },
+		];
+		const red = runScheduled(
+			{ jobs: [ok("a"), job("b", "failure")], issues },
+			{ workflow: GRAMMAR, attempt: 2 },
+		);
+		expect(verbs(red.calls)).toEqual(["issue create"]);
+		const clean = runScheduled(
+			{ jobs: [ok("a")], issues },
+			{ workflow: GRAMMAR, conclusion: "success" },
+		);
+		expect(verbs(clean.calls)).toEqual(NONE);
+	});
+
+	it("a grammar-health clean run closes its own tracker", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a")],
+				issues: [{ number: 78, title: GRAMMAR_TITLE, body: "red" }],
+			},
+			{ workflow: GRAMMAR, conclusion: "success" },
+		);
+		expect(verbs(out.calls)).toEqual(["issue close"]);
+		expect(out.calls.find((c) => c.args[1] === "close")?.args).toContain("78");
+	});
+
+	// Recurrence (CodeRabbit on #6260): `/jobs` answers for the LATEST attempt,
+	// so a notice for attempt 1 processed after attempt 2 finished judged
+	// attempt 2's jobs against attempt 1's conclusion.
+	it("reads the jobs of the attempt the event names, not the latest", () => {
+		const out = runScheduled({ jobs: [ok("a")] }, { attempt: 2 });
+		const read = out.calls.find((c) => c.args[0] === "api");
+		expect(read?.args).toContain(
+			"repos/apmantza/pi-lens/actions/runs/49426636794/attempts/2/jobs?per_page=100",
+		);
+	});
+
+	// A caller that forgot an argument must error out, never judge a run
+	// against a guessed workflow or attempt.
+	it.each([
+		["no --workflow", { workflow: null }],
+		["an empty --workflow", { workflow: "" }],
+		["a multi-line --workflow", { workflow: "a\nb" }],
+		["--attempt 0", { attempt: 0 }],
+	])("refuses %s before any gh call", (_label, opts) => {
+		const out = runScheduled({ jobs: [ok("a")] }, opts);
+		expect(out.status).toBe(1);
+		expect(out.stderr).toContain("--run needs a numeric run id");
+		expect(out.calls).toEqual([]);
 	});
 });
