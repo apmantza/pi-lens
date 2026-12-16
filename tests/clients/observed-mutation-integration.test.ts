@@ -3639,7 +3639,7 @@ describe("#5551 r2: the classified chain marks its write handled once, before it
 			await chain;
 
 			// The next run: a foreign writer changes the file.
-			fs.writeFileSync(filePath, `const foreign = 1;\n`);
+			fs.writeFileSync(filePath, `${SOURCE}const foreign = 1;\n`);
 			const replays: string[] = [];
 			const settleNext = await runObservedSettledSweep(
 				sweepArgs(2, replays) as never,
