@@ -1253,6 +1253,15 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			);
 		});
 
+		// A file holding a real `sink` parameter still refuses every other
+		// object's `.json`: the one admitted reader is the sink's own.
+		it("refuses another object's json() beside a sink parameter, and only that one", () => {
+			const source = `import { res } from "./elsewhere.js";\nexport function p(raw: string, sink: { json(t: string, s: string): unknown }) {\n\treturn [sink.json(raw, "text"), res.json()];\n}`;
+			expect(hitsOf(source).map((h) => [h.rule, h.lineIndex])).toEqual([
+				["JSON", 2],
+			]);
+		});
+
 		it.each([
 			[
 				"sink.json on a ReportSink parameter",
