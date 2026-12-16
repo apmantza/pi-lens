@@ -10,34 +10,37 @@
  * #6174 each had to find where the N writers of one fact were. This census
  * refuses the next raw write outside the owner.
  *
- * What the detector admits (AGENTS.md shape 69: known-good forms only). The
+ * The detector fails closed (AGENTS.md shape 69: known-good forms only). The
  * field list is read from the `DiagnosticEvidence` interface, so a new field
- * is covered the day it is declared.
+ * is covered the day it is declared. Scope: the TypeScript under clients/,
+ * tools/ and mcp/, and index.ts; the owner module is exempt. It reads the
+ * AST, so a comment names nothing; a string or template whose text is a
+ * field name is a token like any other.
  *
- * - Scope: the TypeScript under clients/, tools/ and mcp/, and index.ts; the
- *   owner module is exempt. Found on the AST, so a comment or a string that
- *   names a field makes nothing.
- * - A member access `<x>.<field>` (`!` and `?.` included) is admitted only
- *   as a read: the receiver of a `get`, `has`, `keys`, `values`, `entries` or
- *   `forEach` call, a `.size` read, or the source of a `for ... of`. A scalar
- *   field (a number or a string) is admitted anywhere but a write target (an
- *   assignment, an update, a `delete`).
- * - In a file that can hold a client state (one that names the
- *   `LSPClientState` type in code or imports the evidence module; today
- *   client.ts alone), `<x>.evidence` is admitted only as the receiver of a
- *   field access, and `evidence:` only as `evidence: createDiagnosticEvidence()`.
+ * Every token whose text is a field name is a hit unless it is one of these
+ * read forms, where `A` is the access `<x>.<field>` stepped out through `!`:
  *
- * Every other form is a hit: a container passed, returned, stored in a
- * binding, spread or written (`set`, `delete`, `clear`, `add`, `push`), a
- * field named by a string subscript or a destructuring pattern, the bare
- * `evidence` record used as a value, and any other `evidence` key.
+ * - a container field: A is the receiver of a called `get`, `has`, `keys`,
+ *   `values` or `entries`, of a `.size` read, or the source of a `for`;
+ * - a scalar field (a number or a string): A is an operand of a binary
+ *   expression, a returned value, a declared variable's value, or a value in
+ *   an object literal;
+ * - a `readonly` property signature, or a `get` accessor, of that name (the
+ *   client's public read surface).
  *
- * Does not prove: a write through a value read out of a container (an entry
- * object such as an `AnswerableSends` record, which only the owner's
- * operations mutate today), or a file that reaches a client state without
- * naming its type or the evidence module (no production file outside
- * client.ts holds one: its exported functions take the state from callers
- * inside client.ts and from tests).
+ * In a file that can hold a client state (one that names `LSPClientState` in
+ * code or imports the evidence module; today client.ts alone), every
+ * `evidence` token is a hit unless `<x>.evidence` is the receiver of a field
+ * access, the pair is `evidence: createDiagnosticEvidence()`, or it is a
+ * `readonly` property signature. Elsewhere `evidence` names unrelated records
+ * (install and probe evidence), so that rule does not run there.
+ *
+ * Does not prove: a write through a value read out of a container (an inner
+ * map or an `AnswerableSends` record reached through `get`, which only the
+ * owner's operations mutate today), or a computed key on `.evidence` in a file
+ * that reaches a client state without naming its type or the evidence module
+ * (no production file does: client.ts's exported functions take the state
+ * from callers inside client.ts and from tests).
  */
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -62,15 +65,30 @@ const root = path.resolve(
 
 const OWNER_FILE = "clients/lsp/diagnostic-evidence.ts";
 
-/** Calls that read a Map, Set or WeakMap and leave it as it was. */
+/** Calls that read a Map or Set and hand back no handle to it. */
 const READ_CALLS: ReadonlySet<string> = new Set([
 	"get",
 	"has",
 	"keys",
 	"values",
 	"entries",
-	"forEach",
 ]);
+
+/** Where a scalar field's value is only read. */
+const SCALAR_READ_PARENTS: ReadonlySet<string> = new Set([
+	"binary_expression",
+	"return_statement",
+]);
+
+/** The tokens that can name a field. */
+const NAME_KINDS = [
+	"property_identifier",
+	"identifier",
+	"shorthand_property_identifier",
+	"shorthand_property_identifier_pattern",
+	"type_identifier",
+	"string_fragment",
+] as const;
 
 function sameNode(a: SgNode | null | undefined, b: SgNode): boolean {
 	if (!a) return false;
@@ -79,57 +97,93 @@ function sameNode(a: SgNode | null | undefined, b: SgNode): boolean {
 	return ra.start.index === rb.start.index && ra.end.index === rb.end.index;
 }
 
+function kindOf(node: SgNode | null | undefined): string {
+	return node ? String(node.kind()) : "";
+}
+
 /** Step past a `!` around the access, as a reader of the value would. */
 function outerOf(node: SgNode): SgNode {
-	const parent = node.parent();
-	return parent && String(parent.kind()) === "non_null_expression"
+	let current = node;
+	let parent = current.parent();
+	while (parent && kindOf(parent) === "non_null_expression") {
+		current = parent;
+		parent = current.parent();
+	}
+	return current;
+}
+
+/** Is this token the `property` of a non-computed `<x>.<name>` access? */
+function memberOf(token: SgNode): SgNode | undefined {
+	const parent = token.parent();
+	return parent &&
+		kindOf(parent) === "member_expression" &&
+		sameNode(parent.field("property"), token)
 		? parent
-		: node;
+		: undefined;
 }
 
-function isWriteTarget(node: SgNode): boolean {
-	const parent = node.parent();
-	if (!parent) return false;
-	const kind = String(parent.kind());
-	if (
-		(kind === "assignment_expression" ||
-			kind === "augmented_assignment_expression") &&
-		sameNode(parent.field("left"), node)
-	)
-		return true;
-	if (kind === "update_expression") return true;
-	return kind === "unary_expression" && /^delete\b/.test(parent.text());
+/** A declaration that only reads the name: `readonly f: T`, `get f()`. */
+function isReadDeclaration(token: SgNode): boolean {
+	const parent = token.parent();
+	if (!parent || !sameNode(parent.field("name"), token)) return false;
+	const kind = kindOf(parent);
+	const first = parent.children()[0];
+	if (kind === "property_signature")
+		return kindOf(first) === "readonly" || first?.text() === "readonly";
+	return kind === "method_definition" && first?.text() === "get";
 }
 
-/** A container field access read in an admitted form, or why not. */
-function containerReadVerdict(access: SgNode): string | undefined {
+/** A container field access read in an admitted form. */
+function isContainerRead(access: SgNode): boolean {
 	const node = outerOf(access);
 	const parent = node.parent();
-	if (!parent) return "has no parent";
-	const kind = String(parent.kind());
-	if (kind === "member_expression" && sameNode(parent.field("object"), node)) {
-		const member = parent.field("property")?.text() ?? "";
-		if (member === "size" && !isWriteTarget(parent)) return undefined;
-		const call = parent.parent();
-		if (
-			READ_CALLS.has(member) &&
-			call &&
-			String(call.kind()) === "call_expression" &&
-			sameNode(call.field("function"), parent)
-		)
-			return undefined;
-		return `.${member}`;
-	}
-	if (kind === "for_in_statement" && sameNode(parent.field("right"), node))
-		return undefined;
-	return `used as a value (${kind})`;
+	if (!parent) return false;
+	const kind = kindOf(parent);
+	if (kind === "for_in_statement") return sameNode(parent.field("right"), node);
+	if (kind !== "member_expression" || !sameNode(parent.field("object"), node))
+		return false;
+	const member = parent.field("property")?.text() ?? "";
+	const above = parent.parent();
+	if (member === "size")
+		return !(
+			kindOf(above).includes("assignment") ||
+			kindOf(above) === "update_expression"
+		);
+	return (
+		READ_CALLS.has(member) &&
+		kindOf(above) === "call_expression" &&
+		sameNode(above?.field("function"), parent)
+	);
+}
+
+/** A scalar field access whose value is only read. */
+function isScalarRead(access: SgNode): boolean {
+	const node = outerOf(access);
+	const parent = node.parent();
+	if (!parent) return false;
+	const kind = kindOf(parent);
+	if (SCALAR_READ_PARENTS.has(kind)) return true;
+	if (kind === "variable_declarator" || kind === "pair")
+		return sameNode(parent.field("value"), node);
+	return false;
+}
+
+/** Is `<x>.evidence` the receiver of a field access? */
+function reachesField(access: SgNode, fields: EvidenceFields): boolean {
+	const node = outerOf(access);
+	const parent = node.parent();
+	return (
+		kindOf(parent) === "member_expression" &&
+		sameNode(parent?.field("object"), node) &&
+		fields.all.has(parent?.field("property")?.text() ?? "")
+	);
 }
 
 /**
  * Can this file hold a client state? It names the `LSPClientState` type in
  * code (client.ts declares it), or imports the evidence module. Other files
  * use `evidence` for unrelated records (install and probe evidence), so the
- * record rules below apply only here.
+ * record rule below applies only here.
  */
 export function canHoldClientState(source: string): boolean {
 	const program = parse(Lang.TypeScript, source).root();
@@ -149,7 +203,7 @@ export function canHoldClientState(source: string): boolean {
 		);
 }
 
-/** Every refused form in one production source, as `<file>:<line> <what>`. */
+/** Every refused token in one production source, as `<file>:<line> <what>`. */
 export function evidenceWriteHits(
 	rel: string,
 	source: string,
@@ -160,71 +214,36 @@ export function evidenceWriteHits(
 	const program = parse(Lang.TypeScript, source).root();
 	const at = (node: SgNode, what: string) =>
 		hits.push(`${rel}:${node.range().start.line + 1} ${what}`);
-	for (const access of program.findAll({
-		rule: { kind: "member_expression" },
+	for (const token of program.findAll({
+		rule: { any: NAME_KINDS.map((kind) => ({ kind })) },
 	})) {
-		const name = access.field("property")?.text() ?? "";
-		if (fields.all.has(name)) {
-			if (fields.scalars.has(name)) {
-				if (isWriteTarget(outerOf(access))) at(access, `writes ${name}`);
-				continue;
+		const name = token.text();
+		const isField = fields.all.has(name);
+		if (!isField && (name !== "evidence" || !holdsState)) continue;
+		if (isReadDeclaration(token)) continue;
+		const access = memberOf(token);
+		if (isField) {
+			if (access) {
+				const read = fields.scalars.has(name)
+					? isScalarRead(access)
+					: isContainerRead(access);
+				if (read) continue;
 			}
-			const refused = containerReadVerdict(access);
-			if (refused !== undefined) at(access, `${name} ${refused}`);
+			const where = kindOf(outerOf(access ?? token).parent());
+			at(token, `${name} outside a read form (${kindOf(token)} in ${where})`);
 			continue;
 		}
-		if (name !== "evidence" || !holdsState) continue;
-		const node = outerOf(access);
-		const parent = node.parent();
-		const reach = parent?.field("property")?.text() ?? "";
+		if (access && reachesField(access, fields)) continue;
+		const pair = token.parent();
 		if (
-			parent &&
-			String(parent.kind()) === "member_expression" &&
-			sameNode(parent.field("object"), node) &&
-			fields.all.has(reach)
+			kindOf(pair) === "pair" &&
+			sameNode(pair?.field("key"), token) &&
+			pair?.field("value")?.text().replace(/\s+/g, "") ===
+				"createDiagnosticEvidence()"
 		)
 			continue;
-		at(access, "uses the evidence record as a value");
-	}
-	if (!holdsState) return hits;
-	for (const sub of program.findAll({
-		rule: { kind: "subscript_expression" },
-	})) {
-		const index = sub.field("index");
-		if (!index || String(index.kind()) !== "string") continue;
-		const key = index.text().slice(1, -1);
-		if (fields.all.has(key) || key === "evidence")
-			at(sub, `names ${key} through a subscript`);
-	}
-	for (const node of program.findAll({
-		rule: {
-			any: [
-				{ kind: "shorthand_property_identifier_pattern" },
-				{ kind: "shorthand_property_identifier" },
-			],
-		},
-	})) {
-		const key = node.text();
-		if (fields.all.has(key) || key === "evidence")
-			at(node, `binds ${key} by shorthand`);
-	}
-	for (const pair of program.findAll({
-		rule: { any: [{ kind: "pair" }, { kind: "pair_pattern" }] },
-	})) {
-		const key = pair.field("key")?.text() ?? "";
-		if (fields.all.has(key)) {
-			at(pair, `names ${key} as an object key`);
-			continue;
-		}
-		if (key !== "evidence") continue;
-		const value = pair.field("value");
-		if (
-			String(pair.kind()) === "pair" &&
-			value &&
-			value.text().replace(/\s+/g, "") === "createDiagnosticEvidence()"
-		)
-			continue;
-		at(pair, "builds or binds an evidence key");
+		const where = kindOf(outerOf(access ?? token).parent());
+		at(token, `evidence record outside a field read (in ${where})`);
 	}
 	return hits;
 }
@@ -290,62 +309,85 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 	// call and a value reached through another binding), plus the write forms
 	// the gate must not read as clean.
 	it.each([
-		["direct set", "state.evidence.pushDiagnostics.set(p, []);", ".set"],
+		[
+			"direct set",
+			"state.evidence.pushDiagnostics.set(p, []);",
+			"pushDiagnostics outside a read form (property_identifier in member_expression)",
+		],
 		[
 			"optional delete",
 			"state.evidence.pendingDiagnostics?.delete(p);",
-			".delete",
+			"pendingDiagnostics outside a read form (property_identifier in member_expression)",
 		],
-		["non-null clear", "state.evidence.pullResultIds!.clear();", ".clear"],
+		[
+			"non-null clear",
+			"state.evidence.pullResultIds!.clear();",
+			"pullResultIds outside a read form (property_identifier in member_expression)",
+		],
 		[
 			"alias of the container",
 			"const m = state.evidence.diagnosticBindings;\nm.delete(p);",
-			"used as a value (variable_declarator)",
+			"diagnosticBindings outside a read form (property_identifier in variable_declarator)",
 		],
 		[
 			"alias of the record",
 			"const ev = state.evidence;\nev.pushDiagnostics.set(p, []);",
-			"uses the evidence record as a value",
+			"evidence record outside a field read (in variable_declarator)",
 		],
 		[
 			"indirect call through a bound method",
 			"const del = state.evidence.analyzedVersions.delete.bind(x);\ndel(p);",
-			".delete",
+			"analyzedVersions outside a read form (property_identifier in member_expression)",
 		],
 		[
 			"container passed to a helper",
 			"clearAll(state.evidence.workspacePullResultCache);",
-			"used as a value (arguments)",
+			"workspacePullResultCache outside a read form (property_identifier in arguments)",
 		],
 		[
 			"value through another binding",
 			"const { pushDiagnostics } = state.evidence;\npushDiagnostics.clear();",
-			"binds pushDiagnostics by shorthand",
+			"pushDiagnostics outside a read form (shorthand_property_identifier_pattern in object_pattern)",
 		],
 		[
 			"string subscript",
 			'state.evidence["diagnosticDocVersions"].set(p, 1);',
-			"through a subscript",
+			"diagnosticDocVersions outside a read form (string_fragment in string)",
 		],
 		[
 			"scalar assignment",
 			"state.evidence.diagnosticsVersion = 0;",
-			"writes diagnosticsVersion",
+			"diagnosticsVersion outside a read form (property_identifier in assignment_expression)",
 		],
 		[
 			"scalar update",
 			"state.evidence.lastPullRequestSequence++;",
-			"writes lastPullRequestSequence",
+			"lastPullRequestSequence outside a read form (property_identifier in update_expression)",
 		],
 		[
 			"a second evidence literal",
 			"const s = { evidence: { pushDiagnostics: new Map() } };",
-			"builds or binds an evidence key",
+			"evidence record outside a field read (in pair)",
 		],
 		[
 			"spread copy",
 			"const copy = [...state.evidence.pushDiagnostics];",
-			"used as a value (spread_element)",
+			"pushDiagnostics outside a read form (property_identifier in spread_element)",
+		],
+		[
+			"a setter of a field's name",
+			"const o = { set diagnosticsVersion(v: number) {} };",
+			"diagnosticsVersion outside a read form (property_identifier in method_definition)",
+		],
+		[
+			"a writable signature of a field's name",
+			"interface C { diagnosticsVersion: number }",
+			"diagnosticsVersion outside a read form (property_identifier in property_signature)",
+		],
+		[
+			"a writable evidence signature",
+			"interface S { evidence: DiagnosticEvidence }",
+			"evidence record outside a field read (in property_signature)",
 		],
 	])("refuses %s", (_label, source, expected) => {
 		const hits = evidenceWriteHits(
@@ -357,7 +399,89 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 		expect(hits.join("\n")).toContain(expected);
 	});
 
-	it("admits the read forms and the one state literal", () => {
+	// #6259 review r1 (F1, CodeRabbit CR3 and CR4): write forms the
+	// round-1 census admitted because it listed write spellings. Each one
+	// is a hit now because it is not an admitted read form; `holds` false is
+	// a file that reaches the state without naming its type.
+	it.each([
+		[
+			"forEach's map argument",
+			"state.evidence.pushDiagnostics.forEach((v, k, m) => m.clear());",
+			true,
+			"pushDiagnostics",
+		],
+		[
+			"an array-pattern scalar target",
+			"[state.evidence.diagnosticsVersion] = [0];",
+			true,
+			"diagnosticsVersion",
+		],
+		[
+			"an object-pattern scalar target",
+			"({ v: state.evidence.diagnosticsVersion } = o);",
+			true,
+			"diagnosticsVersion",
+		],
+		[
+			"a for-of scalar target",
+			"for (state.evidence.documentPullOutcome of outcomes) {}",
+			true,
+			"documentPullOutcome",
+		],
+		[
+			"a parenthesised update",
+			"(state.evidence.diagnosticsVersion)++;",
+			true,
+			"diagnosticsVersion",
+		],
+		[
+			"a parenthesised assignment",
+			"(state.evidence.lastPullRequestSequence) = 0;",
+			true,
+			"lastPullRequestSequence",
+		],
+		[
+			"a string subscript outside a holder",
+			"s.evidence['pushDiagnostics'].clear();",
+			false,
+			"pushDiagnostics",
+		],
+		[
+			"a template subscript outside a holder",
+			"s.evidence[`pullResultIds`].clear();",
+			false,
+			"pullResultIds",
+		],
+		[
+			"a destructure outside a holder",
+			"const { pushDiagnostics } = s.evidence;\npushDiagnostics.clear();",
+			false,
+			"pushDiagnostics",
+		],
+		[
+			"an Object.assign key outside a holder",
+			"Object.assign(s.evidence, { diagnosticsVersion: 0 });",
+			false,
+			"diagnosticsVersion",
+		],
+		[
+			"a Reflect.set key outside a holder",
+			'Reflect.set(s.evidence, "documentPullOutcome", undefined);',
+			false,
+			"documentPullOutcome",
+		],
+		[
+			"a call through Map.prototype",
+			"Map.prototype.clear.call(state.evidence.pullResultIds);",
+			true,
+			"pullResultIds",
+		],
+	])("refuses %s", (_label, source, holds, field) => {
+		const hits = evidenceWriteHits("clients/x.ts", source, FIELDS, holds);
+		expect(hits.join("\n")).toContain(field);
+	});
+
+	it("admits the read forms, the read declarations and the one state literal", () => {
 		expect(
 			evidenceWriteHits(
 				"clients/lsp/client.ts",
@@ -367,7 +491,11 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 					"for (const [k] of state.evidence.pullResultIds) {}",
 					"const n = state.evidence.diagnosticBindings.size;",
 					"const v = state.evidence.diagnosticsVersion + 1;",
+					"const w = { outcome: state.evidence.documentPullOutcome };",
 					"const s = { evidence: createDiagnosticEvidence() };",
+					"interface C { readonly diagnosticsVersion: number }",
+					"interface S { readonly evidence: DiagnosticEvidence }",
+					"const o = { get diagnosticsVersion() { return state.evidence.diagnosticsVersion; } };",
 				].join("\n"),
 				FIELDS,
 				true,
