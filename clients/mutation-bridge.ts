@@ -895,7 +895,8 @@ export function recordToolResultWrite(
 			filePath: args.filePath,
 			kind: args.kind,
 			importsChanged: args.importsChanged,
-			consumer: args.source,
+			// No producer name: `source` labels the row, and the stages that
+			// read the name (the stamp, the deferral) are the chain's own.
 			lineage: args.session,
 			...(args.sessionId !== undefined && { sessionId: args.sessionId }),
 		},
