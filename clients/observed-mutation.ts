@@ -1335,6 +1335,29 @@ interface IncrementalScanOutcome {
 	 * commits: this would move the cursor to 0 for it.
 	 */
 	commit: () => void;
+	/** Files of the window measured before the pass ended (the prefix `commit` keeps). */
+	measured: number;
+	/**
+	 * Set by {@link IncrementalScanHandle.interrupt} only: the recordable file the
+	 * pass was inside when it was dropped. Its baseline is untouched.
+	 */
+	stalled?: string;
+}
+
+/** What a caller that races the scan holds to read its progress (#6213). */
+interface IncrementalScanHandle {
+	/** Files this pass intends to stat. */
+	windowSize: number;
+	/**
+	 * What the pass measured so far, for a caller whose bound fired while it
+	 * was still running. The prefix before the in-flight file, with the cursor
+	 * moved PAST that file: a file whose stat persistently outlasts the
+	 * caller's bound must not hold the cursor on the same window for good.
+	 * Commit the result in the same tick. The scan needs no stop signal: the
+	 * caller's bound is twice the scan's own deadline, so a resumed loser ends
+	 * at its next file.
+	 */
+	interrupt: () => IncrementalScanOutcome;
 }
 
 async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
@@ -1358,15 +1381,26 @@ async function readBytesSafe(filePath: string): Promise<Buffer | undefined> {
  * read: #505 already paid for those bytes, so seeding a file the agent has read
  * costs no I/O beyond the stat it already did.
  *
- * ## A reporting pass commits only when its caller takes the result (#6213)
+ * ## A reporting pass commits only what its caller takes (#6213)
  *
  * `report: true` stages every rebaseline and the cursor move; the returned
  * `commit` applies them. The settled sweep races this scan against a wall
  * bound and the caller's signal, and a loser is left running: if its writes
  * landed, a file changed outside the agent would be rebaselined while the
  * drift it produced went into a result nobody reads, and no later sweep would
- * see it. A pass the caller dropped therefore changes nothing, and the next
- * sweep starts from the same cursor and measures the same files again.
+ * see it. Each way the pass can end has its own row:
+ *
+ * - complete, parked: every staged rebaseline, cursor past the window; reported.
+ * - timeout, prefix measured: the prefix, cursor past the in-flight file;
+ *   reported.
+ * - timeout, nothing measured: nothing, cursor past the in-flight file.
+ * - abort, failed: nothing, cursor stays.
+ *
+ * A timeout keeps its prefix and steps past the file whose stat did not
+ * return, so one slow file cannot hold the cursor on the same window for good;
+ * that file keeps its old baseline and is named in the skip record. An abort
+ * or a throw is not a property of one file: it keeps nothing, so the next sweep
+ * measures the same files again. See {@link IncrementalScanHandle.interrupt}.
  *
  * `report: false` is the post-drain re-baseline. Its traversal is NOT the
  * tracked set — see `refreshObservedMutationLedger` for why it walks
@@ -1381,8 +1415,8 @@ async function scanTrackedIncrementally(
 	options: {
 		report: boolean;
 		deadlineMs: number;
-		/** Called once with the files this pass intends to stat, before the first. */
-		onWindow?: (files: string[]) => void;
+		/** Called once, before the first stat, with the handle that reads the pass's progress. */
+		onStart?: (handle: IncrementalScanHandle) => void;
 	},
 ): Promise<IncrementalScanOutcome> {
 	const current = state();
@@ -1415,6 +1449,7 @@ async function scanTrackedIncrementally(
 			unverifiable: [],
 			stoppedEarly: false,
 			commit: () => {},
+			measured: 0,
 		};
 	}
 
@@ -1424,12 +1459,6 @@ async function scanTrackedIncrementally(
 	const window = options.report
 		? Math.min(OBSERVED_SWEEP_STAT_WINDOW, total)
 		: total;
-	options.onWindow?.(
-		[...tracked.slice(startCursor), ...tracked.slice(0, startCursor)].slice(
-			0,
-			window,
-		),
-	);
 	let hashBytesLeft = OBSERVED_SWEEP_HASH_BUDGET_BYTES;
 	/** A reporting pass's rebaselines, held until {@link IncrementalScanOutcome.commit}. */
 	const staged = new Map<string, LedgerEntry>();
@@ -1438,6 +1467,8 @@ async function scanTrackedIncrementally(
 	let scanned = 0;
 	let stoppedEarly = false;
 	let steps = 0;
+	/** The file the loop is inside. Set before its first await, so it is always the in-flight one. */
+	let inFlight: string | undefined;
 
 	/**
 	 * Re-baseline one file, and on the POST-DRAIN pass (`report: false`) retire its
@@ -1461,6 +1492,35 @@ async function scanTrackedIncrementally(
 		current.handled.delete(ledgerKey);
 	};
 
+	const outcomeAt = (cursorSteps: number): IncrementalScanOutcome => {
+		const nextCursor = options.report ? (startCursor + cursorSteps) % total : 0;
+		return {
+			scanned,
+			tracked: total,
+			cursor: nextCursor,
+			// Copies: an interrupted scan's in-flight file can still resume and push.
+			drifted: [...drifted],
+			unverifiable: [...unverifiable],
+			stoppedEarly,
+			measured: steps,
+			commit: () => {
+				for (const [ledgerKey, entry] of staged) putLedger(ledgerKey, entry);
+				current.sweepCursor = nextCursor;
+			},
+		};
+	};
+	options.onStart?.({
+		windowSize: window,
+		interrupt: () => {
+			const stalled =
+				inFlight !== undefined && args.isRecordable?.(inFlight) !== false
+					? inFlight
+					: undefined;
+			// One past the in-flight file: its stat is the one that did not return.
+			return { ...outcomeAt(steps + 1), ...(stalled && { stalled }) };
+		},
+	});
+
 	for (; steps < window; steps += 1) {
 		if (args.signal?.aborted === true) {
 			stoppedEarly = true;
@@ -1477,6 +1537,7 @@ async function scanTrackedIncrementally(
 		} catch {
 			continue;
 		}
+		inFlight = key;
 		let stat: fs.Stats;
 		try {
 			stat = await fs.promises.stat(filePath);
@@ -1576,19 +1637,7 @@ async function scanTrackedIncrementally(
 		else if (verdict === "unverifiable") unverifiable.push(key);
 	}
 
-	const nextCursor = options.report ? (startCursor + steps) % total : 0;
-	return {
-		scanned,
-		tracked: total,
-		cursor: nextCursor,
-		drifted,
-		unverifiable,
-		stoppedEarly,
-		commit: () => {
-			for (const [ledgerKey, entry] of staged) putLedger(ledgerKey, entry);
-			current.sweepCursor = nextCursor;
-		},
-	};
+	return outcomeAt(steps);
 }
 
 /**
@@ -1604,14 +1653,15 @@ export async function runObservedSettledSweep(
 ): Promise<SettledSweepResult> {
 	const started = Date.now();
 	const budgetMs = captureBudgetOverrideMs ?? OBSERVED_CAPTURE_BUDGET_MS;
-	let windowFiles: string[] = [];
+	// A holder, not a `let`: the scan assigns it from inside `withBounds`.
+	const running: { handle?: IncrementalScanHandle } = {};
 	const outcome = await withBounds(
 		() =>
 			scanTrackedIncrementally(args, {
 				report: true,
 				deadlineMs: started + budgetMs,
-				onWindow: (files) => {
-					windowFiles = files;
+				onStart: (handle) => {
+					running.handle = handle;
 				},
 			}),
 		// The inner loop parks its own cursor at the deadline, so this outer
@@ -1620,18 +1670,27 @@ export async function runObservedSettledSweep(
 		args.signal,
 		{ hook: "agent_settled", label: "runObservedSettledSweep" },
 	);
-	if (!outcome.ok) {
-		// Nothing is committed (#6213): the scan was dropped while still running,
-		// its drift is in a result nobody reads, and a rebaseline now would hide
-		// it for good. The cursor stays, so the next sweep measures the same
-		// files again; this record names them.
+	let scan: IncrementalScanOutcome;
+	let timedOut = false;
+	if (outcome.ok) {
+		scan = outcome.value;
+	} else {
+		// The scan was dropped while still running (#6213); what happens to
+		// what it measured depends on why. A timeout keeps the prefix before the
+		// in-flight file, reports its drift, and moves the cursor past that file,
+		// so one slow file cannot hold the cursor on the same window for good.
+		// An abort or a throw keeps nothing: the caller dropped the report, so a
+		// rebaseline now would hide drift nobody read, and the next sweep
+		// re-measures.
+		const kept =
+			outcome.reason === "timeout" ? running.handle?.interrupt() : undefined;
 		emitBounded(
 			"observed_sweep_skipped_budget",
 			"settled-sweep",
 			{
 				durationMs: Date.now() - started,
-				result: `${outcome.reason} unscanned:${windowFiles.length}`,
-				filePath: windowFiles.slice(0, 5).join(","),
+				result: `${outcome.reason} unscanned:${(running.handle?.windowSize ?? 0) - (kept?.measured ?? 0)}`,
+				filePath: kept?.stalled ?? "",
 			},
 			{
 				ledgerKind: "observed-mutation-budget",
@@ -1639,20 +1698,24 @@ export async function runObservedSettledSweep(
 				capPerTurn: { limit: 2, turnIndex: args.turnIndex },
 			},
 		);
-		return {
-			scanned: 0,
-			notReachedThisPass: 0,
-			cursor: state().sweepCursor,
-			drifted: [],
-			unverifiable: [],
-			replayed: 0,
-			reason: outcome.reason,
-		};
+		if (kept === undefined) {
+			return {
+				scanned: 0,
+				notReachedThisPass: 0,
+				cursor: state().sweepCursor,
+				drifted: [],
+				unverifiable: [],
+				replayed: 0,
+				reason: outcome.reason,
+			};
+		}
+		scan = kept;
+		timedOut = true;
 	}
 
-	const scan = outcome.value;
-	// A complete and a parked pass both end here: what they measured is what
-	// they report, so the baselines and the cursor move with the report.
+	// A complete, a parked and a timed-out pass all end here: what they
+	// measured is what they report, so the baselines and the cursor move with
+	// the report.
 	scan.commit();
 	const rangeBudget: LineHashReadBudget = {
 		remainingBytes: OBSERVED_SWEEP_RANGE_BUDGET_BYTES,
@@ -1712,7 +1775,11 @@ export async function runObservedSettledSweep(
 		drifted: scan.drifted,
 		unverifiable: scan.unverifiable,
 		replayed,
-		reason: scan.stoppedEarly ? "window-parked" : undefined,
+		reason: timedOut
+			? "timeout"
+			: scan.stoppedEarly
+				? "window-parked"
+				: undefined,
 	};
 }
 

@@ -1,12 +1,21 @@
 /**
  * #6213 - a settled sweep that does not deliver its report must not advance
- * what it measured.
+ * what it measured, and a timeout must not freeze the sweep.
  *
  * The sweep reports through `runObservedSettledSweep`. When the outer race (2x
  * the 200 ms budget) fires, or the caller's signal aborts, the caller gets an
  * empty result while the inner scan was still running. The scan used to
  * rebaseline each file as it went and push the drift into a result nobody
  * reads, so a file changed outside the agent was baselined and never reported.
+ * The first fix dropped everything a timed-out scan measured, so one file
+ * whose stat stays slow held the cursor on the same window for good (#6219
+ * review F1). The rows:
+ *
+ *   complete, parked          commit all, report
+ *   timeout, prefix measured  commit the prefix, report its drift, cursor past
+ *                             the in-flight file, name it in the skip record
+ *   timeout, nothing measured commit nothing, cursor past the in-flight file
+ *   abort, failed             commit nothing, cursor stays
  *
  * Real files on real disk; the only injected input is a stalled `stat`, the
  * load condition (a network drive, antivirus, a loaded runner), never a
@@ -71,6 +80,20 @@ async function untilLateScanEnds(
 	// The read's continuation (hash, rebaseline) runs as microtasks of the
 	// resolved read; one macrotask turn drains them all.
 	await new Promise<void>((resolve) => setImmediate(resolve));
+}
+
+/** Stall every stat of one path for `ms`; every other path answers at once. */
+function stallPath(file: string, ms: number) {
+	const realStat = fs.promises.stat.bind(fs.promises);
+	const wanted = path.resolve(file);
+	return vi.spyOn(fs.promises, "stat").mockImplementation((async (
+		...args: Parameters<typeof realStat>
+	) => {
+		if (path.resolve(String(args[0])) === wanted) {
+			await new Promise((resolve) => setTimeout(resolve, ms));
+		}
+		return realStat(...args);
+	}) as typeof fs.promises.stat);
 }
 
 beforeEach(() => {
@@ -144,10 +167,10 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names the files a timed-out sweep did not report, once for the event", async () => {
+	it("names the stalled file of a timed-out sweep, once for the event", async () => {
 		// RECURRENCE GUARDED: #6213. The skip record named no file, so a reader of
-		// the log could not tell which files went unscanned. One sweep is one
-		// event: the late inner scan emits nothing of its own.
+		// the log could not tell which file stalled. One sweep is one event: the
+		// late inner scan emits nothing of its own.
 		const env = setupTestEnvironment("pi-lens-6213-record-");
 		try {
 			const first = path.join(env.tmpDir, "first.ts");
@@ -182,7 +205,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const records = await skipRecords();
 			expect(records).toHaveLength(1);
 			expect(records[0]?.result).toBe("timeout unscanned:2");
-			expect(records[0]?.filePath).toBe([first, second].join(","));
+			expect(records[0]?.filePath).toBe(normalizeMapKey(path.resolve(first)));
 			const group = getDegradationSummary().find(
 				(entry) => entry.kind === "observed-mutation-budget",
 			);
@@ -192,13 +215,13 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("caps the named files at five and names none before the scan starts", async () => {
-		// RECURRENCE GUARDED: #6213. The record's file list is bounded like the
-		// other sweep records (five names), the count is not; a sweep aborted
-		// before its scan started has no window to name.
-		const env = setupTestEnvironment("pi-lens-6213-cap-");
+	it("names none before the scan starts, and never a file the project ignores", async () => {
+		// RECURRENCE GUARDED: #6213 (review F6). A sweep aborted before its scan
+		// started has no file to name; the first cut named window files before
+		// `isRecordable`, so an ignored secret's path reached the latency log.
+		const env = setupTestEnvironment("pi-lens-6213-names-");
 		try {
-			const tracked = Array.from({ length: 7 }, (_, i) => {
+			const tracked = Array.from({ length: 3 }, (_, i) => {
 				const file = path.join(env.tmpDir, "f" + String(i) + ".ts");
 				fs.writeFileSync(file, SOURCE);
 				return file;
@@ -226,13 +249,14 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
+				isRecordable: () => false,
 			});
 			await Promise.all(stat.mock.results.map((result) => result.value));
 			stat.mockRestore();
 			expect(stalled.reason).toBe("timeout");
-			const [record] = await skipRecords();
-			expect(record?.result).toBe("timeout unscanned:7");
-			expect(String(record?.filePath).split(",")).toEqual(tracked.slice(0, 5));
+			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
+				["timeout unscanned:3", ""],
+			]);
 		} finally {
 			env.cleanup();
 		}
@@ -274,10 +298,10 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names the window from the resume cursor", async () => {
+	it("names the stalled file of a window that resumes from the cursor", async () => {
 		// RECURRENCE GUARDED: #6213. After a parked pass the next window starts at
-		// the carried cursor and wraps; the record must name those files in that
-		// order, or it points a reader at files the pass never meant to reach.
+		// the carried cursor and wraps; the record must name the file the pass was
+		// inside, not the head of the tracked list, and the cursor moves past it.
 		const env = setupTestEnvironment("pi-lens-6213-cursor-");
 		try {
 			const tracked = ["a", "b", "c"].map((name) => {
@@ -318,13 +342,10 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			wedged.mockRestore();
 			expect(stalled.reason).toBe("timeout");
 			const [record] = await skipRecords();
-			expect(String(record?.filePath).split(",")).toEqual([
-				tracked[1],
-				tracked[2],
-				tracked[0],
-			]);
-			// Nothing moved: the same window is measured again.
-			expect(_observedMutationStateForTests().sweepCursor).toBe(1);
+			expect(record?.filePath).toBe(normalizeMapKey(path.resolve(tracked[1])));
+			expect(record?.result).toBe("timeout unscanned:3");
+			// Past the stalled file b, not parked on it.
+			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
 		} finally {
 			env.cleanup();
 		}
@@ -451,6 +472,150 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				record: sink().record,
 			});
 			expect(resumed.drifted).toEqual([key]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps sweeping past a file whose stat stays slow", async () => {
+		// RECURRENCE GUARDED: #6219 review F1 (HIGH). The first fix committed
+		// nothing on a timeout and left the cursor, so one slow-but-finite stat
+		// (1500 ms, every call) made every sweep time out on the same window and
+		// a change outside it was never reported again. Master reported it at
+		// sweep 5. The cursor must pass the stalled file: the outside change to
+		// f200 is reported before the rotation wraps.
+		const env = setupTestEnvironment("pi-lens-6219-liveness-");
+		try {
+			const tracked = Array.from({ length: 300 }, (_, i) => {
+				const file = path.join(env.tmpDir, "f" + String(i) + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			// Four baseline passes of 128 leave the cursor at 212, so the window
+			// reaches f0 (the stalled file) after 88 healthy files.
+			for (let pass = 0; pass < 4; pass += 1) {
+				await runObservedSettledSweep({
+					turnIndex: pass,
+					getTrackedPaths: () => tracked,
+					record: sink().record,
+				});
+			}
+			expect(_observedMutationStateForTests().sweepCursor).toBe(212);
+			fs.writeFileSync(tracked[200], REWRITTEN);
+
+			const stat = stallPath(tracked[0], 1500);
+			const recorded = sink();
+			const reasons: Array<string | undefined> = [];
+			let reportedAt = 0;
+			for (let sweep = 1; sweep <= 5 && reportedAt === 0; sweep += 1) {
+				const result = await runObservedSettledSweep({
+					turnIndex: 10 + sweep,
+					getTrackedPaths: () => tracked,
+					record: recorded.record,
+				});
+				reasons.push(result.reason);
+				if (result.drifted.length > 0) reportedAt = sweep;
+			}
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			stat.mockRestore();
+			expect(reasons[0]).toBe("timeout");
+			expect(recorded.entries.map((entry) => entry.filePath)).toEqual([
+				normalizeMapKey(path.resolve(tracked[200])),
+			]);
+			expect(reportedAt).toBeGreaterThan(0);
+			expect(reportedAt).toBeLessThanOrEqual(3);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("reports the drift of the files a timed-out sweep measured, and keeps the stalled file's baseline", async () => {
+		// RECURRENCE GUARDED: #6219 review F1. A timeout keeps its measured prefix
+		// and reports that prefix's drift in the same sweep; the stalled file is
+		// not baselined, so its own change is reported by the next sweep; and the
+		// stalled scan resuming late (it finds b changed) adds nothing to the
+		// result the caller already holds.
+		const env = setupTestEnvironment("pi-lens-6219-prefix-");
+		try {
+			const [a, b, c] = ["a", "b", "c"].map((name) => {
+				const file = path.join(env.tmpDir, name + ".ts");
+				fs.writeFileSync(file, SOURCE);
+				return file;
+			});
+			const tracked = [a, b, c];
+			const keyOf = (file: string) => normalizeMapKey(path.resolve(file));
+			await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			fs.writeFileSync(a, REWRITTEN);
+			fs.writeFileSync(b, REWRITTEN);
+
+			const stat = stallPath(b, 450);
+			const first = sink();
+			const timedOut = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: first.record,
+			});
+			expect(timedOut.reason).toBe("timeout");
+			expect(timedOut.scanned).toBe(1);
+			expect(timedOut.drifted).toEqual([keyOf(a)]);
+			expect(first.entries.map((entry) => entry.filePath)).toEqual([keyOf(a)]);
+			// Past b, to c.
+			expect(timedOut.cursor).toBe(2);
+			expect(_observedMutationStateForTests().sweepCursor).toBe(2);
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			await new Promise<void>((resolve) => setImmediate(resolve));
+			stat.mockRestore();
+			expect(timedOut.drifted).toEqual([keyOf(a)]);
+			// b and c were not measured; the record names the file that stalled.
+			const [record] = await skipRecords();
+			expect([record?.result, record?.filePath]).toEqual([
+				"timeout unscanned:2",
+				keyOf(b),
+			]);
+
+			const next = sink();
+			const second = await runObservedSettledSweep({
+				turnIndex: 2,
+				getTrackedPaths: () => tracked,
+				record: next.record,
+			});
+			expect(second.reason).toBeUndefined();
+			expect(second.drifted).toEqual([keyOf(b)]);
+			expect(next.entries.map((entry) => entry.filePath)).toEqual([keyOf(b)]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps nothing when the scan throws", async () => {
+		// RECURRENCE GUARDED: #6213's commit-nothing rule for a pass the caller
+		// never takes. A throw mid-window (here the stored-hash lookup) left the
+		// files before it rebaselined on master, so their drift went unreported.
+		const env = setupTestEnvironment("pi-lens-6219-failed-");
+		try {
+			const first = path.join(env.tmpDir, "first.ts");
+			const second = path.join(env.tmpDir, "second.ts");
+			fs.writeFileSync(first, SOURCE);
+			fs.writeFileSync(second, SOURCE);
+			const failed = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => [first, second],
+				record: sink().record,
+				getStoredLineHashes: (file) => {
+					if (file.endsWith("second.ts")) throw new Error("hash lookup failed");
+					return undefined;
+				},
+			});
+			expect(failed.reason).toBe("failed");
+			expect(_observedMutationStateForTests().ledger).toEqual([]);
+			expect(_observedMutationStateForTests().sweepCursor).toBe(0);
+			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
+				["failed unscanned:2", ""],
+			]);
 		} finally {
 			env.cleanup();
 		}
