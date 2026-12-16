@@ -1005,9 +1005,9 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :97
 	"clients/path-utils.ts": {
 		silent: 6,
-		identities: "123befd216281696",
+		identities: "9c652ed91dd2af9c",
 		reason: PRE_RULE,
-	}, // :323, :334, :340, :1164, :1758, :2014 (9 -> 8, #4689: the identity walk's catch is a `none:` line; 8 -> 6, #5970: uriToPath and uriToDiskPath share decodeFileUri, whose catch is a `none:` line)
+	}, // :323, :334, :340, :1164, :1758, :2014 (#6253: the identity of the Windows realpath fallback moved because a NOSONAR trailer sits on its slash fold; 9 -> 8, #4689: the identity walk's catch is a `none:` line; 8 -> 6, #5970: uriToPath and uriToDiskPath share decodeFileUri, whose catch is a `none:` line)
 	"clients/performance-report.ts": {
 		silent: 3,
 		identities: "9285fe879a302231",

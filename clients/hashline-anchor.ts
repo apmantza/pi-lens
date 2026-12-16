@@ -217,7 +217,7 @@ function readU32(bytes: Uint8Array, offset: number): number {
 
 /** `canon` in `src/hashline/hash.ts`. */
 function canon(line: string): string {
-	return line.replaceAll("\r", "").trimEnd();
+	return line.replace(/\r/g, "").trimEnd(); // NOSONAR S7781: the line-ending census exempts this regex (#6167, #6253)
 }
 
 /** `splitLines` in `src/utils.ts`. An empty file is ONE empty line. */

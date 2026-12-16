@@ -73,7 +73,7 @@ export function basenameForShape(filePath: string): string {
  * becomes detectable.
  */
 export function toPosix(filePath: string): string {
-	return filePath.replaceAll("\\", "/");
+	return filePath.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 }
 
 /** Return whether `filePath` is fully qualified under Windows semantics. */
@@ -266,12 +266,12 @@ function normalizePathForm(filePath: string, identity: boolean): string {
 		// inputs still receive their realpath/casing treatment.
 		if (filePath === "") return "";
 		if (!isFullyQualifiedWin32(filePath)) {
-			return win32.normalize(filePath).replaceAll("\\", "/");
+			return win32.normalize(filePath).replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 		}
 	}
 
 	// Convert backslashes to forward slashes first
-	const normalized = filePath.replaceAll("\\", "/");
+	const normalized = filePath.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 
 	if (process.platform !== "win32" && !isWindowsPath(normalized)) {
 		// #3184 (a relative spelling, or any spelling in the spelling form; an
@@ -330,7 +330,7 @@ function normalizePathForm(filePath: string, identity: boolean): string {
 	// This resolves symlinks and returns the actual filesystem casing
 	try {
 		const canonical = realpathSync.native(filePath);
-		return canonical.replaceAll("\\", "/");
+		return canonical.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 	} catch {
 		// File doesn't exist yet (new file) — resolve path and lowercase
 		// We need to walk up the directory tree to find the nearest existing
@@ -340,7 +340,7 @@ function normalizePathForm(filePath: string, identity: boolean): string {
 		} catch {
 			// Last resort: just lowercase the resolved path
 			const resolved = win32.normalize(win32.resolve(filePath));
-			return resolved.replaceAll("\\", "/").toLowerCase();
+			return resolved.replace(/\\/g, "/").toLowerCase(); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 		}
 	}
 }
@@ -692,11 +692,11 @@ function resolveNonExisting(filePath: string): string {
 			// Found existing ancestor — get its canonical casing
 			const canonical = realpathSync.native(current);
 			if (nonExistentParts.length === 0) {
-				return canonical.replaceAll("\\", "/");
+				return canonical.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 			}
 			// Append non-existent parts (lowercased for consistency)
 			const tail = nonExistentParts.reverse().join("/").toLowerCase();
-			const base = canonical.replaceAll("\\", "/");
+			const base = canonical.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 			return base.endsWith("/") ? base + tail : `${base}/${tail}`;
 		}
 
@@ -868,7 +868,7 @@ export function relativeInside(
 	return relative !== ".." &&
 		!relative.startsWith(`..${pathImpl.sep}`) &&
 		!pathImpl.isAbsolute(relative)
-		? relative.replaceAll("\\", "/")
+		? relative.replace(/\\/g, "/") // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 		: undefined;
 }
 
@@ -927,7 +927,7 @@ function relativeToProjectRoot(
 	canonicalRoot: () => string,
 ): string {
 	const p = isWindowsPath(filePath) ? win32 : path;
-	if (!p.isAbsolute(filePath)) return filePath.replaceAll("\\", "/");
+	if (!p.isAbsolute(filePath)) return filePath.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 	const direct = relativeInside(projectRoot, filePath, p);
 	if (direct) return direct;
 	// #4101: a canonical key (`normalizeMapKey`: realpath on win32, so 8.3 names,
@@ -940,7 +940,7 @@ function relativeToProjectRoot(
 		p,
 	);
 	if (canonical) return canonical;
-	return filePath.replaceAll("\\", "/");
+	return filePath.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 }
 
 /**
@@ -969,7 +969,7 @@ export function normalizeEphemeralMapKey(filePath: string): string {
 	// Preserve that identity instead of allocating a replacement string for each
 	// file in a large diagnostics reconciliation.
 	if (process.platform !== "win32" && !filePath.includes("\\")) return filePath;
-	const slashed = filePath.replaceAll("\\", "/");
+	const slashed = filePath.replace(/\\/g, "/"); // NOSONAR S7781: the path-key fold sweep counts this spelling (#1193, #6253)
 	return process.platform === "win32" ? slashed.toLowerCase() : slashed;
 }
 

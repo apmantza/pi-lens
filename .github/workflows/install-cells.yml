@@ -94,7 +94,7 @@ jobs:
       - name: Setup bun
         if: matrix.pm == 'bun'
         shell: bash
-        run: npm install --global bun@latest # NOSONAR: the bun package needs its postinstall and the latest version is the point
+        run: npm install --global bun@latest # NOSONAR the bun package needs its postinstall and the latest version is the point
 
       # #6193: the cell ends in pi loading the clone, so it needs the pi the
       # lockfile pins, and the npm cell runs the npm package.json pins (pi

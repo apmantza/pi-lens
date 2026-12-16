@@ -57,11 +57,11 @@ const SCAN_EXTENSIONS = new Set([".ts"]);
  * the trimmed line), each with the reason it can never be a marker.
  */
 const ADMITTED_UNCLASSIFIED: Record<string, string> = {
-	'host-edit-normalize.ts: new RegExp(`[${String.fromCharCode(...codePoints)}]`, "g");':
+	'host-edit-normalize.ts: new RegExp(`[${String.fromCharCode(...codePoints)}]`, "g"); // NOSONAR S7758: BMP code points, where a code point is one UTF-16 unit (#6253)':
 		"regex classes built from this file's HOST_* tables: BMP punctuation and spaces, U+00A0..U+3000",
-	"host-edit-normalize.ts: const BOM = String.fromCharCode(HOST_BOM_CODE_POINT);":
+	"host-edit-normalize.ts: const BOM = String.fromCharCode(HOST_BOM_CODE_POINT); // NOSONAR S7758: BMP code points, where a code point is one UTF-16 unit (#6253)":
 		"the U+FEFF byte-order mark, this file's HOST_BOM_CODE_POINT",
-	"lsp/index.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16));":
+	"lsp/index.ts: const decoded = String.fromCharCode(Number.parseInt(match[1], 16)); // NOSONAR S7758: at most U+00FF, one UTF-16 unit (#6253)":
 		"decodes a two-hex-digit %XX URI escape, so at most U+00FF",
 };
 
