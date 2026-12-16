@@ -111,9 +111,12 @@ produce zero confirmed rows with `matched: []`.
    edit the copy: it proves the order and feeds the scoreboard.
 7. Read CI once (`docs/pi-lens-subagent.md`) and read the log of every failing
    check to judge infra against code. CI may still run on the head you receive.
-   Name the rows that were running in the report, and write
-   `CI pending at verdict` rather than merge-ready if the orchestrator's end read
-   is not green. Do not review around a red. Then read
+   Confirm whether Unit tests executed green on the exact head, or name them as
+   still running; step 5 reads that answer. Name the rows that were running in
+   the report. On `ci-verdict` exit 3, name the rows still running and write
+   `CI pending at verdict`. On exit 1, the red goes back to the same fixer as a
+   forced fix round, and the verdict is not merge-ready. Do not review around a
+   red. Then read
    the bot record and the review threads, probe each bot finding, and fill in
    `FINDINGS_<pr>.json` only: bot rows, `matched`, and `status`. The bots and
    you review the same head, so the comparison measures the bots against your

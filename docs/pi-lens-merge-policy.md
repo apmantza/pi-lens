@@ -44,9 +44,10 @@ fence at 20 lines (#5003).
    re-reads `ci-verdict` on the exact head before the verdict. Merge-ready needs
    exit 0, and `land.sh` still refuses non-green. A red that appears after a
    merge-ready verdict goes back to the same fixer as a fold, not to a fresh
-   round with a verify. A refused head is not briefed. The orchestrator logs a
-   degraded bot once per head. The override is `REVIEW_UNSETTLED_OK="<reason>"`,
-   and the orchestrator logs each use of it.
+   round with a verify. A refused head is not briefed. `bin/review-settled.sh`
+   logs a degraded bot once per PR head to `state/review-degraded.log`. The
+   override is `REVIEW_UNSETTLED_OK="<reason>"`; each use that has a pending item
+   appends to `state/review-unsettled-ok.log`, and the orchestrator reads both logs.
 2. **Fix rounds.** Send findings back to the PR's original author agent when
    its worktree survives and its context is small; otherwise spawn
    `pi-lens-fixer` on the branch with the findings inlined. A resume replays
@@ -74,15 +75,19 @@ fence at 20 lines (#5003).
    never removed at any age, by any sweep — so a fix round in flight is safe by
    its own state, not by the clock.
    A review whose open findings are all LOW or NITPICK folds is not a fix round.
-   A fold qualifies when it adds no mechanism, gives a remedy, and passes the
-   orchestrator's findings validator. The orchestrator applies a description fold
-   (body, changelog or docs) as a trailing commit or a body edit, then merges on
-   green. A code or test fold costs one light verify, and a gate-file fold needs
-   a verify before it lands. A fix round for such a record needs
-   `--force-round "<why>"`. This is an explicit exception to the mechanical-only
-   verdict below, which sends a finding that changes what code means to a fix
-   round.
+   A fold qualifies when the live head has a record, `findings-check.py` exits 0
+   with route fix-then-green or merge-on-green, every open fold has a remedy and
+   `addsMechanism` exactly false, and the record has no CRITICAL, HIGH or
+   unrecognized finding of any class. A MEDIUM finding of file class does not block
+   the route. The orchestrator applies a description fold (body, changelog or docs)
+   as a trailing commit or a body edit, then merges on green. A code or test fold
+   costs one verify by the same reviewer (step 3), as Round routing requires, and a
+   gate-file fold needs that verify before it lands. A fix round for such a record
+   needs `--force-round "<why>"`. This is an explicit exception to the
+   mechanical-only verdict below, which sends a finding that changes what code means
+   to a fix round.
 3. **Verify.** The SAME reviewer verifies each fix round with its own probes.
+   A code or test trailing fold from step 2 gets one verify by that same reviewer.
    Do not take the fixer's word; do not swap reviewers mid-PR. A reviewer's
    worktree is an `agent-*` tree too, so once its report lands the tree is
    clean+pushed and `SubagentStop` reaps it exactly like a fixer's — a
@@ -404,7 +409,8 @@ operator's private notes, so a different orchestrator can run the same train.
   a round with one behaviour finding (a verdict, a guard direction, a
   lifecycle hook, a failsafe) gets the same-reviewer verify — #2649 r2 and
   #2654 r2. Say which in the fixer brief so the reviewer is not re-armed by
-  reflex. A verify that
+  reflex. A code or test trailing fold from step 2 gets one verify by the same
+  reviewer; a description fold gets none. A verify that
   reports a NEW defect triggers the round-count rail above.
 - **Retargeting a PR's base does not re-arm CI.** `ci.yml` fires on
   `opened`/`synchronize`/`reopened`; `gh pr edit --base` is an `edited`

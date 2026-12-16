@@ -466,7 +466,7 @@ a block inside a code fence is not read.
 
 | Key | Line format | One line per |
 | --- | --- | --- |
-| `Guards:` | `<guard>, <path:line> \| mutation: <the edit> \| red: <one quoted failing line>` | new guard, branch, filter, cap or fallback, and each relaxed assertion |
+| `Guards:` | `<guard>, <path:line> \| mutation: <the edit> \| red: <N> failed (<one quoted failing line>)` | new guard, branch, filter, cap or fallback, and each relaxed assertion |
 | `Acceptance:` | `#<N> <criterion> \| met: <evidence>` or `... \| not met: <what is missing>`, then `Refs #<N> \| remaining: <the named remainder>` | acceptance criterion of each `Closes #N`, read from the issue and its comments; then each `Refs` |
 | `Siblings:` | `grep: <the command> \| found: <what it returned>` | sweep for same-shape sites, or for the dependents of a deletion |
 | `Fail closed:` | `<gate> \| inputs: <inputs tried> \| result: <what each did>` | gate, verdict or parser the diff adds or changes |
@@ -490,8 +490,10 @@ unfilled `<...>` placeholder is incomplete.
 - **Own CI.** A fixer never waits for CI. Read `node scripts/ci-verdict.mjs <pr>`
   once on the pushed head, right after the push, and report the head and the
   checks as that one read shows them. Pending is a valid report: copy the line as
-  printed (exit 3 is a pass). The review starts without waiting, and a red found
-  later returns to you as a fold. Exit 1 (a red) or 2 (a conflict) read at push
+  printed. Exit 3 is a pass only when the printed table shows no failed gating
+  row; a failed gating row beside exit 3 is a red, fixed or named not-caused with
+  RED-ON-BASE evidence. The review starts without waiting, and a red found later
+  returns to you as a fold. Exit 1 (a red) or 2 (a conflict) read at push
   time means fix it before the hand-back. When the red is not the change's, add
   `not-caused: <RED-ON-BASE evidence>`.
 - **Platform.** Name the Windows cell, the shim assertion or the run id that
@@ -500,7 +502,7 @@ unfilled `<...>` placeholder is incomplete.
 
 ```
 ## Self-attack
-Guards: skip-empty filter `clients/x.ts:41` | mutation: drop the length check | red: FAIL x.test.ts > skips an empty row
+Guards: skip-empty filter `clients/x.ts:41` | mutation: drop the length check | red: 1 failed (FAIL x.test.ts > skips an empty row)
 Acceptance: #6001 a stale row is evicted | met: x.test.ts "evicts a stale row"
 Acceptance: Refs #6002 | remaining: the Windows path
 Siblings: grep: rg -n 'skipEmpty' clients tools | found: 3 callers, all call the new filter
