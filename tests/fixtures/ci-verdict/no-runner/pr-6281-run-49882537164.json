@@ -1,0 +1,347 @@
+{
+  "source": {
+    "pull": 6281,
+    "run": 49882537164,
+    "run_attempt": 1,
+    "head": "d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a",
+    "recorded": "2026-12-16",
+    "commands": [
+      "gh api \"repos/apmantza/pi-lens/commits/d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a/check-runs?filter=all&per_page=100\" (the two check_runs below, selected by id, objects unchanged)",
+      "gh api repos/apmantza/pi-lens/actions/jobs/153722520654",
+      "gh api repos/apmantza/pi-lens/check-runs/153722520654/annotations"
+    ]
+  },
+  "check_runs": [
+    {
+      "id": 153734641535,
+      "name": "CI gate",
+      "node_id": "CR_kwDORt8rec8AAAAjy0x3fw",
+      "head_sha": "d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a",
+      "external_id": "1b2a5a39-ff3e-52e0-92e1-1b2b3a7229ac",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153734641535",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49882537164/job/153734641535",
+      "details_url": "https://github.com/apmantza/pi-lens/actions/runs/49882537164/job/153734641535",
+      "status": "completed",
+      "conclusion": "failure",
+      "started_at": "2026-12-16T19:35:15Z",
+      "completed_at": "2026-12-16T19:35:17Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 1,
+        "annotations_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153734641535/annotations"
+      },
+      "check_suite": {
+        "id": 134834516390
+      },
+      "app": {
+        "id": 15368,
+        "client_id": "Iv1.05c79e9ad1f6bdfa",
+        "slug": "github-actions",
+        "node_id": "MDM6QXBwMTUzNjg=",
+        "owner": {
+          "login": "github",
+          "id": 9919,
+          "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+          "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github",
+          "html_url": "https://github.com/github",
+          "followers_url": "https://api.github.com/users/github/followers",
+          "following_url": "https://api.github.com/users/github/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+          "organizations_url": "https://api.github.com/users/github/orgs",
+          "repos_url": "https://api.github.com/users/github/repos",
+          "events_url": "https://api.github.com/users/github/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "name": "GitHub Actions",
+        "description": "Automate your workflow from idea to production",
+        "external_url": "https://help.github.com/en/actions",
+        "html_url": "https://github.com/apps/github-actions",
+        "created_at": "2018-07-30T09:30:17Z",
+        "updated_at": "2026-06-18T16:17:48Z",
+        "permissions": {
+          "actions": "write",
+          "administration": "read",
+          "artifact_metadata": "write",
+          "attestations": "write",
+          "checks": "write",
+          "code_quality": "write",
+          "contents": "write",
+          "copilot_requests": "write",
+          "deployments": "write",
+          "discussions": "write",
+          "drives": "write",
+          "issues": "write",
+          "merge_queues": "write",
+          "metadata": "read",
+          "models": "read",
+          "packages": "write",
+          "pages": "write",
+          "pull_requests": "write",
+          "repository_hooks": "write",
+          "repository_projects": "write",
+          "security_events": "write",
+          "statuses": "write",
+          "vulnerability_alerts": "read"
+        },
+        "events": [
+          "branch_protection_rule",
+          "check_run",
+          "check_suite",
+          "create",
+          "delete",
+          "deployment",
+          "deployment_status",
+          "discussion",
+          "discussion_comment",
+          "fork",
+          "gollum",
+          "issues",
+          "issue_comment",
+          "label",
+          "merge_group",
+          "milestone",
+          "page_build",
+          "public",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_review_comment",
+          "push",
+          "registry_package",
+          "release",
+          "repository",
+          "repository_dispatch",
+          "status",
+          "watch",
+          "workflow_dispatch",
+          "workflow_run"
+        ]
+      },
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/apmantza/pi-lens/pulls/6281",
+          "id": 5872205916,
+          "number": 6281,
+          "head": {
+            "ref": "feat/6279-lsp-nightly-coverage",
+            "sha": "470dc72e8a919ae9e34b874c3ee86319708d60aa",
+            "repo": {
+              "id": 1189030777,
+              "url": "https://api.github.com/repos/apmantza/pi-lens",
+              "name": "pi-lens"
+            }
+          },
+          "base": {
+            "ref": "master",
+            "sha": "44afb62dc95a87cadd053a9ddb2944607412de53",
+            "repo": {
+              "id": 1189030777,
+              "url": "https://api.github.com/repos/apmantza/pi-lens",
+              "name": "pi-lens"
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 153722520654,
+      "name": "Install test (macos-latest)",
+      "node_id": "CR_kwDORt8rec8AAAAjypOETg",
+      "head_sha": "d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a",
+      "external_id": "33e8f7d7-d20d-5ad4-b9a4-258b30aa5632",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153722520654",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49882537164/job/153722520654",
+      "details_url": "https://github.com/apmantza/pi-lens/actions/runs/49882537164/job/153722520654",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "started_at": "2026-12-16T19:18:48Z",
+      "completed_at": "2026-12-16T19:33:57Z",
+      "output": {
+        "title": null,
+        "summary": null,
+        "text": null,
+        "annotations_count": 2,
+        "annotations_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153722520654/annotations"
+      },
+      "check_suite": {
+        "id": 134834516390
+      },
+      "app": {
+        "id": 15368,
+        "client_id": "Iv1.05c79e9ad1f6bdfa",
+        "slug": "github-actions",
+        "node_id": "MDM6QXBwMTUzNjg=",
+        "owner": {
+          "login": "github",
+          "id": 9919,
+          "node_id": "MDEyOk9yZ2FuaXphdGlvbjk5MTk=",
+          "avatar_url": "https://avatars.githubusercontent.com/u/9919?v=4",
+          "gravatar_id": "",
+          "url": "https://api.github.com/users/github",
+          "html_url": "https://github.com/github",
+          "followers_url": "https://api.github.com/users/github/followers",
+          "following_url": "https://api.github.com/users/github/following{/other_user}",
+          "gists_url": "https://api.github.com/users/github/gists{/gist_id}",
+          "starred_url": "https://api.github.com/users/github/starred{/owner}{/repo}",
+          "subscriptions_url": "https://api.github.com/users/github/subscriptions",
+          "organizations_url": "https://api.github.com/users/github/orgs",
+          "repos_url": "https://api.github.com/users/github/repos",
+          "events_url": "https://api.github.com/users/github/events{/privacy}",
+          "received_events_url": "https://api.github.com/users/github/received_events",
+          "type": "Organization",
+          "user_view_type": "public",
+          "site_admin": false
+        },
+        "name": "GitHub Actions",
+        "description": "Automate your workflow from idea to production",
+        "external_url": "https://help.github.com/en/actions",
+        "html_url": "https://github.com/apps/github-actions",
+        "created_at": "2018-07-30T09:30:17Z",
+        "updated_at": "2026-06-18T16:17:48Z",
+        "permissions": {
+          "actions": "write",
+          "administration": "read",
+          "artifact_metadata": "write",
+          "attestations": "write",
+          "checks": "write",
+          "code_quality": "write",
+          "contents": "write",
+          "copilot_requests": "write",
+          "deployments": "write",
+          "discussions": "write",
+          "drives": "write",
+          "issues": "write",
+          "merge_queues": "write",
+          "metadata": "read",
+          "models": "read",
+          "packages": "write",
+          "pages": "write",
+          "pull_requests": "write",
+          "repository_hooks": "write",
+          "repository_projects": "write",
+          "security_events": "write",
+          "statuses": "write",
+          "vulnerability_alerts": "read"
+        },
+        "events": [
+          "branch_protection_rule",
+          "check_run",
+          "check_suite",
+          "create",
+          "delete",
+          "deployment",
+          "deployment_status",
+          "discussion",
+          "discussion_comment",
+          "fork",
+          "gollum",
+          "issues",
+          "issue_comment",
+          "label",
+          "merge_group",
+          "milestone",
+          "page_build",
+          "public",
+          "pull_request",
+          "pull_request_review",
+          "pull_request_review_comment",
+          "push",
+          "registry_package",
+          "release",
+          "repository",
+          "repository_dispatch",
+          "status",
+          "watch",
+          "workflow_dispatch",
+          "workflow_run"
+        ]
+      },
+      "pull_requests": [
+        {
+          "url": "https://api.github.com/repos/apmantza/pi-lens/pulls/6281",
+          "id": 5872205916,
+          "number": 6281,
+          "head": {
+            "ref": "feat/6279-lsp-nightly-coverage",
+            "sha": "470dc72e8a919ae9e34b874c3ee86319708d60aa",
+            "repo": {
+              "id": 1189030777,
+              "url": "https://api.github.com/repos/apmantza/pi-lens",
+              "name": "pi-lens"
+            }
+          },
+          "base": {
+            "ref": "master",
+            "sha": "44afb62dc95a87cadd053a9ddb2944607412de53",
+            "repo": {
+              "id": 1189030777,
+              "url": "https://api.github.com/repos/apmantza/pi-lens",
+              "name": "pi-lens"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "job": {
+    "id": 153722520654,
+    "run_id": 49882537164,
+    "workflow_name": "CI",
+    "head_branch": "feat/6279-lsp-nightly-coverage",
+    "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49882537164",
+    "run_attempt": 1,
+    "node_id": "CR_kwDORt8rec8AAAAjypOETg",
+    "head_sha": "d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a",
+    "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/153722520654",
+    "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49882537164/job/153722520654",
+    "status": "completed",
+    "conclusion": "cancelled",
+    "created_at": "2026-12-16T19:18:48Z",
+    "started_at": "2026-12-16T19:18:48Z",
+    "completed_at": "2026-12-16T19:33:57Z",
+    "name": "Install test (macos-latest)",
+    "steps": [],
+    "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153722520654",
+    "labels": [
+      "macos-latest"
+    ],
+    "runner_id": 0,
+    "runner_name": "",
+    "runner_group_id": 0,
+    "runner_group_name": ""
+  },
+  "annotations": [
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/apmantza/pi-lens/blob/d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a/.github",
+      "start_line": 1,
+      "start_column": null,
+      "end_line": 1,
+      "end_column": null,
+      "annotation_level": "failure",
+      "title": "",
+      "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+      "raw_details": ""
+    },
+    {
+      "path": ".github",
+      "blob_href": "https://github.com/apmantza/pi-lens/blob/d9388c24a96f8890c7ff4eaaf3ec6ca0d3e01c9a/.github",
+      "start_line": 1,
+      "start_column": null,
+      "end_line": 1,
+      "end_column": null,
+      "annotation_level": "notice",
+      "title": "",
+      "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+      "raw_details": ""
+    }
+  ]
+}
