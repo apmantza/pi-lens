@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { defineConfig } from "vitest/config";
+import { coverageConfigDefaults, defineConfig } from "vitest/config";
 import { BalancedShardSequencer } from "./scripts/lib/balanced-shard-sequencer.mjs";
 import {
 	formatTestWorkerBudget,
@@ -40,7 +40,7 @@ process.env.JITI_CACHE = "0";
 // raw `mkdtemp(os.tmpdir())` callers and the product agree. Same directory,
 // never a relocation (AGENTS.md: do not move the harness home via TEMP).
 // SonarCloud typescript:S5443 flags the two assignments below; this file is
-// classified as a test file in .sonarcloud.properties for that reason.
+// classified as a test file in sonar-project.properties for that reason.
 if (process.platform === "win32") {
 	try {
 		const longTmp = fs.realpathSync.native(os.tmpdir());
@@ -1301,8 +1301,43 @@ export const tmpFixtureHygieneInclude = [
 // file into the serialized, dead-last phase — see the timeout at that test's
 // call site in runtime-turn-session.test.ts.
 
+/**
+ * #6266: the Unit shards write one lcov report each, which the `SonarCloud scan
+ * (advisory)` job merges and hands to Sonar. Off unless
+ * `PI_LENS_TEST_COVERAGE_DIR` names the report directory, so no other run
+ * (local, the Windows subset, the diff-coverage and mutation probes that pass
+ * their own `--coverage.*` flags) sees a coverage setting.
+ *
+ * No `include`: with a `.ts` glob over the sources (measured on vitest 5.1.2)
+ * all 585 sources came back with zero hits. Vitest matches `include` against
+ * the compiled `.js` twins the tests load and adds each unmatched `.ts` as an
+ * uncovered file. Without one the report holds what the tests loaded, mapped
+ * back to the `.ts` sources through the source maps the shard's build emits
+ * (tsconfig.mutation.json). A file no test loads is absent, and Sonar counts an
+ * absent source as uncovered. `exclude` keeps the report to the shipped source:
+ * `tests/` and `scripts/` load under test but ship nothing
+ * (`sonar.coverage.exclusions` in sonar-project.properties is the same boundary
+ * on the Sonar side). `lcovonly` skips the HTML report nothing reads.
+ */
+export function resolveShardCoverage(env: NodeJS.ProcessEnv) {
+	const reportsDirectory = env.PI_LENS_TEST_COVERAGE_DIR;
+	// An explicit `coverage: undefined` crashes Vitest's config resolution, so
+	// the key is absent, not empty, when the knob is unset.
+	if (!reportsDirectory) return {};
+	return {
+		coverage: {
+			enabled: true,
+			provider: "v8" as const,
+			reporter: ["lcovonly"],
+			reportsDirectory,
+			exclude: [...coverageConfigDefaults.exclude, "tests/**", "scripts/**"],
+		},
+	};
+}
+
 export default defineConfig({
 	test: {
+		...resolveShardCoverage(process.env),
 		// Vitest's filesystem module cache (#5206). Its default is
 		// node_modules/.vitest-cache, which every worktree that links the shared
 		// install reads; Vite's cacheDir holds only results.json and is unrelated.

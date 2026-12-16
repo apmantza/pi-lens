@@ -1,12 +1,16 @@
 # SonarCloud per-file rule ignores
 
-SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253): that file takes only single-value keys. The 71 rule and file pairs below therefore live in the SonarCloud project settings, which a maintainer enters by hand. This file is the repository's record of what those settings hold. Change both together.
+SonarCloud analysis runs from CI since #6266: the `SonarCloud scan (advisory)` job of `ci.yml` reads `sonar-project.properties`, which replaced `.sonarcloud.properties` (the file automatic analysis read, and the only one it read). Automatic analysis took only single-value keys, so it could not read `sonar.issue.ignore.multicriteria` (#6253). The scan can; the 71 rule and file pairs below still live in the SonarCloud project settings, which a maintainer enters by hand, and those settings apply to the CI scan. This file is the repository's record of what those settings hold. Change both together.
+
+The project settings also hold what the properties file does not override. `sonar.exclusions` is restated in the file (it adds `vitest.config.ts`), so the file's value is the live one.
+
+The scan runs only when the repository secret `SONAR_TOKEN` is present. A fork or Dependabot pull request has none and skips the scan.
 
 ## Where the settings live
 
 In SonarCloud, open the project, then **Administration**, **General Settings**, **Analysis Scope**. Under **Ignore Issues on Multiple Criteria**, add one row per pair. Put the rule key in **Rule Key Pattern** and the path in **File Path Pattern**, both exactly as the table writes them.
 
-Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and automatic analysis reads it. Only the style rules below, and S3923 on one file, stay off per file.
+Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and the scanner reads it. Only the style rules below, and S3923 on one file, stay off per file.
 
 ## Pairs
 

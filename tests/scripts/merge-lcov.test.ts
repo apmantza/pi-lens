@@ -1,0 +1,303 @@
+// #6266: scripts/merge-lcov.mjs turns the five Unit-shard lcov reports into the
+// one report the SonarCloud scan reads. Sonar reads a missing or partial report
+// as a low coverage figure, never as an error, so every case below is a way an
+// unproven report must NOT reach it. The workflow side (artifact names, report
+// path, advisory posture) is tests/config/sonar-coverage-scope.test.ts.
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import {
+	formatLcov,
+	LcovError,
+	mergeLcov,
+	mergeShards,
+	parseArgs,
+	parseLcov,
+	readShards,
+	relativizeToRoot,
+} from "../../scripts/merge-lcov.mjs";
+
+const FIXTURE = resolve(
+	import.meta.dirname,
+	"../fixtures/lcov/vitest-5.1.2-lcovonly.info",
+);
+
+const record = (
+	file: string,
+	{
+		da = [[1, 1]],
+		fn = [] as Array<[number, string, number]>,
+		br = [] as Array<[string, string]>,
+	} = {},
+) =>
+	[
+		"TN:",
+		`SF:${file}`,
+		...fn.map(([line, name]) => `FN:${line},${name}`),
+		...fn.map(([, name, hits]) => `FNDA:${hits},${name}`),
+		...da.map(([line, hits]) => `DA:${line},${hits}`),
+		...br.map(([id, hits]) => `BRDA:${id},${hits}`),
+		"end_of_record",
+		"",
+	].join("\n");
+
+let work: string;
+let root: string;
+let shards: string;
+
+/** A checkout holding `files`, and shard artifacts named `<k>-of-<n>`. */
+function layout(files: string[]) {
+	for (const file of files) {
+		mkdirSync(join(root, file, ".."), { recursive: true });
+		writeFileSync(join(root, file), "// source\n");
+	}
+}
+function shard(name: string, text: string | null) {
+	mkdirSync(join(shards, name), { recursive: true });
+	if (text !== null) writeFileSync(join(shards, name, "lcov.info"), text);
+}
+
+beforeEach(() => {
+	work = mkdtempSync(join(tmpdir(), "merge-lcov-"));
+	root = join(work, "checkout");
+	shards = join(work, "shards");
+	mkdirSync(root);
+	mkdirSync(shards);
+});
+afterEach(() => rmSync(work, { recursive: true, force: true }));
+
+describe("merge-lcov (#6266)", () => {
+	// Recurrence: a report summed only on lines, or one that kept a shard's own
+	// LF/LH totals, would show a file covered in one shard and absent in the next
+	// as partly uncovered, or count a covered line twice.
+	it("adds hits per line, function and branch and recomputes the totals", () => {
+		const a = parseLcov(
+			record("clients/x.ts", {
+				da: [
+					[1, 1],
+					[2, 0],
+				],
+				fn: [[1, "f", 1]],
+				br: [
+					["1,0,0", "1"],
+					["1,0,1", "-"],
+				],
+			}),
+		);
+		const b = parseLcov(
+			record("clients/x.ts", {
+				da: [
+					[1, 0],
+					[2, 3],
+				],
+				fn: [[1, "f", 0]],
+				br: [
+					["1,0,0", "0"],
+					["1,0,1", "2"],
+				],
+			}) + record("clients/y.ts", { da: [[5, 0]] }),
+		);
+		const { text, lines } = formatLcov(mergeLcov([a, b]));
+		expect(text).toContain("SF:clients/x.ts");
+		expect(text).toContain("DA:1,1\nDA:2,3\nLF:2\nLH:2");
+		expect(text).toContain("FNDA:1,f\nFNF:1\nFNH:1");
+		expect(text).toContain("BRDA:1,0,0,1\nBRDA:1,0,1,2\nBRF:2\nBRH:2");
+		expect(text).toContain("SF:clients/y.ts\nFNF:0\nFNH:0\nDA:5,0\nLF:1\nLH:0");
+		expect(lines).toEqual({ found: 3, hit: 2 });
+	});
+
+	// Recurrence: a branch no shard reached is `-`, which must stay `-` (not
+	// executed) and not turn into a 0 the scanner reads as a taken-zero branch.
+	it("keeps a branch nobody reached as `-`", () => {
+		const one = parseLcov(record("a.ts", { br: [["3,0,0", "-"]] }));
+		const { text } = formatLcov(mergeLcov([one, one]));
+		expect(text).toContain("BRDA:3,0,0,-\nBRF:1\nBRH:0");
+	});
+
+	// Recurrence: the report a real vitest 5.1.2 `lcovonly` writes must parse and
+	// round-trip; a parser fitted to hand-made records would pass these cases and
+	// fail on the first real shard.
+	it("reads a real vitest report and doubles its hits when merged with itself", () => {
+		const real = readFileSync(FIXTURE, "utf8");
+		const once = parseLcov(real, "fixture");
+		expect([...once.keys()]).toEqual([
+			"clients/bounded-cache.ts",
+			"clients/env-utils.ts",
+		]);
+		const twice = mergeLcov([once, parseLcov(real, "fixture")]);
+		const sum = (map: typeof once) =>
+			[...map.values()].reduce(
+				(total, file) =>
+					total + [...file.lines.values()].reduce((a, b) => a + b, 0),
+				0,
+			);
+		expect(sum(twice)).toBe(2 * sum(once));
+		const out = formatLcov(once).text;
+		expect(out).toContain("LF:40\nLH:4");
+		expect(out).toContain("BRF:45\nBRH:8");
+		expect(formatLcov(parseLcov(out)).text).toBe(out);
+	});
+
+	describe("a report the scanner would take silently is refused", () => {
+		const names = (n: number, ks: number[]) =>
+			ks.map((k) => `unit-coverage-lcov-${k}-of-${n}`);
+
+		it("accepts every shard of one count", () => {
+			for (const name of names(3, [1, 2, 3])) shard(name, record("a.ts"));
+			expect(readShards(shards).map((entry) => entry.name)).toEqual(
+				names(3, [1, 2, 3]),
+			);
+		});
+
+		// Recurrence: a lost upload leaves four reports; the scan would publish the
+		// coverage of four fifths of the suite as the whole.
+		it("names the missing shard", () => {
+			for (const name of names(5, [1, 2, 4, 5])) shard(name, record("a.ts"));
+			expect(() => readShards(shards)).toThrow(/missing shard 3 of 5/);
+		});
+
+		// Recurrence: a re-shard (#3753) that leaves an old artifact in the mix.
+		it("refuses artifacts that disagree on the shard count", () => {
+			shard("unit-coverage-lcov-1-of-5", record("a.ts"));
+			shard("unit-coverage-lcov-2-of-4", record("a.ts"));
+			expect(() => readShards(shards)).toThrow(/disagree on the count/);
+		});
+
+		// Recurrence: `-01-of-5` and `-1-of-5` read as the same shard, so a count
+		// by directory would call five reports complete with shard 2 missing.
+		it("refuses one shard named twice", () => {
+			shard("unit-coverage-lcov-1-of-2", record("a.ts"));
+			shard("unit-coverage-lcov-01-of-2", record("a.ts"));
+			expect(() => readShards(shards)).toThrow(/appears twice/);
+		});
+
+		it("refuses a shard outside 1..n and a stranger in the directory", () => {
+			shard("unit-coverage-lcov-6-of-5", record("a.ts"));
+			expect(() => readShards(shards)).toThrow(/outside 1\.\.5/);
+			rmSync(join(shards, "unit-coverage-lcov-6-of-5"), { recursive: true });
+			shard("unit-test-results-linux-shard-1", record("a.ts"));
+			expect(() => readShards(shards)).toThrow(
+				/not a Unit shard coverage artifact/,
+			);
+		});
+
+		it("refuses an empty directory and one that does not exist", () => {
+			expect(() => readShards(shards)).toThrow(/holds no shard/);
+			expect(() => readShards(join(work, "nowhere"))).toThrow(LcovError);
+		});
+
+		// Recurrence: vitest writes no lcov on a run that measured nothing.
+		it("refuses a shard with no report, an empty one, and one naming no file", () => {
+			shard("unit-coverage-lcov-1-of-1", null);
+			expect(() => readShards(shards)).toThrow(/has no lcov\.info/);
+			shard("unit-coverage-lcov-1-of-1", "");
+			expect(() => readShards(shards)).toThrow(/names no file/);
+		});
+
+		// Fail closed on an unknown record kind: a version bump that adds one
+		// (`VER`, `FNL`) must not be dropped by a merge that does not know it.
+		it("refuses an unknown record", () => {
+			expect(() => parseLcov("SF:a.ts\nVER:2\nend_of_record\n", "r")).toThrow(
+				/unknown record/,
+			);
+		});
+
+		it.each([
+			["a bad DA", "SF:a.ts\nDA:x,1\nend_of_record\n", /bad DA/],
+			["a bad BRDA", "SF:a.ts\nBRDA:1,0,1\nend_of_record\n", /bad BRDA/],
+			["an FNDA for no FN", "SF:a.ts\nFNDA:1,f\nend_of_record\n", /bad FNDA/],
+			["an unclosed record", "SF:a.ts\nDA:1,1\n", /not closed/],
+			["a line outside a record", "DA:1,1\n", /outside a record/],
+		])("refuses %s", (_name, text, message) => {
+			expect(() => parseLcov(text, "r")).toThrow(message);
+		});
+	});
+
+	describe("source paths match the checkout", () => {
+		// Recurrence (#6266): a report in compiled `.js` lines, or one whose paths
+		// carry another machine's prefix, names no file the scan job's checkout
+		// holds; the scanner drops each record and the file reads as uncovered.
+		it("refuses a path the checkout does not hold, naming it", () => {
+			layout(["clients/a.ts"]);
+			const report = parseLcov(
+				record("clients/a.ts") + record("clients/a.js") + record("tests/t.ts"),
+			);
+			expect(() => relativizeToRoot(report, root)).toThrow(
+				/2 report paths name no file in .*: clients\/a\.js, tests\/t\.ts/,
+			);
+		});
+
+		it("refuses a directory, which exists but is no source file", () => {
+			layout(["clients/a.ts"]);
+			expect(() =>
+				relativizeToRoot(parseLcov(record("clients")), root),
+			).toThrow(/name no file/);
+		});
+
+		it("rewrites an absolute path under the root and refuses one outside it", () => {
+			layout(["clients/a.ts"]);
+			const inside = relativizeToRoot(
+				parseLcov(record(join(root, "clients", "a.ts"))),
+				root,
+			);
+			expect([...inside.keys()]).toEqual(["clients/a.ts"]);
+			expect(() =>
+				relativizeToRoot(parseLcov(record("/runner/other/a.ts")), root),
+			).toThrow(/outside/);
+			expect(() =>
+				relativizeToRoot(parseLcov(record("../x/a.ts")), root),
+			).toThrow(/outside/);
+		});
+	});
+
+	it("writes one merged report from five shard artifacts", () => {
+		layout(["clients/a.ts", "tools/b.ts"]);
+		for (const k of [1, 2, 3, 4, 5])
+			shard(
+				`unit-coverage-lcov-${k}-of-5`,
+				record("clients/a.ts", {
+					da: [
+						[1, k === 2 ? 1 : 0],
+						[2, 0],
+					],
+				}) + (k === 5 ? record("tools/b.ts", { da: [[1, 4]] }) : ""),
+			);
+		const out = join(work, "out", "coverage", "lcov.info");
+		expect(mergeShards({ root, shardsDir: shards, out })).toEqual({
+			shards: 5,
+			files: 2,
+			lines: { found: 3, hit: 2 },
+		});
+		expect(readFileSync(out, "utf8")).toContain(
+			"SF:clients/a.ts\nFNF:0\nFNH:0\nDA:1,1\nDA:2,0\nLF:2\nLH:1",
+		);
+	});
+
+	it("writes nothing when a shard is refused", () => {
+		layout(["clients/a.ts"]);
+		shard("unit-coverage-lcov-1-of-2", record("clients/a.ts"));
+		const out = join(work, "lcov.info");
+		expect(() => mergeShards({ root, shardsDir: shards, out })).toThrow(
+			/missing shard 2 of 2/,
+		);
+		expect(() => readFileSync(out)).toThrow(/ENOENT/);
+	});
+
+	it("parses the three flags and refuses the rest", () => {
+		expect(parseArgs(["--root", ".", "--shards", "s", "--out", "o"])).toEqual({
+			root: ".",
+			shardsDir: "s",
+			out: "o",
+		});
+		expect(() => parseArgs(["--root", "."])).toThrow(/--shards is required/);
+		expect(() => parseArgs(["--bogus", "x"])).toThrow(/unknown argument/);
+		expect(() => parseArgs(["--root"])).toThrow(/needs a value/);
+	});
+});

@@ -261,6 +261,10 @@ const READER_ACTIONS = [
 	"pnpm/action-setup",
 	"ruby/setup-ruby",
 	"shivammathur/setup-php",
+	// #6266: writes the analysis to SonarCloud under the branch or pull request
+	// it ran for; no GitHub state. ci.yml's `sonar-scan` job never starts on a
+	// workflow_dispatch run.
+	"sonarsource/sonarqube-scan-action",
 ];
 
 function actionName(uses: unknown): string | undefined {
