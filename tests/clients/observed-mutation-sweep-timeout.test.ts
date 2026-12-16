@@ -27,6 +27,7 @@ import {
 	_observedMutationStateForTests,
 	_setObservedTimeBoundsForTests,
 	type ObservedReplayEntry,
+	OBSERVED_SWEEP_STAT_WINDOW,
 	resetObservedMutationNet,
 	runObservedSettledSweep,
 } from "../../clients/observed-mutation.js";
@@ -232,6 +233,42 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const [record] = await skipRecords();
 			expect(record?.result).toBe("timeout unscanned:7");
 			expect(String(record?.filePath).split(",")).toEqual(tracked.slice(0, 5));
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("counts only the files of the pass's window when the tracked set is larger", async () => {
+		// RECURRENCE GUARDED: #6213. `unscanned` is the pass's window (the stat
+		// window), not the whole tracked set: counting the set would report files
+		// the pass never meant to reach as unscanned.
+		const env = setupTestEnvironment("pi-lens-6213-window-");
+		try {
+			const tracked = Array.from(
+				{ length: OBSERVED_SWEEP_STAT_WINDOW + 3 },
+				(_, i) => {
+					const file = path.join(env.tmpDir, "w" + String(i) + ".ts");
+					fs.writeFileSync(file, SOURCE);
+					return file;
+				},
+			);
+			const realStat = fs.promises.stat.bind(fs.promises);
+			const stat = vi
+				.spyOn(fs.promises, "stat")
+				.mockImplementation(realStat as typeof fs.promises.stat);
+			delayInside(stat as never, 450);
+			const stalled = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: sink().record,
+			});
+			await Promise.all(stat.mock.results.map((result) => result.value));
+			stat.mockRestore();
+			expect(stalled.reason).toBe("timeout");
+			const [record] = await skipRecords();
+			expect(record?.result).toBe(
+				"timeout unscanned:" + String(OBSERVED_SWEEP_STAT_WINDOW),
+			);
 		} finally {
 			env.cleanup();
 		}
