@@ -803,6 +803,7 @@
     "clients/lazy-seams-eviction.test.ts::clients/formatters": 1,
     "clients/lazy-seams-eviction.test.ts::clients/lsp/capabilities": 1,
     "clients/lens-config.test.ts::clients/extension-log": 1,
+    "clients/line-ending-owner-consumers.test.ts::clients/bootstrap": 1,
     "clients/lsp-covers-config.test.ts::clients/extension-log": 1,
     "clients/lsp-lazy-liveness.test.ts::clients/bootstrap": 1,
     "clients/lsp-lazy-liveness.test.ts::clients/dispatch/integration": 1,

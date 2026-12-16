@@ -67,10 +67,12 @@ import {
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
 	type ReadGuard,
 	scanFileLines,
+	splitLines,
 } from "./read-guard.js";
 import {
 	expectationFromToolInput,
@@ -2358,11 +2360,12 @@ function ownEditEvidence(
 	filePath: string,
 	edit: { start: number; newText: string },
 ): ReturnType<typeof deliveredLineEvidence> {
-	const full = deliveredLineEvidence(edit.newText, edit.start);
-	if (!edit.newText.endsWith("\n")) return full;
-	const certain = deliveredLineEvidence(edit.newText.slice(0, -1), edit.start);
+	const newText = normalizeToLF(edit.newText);
+	const full = deliveredLineEvidence(newText, edit.start);
+	if (!newText.endsWith("\n")) return full;
+	const certain = deliveredLineEvidence(newText.slice(0, -1), edit.start);
 	try {
-		const next = nodeFs.readFileSync(filePath, "utf-8").split(/\r?\n/)[
+		const next = splitLines(nodeFs.readFileSync(filePath, "utf-8"))[
 			edit.start + certain.lineCount - 1
 		];
 		return next !== undefined && next.trim() === "" ? full : certain;
