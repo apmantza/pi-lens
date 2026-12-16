@@ -173,6 +173,49 @@ describe("lens_diagnostic_mark tool (#690)", () => {
 		expect(isDeferredThisSession(tmpDir, anchor)).toBe(true);
 	});
 
+	it("a mark on a file pi-lens holds no findings for yet answers marked (#5967)", async () => {
+		// RECURRENCE GUARDED: #5967's match count must not call a mark made
+		// before the file's first scan one that "hides nothing": the next
+		// dispatch hides the finding it names. Only a file the widget holds a
+		// record for can be counted.
+		writeFile("a.ts", "const target = bad();\n");
+		const result = await run({
+			filePath: "a.ts",
+			line: 1,
+			message: "bad call",
+			rule: "no-bad",
+			tool: "eslint",
+			disposition: "false-positive",
+		});
+		expect(String(result.content[0]?.text)).toMatch(/marked false-positive/);
+	});
+
+	it("a mark naming none of the file's held findings says it matched nothing (#5967)", async () => {
+		// RECURRENCE GUARDED: #5967, a mark that matched no row answered
+		// "marked false-positive" while the gate stayed blocked.
+		const absPath = writeFile("a.ts", "const target = bad();\n");
+		recordDiagnostics(absPath, [
+			{
+				tool: "eslint",
+				rule: "no-bad",
+				message: "bad call",
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		const result = await run({
+			filePath: "a.ts",
+			line: 1,
+			message: "bad call",
+			rule: "no-other",
+			tool: "eslint",
+			disposition: "false-positive",
+		});
+		expect(String(result.content[0]?.text)).toMatch(/matched no finding/);
+		expect((result.details as { named?: number }).named).toBe(0);
+	});
+
 	it("disposition=flagged records the disposition and getDisposition shows flagged with fix context", async () => {
 		writeFile("a.ts", "const target = bad();\n");
 		const result = await run({
