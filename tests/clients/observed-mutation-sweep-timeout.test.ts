@@ -505,25 +505,26 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 			const stat = stallPath(tracked[0], 1500);
 			const recorded = sink();
-			const reasons: Array<string | undefined> = [];
-			let reportedAt = 0;
-			for (let sweep = 1; sweep <= 5 && reportedAt === 0; sweep += 1) {
-				const result = await runObservedSettledSweep({
-					turnIndex: 10 + sweep,
+			const sweep = (turnIndex: number) =>
+				runObservedSettledSweep({
+					turnIndex,
 					getTrackedPaths: () => tracked,
 					record: recorded.record,
 				});
-				reasons.push(result.reason);
-				if (result.drifted.length > 0) reportedAt = sweep;
-			}
+			const first = await sweep(11);
+			const second = await sweep(12);
+			const third = await sweep(13);
 			await Promise.all(stat.mock.results.map((result) => result.value));
 			stat.mockRestore();
-			expect(reasons[0]).toBe("timeout");
+			expect(first.reason).toBe("timeout");
+			// f200 sits in the second window after the stalled file; the cursor
+			// reaches it before the rotation wraps.
+			expect(
+				[first, second, third].flatMap((result) => result.drifted),
+			).toEqual([normalizeMapKey(path.resolve(tracked[200]))]);
 			expect(recorded.entries.map((entry) => entry.filePath)).toEqual([
 				normalizeMapKey(path.resolve(tracked[200])),
 			]);
-			expect(reportedAt).toBeGreaterThan(0);
-			expect(reportedAt).toBeLessThanOrEqual(3);
 		} finally {
 			env.cleanup();
 		}
