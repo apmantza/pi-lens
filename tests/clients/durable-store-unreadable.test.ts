@@ -439,8 +439,7 @@ describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
 
 	it("sees a chmod repair that rewrites nothing", async (ctx) => {
 		ctx.skip(!canChmod(), "chmod 000 is not effective on this host");
-		// A chmod moves ctime and nothing else: a cache keyed on mtime and size
-		// alone keeps serving the empty verdict it took while the file was 000.
+		// A permission repair can leave both the bytes and timestamps unchanged.
 		await adapter.seed();
 		const p = adapter.storePath();
 		fs.chmodSync(p, 0o000);
@@ -453,6 +452,24 @@ describe.each([dispositions, warnings])("$name store (#5983)", (adapter) => {
 });
 
 describe("the refusal's surface (#5983)", () => {
+	it("notices permission loss and repair within one ctime tick", async (ctx) => {
+		ctx.skip(!canChmod(), "chmod 000 is not effective on this host");
+		await dispositions.seed();
+		const p = dispositions.storePath();
+		// Keep the real mode and read errors, but model a coarse filesystem clock.
+		const { ctimeMs } = fs.statSync(p);
+		_setDispositionStatForTests((file) =>
+			Object.assign(fs.statSync(file), { ctimeMs }),
+		);
+		expect(dispositions.applied()).toBe(SEEDED.length);
+		fs.chmodSync(p, 0o000);
+		expect(dispositions.applied()).toBe(0);
+		expect(ledgerRows().count).toBe(1);
+		fs.chmodSync(p, 0o644);
+		expect(dispositions.applied()).toBe(SEEDED.length);
+		expect(ledgerRows().count).toBe(1);
+	});
+
 	it("returns an error naming the file when the mark is refused", async () => {
 		await dispositions.seed();
 		const p = dispositions.storePath();

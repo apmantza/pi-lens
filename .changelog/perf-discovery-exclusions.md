@@ -4,4 +4,4 @@ audience: user
 area: tools
 ---
 
-- **Workspace diagnostics and graph builds find files faster in large Git repositories.** Both reuse the built-in directory exclusions instead of rebuilding them for every directory in each tracked path.
+- **Workspace diagnostics and graph builds find files faster in large Git repositories.** Both reuse built-in exclusions and check adjacent files in the same directory together. Diagnostic dispositions also stop applying when their store loses read permission and take effect again as soon as access returns.
