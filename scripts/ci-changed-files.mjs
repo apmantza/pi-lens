@@ -177,6 +177,11 @@ export const INSTALL_PATHS = [
 	"scripts/stamp-package-lock.mjs",
 	"scripts/warm-loader-cache.mjs",
 	"scripts/lib/warm-loader-cache.mjs",
+	// The install log `prepare` and the guard both write (#6210).
+	"scripts/lib/install-log.mjs",
+	// The always-present second `pi.extensions` entry: it decides what an
+	// unbuilt install says, so an edit to it alone must run the cells (#6210).
+	"extension-build-guard.mjs",
 	// `prepack` / `postpack`.
 	"scripts/strip-dev-deps-for-pack.mjs",
 	// Shipped in the tarball (package.json `files`) with their imports, and

@@ -17,7 +17,7 @@
 import * as fs from "node:fs";
 
 export const MISSING_BUILD_MESSAGE =
-	"pi-lens was installed without its build; reinstall with npm, or run `npm run build` in the clone";
+	"pi-lens was installed without its build; reinstall with npm, or run `npm run build:dist` in the clone";
 
 /** The built entry this guard stands in front of. */
 const BUILT_ENTRY = new URL("./dist/index.js", import.meta.url);

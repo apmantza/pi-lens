@@ -68,11 +68,11 @@ describe("extension-build-guard (#6210)", () => {
 		const { default: guard } = await load(installedPackage({ built: false }));
 		await expect(guard()).rejects.toThrow(
 			new Error(
-				"pi-lens was installed without its build; reinstall with npm, or run `npm run build` in the clone",
+				"pi-lens was installed without its build; reinstall with npm, or run `npm run build:dist` in the clone",
 			),
 		);
 		expect(MISSING_BUILD_MESSAGE).toBe(
-			"pi-lens was installed without its build; reinstall with npm, or run `npm run build` in the clone",
+			"pi-lens was installed without its build; reinstall with npm, or run `npm run build:dist` in the clone",
 		);
 	});
 
