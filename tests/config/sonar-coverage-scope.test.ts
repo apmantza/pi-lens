@@ -292,6 +292,9 @@ describe("vitest coverage config (#6266)", () => {
 			base.map((test) => test.name),
 		);
 		expect(base.length).toBeGreaterThan(5);
+		// Not derived from the constant under test: coverage slowed a file 2.1x
+		// (check-pr-body 31.7 s to 56.6 s), so a factor under 3 leaves no margin.
+		expect(COVERAGE_BUDGET_FACTOR).toBeGreaterThanOrEqual(3);
 		for (const [index, test] of wide.entries()) {
 			expect(test.testTimeout, test.name).toBe(
 				(base[index].testTimeout ?? 5_000) * COVERAGE_BUDGET_FACTOR,
