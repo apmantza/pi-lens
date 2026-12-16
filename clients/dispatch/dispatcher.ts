@@ -126,6 +126,7 @@ import type {
 	PiAgentAPI,
 	RunnerDefinition,
 	RunnerGroup,
+	RunnerLane,
 	RunnerRegistry as RunnerRegistryContract,
 	RunnerResult,
 	RunnerClaimSource,
@@ -1204,6 +1205,24 @@ interface GroupResult {
 }
 
 /**
+ * #4484 round 7: did the lane a covered skip defers to answer? Its runner
+ * reached a verdict, and the server it names (when it names one) is not among
+ * the servers that runner left unconfirmed or deferred. The one reading of a
+ * lane's answer: `runGroup` asks it before a runner skips (#5410, #6201
+ * decision B) and the dispatcher asks it of every covered skip after.
+ */
+function coveringLaneAnswered(
+	lane: RunnerLane,
+	answeredRunnerIds: ReadonlySet<string>,
+	inconclusiveServerIds: ReadonlySet<string>,
+): boolean {
+	return (
+		answeredRunnerIds.has(lane.runnerId) &&
+		(lane.serverId === undefined || !inconclusiveServerIds.has(lane.serverId))
+	);
+}
+
+/**
  * #4484 round 3 (R4): `ctx` for one runner, its `modifiedRanges` widened by
  * the lines an earlier write owed it (`DispatchContext.owedRanges`). A
  * whole-file dispatch (no ranges) already covers them.
@@ -1287,6 +1306,18 @@ async function runGroup(
 	const editScopedRunnerIds: string[] = [];
 	const answeredRunnerIds: string[] = [];
 	const coveredRunners: GroupResult["coveredRunners"] = [];
+	// #5410 (#6201 decision B): a runner that would defer to a lane reads what
+	// that lane did earlier in this group, never a forecast of it. The planner
+	// puts `lsp` first in the group of each runner it covers.
+	const laneCtx: DispatchContext = {
+		...ctx,
+		coveringLaneAnswered: (lane) =>
+			coveringLaneAnswered(
+				lane,
+				new Set(answeredRunnerIds),
+				new Set(inconclusiveServerIds),
+			),
+	};
 
 	// Filter runners by kind if specified
 	const runnerIds = group.filterKinds
@@ -1447,7 +1478,7 @@ async function runGroup(
 
 		const projectRoot = ctx.projectRoot ?? ctx.cwd;
 		// #4484 round 3: this runner's range, with the lines owed to it.
-		const runnerCtx = runnerDispatchContext(ctx, runner.id);
+		const runnerCtx = runnerDispatchContext(laneCtx, runner.id);
 		// Only post-write dispatches participate. Project scans and direct API
 		// callers must retain their existing synchronous semantics.
 		const observedTier =
@@ -1960,9 +1991,11 @@ export async function dispatchForFile(
 	const voidedCovers = new Set<string>();
 	const laneCopyByRunner = new Map<string, (d: Diagnostic) => boolean>();
 	for (const { runnerId, lane, ran } of coveredRunners) {
-		const silent =
-			!answeredRunnerIds.has(lane.runnerId) ||
-			(lane.serverId !== undefined && inconclusiveServerIds.has(lane.serverId));
+		const silent = !coveringLaneAnswered(
+			lane,
+			answeredRunnerIds,
+			inconclusiveServerIds,
+		);
 		if (ran) {
 			if (silent) continue;
 			laneCopyByRunner.set(

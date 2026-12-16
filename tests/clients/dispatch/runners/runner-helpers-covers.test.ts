@@ -6,10 +6,10 @@
  * now so the field cannot silently stop being read: the mock stands in for
  * the registered-server projection exactly once, carries the shape that
  * producer will emit, and asserts the builtin fact table does NOT mask it.
- * A CUSTOM row's declared claim gates on the server's own command (a builtin
- * fact gates on the fact's commands — #3968 F2); the real-pipeline half of
- * that gate is proven over the real registry/config in
- * `shell-dialect-fold.test.ts`'s collision arms.
+ * A claim is never a skip on its own: the runner skips only when the claimed
+ * server's lane answered (#5410, `covering-lane-answer-5410.test.ts`); the
+ * real-pipeline half of the provenance rule is proven over the real
+ * registry/config in `shell-dialect-fold.test.ts`'s collision arms.
  *
  * Everything else about the seam (builtin facts, no-lsp, primary selection)
  * is covered over the real registry and real config in
@@ -45,12 +45,8 @@ describe("runner coverage seam — config-declared covers field path (#3968)", (
 			{ filePath: "/proj/x.zsh", pi: { getFlag: () => false } } as never,
 			"shellcheck",
 		);
-		expect(cover?.serverId).toBe("shuck2");
-		// No builtin fact and a builtin-shaped row (no custom provenance
-		// info): no gate commands from the fact table — the declared channel
-		// owns its availability story (#3968 F2 scopes the custom row's gate
-		// to its own command, proven in the provenance block below).
-		expect(cover?.gateCommands).toEqual([]);
+		// No builtin fact: the row's own declaration is the claim.
+		expect(cover).toEqual({ serverId: "shuck2", claimSource: "declared" });
 	});
 
 	it("a covers declaration naming a different runner never matches", async () => {
@@ -141,11 +137,10 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 		).toBeUndefined();
 	});
 
-	it("a custom row's declared covers claim carries claimSource 'declared' and gates on the server's own command", async () => {
-		// The claim's gate is the covering lane's OWN binary — symmetric with
-		// the builtin facts, which gate on the covering lane's binaries. An
-		// absent custom command means the claim is not honored and the CLI
-		// runner runs: coverage never silently drops to a config typo.
+	it("a custom row's declared covers claim carries claimSource 'declared'", async () => {
+		// #5410: the claim names no binary to probe. Whether the custom server
+		// runs is read from its lane's answer, so a config typo leaves the lane
+		// silent and the CLI runner runs.
 		getServersForFileWithConfig.mockReturnValue([
 			{
 				id: "bash",
@@ -160,14 +155,10 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 			{ filePath: "/proj/x.zsh", pi: { getFlag: () => false } } as never,
 			"shellcheck",
 		);
-		expect(cover).toMatchObject({
-			serverId: "bash",
-			gateCommands: ["my-shell-lsp"],
-			claimSource: "declared",
-		});
+		expect(cover).toEqual({ serverId: "bash", claimSource: "declared" });
 	});
 
-	it("a declared claim gates on the own command on a non-colliding id too", async () => {
+	it("a declared claim on a non-colliding id carries claimSource 'declared' too", async () => {
 		getServersForFileWithConfig.mockReturnValue([
 			{
 				id: "zshz",
@@ -182,18 +173,13 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 			{ filePath: "/proj/x.zsh", pi: { getFlag: () => false } } as never,
 			"shellcheck",
 		);
-		expect(cover).toMatchObject({
-			serverId: "zshz",
-			gateCommands: ["zsh-language-server"],
-			claimSource: "declared",
-		});
+		expect(cover).toEqual({ serverId: "zshz", claimSource: "declared" });
 	});
 
-	it("a custom claim whose command projection is absent fails closed (older released writer shape)", async () => {
-		// An LSPServerInfo carried across from an older released pi-lens build
-		// (before the command projection) cannot name the gate binary — the
-		// claim is not honored, so the CLI runner runs. Failing open here
-		// would honor a gateless claim on a command pi-lens cannot even probe.
+	it("a custom claim without the command projection still claims (older released writer shape)", async () => {
+		// #5410: the claim used to need the command to name a PATH probe. It
+		// now needs nothing: the runner skips only when the server's lane
+		// answered, and a server pi-lens cannot start answers nothing.
 		getServersForFileWithConfig.mockReturnValue([
 			{ id: "zshz", custom: true, covers: ["shellcheck"], role: "language" },
 		]);
@@ -203,7 +189,7 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 				{ filePath: "/proj/x.zsh", pi: { getFlag: () => false } } as never,
 				"shellcheck",
 			),
-		).toBeUndefined();
+		).toEqual({ serverId: "zshz", claimSource: "declared" });
 	});
 
 	it("an empty covers array on a custom row carries no claim", async () => {
@@ -225,10 +211,10 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 		).toBeUndefined();
 	});
 
-	it("a builtin-shaped row at a fact-bearing id reads the builtin fact, its gate, and claimSource 'builtin-fact'", async () => {
+	it("a builtin-shaped row at a fact-bearing id reads the builtin fact and claimSource 'builtin-fact'", async () => {
 		// The provenance rule is symmetric: a NON-custom row keeps the builtin
-		// facts and their gate commands — the F2 change must not starve the
-		// real bash LSP's shellcheck deferral (the PR-2 red-first witness).
+		// facts — the F2 change must not starve the real bash LSP's shellcheck
+		// deferral (the PR-2 red-first witness).
 		getServersForFileWithConfig.mockReturnValue([
 			{ id: "bash", role: "language" },
 		]);
@@ -237,12 +223,7 @@ describe("runner coverage seam — claim provenance by row, never by id (#3968 F
 			{ filePath: "/proj/deploy.sh", pi: { getFlag: () => false } } as never,
 			"shellcheck",
 		);
-		expect(cover).toMatchObject({
-			serverId: "bash",
-			gateCommands: [],
-			launchServer: { id: "bash" },
-			claimSource: "builtin-fact",
-		});
+		expect(cover).toEqual({ serverId: "bash", claimSource: "builtin-fact" });
 	});
 });
 

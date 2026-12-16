@@ -152,25 +152,25 @@ describe("shellcheck runner", () => {
 		}
 	});
 
-	it("self-skips (no CLI spawn) when the bash LSP covers the file + tools present (#233)", async () => {
+	it("self-skips (no CLI spawn) when the bash LSP covers the file and its lane answered (#233, #5410)", async () => {
 		const env = setupTestEnvironment("pi-lens-shellcheck-");
 		try {
 			const filePath = path.join(env.tmpDir, "script.sh");
 			fs.writeFileSync(filePath, "echo $x\n");
 			lspPrimaryCoversFile.mockReturnValue({
-				// the seam's match shape: the bash LSP covers the shellcheck runner,
-				// gated on the LSP's own binary
+				// the seam's match shape: the bash LSP covers the shellcheck runner
 				serverId: "bash",
-				gateCommands: ["bash-language-server"],
+				claimSource: "builtin-fact",
 			});
 
 			const runner = (
 				await import("../../../../clients/dispatch/runners/shellcheck.js")
 			).default;
-			// hasTool true for both bash-language-server + shellcheck → LSP covers
-			const result = await runner.run(
-				createShellCtx(filePath, env.tmpDir) as never,
-			);
+			// the bash lane answered earlier in the group (#5410)
+			const result = await runner.run({
+				...createShellCtx(filePath, env.tmpDir),
+				coveringLaneAnswered: () => true,
+			} as never);
 
 			expect(result.status).toBe("skipped");
 			expect(safeSpawn).not.toHaveBeenCalled(); // no redundant CLI scan
@@ -179,14 +179,14 @@ describe("shellcheck runner", () => {
 		}
 	});
 
-	it("still runs when the bash LSP is unavailable even if it would be primary (#233)", async () => {
+	it("still runs when the bash lane gave no answer even if bash is primary (#233, #5410)", async () => {
 		const env = setupTestEnvironment("pi-lens-shellcheck-");
 		try {
 			const filePath = path.join(env.tmpDir, "script.sh");
 			fs.writeFileSync(filePath, "echo $x\n");
 			lspPrimaryCoversFile.mockReturnValue({
 				serverId: "bash",
-				gateCommands: ["bash-language-server"],
+				claimSource: "builtin-fact",
 			});
 			// shellcheck's clean report (fixture shellcheck/real, clean run).
 			safeSpawn.mockReturnValue({
@@ -199,10 +199,10 @@ describe("shellcheck runner", () => {
 			const runner = (
 				await import("../../../../clients/dispatch/runners/shellcheck.js")
 			).default;
-			// bash-language-server NOT installed → LSP can't actually cover → run CLI
+			// the lane did not answer (disabled, skipped, crashed) → run the CLI
 			const ctx = {
 				...createShellCtx(filePath, env.tmpDir),
-				hasTool: async (t: string) => t !== "bash-language-server",
+				coveringLaneAnswered: () => false,
 			};
 			const result = await runner.run(ctx as never);
 
@@ -261,8 +261,8 @@ describe("shellcheck runner", () => {
  * #3968 — shell dialect ownership. Two separate mechanisms, ordered:
  *
  *  1. covered-by-primary — the file's selected primary LSP declares a covers
- *     fact for the `shellcheck` runner capability AND the covering lane can
- *     actually run (its gate commands probeable). Generalized from the old
+ *     fact for the `shellcheck` runner capability AND the covering lane
+ *     answered the file earlier in the group (#5410). Generalized from the old
  *     literal `bash` server-id match, so a shell LSP that owns lint (builtin
  *     bash/shuck — config-declared covers lands in the stacked PR) defers the
  *     CLI without the user demoting anything.
@@ -282,11 +282,11 @@ describe("shellcheck runner", () => {
 describe("shell dialect ownership (#3968)", () => {
 	const COVER_BASH_MATCH = {
 		serverId: "bash",
-		gateCommands: ["bash-language-server"],
+		claimSource: "builtin-fact",
 	} as const;
 	const COVER_SHUCK_MATCH = {
 		serverId: "shuck",
-		gateCommands: ["shuck"],
+		claimSource: "builtin-fact",
 	} as const;
 	// zsh-only constructs the pre-fix runner mis-analyzed under `--shell bash`
 	// (real-binary probe: SC2168/SC2296 error-severity, SC1073 parse failures).
@@ -300,10 +300,9 @@ describe("shell dialect ownership (#3968)", () => {
 	/**
 	 * Real runner entry, spawn mocked at the process boundary only (the mock
 	 * carries the fields the production seam honours).
-	 * `cover` feeds the mocked runner-helpers seam. The coverage gate commands
-	 * of the arms' covering lanes are `bash-language-server` and `shuck`, and
-	 * the runner's own `shellcheck` gate: all default to present except where
-	 * the arm explicitly marks them absent.
+	 * `cover` feeds the mocked runner-helpers seam. `laneAnswered` is what the
+	 * covering server's lane did earlier in the group (#5410), and the
+	 * runner's own `shellcheck` gate defaults to present.
 	 */
 	async function runDialectArm(
 		tmpDir: string,
@@ -311,8 +310,8 @@ describe("shell dialect ownership (#3968)", () => {
 		content: string,
 		options: {
 			cover?: typeof COVER_BASH_MATCH | typeof COVER_SHUCK_MATCH | false;
-			bashLanguageServerPresent?: boolean;
-			shuckPresent?: boolean;
+			/** Did the covering server's lane answer earlier in the group (#5410)? */
+			laneAnswered?: boolean;
 			shellcheckPresent?: boolean;
 		} = {},
 	): Promise<{
@@ -333,8 +332,6 @@ describe("shell dialect ownership (#3968)", () => {
 			stderr: "",
 		});
 		const present: Record<string, boolean> = {
-			"bash-language-server": options.bashLanguageServerPresent ?? true,
-			shuck: options.shuckPresent ?? false,
 			shellcheck: options.shellcheckPresent ?? true,
 		};
 		const runner = (
@@ -343,6 +340,7 @@ describe("shell dialect ownership (#3968)", () => {
 		const ctx = {
 			...createShellCtx(filePath, tmpDir),
 			hasTool: async (t: string) => present[t] ?? true,
+			coveringLaneAnswered: () => options.laneAnswered ?? true,
 		};
 		const result = await runner.run(ctx as never);
 		return {
@@ -361,7 +359,7 @@ describe("shell dialect ownership (#3968)", () => {
 				env.tmpDir,
 				"dotfiles/zshrc",
 				`${zshHeavy}\n`,
-				{ bashLanguageServerPresent: false },
+				{ laneAnswered: false },
 			);
 			expect(out.status).toBe("skipped");
 			expect(out.skipReason).toBe("dialect-unsupported");
@@ -379,7 +377,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"bare.zsh",
 				"autoload -Uz compinit\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.status).toBe("skipped");
@@ -397,7 +395,7 @@ describe("shell dialect ownership (#3968)", () => {
 				env.tmpDir,
 				"legacy.sh",
 				"#!/usr/bin/env zsh\nautoload -Uz compinit\n",
-				{ bashLanguageServerPresent: false },
+				{ laneAnswered: false },
 			);
 			expect(out.status).toBe("skipped");
 			expect(out.skipReason).toBe("dialect-unsupported");
@@ -414,7 +412,7 @@ describe("shell dialect ownership (#3968)", () => {
 				env.tmpDir,
 				"directed.sh",
 				"# shellcheck shell=zsh\nautoload -Uz compinit\n",
-				{ bashLanguageServerPresent: false },
+				{ laneAnswered: false },
 			);
 			expect(out.status).toBe("skipped");
 			expect(out.skipReason).toBe("dialect-unsupported");
@@ -439,7 +437,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"CASEVAR.ZSH",
 				"autoload -Uz compinit\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.status).toBe("skipped");
@@ -459,8 +457,7 @@ describe("shell dialect ownership (#3968)", () => {
 			// switch is the seam's rule, and this file's double sits above it.)
 			const out = await runDialectArm(env.tmpDir, "a.zsh", `${zshHeavy}\n`, {
 				cover: COVER_SHUCK_MATCH,
-				shuckPresent: false,
-				bashLanguageServerPresent: false,
+				laneAnswered: false,
 				shellcheckPresent: true,
 			});
 			expect(out.spawned).toBe(false);
@@ -478,7 +475,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"deploy.sh",
 				"#!/bin/sh\nF=1\necho $F\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.spawned).toBe(true);
@@ -496,7 +493,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"dash.sh",
 				"#!/usr/bin/env dash\nF=1\necho $F\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.spawned).toBe(true);
@@ -514,7 +511,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"ksh-script.sh",
 				"#!/bin/ksh\nF=1\necho $F\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.spawned).toBe(true);
@@ -532,7 +529,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"plain.sh",
 				"F=1\necho $F\n",
 				{
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 				},
 			);
 			expect(out.spawned).toBe(true);
@@ -544,7 +541,7 @@ describe("shell dialect ownership (#3968)", () => {
 		}
 	});
 
-	it("skips covered-by-primary when the covering lane's gate commands are all present", async () => {
+	it("skips covered-by-primary when the covering lane answered", async () => {
 		const env = setupTestEnvironment("pi-lens-shell-dialect-");
 		try {
 			const out = await runDialectArm(
@@ -553,7 +550,6 @@ describe("shell dialect ownership (#3968)", () => {
 				"F=1\necho $F\n",
 				{
 					cover: COVER_BASH_MATCH,
-					bashLanguageServerPresent: true,
 					shellcheckPresent: true,
 				},
 			);
@@ -574,7 +570,6 @@ describe("shell dialect ownership (#3968)", () => {
 				"autoload -Uz compinit\n",
 				{
 					cover: COVER_SHUCK_MATCH,
-					shuckPresent: true,
 					shellcheckPresent: true,
 				},
 			);
@@ -586,7 +581,7 @@ describe("shell dialect ownership (#3968)", () => {
 		}
 	});
 
-	it("an absent covering lane never skips: the CLI run keeps coverage", async () => {
+	it("a covering lane that gave no answer never skips: the CLI run keeps coverage", async () => {
 		const env = setupTestEnvironment("pi-lens-shell-dialect-");
 		try {
 			const out = await runDialectArm(
@@ -595,7 +590,7 @@ describe("shell dialect ownership (#3968)", () => {
 				"F=1\necho $F\n",
 				{
 					cover: COVER_BASH_MATCH,
-					bashLanguageServerPresent: false,
+					laneAnswered: false,
 					shellcheckPresent: true,
 				},
 			);
@@ -615,7 +610,6 @@ describe("shell dialect ownership (#3968)", () => {
 				"F=1\necho $F\n",
 				{
 					cover: COVER_BASH_MATCH,
-					bashLanguageServerPresent: true,
 					shellcheckPresent: false,
 				},
 			);

@@ -2383,7 +2383,8 @@ describe("#4484 witness, round 8: a covered skip counts only when its lane answe
 	// the lsp lane was off. Then the bash server's cover engaged, but the
 	// server did not answer. shellcheck's covered skip still counted as a
 	// verdict, so the gate opened and turn end said "Resolved" with the
-	// violation on disk.
+	// violation on disk. #5410 (#6201 decision B): a silent lane no longer
+	// lets shellcheck skip at all; it runs and judges its own blocker.
 	it("keeps a shellcheck blocker when its covering bash server does not answer (row 32, P39)", async () => {
 		// The cover's gate walks PATH for the bash server's binaries (no
 		// spawn), so stub files stand in for them; spawns stay doubled.
@@ -2414,11 +2415,11 @@ describe("#4484 witness, round 8: a covered skip counts only when its lane answe
 			boundary.sh.silent = true;
 			const scans = boundary.sh.runs;
 			const w2 = await s.edit(SH.replace("echo two", "echo three"), [4]);
-			expect(boundary.sh.runs).toBe(scans);
-			// The cover engaged: shellcheck skipped without a scan.
-			expect((await lastRunnerRows("scripts/p39.sh")).shellcheck?.status).toBe(
-				"skipped",
-			);
+			// The silent server answered nothing, so shellcheck ran (#5410).
+			expect(boundary.sh.runs).toBe(scans + 1);
+			expect(
+				(await lastRunnerRows("scripts/p39.sh")).shellcheck?.status,
+			).not.toBe("skipped");
 			expect(w2).toMatch(/Still unfixed: 1 blocker reported earlier \(L3\b/);
 			expect(await s.commitBlocked()).toBe(true);
 			const turnEnd = await s.endTurn();

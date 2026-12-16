@@ -1,0 +1,301 @@
+/**
+ * #5410 (#6201 decision B): a covered CLI runner skips only when the primary
+ * server's lane answered the file earlier in its group, in this dispatch.
+ *
+ * Rounds 1 to 4 of #6201 forecast instead: the gate read the server's
+ * binaries, trust and spawn refusals and said "covered", and each verify
+ * found the next refusal one layer up (V6-1 `dispatch.disabledRunners:
+ * ["lsp"]`, V6-2 the lsp lane's own skips for an empty file and a file past
+ * 5000 lines, V5-3 a server that exits after it starts). In each the CLI was
+ * skipped, the lane said nothing, and the file's findings were lost: the
+ * dispatcher voided the skip to "not fully checked", master ran the CLI.
+ *
+ * Driven through the real `dispatchForFile`, the production group
+ * (`getPrimaryDispatchGroup`: `lsp` then the CLI, in one sequential group),
+ * the real lsp, shellcheck and taplo runners, the real `.pi-lens.json`
+ * loader and the real trust seam. Two process boundaries are doubled: the CLI
+ * child (`safeSpawnAsync`, answering with the real binaries' recorded
+ * output) and the language server behind the LSP service
+ * (`installLspService`, whose `touchFile` answers as a server that answered,
+ * never started, or crashed). A store copy of each server is planted, so the
+ * forecasting gate of rounds 1 to 4 reads "covered" and these cells red on it.
+ *
+ * Recurrence pinned: a covering-lane gate that forecasts whether the primary
+ * will answer, so a lane that then gives no answer (disabled, skipped,
+ * refused, crashed) drops the CLI's findings (#6201 V6-1, V6-2, V5-3).
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	createDispatchContext,
+	dispatchForFile,
+	RunnerRegistry,
+} from "../../../clients/dispatch/dispatcher.js";
+import { FactStore } from "../../../clients/dispatch/fact-store.js";
+import { registerDefaultRunners } from "../../../clients/dispatch/runners/index.js";
+import { resetDispatchAvailabilityState } from "../../../clients/dispatch/runners/utils/runner-helpers.js";
+import type {
+	Diagnostic,
+	DispatchResult,
+} from "../../../clients/dispatch/types.js";
+import type { FileKind } from "../../../clients/file-kinds.js";
+import { getGlobalPiLensDir } from "../../../clients/file-utils.js";
+import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
+import {
+	resetProjectTrust,
+	setProjectTrustState,
+} from "../../../clients/project-trust.js";
+import { makeLspServiceDouble } from "../../support/lsp-service-double.js";
+import { installLspService } from "../../support/lsp-service-seam.js";
+import { setupTestEnvironment } from "../test-utils.js";
+
+// The real binaries' output for the two fixture files (shellcheck 0.10 and
+// taplo 0.10, recorded 2026-12-16): `echo $x` and `a = ` with no value.
+const { safeSpawnAsync, lintCalls } = vi.hoisted(() => {
+	const lintCalls: string[] = [];
+	const safeSpawnAsync = vi.fn(async (cmd: string, args: string[] = []) => {
+		const name = String(cmd).split(/[\\/]/).pop() ?? "";
+		if (name.startsWith("shellcheck") && args[0] === "--format") {
+			lintCalls.push("shellcheck");
+			const file = String(args.at(-1));
+			return {
+				error: null,
+				status: 1,
+				stdout: JSON.stringify([
+					{
+						file,
+						line: 2,
+						endLine: 2,
+						column: 6,
+						endColumn: 8,
+						level: "warning",
+						code: 2154,
+						message: "x is referenced but not assigned.",
+						fix: null,
+					},
+				]),
+				stderr: "",
+			};
+		}
+		if (name.startsWith("taplo") && args[0] === "check") {
+			lintCalls.push("taplo");
+			const file = String(args.at(-1));
+			return {
+				error: null,
+				status: 1,
+				stdout: "",
+				stderr: [
+					"error: invalid TOML",
+					`  ┌─ ${file}:1:5`,
+					"  │  ",
+					"1 │   a = ",
+					"  │ ╭────^",
+					"2 │ │ ",
+					"  │ ╰^ expected value",
+					"",
+				].join("\n"),
+			};
+		}
+		return { error: null, status: 0, stdout: "1.0.0\n", stderr: "" };
+	});
+	return { safeSpawnAsync, lintCalls };
+});
+vi.mock("../../../clients/safe-spawn.js", async (importOriginal) => ({
+	...(await importOriginal<typeof import("../../../clients/safe-spawn.js")>()),
+	safeSpawnAsync,
+}));
+
+/** The language server behind the LSP service: what its touch answered. */
+const touchFile = vi.fn();
+
+const SHELL_BODY = "#!/bin/bash\necho $x\n";
+const TOML_BODY = "a = \n";
+
+function plantExecutable(file: string): void {
+	fs.mkdirSync(path.dirname(file), { recursive: true });
+	fs.writeFileSync(file, "#!/bin/sh\nexit 0\n");
+	fs.chmodSync(file, 0o755);
+}
+
+describe("a covered CLI runner skips only on its lane's answer (#5410, #6201 B)", () => {
+	let env: ReturnType<typeof setupTestEnvironment>;
+	const savedPath = process.env.PATH;
+	const planted: string[] = [];
+
+	beforeEach(() => {
+		env = setupTestEnvironment("pi-lens-cover-answer-5410-");
+		const pathDir = path.join(env.tmpDir, "pathbin");
+		// shellcheck is on PATH, as the bash server needs it to embed the lint;
+		// neither server is, so master's PATH gate read both as absent.
+		plantExecutable(path.join(pathDir, "shellcheck"));
+		process.env.PATH = pathDir;
+		// pi-lens's store holds both servers (and the taplo the CLI resolves).
+		const store = getGlobalPiLensDir();
+		for (const file of [
+			path.join(store, "bin", "taplo"),
+			path.join(store, "tools", "node_modules", ".bin", "bash-language-server"),
+		]) {
+			plantExecutable(file);
+			planted.push(file);
+		}
+		lintCalls.length = 0;
+		touchFile.mockReset();
+		installLspService(
+			makeLspServiceDouble({ supportsLSP: () => true, touchFile }) as never,
+		);
+		resetDispatchAvailabilityState();
+		setProjectTrustState("trusted");
+	});
+
+	afterEach(() => {
+		process.env.PATH = savedPath;
+		for (const file of planted.splice(0)) fs.rmSync(file, { force: true });
+		resetProjectTrust();
+		env.cleanup();
+	});
+
+	async function dispatch(
+		kind: Extract<FileKind, "shell" | "toml">,
+		body: string,
+		piLensJson?: Record<string, unknown>,
+	): Promise<DispatchResult> {
+		const root = env.tmpDir;
+		if (piLensJson)
+			fs.writeFileSync(
+				path.join(root, ".pi-lens.json"),
+				JSON.stringify(piLensJson),
+			);
+		const file = path.join(root, kind === "shell" ? "a.sh" : "bad.toml");
+		fs.writeFileSync(file, body);
+		const pi = { getFlag: () => undefined };
+		const ctx = createDispatchContext(
+			file,
+			root,
+			pi,
+			new FactStore(),
+			undefined,
+			undefined,
+			root,
+		);
+		const group = getPrimaryDispatchGroup(kind, true);
+		if (!group) throw new Error(`no primary group for ${kind}`);
+		const registry = new RunnerRegistry();
+		registerDefaultRunners(registry);
+		return dispatchForFile(ctx, [group], registry, undefined, {
+			dedupeCoverageNotice: false,
+		});
+	}
+
+	const cli = { shell: "shellcheck", toml: "taplo" } as const;
+	const rules = (r: DispatchResult) =>
+		r.diagnostics.map((d: Diagnostic) => `${d.runnerId}:${d.tool}`);
+
+	it("skips the CLI when the primary answered the file (no duplicate findings)", async () => {
+		touchFile.mockResolvedValue({
+			diags: [
+				{
+					range: {
+						start: { line: 1, character: 5 },
+						end: { line: 1, character: 7 },
+					},
+					severity: 2,
+					message: "x is referenced but not assigned.",
+					source: "shellcheck",
+					code: "SC2154",
+					serverId: "bash",
+				},
+			],
+			confirmation: "confirmed",
+		});
+		const result = await dispatch("shell", SHELL_BODY);
+		expect(lintCalls).toEqual([]);
+		expect(rules(result)).toEqual(["lsp:lsp"]);
+		expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+			"shellcheck",
+		);
+	});
+
+	// V6-1: the operator turned the lsp runner off; its group records a config
+	// skip and no result, so nothing answered.
+	it.each(["shell", "toml"] as const)(
+		"runs the %s CLI when dispatch.disabledRunners turns the lsp lane off (V6-1)",
+		async (kind) => {
+			const result = await dispatch(
+				kind,
+				kind === "shell" ? SHELL_BODY : TOML_BODY,
+				{ dispatch: { disabledRunners: ["lsp"] } },
+			);
+			expect(lintCalls).toEqual([cli[kind]]);
+			expect(rules(result)).toEqual([`${cli[kind]}:${cli[kind]}`]);
+			expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+				cli[kind],
+			);
+			expect(touchFile).not.toHaveBeenCalled();
+		},
+	);
+
+	// V6-2: the lsp runner skips a file past its sync bound (5000 lines) before
+	// it asks any server.
+	it.each(["shell", "toml"] as const)(
+		"runs the %s CLI on a file past the lsp lane's 5000-line bound (V6-2)",
+		async (kind) => {
+			const body =
+				(kind === "shell" ? SHELL_BODY : TOML_BODY) + "# c\n".repeat(5100);
+			const result = await dispatch(kind, body);
+			expect(touchFile).not.toHaveBeenCalled();
+			expect(lintCalls).toEqual([cli[kind]]);
+			expect(rules(result)).toEqual([`${cli[kind]}:${cli[kind]}`]);
+			expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+				cli[kind],
+			);
+		},
+	);
+
+	// V6-2: an empty file is skipped by the lsp lane the same way.
+	it("runs shellcheck on an empty file the lsp lane skips (V6-2)", async () => {
+		const result = await dispatch("shell", "");
+		expect(touchFile).not.toHaveBeenCalled();
+		expect(lintCalls).toEqual(["shellcheck"]);
+		expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+			"shellcheck",
+		);
+	});
+
+	// V5-3 and every refusal before it: the server never answered this touch.
+	it.each([
+		["shell", "never started (no client within the budget)"],
+		["toml", "never started (no client within the budget)"],
+		["shell", "exited after it started"],
+		["toml", "exited after it started"],
+	] as const)(
+		"runs the %s CLI when the server %s (V5-3)",
+		async (kind, how) => {
+			if (how.startsWith("exited"))
+				touchFile.mockRejectedValue(
+					new Error("LSP server exited with code 1 before it answered"),
+				);
+			else touchFile.mockResolvedValue(undefined);
+			const result = await dispatch(
+				kind,
+				kind === "shell" ? SHELL_BODY : TOML_BODY,
+			);
+			expect(touchFile).toHaveBeenCalledTimes(1);
+			expect(lintCalls).toEqual([cli[kind]]);
+			expect(rules(result)).toContain(`${cli[kind]}:${cli[kind]}`);
+			expect(result.inconclusiveSources?.runnerIds ?? []).not.toContain(
+				cli[kind],
+			);
+		},
+	);
+
+	// An answer about other bytes, or one whose primary did not confirm, is
+	// not the primary's verdict on this file (#5008, #6105).
+	it("runs taplo when the touch carries no confirmation that the primary answered", async () => {
+		touchFile.mockResolvedValue({ diags: [] });
+		const result = await dispatch("toml", TOML_BODY);
+		expect(lintCalls).toEqual(["taplo"]);
+		expect(rules(result)).toEqual(["taplo:taplo"]);
+	});
+});

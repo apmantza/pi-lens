@@ -35,11 +35,6 @@ import {
 } from "../path-utils.js";
 import { getProcessSingleton } from "../process-singletons.js";
 import {
-	isLspSpawnAllowedByTrust,
-	type ProjectTrustState,
-	projectTrustDenialReason,
-} from "../project-trust.js";
-import {
 	hasSpawnFailureKind,
 	isCommandAvailableAsync,
 	safeSpawnAsync,
@@ -55,10 +50,9 @@ import {
 	isLspProjectCodeAdmitted,
 	launchLSP,
 	type LSPProcess,
-	refuseUntrustedLspExecution,
 } from "./launch.js";
 import { getRubyVersionDirNamesSync } from "./ruby-drive-dirs.js";
-import { declinesProjectlessRoot, type RootFunction } from "./server-roots.js";
+import type { RootFunction } from "./server-roots.js";
 import {
 	DEFAULT_LSP_SERVER_ROLE,
 	type LspResendRecheck,
@@ -628,10 +622,10 @@ export async function resolveAndLaunch(
 			},
 		});
 		// #5410: refusing installs is discovery-only, not no-discovery (#241).
-		// A copy already in pi-lens's own store starts, as the covering-lane
-		// gate (`serverLaunchable`) reads it; it is not project code, so no trust
-		// is needed. Nothing on PATH is probed and nothing is installed; the
-		// read spawns no store shim, so `launchLSP` and its trimmed PATH run it.
+		// A copy already in pi-lens's own store starts; it is not project code,
+		// so no trust is needed. Nothing on PATH is probed and nothing is
+		// installed; the read spawns no store shim, so `launchLSP` and its
+		// trimmed PATH run it.
 		const stored = spec.managedToolId
 			? await getToolPath(spec.managedToolId, { storeOnly: true })
 			: undefined;
@@ -1163,99 +1157,6 @@ export interface LaunchField {
 	initialization?: (root: string) => InitializationConfig | undefined;
 }
 
-/** What a `launchedServer` row tries, in order, at `root`. */
-export interface ServerLaunchPlan {
-	candidates(root: string): string[];
-	managedToolId?: string;
-}
-
-/**
- * #5410: each `launchedServer` row's plan, keyed by the row object. A config
- * override's copy of a builtin row is another object and launches its own
- * command, so it has no plan here.
- */
-const serverLaunchPlans = new WeakMap<LSPServerInfo, ServerLaunchPlan>();
-
-/**
- * The plan `server.spawn` launches from (#5410), for a caller that must answer
- * "would this server start" without starting it: the covering-lane gate reads
- * the same candidate list the launcher tries. `undefined` for a row with a
- * hand-written `spawn` or a config override.
- */
-export function serverLaunchPlan(
-	server: LSPServerInfo,
-): ServerLaunchPlan | undefined {
-	return serverLaunchPlans.get(server);
-}
-
-/**
- * A refusal `ClientRegistry.spawnClient` applies before it starts any
- * process. `kind` names the rule, so the registry writes each one's own record.
- */
-export type LspSpawnRefusal =
-	| {
-			kind: "project-code";
-			verdict: "trust-refused" | "failed";
-			reason: string;
-	  }
-	| { kind: "trust"; verdict: "trust-refused"; reason: string }
-	| { kind: "projectless-root"; verdict: "declined"; reason: string };
-
-/**
- * The registry's spawn admission (#5410 V5-1): every refusal `spawnClient`
- * applies before it launches, in its order, or `undefined` when the spawn may
- * go ahead. `spawnClient` calls it and the covering-lane gate
- * (`serverLaunchable`) returns the same answer, so a refusal added here or
- * removed from here moves the launch and the gate together. `rootTrust` is
- * the trust the project-code rule decides on: an adopted root's own answer in
- * the registry, pi's answer for a session file.
- */
-export async function lspSpawnRefusal(
-	server: LSPServerInfo,
-	root: string,
-	rootTrust: () => ProjectTrustState | Promise<ProjectTrustState>,
-): Promise<LspSpawnRefusal | undefined> {
-	if (server.executesProjectCode === true) {
-		// #6098: an `unknown` answer (a host that gave none) is a failed start;
-		// only an `untrusted` one is a refusal.
-		let trust: ProjectTrustState | undefined;
-		try {
-			trust = await rootTrust();
-			refuseUntrustedLspExecution(
-				{ kind: "project-code-server", serverId: server.id, root },
-				trust,
-			);
-		} catch (err) {
-			// none: the refusal is returned; `spawnClient` logs it and records
-			// its verdict, and the gate answers "not covered" from it.
-			return {
-				kind: "project-code",
-				verdict: trust === "untrusted" ? "trust-refused" : "failed",
-				reason: err instanceof Error ? err.message : String(err),
-			};
-		}
-	}
-	// Admission is normally performed by compileLspRegistry. This backstop keeps
-	// an uncompiled test or host entry from bypassing the trust decision.
-	if (server.trustAllowed !== true && !isLspSpawnAllowedByTrust()) {
-		return {
-			kind: "trust",
-			verdict: "trust-refused",
-			reason: `${projectTrustDenialReason()}`,
-		};
-	}
-	// #4806: a server whose process aborts without a project file below its
-	// root (csharp-ls, SIGABRT) is declined before any process starts.
-	if (await declinesProjectlessRoot(server, root)) {
-		return {
-			kind: "projectless-root",
-			verdict: "declined",
-			reason: `LSP spawn declined for ${server.id}: no project file at or below ${root}`,
-		};
-	}
-	return undefined;
-}
-
 /**
  * A definition with a declarative `launch` in place of `spawn` (#277). The
  * returned row has no `launch` key, so every `LSPServerInfo` consumer, and a
@@ -1265,19 +1166,13 @@ export function launchedServer(
 	def: Omit<LSPServerInfo, "spawn"> & { launch: LaunchField },
 ): LSPServerInfo {
 	const { launch, ...info } = def;
-	const plan: ServerLaunchPlan = {
-		candidates: (root) =>
-			typeof launch.candidates === "function"
-				? launch.candidates(root)
-				: [...launch.candidates],
-		...(launch.managedToolId !== undefined && {
-			managedToolId: launch.managedToolId,
-		}),
-	};
-	const row: LSPServerInfo = {
+	return {
 		...info,
 		async spawn(root, options) {
-			const candidates = plan.candidates(root);
+			const candidates =
+				typeof launch.candidates === "function"
+					? launch.candidates(root)
+					: [...launch.candidates];
 			// A throw below must not leave the previous attempt's record standing.
 			noteLspLaunchNotFound(info.id, info.name, []);
 			// #6051: a launch that outlives the service must not publish into the
@@ -1310,8 +1205,6 @@ export function launchedServer(
 				: { ...launched, initialization };
 		},
 	};
-	serverLaunchPlans.set(row, plan);
-	return row;
 }
 
 interface InteractiveServerSpec {

@@ -477,8 +477,8 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the launcher is the child-process boundary; the loader, registry compile and the server's own spawn are real and the asserted effect is the program and argv handed to it",
 		},
-	// 2026-12-16 (#5410 V5-1): the gate cells ask the real ClientRegistry
-	// whether it launches the server the gate reads; the client it wraps the
+	// 2026-12-16 (#5410): the store cells ask the real ClientRegistry
+	// whether it launches the stored server; the client it wraps the
 	// launched process in is the language-server boundary.
 	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/client":
 		{

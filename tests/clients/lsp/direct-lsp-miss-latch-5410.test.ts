@@ -14,11 +14,11 @@
  * `tool-not-found` where the command cannot be found and a process where it
  * can, which is the only fact the cache reads. The shuck server row (built by
  * the interactive-server factory), the cache, the latch and the trust seam
- * are the real ones. In the gate cells at the end the installer's store read
- * (presence only, #5410 V1), the covering-lane gate, the root resolver, the
- * bash and toml server rows and the ClientRegistry that launches them are
- * real; the language-server client the registry wraps the process in is the
- * other process-boundary double.
+ * are the real ones. In the store cells at the end the installer's store read
+ * (presence only, #5410 V1), the root resolver, the bash and toml server rows
+ * and the ClientRegistry that launches them are real; the language-server
+ * client the registry wraps the process in is the other process-boundary
+ * double.
  *
  * Recurrence pinned: a second store answering "can this command run" beside
  * the availability policy (shape 52), keyed by the bare name.
@@ -46,12 +46,7 @@ import {
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ShuckServer } from "../../../clients/lsp/server.js";
-import {
-	coveringLaneAvailable,
-	lspPrimaryCoversFile,
-	resetDispatchAvailabilityState,
-} from "../../../clients/dispatch/runners/utils/runner-helpers.js";
-import { checkToolAvailability } from "../../../clients/dispatch/dispatcher.js";
+import { resetDispatchAvailabilityState } from "../../../clients/dispatch/runners/utils/runner-helpers.js";
 import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import type { LSPClientInfo } from "../../../clients/lsp/client.js";
 import {
@@ -64,7 +59,6 @@ import {
 	registerSessionRoot,
 	resetSessionRootsForTests,
 } from "../../../clients/lsp/session-roots.js";
-import { makeRunnerCtx } from "../../support/runner-ctx.js";
 import { getGlobalPiLensDir } from "../../../clients/file-utils.js";
 import {
 	flushSessionStartLog,
@@ -182,18 +176,17 @@ describe("direct LSP command misses ride the availability latch (#5410)", () => 
 });
 
 /**
- * #5410 V5-1: the covering-lane gate is the registry's own spawn admission.
- * Each cell puts the toml or bash server in pi-lens's store only, with
- * installs off, sets pi's trust, asks the gate the runners ask, and then asks
- * the real ClientRegistry for the same row. The registry launches through the
- * doubled launcher, so a launch is a launcher call with the store copy.
- * Recurrence pinned: under `untrusted` the registry refuses every builtin
- * server before it launches, while the gate read the store and said covered,
- * so the CLI was skipped for a server that never ran (TOML and shell findings
- * lost). Round 3's cells called `BashServer.spawn` by hand, below that
- * refusal, and read agreement.
+ * #5410: with installs refused, the launcher still starts a copy already in
+ * pi-lens's store (it is not project code), and pi's trust answer still
+ * decides whether the registry launches a builtin server at all. Each cell
+ * puts the toml or bash server in the store only, with installs off, sets
+ * pi's trust and asks the real ClientRegistry for the file's primary. The
+ * registry launches through the doubled launcher, so a launch is a launcher
+ * call with the store copy. Recurrence pinned: master's launcher returned
+ * nothing once installs were refused, so a stored server never started and
+ * the CLI ran beside every managed install that had been made earlier.
  */
-describe("the gate opens exactly when the registry launches (#5410 V5-1)", () => {
+describe("a stored server starts with installs off, as trust admits (#5410)", () => {
 	const savedDisable = process.env.PI_LENS_DISABLE_LSP_INSTALL;
 	const savedPath = process.env.PATH;
 	const stored = {
@@ -259,142 +252,16 @@ describe("the gate opens exactly when the registry launches (#5410 V5-1)", () =>
 		setProjectTrustState(trust);
 		const file = path.join(env.tmpDir, row === "toml" ? "a.toml" : "a.sh");
 		fs.writeFileSync(file, "a = 1\n");
-		const gate = await gateOpen(file, env.tmpDir);
 		const acquired = await registryAcquire(file, env.tmpDir);
 		const launchedStore = acquired.launched.some((command) =>
 			stored[row].includes(command),
 		);
-		expect(gate).toBe(launchedStore);
+		expect(launchedStore).toBe(trust !== "untrusted");
 		expect(acquired.outcome).toBe(
 			trust === "untrusted" ? "trust-refused" : "cold-spawn",
 		);
 	});
 });
-
-/**
- * #5410 CR1, CR2: the gate reads the launcher's own plan, so a binary the
- * launcher never tries opens no lane. Each cell plants one copy where only the
- * old gate looked: npm `@taplo/cli` in the project's node_modules/.bin (a
- * build with no LSP: `taplo lsp` exits 1, so the planted copy does too), a
- * taplo in the project's .venv, and a bash-language-server hoisted to the
- * repository root above the package (its own package.json) that roots the
- * bash server. The real ClientRegistry asks for the server, and the launch
- * double starts any absolute path that exists, so a launcher that tried the
- * copy would start it here; installs are off, so nothing else can. Recurrence
- * pinned: the CLI runner skipped for a server that never ran, and TOML
- * findings vanished in every project with an `@taplo/cli` devDependency.
- */
-describe("the gate opens only for a copy the launcher tries (#5410 CR1, CR2)", () => {
-	const savedDisable = process.env.PI_LENS_DISABLE_LSP_INSTALL;
-	const savedPath = process.env.PATH;
-	let env: ReturnType<typeof setupTestEnvironment>;
-
-	beforeEach(() => {
-		env = setupTestEnvironment("pi-lens-gate-plan-5410-");
-		const pathDir = path.join(env.tmpDir, "pathbin");
-		fs.mkdirSync(pathDir, { recursive: true });
-		// Only an empty dir: a host taplo or bash server must not answer.
-		process.env.PATH = pathDir;
-		process.env.PI_LENS_DISABLE_LSP_INSTALL = "1";
-		fs.writeFileSync(path.join(env.tmpDir, "pyproject.toml"), "[tool]\n");
-		launchLSP.mockReset();
-		launchLSP.mockImplementation(async (command: string) => {
-			if (path.isAbsolute(command) && fs.existsSync(command)) return fakeProc;
-			throw toolNotFound();
-		});
-		resetDirectLspCommandAvailability();
-		resetDispatchAvailabilityState();
-		resetProjectTrust();
-		setProjectTrustState("trusted");
-	});
-
-	afterEach(() => {
-		process.env.PATH = savedPath;
-		if (savedDisable === undefined)
-			delete process.env.PI_LENS_DISABLE_LSP_INSTALL;
-		else process.env.PI_LENS_DISABLE_LSP_INSTALL = savedDisable;
-		resetDirectLspCommandAvailability();
-		resetDispatchAvailabilityState();
-		resetProjectTrust();
-		env.cleanup();
-	});
-
-	function plantExitsOnLsp(dir: string, bin: string): string {
-		fs.mkdirSync(dir, { recursive: true });
-		const file = path.join(
-			dir,
-			process.platform === "win32" ? `${bin}.cmd` : bin,
-		);
-		fs.writeFileSync(file, '#!/bin/sh\n[ "$1" = lsp ] && exit 1\nexit 0\n');
-		fs.chmodSync(file, 0o755);
-		return file;
-	}
-
-	it.each([
-		["npm @taplo/cli in the project's node_modules/.bin", "toml"],
-		["taplo in the project's .venv", "venv"],
-		[
-			"bash-language-server hoisted above the package that roots the server",
-			"ancestor",
-		],
-	] as const)(
-		"%s: the gate stays shut and the launcher never starts it",
-		async (_label, cell) => {
-			const venvBin = process.platform === "win32" ? "Scripts" : "bin";
-			const planted =
-				cell === "toml"
-					? plantExitsOnLsp(
-							path.join(env.tmpDir, "node_modules", ".bin"),
-							"taplo",
-						)
-					: cell === "venv"
-						? plantExitsOnLsp(path.join(env.tmpDir, ".venv", venvBin), "taplo")
-						: plantExitsOnLsp(
-								path.join(env.tmpDir, "node_modules", ".bin"),
-								"bash-language-server",
-							);
-			const file =
-				cell === "ancestor"
-					? path.join(env.tmpDir, "packages", "a", "run.sh")
-					: path.join(env.tmpDir, "a.toml");
-			fs.mkdirSync(path.dirname(file), { recursive: true });
-			if (cell === "ancestor")
-				fs.writeFileSync(path.join(path.dirname(file), "package.json"), "{}\n");
-			fs.writeFileSync(file, "a = 1\n");
-			await expect(gateOpen(file, env.tmpDir)).resolves.toBe(false);
-			const acquired = await registryAcquire(file, env.tmpDir);
-			expect(acquired.outcome).toBe("declined");
-			expect(acquired.launched).not.toContain(planted);
-		},
-	);
-
-	it("a bash server in the root's own node_modules/.bin opens the gate and starts", async () => {
-		const planted = plantExitsOnLsp(
-			path.join(env.tmpDir, "node_modules", ".bin"),
-			"bash-language-server",
-		);
-		const file = path.join(env.tmpDir, "run.sh");
-		fs.writeFileSync(file, "echo ok\n");
-		await expect(gateOpen(file, env.tmpDir)).resolves.toBe(true);
-		const acquired = await registryAcquire(file, env.tmpDir);
-		expect(acquired.outcome).toBe("cold-spawn");
-		expect(acquired.launched.at(-1)).toBe(planted);
-	});
-});
-
-/** The covering-lane gate the runners ask, for the file's builtin primary. */
-async function gateOpen(file: string, cwd: string): Promise<boolean> {
-	const ctx = makeRunnerCtx(file, cwd, {
-		kind: file.endsWith(".toml") ? "toml" : "shell",
-		hasTool: checkToolAvailability,
-	});
-	const cover = lspPrimaryCoversFile(
-		ctx,
-		file.endsWith(".toml") ? "taplo" : "shellcheck",
-	);
-	expect(cover?.launchServer).toBeDefined();
-	return cover ? coveringLaneAvailable(ctx, cover) : false;
-}
 
 const noHooks: ClientGenerationHooks = {
 	releaseNotifyWrite: () => {},
@@ -406,9 +273,8 @@ const noHooks: ClientGenerationHooks = {
 };
 
 /**
- * Ask a fresh real ClientRegistry for the file's primary server, the row the
- * gate reads, and report its acquisition outcome and every command the
- * doubled launcher was handed.
+ * Ask a fresh real ClientRegistry for the file's primary server, and report
+ * its acquisition outcome and every command the doubled launcher was handed.
  */
 async function registryAcquire(
 	file: string,

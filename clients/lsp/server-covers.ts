@@ -1,7 +1,6 @@
 /**
  * Builtin runner-cover facts (#3968): dispatch runner capabilities a builtin
- * LSP server subsumes, keyed by server id, with the availability gates a
- * runner must probe before honoring the fact.
+ * LSP server subsumes, keyed by server id.
  *
  * This is the ONE importable home for those facts, deliberately LEAF-shaped:
  * `clients/dispatch/runners/utils/runner-helpers.ts` (the #233 self-skip
@@ -13,11 +12,10 @@
  * at all; `clients/lsp/server.ts` re-exports the type beside
  * {@link LSPServerInfo} whose `covers` field it complements.
  *
- * `gateCommands` are the probeable commands the RUNNER must see present
- * (`DispatchContext.hasTool`) before honouring the fact — without them the
- * covering lane cannot actually run, and skipping would silently regress
- * coverage. The runner adds its OWN tool's gate (an embedded linter still
- * needs its binary).
+ * A fact is a claim, not a skip: the runner skips only when the server's
+ * lane answered the file in this dispatch (`coveringLaneAnswered`, #5410).
+ * The runner adds its OWN tool's gate (an embedded linter still needs its
+ * binary).
  *
  * Facts (#3968):
  * - `bash` embeds `shellcheck` (bash-language-server lints through it).
@@ -29,32 +27,13 @@
 export interface ServerRunnerCoverFact {
 	/** The dispatch runner ids this server subsumes. */
 	runnerIds: readonly string[];
-	/**
-	 * Commands whose `hasTool` verdict gates the covering lane: names the server
-	 * looks up on its own PATH, so a PATH answer is the right one.
-	 */
-	gateCommands: readonly string[];
-	/**
-	 * The gate is the server's own launch (#5410): the lane opens only where
-	 * the row's launch plan would start it, read by presence from the same
-	 * candidates and pi-lens store the launcher tries. A PATH-only
-	 * probe read a managed server as absent, so the runner never deferred.
-	 */
-	gatedByLaunch?: true;
 }
 
 export const BUILTIN_SERVER_RUNNER_COVERS: ReadonlyMap<
 	string,
 	ServerRunnerCoverFact
 > = new Map([
-	[
-		"bash",
-		{
-			runnerIds: ["shellcheck"],
-			gateCommands: [],
-			gatedByLaunch: true,
-		},
-	],
-	["shuck", { runnerIds: ["shellcheck"], gateCommands: ["shuck"] }],
-	["toml", { runnerIds: ["taplo"], gateCommands: [], gatedByLaunch: true }],
+	["bash", { runnerIds: ["shellcheck"] }],
+	["shuck", { runnerIds: ["shellcheck"] }],
+	["toml", { runnerIds: ["taplo"] }],
 ]);
