@@ -1425,9 +1425,9 @@ async function scanTrackedIncrementally(
 		? Math.min(OBSERVED_SWEEP_STAT_WINDOW, total)
 		: total;
 	options.onWindow?.(
-		Array.from(
-			{ length: window },
-			(_, i) => tracked[(startCursor + i) % total],
+		[...tracked.slice(startCursor), ...tracked.slice(0, startCursor)].slice(
+			0,
+			window,
 		),
 	);
 	let hashBytesLeft = OBSERVED_SWEEP_HASH_BUDGET_BYTES;

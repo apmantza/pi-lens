@@ -23,14 +23,6 @@ import {
 } from "../../clients/degradation-ledger.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
 
-const latencyCalls: Array<Record<string, unknown>> = [];
-vi.mock("../../clients/latency-logger.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/latency-logger.js")>()),
-	logLatency: (entry: Record<string, unknown>) => {
-		latencyCalls.push(entry);
-	},
-}));
-
 import {
 	_observedMutationStateForTests,
 	_setObservedTimeBoundsForTests,
@@ -39,6 +31,7 @@ import {
 	runObservedSettledSweep,
 } from "../../clients/observed-mutation.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
+import { installBusSinkReader } from "../support/bus-sink-reader.js";
 import { delayInside } from "../support/fault-injection.js";
 import { setupTestEnvironment } from "./test-utils.js";
 
@@ -59,9 +52,11 @@ function sink(): {
 	};
 }
 
-function skipRecords(): Array<Record<string, unknown>> {
-	return latencyCalls.filter(
-		(entry) => entry.phase === "observed_sweep_skipped_budget",
+const sinkReader = installBusSinkReader();
+
+async function skipRecords(): Promise<Array<Record<string, unknown>>> {
+	return (await sinkReader.latencyRows()).filter(
+		(row) => row.phase === "observed_sweep_skipped_budget",
 	);
 }
 
@@ -78,7 +73,6 @@ async function untilLateScanEnds(
 }
 
 beforeEach(() => {
-	latencyCalls.length = 0;
 	_setObservedTimeBoundsForTests({});
 	resetObservedMutationNet();
 	resetDegradationLedger();
@@ -184,7 +178,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			read.mockRestore();
 
 			expect(stalled.reason).toBe("timeout");
-			const records = skipRecords();
+			const records = await skipRecords();
 			expect(records).toHaveLength(1);
 			expect(records[0]?.result).toBe("timeout unscanned:2");
 			expect(records[0]?.filePath).toBe([first, second].join(","));
@@ -217,11 +211,11 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				signal: early.signal,
 			});
 			expect(preAborted.reason).toBe("aborted");
-			expect(skipRecords().map((r) => [r.result, r.filePath])).toEqual([
+			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
 				["aborted unscanned:0", ""],
 			]);
 
-			latencyCalls.length = 0;
+			await sinkReader.clearBusRows();
 			const realStat = fs.promises.stat.bind(fs.promises);
 			const stat = vi
 				.spyOn(fs.promises, "stat")
@@ -235,7 +229,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			await Promise.all(stat.mock.results.map((result) => result.value));
 			stat.mockRestore();
 			expect(stalled.reason).toBe("timeout");
-			const [record] = skipRecords();
+			const [record] = await skipRecords();
 			expect(record?.result).toBe("timeout unscanned:7");
 			expect(String(record?.filePath).split(",")).toEqual(tracked.slice(0, 5));
 		} finally {
@@ -277,7 +271,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(parked.reason).toBe("window-parked");
 			expect(parked.scanned).toBe(1);
 			expect(_observedMutationStateForTests().sweepCursor).toBe(1);
-			expect(skipRecords()).toEqual([]);
+			expect(await skipRecords()).toEqual([]);
 
 			const resumed = await runObservedSettledSweep({
 				turnIndex: 2,
