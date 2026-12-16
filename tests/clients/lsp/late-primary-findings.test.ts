@@ -16,7 +16,9 @@
  * Channels pinned through the real session path:
  *  - inline/next edit: the first touch is inconclusive (`server-progress`),
  *    never clean, and returns before the check publishes (no extra wait);
- *  - next request: a re-touch after the publish returns the error;
+ *  - next edit: a re-touch after the publish returns the error (a staged
+ *    finding reaching the next request is witnessed in
+ *    `tests/index-4921-session-owned-blockers.test.ts`, not here);
  *  - turn end: the marked primary pair drains through `handleTurnEnd` and
  *    delivers, recording the blocker;
  *  - commit gate: `absorbLatePrimaryBlockers` records it and
@@ -178,7 +180,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		]);
 	}
 
-	it("reads not-finished while the check runs, then returns the late error on the next request (#6094)", async () => {
+	it("reads not-finished while the check runs, then a re-touch after the publish returns the late error (#6094 CR ZG)", async () => {
 		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
 		await spawnServerBeforeTiming(filePath);
 		const first = await touch(filePath, DIRTY);
@@ -191,7 +193,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		// event that the touch returned before the 1200 ms publish.
 		expect(first?.diags ?? []).toEqual([]);
 
-		// Next request: once the check publishes and progress ends, a re-touch
+		// Re-touch: once the check publishes and progress ends, a re-touch
 		// of the unchanged bytes returns the error.
 		const deadline = Date.now() + 10_000;
 		let again: Awaited<ReturnType<typeof touch>> | undefined;
