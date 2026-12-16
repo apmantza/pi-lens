@@ -61,11 +61,13 @@ import {
 	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
-	peekLatePrimaryPairsToSettle,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+// #6206: read through the namespace so this file still loads on a tree
+// without the settle peek, where the Y_ cells then fail on their assertions.
+import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
@@ -1975,7 +1977,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
 			// Delivered, so no longer pending; kept for its release.
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 			// The production commit path: handleToolCall absorbs, then guards.
 			const commit = () =>
 				runHandlerExpectingNoThrow(() =>
@@ -1997,14 +1999,14 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				);
 			// The answer it already delivered settles nothing: still blocked.
 			expect(((await commit()) as any)?.block).toBe(true);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 			// Same bytes; the server checks again and publishes clean.
 			readCachedDiagnosticsForServers.mockImplementation(
 				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
 			);
 			expect(((await commit()) as any)?.block).not.toBe(true);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -2050,7 +2052,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -2080,7 +2082,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				getFlag: (name: string) => name === "lens-guard",
 			});
 			await handleTurnEnd(deps);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
 
 			// A blocker with a warning beside it: the advisory part carries the
 			// warning, and the pair is kept once that part is delivered.
@@ -2101,12 +2103,12 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			runtime.beginTurn();
 			await handleTurnEnd(deps);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
 			for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
 				runtime.beginTurn();
 				await handleTurnEnd(deps);
 			}
-			expect(peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
 			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				true,
