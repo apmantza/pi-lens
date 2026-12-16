@@ -291,7 +291,9 @@ the listener refuses that own hold. `Quit6081ExitRetains` violates
 expired deadline or its own heartbeat's hold (#6081 r3, the Windows red of
 run 49832077960). Before r3, `CleanQuit` covered only a quit inside the
 budget, so that path passed. As built (`ExitRemovesLate`), only a peer
-holding the lock through the deadline keeps the row, with its record.
+holding the lock through the deadline keeps the row, with its record. The
+model leaves out a rename already queued in the libuv pool, which still runs
+after the exit listener and can bring the row back (#6081 r4 F1).
 Two ticks abstract the 500 ms quit budget. Child death confirmation and crash
 retention remain the instance-reaper model's concerns; mixed builds retain
 their existing callbacks and are outside this model.

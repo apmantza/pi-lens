@@ -309,7 +309,8 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 	// #6081 r3: the sync wait became a do/while, so a spent quit deadline still
 	// makes one attempt. It must still retry while a peer holds the lock: a
 	// single attempt keeps the quit row of a pi whose peer released inside the
-	// budget.
+	// budget. r4 F8: it runs on the default deadline, so a default that no
+	// longer waits reds here (one attempt meets the held lock and gives up).
 	it("retries inside its sync wait and acquires once a peer's lock goes (#6081)", async () => {
 		const { target } = tempTarget();
 		const legacy = `${target}.lock`;
@@ -325,14 +326,22 @@ describe("instance registry lock: generation takeover (#3476)", () => {
 		);
 		const exited = once(peer, "exit");
 		await once(peer.stdout as NodeJS.ReadableStream, "data");
-		expect(
-			withInstanceRegistryLockSync(
-				target,
-				() => "entered",
-				Date.now() + scaledTestTimeout(2_000),
-			),
-		).toBe("entered");
+		expect(withInstanceRegistryLockSync(target, () => "entered")).toBe(
+			"entered",
+		);
 		await exited;
+	});
+
+	// #6081 r3: a quit whose drain spent the budget passes a deadline already
+	// in the past; the sync path still takes a free lock once instead of
+	// giving up untried, which kept pi's row (the Windows red, run
+	// 49832077960).
+	it("makes one attempt at a free lock with a deadline already past (#6081)", () => {
+		const { target } = tempTarget();
+		expect(
+			withInstanceRegistryLockSync(target, () => "entered", Date.now() - 1),
+		).toBe("entered");
+		expect(degradationKinds()).not.toContain("instance-registry-lock-timeout");
 	});
 
 	it("waits for a live older writer's lock file, then acquires once it goes", () => {

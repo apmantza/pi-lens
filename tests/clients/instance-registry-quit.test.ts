@@ -51,11 +51,14 @@ function runQuit(
 			"-e",
 			`
 		import fs from 'node:fs';
+		import path from 'node:path';
 		import cp from 'node:child_process';
 		import { syncBuiltinESMExports } from 'node:module';
 		import * as registry from ${JSON.stringify(registryUrl)};
 		import { queueRegistryMutation } from ${JSON.stringify(tailUrl)};
-		const file = process.env.PI_LENS_HOME + '/instances.json';
+		// r4 F7: production's own spelling, so the fault hooks below match the
+		// path the registry passes on every platform.
+		const file = path.join(process.env.PI_LENS_HOME, 'instances.json');
 		if (${JSON.stringify(cache)} === 'cold') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
 		if (${JSON.stringify(mode)} !== 'none' && ${JSON.stringify(mode)} !== 'queued') await registry.registerInstance(process.cwd());
 		if (${JSON.stringify(cache)} === 'cold') {
@@ -235,12 +238,25 @@ it("allows natural exit after a stalled quit join and removes the row at exit (#
 });
 
 // #6081 r3: the exit listener runs after the last turn of the event loop, so
-// an async op of this process that holds the registry lock then can never
-// write again. Before, the listener refused that hold and kept the row.
+// an async op of this process that holds the registry lock takes no further
+// JS step. Before, the listener refused that hold and kept the row. r4 F2: a
+// rename that op already queued in the thread pool can still land after the
+// removal and bring the row back (an accepted residual), so the bypass leaves
+// its own record: a row that survives then still names its cause.
 it("removes the row at exit while its own heartbeat holds the registry lock (#6081)", () => {
 	const result = runQuit("warm", "own-hold");
 	expect(result.rowBeforeExit).toBe(true);
 	expect(result.rows).toEqual([]);
+	const sink = readNdjsonRows(path.join(result.home, "latency.log"));
+	expect(sink.skipped).toBe(0);
+	expect(sink.rows).toContainEqual(
+		expect.objectContaining({
+			phase: "degradation_ledger",
+			metadata: expect.objectContaining({
+				kind: "instance-registry-lock-own-hold",
+			}),
+		}),
+	);
 });
 
 // #6081 r3: a refused removal write was swallowed, so a kept row had no

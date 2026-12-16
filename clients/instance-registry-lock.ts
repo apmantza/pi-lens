@@ -201,9 +201,13 @@ export async function withInstanceRegistryLock<T>(
  *
  * `processExiting` (#6081 r3): the caller is an `exit` listener. No later
  * turn of the loop runs, so an async op of this process that holds the lock
- * never writes again, and its hold already excludes every other writer: `op`
- * runs under it. The lock files stay behind as a dead holder's, which the
- * next writer takes over.
+ * takes no further JS step, and `op` runs under that hold rather than keep
+ * the row. Two gaps stay (r4): a rename the op already queued in the libuv
+ * pool still runs after the listener and can bring the row back, and a hold
+ * older than the 5 s lease may already belong to a peer that took it over.
+ * The bypass therefore records the own hold, so a row that survives names its
+ * cause. The lock files stay behind as a dead holder's, which the next
+ * writer takes over.
  *
  * Every call makes one attempt, even with `deadlineAt` already past: a quit
  * whose drain spent the budget still removes its row from a free lock.
@@ -215,9 +219,8 @@ export function withInstanceRegistryLockSync<T>(
 	processExiting = false,
 ): T | undefined {
 	if (ownAsyncHolds().count > 0) {
-		if (processExiting) return op();
 		recordOwnHold(target);
-		return undefined;
+		return processExiting ? op() : undefined;
 	}
 	const deadline = deadlineAt;
 	do {
