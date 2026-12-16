@@ -13,7 +13,9 @@
  *
  *   didOpen v1, then one full-text didChange per later text of
  *   `probeSequence` (scripts/lib/lsp-conformance.mjs), waiting after each;
- *   drain; didClose.
+ *   drain; didClose; then, for a server that advertises a command in
+ *   `EDIT_COMMAND_PROBES`, that command on its own document through the
+ *   client's executeCommand (#6247 slice 3, the edit family).
  *
  * With clean text the texts are seed, clean, clean + a comment, seed + a
  * comment. v3 changes clean text to clean text, the case the #6175
@@ -57,6 +59,7 @@ import {
 	artifactRows,
 	carryNights,
 	clientRuleRows,
+	editCommandProbe,
 	evaluation,
 	flagEvidence,
 	MATRIX_SCHEMA,
@@ -117,6 +120,11 @@ const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
 const perServerMs = Number(flagValue("--per-server-seconds", "60")) * 1000;
 const CLIENT_WAIT_MS = 30000;
+// #6247 slice 3: the edit command's bound, and the settle on each side of
+// it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
+// the open on the maintainer host).
+const EDIT_COMMAND_MS = 10000;
+const EDIT_SETTLE_MS = 2000;
 const SHUTDOWN_WAIT_MS = 5000;
 
 /**
@@ -345,6 +353,7 @@ for (const fx of fixtures) {
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
+		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
 	};
@@ -352,6 +361,48 @@ for (const fx of fixtures) {
 		`[${fx.lang}] server=${entry.serverId} status=${servers[entry.serverId].status}${entry.detail ? ` — ${entry.detail}` : ""}`,
 	);
 	writeMatrix(false);
+}
+
+/**
+ * Open the probe's document, run its command, and close it. The wire tap
+ * holds the applyEdit request and the client's answer, which the edit
+ * classifiers read; the command's own outcome is returned, so a command that
+ * timed out or was rejected reads inconclusive rather than "sent no edit"
+ * (#6276 r1 C5). The settle after the command covers a server that answers
+ * the command before its edit arrives (ruff 0.17.3 does).
+ */
+async function runEditCommandProbe(client, probe, workspace, bound) {
+	const filePath = path.join(workspace, probe.file);
+	fs.writeFileSync(filePath, probe.text);
+	const uri = pathToFileURL(filePath).href;
+	await client.connection.sendNotification("textDocument/didOpen", {
+		textDocument: {
+			uri,
+			languageId: probe.languageId,
+			version: 1,
+			text: probe.text,
+		},
+	});
+	await bound.sleep(EDIT_SETTLE_MS);
+	let outcome = "executed";
+	const running = client
+		.executeCommand(probe.command, probe.args(filePath))
+		.then(
+			(result) => {
+				if (result?.executed !== true) outcome = "not executed";
+			},
+			() => {
+				outcome = "rejected";
+			},
+		);
+	if ((await settleWithin(running, EDIT_COMMAND_MS)) === "timeout")
+		outcome = "timeout";
+	await bound.sleep(EDIT_SETTLE_MS);
+	await client.connection.sendNotification("textDocument/didClose", {
+		textDocument: { uri },
+	});
+	bound.checkpoint();
+	return { command: probe.command, outcome };
 }
 
 async function probeFixture(fx, entry, bound) {
@@ -425,6 +476,16 @@ async function probeFixture(fx, entry, bound) {
 			textDocument: { uri },
 		});
 		bound.checkpoint();
+		// #6247 slice 3, the edit family: a server that advertises an edit
+		// command the driver knows runs it through the client's real
+		// executeCommand, so its workspace/applyEdit meets the real handler.
+		// It runs on its own document after the probed one closed, so no
+		// publish it causes lands in a send window above.
+		const editCommand = editCommandProbe(client.getAdvertisedCommands());
+		const editProbe = editCommand
+			? await runEditCommandProbe(client, editCommand, workspace, bound)
+			: undefined;
+		if (editProbe) entry.editProbe = editProbe;
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 		const own = tapped.filter(
@@ -447,6 +508,7 @@ async function probeFixture(fx, entry, bound) {
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
 			resendVersion: sequence.resendVersion,
+			editProbe,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
 		const init = entry.rows.INITIALIZE_RAW;

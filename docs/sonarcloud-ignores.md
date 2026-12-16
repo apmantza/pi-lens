@@ -1,6 +1,6 @@
 # SonarCloud rule ignores
 
-SonarCloud automatic analysis does not read `sonar.issue.ignore.multicriteria` from `.sonarcloud.properties` (#6253), because that file takes only single-value keys. The rule ignores therefore live in the SonarCloud project settings, which a maintainer enters. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
+SonarCloud analysis runs from CI (#6266): the nightly workflow `sonar-coverage.yml` measures the Unit suite under coverage and scans with `sonar-project.properties`, on the schedule or on master, when the repository secret `SONAR_TOKEN` is present. Automatic analysis is off, so the only analysis is that nightly one on master: no pull request is analysed. Automatic analysis could not read `sonar.issue.ignore.multicriteria` (#6253), because its settings file took only single-value keys; the rule ignores live in the SonarCloud project settings, which a maintainer enters, and they apply to the CI scan. This file is the repository's record of what those settings hold: 19 rows, 17 whole-project rules and 2 per-file rows. Change both together.
 
 ## Why whole-project ignores
 
@@ -10,7 +10,7 @@ The first choice was a custom quality profile that turns these rules off. SonarC
 
 In SonarCloud, open the project, then **Administration**, then **General Settings**, then **Analysis Scope**, then the **Issues** group. Under **Ignore Issues on Multiple Criteria**, add one row per entry in the tables below. Put the rule key in **Rule Key Pattern** and the path in **File Path Pattern**, both exactly as the tables write them.
 
-Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and automatic analysis reads it. The rules in the first table stay off for the whole project. S3923 and S7767 stay off in one file each, as the second table shows.
+Reliability and security rules (S8786, S2871, S1751) stay on everywhere. A `NOSONAR` comment with a reason suppresses each remaining finding on its own line, and the scanner reads it. The rules in the first table stay off for the whole project. S3923 and S7767 stay off in one file each, as the second table shows.
 
 ## Whole-project ignores
 

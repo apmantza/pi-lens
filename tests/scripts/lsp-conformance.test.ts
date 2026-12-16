@@ -25,6 +25,10 @@
  *     `typescript-language-server-5.3.0-clean-to-clean.jsonl` and
  *     `yaml-language-server-2.0.0.jsonl` were taken with the #6255 r4
  *     sequence (`probeSequence`); the others with the earlier ones.
+ *     `typescript-language-server-5.3.0-edit.jsonl` is the #6247 slice 3
+ *     run on the same host, with the edit-command probe
+ *     (`EDIT_COMMAND_PROBES`): its organizeImports applyEdit and the
+ *     client's answer.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -47,10 +51,12 @@ import {
 	artifactRows,
 	type Cell,
 	carryNights,
+	classifyApplyEditAnswer,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
 	classifyResendIdentical,
+	classifyWorkspaceEditShape,
 	clientRuleRows,
 	DECLARED,
 	evaluation,
@@ -66,6 +72,7 @@ import {
 	serverRuleRows,
 	splitRules,
 	type WireRow,
+	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
@@ -546,6 +553,254 @@ describe("prerequisites and unmeasured logs (#6247)", () => {
 	});
 });
 
+// #6247 slice 3, the edit family. Recurrence: before slice 3 the client never
+// declared `workspace.applyEdit` (ruff 0.17.3 then refuses every edit
+// command), and an edit carrying both shapes applied both. These cells are
+// what the nightly says about each server's edits and the client's answers.
+describe("the edit family over a real wire log (#6247 slice 3)", () => {
+	const edit = () => wire("typescript-language-server-5.3.0-edit");
+	const withRow = (
+		rows: WireRow[],
+		match: (r: WireRow) => boolean,
+		patch: Partial<WireRow>,
+	): WireRow[] => rows.map((r) => (match(r) ? { ...r, ...patch } : r));
+	const isRequest = (r: WireRow) =>
+		r.dir === "recv" && r.method === "workspace/applyEdit";
+	const isAnswer = (r: WireRow) => r.answer !== undefined;
+
+	it("reads typescript-language-server's organizeImports edit as one shape, answered applied", () => {
+		const row = cells(edit());
+		expect(row.WORKSPACE_EDIT_SHAPE).toMatchObject({
+			cell: "yes",
+			raw: { shapes: { changes: 1 } },
+		});
+		expect(row.APPLY_EDIT_ANSWER).toMatchObject({
+			cell: "yes",
+			raw: { requests: 1, applied: 1, unanswered: 0, malformed: 0 },
+		});
+	});
+
+	it("reads an edit carrying both shapes as a WORKSPACE_EDIT_SHAPE departure", () => {
+		const rows = withRow(edit(), isRequest, { edit: { shape: "both" } });
+		expect(classifyWorkspaceEditShape(rows)).toMatchObject({
+			cell: "no",
+			raw: { shapes: { both: 1 } },
+		});
+	});
+
+	it("reads APPLY_EDIT_ANSWER as no when the client did not declare workspace.applyEdit", () => {
+		const rows = withRow(edit(), (r) => r.method === "initialize", {
+			declares: { applyEdit: false, documentChanges: false },
+		});
+		expect(classifyApplyEditAnswer(rows)).toMatchObject({
+			cell: "no",
+			raw: { reason: "the client did not declare workspace.applyEdit" },
+		});
+	});
+
+	it("reads a refusal without a failureReason as no, and a refusal with one as yes", () => {
+		const bare = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: false },
+		});
+		expect(classifyApplyEditAnswer(bare).cell).toBe("no");
+		const reasoned = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: true, failedChange: 0 },
+		});
+		expect(classifyApplyEditAnswer(reasoned).cell).toBe("yes");
+	});
+
+	it("never reads a client-side APPLY_EDIT_ANSWER fault as a server contradiction (#6279 F7)", () => {
+		// Recurrence: after #6276 merged, APPLY_EDIT_ANSWER had no DECLARED
+		// entry, so the client not declaring applyEdit, or answering without a
+		// failureReason, landed on typescript's row as a server `contradicts`.
+		// The answer is the client's act; the server's act is the request.
+		const verdictOf = (rows: WireRow[]) =>
+			cells(rows).APPLY_EDIT_ANSWER.verdict?.agreement;
+		const undeclared = withRow(edit(), (r) => r.method === "initialize", {
+			declares: { applyEdit: false, documentChanges: false },
+		});
+		const malformed = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: false },
+		});
+		expect(verdictOf(undeclared)).toBe("client-fault");
+		expect(verdictOf(malformed)).toBe("client-fault");
+		expect(verdictOf(edit())).toBe("conforms");
+		expect(cells(malformed).APPLY_EDIT_ANSWER.verdict?.declared).toEqual({
+			path: null,
+			value: "the client's answer",
+		});
+	});
+
+	it("still reads an edit the server sent with both shapes as the server contradicting 3.18 (#6279 F7)", () => {
+		const both = withRow(edit(), isRequest, { edit: { shape: "both" } });
+		expect(cells(both).WORKSPACE_EDIT_SHAPE.verdict).toMatchObject({
+			observed: { shapes: { both: 1 } },
+			agreement: "contradicts",
+		});
+		expect(cells(edit()).WORKSPACE_EDIT_SHAPE.verdict?.agreement).toBe(
+			"conforms",
+		);
+	});
+
+	it("names the client faults it saw on server rows in the run summary (#6279 F7)", () => {
+		const malformed = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: false },
+		});
+		const summary = renderSummary({
+			schema: MATRIX_SCHEMA,
+			rules: Object.fromEntries(
+				SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
+			),
+			servers: { typescript: { status: "measured", rows: cells(malformed) } },
+			evaluated: { measured: 1, expected: 1 },
+			client: { rows: {} },
+			flags: [],
+		});
+		expect(summary).toContain(
+			"Client faults on server rows: typescript APPLY_EDIT_ANSWER.",
+		);
+	});
+
+	it("reads an unanswered applyEdit as inconclusive, never yes", () => {
+		const rows = edit().filter((r) => !isAnswer(r));
+		expect(classifyApplyEditAnswer(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: { unanswered: 1 },
+		});
+	});
+
+	it("reads a server that sent no applyEdit as n/a on both edit rules", () => {
+		const row = cells(
+			wire("typescript-language-server-5.3.0-clean-to-clean"),
+			3,
+		);
+		expect(row.WORKSPACE_EDIT_SHAPE.cell).toBe("n/a");
+		expect(row.APPLY_EDIT_ANSWER.cell).toBe("n/a");
+	});
+
+	it("reads an edit command that timed out or was rejected as inconclusive, not n/a (#6276 r1 C5)", () => {
+		// Recurrence: a probe that never measured read the same n/a as a
+		// server whose command ran and sent no edit.
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const command = "_typescript.organizeImports";
+		for (const outcome of ["timeout", "rejected", "not executed"] as const) {
+			const row = serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				cleanVersion: 3,
+				editProbe: { command, outcome },
+			});
+			for (const id of ["WORKSPACE_EDIT_SHAPE", "APPLY_EDIT_ANSWER"])
+				expect(row[id], `${id} ${outcome}`).toMatchObject({
+					cell: "inconclusive",
+					raw: { reason: `edit command ${command}: ${outcome}` },
+				});
+		}
+		const ran = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			cleanVersion: 3,
+			editProbe: { command, outcome: "executed" },
+		});
+		expect(ran.APPLY_EDIT_ANSWER).toMatchObject({
+			cell: "n/a",
+			raw: { reason: `edit command ${command} sent no workspace/applyEdit` },
+		});
+	});
+
+	it("reads edits that carry neither container as n/a on WORKSPACE_EDIT_SHAPE (#6276 r1 C7)", () => {
+		// Recurrence: an empty edit read yes, a pass on a rule it cannot test.
+		const rows = withRow(edit(), isRequest, { edit: { shape: "none" } });
+		expect(classifyWorkspaceEditShape(rows)).toMatchObject({
+			cell: "n/a",
+			raw: { shapes: { none: 1 } },
+		});
+	});
+
+	it("writes the edit rows from trace records, keeping no failure reason text (it names host paths)", () => {
+		const opts = { t0: 0, workspaceUri: "file:///home/u/ws" };
+		const request = wireRow(
+			{
+				type: "receive-request",
+				timestamp: 1,
+				message: {
+					id: 7,
+					method: "workspace/applyEdit",
+					params: { edit: { changes: {}, documentChanges: [] } },
+				},
+			},
+			opts,
+		);
+		expect(request.edit).toEqual({ shape: "both" });
+		const answer = wireRow(
+			{
+				type: "send-response",
+				timestamp: 2,
+				message: {
+					id: 7,
+					result: {
+						applied: false,
+						failureReason: "stale text document version for /home/u/ws/a.ts",
+						failedChange: 1,
+					},
+				},
+			},
+			opts,
+		);
+		expect(answer.answer).toEqual({
+			applied: false,
+			reason: true,
+			failedChange: 1,
+		});
+		expect(JSON.stringify(answer)).not.toContain("/home/u");
+		const init = wireRow(
+			{
+				type: "send-request",
+				timestamp: 0,
+				message: {
+					id: 0,
+					method: "initialize",
+					params: { capabilities: { workspace: { applyEdit: true } } },
+				},
+			},
+			opts,
+		);
+		expect(init.declares).toEqual({ applyEdit: true, documentChanges: false });
+		// The pre-#6247 client: it declared neither.
+		const silent = wireRow(
+			{
+				type: "send-request",
+				timestamp: 0,
+				message: { id: 0, method: "initialize", params: { capabilities: {} } },
+			},
+			opts,
+		);
+		expect(silent.declares).toEqual({
+			applyEdit: false,
+			documentChanges: false,
+		});
+	});
+
+	it("keeps the edit rows when it bounds the rest of the log", () => {
+		const rows = edit();
+		const filler: WireRow[] = Array.from({ length: 300 }, (_, i) => ({
+			t: i,
+			dir: "recv",
+			kind: "notification",
+			method: "$/progress",
+		}));
+		const padded = [rows[0], ...filler, ...rows.slice(1)];
+		const kept = artifactRows(padded, opened(rows));
+		expect(kept.omitted).toBeGreaterThan(0);
+		expect(classifyApplyEditAnswer(kept.rows)).toEqual(
+			classifyApplyEditAnswer(padded),
+		);
+		expect(classifyWorkspaceEditShape(kept.rows)).toEqual(
+			classifyWorkspaceEditShape(padded),
+		);
+	});
+});
+
 describe("the artifact's wire log (#6247)", () => {
 	it("keeps every row a probe reads when it bounds the rest, so the log re-classifies to the same cells", () => {
 		// rust-analyzer sends `$/progress` notifications by the hundred before
@@ -914,8 +1169,8 @@ describe("declared against observed (#6279)", () => {
 	it("has a DECLARED entry for every probed rule, so no row reads unjudged (#6279 F1)", () => {
 		// The census: a probe landing without its verdict entry reds here.
 		const probed = SPEC_RULES.filter((r) => (r.probe as string) !== "pending");
-		// Four rules are probed today; fewer means the census judged nothing.
-		assertNonEmptyScan("probed rules", probed.length, 4);
+		// Six rules are probed today; fewer means the census judged nothing.
+		assertNonEmptyScan("probed rules", probed.length, 6);
 		expect(probed.filter((r) => !(r.id in DECLARED)).map((r) => r.id)).toEqual(
 			[],
 		);

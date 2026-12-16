@@ -262,6 +262,10 @@ const READER_ACTIONS = [
 	"pnpm/action-setup",
 	"ruby/setup-ruby",
 	"shivammathur/setup-php",
+	// #6266: writes the analysis to SonarCloud; no GitHub state. The scan step of
+	// sonar-coverage.yml runs only on the schedule or on master (#4053), and the
+	// job holds `contents: read` only.
+	"sonarsource/sonarqube-scan-action",
 ];
 
 function actionName(uses: unknown): string | undefined {
@@ -439,7 +443,8 @@ const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
-const DISPATCHABLE_WORKFLOWS = 21;
+// #6266: +1, sonar-coverage.yml (schedule and dispatch; it holds no write scope).
+const DISPATCHABLE_WORKFLOWS = 22;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).

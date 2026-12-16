@@ -33,7 +33,12 @@ export const CELLS = [
 	"pending",
 ];
 
-/** Bump when a classifier or a sequence changes, so a diff can tell. */
+/**
+ * Bump when a classifier or a sequence changes, so a diff can tell. 5 is
+ * #6276's edit family; 6 (#6279) adds the identical re-send, the verdicts,
+ * the client row and the flag evidence on top of it, so a schema-5 night is
+ * never compared cell by cell with a schema-6 one.
+ */
 export const MATRIX_SCHEMA = 6;
 
 /**
@@ -152,7 +157,35 @@ export function wireRow(record, { t0, workspaceUri }) {
 		}));
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
+	// #6247 slice 3, the edit family: what the client declared about edits at
+	// initialize, the shape of each edit a server sent with applyEdit, and the
+	// client's answer to it (a failure reason is counted, never kept: it names
+	// host paths).
+	if (direction === "send" && message.method === "initialize") {
+		const workspace = params.capabilities?.workspace;
+		row.declares = {
+			applyEdit: workspace?.applyEdit === true,
+			documentChanges: workspace?.workspaceEdit?.documentChanges === true,
+		};
+	}
+	if (message.method === "workspace/applyEdit")
+		row.edit = editShape(params.edit);
 	const result = message.result;
+	if (
+		direction === "send" &&
+		kind === "response" &&
+		result &&
+		typeof result === "object" &&
+		"applied" in result
+	) {
+		row.answer = {
+			applied: result.applied,
+			reason: typeof result.failureReason === "string",
+			...(Number.isInteger(result.failedChange)
+				? { failedChange: result.failedChange }
+				: {}),
+		};
+	}
 	if (
 		kind === "response" &&
 		result &&
@@ -165,6 +198,18 @@ export function wireRow(record, { t0, workspaceUri }) {
 		};
 	}
 	return row;
+}
+
+/**
+ * Which of a WorkspaceEdit's two shapes an edit carries: `changes`,
+ * `documentChanges`, `both`, or `none` (no edit object, or neither field).
+ */
+function editShape(edit) {
+	const changes = edit?.changes !== undefined;
+	const documentChanges = edit?.documentChanges !== undefined;
+	if (changes && documentChanges) return { shape: "both" };
+	if (documentChanges) return { shape: "documentChanges" };
+	return { shape: changes ? "changes" : "none" };
 }
 
 /** The `initialize` reply among the rows, or undefined. */
@@ -496,11 +541,137 @@ export function classifyResendIdentical(
 }
 
 /**
+ * #6247 slice 3: the edit commands the driver knows how to run, one per
+ * server, with the document it opens for the command and the arguments it
+ * passes. A command's arguments are the server's own (`ExecuteCommandParams`
+ * leaves them opaque), so each entry is measured, not derived:
+ * typescript-language-server 5.3.0 answers `_typescript.organizeImports` on
+ * a file path with a `workspace/applyEdit` that drops the unused import. A
+ * server that advertises none of these reads `n/a` on the edit rules.
+ */
+export const EDIT_COMMAND_PROBES = [
+	{
+		command: "_typescript.organizeImports",
+		file: "edit-probe.ts",
+		languageId: "typescript",
+		text: 'import { unused } from "./edit-probe-a";\nimport { used } from "./edit-probe-b";\nexport const value = used;\n',
+		args: (filePath) => [filePath],
+	},
+];
+
+/** The first edit command probe whose command the server advertised. */
+export function editCommandProbe(advertised) {
+	return EDIT_COMMAND_PROBES.find((p) => advertised.includes(p.command));
+}
+
+/**
+ * #6276 r1 C5: the cell when the server sent no `workspace/applyEdit`. An
+ * edit command that timed out, was rejected or did not execute measured
+ * nothing, so it reads inconclusive with its outcome; an executed command
+ * that sent no edit, or no command run at all, reads n/a with the reason.
+ */
+function noApplyEdit(editProbe) {
+	if (editProbe && editProbe.outcome !== "executed")
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason: editProbe
+				? `edit command ${editProbe.command} sent no workspace/applyEdit`
+				: "no edit command probe ran",
+		},
+	};
+}
+
+/** Every `workspace/applyEdit` request the server sent. */
+function applyEditRequests(rows) {
+	return rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/applyEdit",
+	);
+}
+
+/**
+ * WORKSPACE_EDIT_SHAPE, the server's half: every edit the server sent with
+ * `workspace/applyEdit` carries `changes` or `documentChanges`, not both
+ * ("The edit should either provide changes or documentChanges"). `no` names
+ * the count of edits that carried both; `n/a` means the server sent no edit,
+ * or only edits with neither container, which say nothing about the rule
+ * (#6276 r1 C7). The client's half (it applies
+ * `documentChanges` and ignores `changes`) is tested against the real
+ * handler in `tests/clients/lsp/integration.test.ts`.
+ */
+export function classifyWorkspaceEditShape(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const shapes = {};
+	for (const r of requests) {
+		const shape = r.edit?.shape ?? "none";
+		shapes[shape] = (shapes[shape] ?? 0) + 1;
+	}
+	if (shapes.both) return { cell: "no", raw: { shapes } };
+	return {
+		cell: shapes.none === requests.length ? "n/a" : "yes",
+		raw: { shapes },
+	};
+}
+
+/**
+ * APPLY_EDIT_ANSWER, read off one server's wire: the client declared
+ * `workspace.applyEdit` at initialize, and every `workspace/applyEdit` the
+ * server sent got an answer whose `applied` is a boolean, with a
+ * `failureReason` when it is false. `inconclusive` when a request has no
+ * answer in the log; `n/a` when the server sent none.
+ */
+export function classifyApplyEditAnswer(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const init = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	if (init?.declares?.applyEdit !== true)
+		return {
+			cell: "no",
+			raw: { reason: "the client did not declare workspace.applyEdit" },
+		};
+	const answers = requests.map(
+		(req) =>
+			rows.find(
+				(r) =>
+					r.dir === "send" &&
+					r.kind === "response" &&
+					r.id === req.id &&
+					r.answer !== undefined,
+			)?.answer,
+	);
+	const malformed = answers.filter(
+		(a) =>
+			a !== undefined &&
+			(typeof a.applied !== "boolean" || (!a.applied && !a.reason)),
+	).length;
+	const unanswered = answers.filter((a) => a === undefined).length;
+	const applied = answers.filter((a) => a?.applied === true).length;
+	const raw = { requests: requests.length, applied, unanswered, malformed };
+	if (malformed > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
  * The rows the artifact keeps for one server: every row a probe reads (the
- * `initialize` pair, capability registrations, and every row on the probed
- * document), so the committed log re-classifies to the same cells, plus the
- * first MAX_OTHER_WIRE_ROWS of the rest (rust-analyzer sends about 160
- * `$/progress` notifications before its first publish).
+ * `initialize` pair, capability registrations, every row on the probed
+ * document, and the applyEdit requests and their answers), so the committed
+ * log re-classifies to the same cells, plus the first MAX_OTHER_WIRE_ROWS of
+ * the rest (rust-analyzer sends about 160 `$/progress` notifications before
+ * its first publish).
  */
 export function artifactRows(rows, uri) {
 	const init = rows.find(
@@ -510,6 +681,8 @@ export function artifactRows(rows, uri) {
 	const read = (r) =>
 		r.uri === uri ||
 		r.registrations !== undefined ||
+		r.edit !== undefined ||
+		r.answer !== undefined ||
 		r === init ||
 		(init !== undefined &&
 			r.dir === "recv" &&
@@ -538,6 +711,8 @@ export const PROBES = {
 	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
 	"republish-on-change": (rows, ctx) => classifyRepublishOnChange(rows, ctx),
 	"resend-identical": (rows, ctx) => classifyResendIdentical(rows, ctx),
+	"workspace-edit-shape": (rows, ctx) => classifyWorkspaceEditShape(rows, ctx),
+	"apply-edit-answer": (rows, ctx) => classifyApplyEditAnswer(rows, ctx),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -575,6 +750,21 @@ export const DECLARED = {
 	RESEND_IDENTICAL_ANSWERED: {
 		observe: (raw) => ({ answers: raw.answers ?? null }),
 	},
+	// The server's act: the edit it sends carries one container.
+	WORKSPACE_EDIT_SHAPE: { observe: (raw) => ({ shapes: raw.shapes ?? null }) },
+	// The client's act (#6279 F7): the server only sends the request; the
+	// declaration and the answer the cell judges are the client's.
+	APPLY_EDIT_ANSWER: {
+		actor: "client",
+		observe: (raw) =>
+			raw.reason !== undefined
+				? { reason: raw.reason }
+				: {
+						requests: raw.requests ?? null,
+						applied: raw.applied ?? null,
+						malformed: raw.malformed ?? null,
+					},
+	},
 };
 
 /** What binds a rule with no gating capability, by its kind. */
@@ -596,6 +786,9 @@ const UNGATED = { spec: "bound by 3.18", policy: "pi-lens policy" };
  *   than what it declared or the 3.18 text binds.
  * - `policy-unmet`: a `no` on a `policy` rule, a measured deviation from
  *   pi-lens policy and never a spec departure.
+ * - `client-fault`: a `no` on a rule whose DECLARED entry names the client
+ *   as the actor (`actor: "client"`): the server row records it, and it never
+ *   counts against the server (#6279 F7).
  *
  * @param {{ id: string, kind?: string }} rule
  * @param {{ cell: string, raw?: Record<string, unknown> }} entry
@@ -612,7 +805,10 @@ export function judgeRow(rule, entry, capabilities) {
 		};
 	const declared = spec.path
 		? { path: spec.path, value: capabilities ? spec.read(capabilities) : null }
-		: { path: null, value: bound };
+		: {
+				path: null,
+				value: spec.actor === "client" ? "the client's answer" : bound,
+			};
 	const observed = entry.raw ? spec.observe(entry.raw) : entry.cell;
 	const verdict = (agreement) => ({ declared, observed, agreement });
 	if (entry.cell !== "yes" && entry.cell !== "no")
@@ -620,6 +816,7 @@ export function judgeRow(rule, entry, capabilities) {
 	if (spec.path && !spec.promises(declared.value))
 		return verdict("not-declared");
 	if (entry.cell === "yes") return verdict("conforms");
+	if (spec.actor === "client") return verdict("client-fault");
 	return verdict(rule.kind === "policy" ? "policy-unmet" : "contradicts");
 }
 
@@ -747,7 +944,7 @@ export function serverFlags(info, strategy) {
  */
 export function serverRuleRows(rules, input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
-	const { deviationFor, resendVersion } = input;
+	const { deviationFor, resendVersion, editProbe } = input;
 	const init = rows ? classifyInitializeRaw(rows) : undefined;
 	const ctx = {
 		uri,
@@ -755,6 +952,7 @@ export function serverRuleRows(rules, input) {
 		cleanVersion,
 		cleanAgainVersion,
 		resendVersion,
+		editProbe,
 	};
 	const out = {};
 	for (const rule of rules) {
@@ -1026,6 +1224,14 @@ export function renderSummary(matrix) {
 		);
 	}
 	const names = (list) => list.map((e) => e.server ?? e).join(", ") || "none";
+	// #6279 F7: a client fault measured on a server row is named once here.
+	const faults = Object.entries(matrix.servers).flatMap(([id, server]) =>
+		Object.entries(server.rows)
+			.filter(([, row]) => row.verdict?.agreement === "client-fault")
+			.map(([rule]) => `${id} ${rule}`),
+	);
+	if (faults.length > 0)
+		lines.push("", `Client faults on server rows: ${faults.join(", ")}.`);
 	lines.push(
 		"",
 		`Client row: ${Object.keys(matrix.client.rows).length} rule(s) decided by the client.`,

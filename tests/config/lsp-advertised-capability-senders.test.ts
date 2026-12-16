@@ -85,11 +85,26 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		kind: "modifier",
 		of: "textDocument/codeAction",
 	},
-	"general.positionEncodings": {
+	"general.positionEncodings=utf-16,utf-8": {
 		kind: "modifier",
 		of: "the negotiated position encoding, read by negotiatePositionEncoding",
 	},
 
+	// #6247 slice 3: the client answers a server's edits, and says how.
+	"workspace.applyEdit": { kind: "consumes", method: "workspace/applyEdit" },
+	"workspace.workspaceEdit": { kind: "namespace" },
+	"workspace.workspaceEdit.documentChanges": {
+		kind: "modifier",
+		of: "workspace/applyEdit",
+	},
+	"workspace.workspaceEdit.resourceOperations=create,rename,delete": {
+		kind: "modifier",
+		of: "workspace/applyEdit",
+	},
+	"workspace.workspaceEdit.failureHandling=abort": {
+		kind: "modifier",
+		of: "workspace/applyEdit",
+	},
 	"workspace.workspaceFolders": {
 		kind: "sends",
 		method: "workspace/workspaceFolders",
@@ -214,14 +229,15 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		kind: "modifier",
 		of: "codeAction/resolve",
 	},
-	"textDocument.codeAction.resolveSupport.properties": {
+	"textDocument.codeAction.resolveSupport.properties=edit,command": {
 		kind: "modifier",
 		of: "codeAction/resolve",
 	},
-	"textDocument.codeAction.codeActionLiteralSupport.codeActionKind.valueSet": {
-		kind: "modifier",
-		of: "textDocument/codeAction",
-	},
+	"textDocument.codeAction.codeActionLiteralSupport.codeActionKind.valueSet=quickfix,refactor,refactor.extract,refactor.inline,refactor.rewrite,source,source.organizeImports":
+		{
+			kind: "modifier",
+			of: "textDocument/codeAction",
+		},
 	"textDocument.codeAction": {
 		kind: "sends",
 		method: "textDocument/codeAction",
@@ -273,11 +289,19 @@ const DISPOSITIONS: Record<string, Disposition> = {
  * false, completionItem: { snippetSupport: false } }` tells a server this client
  * does completion, which is exactly the kind of claim this file exists to make
  * someone answer for. An empty object (`window: {}`) advertises nothing.
+ *
+ * A string or an array of strings is a VALUE the server reads, so its path
+ * carries the value (`failureHandling=abort`, `resourceOperations=create,
+ * rename,delete`): changing what the client declares changes the path, and the
+ * new one owes a row (#6276 r1 F4, where `failureHandling: "undo"` and
+ * `resourceOperations: []` left every test green).
  */
 function advertisedPaths(value: unknown, prefix = ""): string[] {
 	if (value === false) return [];
 	if (value === true) return prefix ? [prefix] : [];
-	if (Array.isArray(value)) return value.length > 0 && prefix ? [prefix] : [];
+	if (Array.isArray(value))
+		return value.length > 0 && prefix ? [`${prefix}=${value.join(",")}`] : [];
+	if (typeof value === "string") return prefix ? [`${prefix}=${value}`] : [];
 	if (value && typeof value === "object") {
 		const entries = Object.entries(value as Record<string, unknown>);
 		const children = entries.flatMap(([key, child]) =>
@@ -356,6 +380,18 @@ describe("advertised LSP client capabilities have senders (#3405)", () => {
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
+
+	it("keeps no value row for a value the client does not declare", () => {
+		// #6276 r1 F4: `resourceOperations: []` advertises no path, so only a
+		// row outliving its value can see it drop. Value rows only: rows for a
+		// capability declared `false` stay on purpose.
+		const advertised = new Set(paths);
+		expect(
+			Object.keys(DISPOSITIONS).filter(
+				(p) => p.includes("=") && !advertised.has(p),
+			),
+		).toEqual([]);
+	});
 
 	it("keeps the admitted-without-sender set to the one reasoned member", () => {
 		// An admission is a claim the reviewer reads, so the SET is pinned, not

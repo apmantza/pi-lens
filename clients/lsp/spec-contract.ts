@@ -15,7 +15,10 @@
  * conformant server. The names are the keys of the client's handler table;
  * the client does not dispatch on them yet, and the per-server flags in
  * `server-traits.ts` and `wait-policy/strategies.ts` still decide behaviour
- * until they move onto deviations.
+ * until they move onto deviations. The edit family (#6247 slice 3) has no
+ * flags: its rules are implemented for every server by
+ * `answerWorkspaceEdit` and the edit parser in `edits.ts`, which name the
+ * rule ids at each site.
  *
  * `sends` and `handles` name the methods a rule governs. The method census
  * (`tests/config/lsp-method-census.test.ts`) holds both lists to the code: a
@@ -42,7 +45,9 @@ export type ProbeKey =
 	| "resend-identical"
 	| "initialize-raw"
 	| "publish-version"
-	| "republish-on-change";
+	| "republish-on-change"
+	| "workspace-edit-shape"
+	| "apply-edit-answer";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -286,7 +291,7 @@ export const SPEC_RULES = [
 		expected:
 			"an edit carries `changes` or `documentChanges`; when both are present, `documentChanges` is applied and `changes` is not",
 		defaultHandler: "PREFER_DOCUMENT_CHANGES",
-		probe: "pending",
+		probe: "workspace-edit-shape",
 	},
 	{
 		id: "RESOURCE_OPERATION_ORDER",
@@ -321,9 +326,9 @@ export const SPEC_RULES = [
 		handles: ["workspace/applyEdit"],
 		kind: "spec",
 		expected:
-			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`",
+			"a client that answers applyEdit declares `workspace.applyEdit`; every request gets `applied`, and a refusal carries `failureReason`, plus the index of the failing change in `failedChange` under the client's declared `failureHandling` (the nightly reads `applied` and the reason; the real-handler tests pin `failedChange`)",
 		defaultHandler: "ANSWER_APPLIED_OR_REASON",
-		probe: "pending",
+		probe: "apply-edit-answer",
 	},
 	{
 		id: "EXECUTE_COMMAND_EDITS",

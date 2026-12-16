@@ -1711,6 +1711,338 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			removeTempDirSync(innerCwd);
 		}
 	});
+
+	// #6247 slice 3, the edit family: each case drives the real
+	// `workspace/applyEdit` handler over stdio with the edit the fake server
+	// sends verbatim, and reads the bytes on disk and the answer the server
+	// got. Recurrence: the slice-2 probe wrote `CDhello` for an edit carrying
+	// both shapes, and ruff 0.17.3 refused every edit command because the
+	// client never declared `workspace.applyEdit`.
+	describe("the edit family's spec rules (#6247)", () => {
+		type Answer = {
+			applied?: boolean;
+			failureReason?: string;
+			failedChange?: number;
+		};
+		const at0 = {
+			start: { line: 0, character: 0 },
+			end: { line: 0, character: 0 },
+		};
+		const insert = (newText: string) => ({ range: at0, newText });
+		const fileIn = (name: string, text: string): string => {
+			const file = path.join(tmpDir, name);
+			fs.writeFileSync(file, text, "utf-8");
+			return file;
+		};
+		const uriOf = (file: string) => pathToFileURL(file).href;
+		async function serverSends(
+			edit: unknown,
+			mutationContext?: Parameters<
+				NonNullable<typeof client>["executeCommand"]
+			>[2],
+		): Promise<Answer> {
+			const res = await client!.executeCommand(
+				"fake.applyEdit",
+				["", { edit }],
+				mutationContext,
+			);
+			expect(res.executed).toBe(true);
+			return (res.result as { answer: Answer }).answer;
+		}
+
+		it("WORKSPACE_EDIT_SHAPE: applies documentChanges and ignores changes when an edit carries both", async () => {
+			const file = fileIn("both.ts", "hello");
+			const answer = await serverSends({
+				changes: { [uriOf(file)]: [insert("C")] },
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(file), version: null },
+						edits: [insert("D")],
+					},
+				],
+			});
+			expect(fs.readFileSync(file, "utf-8")).toBe("Dhello");
+			expect(answer).toEqual({ applied: true });
+		});
+
+		it("WORKSPACE_EDIT_SHAPE: applies either shape alone, and answers an empty edit as applied", async () => {
+			const a = fileIn("only-changes.ts", "hello");
+			const b = fileIn("only-document-changes.ts", "hello");
+			expect(
+				await serverSends({ changes: { [uriOf(a)]: [insert("C-")] } }),
+			).toEqual({ applied: true });
+			expect(
+				await serverSends({
+					documentChanges: [
+						{
+							textDocument: { uri: uriOf(b), version: null },
+							edits: [insert("D")],
+						},
+					],
+				}),
+			).toEqual({ applied: true });
+			expect(fs.readFileSync(a, "utf-8")).toBe("C-hello");
+			expect(fs.readFileSync(b, "utf-8")).toBe("Dhello");
+			expect(await serverSends({})).toEqual({ applied: true });
+		});
+
+		it("APPLY_EDIT_ANSWER: declares workspace.applyEdit, so a server that checks it (ruff 0.17.3) sends its edit", async () => {
+			const file = fileIn("gated.ts", "hello world");
+			const res = await client!.executeCommand("fake.applyEdit", [
+				uriOf(file),
+				{ gated: true },
+			]);
+			expect(res.executed).toBe(true);
+			const result = res.result as { answer: Answer; sentShape: string };
+			expect(result.answer).toEqual({ applied: true });
+			// It also read `workspaceEdit.documentChanges`, so it chose that shape.
+			expect(result.sentShape).toBe("documentChanges");
+			expect(fs.readFileSync(file, "utf-8")).toBe("EDITED world");
+		});
+
+		it("VERSIONED_EDIT_STALE: refuses a stale versioned edit before any write, and names it in failedChange", async () => {
+			const other = fileIn("other.ts", "hello");
+			const open = fileIn("open.ts", "hello");
+			await client!.notify.open(open, "hello", "typescript");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(other), version: null },
+						edits: [insert("X")],
+					},
+					{
+						textDocument: { uri: uriOf(open), version: 41 },
+						edits: [insert("Y")],
+					},
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("stale text document version");
+			expect(answer.failedChange).toBe(1);
+			// Refused in preflight: the change before it is not written either.
+			expect(fs.readFileSync(other, "utf-8")).toBe("hello");
+			expect(fs.readFileSync(open, "utf-8")).toBe("hello");
+		});
+
+		it("APPLY_EDIT_ANSWER: names a refused resource operation by its documentChanges index", async () => {
+			const edited = fileIn("edited.ts", "hello");
+			const existing = fileIn("existing.ts", "kept");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(edited), version: null },
+						edits: [insert("X")],
+					},
+					{ kind: "create", uri: uriOf(existing) },
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("create target already exists");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(edited, "utf-8")).toBe("hello");
+			expect(fs.readFileSync(existing, "utf-8")).toBe("kept");
+		});
+
+		it("VERSIONED_EDIT_STALE: applies a versioned edit at the version the client sent", async () => {
+			const open = fileIn("current.ts", "hello");
+			await client!.notify.open(open, "hello", "typescript");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(open), version: 0 },
+						edits: [insert("Y")],
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(open, "utf-8")).toBe("Yhello");
+		});
+
+		it("RESOURCE_OPERATION_ORDER: executes the create, rename and delete operations it declares, in order", async () => {
+			const created = path.join(tmpDir, "created.ts");
+			const renamed = path.join(tmpDir, "renamed.ts");
+			const doomed = fileIn("doomed.ts", "bye");
+			const answer = await serverSends({
+				documentChanges: [
+					{ kind: "create", uri: uriOf(created) },
+					{
+						textDocument: { uri: uriOf(created), version: null },
+						edits: [insert("made")],
+					},
+					{ kind: "rename", oldUri: uriOf(created), newUri: uriOf(renamed) },
+					{ kind: "delete", uri: uriOf(doomed) },
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.existsSync(created)).toBe(false);
+			expect(fs.readFileSync(renamed, "utf-8")).toBe("made");
+			expect(fs.existsSync(doomed)).toBe(false);
+		});
+
+		it("RESOURCE_OPERATION_ORDER: lets overwrite win over ignoreIfExists, as 3.18 says (#6276 r1 F3)", async () => {
+			// Recurrence: the parser refused the pair outright, so a server
+			// sending both options got no create or rename at all.
+			const both = { overwrite: true, ignoreIfExists: true };
+			const created = fileIn("create-both.ts", "old");
+			const from = fileIn("rename-from.ts", "moved");
+			const onto = fileIn("rename-onto.ts", "replaced");
+			const answer = await serverSends({
+				documentChanges: [
+					{ kind: "create", uri: uriOf(created), options: both },
+					{
+						kind: "rename",
+						oldUri: uriOf(from),
+						newUri: uriOf(onto),
+						options: both,
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(created, "utf-8")).toBe("");
+			expect(fs.existsSync(from)).toBe(false);
+			expect(fs.readFileSync(onto, "utf-8")).toBe("moved");
+		});
+
+		it("RESOURCE_OPERATION_ORDER: an overwriting rename onto its own file through a directory link keeps the bytes (#6276 r1 C3)", async () => {
+			// Recurrence: the preflight read the alias as a case-only rename,
+			// then the apply removed the destination name, which was the source.
+			const real = path.join(tmpDir, "real");
+			fs.mkdirSync(real);
+			const file = path.join(real, "a.txt");
+			fs.writeFileSync(file, "PRECIOUS");
+			const link = path.join(tmpDir, "link");
+			fs.symlinkSync(real, link, "junction");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						kind: "rename",
+						oldUri: uriOf(file),
+						newUri: uriOf(path.join(link, "a.txt")),
+						options: { overwrite: true },
+					},
+				],
+			});
+			expect(fs.readFileSync(file, "utf-8")).toBe("PRECIOUS");
+			expect(answer).toEqual({ applied: true });
+		});
+
+		it("VERSIONED_EDIT_STALE: names the change whose version was stale when two entries for one document merge (#6276 r1 C4)", async () => {
+			// Recurrence: the merged op kept the first entry's index, so the
+			// answer blamed the unversioned change 0 for change 1's version.
+			const open = fileIn("merged.ts", "hello");
+			await client!.notify.open(open, "hello", "typescript");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(open), version: null },
+						edits: [insert("X")],
+					},
+					{
+						textDocument: { uri: uriOf(open), version: 41 },
+						edits: [insert("Y")],
+					},
+				],
+			});
+			expect(answer.failureReason).toContain("stale text document version");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(open, "utf-8")).toBe("hello");
+		});
+
+		it.skipIf(process.getuid?.() === 0)(
+			"APPLY_EDIT_ANSWER: answers a partial failure with the change that failed, keeping the ones before it (abort)",
+			async () => {
+				// The same failure in each shape: `failedChange` is the
+				// documentChanges index, or the key's position in `changes`.
+				const shapes = {
+					documentChanges: (a: string, b: string) => ({
+						documentChanges: [
+							{
+								textDocument: { uri: uriOf(a), version: null },
+								edits: [insert("A")],
+							},
+							{
+								textDocument: { uri: uriOf(b), version: null },
+								edits: [insert("B")],
+							},
+						],
+					}),
+					changes: (a: string, b: string) => ({
+						changes: {
+							[uriOf(a)]: [insert("A")],
+							[uriOf(b)]: [insert("B")],
+						},
+					}),
+				};
+				for (const [name, edit] of Object.entries(shapes)) {
+					const first = fileIn(`first-${name}.ts`, "hello");
+					const locked = fileIn(`locked-${name}.ts`, "hello");
+					fs.chmodSync(locked, 0o444);
+					try {
+						const answer = await serverSends(edit(first, locked));
+						expect(answer.applied, name).toBe(false);
+						expect(answer.failedChange, name).toBe(1);
+						expect(answer.failureReason, name).toContain("already written");
+						expect(fs.readFileSync(first, "utf-8"), name).toBe("Ahello");
+						expect(fs.readFileSync(locked, "utf-8"), name).toBe("hello");
+					} finally {
+						// Windows refuses to remove a read-only file with its directory.
+						fs.chmodSync(locked, 0o644);
+					}
+				}
+			},
+		);
+
+		it("APPLY_EDIT_ANSWER: names no change for a failure that belongs to none (the whole edit outside the session's writable roots)", async () => {
+			const elsewhere = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-6247-session-"),
+			);
+			onTestFinished(() => removeTempDirSync(elsewhere));
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = elsewhere;
+			const first = fileIn("refused-a.ts", "hello");
+			const second = fileIn("refused-b.ts", "hello");
+			const answer = await serverSends(
+				{
+					documentChanges: [
+						{
+							textDocument: { uri: uriOf(first), version: null },
+							edits: [insert("A")],
+						},
+						{
+							textDocument: { uri: uriOf(second), version: null },
+							edits: [insert("B")],
+						},
+					],
+				},
+				{
+					cwd: elsewhere,
+					correlationId: "6247-refused",
+					tool: "lsp_navigation:executeCommand",
+					source: "lsp-execute-command",
+					runtime: runtime as never,
+					cacheManager: new CacheManager(false),
+					emitSummary: false,
+				},
+			);
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain(
+				"outside the session's writable roots",
+			);
+			expect(answer).not.toHaveProperty("failedChange");
+			expect(fs.readFileSync(first, "utf-8")).toBe("hello");
+		});
+
+		it("APPLY_EDIT_ANSWER: names no change for a malformed edit", async () => {
+			const answer = await serverSends({
+				documentChanges: [{ kind: "explode", uri: "file:///nowhere" }],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain(
+				"unsupported workspace resource operation",
+			);
+			expect(answer).not.toHaveProperty("failedChange");
+		});
+	});
 });
 
 // #4801: `runReadOnlyServerCommand` raced `safeSendRequest` against a timer and
