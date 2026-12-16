@@ -216,6 +216,38 @@ describe("lens_diagnostic_mark tool (#690)", () => {
 		expect((result.details as { named?: number }).named).toBe(0);
 	});
 
+	it("a second mark that names nothing does not claim a row an earlier mark hides (#5967)", async () => {
+		// RECURRENCE GUARDED: the #5967 count is per mark. A row the full-form
+		// mark already hides must not be counted for a later mark whose rule
+		// names no held row, or that mark answers "marked" for nothing it does.
+		const absPath = writeFile("a.ts", "const target = bad();\n");
+		recordDiagnostics(absPath, [
+			{
+				tool: "eslint",
+				rule: "no-bad",
+				message: "bad call",
+				line: 1,
+				severity: "error",
+				semantic: "blocking",
+			},
+		]);
+		const mark = { filePath: "a.ts", line: 1, message: "bad call" };
+		const first = await run({
+			...mark,
+			rule: "no-bad",
+			tool: "eslint",
+			disposition: "false-positive",
+		});
+		expect(String(first.content[0]?.text)).toMatch(/marked false-positive/);
+		const second = await run({
+			...mark,
+			rule: "no-other",
+			tool: "eslint",
+			disposition: "false-positive",
+		});
+		expect(String(second.content[0]?.text)).toMatch(/hides none/);
+	});
+
 	it("a mark on a file never counts a row of its record that cites another file (#5967 review r1 F2)", async () => {
 		// RECURRENCE GUARDED: #5967 review r1 F2. A row in a.ts's record that
 		// cites b.yaml (#5020) anchors on b.yaml, so the widget keeps it after a
