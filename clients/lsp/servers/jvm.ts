@@ -37,14 +37,19 @@ async function declaresMavenModule(
 		const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
 		if (!modulesBlock) return false;
 		const resolvedChild = path.resolve(childDir);
+		// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
+		// quantifiers took cubic time on a `<module>` followed by a long blank run
+		// (SonarCloud typescript:S8786, #6253).
 		for (const match of modulesBlock[1].matchAll(
-			/<module>\s*([^<]+?)\s*<\/module>/g,
+			/<module>([^<]*)<\/module>/g,
 		)) {
+			const declared = match[1].trim();
+			if (declared === "") continue;
 			// Case-insensitive / realpath-aware compare (#1671 F8): a declared
 			// `<module>Foo</module>` must still match a directory actually named
 			// `foo` on a case-insensitive filesystem, the same class of check the
 			// rest of this codebase does via `pathsEqual` (#1139/#1150).
-			if (pathsEqual(path.resolve(parentDir, match[1]), resolvedChild))
+			if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
 				return true;
 		}
 		return false;

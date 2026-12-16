@@ -52,9 +52,9 @@ const gleam = createAvailabilityChecker("gleam", ".exe");
  * unless the gutter is out of the capture — which is why PR #3284 reverted its
  * own fold here and filed #3285.
  */
-const GLEAM_LOCUS = /^\s*┌─\s+(.+?):(\d+):(\d+)$/;
-const GLEAM_HEADER = /^\s*(error|warning):\s*(.+?)\s*$/;
-const GLEAM_LABEL = /^\s*│\s*\^+\s*(.*?)\s*$/;
+const GLEAM_LOCUS = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+const GLEAM_HEADER = /^\s*(error|warning):\s*(.+?)\s*$/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
+const GLEAM_LABEL = /^\s*│\s*\^+\s*(.*?)\s*$/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
 
 /** One codespan diagnostic: its title line, and every line up to the next title. */
 type GleamBlock = { header: RegExpMatchArray; body: string[] };

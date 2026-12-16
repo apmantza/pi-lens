@@ -2731,6 +2731,17 @@ function auxiliaryOnlyFindingsLine(
 	);
 }
 
+// The defaults of `unconfirmedReasonClause`, which only reads them (S7737).
+const NO_PRIMARY_UNAVAILABLE: PrimaryUnavailableTally = {
+	count: 0,
+	cause: undefined,
+	unavailableReasons: [],
+};
+const NO_AUXILIARY_UNCONFIRMED: AuxiliaryUnconfirmedTally = {
+	count: 0,
+	serverIds: [],
+};
+
 /**
  * #570: build the explanatory clause for a batch/directory result that has
  * unconfirmed files, distinguishing timed-out checks from the pre-existing
@@ -2742,16 +2753,9 @@ function unconfirmedReasonClause(
 	unconfirmed: number,
 	timedOut: number,
 	rootFallbackReasons: readonly string[] = [],
-	primaryUnavailable: PrimaryUnavailableTally = {
-		count: 0,
-		cause: undefined,
-		unavailableReasons: [],
-	},
+	primaryUnavailable: PrimaryUnavailableTally = NO_PRIMARY_UNAVAILABLE,
 	notChecked: readonly string[] = [],
-	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = {
-		count: 0,
-		serverIds: [],
-	},
+	auxiliaryUnconfirmed: AuxiliaryUnconfirmedTally = NO_AUXILIARY_UNCONFIRMED,
 ): string {
 	// #4322: a fourth, disjoint reason — no language server answered at all.
 	// The rest of the unconfirmed files keep their own explanation.
@@ -3140,6 +3144,12 @@ async function expandPathsToFiles(
 	return { files, directoriesWithoutFiles, capped };
 }
 
+// The default of `runBatchFileDiagnostics`' `scan`, which only reads it (S7737).
+const NO_DIRECTORY_SCAN_OMISSIONS = {
+	capped: false,
+	directoriesWithoutFiles: [] as string[],
+};
+
 async function runBatchFileDiagnostics(
 	absPaths: string[],
 	severity: string,
@@ -3153,7 +3163,7 @@ async function runBatchFileDiagnostics(
 	scan: {
 		capped: boolean;
 		directoriesWithoutFiles: string[];
-	} = { capped: false, directoriesWithoutFiles: [] },
+	} = NO_DIRECTORY_SCAN_OMISSIONS,
 ) {
 	const { capped, directoriesWithoutFiles } = scan;
 	if (absPaths.length === 0) {

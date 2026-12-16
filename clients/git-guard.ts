@@ -459,7 +459,7 @@ function canonicalizeGuardCommand(command: string): string {
 			while (command[next] === "\\" && command[next + 1] === "\n") next += 2;
 			if (command[next] === "#") {
 				result += " \\";
-				i = next - 1;
+				i = next - 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 			} else {
 				result += " ";
 				i += length - 1;
@@ -1028,7 +1028,7 @@ function containsGuardedGitVerb(
 	// A POSIX shell takes `-c` anywhere in a flag cluster (`bash -ce`, `-eci`,
 	// #5652 r3). PowerShell options hold a `c` too (`-noninteractive`), so
 	// there only a cluster ending in `c` is the switch.
-	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/;
+	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/; // NOSONAR S8786: one shell flag token, at most quadratic at its size bound (#6253)
 	const lower = commandTokens.slice(1).map((token) => token.toLowerCase());
 	const switchIndex = lower.findIndex(
 		(token) =>

@@ -159,7 +159,7 @@ export function languageForInterpreter(
 	// Only the dotted version is removed here (`perl6.0` -> `perl6`): the digits
 	// of a name like `perl6` are part of it, so the bare-digit strip below
 	// would read it as `perl`.
-	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined;
+	if (NOT_A_VERSION.has(name.replace(/\.[\d.]+$/, ""))) return undefined; // NOSONAR S8786: an interpreter name from one shebang line, at most quadratic at its size bound (#6253)
 	const key = INTERPRETER_LANGUAGES.has(name)
 		? name
 		: stripTrailingDigits(name);

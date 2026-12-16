@@ -191,7 +191,7 @@ export function phpstanConfigMayExclude(text: string): boolean {
 
 /** A neon string: JSON's double-quoted form, with `%` doubled so DI keeps it literal. */
 function neonString(value: string): string {
-	return JSON.stringify(value).replace(/%/g, "%%");
+	return JSON.stringify(value).replaceAll("%", "%%");
 }
 
 /** A JSON value as neon's flow form; the dump holds nothing else. */

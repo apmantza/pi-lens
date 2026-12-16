@@ -53,11 +53,11 @@ export function findUniqueMatchLineRange(
 	if (secondIdx !== -1) return undefined;
 	let startLine = 1;
 	for (let i = 0; i < firstIdx; i++) {
-		if (matchNormalizedContent.charCodeAt(i) === 10) startLine++;
+		if (matchNormalizedContent.charCodeAt(i) === 10) startLine++; // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	let lineCount = 1;
 	for (let i = 0; i < needle.length; i++) {
-		if (needle.charCodeAt(i) === 10) lineCount++;
+		if (needle.charCodeAt(i) === 10) lineCount++; // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	return { startLine, endLine: startLine + lineCount - 1 };
 }

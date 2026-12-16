@@ -38,7 +38,7 @@ export interface ReExportEntry {
 }
 
 function stripQuotes(raw: string): string {
-	return raw.replace(/^["'`]+|["'`]+$/g, "");
+	return raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, at most quadratic at its size bound (#6253)
 }
 
 /** Parse a top-level `import_statement` node into an ImportEntry. */

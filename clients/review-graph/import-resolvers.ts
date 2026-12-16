@@ -411,7 +411,7 @@ function resolvePython(
 	const fileDir = path.dirname(path.resolve(filePath));
 	if (source.startsWith(".")) {
 		// Relative import: leading dots = how far up, remainder = dotted subpath.
-		const m = source.match(/^(\.+)(.*)$/);
+		const m = source.match(/^(\.+)(.*)$/); // NOSONAR S8786: one import specifier, at most quadratic at its size bound (#6253)
 		if (!m) return [];
 		const dots = m[1].length;
 		let baseDir = fileDir;

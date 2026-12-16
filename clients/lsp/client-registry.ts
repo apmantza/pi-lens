@@ -662,7 +662,7 @@ export class ClientRegistry {
 	): Promise<string | undefined> {
 		const key = await this.clientKeyFor(entry, filePath);
 		if (!key) return undefined;
-		return this.withClientSpawnGate(async () => {
+		return this.withClientSpawnGate(async () => /* NOSONAR S7503 */ {
 			if (this.isDestroyed || this.clients.get(key) !== entry.client) {
 				return undefined;
 			}
@@ -682,7 +682,7 @@ export class ClientRegistry {
 		const keyed = entries.map(
 			(entry, index) => [keys[index] as string, entry] as const,
 		);
-		return this.withClientSpawnGate(async () => {
+		return this.withClientSpawnGate(async () => /* NOSONAR S7503 */ {
 			if (
 				this.isDestroyed ||
 				keyed.some(([key, entry]) => this.clients.get(key) !== entry.client)

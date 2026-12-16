@@ -120,7 +120,7 @@ function parseDetektOutput(
 	if (!raw.trim()) return null;
 	let located = 0;
 	const pattern =
-		/^(.+?):(\d+):(\d+): (?:(error|warning): )?(.+?)(?:\s+\[([^\]]+)\])?$/gm;
+		/^(.+?):(\d+):(\d+): (?:(error|warning): )?(.+?)(?:\s+\[([^\]]+)\])?$/gm; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
 
 	const absTarget = path.resolve(cwd, filePath);
 	for (const match of raw.matchAll(pattern)) {

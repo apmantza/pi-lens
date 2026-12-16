@@ -1139,7 +1139,7 @@ function splitWindowsCommandLine(command: string): string[] | undefined {
 	return tokens;
 }
 
-const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0];
+const pathBase = (token: string): string => /[^\\/]*$/.exec(token)![0]; // NOSONAR S8786: one launch-command token, at most quadratic at its size bound (#6253)
 
 /** The flag that carries the launched file for runtimes that take it so. */
 const LAUNCH_FLAG: Readonly<Record<string, string>> = {

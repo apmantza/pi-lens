@@ -97,7 +97,7 @@ const ANSI_C_ESCAPES: ReadonlyMap<number, number> = new Map(
 		"'": 0x27,
 		'"': 0x22,
 		"?": 0x3f,
-	}).map(([escape, value]) => [escape.charCodeAt(0), value]),
+	}).map(([escape, value]) => [escape.codePointAt(0)!, value]),
 );
 
 /** Whether `byte` is an ASCII digit of `radix` (8 or 16). */
@@ -502,11 +502,11 @@ export function shellSubstitutions(
 				continue;
 			}
 			if (ch === "`") {
-				i = backtick(source, i, depth);
+				i = backtick(source, i, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (ch === "$" && next === "(") {
-				i = substitutionClose = substitution(source, i + 2, depth);
+				i = substitutionClose = substitution(source, i + 2, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (context === "double") {
@@ -524,16 +524,16 @@ export function shellSubstitutions(
 					complete = false;
 					return source.length;
 				}
-				i = close;
+				i = close; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (ch === '"') {
-				i = scan(source, i + 1, "double", depth, false);
+				i = scan(source, i + 1, "double", depth, false); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				if (i >= source.length) complete = false;
 				continue;
 			}
 			if ((ch === "<" || ch === ">") && next === "(") {
-				i = substitutionClose = substitution(source, i + 2, depth);
+				i = substitutionClose = substitution(source, i + 2, depth); // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (ch === "$" && next === "{") {
@@ -553,7 +553,7 @@ export function shellSubstitutions(
 				const parsed = parseHeredocDelimiter(source, i + 2);
 				if (parsed) {
 					heredocs.push(parsed.heredoc);
-					i = parsed.end;
+					i = parsed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				} else i += 1;
 				continue;
 			}
@@ -570,12 +570,12 @@ export function shellSubstitutions(
 				if (!consumed.terminated) complete = false;
 				for (const body of consumed.expanding)
 					scan(body, 0, "heredoc", depth, false);
-				i = consumed.end;
+				i = consumed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (ch === "#" && startsWord(source, i, start, substitutionClose)) {
 				const lineEnd = source.indexOf("\n", i);
-				i = (lineEnd < 0 ? source.length : lineEnd) - 1;
+				i = (lineEnd < 0 ? source.length : lineEnd) - 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				continue;
 			}
 			if (ch === "(") parens += 1;
@@ -1003,7 +1003,7 @@ function tokenizeShellCommandWithRanges(command: string): ShellSegmentRange[] {
 							end: -1,
 						})),
 					);
-				i = consumed.end;
+				i = consumed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 				segmentStart = i + 1;
 				continue;
 			}
@@ -1056,7 +1056,7 @@ function tokenizeShellCommandWithRanges(command: string): ShellSegmentRange[] {
 				const parsed = parseHeredocDelimiter(command, i + 2);
 				if (parsed) {
 					pendingHeredocs.push(parsed.heredoc);
-					i = parsed.end;
+					i = parsed.end; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 					// The delimiter was this redirection's word.
 					redirectPending = false;
 				}
@@ -1660,7 +1660,7 @@ function extractRedirectTargets(
 		if (command[i + 1] === ">") i += 1;
 		while (i + 1 < command.length && /\s/.test(command[i + 1])) i += 1;
 		let target = "";
-		for (i += 1; i < command.length; i += 1) {
+		for (i += 1; i < command.length; i += 1) /* NOSONAR S2310 */ {
 			const next = command[i];
 			if (/\s/.test(next) || next === ";" || next === "|" || next === "&") {
 				i -= 1;
@@ -1979,13 +1979,19 @@ function parseGrepLineWithoutFile(
  */
 const LINE_DROPPING_TAIL_VERBS = new Set(["head", "tail", "uniq"]);
 
+const SED_QUIT_SEGMENT = /^\s*(?:(?:\d+|\$)\s*)?q\b/;
+
 function isSedQuitCommand(args: string[]): boolean {
 	for (const token of args) {
 		if (token.startsWith("-")) continue;
 		// A `q` command anchored at the start of the script or after a `;`/
 		// newline separator, optionally preceded by a numeric/`$` address
 		// (`q`, `1q`, `$q`, `1,3p;q`). Deliberately not a full sed parser.
-		if (/(^|[;\n])\s*(\d+|\$)?\s*q\b/.test(token)) return true;
+		// One segment per `;`/newline, each tested from its start: a single
+		// regex over the whole token took cubic time on a long run of newlines
+		// (SonarCloud typescript:S8786, #6253).
+		if (token.split(/[;\n]/).some((part) => SED_QUIT_SEGMENT.test(part)))
+			return true;
 	}
 	return false;
 }

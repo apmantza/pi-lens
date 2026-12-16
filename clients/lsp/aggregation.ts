@@ -45,6 +45,9 @@ export interface PromiseDescriptor {
 	budgetMs?: number;
 }
 
+// The default of `raceToCompletion`'s `options`, which only reads it (S7737).
+const DEFAULT_RACE_OPTIONS = { timeoutMs: 1500 };
+
 /**
  * Race a set of promises to completion, resolving as soon as the
  * `shouldComplete` predicate is satisfied by the accumulated results.
@@ -82,7 +85,7 @@ export async function raceToCompletion<T>(
 		graceMs?: number;
 		descriptors?: PromiseDescriptor[];
 		auxGraceMs?: number;
-	} = { timeoutMs: 1500 },
+	} = DEFAULT_RACE_OPTIONS,
 ): Promise<T[]> {
 	const results: (T | undefined)[] = [];
 	results.length = promises.length;

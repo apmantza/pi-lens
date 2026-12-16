@@ -53,13 +53,13 @@ export function _telemetryErrorForTest(
 	raw: string | undefined,
 ): string | undefined {
 	if (!raw) return undefined;
-	return raw.replace(/\0/g, "\\0").slice(0, 2_000);
+	return raw.replaceAll("\0", "\\0").slice(0, 2_000);
 }
 
 export function _telemetryClassificationErrorForTest(
 	raw: string | undefined,
 ): string | undefined {
-	return raw?.replace(/\0/g, "");
+	return raw?.replaceAll("\0", "");
 }
 
 /** Map matches to the 1-based line spans shown, for read-guard registration (#169). */
@@ -199,7 +199,7 @@ function lineCount(value: string): number {
 	if (!value) return 0;
 	let lines = 1;
 	for (let i = 0; i < value.length; i++) {
-		if (value.charCodeAt(i) === 10) lines++;
+		if (value.charCodeAt(i) === 10) lines++; // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	return lines;
 }

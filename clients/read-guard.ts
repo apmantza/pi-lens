@@ -658,7 +658,7 @@ export function lineContentHash(line: string): string {
 	const normalized = line.replace(/\s+/g, "");
 	let hash = 2166136261;
 	for (let i = 0; i < normalized.length; i++) {
-		hash = Math.imul(hash ^ normalized.charCodeAt(i), 16777619);
+		hash = Math.imul(hash ^ normalized.charCodeAt(i), 16777619); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	return (hash >>> 0).toString(16).padStart(8, "0");
 }
@@ -3084,7 +3084,7 @@ export class ReadGuard {
 			// nullable `.*` group (#2622).
 			const collapsedPattern = pattern.replace(/\*+/g, "*");
 			const regex = new RegExp(
-				`^${collapsedPattern.replace(/\\/g, "\\\\").replace(/\./g, "\\.").replace(/\*/g, ".*")}$`,
+				`^${collapsedPattern.replaceAll("\\", "\\\\").replaceAll(".", "\\.").replaceAll("*", ".*")}$`,
 			);
 			return regex.test(filePath);
 		}

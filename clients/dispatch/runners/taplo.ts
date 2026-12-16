@@ -48,7 +48,7 @@ const HEADER_PATTERN = /^\s*(error|warning):(.*)$/;
 const LOCATION_LEAD = "┌─";
 
 /** The `:line:column` tail of a codespan location line. */
-const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/;
+const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
 
 /**
  * Parse `taplo lint` output (#1937).

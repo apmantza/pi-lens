@@ -148,9 +148,9 @@ function findYamlFiles(dir: string): string[] {
 }
 
 function parseRuleId(raw: string): string | undefined {
-	const scalar = raw.match(/^id:\s*(.*?)\s*$/m)?.[1];
+	const scalar = raw.match(/^id:\s*(.*?)\s*$/m)?.[1]; // NOSONAR S8786: one YAML scalar line, no super-linear input found at 10k chars (#6253)
 	if (!scalar) return undefined;
-	const withoutComment = scalar.replace(/\s+#.*$/, "").trim();
+	const withoutComment = scalar.replace(/\s+#.*$/, "").trim(); // NOSONAR S8786: one YAML scalar line, no super-linear input found at 10k chars (#6253)
 	const unquoted =
 		(withoutComment.startsWith('"') && withoutComment.endsWith('"')) ||
 		(withoutComment.startsWith("'") && withoutComment.endsWith("'"))

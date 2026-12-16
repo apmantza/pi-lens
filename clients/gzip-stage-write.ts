@@ -270,7 +270,7 @@ export async function writeGzipStageFile(
 				// escapes lone surrogates, so a high surrogate ending a chunk always
 				// pairs with the next unit: end the chunk one unit early instead.
 				if (typeof body === "string" && end < body.length) {
-					const last = body.charCodeAt(end - 1);
+					const last = body.charCodeAt(end - 1); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 					if (last >= 0xd800 && last <= 0xdbff) end--;
 				}
 				yield typeof body === "string"

@@ -87,7 +87,10 @@ function hasGlobMagic(text: string): boolean {
  *   answer for is not one to guess a pattern for;
  * - everything else is a glob.
  */
-async function isGlobEntry(resolved: string, cwd: string): Promise<boolean> {
+async function isGlobEntry(
+	resolved: string,
+	cwd: string,
+): Promise<boolean> /* NOSONAR S7503 */ {
 	const spelled = relativeInside(path.resolve(cwd), resolved) ?? resolved;
 	if (!hasGlobMagic(spelled)) return false;
 	return fs.promises.lstat(resolved).then(

@@ -872,7 +872,7 @@ function parsePytestSummary(output: string): PytestSummary {
 	let errors = 0;
 	if (!summaryLine) return { passed, failed, skipped, errors };
 
-	const summaryBody = summaryLine.replace(/^=+\s*|\s*=+\s*$/g, "");
+	const summaryBody = summaryLine.replace(/^=+\s*|\s*=+\s*$/g, ""); // NOSONAR S8786: one summary or result line, no super-linear input found at 10k chars (#6253)
 	for (const field of summaryBody.split(",")) {
 		const [countText, outcome] = field.trim().split(/\s+/, 2);
 		const count = Number.parseInt(countText, 10);
@@ -2542,7 +2542,7 @@ export class TestRunnerClient {
 		// #4148: `\s*\n\s*` was ambiguous over a blank run and `_{10,}` rescanned
 		// its run from every offset; same matches, linear time.
 		const tracebackRegex =
-			/(?<!_)_{10,}[^\S\n]*\n\s*(\w+Error:\s*.+?)(?:\n|$)/gs;
+			/(?<!_)_{10,}[^\S\n]*\n\s*(\w+Error:\s*.+?)(?:\n|$)/gs; // NOSONAR S8786: one summary or result line, no super-linear input found at 10k chars (#6253)
 		while ((match = tracebackRegex.exec(output)) !== null) {
 			// Add to last failure if exists, or create generic
 			if (failures.length > 0 && !failures[failures.length - 1].stack) {
@@ -2739,7 +2739,7 @@ export class TestRunnerClient {
 
 		// Summary: "3 tests, 1 failure" (optionally ", N excluded" / ", N skipped")
 		const summaryMatch = output.match(
-			/(\d+)\s+tests?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+excluded)?(?:,\s*(\d+)\s+skipped)?/i,
+			/(?<!\d)(\d+)\s+tests?,\s*(\d+)\s+failures?(?:,\s*(\d+)\s+excluded)?(?:,\s*(\d+)\s+skipped)?/i,
 		);
 		if (summaryMatch) {
 			const total = Number.parseInt(summaryMatch[1], 10);
@@ -2765,7 +2765,11 @@ export class TestRunnerClient {
 		const failures: TestFailure[] = [];
 		// #3871 r3: `^[^\S\n]*`, not `^\s*`: the multiline anchor restarted at
 		// every line of a blank run and `\s*` rescanned the rest of it.
-		const failureRegex = /^[^\S\n]*\d+\)\s+(.+?)\s*\(([^)]+)\)\s*$/gm;
+		// #6253 (S8786): `\s+(.+?)\s*\(` overlapped three ways on a blank run,
+		// cubic time on one `N)` line followed by thousands of blanks. The runs
+		// are capped at 32: a real row has one blank after `N)` and at most one
+		// before `(`.
+		const failureRegex = /^[^\S\n]*\d+\)\s{1,32}(.+?)\s{0,32}\(([^)]+)\)\s*$/gm;
 		let match;
 		while ((match = failureRegex.exec(output)) !== null) {
 			const afterFailure = output.slice(match.index + match[0].length);
@@ -2983,7 +2987,9 @@ export class TestRunnerClient {
 			m: 60_000,
 			h: 3_600_000,
 		};
-		for (const token of dotnetTime[1].matchAll(/([\d.]+)\s*(ms|h|m|s)\b/gi)) {
+		for (const token of dotnetTime[1].matchAll(
+			/(?<![\d.])([\d.]+)\s*(ms|h|m|s)\b/gi,
+		)) {
 			total += Number.parseFloat(token[1]) * units[token[2].toLowerCase()];
 			tokens++;
 		}
@@ -3110,7 +3116,7 @@ export class TestRunnerClient {
 		// per-class lines sum to the same totals, so they are the fallback.
 		const mavenLines = [
 			...output.matchAll(
-				/^.*?Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+).*$/gim,
+				/^.*?Tests run:\s*(\d+),\s*Failures:\s*(\d+),\s*Errors:\s*(\d+),\s*Skipped:\s*(\d+).*$/gim, // NOSONAR S8786: one summary or result line, no super-linear input found at 10k chars (#6253)
 			),
 		];
 		const mavenAggregates = mavenLines.filter(
@@ -3269,8 +3275,8 @@ export class TestRunnerClient {
 			failures.push({ name: m[1].trim(), message: m[1].trim() });
 		}
 		const otherNames = [
-			...output.matchAll(/^[^\S\n]*FAILED[^\S\n]+(\S.*)$/gm),
-			...output.matchAll(/^[^\S\n]*Failure:[^\S\n]+(\S.*)$/gm),
+			...output.matchAll(/^[^\S\r\n\u2028\u2029]*FAILED[^\S\n]+(\S.*)$/gm),
+			...output.matchAll(/^[^\S\r\n\u2028\u2029]*Failure:[^\S\n]+(\S.*)$/gm),
 		];
 		for (const m of otherNames) {
 			if (failures.length >= 5) break;

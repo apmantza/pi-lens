@@ -65,7 +65,7 @@ export function insertSuppressComment(
 	const prefix = commentPrefixFor(filePath);
 	const aboveIdx = line - 2; // 0-based index of the line immediately above
 	const existingAbove = aboveIdx >= 0 ? lines[aboveIdx] : undefined;
-	const suppressRe = /((?:\/\/|#)\s*pi-lens-ignore:\s*)(.+)$/;
+	const suppressRe = /((?:\/\/|#)\s*pi-lens-ignore:\s*)(.+)$/; // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
 	if (existingAbove !== undefined) {
 		// A CRLF line carries a trailing "\r" the suppression regex cannot
 		// match across, so the match runs against the line without its ending

@@ -257,7 +257,7 @@ function goPackageClauseOf(header: string): string | undefined {
 	const code = header
 		.replace(/\/\*[\s\S]*?\*\//g, " ")
 		.replace(/\/\/[^\n]*/g, "");
-	return /^\s*package\s+([\p{L}_][\p{L}\p{N}_]*)/mu.exec(code)?.[1];
+	return /^\s*package\s+([\p{L}_][\p{L}\p{N}_]*)/mu.exec(code)?.[1]; // NOSONAR S8786: a Go file's header slice, no super-linear input found at 10k chars (#6253)
 }
 
 /**

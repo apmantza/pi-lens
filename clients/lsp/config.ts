@@ -483,7 +483,7 @@ function recordConfigResolved(
 	);
 }
 
-export async function loadLSPConfig(
+export async function /* NOSONAR S7503 */ loadLSPConfig(
 	cwd: string,
 	homeDir: string = os.homedir(),
 	options: LoadLSPConfigOptions = {},

@@ -54,7 +54,7 @@ function isDotnetRuleId(value: string): boolean {
 	if (value.length < 2) return false;
 	let sawDigit = false;
 	for (const char of value) {
-		const code = char.charCodeAt(0);
+		const code = char.codePointAt(0)!;
 		const isLetter = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
 		const isDigit = code >= 48 && code <= 57;
 		if (isDigit) {
@@ -76,8 +76,8 @@ function parseDotnetDiagnosticLine(line: string): DotnetDiagnosticLine | null {
 	const lineStart = cursor;
 	while (
 		cursor < line.length &&
-		line.charCodeAt(cursor) >= 48 &&
-		line.charCodeAt(cursor) <= 57
+		line.codePointAt(cursor)! >= 48 &&
+		line.codePointAt(cursor)! <= 57
 	) {
 		cursor += 1;
 	}
@@ -88,8 +88,8 @@ function parseDotnetDiagnosticLine(line: string): DotnetDiagnosticLine | null {
 	const colStart = cursor;
 	while (
 		cursor < line.length &&
-		line.charCodeAt(cursor) >= 48 &&
-		line.charCodeAt(cursor) <= 57
+		line.codePointAt(cursor)! >= 48 &&
+		line.codePointAt(cursor)! <= 57
 	) {
 		cursor += 1;
 	}

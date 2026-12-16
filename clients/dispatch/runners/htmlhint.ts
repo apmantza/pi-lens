@@ -39,7 +39,7 @@ function parseHtmlhintOutput(
 		if (!match) continue;
 		if (!pathsEqual(path.resolve(cwd, match[1]!), absTarget)) continue;
 
-		const lineNum = parseInt(match[2]!, 10);
+		const lineNum = Number.parseInt(match[2]!, 10); // multicriteria probe
 		const col = parseInt(match[3]!, 10);
 		const message = match[4]!.trim();
 		const level = match[5]!;

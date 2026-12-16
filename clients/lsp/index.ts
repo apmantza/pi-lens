@@ -289,7 +289,7 @@ function destinationUriPreservingSpelling(
 		// exact basename. The authority and directory spelling are preserved too.
 		for (const match of oldRawName.matchAll(/%([0-9a-f]{2})/gi)) {
 			const encoded = match[0];
-			const decoded = String.fromCharCode(Number.parseInt(match[1], 16));
+			const decoded = String.fromCodePoint(Number.parseInt(match[1], 16));
 			rawName = rawName.split(decoded).join(encoded);
 		}
 		return `${original.protocol}//${authority}${original.pathname.slice(0, slash + 1)}${rawName}`;
@@ -472,7 +472,7 @@ function tsserverSyncChannel(
 	abortSignal: AbortSignal | undefined,
 ) {
 	return {
-		getAdvertisedCommands: async () => client.getAdvertisedCommands(),
+		getAdvertisedCommands: async () => client.getAdvertisedCommands(), // NOSONAR S7503: an async keeps a synchronous throw a rejection; the signature promises a Promise (#6253)
 		executeCommand: async (
 			_filePath: string | undefined,
 			command: string,

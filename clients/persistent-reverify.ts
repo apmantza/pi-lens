@@ -123,7 +123,9 @@ export function selectPersistentReverifyFiles(
 		) {
 			continue;
 		}
-		const stamp = entry.generatedAt ? Date.parse(entry.generatedAt) : NaN;
+		const stamp = entry.generatedAt
+			? Date.parse(entry.generatedAt)
+			: Number.NaN;
 		if (!Number.isFinite(stamp) || stamp > nowMs) continue;
 		let mtimeMs: number;
 		try {

@@ -535,7 +535,10 @@ function resolveOldTextEdits(
 		}
 
 		if (occurrenceLines.length === 0) {
-			const preview = oldText.trimStart().substring(0, 60).replace(/\n/g, "↵");
+			const preview = oldText
+				.trimStart()
+				.substring(0, 60)
+				.replaceAll("\n", "↵");
 			failureKinds.push("oldtext_not_found");
 			if (failedEditIndexes.length < 100) {
 				failedEditIndexes.push(editIndex);
@@ -550,9 +553,9 @@ function resolveOldTextEdits(
 			// Quote-style hint: if swapping " ↔ ' gives exactly one match, tell the agent why it failed.
 			const quoteSwapCandidates: string[] = [];
 			if (needle.includes('"'))
-				quoteSwapCandidates.push(needle.replace(/"/g, "'"));
+				quoteSwapCandidates.push(needle.replaceAll('"', "'"));
 			if (needle.includes("'"))
-				quoteSwapCandidates.push(needle.replace(/'/g, '"'));
+				quoteSwapCandidates.push(needle.replaceAll("'", '"'));
 			const quoteHit = quoteSwapCandidates.find(
 				(s) => s !== needle && findOccurrenceLines(content, s).length === 1,
 			);
@@ -709,7 +712,10 @@ function resolveOldTextEdits(
 				});
 			}
 		} else {
-			const preview = oldText.trimStart().substring(0, 60).replace(/\n/g, "↵");
+			const preview = oldText
+				.trimStart()
+				.substring(0, 60)
+				.replaceAll("\n", "↵");
 			failureKinds.push("oldtext_duplicate");
 			if (failedEditIndexes.length < 100) {
 				failedEditIndexes.push(editIndex);

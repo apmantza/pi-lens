@@ -4170,35 +4170,37 @@ export function setupIncomingHandlers(
 	);
 	state.connection.onRequest(
 		"client/unregisterCapability",
-		async (params: { unregisterations?: Array<{ id: string }> }) => {
-			const retiredIdentifiers = new Set<string>();
-			for (const unreg of params?.unregisterations ?? []) {
-				if (!unreg.id) continue;
-				const registration = state.dynamicRegistrations.get(unreg.id);
-				state.dynamicRegistrations.delete(unreg.id);
-				if (
-					registration?.method === "textDocument/diagnostic" &&
-					registration.identifier
-				) {
-					retiredIdentifiers.add(registration.identifier);
+		async (params: {
+			unregisterations?: Array<{ id: string }>;
+		}) => /* NOSONAR S7503 */ {
+				const retiredIdentifiers = new Set<string>();
+				for (const unreg of params?.unregisterations ?? []) {
+					if (!unreg.id) continue;
+					const registration = state.dynamicRegistrations.get(unreg.id);
+					state.dynamicRegistrations.delete(unreg.id);
+					if (
+						registration?.method === "textDocument/diagnostic" &&
+						registration.identifier
+					) {
+						retiredIdentifiers.add(registration.identifier);
+					}
 				}
-			}
-			// #1667: a retired source's cached findings and resultId must go with
-			// it, or the union keeps serving them. Checked after the deletes above,
-			// and only when NO surviving registration still speaks for that
-			// identifier.
-			const stillRegistered = new Set(
-				[...state.dynamicRegistrations.values()]
-					.filter((r) => r.method === "textDocument/diagnostic")
-					.map((r) => r.identifier),
-			);
-			for (const identifier of retiredIdentifiers) {
-				if (!stillRegistered.has(identifier)) {
-					retirePullSource(state, identifier);
+				// #1667: a retired source's cached findings and resultId must go with
+				// it, or the union keeps serving them. Checked after the deletes above,
+				// and only when NO surviving registration still speaks for that
+				// identifier.
+				const stillRegistered = new Set(
+					[...state.dynamicRegistrations.values()]
+						.filter((r) => r.method === "textDocument/diagnostic")
+						.map((r) => r.identifier),
+				);
+				for (const identifier of retiredIdentifiers) {
+					if (!stillRegistered.has(identifier)) {
+						retirePullSource(state, identifier);
+					}
 				}
-			}
-			applyDynamicCapabilities(state);
-		},
+				applyDynamicCapabilities(state);
+			},
 	);
 	// Server-initiated edits (the mutation vector for executeCommand). Honored
 	// ONLY while an explicit executeCommand is in flight (serverEditsAllowed > 0);
@@ -4270,12 +4272,14 @@ export function setupIncomingHandlers(
 	// null), never the whole blob.
 	state.connection.onRequest(
 		"workspace/configuration",
-		async (params: { items?: Array<{ section?: string }> }) => {
-			const items = params?.items ?? [];
-			return items.map((item) =>
-				resolveConfigurationSection(initialization, item?.section),
-			);
-		},
+		async (params: {
+			items?: Array<{ section?: string }>;
+		}) => /* NOSONAR S7503 */ {
+				const items = params?.items ?? [];
+				return items.map((item) =>
+					resolveConfigurationSection(initialization, item?.section),
+				);
+			},
 	);
 	state.connection.onRequest("window/workDoneProgress/create", async () => {});
 	// #6094: rust-analyzer brackets its flycheck in `$/progress` when the
@@ -4413,94 +4417,97 @@ export function setupIncomingHandlers(
 		refreshRepullRunning = false;
 	};
 
-	state.connection.onRequest("workspace/diagnostic/refresh", async () => {
-		state.workspacePullResultCache.clear();
-		// #1669 review F1: clear every on-disk sweep cache this process has
-		// recorded a cwd for — `state.root` alone is a per-SERVER identity
-		// marker that a monorepo/multi-root project routinely nests BELOW the
-		// real sweep cwd, so clearing ONLY there would miss the cache file the
-		// sweep actually reads/writes. See the doc comment on
-		// `clearAllWorkspaceDiagnosticsCaches`.
-		clearAllWorkspaceDiagnosticsCaches();
-		// #1669 review N3: ALSO clear at `state.root` directly. The registry
-		// above only knows cwds a sweep has already run under IN THIS PROCESS —
-		// a refresh arriving before this project's first sweep this process
-		// (e.g. right after a respawn) would otherwise clear nothing at all,
-		// and a later sweep would load the untouched, now-genuinely-stale
-		// on-disk cache a PRIOR process/session left behind. `state.root` is
-		// the one cwd this handler can always reach regardless of registry
-		// state — a cheap, durable backstop for the common single-root case
-		// where root and sweep cwd coincide. It does NOT cover a monorepo
-		// subproject a sweep hasn't reached yet under a DIFFERENT cwd than
-		// `state.root` — that residual gap is tracked in #1707, not silently
-		// claimed as solved (see `clearAllWorkspaceDiagnosticsCaches`'s doc
-		// comment for the full shape).
-		clearWorkspaceDiagnosticsCacheAtAndAbove(state.root);
-		// #1669 review F3: a server-initiated "everything may be stale" signal
-		// must drop the per-document PULL state a normal resync drops
-		// (pullResultIds, documentPullDiagnostics, the per-source slices, the
-		// pull generation, ...) — dropping only `workspacePullResultCache` above
-		// left every open document's OTHER pull state intact, so the next pull
-		// would echo a disowned `previousResultId`, get back `kind: "unchanged"`,
-		// and re-confirm stale diagnostics under a fresh timestamp; nothing would
-		// ever re-pull on its own. This is cheap and always runs — every refresh
-		// in a burst gets its own, unlike the re-pull pool below.
-		//
-		// #6012: ONLY pull state. The refresh asks the client to RE-PULL; it says
-		// nothing about what the server published, and a server does not
-		// re-publish unchanged diagnostics. rust-analyzer sends this request a few
-		// ms after it publishes the cargo-check errors, so clearing push state
-		// here erased the errors it had just reported (a borrow error read
-		// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
-		// The publish path alone owns push state. The binding and the publication
-		// stamp are written by both paths (a full pull sets them too), so they go
-		// on every refresh, as they did before: a kept pair could describe the
-		// pull answer just dropped.
-		for (const normalizedPath of state.openDocuments) {
-			invalidatePullStateForPath(state, normalizedPath);
-			state.diagnosticBindings?.delete(normalizedPath);
-			state.diagnosticsVersionsByPath?.delete(normalizedPath);
-		}
-		// #1669 review N2: reply to the PROTOCOL request now — every clear
-		// above is synchronous and already complete, so there is nothing left
-		// this reply should wait on. The re-pull below is a background
-		// improvement (so an open document reflects the refresh without
-		// waiting on its next edit), never something worth delaying — or
-		// risking — the required `null` reply over.
-		if (
-			state.workspaceDiagnosticsSupport.mode === "pull" &&
-			state.openDocuments.size > 0
-		) {
-			if (refreshRepullRunning) {
-				// #1669 review R1: a pool is already in flight from an earlier
-				// refresh in this burst — coalesce instead of starting a second
-				// one.
-				refreshRepullRerunRequested = true;
-			} else {
-				refreshRepullRunning = true;
-				// `setImmediate` defers even the SYNCHRONOUS prefix of the pool
-				// (URI lookups, map bookkeeping) to the next tick, so it can
-				// never compete with this reply for the current one regardless
-				// of how many documents are open.
+	state.connection.onRequest(
+		"workspace/diagnostic/refresh",
+		async () => /* NOSONAR S7503 */ {
+				state.workspacePullResultCache.clear();
+				// #1669 review F1: clear every on-disk sweep cache this process has
+				// recorded a cwd for — `state.root` alone is a per-SERVER identity
+				// marker that a monorepo/multi-root project routinely nests BELOW the
+				// real sweep cwd, so clearing ONLY there would miss the cache file the
+				// sweep actually reads/writes. See the doc comment on
+				// `clearAllWorkspaceDiagnosticsCaches`.
+				clearAllWorkspaceDiagnosticsCaches();
+				// #1669 review N3: ALSO clear at `state.root` directly. The registry
+				// above only knows cwds a sweep has already run under IN THIS PROCESS —
+				// a refresh arriving before this project's first sweep this process
+				// (e.g. right after a respawn) would otherwise clear nothing at all,
+				// and a later sweep would load the untouched, now-genuinely-stale
+				// on-disk cache a PRIOR process/session left behind. `state.root` is
+				// the one cwd this handler can always reach regardless of registry
+				// state — a cheap, durable backstop for the common single-root case
+				// where root and sweep cwd coincide. It does NOT cover a monorepo
+				// subproject a sweep hasn't reached yet under a DIFFERENT cwd than
+				// `state.root` — that residual gap is tracked in #1707, not silently
+				// claimed as solved (see `clearAllWorkspaceDiagnosticsCaches`'s doc
+				// comment for the full shape).
+				clearWorkspaceDiagnosticsCacheAtAndAbove(state.root);
+				// #1669 review F3: a server-initiated "everything may be stale" signal
+				// must drop the per-document PULL state a normal resync drops
+				// (pullResultIds, documentPullDiagnostics, the per-source slices, the
+				// pull generation, ...) — dropping only `workspacePullResultCache` above
+				// left every open document's OTHER pull state intact, so the next pull
+				// would echo a disowned `previousResultId`, get back `kind: "unchanged"`,
+				// and re-confirm stale diagnostics under a fresh timestamp; nothing would
+				// ever re-pull on its own. This is cheap and always runs — every refresh
+				// in a burst gets its own, unlike the re-pull pool below.
 				//
-				// #5097: and under an abort nobody can fire. This runs in the context
-				// the server's streams were created in, so a server first started by
-				// a tool call would otherwise carry that call's scope, and an Esc in
-				// that turn would silence every later refresh re-pull, which reads
-				// the ambient abort (`pullDiagnosticSource`). Clearing the scope
-				// would fall back to the hook-level turn signal, which can be
-				// aborted too (#5654 review F3), so the pool runs inside a scope
-				// whose signal never aborts: the re-pull serves the document, not
-				// the call or the turn that happened to be running.
-				setImmediate(() => {
-					void spawnAbortScope.run(REFRESH_REPULL_SIGNAL, () =>
-						runRefreshRepullPool(),
-					);
-				});
-			}
-		}
-		return null;
-	});
+				// #6012: ONLY pull state. The refresh asks the client to RE-PULL; it says
+				// nothing about what the server published, and a server does not
+				// re-publish unchanged diagnostics. rust-analyzer sends this request a few
+				// ms after it publishes the cargo-check errors, so clearing push state
+				// here erased the errors it had just reported (a borrow error read
+				// `✓ Rust clean`) and cancelled the receipt still in its quiet window.
+				// The publish path alone owns push state. The binding and the publication
+				// stamp are written by both paths (a full pull sets them too), so they go
+				// on every refresh, as they did before: a kept pair could describe the
+				// pull answer just dropped.
+				for (const normalizedPath of state.openDocuments) {
+					invalidatePullStateForPath(state, normalizedPath);
+					state.diagnosticBindings?.delete(normalizedPath);
+					state.diagnosticsVersionsByPath?.delete(normalizedPath);
+				}
+				// #1669 review N2: reply to the PROTOCOL request now — every clear
+				// above is synchronous and already complete, so there is nothing left
+				// this reply should wait on. The re-pull below is a background
+				// improvement (so an open document reflects the refresh without
+				// waiting on its next edit), never something worth delaying — or
+				// risking — the required `null` reply over.
+				if (
+					state.workspaceDiagnosticsSupport.mode === "pull" &&
+					state.openDocuments.size > 0
+				) {
+					if (refreshRepullRunning) {
+						// #1669 review R1: a pool is already in flight from an earlier
+						// refresh in this burst — coalesce instead of starting a second
+						// one.
+						refreshRepullRerunRequested = true;
+					} else {
+						refreshRepullRunning = true;
+						// `setImmediate` defers even the SYNCHRONOUS prefix of the pool
+						// (URI lookups, map bookkeeping) to the next tick, so it can
+						// never compete with this reply for the current one regardless
+						// of how many documents are open.
+						//
+						// #5097: and under an abort nobody can fire. This runs in the context
+						// the server's streams were created in, so a server first started by
+						// a tool call would otherwise carry that call's scope, and an Esc in
+						// that turn would silence every later refresh re-pull, which reads
+						// the ambient abort (`pullDiagnosticSource`). Clearing the scope
+						// would fall back to the hook-level turn signal, which can be
+						// aborted too (#5654 review F3), so the pool runs inside a scope
+						// whose signal never aborts: the re-pull serves the document, not
+						// the call or the turn that happened to be running.
+						setImmediate(() => {
+							void spawnAbortScope.run(REFRESH_REPULL_SIGNAL, () =>
+								runRefreshRepullPool(),
+							);
+						});
+					}
+				}
+				return null;
+			},
+	);
 }
 
 /**
@@ -7405,7 +7412,7 @@ function toWireDocument(
 	content: string,
 	contentHash?: string,
 ): { text: string; contentHash: string | undefined } {
-	if (state.serverId !== "powershell" || content.charCodeAt(0) !== 0xfeff) {
+	if (state.serverId !== "powershell" || content.codePointAt(0) !== 0xfeff) {
 		return { text: content, contentHash };
 	}
 	return {

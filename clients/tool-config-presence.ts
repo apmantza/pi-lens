@@ -492,7 +492,7 @@ interface TomlEntry {
 
 const TOML_TABLE_HEADING = /^[ \t]*\[([^[\]]+)\][ \t]*$/;
 const TOML_KEY_LINE =
-	/^[ \t]*("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)$/;
+	/^[ \t]*("[^"]+"|'[^']+'|[A-Za-z0-9_.-]+)[ \t]*=[ \t]*(.*)$/; // NOSONAR S8786: one config line, no super-linear input found at 10k chars (#6253)
 
 /** Net `[`/`]` depth change of `text`, ignoring brackets inside strings. */
 function bracketDelta(text: string): number {
@@ -579,7 +579,7 @@ function pyprojectDependencyNames(content: string): string[] {
 /** `Gemfile`: the first string of a line-leading `gem` call, so a comment names nothing. */
 function gemfileNames(content: string): string[] {
 	return content.split(/\r?\n/).flatMap((line) => {
-		const match = /^\s*gem\s*\(?\s*["']([^"']+)["']/.exec(line);
+		const match = /^\s*gem\s*\(?\s*["']([^"']+)["']/.exec(line); // NOSONAR S8786: one config line, no super-linear input found at 10k chars (#6253)
 		return match?.[1] ? [match[1]] : [];
 	});
 }
@@ -633,7 +633,7 @@ function blankJsComments(source: string): string {
 			out += "\n";
 		} else if (ch === "/" && next === "*") {
 			const end = source.indexOf("*/", i + 2);
-			i = end === -1 ? source.length : end + 1;
+			i = end === -1 ? source.length : end + 1; // NOSONAR S2310: a scanner skips input by moving its cursor (#6253)
 			out += " ";
 		} else out += ch;
 	}

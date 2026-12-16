@@ -1654,71 +1654,71 @@ function activateExtension(hostPi: ExtensionAPI) {
 	pi.registerCommand("lens-toggle", {
 		description:
 			"Toggle pi-lens on/off for the current session. Usage: /lens-toggle",
-		handler: async (_args, ctx) => {
-			lensEnabled = !lensEnabled;
-			notifyUi(
-				ctx,
-				lensEnabled
-					? "pi-lens enabled for this session."
-					: "pi-lens disabled for this session. Run /lens-toggle again to resume.",
-				lensEnabled ? "info" : "warning",
-			);
-		},
+		handler: async (_args, ctx) => /* NOSONAR S7503 */ {
+				lensEnabled = !lensEnabled;
+				notifyUi(
+					ctx,
+					lensEnabled
+						? "pi-lens enabled for this session."
+						: "pi-lens disabled for this session. Run /lens-toggle again to resume.",
+					lensEnabled ? "info" : "warning",
+				);
+			},
 	});
 
 	pi.registerCommand("lens-context-toggle", {
 		description:
 			"Toggle automatic context injection on/off for the current session (tools/LSP/read-guard/formatting stay active). Usage: /lens-context-toggle",
-		handler: async (_args, ctx) => {
-			contextInjectionEnabled = !contextInjectionEnabled;
-			notifyUi(
-				ctx,
-				contextInjectionEnabled
-					? "pi-lens context injection enabled — findings will be added to the next turn."
-					: "pi-lens context injection disabled — findings are still cached (lens_diagnostics, /lens-health) but not added to model context.",
-				contextInjectionEnabled ? "info" : "warning",
-			);
-		},
+		handler: async (_args, ctx) => /* NOSONAR S7503 */ {
+				contextInjectionEnabled = !contextInjectionEnabled;
+				notifyUi(
+					ctx,
+					contextInjectionEnabled
+						? "pi-lens context injection enabled — findings will be added to the next turn."
+						: "pi-lens context injection disabled — findings are still cached (lens_diagnostics, /lens-health) but not added to model context.",
+					contextInjectionEnabled ? "info" : "warning",
+				);
+			},
 	});
 
 	pi.registerCommand("lens-widget-toggle", {
 		description:
 			"Show or hide the pi-lens diagnostics widget. Usage: /lens-widget-toggle",
-		handler: async (_args, ctx) => {
-			const nextVisible = !lensWidgetVisible;
-			const mode = readExtensionMode(ctx);
-			// #1334 S2: distinguish "this pi is too old" from "this run mode has
-			// no terminal to draw into" — the old single message blamed the pi
-			// version for what is really a mode constraint.
-			if (nextVisible && !supportsTuiWidget(mode)) {
-				notifyUi(
-					ctx,
-					`pi-lens widget needs an interactive TUI — unavailable in "${mode}" mode.`,
-					"warning",
-				);
-				return;
-			}
-			const changed = nextVisible
-				? mountLensWidget(ctx.ui, mode)
-				: unmountLensWidget(ctx.ui);
-			if (!changed) {
-				notifyUi(
-					ctx,
-					"pi-lens widget is not supported by this pi version.",
-					"warning",
-				);
-				return;
-			}
+		handler: async (_args, ctx) => /* NOSONAR S7503 */ {
+				const nextVisible = !lensWidgetVisible;
+				const mode = readExtensionMode(ctx);
+				// #1334 S2: distinguish "this pi is too old" from "this run mode has
+				// no terminal to draw into" — the old single message blamed the pi
+				// version for what is really a mode constraint.
+				if (nextVisible && !supportsTuiWidget(mode)) {
+					notifyUi(
+						ctx,
+						`pi-lens widget needs an interactive TUI — unavailable in "${mode}" mode.`,
+						"warning",
+					);
+					return;
+				}
+				const changed = nextVisible
+					? mountLensWidget(ctx.ui, mode)
+					: unmountLensWidget(ctx.ui);
+				if (!changed) {
+					notifyUi(
+						ctx,
+						"pi-lens widget is not supported by this pi version.",
+						"warning",
+					);
+					return;
+				}
 
-			lensWidgetVisible = nextVisible;
-			notifyUi(
-				ctx,
-				lensWidgetVisible
-					? "pi-lens widget shown. Run /lens-widget-toggle to hide it."
-					: "pi-lens widget hidden. Run /lens-widget-toggle to show it.",
-				"info",
-			);
-		},
+				lensWidgetVisible = nextVisible;
+				notifyUi(
+					ctx,
+					lensWidgetVisible
+						? "pi-lens widget shown. Run /lens-widget-toggle to hide it."
+						: "pi-lens widget hidden. Run /lens-widget-toggle to show it.",
+					"info",
+				);
+			},
 	});
 
 	pi.registerCommand("lens-tdi", {

@@ -665,7 +665,7 @@ export interface HtmlScriptCollectionResult {
 function computeLineStartsUtf16(content: string): number[] {
 	const starts: number[] = [0];
 	for (let i = 0; i < content.length; i++) {
-		if (content.charCodeAt(i) === 0x0a) starts.push(i + 1);
+		if (content.charCodeAt(i) === 0x0a) starts.push(i + 1); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	return starts;
 }

@@ -429,7 +429,7 @@ function readableSlugOfSpelling(normalized: string): string {
 		.replace(/\/+/g, "-") // separators → dashes
 		.replace(/[^A-Za-z0-9-]/g, "") // strip anything else
 		.replace(/^-+/, "") // trim leading dashes
-		.replace(/-+$/, ""); // trim trailing dashes
+		.replace(/-+$/, ""); // trim trailing dashes NOSONAR S8786: one path segment, at most quadratic at its size bound (#6253)
 }
 
 /**
@@ -1043,7 +1043,7 @@ function stripTrailingSpaces(value: string): string {
 	// Good-enough gitignore whitespace handling: unescaped trailing spaces are ignored.
 	let end = value.length;
 	while (end > 0 && value[end - 1] === " " && value[end - 2] !== "\\") end -= 1;
-	return value.slice(0, end).replace(/\\ /g, " ");
+	return value.slice(0, end).replaceAll("\\ ", " ");
 }
 
 function parseGitignoreContent(
@@ -1947,8 +1947,8 @@ function globToRegExp(glob: string): RegExp {
 	const escaped = glob
 		.replace(/\*+/g, "*")
 		.replace(/[.+^${}()|[\]\\]/g, "\\$&")
-		.replace(/\*/g, ".*")
-		.replace(/\?/g, ".");
+		.replaceAll("*", ".*")
+		.replaceAll("?", ".");
 	return new RegExp(`^${escaped}$`, "i");
 }
 

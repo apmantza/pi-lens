@@ -555,7 +555,13 @@ export function admitBlockerReplay(
 			shown: "deliver",
 			commit: { surface: args.surface, file, key: undefined },
 		};
-	const key = args.blockers.map(replayIdentity).sort().join("\n");
+	// UTF-16 code-unit order, the default sort's: a locale compare ties strings
+	// that differ, and a tie keeps input order, which would split one set into
+	// two keys.
+	const key = args.blockers
+		.map(replayIdentity)
+		.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+		.join("\n");
 	if (deliveredUnconfirmedReplay.get(file)?.[args.surface] === key) {
 		incrementDegradationCount({
 			kind: "blocker-replay-suppressed",

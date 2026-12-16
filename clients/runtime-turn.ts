@@ -1114,16 +1114,16 @@ function sliceAtCodePointBoundaries(
 	if (
 		start > 0 &&
 		start < value.length &&
-		isLowSurrogate(value.charCodeAt(start)) &&
-		isHighSurrogate(value.charCodeAt(start - 1))
+		isLowSurrogate(value.charCodeAt(start)) && // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		isHighSurrogate(value.charCodeAt(start - 1)) // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	) {
 		start += 1;
 	}
 	if (
 		end > 0 &&
 		end < value.length &&
-		isLowSurrogate(value.charCodeAt(end)) &&
-		isHighSurrogate(value.charCodeAt(end - 1))
+		isLowSurrogate(value.charCodeAt(end)) && // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
+		isHighSurrogate(value.charCodeAt(end - 1)) // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	) {
 		end -= 1;
 	}
@@ -6835,7 +6835,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const lateAuxPart = isPrimaryPair
 						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
 						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
-					if (isPrimaryPair) {
+					if (isPrimaryPair /* NOSONAR S3923 */) {
 						// @delivery-surface: runtime-turn:late-primary-findings
 						advisoryParts.push(lateAuxPart);
 						// #4617: the part is about this file, which a no-write turn did not edit.

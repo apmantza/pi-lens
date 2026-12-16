@@ -28,8 +28,14 @@
  * both directions): 1000 ms per row sits three orders of magnitude above the
  * fixed cost and 3.7x below the cheapest regressed row.
  */
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { extractGrepSearchReadsFromOutput } from "../../clients/bash-file-access.js";
+import { degradeDemotedFindingBody } from "../../clients/demoted-finding-render.js";
 import { TestRunnerClient } from "../../clients/test-runner-client.js";
+import { removeTempDirSync } from "./test-utils.js";
 
 const BUDGET_MS = 1000;
 
@@ -192,5 +198,152 @@ describe("text-runner location regex budget (#3871)", () => {
 				location: "tests/widget.py:12",
 			},
 		]);
+	});
+});
+
+describe("SonarCloud S8786 rows (#6253)", () => {
+	// Recurrence: #3871 r3 fixed the same shape (a quantifier pair that overlaps
+	// on a blank or digit run) in sibling parsers; SonarCloud typescript:S8786
+	// found these. Every row's answer is checked beside its time.
+	const parseMix = (client: any, output: string) =>
+		client.parseMixTestOutput(
+			output,
+			"",
+			1,
+			"/repo/test/foo_test.exs",
+			"mix",
+			"/repo",
+			"/repo",
+			"/repo",
+		);
+
+	it("keeps a mix failure row followed by a long blank run linear", () => {
+		// `\s+(.+?)\s*\(` overlapped three ways: 2000 blanks took about 1.5 s, 3000 about 5 s.
+		expectWithinBudget([
+			{
+				name: "mix N) then 3000 blanks",
+				parse: (client) =>
+					parseMix(client, "  1) " + " ".repeat(3000) + "\n1 test, 1 failure"),
+				location: undefined,
+			},
+			{
+				name: "mix row still parses with a one-blank gap",
+				parse: (client) =>
+					parseMix(client, "  1) test a (FooTest)\n1 test, 1 failure"),
+				location: "FooTest",
+			},
+		]);
+	});
+
+	it("keeps digit and carriage-return runs in runner output linear", () => {
+		const digits = "1".repeat(100_000);
+		const returns = "\r".repeat(100_000);
+		expectWithinBudget([
+			{
+				name: "mix summary search over a digit run",
+				parse: (client) => parseMix(client, digits + "!"),
+				location: undefined,
+			},
+			{
+				name: "dotnet duration over a digit run",
+				parse: (client) => ({
+					failures: [
+						{
+							location: String(
+								client.parseDotnetDuration(
+									"Failed: 0, Passed: 1, Skipped: 0, Total: 1, Duration: " +
+										digits +
+										"!",
+								),
+							),
+						},
+					],
+				}),
+				location: "undefined",
+			},
+			{
+				name: "generic FAILED scan over a carriage-return run",
+				parse: (client) =>
+					client.parseGenericRunnerOutput(
+						returns +
+							"x\nFAILED tests/widget.py::test_a\n1 tests completed, 1 failed",
+						"",
+						1,
+						"/repo/tests/widget.py",
+						"generic",
+						"/repo",
+						"/repo",
+						"/repo",
+					),
+				location: undefined,
+			},
+		]);
+	});
+
+	it("keeps the banner rewrite and the sed-quit scan linear and unchanged", () => {
+		// Banner: two adjacent blank quantifiers around an optional emoji took
+		// about 6 s on 3200 blanks. Sed: `(^|[;\n])\s*(\d+|\$)?\s*q` took about 8 s
+		// on 3200 newlines.
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-sed-budget-"));
+		const file = path.join(tmp, "a.ts");
+		fs.writeFileSync(
+			file,
+			Array.from({ length: 40 }, (_, i) => "line" + (i + 1)).join("\n"),
+		);
+		const truncating = (script: string) =>
+			extractGrepSearchReadsFromOutput(
+				"grep -n -C2 foo " + file + " | sed '" + script + "'",
+				tmp,
+				"9:foo",
+			);
+		const contextBefore = (script: string) =>
+			String(truncating(script)[0]?.contextBefore);
+		expectWithinBudget([
+			{
+				name: "banner over 3000 blanks",
+				parse: () => ({
+					failures: [
+						{
+							location: degradeDemotedFindingBody(
+								" ".repeat(3000) + "x\n  L1: msg",
+							).body.length.toString(),
+						},
+					],
+				}),
+				location: String(3000 + "x\n  L1: msg".length),
+			},
+			{
+				name: "banner with spaced emoji still rewrites",
+				parse: () => ({
+					failures: [
+						{
+							location: degradeDemotedFindingBody(
+								"  \u{1F534}   STOP \u2014 2 issue(s) must be fixed:\n  L1: msg",
+							).body.split("\n")[0],
+						},
+					],
+				}),
+				location:
+					"2 issue(s) were flagged before this file changed; the coordinates below may no longer exist:",
+			},
+			{
+				name: "sed script of 3000 newlines, no quit",
+				parse: () => ({
+					failures: [{ location: contextBefore("\n".repeat(3000)) }],
+				}),
+				location: "2",
+			},
+			{
+				name: "sed script `1,3p;q` quits",
+				parse: () => ({ failures: [{ location: contextBefore("1,3p;q") }] }),
+				location: "0",
+			},
+			{
+				name: "sed script `\\n $ q` quits",
+				parse: () => ({ failures: [{ location: contextBefore("\n $ q") }] }),
+				location: "0",
+			},
+		]);
+		removeTempDirSync(tmp);
 	});
 });

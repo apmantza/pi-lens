@@ -1001,7 +1001,7 @@ function parseImportMatch(match: any): ImportRef[] {
 		}
 		if (capture.name !== "importSource") continue;
 		const raw = String(capture.node.text ?? "").trim();
-		const source = raw.replace(/^["'`]+|["'`]+$/g, "");
+		const source = raw.replace(/^["'`]+|["'`]+$/g, ""); // NOSONAR S8786: one import specifier, at most quadratic at its size bound (#6253)
 		if (!source) continue;
 		imports.push({ source, line: capture.node.startPosition.row + 1 });
 	}

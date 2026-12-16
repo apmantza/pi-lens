@@ -2386,6 +2386,9 @@ function persistObservability(
 	};
 }
 
+// The default `workerState` of both persist loggers, which only read it (S7737).
+const NO_PERSIST_WORKER = { started: false, completed: false };
+
 function logPersistSuccess(
 	key: string,
 	pending: PendingPersist,
@@ -2401,7 +2404,7 @@ function logPersistSuccess(
 		started: boolean;
 		completed: boolean;
 		fallback?: boolean;
-	} = { started: false, completed: false },
+	} = NO_PERSIST_WORKER,
 ): void {
 	logLatency({
 		type: "phase",
@@ -2433,7 +2436,7 @@ function writePendingOnMainThread(
 		started: boolean;
 		completed: boolean;
 		fallbackReason?: string;
-	} = { started: false, completed: false },
+	} = NO_PERSIST_WORKER,
 ): void {
 	const persistStarted = performance.now();
 	const serializeStarted = performance.now();

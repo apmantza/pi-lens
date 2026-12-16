@@ -255,7 +255,7 @@ function extractDebugAst(raw: string): string | undefined {
 function lineStartOffsets(source: string): number[] {
 	const offsets = [0];
 	for (let index = 0; index < source.length; index++) {
-		if (source.charCodeAt(index) === 10) offsets.push(index + 1);
+		if (source.charCodeAt(index) === 10) offsets.push(index + 1); // NOSONAR S7758: UTF-16 code units are intended, or a per-unit hot loop (#6253)
 	}
 	return offsets;
 }

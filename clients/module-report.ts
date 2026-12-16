@@ -1607,7 +1607,7 @@ const cppCallbackRules: CallbackLanguageRules = {
 function lastCalleeSegment(text: string | undefined): string {
 	const m = String(text ?? "")
 		.trim()
-		.match(/([A-Za-z_$][\w$]*)\s*$/);
+		.match(/([A-Za-z_$][\w$]*)\s*$/); // NOSONAR S8786: one source line, no super-linear input found at 10k chars (#6253)
 	return m ? m[1] : "";
 }
 

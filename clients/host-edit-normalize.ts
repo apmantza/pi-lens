@@ -53,13 +53,13 @@ export const HOST_SPECIAL_SPACES = [
 export const HOST_BOM_CODE_POINT = 0xfeff;
 
 const charClass = (codePoints: number[]): RegExp =>
-	new RegExp(`[${String.fromCharCode(...codePoints)}]`, "g");
+	new RegExp(`[${String.fromCodePoint(...codePoints)}]`, "g");
 
 const SMART_SINGLE_QUOTES_RE = charClass(HOST_SMART_SINGLE_QUOTES);
 const SMART_DOUBLE_QUOTES_RE = charClass(HOST_SMART_DOUBLE_QUOTES);
 const UNICODE_DASHES_RE = charClass(HOST_UNICODE_DASHES);
 const SPECIAL_SPACES_RE = charClass(HOST_SPECIAL_SPACES);
-const BOM = String.fromCharCode(HOST_BOM_CODE_POINT);
+const BOM = String.fromCodePoint(HOST_BOM_CODE_POINT);
 
 // --- verbatim host port: normalizeToLF (edit-diff.js) -------------------------
 
@@ -82,7 +82,7 @@ export function lineEndingAtLine(
 
 /** Collapse CRLF and lone-CR line endings to LF. */
 export function normalizeToLF(text: string): string {
-	return text.replace(/\r\n/g, "\n").replace(/\r/g, "\n");
+	return text.replaceAll("\r\n", "\n").replaceAll("\r", "\n");
 }
 
 /** Restore LF text back to the given ending (no-op for LF). pi-lens-owned. */
@@ -90,7 +90,7 @@ export function restoreLineEndings(
 	text: string,
 	ending: "\r\n" | "\n",
 ): string {
-	return ending === "\r\n" ? text.replace(/\n/g, "\r\n") : text;
+	return ending === "\r\n" ? text.replaceAll("\n", "\r\n") : text;
 }
 
 /**

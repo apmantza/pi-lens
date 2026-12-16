@@ -86,7 +86,7 @@ const MARKDOWNLINT_FIXABLE_RULES = new Set<string>([
 // on every run (fixture markdownlint/real, clean run). `[]` is a report that
 // holds nothing for this file.
 const MARKDOWNLINT_FINDING =
-	/^(.*?):(\d+)(?::(\d+))?\s+(?:error|warning)?\s*([A-Za-z][\w-]*(?:\/[\w-]+)*)\s+(.+)$/;
+	/^(.*?):(\d+)(?::(\d+))?\s+(?:error|warning)?\s*([A-Za-z][\w-]*(?:\/[\w-]+)*)\s+(.+)$/; // NOSONAR S8786: one line of tool output, no super-linear input found at 10k chars (#6253)
 
 function parseMarkdownlintOutput(
 	raw: string,
