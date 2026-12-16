@@ -1,6 +1,6 @@
 // flake-shape: real-process-spawn — the progress/publish order comes from a real server over stdio; a stub cannot send that sequence
-// flake-shape: elapsed-time-assertion — a clean edit must return before the fixture's 1200 ms check publishes; the bound is the behaviour (no extra wait), and a fake clock cannot time a child's publish
-// flake-shape: raw-timer-wait — the first touch must return before the fixture's 1200 ms check publishes; ordering is by the fixture's own window, asserted as elapsed < window; the one sleep (CR FB) lets the real 1500 ms begin grace pass, which no fake clock can do for a child's progress token
+// flake-shape: elapsed-time-assertion — five bounds, each the behaviour itself (the edit adds no begin-window wait or wait for a late begin; an abort ends the window wait; the tool returns at the check's publish, not the window's end; the window wait never outlives the touch budget, read as two touches under one load) and each at least 2x clear of the warm measurement and of the wait it pins; spawn and import sit before every clock, and a fake clock cannot time a child's publish
+// flake-shape: raw-timer-wait — the sleeps order the test against the fixture's own windows (the real 1500 ms begin grace, the publish times), which no fake clock can do for a child's progress token
 /**
  * #6094: a primary server's error that arrives after the clean verdict
  * reaches nobody.
@@ -26,12 +26,24 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+	vi,
+} from "vitest";
 import { CacheManager } from "../../../clients/cache-manager.js";
 import {
 	absorbLatePrimaryBlockers,
 	recordLatePrimaryBlockers,
 } from "../../../clients/deferred-runner-blockers.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import {
 	evaluateGitGuard,
@@ -74,6 +86,14 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 	let tmp: string;
 	let service: LSPService;
 	const procs: LSPProcess[] = [];
+	// Recurrence (#6174 r14, R14-F2): the first dynamic import of the tool sat
+	// inside the timed region of the WIN cells, so a loaded runner spent the
+	// bound on module loading. It is imported once, before any clock starts.
+	let createLspDiagnosticsTool: typeof import("../../../tools/lsp-diagnostics.js").createLspDiagnosticsTool;
+	beforeAll(async () => {
+		({ createLspDiagnosticsTool } =
+			await import("../../../tools/lsp-diagnostics.js"));
+	});
 
 	beforeEach(() => {
 		_setServersForFileForTests(getServersForFileWithConfig);
@@ -131,6 +151,17 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 	};
 
 	/**
+	 * Spawn and initialize the server before a clock starts (#6174 r14,
+	 * R14-F2). Acquiring the client opens no document, so no check cycle
+	 * begins: the timed touch that follows is the first to send bytes, as
+	 * before, and the child's start-up (a node process under whatever load
+	 * the runner has) is not part of any bound.
+	 */
+	async function spawnServerBeforeTiming(filePath: string) {
+		expect(await service.getClientForFile(filePath)).toBeDefined();
+	}
+
+	/**
 	 * Warm the spawn: touch until the first check's publish lands, so no
 	 * earlier cycle's progress or publish overlaps the check under test.
 	 */
@@ -149,17 +180,16 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 
 	it("reads not-finished while the check runs, then returns the late error on the next request (#6094)", async () => {
 		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
-		const started = Date.now();
+		await spawnServerBeforeTiming(filePath);
 		const first = await touch(filePath, DIRTY);
-		const elapsed = Date.now() - started;
 		// The verdict never reads clean while the check runs…
 		expect(first?.inconclusive).toBe(true);
 		expect(first?.inconclusiveReason).toBe("server-progress");
 		expect(first?.inconclusiveServerIds).toEqual(["rust"]);
+		// …and it costs no extra wait: a touch that waited for the check would
+		// carry its error. No wall bound (#6174 r14): the empty answer is the
+		// event that the touch returned before the 1200 ms publish.
 		expect(first?.diags ?? []).toEqual([]);
-		// …and it costs no extra wait: the touch returned at the pull answer,
-		// well before the 1200 ms check published.
-		expect(elapsed).toBeLessThan(1000);
 
 		// Next request: once the check publishes and progress ends, a re-touch
 		// of the unchanged bytes returns the error.
@@ -186,7 +216,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			FAKE_LSP_PROGRESS_DIRTY: "1",
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "5000",
 		});
-		const started = Date.now();
+		await spawnServerBeforeTiming(filePath);
 		const first = await touch(filePath, DIRTY);
 		const firstReturned = Date.now();
 		expect(first?.inconclusiveReason).toBe("server-progress");
@@ -197,8 +227,8 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			setTimeout(r, Math.max(0, 1600 - (Date.now() - firstReturned))),
 		);
 		const later = await touch(filePath, DIRTY);
-		// Still before the 5 s publish.
-		expect(Date.now() - started).toBeLessThan(4500);
+		// Still before the 5 s publish: a read after it would carry the error,
+		// so the empty answer below is the event, not a wall bound.
 		expect(later?.inconclusive).toBe(true);
 		expect(later?.inconclusiveReason).toBe("server-progress");
 		expect(later?.inconclusiveServerIds).toEqual(["rust"]);
@@ -207,12 +237,16 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 
 	it("a clean check costs no extra wait on the edit (#6094)", async () => {
 		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "0" });
+		await spawnServerBeforeTiming(filePath);
 		const started = Date.now();
 		const first = await touch(filePath, CLEAN);
 		const elapsed = Date.now() - started;
-		// Not finished, but fast: the edit did not wait out the 1200 ms check.
+		// Not finished, but fast: the edit did not wait out the 1500 ms begin
+		// window. Warm, it returns in ~300 ms (measured, 1 core + 8 burners);
+		// the wait this pins would take the whole window, so 700 ms keeps
+		// more than 2x on both sides.
 		expect(first?.inconclusive).toBe(true);
-		expect(elapsed).toBeLessThan(1000);
+		expect(elapsed).toBeLessThan(700);
 
 		// Once the check ends empty, the file reads confirmed clean.
 		const deadline = Date.now() + 10_000;
@@ -230,14 +264,14 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 	it("a warm save whose progress begins after the pull never reads clean (#6094 r3)", async () => {
 		const filePath = register({
 			FAKE_LSP_PROGRESS_DIRTY: "1",
-			FAKE_LSP_PROGRESS_BEGIN_MS: "700",
+			FAKE_LSP_PROGRESS_BEGIN_MS: "1400",
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "400",
 		});
 		// Warm the spawn: poll until the first check's publish lands.
 		await warmUntilCheckPublished(filePath);
 		// The warm dirty save: the pull answers empty before progress begins
-		// (700 ms later), so the verdict must not read clean — and must not
-		// wait for the begin either.
+		// (1400 ms later), so the verdict must not read clean — and must not
+		// wait for the begin either (warm ~300 ms, a wait for the begin 1400).
 		const started = Date.now();
 		const first = await touch(filePath, DIRTY);
 		const elapsed = Date.now() - started;
@@ -269,7 +303,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		fs.writeFileSync(filePath, DIRTY);
 		const controller = new AbortController();
 		setAmbientAbortSignal(controller.signal);
-		const abortTimer = setTimeout(() => controller.abort(), 250);
+		const abortTimer = setTimeout(() => controller.abort(), 150);
 		const started = Date.now();
 		let result: Awaited<ReturnType<typeof touch>> | undefined;
 		try {
@@ -286,9 +320,10 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		}
 		const elapsed = Date.now() - started;
 		expect(result).toBeDefined();
-		// The window remainder is up to the 1500 ms grace; the abort at ~250 ms
-		// must end the touch well before it expires.
-		expect(elapsed).toBeLessThan(1100);
+		// The window remainder is up to the 1500 ms grace; the abort at ~150 ms
+		// must end the touch well before it expires (measured ~280 ms warm; an
+		// ignored abort runs the window out, so 700 ms keeps 2x on both sides).
+		expect(elapsed).toBeLessThan(700);
 	}, 30_000);
 
 	it("a server that never sends progress keeps its measured clean (#6094 inverse)", async () => {
@@ -400,8 +435,6 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 
 	/** The real `lsp_diagnostics` handler on this describe's service. */
 	async function runDiagnosticsTool(filePath: string) {
-		const { createLspDiagnosticsTool } =
-			await import("../../../tools/lsp-diagnostics.js");
 		const result = (await createLspDiagnosticsTool(
 			undefined,
 			undefined,
@@ -418,10 +451,18 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 
 	// Recurrence (#6174 r13, R13-WIN): the begin-window wait slept blind
 	// after the merge had already read the cache, so a check that published
-	// inside the 1500 ms window (fixture: 1200 ms) was dropped and the tool
-	// printed "Primary LSP (rust): confirmed clean." with the error stored.
+	// inside the 1500 ms window was dropped and the tool printed "Primary LSP
+	// (rust): confirmed clean." with the error stored. The fixture publishes at
+	// 600 ms, not the verifier's 1200 ms (#6174 r14, R14-F2): at 1200 ms a
+	// loaded runner pushed the publish past the window and the tool rightly
+	// read "check timed out", a margin red and not a verdict. Any publish
+	// before the window ends reproduces the old drop.
 	it("lsp_diagnostics returns a check error published inside the begin window, never confirmed clean (#6094 r13 WIN)", async () => {
-		const filePath = register({ FAKE_LSP_PROGRESS_DIRTY: "1" });
+		const filePath = register({
+			FAKE_LSP_PROGRESS_DIRTY: "1",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "600",
+		});
+		await spawnServerBeforeTiming(filePath);
 		fs.writeFileSync(filePath, DIRTY);
 		const text = await runDiagnosticsTool(filePath);
 		expect(text).not.toContain("confirmed clean");
@@ -430,22 +471,24 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 
 	// The begin-window wait ends on the first stored finding, not at the
 	// window's end (state table P2; the r13 brief's "one wait primitive"):
-	// a check that publishes 300 ms after the change is the answer at
-	// ~450 ms (150 ms quiet window), while a wait that ran out the 1500 ms
+	// a check that publishes 100 ms after the change is the answer at
+	// ~250 ms (150 ms quiet window), while a wait that ran out the 1500 ms
 	// window would return past it. Placement alone (wait before the merge)
-	// keeps the answer right; only this bound pins the early end.
+	// keeps the answer right; only this bound pins the early end. Spawn and
+	// the tool import sit before the clock; measured warm ~330 ms at 1 core
+	// plus 8 burners, so 750 ms keeps 2x on both sides of the 1500 ms window.
 	it("lsp_diagnostics returns at the check's publish, not at the end of the begin window (#6094 r13 WIN early)", async () => {
 		const filePath = register({
 			FAKE_LSP_PROGRESS_DIRTY: "1",
-			FAKE_LSP_PROGRESS_PUBLISH_MS: "300",
+			FAKE_LSP_PROGRESS_PUBLISH_MS: "100",
 		});
+		await spawnServerBeforeTiming(filePath);
 		fs.writeFileSync(filePath, DIRTY);
 		const started = Date.now();
 		const text = await runDiagnosticsTool(filePath);
 		const elapsed = Date.now() - started;
 		expect(text).toContain("FAKE6094");
-		// The window alone is 1500 ms after the change, spawn on top.
-		expect(elapsed).toBeLessThan(1300);
+		expect(elapsed).toBeLessThan(750);
 	}, 30_000);
 
 	// The inverse cell (state table P2e): an EMPTY check published inside
@@ -459,6 +502,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			FAKE_LSP_PROGRESS_DIRTY: "0",
 			FAKE_LSP_PROGRESS_PUBLISH_MS: "600",
 		});
+		await spawnServerBeforeTiming(filePath);
 		fs.writeFileSync(filePath, CLEAN);
 		const text = await runDiagnosticsTool(filePath);
 		expect(text).toContain("Primary LSP (rust): confirmed clean.");
@@ -850,6 +894,41 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(pairs).toHaveLength(1);
 			expect(pairs[0].markedAtMs).toBeGreaterThan(mark);
 		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6174 r14, R14-F4 / CodeRabbit Yj): the absorb's probe catch
+	// recorded nothing, so a commit gate that could not read the server's cache
+	// looked the same as one whose pair had no answer yet; the silent-catch
+	// admission said the failure "is counted there" (the drain), which is false
+	// whenever the drain's own probe succeeds.
+	it("a failed absorb probe keeps the pair and records one degradation per file (#6094 r14 R14-F4)", async () => {
+		const { env, runtime, file } = setupGateEnv("pi-lens-late-primary-probe-");
+		resetDegradationLedger();
+		try {
+			const other = path.join(env.tmpDir, "other.rs");
+			fs.writeFileSync(other, DIRTY);
+			markPendingLatePrimaryCoverage(file, ["rust"], Date.now() - 5000);
+			markPendingLatePrimaryCoverage(other, ["rust"], Date.now() - 5000);
+			readCachedDiagnosticsForServers.mockRejectedValue(
+				new Error("pipe closed"),
+			);
+			// Three commit attempts: the same failing files are one event each.
+			for (let attempt = 0; attempt < 3; attempt += 1)
+				await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(2);
+			const group = getDegradationSummary().find(
+				(g) => g.kind === "late-primary-probe-failed",
+			);
+			expect(group?.count).toBe(2);
+			expect(group?.latestReasons.map((r) => r.subject).sort()).toEqual([
+				"absorb:main.rs",
+				"absorb:other.rs",
+			]);
+			expect(group?.latestReasons[0]?.reason).toContain("pipe closed");
+		} finally {
+			resetDegradationLedger();
 			env.cleanup();
 		}
 	});

@@ -317,14 +317,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		identities: "e9f923841e24738f",
 		reason: PRE_RULE,
 	}, // :119, :132, :144, :172, :183
+	// The commit-gate absorb's probe catch records `late-primary-probe-failed`
+	// (#6174 r14), so it is not a silent handler and the admission is master's.
 	"clients/deferred-runner-blockers.ts": {
-		// 1 -> 2 (#6094): the commit-gate absorb's probe catch joins
-		// readBytes' catch; a failed probe answers nothing yet and the
-		// pair stays pending for turn end, so it is counted there.
-		silent: 2,
-		identities: "c461a643407e84b4",
+		silent: 1,
+		identities: "cf08efebeaedf178",
 		reason: PRE_RULE,
-	}, // :380, :436
+	}, // :716
 	"clients/degradation-ledger.ts": {
 		silent: 4,
 		identities: "2ca4fdb81f73c17e",

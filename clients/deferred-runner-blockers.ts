@@ -38,12 +38,14 @@ import {
 	type FindingPathFreshness,
 } from "./advisory-provenance.js";
 import { hashContentBytes } from "./content-stamp.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
 import {
 	isRunnerRecheckQueued,
 	peekSettledRunnerFindings,
 	type PendingRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
@@ -631,7 +633,20 @@ export async function absorbLatePrimaryBlockers(
 				filePath,
 				new Set(filePairs.map((p) => p.serverId)),
 			);
-		} catch {
+		} catch (error) {
+			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
+			// nothing), and the failure is recorded once per file and session,
+			// not per commit attempt. Without the row, a commit gate that could
+			// not read the server read the same as a pair with no answer yet,
+			// and the drain's own `probeFailed` count only sees the drain's
+			// probe, which may succeed.
+			recordDegradationOnce({
+				kind: "late-primary-probe-failed",
+				subject: `absorb:${toRunnerDisplayPath(cwd, filePath)}`,
+				reason: `the commit-gate absorb could not read the primary's cached diagnostics: ${
+					error instanceof Error ? error.message : String(error)
+				}`,
+			});
 			continue;
 		}
 		// CR ETUqz (shape 22): a session reset mid-probe retired the scope we

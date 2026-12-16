@@ -1015,6 +1015,14 @@ export type DegradationKind =
 	 * Counted; subject is `late-auxiliary:<serverId>`, a small fixed set.
 	 */
 	| "late-auxiliary-held-dropped"
+	/**
+	 * `late-primary-probe-failed`: #6174 r14: the commit-gate absorb could not read a late primary pair's
+	 * cached diagnostics (the probe rejected). The pair stays pending for turn
+	 * end, so nothing is lost, but without this row a gate that could not read
+	 * the server and a pair with no answer yet looked alike. Once per file per
+	 * session (`recordDegradationOnce`); subject is `absorb:<display path>`.
+	 */
+	| "late-primary-probe-failed"
 	| "lens-diagnostics-analysis-root-rejected"
 	/** `log-sink-option-conflict`: Cross-graph rotation options disagreed; the first writer retained ownership. */
 	| "log-sink-option-conflict"
