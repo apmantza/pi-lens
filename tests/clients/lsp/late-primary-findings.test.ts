@@ -443,6 +443,42 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(withWait.result?.inconclusiveReason).toBe("server-progress");
 	}, 30_000);
 
+	// Recurrence (#6257): the begin-window wait resolved on its timer alone, and
+	// a timer can fire a millisecond before `Date.now()` reaches the deadline
+	// (5 of 167 waits under 8 burners). The verdict read right after asks
+	// `Date.now() - changedAtMs < 1500`, so the empty answer of a clean rust
+	// file read unsettled and the tool printed "Primary LSP: check timed out"
+	// (master run 49753512287). The real client's wait runs; only the two clocks
+	// are doubles: the timer fires on the fake queue, `Date.now()` is a value
+	// this cell moves, so "the timer fired a millisecond early" is stated.
+	it("the begin-window wait stays pending when its timer fires a millisecond before the deadline (#6257)", async () => {
+		const filePath = register({});
+		const served = await service.getClientForFile(filePath);
+		expect(served).toBeDefined();
+		const client = served!.client;
+		let now = 1_000_000;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+		try {
+			let ended = false;
+			const wait = client.waitForStoredFindings?.(filePath, now + 1_500);
+			void wait?.then(() => {
+				ended = true;
+			});
+
+			now += 1_499;
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect(ended).toBe(false);
+
+			now += 1;
+			await vi.advanceTimersByTimeAsync(1);
+			expect(ended).toBe(true);
+		} finally {
+			dateNow.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	/** The real `lsp_diagnostics` handler on this describe's service. */
 	async function runDiagnosticsTool(filePath: string) {
 		const result = (await createLspDiagnosticsTool(
