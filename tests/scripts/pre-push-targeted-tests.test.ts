@@ -1287,6 +1287,8 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/kernel-registry-sweep.test.ts",
 			// #6167: walks the production trees for every CR literal outside the owner.
 			"tests/config/line-ending-owner-census.test.ts",
+			// #6206: walks the production trees for every pending pair store write.
+			"tests/config/pending-pair-store-write-census.test.ts",
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",
