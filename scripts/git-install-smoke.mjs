@@ -15,6 +15,10 @@
  * and #6187 shipped. Nothing here is soft. An install that ran every script
  * can still leave nothing pi loads (pnpm 12 skips the root `prepare` under
  * `--prod` and exits 0), so the last outcome is pi itself loading the clone.
+ * Git installs are supported on npm, Bun and pnpm 10 and 11 (#6210); pnpm 12
+ * is the one cell that runs with `--missing-build accept`, where an unbuilt
+ * clone passes only if pi refuses it with the extension entry's one clear
+ * message (`MISSING_BUILD_MESSAGE`), never by loading nothing.
  *
  * WHAT IT DOES
  * Clones `--repo` into `--work`, checks out `--ref`, runs pi's own install
@@ -38,10 +42,12 @@
  *                    dist/
  *   pi-loads         `scripts/rpc-load-check.mjs <pi> --extension <clone>`
  *                    exits 0: pi registers pi-lens's commands and survives
- *                    start, warm-up and a first turn
+ *                    start, warm-up and a first turn. With `--missing-build
+ *                    accept` and no build, the same run must instead exit
+ *                    non-zero with pi's `Failed to load extension: <message>`
  *
  * USAGE
- *   node scripts/git-install-smoke.mjs --pm npm|bun|pnpm --repo <dir> --ref <sha> --work <empty dir> --pi <pi bin>
+ *   node scripts/git-install-smoke.mjs --pm npm|bun|pnpm --repo <dir> --ref <sha> --work <empty dir> --pi <pi bin> [--pm-version <version>] [--missing-build accept]
  * Exit 0 = every outcome passed; 1 = at least one failed; 2 = usage error.
  */
 
@@ -49,6 +55,7 @@ import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { MISSING_BUILD_MESSAGE } from "../extension-build-guard.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 
@@ -70,6 +77,12 @@ export const GIT_INSTALL_ARGS = {
 		"--config.strict-dep-builds=false",
 	],
 };
+
+/**
+ * The pnpm 12 the `--missing-build accept` cell runs (#6210). The workflow's
+ * `git-install-pnpm12` job pins the same version; a test compares the two.
+ */
+export const PNPM_12_PIN = "12.29.0";
 
 /** The package manager's own report of the scripts it blocked (npm has none). */
 export const BLOCKED_REPORT_ARGS = {
@@ -123,10 +136,16 @@ export function reportsNoBlockedScripts(pm, output) {
 			"WARN This project is configured to use npm"
 				? lines.slice(1)
 				: lines;
+		// pnpm 12 prints `Cannot identify as no node_modules found` where pnpm
+		// 11 prints `None`, whenever the install blocked nothing (12.29.0: the
+		// same clone with `@ast-grep/cli` left out of `allowBuilds` lists it
+		// instead, #6210). That one line is the clean form; the ast-grep binary
+		// outcome stays the witness that the approved postinstall ran.
 		return (
 			report.length === 2 &&
 			report[0] === "Automatically ignored builds during installation:" &&
-			report[1] === "None"
+			(report[1] === "None" ||
+				report[1] === "Cannot identify as no node_modules found")
 		);
 	}
 	return false;
@@ -138,9 +157,24 @@ export function reportsNoBlockedScripts(pm, output) {
  */
 export function judge(pm, facts) {
 	const out = [];
+	const accept = facts?.acceptMissingBuild === true;
 	const reached = (step) => facts?.[step] !== undefined;
 	const notReached = (name, step) =>
 		outcome(name, false, `not reached: ${step} did not run`);
+
+	// Present only when the run installed its own package manager (`pmVersion`).
+	const pmi = facts?.pmInstall;
+	if (pmi !== undefined) {
+		out.push(
+			pmi.error || pmi.status !== 0
+				? outcome(
+						"pm-install",
+						false,
+						`npm install ${pm} failed: ${failed(pmi)}`,
+					)
+				: outcome("pm-install", true, "installed"),
+		);
+	}
 
 	const co = facts?.checkout;
 	if (!co) {
@@ -247,12 +281,19 @@ export function judge(pm, facts) {
 		);
 	} else if (entries.some((e) => e?.present !== true)) {
 		const missing = entries.filter((e) => e?.present !== true);
+		const names = missing.map((e) => e?.rel).join(", ");
 		out.push(
-			outcome(
-				"extension-entry",
-				false,
-				`${missing.map((e) => e?.rel).join(", ")} not built: the root prepare did not run or did not finish`,
-			),
+			accept
+				? outcome(
+						"extension-entry",
+						true,
+						`${names} not built (accepted for this cell); pi-loads must show the message`,
+					)
+				: outcome(
+						"extension-entry",
+						false,
+						`${names} not built: the root prepare did not run or did not finish`,
+					),
 		);
 	} else {
 		out.push(
@@ -265,6 +306,37 @@ export function judge(pm, facts) {
 		out.push(notReached("pi-loads", "the pi load check"));
 	} else if (typeof load.skipped === "string") {
 		out.push(outcome("pi-loads", false, `not run: ${load.skipped}`));
+	} else if (accept && entries?.some((e) => e?.present !== true)) {
+		// The one accepted end of an unbuilt clone: pi refuses it, in its own
+		// load-error words, with the entry's message. Anything else (pi loading
+		// nothing and exiting 0, or failing for another reason) is not it.
+		const refusal = `Failed to load extension: ${MISSING_BUILD_MESSAGE}`;
+		const shown = `${load.stdout ?? ""}${load.stderr ?? ""}`;
+		if (load.error || load.status === 0) {
+			out.push(
+				outcome(
+					"pi-loads",
+					false,
+					`pi did not refuse the unbuilt clone: ${load.error ? failed(load) : "exit 0"}`,
+				),
+			);
+		} else if (!shown.includes(refusal)) {
+			out.push(
+				outcome(
+					"pi-loads",
+					false,
+					`pi failed without the message "${MISSING_BUILD_MESSAGE}": ${tail(load)}`,
+				),
+			);
+		} else {
+			out.push(
+				outcome(
+					"pi-loads",
+					true,
+					"pi refused the unbuilt clone with the message",
+				),
+			);
+		}
 	} else if (load.error || load.status !== 0) {
 		out.push(
 			outcome(
@@ -290,8 +362,17 @@ function defaultRun(command, args, { cwd, env } = {}) {
 }
 
 /** Run the clone, the install and the probes, and return what they showed. */
-export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
-	const facts = {};
+export function collectFacts({
+	pm,
+	pmVersion,
+	repo,
+	ref,
+	work,
+	pi,
+	acceptMissingBuild = false,
+	run = defaultRun,
+}) {
+	const facts = acceptMissingBuild ? { acceptMissingBuild: true } : {};
 	// Absolute first: the install, the report and the binary run with their cwd
 	// inside the clone, where a relative `dir` or `home` would resolve a second
 	// time and repeat the prefix (#6197 review).
@@ -310,6 +391,28 @@ export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
 		PI_LENS_INSTALL_LOG: path.join(home, "install.log"),
 		PILENS_DATA_DIR: path.join(home, ".pilens-data"),
 	};
+	// `pmVersion`: install that version of the package manager under the work
+	// directory with npm, and run it from there. The host's own is whatever it
+	// is (the release-QA pnpm 12 row, #6210); a failed install is the first
+	// fact and stops the run.
+	let pmBin = pm;
+	if (pmVersion !== undefined) {
+		const tools = path.join(root, "pm-tools");
+		facts.pmInstall = run(
+			"npm",
+			[
+				"install",
+				"--no-audit",
+				"--no-fund",
+				"--prefix",
+				tools,
+				`${pm}@${pmVersion}`,
+			],
+			{ env: homeEnv },
+		);
+		if (facts.pmInstall.error || facts.pmInstall.status !== 0) return facts;
+		pmBin = path.join(tools, "node_modules", ".bin", pm);
+	}
 	const clone = run("git", ["clone", repo, dir], { env: homeEnv });
 	if (clone.error || clone.status !== 0) {
 		facts.checkout = { ...clone, step: "git clone" };
@@ -322,9 +425,9 @@ export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
 	facts.checkout = { ...checkout, step: "git checkout" };
 	if (checkout.error || checkout.status !== 0) return facts;
 
-	facts.install = run(pm, GIT_INSTALL_ARGS[pm], { cwd: dir, env: homeEnv });
+	facts.install = run(pmBin, GIT_INSTALL_ARGS[pm], { cwd: dir, env: homeEnv });
 	if (BLOCKED_REPORT_ARGS[pm]) {
-		facts.report = run(pm, BLOCKED_REPORT_ARGS[pm], {
+		facts.report = run(pmBin, BLOCKED_REPORT_ARGS[pm], {
 			cwd: dir,
 			env: homeEnv,
 		});
@@ -361,7 +464,7 @@ export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
 		facts.piLoad = { skipped: "no pi binary was given (--pi)" };
 	} else if (
 		facts.entries.length === 0 ||
-		facts.entries.some((e) => !e.present)
+		(facts.entries.some((e) => !e.present) && !acceptMissingBuild)
 	) {
 		facts.piLoad = { skipped: "the extension entry was not built" };
 	} else {
@@ -395,7 +498,7 @@ export function collectFacts({ pm, repo, ref, work, pi, run = defaultRun }) {
 }
 
 const USAGE =
-	"usage: node scripts/git-install-smoke.mjs --pm npm|bun|pnpm --repo <dir> --ref <sha> --work <empty dir> --pi <pi bin>";
+	"usage: node scripts/git-install-smoke.mjs --pm npm|bun|pnpm --repo <dir> --ref <sha> --work <empty dir> --pi <pi bin> [--pm-version <version>] [--missing-build accept]";
 
 export function main(argv = process.argv.slice(2)) {
 	const args = {};
@@ -412,13 +515,16 @@ export function main(argv = process.argv.slice(2)) {
 		!args.repo ||
 		!args.ref ||
 		!args.work ||
-		!args.pi
+		!args.pi ||
+		(args["missing-build"] !== undefined && args["missing-build"] !== "accept")
 	) {
 		console.error(USAGE);
 		return 2;
 	}
 	const facts = collectFacts({
 		pm: args.pm,
+		pmVersion: args["pm-version"],
+		acceptMissingBuild: args["missing-build"] === "accept",
 		repo: args.repo,
 		ref: args.ref,
 		work: args.work,

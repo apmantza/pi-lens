@@ -310,12 +310,12 @@ function censusPins(
 }
 
 const PINNED_PRINT = [
-	"expect(CENSUS_SITES.length).toBe(74);",
-	"expect(CENSUS_ROWS.length).toBe(81);",
+	"expect(CENSUS_SITES.length).toBe(75);",
+	"expect(CENSUS_ROWS.length).toBe(82);",
 	'expect(stageJobs("A")).toBe(22);',
 	'expect(stageJobs("C")).toBe(12);',
-	'expect(stageJobs("D")).toBe(47);',
-	"expect(CENSUS_SITES.filter((site) => site.ref !== undefined).length).toBe(20);",
+	'expect(stageJobs("D")).toBe(48);',
+	"expect(CENSUS_SITES.filter((site) => site.ref !== undefined).length).toBe(21);",
 	"expect(CENSUS_SITES.filter((site) => site.ref === EPHEMERAL_PULL_REF).length).toBe(14);",
 	'expect(stageRefs("A")).toBe(13);',
 	"expect(EARLY_START_MEMBERS.length).toBe(5);",
@@ -324,7 +324,7 @@ const PINNED_PRINT = [
 // Snapshot identities make a pin failure actionable. Counts alone say that a
 // row moved; these keys say which job added or removed it.
 const PINNED_ROW_KEYS =
-	"action-pins.yml::check::A|cache-prune-plan.yml::plan::A|cache-prune.yml::prune::D|ci-infra-kill-rerun.yml::classify::D|ci-infra-kill-rerun.yml::finalize-rerun::D|ci-verdict-labels.yml::clear-stale-verdict-labels::D|ci.yml::changes::A|ci.yml::ci-gate::A|ci.yml::latency::A|ci.yml::actionlint-markdownlint::A|ci.yml::oxfmt::A|ci.yml::knip::A|ci.yml::changelog-fragment-fastfail::A|ci.yml::tla-shards::A|ci.yml::tla-models::A|ci.yml::lint-and-typecheck::A|ci.yml::changed-tests-shuffled::C|ci.yml::diff-coverage::C|ci.yml::prove-diff::C|ci.yml::test::A|ci.yml::unit-tests::A|ci.yml::unit-tests-windows::A|ci.yml::prod-install-build::A|ci.yml::install-test::A|close-keyword-verification.yml::verify::D|codeql.yml::analyze::D|codeql.yml::upload::D|compat-smoke.yml::compat-smoke::D|compat-smoke.yml::compat-smoke-alert::D|grammar-health.yml::guard::D|grammar-health.yml::swift-crash-watch::D|greetings.yml::greeting::D|install-cells.yml::git-install::D|install-cells.yml::npm-strict::D|install-smoke.yml::scope::C|install-smoke.yml::smoke::A|install-smoke.yml::install-cells::A|install-smoke.yml::pi-load::A|install-smoke.yml::lsp-handshake::C|install-smoke.yml::mise-repro::C|install-smoke.yml::host-range-smoke::A|labels.yml::sync::D|lifecycle-smoke.yml::psscriptanalyzer-classification::D|lifecycle-smoke.yml::availability-lifecycle::D|lifecycle-smoke.yml::gitleaks-scratch-exclusion::D|lint.yml::oxlint-advisory::C|lint.yml::lint-advisory::C|osv-scan.yml::osv-scan::C|parser-smoke.yml::parser-smoke::D|pr-metadata.yml::pr-metadata::A|pr-metadata.yml::pr-body-lint::C|release.yml::prepare::D|release.yml::install-cells::D|release.yml::release::D|release.yml::publish-npm::D|shuffle-census-nightly.yml::census::D|shuffle-census-nightly.yml::confirm-report::D|shuffle-census-nightly.yml::publish-issue::D|stale-open-issues.yml::detect::D|stale.yml::stale::D|strict-install.yml::strict-install-cold-cache::D|strict-install.yml::host-latest-smoke::D|strict-install.yml::host-latest-notify::D|tool-smoke-windows.yml::windows-smoke::D|tool-smoke-windows.yml::windows-smoke-notify::D|tool-smoke.yml::test-history-rollup::D|tool-smoke.yml::test-history-publish::D|tool-smoke.yml::test-history-notify::D|tool-smoke.yml::tool-smoke::D|tool-smoke.yml::sonar-master-gate::D|tool-smoke.yml::tool-smoke-prs::D|tool-smoke.yml::tool-smoke-notify::D|tool-smoke.yml::snapshot-persist-bench::D|tool-smoke.yml::snapshot-persist-notify::D|tla-nightly.yml::tla-shards::C|tla-nightly.yml::report::C|unit-windows-nightly.yml::windows-suite::D|unit-windows-nightly.yml::windows-compare::D|unit-windows-nightly.yml::windows-nightly-notify::D|untriaged-issues.yml::detect::D|windows-repeat-probe.yml::repeat::D".split(
+	"action-pins.yml::check::A|cache-prune-plan.yml::plan::A|cache-prune.yml::prune::D|ci-infra-kill-rerun.yml::classify::D|ci-infra-kill-rerun.yml::finalize-rerun::D|ci-verdict-labels.yml::clear-stale-verdict-labels::D|ci.yml::changes::A|ci.yml::ci-gate::A|ci.yml::latency::A|ci.yml::actionlint-markdownlint::A|ci.yml::oxfmt::A|ci.yml::knip::A|ci.yml::changelog-fragment-fastfail::A|ci.yml::tla-shards::A|ci.yml::tla-models::A|ci.yml::lint-and-typecheck::A|ci.yml::changed-tests-shuffled::C|ci.yml::diff-coverage::C|ci.yml::prove-diff::C|ci.yml::test::A|ci.yml::unit-tests::A|ci.yml::unit-tests-windows::A|ci.yml::prod-install-build::A|ci.yml::install-test::A|close-keyword-verification.yml::verify::D|codeql.yml::analyze::D|codeql.yml::upload::D|compat-smoke.yml::compat-smoke::D|compat-smoke.yml::compat-smoke-alert::D|grammar-health.yml::guard::D|grammar-health.yml::swift-crash-watch::D|greetings.yml::greeting::D|install-cells.yml::git-install::D|install-cells.yml::git-install-pnpm12::D|install-cells.yml::npm-strict::D|install-smoke.yml::scope::C|install-smoke.yml::smoke::A|install-smoke.yml::install-cells::A|install-smoke.yml::pi-load::A|install-smoke.yml::lsp-handshake::C|install-smoke.yml::mise-repro::C|install-smoke.yml::host-range-smoke::A|labels.yml::sync::D|lifecycle-smoke.yml::psscriptanalyzer-classification::D|lifecycle-smoke.yml::availability-lifecycle::D|lifecycle-smoke.yml::gitleaks-scratch-exclusion::D|lint.yml::oxlint-advisory::C|lint.yml::lint-advisory::C|osv-scan.yml::osv-scan::C|parser-smoke.yml::parser-smoke::D|pr-metadata.yml::pr-metadata::A|pr-metadata.yml::pr-body-lint::C|release.yml::prepare::D|release.yml::install-cells::D|release.yml::release::D|release.yml::publish-npm::D|shuffle-census-nightly.yml::census::D|shuffle-census-nightly.yml::confirm-report::D|shuffle-census-nightly.yml::publish-issue::D|stale-open-issues.yml::detect::D|stale.yml::stale::D|strict-install.yml::strict-install-cold-cache::D|strict-install.yml::host-latest-smoke::D|strict-install.yml::host-latest-notify::D|tool-smoke-windows.yml::windows-smoke::D|tool-smoke-windows.yml::windows-smoke-notify::D|tool-smoke.yml::test-history-rollup::D|tool-smoke.yml::test-history-publish::D|tool-smoke.yml::test-history-notify::D|tool-smoke.yml::tool-smoke::D|tool-smoke.yml::sonar-master-gate::D|tool-smoke.yml::tool-smoke-prs::D|tool-smoke.yml::tool-smoke-notify::D|tool-smoke.yml::snapshot-persist-bench::D|tool-smoke.yml::snapshot-persist-notify::D|tla-nightly.yml::tla-shards::C|tla-nightly.yml::report::C|unit-windows-nightly.yml::windows-suite::D|unit-windows-nightly.yml::windows-compare::D|unit-windows-nightly.yml::windows-nightly-notify::D|untriaged-issues.yml::detect::D|windows-repeat-probe.yml::repeat::D".split(
 		"|",
 	);
 const PINNED_NO_CHECKOUT_KEYS = new Set([
@@ -663,6 +663,8 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 		// and `npm-strict` into the reusable install-cells.yml (workflow_call
 		// only, so D) behind one install-smoke caller row (A) and one release.yml
 		// caller row (D), neither with a checkout: 74 sites, 81 rows, A 22, D 47.
+		// #6210 adds install-cells.yml's `git-install-pnpm12` (D, checkout of the
+		// `ref` input, one more explicit ref): 75 sites, 82 rows, D 48, refs 21.
 		// The event-only projection conservatively counts the master-guarded
 		// writer in C; the shard pins github.sha, adding one explicit ref.
 		assertNonEmptyScan(
@@ -670,13 +672,13 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 			CENSUS_SITES.length,
 			71,
 		);
-		pinnedNumber("checkout sites", CENSUS_SITES.length, 74);
+		pinnedNumber("checkout sites", CENSUS_SITES.length, 75);
 		// #5505: prune and label cleanup move A to D, host notification C to D;
 		// the CI gate adds one row and classification and latency now gate in A.
-		pinnedNumber("job rows", CENSUS_ROWS.length, 81);
+		pinnedNumber("job rows", CENSUS_ROWS.length, 82);
 		pinnedNumber("stage A rows", stageJobs("A"), 22);
 		pinnedNumber("stage C rows", stageJobs("C"), 12);
-		pinnedNumber("stage D rows", stageJobs("D"), 47);
+		pinnedNumber("stage D rows", stageJobs("D"), 48);
 		const hostLatest = CENSUS_SITES.filter(
 			(site) =>
 				site.file === "strict-install.yml" &&
@@ -735,7 +737,7 @@ describe("#3941 early-start advisory checkouts pin the captured commit", () => {
 		const totalExplicit = CENSUS_SITES.filter(
 			(site) => site.ref !== undefined,
 		).length;
-		pinnedNumber("explicit refs", totalExplicit, 20);
+		pinnedNumber("explicit refs", totalExplicit, 21);
 	});
 
 	it("keeps every early-start advisory checkout on the captured commit", () => {

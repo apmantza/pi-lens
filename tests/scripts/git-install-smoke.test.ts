@@ -5,12 +5,14 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import yaml from "../../clients/deps/js-yaml.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { MISSING_BUILD_MESSAGE } from "../../extension-build-guard.mjs";
 import {
 	BLOCKED_REPORT_ARGS,
 	collectFacts,
 	GIT_INSTALL_ARGS,
 	judge,
 	main,
+	PNPM_12_PIN,
 	reportsNoBlockedScripts,
 	RPC_LOAD_CHECK,
 } from "../../scripts/git-install-smoke.mjs";
@@ -286,6 +288,18 @@ describe("git-install smoke verdicts (#6189)", () => {
 	});
 });
 
+const PNPM12_CLEAN =
+	"Automatically ignored builds during installation:\n  Cannot identify as no node_modules found\n";
+const UNBUILT = [
+	{ rel: "./dist/index.js", present: false },
+	{ rel: "./extension-build-guard.mjs", present: true },
+];
+const REFUSED = {
+	status: 1,
+	stdout: `FAIL: pi exited during "x" (code 1, signal null)\npi stderr (tail):\nError: Failed to load extension "/w/pi-lens/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\nHint: Start without extensions using "pi -ne".\n`,
+	stderr: "",
+};
+
 describe("git-install smoke collection (#6189)", () => {
 	const dirs: string[] = [];
 	afterEach(() => {
@@ -296,10 +310,18 @@ describe("git-install smoke collection (#6189)", () => {
 	function drive(
 		pm: "npm" | "bun" | "pnpm",
 		over: Record<string, Run> = {},
-		{ relativeWork = false, built = true, pi = "/pi" } = {},
+		{
+			relativeWork = false,
+			built = true,
+			pi = "/pi",
+			accept = false,
+			pmVersion = undefined as string | undefined,
+		} = {},
 	) {
 		const work = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-git-smoke-"));
 		dirs.push(work);
+		// With `pmVersion` the manager runs from the scratch tools directory.
+		const installedPm = path.join(work, "pm-tools", "node_modules", ".bin", pm);
 		const calls: Array<{
 			command: string;
 			args: string[];
@@ -319,7 +341,7 @@ describe("git-install smoke collection (#6189)", () => {
 						? `git ${args[0]}`
 						: command.endsWith("ast-grep")
 							? "ast-grep"
-							: `${command} ${args[0]}`;
+							: `${command === installedPm ? pm : command} ${args[0]}`;
 			if (over[key]) return over[key];
 			if (command === "git" && args[0] === "clone") {
 				const dir = args[2];
@@ -339,7 +361,11 @@ describe("git-install smoke collection (#6189)", () => {
 				);
 				return ok();
 			}
-			if (args[0] === "install" && command === pm && built) {
+			if (
+				args[0] === "install" &&
+				(command === pm || command === installedPm) &&
+				built
+			) {
 				// The root prepare's product: what pi loads from the clone.
 				const dir = opts.cwd ?? "";
 				fs.mkdirSync(path.join(dir, "dist"), { recursive: true });
@@ -361,6 +387,8 @@ describe("git-install smoke collection (#6189)", () => {
 					ref: "abc123",
 					work: relativeWork ? path.relative(process.cwd(), work) : work,
 					pi,
+					pmVersion,
+					acceptMissingBuild: accept,
 					run,
 				}),
 			),
@@ -528,6 +556,76 @@ describe("git-install smoke collection (#6189)", () => {
 		).toBe(false);
 	});
 
+	// Recurrence (#6210): the collector skipped pi for an unbuilt entry, so the
+	// cell could never see the refusal. Accept mode runs pi on the unbuilt clone.
+	it("runs pi on an unbuilt clone only in accept mode", () => {
+		const over = {
+			"rpc-load-check": REFUSED,
+			"pnpm ignored-builds": ok(PNPM12_CLEAN),
+		};
+		const accepted = drive("pnpm", over, { built: false, accept: true });
+		expect(accepted.results.every((r: { ok: boolean }) => r.ok)).toBe(true);
+		expect(accepted.calls.some((c) => c.command === process.execPath)).toBe(
+			true,
+		);
+		const strict = drive("pnpm", over, { built: false });
+		expect(strict.calls.some((c) => c.command === process.execPath)).toBe(
+			false,
+		);
+	});
+
+	// #6210: the release-QA row cannot rely on the host's pnpm. With
+	// `pmVersion` the run installs that version with npm into the scratch work
+	// directory first, then runs the install and its report from there, and a
+	// failed tools install stops everything and is its own failed outcome.
+	it("installs the package manager at pmVersion into the work directory and runs it from there", () => {
+		const { calls, work, results } = drive(
+			"pnpm",
+			{ "pnpm ignored-builds": ok(PNPM12_CLEAN), "rpc-load-check": REFUSED },
+			{ built: false, accept: true, pmVersion: "12.29.0" },
+		);
+		const tools = path.join(work, "pm-tools");
+		const bin = path.join(tools, "node_modules", ".bin", "pnpm");
+		expect(calls[0]).toMatchObject({
+			command: "npm",
+			args: [
+				"install",
+				"--no-audit",
+				"--no-fund",
+				"--prefix",
+				tools,
+				"pnpm@12.29.0",
+			],
+		});
+		expect(calls[0].env?.HOME).toBe(path.join(work, "home"));
+		const used = calls.filter((c) => c.command === bin).map((c) => c.args[0]);
+		expect(used).toEqual(["install", "ignored-builds"]);
+		expect(calls.some((c) => c.command === "pnpm")).toBe(false);
+		expect(results.map((r: { name: string }) => r.name)).toEqual([
+			"pm-install",
+			"checkout",
+			"install",
+			"blocked-scripts",
+			"ast-grep-binary",
+			"extension-entry",
+			"pi-loads",
+		]);
+		expect(results.every((r: { ok: boolean }) => r.ok)).toBe(true);
+	});
+
+	it("stops at a failed package-manager install and clones nothing", () => {
+		const { calls, results } = drive(
+			"pnpm",
+			{ "npm install": { status: 1, stderr: "ENOTFOUND registry" } },
+			{ accept: true, pmVersion: "12.29.0" },
+		);
+		expect(calls.map((c) => c.command)).toEqual(["npm"]);
+		expect(
+			results.find((r: { name: string }) => r.name === "pm-install"),
+		).toMatchObject({ ok: false });
+		expect(results.some((r: { ok: boolean }) => r.ok)).toBe(false);
+	});
+
 	it("exits 2 on a usage error and prints nothing else", () => {
 		expect(main([])).toBe(2);
 		expect(
@@ -538,6 +636,157 @@ describe("git-install smoke collection (#6189)", () => {
 		expect(
 			main(["--pm", "npm", "--repo", "/r", "--ref", "x", "--work", "/w"]),
 		).toBe(2);
+	});
+});
+
+// Recurrence (#6210): pnpm 12 skips the root `prepare` under `--prod` and exits
+// 0, so a `git:` install of pi-lens reported success and pi loaded nothing.
+// Git installs are not supported there; the one accepted end of such a clone is
+// pi's own refusal carrying the extension entry's message.
+describe("pnpm 12 missing-build acceptance (#6210)", () => {
+	const unbuilt = (over: Record<string, unknown> = {}) =>
+		facts({
+			report: ok(PNPM12_CLEAN),
+			entries: UNBUILT,
+			piLoad: REFUSED,
+			acceptMissingBuild: true,
+			...over,
+		});
+
+	it("passes an unbuilt clone only when pi refuses it with the message", () => {
+		expect(verdict("pnpm", unbuilt())).toEqual(ALL_PASS);
+	});
+
+	it("fails an unbuilt clone that pi loads as nothing or refuses for another reason", () => {
+		const cases: Record<string, Run> = {
+			"pi exits 0 and loads nothing": ok("PASS: pi-lens loaded"),
+			"pi exits 0 with the message in its output": {
+				...REFUSED,
+				status: 0,
+			},
+			"pi fails for another reason": {
+				status: 1,
+				stdout: "FAIL: pi-lens registered no commands (did it load?)\n",
+			},
+			"the message without pi's load-error line": {
+				status: 1,
+				stdout: `${MISSING_BUILD_MESSAGE}\n`,
+			},
+			"the message reworded": {
+				status: 1,
+				stdout: `Failed to load extension: ${MISSING_BUILD_MESSAGE.replace("npm", "pnpm")}\n`,
+			},
+			"pi did not start": { status: null, error: new Error("spawn ENOENT") },
+		};
+		for (const [name, piLoad] of Object.entries(cases)) {
+			expect(verdict("pnpm", unbuilt({ piLoad }))["pi-loads"], name).toBe(
+				false,
+			);
+		}
+	});
+
+	it("accepts the unbuilt entry only for the cell that asks, and loosens nothing else", () => {
+		// The strict cells keep failing an unbuilt clone.
+		const strict = unbuilt({ acceptMissingBuild: undefined });
+		expect(verdict("pnpm", strict)["extension-entry"]).toBe(false);
+		// A built clone is judged as before, accept or not.
+		const built = facts({
+			report: ok(PNPM12_CLEAN),
+			acceptMissingBuild: true,
+		});
+		expect(verdict("pnpm", built)).toEqual(ALL_PASS);
+		expect(
+			verdict(
+				"pnpm",
+				facts({
+					acceptMissingBuild: true,
+					piLoad: REFUSED,
+					report: ok(PNPM12_CLEAN),
+				}),
+			)["pi-loads"],
+		).toBe(false);
+		// The other outcomes still bite in accept mode.
+		expect(
+			verdict("pnpm", unbuilt({ install: { status: 1, stderr: "x" } })).install,
+		).toBe(false);
+		expect(
+			verdict("pnpm", unbuilt({ report: ok(PNPM_BLOCKED) }))["blocked-scripts"],
+		).toBe(false);
+	});
+
+	it("reads pnpm 12's report for an install that blocked nothing, in that one form", () => {
+		expect(reportsNoBlockedScripts("pnpm", PNPM12_CLEAN)).toBe(true);
+		// Not pnpm's form for Bun, and not with anything added or reworded.
+		expect(reportsNoBlockedScripts("bun", PNPM12_CLEAN)).toBe(false);
+		expect(
+			reportsNoBlockedScripts("pnpm", `${PNPM12_CLEAN}  @ast-grep/cli\n`),
+		).toBe(false);
+		expect(
+			reportsNoBlockedScripts(
+				"pnpm",
+				PNPM12_CLEAN.replace("Cannot identify", "Cannot find"),
+			),
+		).toBe(false);
+	});
+
+	it("exits 2 on an unknown --missing-build value", () => {
+		const base = ["--pm", "pnpm", "--repo", "/r", "--ref", "x", "--work", "/w"];
+		expect(main([...base, "--pi", "/pi", "--missing-build", "ignore"])).toBe(2);
+	});
+});
+
+// Recurrence (#6210): the pnpm 12 cell is a job of its own, so the strict
+// matrix stays pinned. Dropping `--missing-build accept` would turn the cell
+// into a second strict one that no pnpm 12 install can pass; dropping the job
+// would leave pnpm 12 unmeasured, the state #6210 was filed in.
+describe("install-cells git-install-pnpm12 job (#6210)", () => {
+	type Step = Record<string, unknown>;
+	const wf = yaml.load(
+		fs.readFileSync(
+			path.join(REPO_ROOT, ".github/workflows/install-cells.yml"),
+			"utf8",
+		),
+	) as {
+		jobs: Record<
+			string,
+			{ steps: Step[]; strategy?: unknown; "continue-on-error"?: unknown }
+		>;
+	};
+	const job = wf.jobs["git-install-pnpm12"];
+
+	it("runs the smoke script with --missing-build accept, with no soft allowance", () => {
+		expect(job).toBeDefined();
+		expect(job.strategy).toBeUndefined();
+		expect(job["continue-on-error"]).toBeUndefined();
+		const smoke = job.steps.filter((s) =>
+			String(s.run ?? "").includes("scripts/git-install-smoke.mjs"),
+		);
+		expect(smoke).toHaveLength(1);
+		expect(smoke[0].if).toBeUndefined();
+		expect(smoke[0]["continue-on-error"]).toBeUndefined();
+		expect(
+			String(smoke[0].run)
+				.trim()
+				.split("\n")
+				.filter((l) => !l.trim().startsWith("#")),
+		).toEqual([
+			"set -euxo pipefail",
+			'mkdir -p "$RUNNER_TEMP/git-install"',
+			'node scripts/git-install-smoke.mjs --pm pnpm --missing-build accept --repo "$GITHUB_WORKSPACE" --ref "$(git rev-parse HEAD)" --work "$RUNNER_TEMP/git-install" --pi "$RUNNER_TEMP/tools/node_modules/.bin/pi"',
+		]);
+		expect(JSON.stringify(job)).not.toContain("allow-soft");
+		for (const s of job.steps) expect(s["continue-on-error"]).toBeUndefined();
+	});
+
+	it("installs the pnpm the script pins", () => {
+		const setup = job.steps.find((s) =>
+			String(s.uses ?? "").startsWith("pnpm/action-setup@"),
+		);
+		expect(setup).toBeDefined();
+		expect((setup?.with as Record<string, unknown> | undefined)?.version).toBe(
+			PNPM_12_PIN,
+		);
+		expect(PNPM_12_PIN).toMatch(/^12\.\d+\.\d+$/);
 	});
 });
 

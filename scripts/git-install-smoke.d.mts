@@ -18,6 +18,7 @@ export interface Outcome {
 export const GIT_INSTALL_ARGS: Record<PackageManager, string[]>;
 export const BLOCKED_REPORT_ARGS: Partial<Record<PackageManager, string[]>>;
 export const RPC_LOAD_CHECK: string;
+export const PNPM_12_PIN: string;
 export function reportsNoBlockedScripts(
 	pm: PackageManager,
 	output: string,
@@ -25,10 +26,12 @@ export function reportsNoBlockedScripts(
 export function judge(pm: PackageManager, facts: unknown): Outcome[];
 export function collectFacts(args: {
 	pm: PackageManager;
+	pmVersion?: string;
 	repo: string;
 	ref: string;
 	work: string;
 	pi?: string;
+	acceptMissingBuild?: boolean;
 	run?: Run;
 }): Record<string, unknown>;
 export function main(argv?: string[]): number;

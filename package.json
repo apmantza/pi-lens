@@ -97,6 +97,7 @@
 	},
 	"packageManager": "npm@11.18.0",
 	"files": [
+		"extension-build-guard.mjs",
 		"dist/index.js",
 		"dist/chunk-*.js",
 		"dist/mcp/cli.js",
@@ -116,6 +117,7 @@
 		"scripts/analyze-pi-lens-logs.mjs",
 		"scripts/install-selftest.mjs",
 		"scripts/lib/host-provided-deps.mjs",
+		"scripts/lib/install-log.mjs",
 		"scripts/lib/is-main-module.mjs",
 		"scripts/lib/latency-log-phases.mjs",
 		"scripts/lib/scratch-home-env.mjs",
@@ -192,7 +194,8 @@
 	"pi": {
 		"changelogPath": "CHANGELOG-USER.md",
 		"extensions": [
-			"./dist/index.js"
+			"./dist/index.js",
+			"./extension-build-guard.mjs"
 		],
 		"skills": [
 			"./skills"
