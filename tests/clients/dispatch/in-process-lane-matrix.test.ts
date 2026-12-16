@@ -58,13 +58,6 @@ import { installLspService } from "../../support/lsp-service-seam.js";
 import { assertGrammarAvailable } from "../../support/real-runner-ctx.js";
 import { setupTestEnvironment } from "../test-utils.js";
 
-vi.mock("../../../clients/review-graph/service.js", async (importOriginal) => ({
-	...(await importOriginal<
-		typeof import("../../../clients/review-graph/service.js")
-	>()),
-	recordEntitySnapshotDiff: () => ({ added: [], removed: [], modified: [] }),
-}));
-
 let env: ReturnType<typeof setupTestEnvironment>;
 
 beforeAll(async () => {

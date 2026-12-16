@@ -40,9 +40,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	"ast-grep-literal-anchors.ts":
 		"in-process rule-text prefilter, no child process",
 	"ast-grep-napi.ts": "in-process NAPI analysis, no child process",
-	"fact-rules.ts": "in-process FactRule pipeline, no child process",
-	"lsp.ts": "language-server requests, no child process of its own",
-	"tree-sitter.ts": "in-process tree-sitter parse, no child process",
 	"yaml-rule-parser.ts": "in-process YAML rule evaluation, no child process",
 };
 
