@@ -43,6 +43,7 @@ import {
 	type Project,
 	type Symbol as TsSymbol,
 	type Type,
+	SymbolFlags,
 	TypeFlags,
 	type UnionType,
 } from "typescript/unstable/sync";
@@ -62,6 +63,7 @@ export interface MethodSite {
 
 export type HitForm =
 	| "widened"
+	| "foreign"
 	| "unseen"
 	| "aliased"
 	| "anonymous-wrapper"
@@ -164,6 +166,17 @@ const FUNCTION_LIKE = new Set([
 	SyntaxKind.Constructor,
 	SyntaxKind.GetAccessor,
 	SyntaxKind.SetAccessor,
+]);
+
+/** Nodes whose `name` declares a member or binding: the name itself runs nothing. */
+const DECLARATIONS = new Set([
+	...FUNCTION_LIKE,
+	SyntaxKind.VariableDeclaration,
+	SyntaxKind.Parameter,
+	SyntaxKind.PropertyAssignment,
+	SyntaxKind.PropertyDeclaration,
+	SyntaxKind.PropertySignature,
+	SyntaxKind.MethodSignature,
 ]);
 
 /**
@@ -409,6 +422,8 @@ class Census {
 	private readonly wrappers = new Map<string, number>();
 	/** Every classified call: a catch-all name there is already judged. */
 	private readonly classified = new Set<string>();
+	/** The declaration node of every followed wrapper's callable name. */
+	private readonly wrapperDeclarations = new Set<string>();
 	private readonly queue: Array<{ names: readonly N[]; edge: Edge }> = [];
 
 	constructor(
@@ -637,6 +652,8 @@ class Census {
 		};
 		this.edges.set(fnKey, next);
 		this.wrappers.set(names[0].text ?? "", index);
+		for (const name of names)
+			this.wrapperDeclarations.add(this.key(name.parent));
 		this.queue.push({ names, edge: next });
 		return true;
 	}
@@ -670,6 +687,24 @@ class Census {
 	}
 
 	/**
+	 * True when `symbol` (through an import alias) is declared by vscode-jsonrpc
+	 * or is a followed wrapper. A local interface, a generic constraint, a
+	 * structural object or a class that implements the connection declares its
+	 * own member, which the reference search never reaches (#6268 verify F16).
+	 */
+	private known(symbol: TsSymbol): boolean {
+		const target =
+			symbol.flags & SymbolFlags.Alias
+				? this.checker.getAliasedSymbol(symbol)
+				: symbol;
+		return target.declarations.some((d) => {
+			if (normal(d.path).endsWith(LIBRARY_DECLARATION)) return true;
+			const node = d.resolve(this.project);
+			return node !== undefined && this.wrapperDeclarations.has(this.key(node));
+		});
+	}
+
+	/**
 	 * Every population identifier and string the reference search cannot
 	 * vouch for: a primitive or wrapper name the checker cannot resolve, a
 	 * catch-all name outside a classified call, a string spelling a
@@ -687,7 +722,8 @@ class Census {
 					(n.kind === SyntaxKind.StringLiteral ||
 						n.kind === SyntaxKind.NoSubstitutionTemplateLiteral) &&
 					PRIMITIVES.has(n.text ?? "") &&
-					!EVERYDAY_NAMES.has(n.text ?? "")
+					!EVERYDAY_NAMES.has(n.text ?? "") &&
+					!inType(n)
 				)
 					this.hit(n, "needle-as-string");
 				else if (
@@ -702,7 +738,8 @@ class Census {
 			if (identifiers.length === 0) continue;
 			const symbols = this.checker.getSymbolAtLocation(identifiers);
 			identifiers.forEach((id, i) => {
-				if (!symbols[i]) {
+				const symbol = symbols[i];
+				if (!symbol) {
 					this.hit(id, "unresolved");
 					return;
 				}
@@ -712,6 +749,16 @@ class Census {
 					!(call && this.classified.has(this.key(call)))
 				)
 					this.hit(id, "catch-all");
+				else if (
+					!EVERYDAY_NAMES.has(id.text ?? "") &&
+					// A declaration sends nothing; each use of it is judged here.
+					!(
+						DECLARATIONS.has(id.parent?.kind ?? SyntaxKind.Unknown) &&
+						sameNode(id.parent?.name, id)
+					) &&
+					!this.known(symbol)
+				)
+					this.hit(id, "foreign");
 			});
 		}
 	}

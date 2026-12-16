@@ -400,6 +400,45 @@ describe("the census admits only its known-good forms (#6247)", () => {
 			"c.sendNotification(pick() as 'exit');",
 			"widened",
 		],
+		// #6268 verify F17: each layer the census looks through, so the type is
+		// the checker's and never the assertion's.
+		[
+			"an angle-bracket assertion",
+			"c.sendNotification(<'exit'>pick());",
+			"widened",
+		],
+		[
+			"a parenthesised assertion",
+			"c.sendNotification((pick() as 'exit'));",
+			"widened",
+		],
+		[
+			"a non-null assertion",
+			"c.sendNotification((pick() as 'exit' | undefined)!);",
+			"widened",
+		],
+		// #6268 verify F16: a send through a handle typed by anything but the
+		// library's own declaration.
+		[
+			"a send through a local interface",
+			"interface Sender { sendNotification(m: string): void }\nconst s: Sender = c;\ns.sendNotification('secret/x');",
+			"foreign",
+		],
+		[
+			"a send through a generic constraint",
+			"function g<T extends { sendNotification(m: string): unknown }>(t: T) { t.sendNotification('secret/x'); }\ng(c);",
+			"foreign",
+		],
+		[
+			"a send through a class that implements the connection",
+			"declare class Conn implements Pick<MessageConnection, 'sendNotification'> { sendNotification(m: string): Promise<void>; }\nnew Conn().sendNotification('secret/x');",
+			"foreign",
+		],
+		[
+			"an unrelated local named like a wrapper",
+			"function w(k: MessageConnection, m: string) { k.sendNotification(m); }\nw(c, 'exit');\n{ const w = (m: string) => m; w('x'); }",
+			"foreign",
+		],
 		[
 			"a for-of variable",
 			"for (const m of ['x/y']) c.sendNotification(m);",
@@ -557,6 +596,24 @@ describe("the census admits only its known-good forms (#6247)", () => {
 		const census = plant(source);
 		expect(forms(census)).toContain("widened");
 		expect(census.sites).toEqual([]);
+	});
+
+	it("follows a type alias, an intersection and a Pick of the connection", () => {
+		const census = plant(`
+			type Alias = MessageConnection;
+			declare const a: Alias;
+			declare const b: MessageConnection & { extra: 1 };
+			declare const p: Pick<MessageConnection, "sendNotification">;
+			void a.sendNotification("a/1");
+			void b.sendNotification("a/2");
+			void p.sendNotification("a/3");
+		`);
+		expect(census.hits).toEqual([]);
+		expect(census.sites.map((s) => s.method).sort()).toEqual([
+			"a/1",
+			"a/2",
+			"a/3",
+		]);
 	});
 
 	it("refuses a wrapper reached through an any", () => {
