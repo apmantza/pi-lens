@@ -83,6 +83,27 @@ describe("admitBlockerReplay lifecycle (#5784)", () => {
 		]);
 	});
 
+	it("reads one blocker set as one replay key whatever order it arrives in (#6253)", () => {
+		// Recurrence: the key sorted with a bare `.sort()`; SonarCloud S2871 asked
+		// for a comparator, and one that did not sort (or compared by locale, which
+		// ties strings that differ) would split one set into several keys.
+		const file = "/repo/src/a.ts";
+		const first = admitBlockerReplay({
+			surface: "withheld-line",
+			filePath: file,
+			blockers: [unconfirmed(file, 9), unconfirmed(file, 2)],
+		});
+		expect(first.shown).toBe("deliver");
+		commitBlockerReplay(first.commit!);
+		expect(
+			admitBlockerReplay({
+				surface: "withheld-line",
+				filePath: file,
+				blockers: [unconfirmed(file, 2), unconfirmed(file, 9)],
+			}).shown,
+		).toBe("suppress");
+	});
+
 	it("delivers an unconfirmed line again in a new session", () => {
 		const file = "/project/src/reset.ts";
 		expect(replay(file)).toBe("deliver");
