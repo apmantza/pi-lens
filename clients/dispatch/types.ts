@@ -901,6 +901,8 @@ export function withVerdictFields(
 	verdict: RunnerVerdict,
 	fields: VerdictFields,
 ): RunnerVerdict {
+	// SAFETY: the copy restates the verdict's own status, findings and
+	// semantic over the added fields, so it claims nothing the verdict did not.
 	return {
 		...verdict,
 		...fields,
@@ -917,6 +919,8 @@ export function withVerdictFields(
  * runner may claim a clean file without reading a report through the owner.
  */
 export function cleanResult(fields: VerdictFields = {}): RunnerVerdict {
+	// SAFETY: this is the brand's one clean mint; every caller is a registered
+	// census row, and the brand is type-only.
 	return {
 		...fields,
 		status: "succeeded",
@@ -958,6 +962,8 @@ export function findingsResult(
 			failureKind: BLOCKING_DIAGNOSTICS_FAILURE_KIND,
 		};
 	}
+	// SAFETY: `diagnostics` is non-empty by its type, so this is a findings
+	// verdict, never the clean one, whatever `verdict.status` says.
 	return { ...fields, ...verdict, diagnostics } as unknown as RunnerVerdict;
 }
 

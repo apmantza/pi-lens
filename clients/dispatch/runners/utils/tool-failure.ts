@@ -309,6 +309,8 @@ export type ReportReading = OwnedReading & {
 };
 
 function reading(kind: ReportReading["kind"]): ReportReading {
+	// SAFETY: the brand is type-only (nothing exists at runtime); this module
+	// is the one place a reading is minted, from the kinds it decided itself.
 	return { kind } as unknown as ReportReading;
 }
 
