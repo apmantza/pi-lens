@@ -1269,6 +1269,15 @@ export type DegradationKind =
 	 */
 	| "lsp-empty-publish-not-analyzed"
 	/**
+	 * `lsp-empty-publish-unattributed`: #6230: a check ended at its budget with an empty
+	 * version-less publish that landed while an earlier send of other bytes
+	 * was still owed (PUBLISH_VERSION), so it may answer that send and the
+	 * file reads unconfirmed, not clean. Subject is the server id, the first
+	 * such file rides `metadata`; `recordDegradationOnce` keeps one row per
+	 * server per session.
+	 */
+	| "lsp-empty-publish-unattributed"
+	/**
 	 * `lsp-environment-gap-demoted`: #4532: a TypeScript diagnostic was demoted from blocking to warning
 	 * because the file's root resolves no `node_modules`, so its ambient
 	 * declarations (`node:*` module types, the `NodeJS` namespace, `node`'s

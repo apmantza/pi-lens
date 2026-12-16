@@ -14,10 +14,12 @@
  */
 
 import { createRequire } from "node:module";
+import type { AnswerRules } from "../diagnostic-evidence.js";
 import {
 	isTsgoLaunchVariant,
 	type LspLaunchVariant,
 } from "../server-traits.js";
+import { deviationFor, type ServerDeviations } from "../spec-contract.js";
 
 const _require = createRequire(import.meta.url);
 
@@ -1117,6 +1119,35 @@ export function measuredQuietWindowMs(
 	return strategy.silentOnClean === true
 		? strategy.silentQuietWindowMs
 		: undefined;
+}
+
+/**
+ * #6230: the rules the diagnostic evidence reading applies for one client
+ * (`AnswerRules` in clients/lsp/diagnostic-evidence.ts), resolved once when the
+ * client is created, so that module reads no server id and no strategy row.
+ * PUBLISH_VERSION comes from the server's declared deviation (absent: it
+ * answers version-less publishes in send order); FIRST_PUBLISH and
+ * DOCUMENT_ANALYZED still come from this row's measured flags until those
+ * move onto deviations (#6247).
+ */
+export function answerRulesFor(
+	serverId: string,
+	launchVariant: LspLaunchVariant | undefined,
+	deviations: ServerDeviations | undefined,
+): AnswerRules {
+	const strategy = getStrategy(serverId, launchVariant);
+	const inOrder = deviationFor({ deviations }, "PUBLISH_VERSION") === undefined;
+	return {
+		publishOrder: inOrder ? "in-order" : "out-of-order",
+		firstPushComplete: strategy.seedFirstPush,
+		emptyUntilAnalyzed: strategy.emptyUntilAnalyzed !== undefined,
+		// An in-order server's owed send lapses after the wait budget a touch
+		// gives it: measured, yaml-language-server 2.0.0 and intelephense
+		// publish once for a burst of two sends, and typescript-language-server
+		// 5.3.0 publishes nothing for a clean-to-clean change, so the count of
+		// owed sends never returns to zero by itself.
+		...(inOrder && { owedLapsesAfterMs: strategy.aggregateWaitMs }),
+	};
 }
 
 export function getStrategy(

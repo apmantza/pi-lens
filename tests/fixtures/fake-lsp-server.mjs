@@ -1256,7 +1256,9 @@ function cancelPullAfterLoading() {
 // or `refresh` goes out just before the reply. `related` reports the first pulled
 // document as `unchanged` and `related-empty` as a full report with no finding.
 // `after<ms>` holds the reply across a notice. The step `refresh` sends
-// `workspace/diagnostic/refresh`.
+// `workspace/diagnostic/refresh`. #6230: `versionless: true` publishes
+// `{ uri, diagnostics }` alone, the shape typescript-language-server 5.3.0,
+// yaml-language-server 2.0.0 and marksman send (tests/fixtures/lsp-conformance).
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
@@ -1293,9 +1295,10 @@ function playWireSteps(steps, uri, version) {
 				method: "textDocument/publishDiagnostics",
 				params: {
 					uri,
-					...(version !== undefined && {
-						version: event === "superseded" ? version - 1 : version,
-					}),
+					...(version !== undefined &&
+						WIRE_SCRIPT.versionless !== true && {
+							version: event === "superseded" ? version - 1 : version,
+						}),
 					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
 				},
 			});
