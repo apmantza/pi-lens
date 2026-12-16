@@ -344,11 +344,11 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :26
 	"clients/diagnostic-dispositions.ts": {
 		silent: 3,
-		// Identity moved (#1741): the stat catch records through the store's
-		// recorder without the retired operation argument; same three sites.
-		identities: "8f4eec080b31e207",
+		// The stat catch adds the missing mode sentinel. It still records every
+		// stat failure except ENOENT. The other two handlers are unchanged.
+		identities: "e82fa37a035f3173",
 		reason: PRE_RULE,
-	}, // :455, :644, :1022 (#5983 removed the parse-to-empty readers; r2 re-pins the identity, count unchanged)
+	}, // :449, :637, :1015
 	"clients/diagnostic-line-freshness.ts": {
 		silent: 5,
 		identities: "809dfcb662f6df93",
