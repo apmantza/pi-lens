@@ -431,7 +431,7 @@ describe("SonarCloud S8786 rows: version and rule-count scans, placeholder comme
 		// `\d+\.\d+\.\d+` and `(\d+) rule\(s\)` started at every digit of a run:
 		// 100_000 digits cost about 3 s each before `(?<!\d)`.
 		const { extractVersionToken } =
-			await import("../../clients/installer/index.js");
+			await import("../../clients/installer/version-token.js");
 		const { parseOpengrepRuleCount } =
 			await import("../../clients/installer/managed-tool-refresh.js");
 		await expectWithinBudget([
