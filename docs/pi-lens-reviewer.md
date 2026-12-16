@@ -21,6 +21,12 @@ a brief supplies only `lane=<name>`, scope, and the grant.
 - Facts about master come from a fetched `origin/master`, never the local
   checkout (#2693).
 
+- **Self-attack block.** Read the fixer's `## Self-attack` block first
+  (`docs/pi-lens-fixer.md` "Self-attack block"). Re-run the `Siblings:` grep,
+  and check the `Acceptance:` lines against the issue and the `Own CI:` line
+  against `ci-verdict` on the head. Re-run at most one `Guards:` mutation (the
+  Verification cap). A claim that does not reproduce, or an empty line, is a
+  finding.
 - **Severity and live population.** Every finding carries HIGH, MEDIUM or LOW
   and its live population (how many sites in the tree hit it today). The
   verdict follows the merge bar in `docs/pi-lens-merge-policy.md` "Filing
