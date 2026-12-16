@@ -161,10 +161,13 @@ export function parseTrivyConfigOutput(
 ): ReportAnswer<Diagnostic> {
 	const report = sink.json(raw, TRIVY_CONFIG_REPORT);
 	if (!report) return null;
-	if (report.Results == null) {
+	if (report.Results === undefined) {
 		// trivy leaves `Results` out when it found nothing to report on.
 		return report.SchemaVersion == null ? null : EMPTY_REPORT;
 	}
+	// A null `Results` is no list of results, so no report, as on master (#6250
+	// r5: the owner's `optional` admits null, and it read as a clean file).
+	if (report.Results === null) return null;
 
 	const diagnostics: Diagnostic[] = [];
 	const absTarget = path.resolve(cwd, filePath);

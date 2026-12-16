@@ -41,6 +41,8 @@ const probeCredo = createCwdCachedProbe(
 
 // A credo report is an object whose `issues` each name their check, message,
 // line and priority; an issue without one makes the report unreadable (#6216).
+// The line is null for an issue with no line (Credo.Issue defaults `line_no` to
+// nil and the JSON formatter prints it), which reads at line 1 (#6250 r5).
 const CREDO_REPORT = {
 	fields: {
 		issues: {
@@ -48,7 +50,7 @@ const CREDO_REPORT = {
 				fields: {
 					check: "string",
 					message: "string",
-					line_no: "number",
+					line_no: { nullable: "number" },
 					priority: "number",
 					filename: { optional: "string" },
 					column: { optional: "number" },
@@ -71,7 +73,7 @@ export function parseCredoJson(
 	const output = sink.json(raw, CREDO_REPORT);
 	if (!output) return null;
 	const diagnostics = output.issues.map((issue) => ({
-		id: `credo:${issue.check}:${issue.line_no}`,
+		id: `credo:${issue.check}:${issue.line_no ?? 1}`,
 		message: `[${issue.check}] ${issue.message}`,
 		filePath:
 			issue.filename && issue.filename.trim()
@@ -79,7 +81,7 @@ export function parseCredoJson(
 					? issue.filename
 					: path.resolve(cwd, issue.filename)
 				: fallbackPath,
-		line: issue.line_no,
+		line: issue.line_no ?? 1,
 		column: issue.column ?? 1,
 		severity: issue.priority <= 10 ? ("error" as const) : ("warning" as const),
 		semantic:

@@ -331,8 +331,9 @@ function findMachineApplicableSpan(
 /**
  * Every finding in cargo's JSON stream, whatever file it names. `null` is a
  * stream with no line cargo prints on every run (#6205 F11: a clean run prints
- * `compiler-artifact` and `build-finished` too); `EMPTY_REPORT` is a stream
- * that names no finding.
+ * `compiler-artifact` and `build-finished` too), or one holding a
+ * `compiler-message` the owner rejects; `EMPTY_REPORT` is a stream that names
+ * no finding.
  */
 export function parseClippyOutput(
 	raw: string,
@@ -349,7 +350,10 @@ export function parseClippyOutput(
 		if (CARGO_REASONS.has(entry.reason)) cargoLines += 1;
 		if (entry.reason !== "compiler-message") continue;
 		const msg = sink.json(line, CLIPPY_MESSAGE);
-		if (!msg) continue;
+		// A compiler-message the owner rejected makes the whole stream unreadable
+		// (#6250 r5). Skipped, it left a crate-mate's message to keep the stream
+		// readable, and the runner's filter to the edited file read it clean.
+		if (!msg) return null;
 		const message = msg.message;
 
 		// Only include messages for this file or project-wide

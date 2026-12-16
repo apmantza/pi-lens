@@ -208,3 +208,72 @@ describe("parseClippyOutput reads cargo's stream through the owner (#6216)", () 
 		expect(read([{ message: "x" }])).toBeNull();
 	});
 });
+
+// #6250 r5 F1: cargo checks the whole crate and the runner keeps only the edited
+// file's findings. A compiler-message the owner rejected was skipped while a
+// crate-mate's message kept the stream readable, so the edited file read clean
+// where master reported it ("Clippy warning"). Every field of the message is one
+// class of that false clean; each makes the stream unreadable.
+describe("a malformed compiler-message beside a crate-mate's makes the stream unreadable (#6250 r5)", () => {
+	const MATE = {
+		reason: "compiler-message",
+		message: {
+			code: { code: "clippy::needless_return" },
+			message: "mate warning",
+			level: "warning",
+			spans: [{ file_name: "src/b.rs", line_start: 1, column_start: 1 }],
+		},
+	};
+	const target = (fields: Record<string, unknown>) => ({
+		reason: "compiler-message",
+		message: {
+			code: { code: "clippy::unwrap_used" },
+			message: "target warning",
+			level: "warning",
+			spans: [{ file_name: "src/a.rs", line_start: 1, column_start: 1 }],
+			...fields,
+		},
+	});
+	const read = (lines: unknown[]) =>
+		readEntries(
+			lines.map((line) => JSON.stringify(line)).join("\n"),
+			(output, sink) => parseClippyOutput(output, "src/a.rs", "/crate", sink),
+		);
+	const FINISHED = { reason: "build-finished", success: true };
+
+	it("reads the crate-mate's message and a valid target message (the control)", () => {
+		expect(read([MATE, target({}), FINISHED])?.map((d) => d.message)).toEqual([
+			"mate warning",
+			"target warning",
+		]);
+	});
+
+	it.each([
+		["an empty message", { message: "" }],
+		["no message text", { message: undefined }],
+		["a numeric message", { message: 5 }],
+		["a numeric level", { level: 3 }],
+		["a code that is a string", { code: "E0308" }],
+		["a numeric code.code", { code: { code: 5 } }],
+		["spans that are a string", { spans: "abc" }],
+		[
+			"a line_start that is a string",
+			{ spans: [{ file_name: "src/a.rs", line_start: "3", column_start: 1 }] },
+		],
+		[
+			"a numeric suggested_replacement",
+			{
+				spans: [
+					{
+						file_name: "src/a.rs",
+						line_start: 1,
+						column_start: 1,
+						suggested_replacement: 5,
+					},
+				],
+			},
+		],
+	])("%s", (_label, fields) => {
+		expect(read([MATE, target(fields), FINISHED])).toBeNull();
+	});
+});

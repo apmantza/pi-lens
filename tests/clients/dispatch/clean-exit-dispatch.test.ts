@@ -681,6 +681,49 @@ describe.skipIf(POSIX_ONLY)(
 				file: "a.md",
 				body: () => json({ type: "typo", path: "a.md" }),
 			},
+			// #6250 r5 F3: the empty side of these `nonempty` sites (their parsers
+			// are not exported; the rest are in nonempty-text-sweep.test.ts).
+			// Recurrence: turning one back into `string` passed every test and an
+			// empty field read as a finding with no text.
+			{
+				label: "typos {type: typo} with an empty word",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "typo", path: "a.md", line_num: 1, typo: "" }),
+			},
+			{
+				label: "shellcheck [{file, line, message: ''}]",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) =>
+					json([{ file: abs, line: 1, column: 1, code: 2086, message: "" }]),
+			},
+			{
+				label: "pyright {generalDiagnostics: [{message: ''}]}",
+				runner: "pyright",
+				tool: "pyright",
+				file: "a.py",
+				body: (abs) =>
+					json({
+						generalDiagnostics: [{ file: abs, severity: "error", message: "" }],
+					}),
+				project: { "pyrightconfig.json": "{}" },
+			},
+			// #6250 r5 F2: credo prints `line_no: null` for an issue with no line;
+			// a missing key is still no credo report.
+			{
+				label: "credo {issues: [{check, message, priority}]} without line_no",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () =>
+					json({
+						issues: [{ check: "Credo.Check.X", message: "m", priority: 1 }],
+					}),
+				project: CREDO_PROJECT,
+			},
 		];
 		const CLEAN: Cell[] = [
 			{
@@ -1197,5 +1240,107 @@ describe.skipIf(POSIX_ONLY)(
 				expect(verdictOf(outcome, inconclusive, "golangci-lint")).toBe("clean");
 			},
 		);
+	},
+);
+
+// #6250 r5: a declared report shape stricter than the master parser it replaced.
+// Recurrence F1: a rust-clippy message the owner rejected was skipped while a
+// crate-mate's message kept cargo's stream readable, and the runner keeps only
+// the edited file's findings, so the edited file read clean where master
+// reported "Clippy warning". Recurrence F2: credo prints `line_no: null` for an
+// issue with no line (Credo.Issue defaults it to nil), and one such issue made
+// the whole credo report unreadable where master kept it.
+describe.skipIf(POSIX_ONLY)(
+	"a record master read stays read, never clean (#6250 r5)",
+	() => {
+		const json = (value: unknown) => JSON.stringify(value);
+		// The crate sits below the fixture root: the root is above the fixture's
+		// HOME, and the cwd walk never reads a marker at or above HOME.
+		const CARGO_PROJECT = {
+			"crate/Cargo.toml": '[package]\nname = "p"\nversion = "0.1.0"\n',
+		};
+		const message = (file: string, text: unknown) =>
+			json({
+				reason: "compiler-message",
+				message: {
+					code: { code: "clippy::x" },
+					message: text,
+					level: "warning",
+					spans: [{ file_name: file, line_start: 1, column_start: 1 }],
+				},
+			});
+		const FINISHED = json({ reason: "build-finished", success: true });
+		async function clippy(lines: string[]) {
+			fs.mkdirSync(path.join(env.tmpDir, "crate/src"), { recursive: true });
+			fs.writeFileSync(path.join(env.tmpDir, "crate/src/b.rs"), "fn b() {}\n");
+			// Only the lint run prints the stream; clippy's `--version` probe
+			// exits 0 with nothing.
+			plantShim("cargo", lines.join("\n"), { onlyFor: "message-format" });
+			const { outcome, inconclusive } = await dispatchRunner(
+				"rust-clippy",
+				"crate/src/a.rs",
+				"fn main() {}\n",
+				CARGO_PROJECT,
+			);
+			return verdictOf(outcome, inconclusive, "rust-clippy");
+		}
+
+		it("reads an empty-message record for the edited file beside a crate-mate's as no verdict", async () => {
+			expect(
+				await clippy([
+					message("src/b.rs", "mate warning"),
+					message("src/a.rs", ""),
+					FINISHED,
+				]),
+			).toBe("no-verdict");
+		});
+
+		it("reads the crate-mate's message alone as clean, and a real target message as a finding (the controls)", async () => {
+			expect(
+				await clippy([message("src/b.rs", "mate warning"), FINISHED]),
+			).toBe("clean");
+			expect(
+				await clippy([
+					message("src/b.rs", "mate warning"),
+					message("src/a.rs", "target warning"),
+					FINISHED,
+				]),
+			).toBe("findings");
+		});
+
+		it("reads a credo issue with a null line_no at line 1, beside its siblings", async () => {
+			plantShim(
+				"mix",
+				json({
+					issues: [
+						{
+							check: "Credo.Check.Readability.ModuleDoc",
+							message: "Modules should have a @moduledoc tag.",
+							line_no: null,
+							column: null,
+							priority: 1,
+						},
+						{
+							check: "Credo.Check.Warning.IoInspect",
+							message: "There should be no calls to IO.inspect/1.",
+							line_no: 7,
+							column: 5,
+							priority: 20,
+						},
+					],
+				}),
+			);
+			const { outcome, inconclusive } = await dispatchRunner(
+				"credo",
+				"lib/a.ex",
+				"x\n",
+				{
+					"mix.exs": "defmodule A.MixProject do\nend\n",
+					".credo.exs": "%{}\n",
+				},
+			);
+			expect(verdictOf(outcome, inconclusive, "credo")).toBe("findings");
+			expect(outcome?.diagnostics.map((d) => d.line)).toEqual([1, 7]);
+		});
 	},
 );

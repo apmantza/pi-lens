@@ -133,7 +133,7 @@ export function parseTerragruntOutput(
 		const line = d.range?.start?.line ?? 1;
 		const column = d.range?.start?.column ?? 1;
 		const severity = normalizeSeverity(d.severity);
-		// The shape admits no record without a non-blank summary or detail.
+		// The shape admits no record without a non-empty summary or detail.
 		const message = d.summary || d.detail || "";
 		// No rule code in hcl validate output, so the message carries the identity.
 		const idMessage = message

@@ -531,6 +531,17 @@ describe("parseTrivyConfigOutput", () => {
 			),
 		).toBeNull();
 	});
+
+	// #6250 r5: master read a `Results` that is no array as no report, whatever
+	// else the document held. The owner's `optional` admits null, and the head
+	// read `{SchemaVersion: 2, Results: null}` as a clean file (fail-open).
+	it("reads a null Results as no report, even beside a SchemaVersion", () => {
+		expect(
+			readEntries(JSON.stringify({ SchemaVersion: 2, Results: null }), (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
+			),
+		).toBeNull();
+	});
 });
 
 // ── Dockerfile overlap dedup vs hadolint (#131 Mode 2 acceptance gate) ─────────
