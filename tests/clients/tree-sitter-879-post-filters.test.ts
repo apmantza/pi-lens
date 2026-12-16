@@ -270,6 +270,27 @@ describe("post-filter repairs (#879)", () => {
 		}
 	});
 
+	it("keeps %-format calls whose placeholders do not match their arguments (#6253)", async () => {
+		// `format_arity_mismatch` is the one post-filter of a live rule that no
+		// test reached; its placeholder regex is the one SonarCloud S8786 read.
+		const cases: Array<[string, number]> = [
+			['"%s %s" % (1,)', 1],
+			['"%s" % (1, 2)', 1],
+			['"%s %s" % (1, 2)', 0],
+			['"%(a)s" % {"b": 1}', 1],
+			['"%(a)s" % {"a": 1}', 0],
+			['"%(a)s" % (1,)', 1],
+			['"100%% sure %s" % (1,)', 0],
+			["'%d items, %.2f total' % (3, 1.5)", 0],
+		];
+		for (const [source, expected] of cases) {
+			expect(
+				await count("string-format-arity-mismatch", "py", "python", source),
+				source,
+			).toBe(expected);
+		}
+	});
+
 	it("flags only true bare except, not dotted/qualified exception types", async () => {
 		// Qualified/dotted exception types (e.g. `asyncio.TimeoutError`) parse as
 		// an `attribute` node in tree-sitter-python, not `identifier`. The

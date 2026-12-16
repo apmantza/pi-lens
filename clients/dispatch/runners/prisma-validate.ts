@@ -39,8 +39,8 @@ function parsePrismaValidateOutput(
 	if (!output) return [];
 
 	const message =
-		output.match(/Error:\s*(.+)$/i)?.[1]?.trim() ??
-		output.match(/Validation Error Count:\s*\d+\s*(.+)$/i)?.[1]?.trim() ??
+		output.match(/Error:\s*(.+)$/i)?.[1]?.trim() ?? // NOSONAR S8786: one line of prisma validate output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
+		output.match(/Validation Error Count:\s*\d+\s*(.+)$/i)?.[1]?.trim() ?? // NOSONAR S8786: one line of prisma validate output, bounded only by the 32 MiB spawn output cap; quadratic on a long digit run (#6253)
 		output;
 	const lineMatch = output.match(/:(\d+)(?::\d+)?\b/);
 

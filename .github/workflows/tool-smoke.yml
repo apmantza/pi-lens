@@ -246,13 +246,17 @@ jobs:
     # Measured max over last 10 successful master runs: 855s (14m15s); sized at
     # ~2x + margin. #5949: the phase grid took the clean-gate step from about
     # 70 s to 12m12s (run 48260700687), which puts a full night near 26 min,
-    # so the bound moves to ~2x of that.
-    timeout-minutes: 55
+    # so the bound moves to ~2x of that. #6247: the conformance matrix step
+    # adds at most its own 30-minute bound after a night that ran 48 min
+    # (run 49696084753), so the job bound moves to 85.
+    timeout-minutes: 85
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
       issues: read
       pull-requests: read
+      # #6247: the conformance step reads last night's matrix artifact.
+      actions: read
     outputs:
       tool_layer: ${{ steps.tool_layer.outcome }}
       lsp_handshake: ${{ steps.lsp_handshake.outcome }}
@@ -964,6 +968,38 @@ jobs:
           node scripts/smoke-tools.mjs --budget-issues=check 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
           node scripts/smoke-tools.mjs --lsp-budgets --install --verbose 2>&1 | tee -a "$RUNNER_TEMP/tool-smoke-lsp-budgets.log" || status=1
           exit "$status"
+
+      # #6247: the LSP conformance matrix, one row per spec rule
+      # (clients/lsp/spec-contract.ts) per server the steps above installed.
+      # Report-only: continue-on-error, no `--install` (so it stays out of
+      # the tool-tree save's gate list below), and it writes only the
+      # artifact and the step summary. It runs after the last gating layer,
+      # so its worst case cannot starve one: 25 minutes of budget, 60 s per
+      # server (a server past it is stopped and reads `timeout`), inside a
+      # 30-minute step bound; the matrix is rewritten after every server.
+      # Last night's artifact, when one downloads, lets each cell say whether
+      # it reproduced (the design's two-night rule); a failed download leaves
+      # every cell `reproduced: null` and measures the same.
+      - name: LSP conformance matrix (report-only)
+        id: lsp_conformance
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        timeout-minutes: 30
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous="$RUNNER_TEMP/lsp-conformance-previous"
+          for id in $(gh run list --workflow tool-smoke.yml --branch master --status completed --limit 3 --json databaseId --jq '.[].databaseId'); do
+            gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
+          done || true
+          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 1500 --per-server-seconds 60 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
+        with:
+          name: lsp-conformance-${{ github.run_id }}-${{ github.sha }}
+          path: ${{ runner.temp }}/lsp-conformance
+          if-no-files-found: warn
+          retention-days: 30
 
       # #4358 / #6164 F1: save the tool tree only when EVERY `--install` step
       # above succeeded. The key is first-wins for the week, so a tree saved

@@ -820,10 +820,9 @@ async function classifyAgentLevelMarker(
 		...TS_CONFIG_MARKERS,
 		...TS_TOOLING_MARKERS,
 	]);
-	for await (const pattern of markerHits(agentDir, [...markers])) {
-		return configMarkers.includes(pattern) ? "config" : "other";
-	}
-	return undefined;
+	const first = await markerHits(agentDir, [...markers]).next();
+	if (first.done) return undefined;
+	return configMarkers.includes(first.value) ? "config" : "other";
 }
 
 const TypeScriptRoot: ServerRootFunction = withRootMarkers(

@@ -86,11 +86,15 @@ jobs:
         with:
           version: 11.21.0
 
-      # Same form as install-smoke's `smoke` job (#5420).
+      # Same form as install-smoke's `smoke` job (#5420). The cell judges the
+      # newest bun on purpose, and the `bun` package links its platform binary
+      # in its own postinstall (`npm view bun scripts`: `node install.js`), so
+      # this step can run neither `--ignore-scripts` nor a locked version
+      # (SonarCloud githubactions:S6505 and S8543, #6253).
       - name: Setup bun
         if: matrix.pm == 'bun'
         shell: bash
-        run: npm install --global bun@latest
+        run: npm install --global bun@latest # NOSONAR the bun package needs its postinstall and the latest version is the point
 
       # #6193: the cell ends in pi loading the clone, so it needs the pi the
       # lockfile pins, and the npm cell runs the npm package.json pins (pi

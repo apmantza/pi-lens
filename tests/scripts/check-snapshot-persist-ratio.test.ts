@@ -334,11 +334,13 @@ describe("tool-smoke.yml snapshot-persist-bench wiring (#3916)", () => {
 		);
 		// The tool-smoke job's own grant is read-only now: this lane widens nothing.
 		// `issues: read` is the phase grid's live read of its cited issue states
-		// (#5949); it stays a read.
+		// (#5949); it stays a read. `actions: read` is the conformance step's
+		// download of last night's matrix artifact (#6247), also a read.
 		expect(jobs["tool-smoke"].permissions).toEqual({
 			contents: "read",
 			issues: "read",
 			"pull-requests": "read",
+			actions: "read",
 		});
 	});
 

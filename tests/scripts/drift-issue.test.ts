@@ -108,12 +108,55 @@ describe("findDriftTrackingIssue (#594)", () => {
 			"--label",
 			DRIFT_ISSUE_LABEL,
 			"--search",
-			`${DRIFT_ISSUE_TITLE} in:title`,
+			`"${DRIFT_ISSUE_TITLE}" in:title`,
 			"--json",
 			"number,title",
 			"--limit",
 			"100",
 		]);
+	});
+
+	// Recurrence (verify r2 N1 on #6260): GitHub issue search returns nothing for
+	// an unquoted title shaped `Name (word): rest`, so the grammar-health
+	// tracker was never found and every red night filed a new issue. A real
+	// `gh issue list --search` on closed #6035 `Known gaps (p3): archive 6`:
+	// unquoted -> [], quoted phrase -> [6035]. The phrase is quoted, `"` is
+	// backslash-escaped (a real search of #5873's quoted title finds it), and
+	// the exact-title match after the search still decides which issue it is.
+	it.each([
+		[
+			"the grammar-health title",
+			"Grammar health (nightly): a scheduled job failed or was cancelled",
+			'"Grammar health (nightly): a scheduled job failed or was cancelled" in:title',
+		],
+		[
+			"the install-smoke title",
+			"install-smoke: a scheduled job failed or was cancelled",
+			'"install-smoke: a scheduled job failed or was cancelled" in:title',
+		],
+		[
+			"a title with a double quote",
+			'lsp_navigation uses array-valued "type"; GitHub',
+			'"lsp_navigation uses array-valued \\"type\\"; GitHub" in:title',
+		],
+	])("searches the quoted title phrase: %s", (_label, title, search) => {
+		let listArgs: string[] = [];
+		const result = upsertTrackingIssue({
+			title,
+			label: DRIFT_ISSUE_LABEL,
+			body: "body",
+			bodyFile: "/tmp/body.md",
+			gh: (args) => {
+				if (args[1] === "list") listArgs = args;
+				// A near-miss title shares the phrase; only the exact one is chosen.
+				return JSON.stringify([
+					{ number: 1, title: ` (older)` },
+					{ number: 2, title },
+				]);
+			},
+		});
+		expect(listArgs[listArgs.indexOf("--search") + 1]).toBe(search);
+		expect(result).toEqual({ action: "updated", issueNumber: 2 });
 	});
 
 	it("finds the tracking issue by exact title match among label-filtered issues", () => {

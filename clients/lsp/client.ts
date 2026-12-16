@@ -36,6 +36,8 @@ import {
 	createMessageConnection,
 	StreamMessageReader,
 	StreamMessageWriter,
+	Trace,
+	TraceFormat,
 } from "../deps/vscode-jsonrpc.js";
 import { logExtension } from "../extension-log.js";
 import { freshnessFromMtime } from "../freshness.js";
@@ -190,6 +192,41 @@ import { writeLspCrashStack } from "./crash-output.js";
 // diagnose the clean-file affirmative-signal question (#240): which servers
 // publish an empty-with-version set on a clean scan vs go silent.
 const PUB_DEBUG = Boolean(process.env.PILENS_PUB_DEBUG);
+
+/**
+ * #6247: a wire tap for the nightly conformance probe. It receives every
+ * JSON-RPC message a client sends or receives, as vscode-jsonrpc's JSON trace
+ * record (`{ isLSPMessage, type, message, timestamp }`), with the client's
+ * server id and root, which tell two clients of one server apart. Unset, no
+ * trace is attached. A client reads the tap when it is created, so
+ * the probe sets it before the spawn and sees the `initialize` reply, which
+ * arrives before any caller holds the connection. The tap runs inside the
+ * connection's message handling and must not throw.
+ */
+export type LspWireTap = (
+	client: { readonly serverId: string; readonly root: string },
+	traced: unknown,
+) => void;
+let wireTap: LspWireTap | undefined;
+
+/** Set or clear the wire tap for clients created from now on. */
+export function setLspWireTap(tap: LspWireTap | undefined): void {
+	wireTap = tap;
+}
+
+/** Attach the current wire tap, if any, to a new client's connection. */
+function attachWireTap(
+	connection: MessageConnection,
+	client: { readonly serverId: string; readonly root: string },
+): void {
+	const tap = wireTap;
+	if (!tap) return;
+	void connection.trace(
+		Trace.Messages,
+		{ log: (traced: unknown) => tap(client, traced) },
+		{ traceFormat: TraceFormat.JSON },
+	);
+}
 
 /**
  * #472/#449: extract a per-spawn-unique "marker" from an LSP server's resolved
@@ -4868,9 +4905,9 @@ function waitForStoredFindings(
 ): Promise<void> {
 	const holdsFinding = () =>
 		getMergedDiagnosticsForPath(state, normalizedPath).length > 0;
-	const remaining = deadlineAt - Date.now();
-	if (holdsFinding() || remaining <= 0) return Promise.resolve();
+	if (holdsFinding() || deadlineAt - Date.now() <= 0) return Promise.resolve();
 	return new Promise<void>((resolve) => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
 		const finish = () => {
 			clearTimeout(timer);
 			state.diagnosticEmitter.off("diagnostics", onStored);
@@ -4880,8 +4917,20 @@ function waitForStoredFindings(
 			if (normalizeMapKey(storedPath) === normalizedPath && holdsFinding())
 				finish();
 		};
-		const timer = setTimeout(finish, remaining);
-		timer.unref?.();
+		// #6257: a timer can fire a millisecond before `Date.now()` reaches the
+		// deadline (measured: 5 of 167 waits under load), and the verdict read
+		// after this wait asks `Date.now() - changedAtMs < grace`. Resolving on
+		// the timer alone left that read one millisecond inside the window, and
+		// an empty answer read "check timed out". The deadline is the clock the
+		// caller reads, so the wait re-arms until that clock has reached it.
+		const arm = () => {
+			timer = setTimeout(() => {
+				if (deadlineAt - Date.now() > 0) arm();
+				else finish();
+			}, deadlineAt - Date.now());
+			timer.unref?.();
+		};
+		arm();
 		state.diagnosticEmitter.on("diagnostics", onStored);
 	});
 }
@@ -8058,6 +8107,7 @@ export async function createLSPClient(options: {
 		reader,
 		new StreamMessageWriter(lspProcess.stdin),
 	);
+	attachWireTap(connection, { serverId, root });
 
 	// Local event emitter — signals waitForDiagnostics when new diagnostics arrive.
 	// Scoped to this client instance. setMaxListeners guards against Node.js warning

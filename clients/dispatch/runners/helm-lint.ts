@@ -55,7 +55,7 @@ function diagnosticLocation(
 	// after its first slash: prose such as `cannot load values.yaml` has no slash
 	// before the file name, so it never joins the path.
 	const location = message.match(
-		/(?:^|[\s(])((?:[^\s:()\r\n]*\/[^:()\r\n"]*?|[^\s:()\r\n]+)\.(?:ya?ml|tpl|json))(?::(\d+))?(?=[:\s)]|$)/i,
+		/(?:^|[\s(])((?:[^\s:()\r\n]*\/[^:()\r\n"]*?|[^\s:()\r\n]+)\.(?:ya?ml|tpl|json))(?::(\d+))?(?=[:\s)]|$)/i, // NOSONAR S8786: one line of helm lint output, bounded only by its 8 MiB output cap; quadratic on a long slash run (#6253)
 	);
 	const [, found, rawLine] = location ?? [];
 	if (!found) {
@@ -81,7 +81,7 @@ export function parseHelmLintOutput(
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
 	for (const line of raw.split(/\r?\n/)) {
-		const match = line.trim().match(/^\[(INFO|WARNING|ERROR)\]\s*(.+)$/);
+		const match = line.trim().match(/^\[(INFO|WARNING|ERROR)\]\s*(.+)$/); // NOSONAR S8786: one trimmed line of helm lint output (8 MiB cap), so no line break inside; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (!match) {
 			// helm indents multi-line diagnostic detail under its [LEVEL] header
 			// (#1342 review): fold continuation text into the open diagnostic

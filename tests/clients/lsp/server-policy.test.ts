@@ -3210,6 +3210,37 @@ describe("monorepo root hoisting (#1671)", () => {
 		);
 	});
 
+	it("JavaServer.root reads a padded <module> name and skips an empty one (#6253)", async () => {
+		// S8786 rewrote the module regex to `[^<]*` plus a trim: padding must still
+		// resolve, and an empty or blank entry must not resolve to the parent dir.
+		const { JavaServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-maven-pad-"));
+		dirs.push(tmp);
+		fs.writeFileSync(
+			path.join(tmp, "pom.xml"),
+			[
+				"<project>",
+				"  <modules>",
+				"    <module></module>",
+				"    <module>   </module>",
+				"    <module>",
+				"      module-a  ",
+				"    </module>",
+				"  </modules>",
+				"</project>",
+			].join("\n"),
+		);
+		const modDir = path.join(tmp, "module-a", "src", "main", "java");
+		fs.mkdirSync(modDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(tmp, "module-a", "pom.xml"),
+			"<project><parent><artifactId>module-a</artifactId></parent></project>",
+		);
+		const file = path.join(modDir, "Main.java");
+		fs.writeFileSync(file, "class Main {}\n");
+		await expect(JavaServer.root(file)).resolves.toBe(tmp);
+	});
+
 	it("JavaServer.root does not hoist a declared module chain above the session cwd", async () => {
 		const { JavaServer } = await import("../../../clients/lsp/server.js");
 		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-maven-ceil-"));

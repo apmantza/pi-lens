@@ -107,10 +107,13 @@ describe("tool-smoke.yml's issue writers are scoped to nightly/default runs (#33
 	// Recurrence: #4077, a write token on the job that runs the smoke, so a
 	// branch dispatch held it while running unreviewed branch code.
 	it("keeps the smoke job read-only and the notify job at issues: write only", () => {
+		// `actions: read`: the conformance step downloads last night's matrix
+		// artifact (#6247); every grant on the smoke job stays a read.
 		expect(smokeJob.permissions).toEqual({
 			contents: "read",
 			issues: "read",
 			"pull-requests": "read",
+			actions: "read",
 		});
 		expect(notifyJob.permissions).toEqual({
 			contents: "read",

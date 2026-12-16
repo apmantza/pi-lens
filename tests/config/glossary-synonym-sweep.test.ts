@@ -438,6 +438,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/ast-grep-tool-logger.ts": 1,
 		"clients/biome-client.ts": 4,
 		"clients/live-bus-emitter.ts": 1,
+		// 1 (#6247): vscode-jsonrpc's `Tracer` interface names its one method
+		// `log`; the conformance wire tap has to supply it under that name.
+		"clients/lsp/client.ts": 1,
 		// 10 -> 12 (#3274): `readCacheAsync` and the shared `freshAgeMs` each log
 		// their own verdict through the manager's existing verbose logger. Same
 		// sense as the ten beside them; no new logging concept.

@@ -476,6 +476,13 @@ owner to call and extend even where its concern also appears under
 | LSP wait strategies | `clients/lsp/wait-policy/strategies.ts` (`getStrategy`, `SERVER_DIAGNOSTIC_STRATEGIES`) | A per-server publish-behaviour guess outside the strategy table. |
 | LSP diagnostic evidence writes (`state.evidence`, `DiagnosticEvidence`) | `clients/lsp/diagnostic-evidence.ts` (`storePushAnswer`, `clearDiagnosticsForPath`, `clearPullStateOnRefresh`, `retainFindingsOnClose`, `retractUnscannedEmptyPublications`) | A raw write to a `state.evidence` field outside the module (`tests/config/diagnostic-evidence-write-census.test.ts`, which admits only read forms of a field name), or a hand-written clear beside the named ones (`tests/clients/lsp/diagnostic-evidence-clears.test.ts`). Named residuals: a write through a value read out of a container (get, values, entries or for-of), and any use of the evidence record as a value in a file that reaches a client state without naming LSPClientState or importing the evidence module. |
 | Pending late-primary and auxiliary pair store writes | `clients/lsp/pending-aux-coverage.ts` (`settleDrainedPendingPair`, `hasNewerLatePublication`, `clearPendingAuxiliaryPairIfSame`) | A write to the pair store outside its named operations (`tests/config/pending-pair-store-write-census.test.ts`, which reads imports and their uses). A caller re-deriving the restore, budget and live-entry order is judgment-only; the hold's `canHold`/`onDropped` budget read is a named residual. |
+| LSP spec rules and per-server deviations | `clients/lsp/spec-contract.ts` (`SPEC_RULES`, `RULE_IDS`, `deviationFor`) | A new per-server behaviour flag that names no rule id, or a deviation read outside `deviationFor`. |
+
+The LSP client follows the 3.18 specification by default. A per-server
+behaviour names the spec rule id it deviates from and its measurement: a
+`deviations` entry on the server definition, measured by the nightly
+conformance matrix (`scripts/probe-lsp-conformance.mjs`). The older flags in
+`server-traits.ts` and the strategy table move onto rule ids; add no new one.
 
 ### Config and tools
 

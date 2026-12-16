@@ -324,4 +324,63 @@ describe("middle-man / delegate-only class detection (#325)", () => {
 		expect(handle).toBeDefined();
 		expect(handle?.flags).toContain("middle man");
 	});
+
+	// Recurrence (#6253): SonarCloud S8786 flagged the two comment-strip regexes in
+	// bodyStatementLines; no test reached either line, so a mutation that kept the
+	// comment lines survived. A forward with a comment-only line is still a forward.
+	it("still flags a class whose forwarding bodies carry a `//` comment line", async () => {
+		const env = makeEnv();
+		const file = createTempFile(
+			env.tmpDir,
+			"commented.ts",
+			[
+				"export class ThingHandle {",
+				"  private inner: { doWork(a: number): number; ping(): void };",
+				"  constructor(inner: { doWork(a: number): number; ping(): void }) { this.inner = inner; }",
+				"  doWork(a: number): number {",
+				"    // forwards",
+				"    return this.inner.doWork(a);",
+				"  }",
+				"  ping(): void {",
+				"    // forwards",
+				"    this.inner.ping();",
+				"  }",
+				"}",
+			].join("\n"),
+		);
+		const report = await moduleReport(file, env.tmpDir);
+		const handle = findClass(
+			[...report.api, ...report.internal, ...(report.unclassified ?? [])],
+			"ThingHandle",
+		);
+		expect(handle?.flags).toContain("middle man");
+	});
+
+	it("still flags a Python class whose forwarding bodies carry a `#` comment line", async () => {
+		const env = makeEnv();
+		const file = createTempFile(
+			env.tmpDir,
+			"commented.py",
+			[
+				"class ThingHandle:",
+				"    def __init__(self, inner):",
+				"        self.inner = inner",
+				"",
+				"    def do_work(self, a, b):",
+				"        # forwards",
+				"        return self.inner.do_work(a, b)",
+				"",
+				"    def ping(self):",
+				"        # forwards",
+				"        self.inner.ping()",
+				"",
+			].join("\n"),
+		);
+		const report = await moduleReport(file, env.tmpDir);
+		const handle = findClass(
+			[...report.api, ...report.internal, ...(report.unclassified ?? [])],
+			"ThingHandle",
+		);
+		expect(handle?.flags).toContain("middle man");
+	});
 });

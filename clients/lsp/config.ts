@@ -1381,6 +1381,10 @@ export const OVERRIDE_COPY_TRAITS: {
 		keep: false,
 		why: "Reset to unmeasured (no re-send): a server that publishes nothing for unchanged bytes loses the answer (#4782).",
 	},
+	deviations: {
+		keep: false,
+		why: "Reset: each deviation was measured on the catalog binary; an override binary is measured on its own, never by inheritance.",
+	},
 	autoPropagateDiagnostics: {
 		keep: false,
 		why: "Reset (active touch of neighbours): an optimistic claim that the server pushes dependents.",
