@@ -2907,7 +2907,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tool-agreement.ts": 1,
 	"tool-policy.ts": 2,
 	"tree-sitter-cache.ts": 2,
-	"tree-sitter-client.ts": 26,
+	// #5258: 26 to 27 with no new field: `reportedCompileFailures` (a once-only
+	// report set) was missed by the blanked-source scan until this file changed.
+	"tree-sitter-client.ts": 27,
 	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
 	"tree-sitter-post-filters.ts": 1,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope

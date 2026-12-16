@@ -105,6 +105,7 @@ export const importFactProvider: FactProvider = {
 	id: "fact.file.imports",
 	provides: ["file.imports", "file.reexports", "file.importFactsCoverage"],
 	requires: ["file.content"],
+	coverage: "file.importFactsCoverage",
 	appliesTo(ctx) {
 		return importFactsApplyTo(ctx.filePath);
 	},

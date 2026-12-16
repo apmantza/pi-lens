@@ -15,6 +15,8 @@ import {
 	hasEntries,
 	type RunnerResult,
 	type RunnerVerdict,
+	type UncheckedVerdict,
+	type VerdictFields,
 } from "../../types.js";
 import {
 	type ClassifyRunOutcomeInput,
@@ -857,4 +859,87 @@ export function finishParsedRun(input: FinishParsedRunInput): RunnerVerdict {
 		status: hasBlocking ? "failed" : "succeeded",
 		semantic: hasBlocking ? "blocking" : "warning",
 	});
+}
+
+/** Type-only brand of a completed {@link LaneCheck}: an ES private name, so a literal cannot state one. */
+declare class OwnedCheck {
+	// oxlint-disable-next-line no-unused-private-class-members -- a type-only brand: the private name is the nominal type, never read at runtime (#5258).
+	#owned: true;
+}
+
+/**
+ * How an in-process lane's check of this file ended (#5258): the counterpart
+ * of {@link ReportReading} for a lane with no exit status and no report (the
+ * language server, tree-sitter, the fact rules). `completed` is the positive
+ * proof that the lane's check of this file's kind ran to its end on these
+ * bytes, and only {@link checkCompleted} states it. An unchecked check carries
+ * the verdict the lane answers instead, which is never `succeeded`
+ * ({@link UncheckedVerdict}): a skip with its stated reason, a fault, or a
+ * `deferred` run whose findings may still arrive.
+ */
+export type LaneCheck =
+	| (OwnedCheck & { readonly completed: true })
+	| {
+			readonly completed: false;
+			readonly unchecked: UncheckedVerdict;
+	  };
+
+/**
+ * The one claim that a lane's check completed. Every call is a registered row
+ * of `tests/clients/dispatch/clean-exit-census.test.ts` with the evidence above
+ * it: the language server's confirmed answer for these bytes, a tree the
+ * queries ran over, every applicable rule's facts present.
+ */
+export function checkCompleted(): LaneCheck {
+	// SAFETY: the brand is type-only (nothing exists at runtime); this is its one mint.
+	return { completed: true } as unknown as LaneCheck;
+}
+
+/** A check that did not complete, and what the lane answers instead. */
+export function checkUnchecked(unchecked: UncheckedVerdict): LaneCheck {
+	return { completed: false, unchecked };
+}
+
+export interface FinishLaneRunInput {
+	check: LaneCheck;
+	findings: readonly Diagnostic[];
+	/** Fields the verdict carries beside its status (a coverage note, an out-of-scope carry). */
+	fields?: VerdictFields;
+	/**
+	 * Override the default findings mapping (blocking findings fail the run,
+	 * the rest succeed). Receives the non-empty findings.
+	 */
+	classify?: (
+		findings: [Diagnostic, ...Diagnostic[]],
+	) => Pick<RunnerResult, "status" | "semantic">;
+}
+
+/**
+ * The one place an in-process lane's answer is built (#5258), as
+ * {@link finishParsedRun} is for a CLI runner:
+ *
+ * | findings | check completed                | check unchecked               |
+ * | -------- | ------------------------------ | ----------------------------- |
+ * | none     | clean `succeeded`              | the lane's unchecked verdict  |
+ * | some     | the findings                   | the findings, `inconclusive`  |
+ *
+ * Findings are kept either way (they were read), but an unchecked check never
+ * retires a recorded blocker (`inconclusive`, `reachedNoVerdict`). A lane
+ * cannot return the clean arm without {@link checkCompleted}.
+ */
+export function finishLaneRun(input: FinishLaneRunInput): RunnerVerdict {
+	const { check, findings } = input;
+	if (!hasEntries(findings)) {
+		return check.completed ? cleanResult(input.fields) : check.unchecked;
+	}
+	const hasBlocking = findings.some((d) => d.semantic === "blocking");
+	const mapped = input.classify?.(findings) ?? {
+		status: hasBlocking ? "failed" : "succeeded",
+		semantic: hasBlocking ? "blocking" : "warning",
+	};
+	return findingsResult(
+		findings,
+		mapped,
+		check.completed ? input.fields : { ...input.fields, inconclusive: true },
+	);
 }

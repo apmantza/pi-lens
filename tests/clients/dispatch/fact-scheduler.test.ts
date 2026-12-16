@@ -11,6 +11,7 @@ function makeProvider(
 		id,
 		provides,
 		requires,
+		coverage: null,
 		appliesTo: () => true,
 		run: async () => {},
 	};

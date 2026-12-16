@@ -293,6 +293,7 @@ export const functionFactProvider: FactProvider = {
 	id: "fact.file.functions",
 	provides: ["file.functionSummaries", "file.functionFactsCoverage"],
 	requires: ["file.content"],
+	coverage: "file.functionFactsCoverage",
 	appliesTo(ctx) {
 		return isJstsFactFile(ctx.filePath);
 	},
