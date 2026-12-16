@@ -66,13 +66,15 @@ const TYPOS_RECORD = {
 	fields: { type: "string" },
 } as const satisfies ReportShape;
 
-// A `typo` record that misses its word or line makes the report unreadable
-// (#6216).
+// A `typo` record that misses its word makes the report unreadable (#6216). One
+// with no `line_num` is a typo in the file's NAME (real typos 1.53 prints
+// `{type: typo, path: recieve.md, byte_offset: 0, typo: recieve}`): a finding
+// about the whole file, so it reads at line 1 (#6250 F4).
 const TYPOS_TYPO = {
 	fields: {
 		type: "string",
 		typo: "text",
-		line_num: "line",
+		line_num: { optional: "line" },
 		path: { optional: "string" },
 		corrections: { optional: { list: "string" } },
 	},
@@ -108,14 +110,15 @@ function parseTyposOutput(
 			continue;
 		}
 
+		const lineNo = typo.line_num ?? 1;
 		const corrections = typo.corrections?.join(", ") || "no suggestions";
 		const message = `Typo: "${typo.typo}" → ${corrections}`;
 
 		diagnostics.push({
-			id: `typos-${typo.line_num}-${typo.typo}`,
+			id: `typos-${lineNo}-${typo.typo}`,
 			message,
 			filePath,
-			line: typo.line_num,
+			line: lineNo,
 			column: 1, // typos-cli doesn't provide column, just byte offset
 			severity: "warning",
 			semantic: "warning",

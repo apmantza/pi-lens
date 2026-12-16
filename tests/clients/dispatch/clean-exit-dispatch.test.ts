@@ -1024,6 +1024,48 @@ describe.skipIf(POSIX_ONLY)(
 	},
 );
 
+// #6250 r1 F4: real typos 1.53 prints a typo in a file's NAME with no `line_num`
+// ({type: typo, path: recieve.md, byte_offset: 0, typo: recieve}). The owner's
+// shape called that record malformed, so a file whose only typo was its name
+// read as a parser error and, beside content typos, the name typo was dropped.
+describe.skipIf(POSIX_ONLY)(
+	"a typos record with no line_num is a finding about the file (#6250 F4)",
+	() => {
+		it("reads a file-name typo at line 1, alone and beside a content typo", async () => {
+			const name = {
+				type: "typo",
+				path: "a.md",
+				byte_offset: 0,
+				typo: "recieve",
+				corrections: ["receive"],
+			};
+			const content = {
+				type: "typo",
+				path: "a.md",
+				line_num: 3,
+				byte_offset: 9,
+				typo: "teh",
+				corrections: ["the"],
+			};
+			for (const records of [[name], [name, content]]) {
+				plantShim("typos", records.map((r) => JSON.stringify(r)).join("\n"), {
+					exit: 2,
+				});
+				const { outcome, inconclusive } = await dispatchRunner(
+					"spellcheck",
+					"a.md",
+					"x\n",
+				);
+				expect(verdictOf(outcome, inconclusive, "spellcheck")).toBe("findings");
+				expect(outcome?.diagnostics.map((d) => [d.line, d.message])).toEqual([
+					[1, 'Typo: "recieve" → receive'],
+					...(records.length > 1 ? [[3, 'Typo: "teh" → the']] : []),
+				]);
+			}
+		});
+	},
+);
+
 // #6205 r3 F35: golangci-lint prints `Issues` as null or an array; any other
 // value is no report of it, not a clean file.
 describe.skipIf(POSIX_ONLY)(
