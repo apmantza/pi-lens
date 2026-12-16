@@ -102,6 +102,12 @@ const WRITE: Readonly<Record<string, { file: string | null; why: string }>> = {
 		file: null,
 		why: "test seam",
 	},
+	// 6249 F6: a read, but no production caller is left; the absorb reads
+	// peekLatePrimaryPairsToSettle, which includes the kept pairs.
+	peekPendingLatePrimaryCoverage: {
+		file: null,
+		why: "test seam; production reads peekLatePrimaryPairsToSettle",
+	},
 };
 
 /** Pure reads and constants: any file may import them. */
@@ -119,7 +125,6 @@ const READ: ReadonlySet<string> = new Set([
 	"isPendingAuxiliaryPastRearmTtl",
 	"napiFallbackCoveredSince",
 	"peekLatePrimaryPairsToSettle",
-	"peekPendingLatePrimaryCoverage",
 	"pendingAuxiliaryCoverageSize",
 	"readLateAuxRearmTtlMs",
 ]);
@@ -196,8 +201,11 @@ export function storeWriteHits(rel: string, source: string): string[] {
 				);
 				continue;
 			}
+			// 6249 F2: every node spelling the binding, whatever its kind (an
+			// identifier, a shorthand property), so a form nobody planned for
+			// is a hit, not a pass.
 			for (const use of program.findAll({
-				rule: { kind: "identifier", regex: `^${local}$` },
+				rule: { regex: `^${local}$` },
 			})) {
 				const parent = use.parent();
 				if (parent && String(parent.kind()) === "import_specifier") continue;
@@ -331,6 +339,12 @@ describe("the pending pair store has one write owner (#6206)", () => {
 			"clients/runtime-turn.ts",
 			'const m = await import("./lsp/pending-aux-coverage.js");',
 			"outside a static import",
+		],
+		[
+			"shorthand property in the admitted file",
+			"clients/runtime-turn.ts",
+			'import { settleDrainedPendingPair } from "./lsp/pending-aux-coverage.js";\nconst ops = { settleDrainedPendingPair };\nops.settleDrainedPendingPair(p, s);',
+			"as a value",
 		],
 		[
 			"unclassified name",

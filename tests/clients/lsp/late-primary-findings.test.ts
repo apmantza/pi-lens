@@ -1035,7 +1035,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(peekPendingLatePrimaryCoverage()[0].sessionId).toBe("session-a");
 			// CR Ea6XG: B's commit-gate absorb already recorded the blocker under
 			// A, so the snapshot alone passes without A's turn end. Only A's turn
-			// end consumes A's pair and stages delivery to A. The modified range
+			// end delivers A's answer and stages delivery to A; since #6206 it
+			// keeps the delivered blocker's pair for a later clean publish, so
+			// the pair is no longer pending (owed an answer). The modified range
 			// keeps A's turn end past the #4698 quiet-turn return.
 			cacheManager.addModifiedRange(
 				file,
