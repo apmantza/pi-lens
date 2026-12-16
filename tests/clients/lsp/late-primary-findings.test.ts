@@ -65,6 +65,10 @@ import {
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	_setRecentPhasesForTest,
+	getRecentLoggedPhases,
+} from "../../../clients/latency-logger.js";
 // #6206: read through the namespace so this file still loads on a tree
 // without the settle peek, where the Y_ cells then fail on their assertions.
 import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
@@ -2113,6 +2117,125 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				true,
 			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	/** This turn end's row of `phase`, read back from the phase ring. */
+	function phaseRow(phase: string): Record<string, unknown> | undefined {
+		return getRecentLoggedPhases().find((entry) => entry.phase === phase)
+			?.metadata;
+	}
+
+	// Recurrence (6249 F1, F4): a kept pair re-sent its late-primary advisory
+	// on every newer republish of the same answer (rust-analyzer republishes
+	// on every flycheck), up to the re-arm ceiling, and each turn counted it
+	// as a scanner still owing an answer. Base sent the advisory once.
+	it("a delivered late primary answer is not sent again on a republish or a quiet turn (#6206 Y_-dup)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-dup-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let publishedAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{ diags: [...lateError(), ...lateWarning()], publishedAt },
+						],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			const advisories: boolean[] = [];
+			const rows: Array<Record<string, unknown> | undefined> = [];
+			const holdRows: Array<Record<string, unknown> | undefined> = [];
+			// Turn 0 delivers; turns 1 and 2 see a newer republish of the same
+			// answer; turn 3 sees no new publication at all.
+			for (let turn = 0; turn < 4; turn += 1) {
+				if (turn > 0) {
+					if (turn < 3) publishedAt = Date.now() + turn;
+					runtime.beginTurn();
+					cacheManager.addModifiedRange(
+						file,
+						{ start: 1, end: 1 },
+						false,
+						env.tmpDir,
+						"session-a",
+					);
+				}
+				cacheManager.writeCache?.(
+					"turn-end-findings",
+					{ content: "" },
+					env.tmpDir,
+				);
+				_setRecentPhasesForTest([]);
+				await handleTurnEnd(deps);
+				const content =
+					cacheManager.readCache<{ content?: string }>(
+						"turn-end-findings",
+						env.tmpDir,
+					)?.data?.content ?? "";
+				advisories.push(content.includes("unused variable"));
+				rows.push(phaseRow("late_auxiliary_findings"));
+				holdRows.push(phaseRow("late_auxiliary_holds"));
+			}
+			expect(advisories).toEqual([true, false, false, false]);
+			// Turn 0's part carried the warning beside the blocker; its
+			// delivery kept the pair.
+			expect(holdRows[0]).toMatchObject({ kept: 1 });
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Kept, never a scanner still scanning.
+			for (const row of rows.slice(1)) {
+				expect(row).toMatchObject({ kept: 1, rearmed: 0, stuckPairs: [] });
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (6249 F3, mutations D and E): each consumer reads a kept
+	// pair's watermark, not its mark. An answer already delivered and then
+	// cleared (a fresh clean run cleared the row) must not be recorded again
+	// when the same publication is read once more.
+	it("a delivered answer read again after its row was cleared records nothing (#6206 Y_ watermark)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-cleared-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			runtime.clearInlineBlockers(file);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			// The commit gate's absorb reads the same publication.
+			const absorbed = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(absorbed.recorded).toBe(0);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			// And so does the next turn end's drain.
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

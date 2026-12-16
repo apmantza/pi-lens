@@ -6397,6 +6397,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
 	let lateAuxRearmed = 0;
+	// #6206: delivered blockers' pairs kept for their release (the keep and
+	// each later turn end's re-keep); never in `rearmed` or `stuckPairs`.
+	let lateAuxPairsKept = 0;
 	// #3482: informational, like `probeFailed` — the pair still resolves
 	// through rearmed/expired/ceilingExhausted.
 	let lateAuxBacklogPending = 0;
@@ -6412,9 +6415,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxHoldRearmed = 0;
 	let lateAuxHoldExpired = 0;
 	let lateAuxHoldCeiling = 0;
+	// #6206: a delivered part's blocker pair kept once the delivery landed.
+	let lateAuxHoldKept = 0;
 	/** The drain's own buckets for a settled waiting pair. */
 	const countLateAuxSettlement = (settled: DrainedPairSettlement): void => {
 		if (settled === "rearmed") lateAuxRearmed += 1;
+		else if (settled === "kept") lateAuxPairsKept += 1;
 		else if (settled === "expired") lateAuxExpired += 1;
 		else if (settled === "ceiling") lateAuxCeilingExhausted += 1;
 	};
@@ -6783,6 +6789,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						if (lateAuxKept.some((f) => f.semantic === "blocking"))
 							deliveredBlockerAtMs = cachedEntry.publishedAt;
 					}
+					if (pair.deliveredAnswerAtMs !== undefined) {
+						// #6206 (6249 F1): this pair's answer was delivered already;
+						// a newer publication only settles it (the reconcile above
+						// retires or keeps the rows). Re-sending the advisory on
+						// every republish of the same answer is what base never did.
+						lateAuxAnswered += 1;
+						if (deliveredBlockerAtMs !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
+						continue;
+					}
 					if (lateAuxKept.length === 0) {
 						// Every late finding was suppressed. This is a PUSH surface:
 						// silence after a mark is the mark working, not a clean
@@ -6799,7 +6815,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					if (isPrimaryPair && advisoryKept.length === 0) {
 						lateAuxAnswered += 1;
 						if (deliveredBlockerAtMs !== undefined)
-							settleLateAux(pair, deliveredBlockerAtMs);
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
 						continue;
 					}
 					const lines = advisoryKept.map(
@@ -6835,26 +6851,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// #6206: a delivered part that carried a blocker's warnings keeps
 					// the pair, as the blocker-only branch above does.
 					const heldBlockerAtMs = deliveredBlockerAtMs;
+					// canHold judges the budget at the cap; onHeld settles at that
+					// same instant, so the two cannot disagree (6249 F3).
+					let holdJudgedAtMs: number | undefined;
 					deliveryHolds.push({
 						part: lateAuxPart,
-						canHold: () => canRearmPendingAuxiliary(pair),
+						canHold: () => {
+							holdJudgedAtMs = Date.now();
+							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
+						},
 						...(heldBlockerAtMs !== undefined && {
 							onDelivered: () => {
-								settleDrainedPendingPair(pair, {
+								const settled = settleDrainedPendingPair(pair, {
 									drainSessionId,
 									deliveredBlockerAtMs: heldBlockerAtMs,
 								});
+								if (settled === "kept") lateAuxHoldKept += 1;
 							},
 						}),
 						onHeld: () => {
-							// canHold judged the budget at the cap; a bound crossed
-							// since is counted here, never dropped silently.
 							const settled = settleDrainedPendingPair(pair, {
 								drainSessionId,
+								nowMs: holdJudgedAtMs,
 							});
 							if (settled === "rearmed") lateAuxHoldRearmed += 1;
-							else if (settled === "expired") lateAuxHoldExpired += 1;
-							else if (settled === "ceiling") lateAuxHoldCeiling += 1;
 						},
 						onDropped: () => {
 							// The bound the drain's own branches count as expired or
@@ -6919,6 +6939,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				stale: lateAuxStale,
 				missing: lateAuxMissing,
 				rearmed: lateAuxRearmed,
+				kept: lateAuxPairsKept,
 				backlogPending: lateAuxBacklogPending,
 				clientGone: lateAuxClientGone,
 				probeFailed: lateAuxProbeFailed,
@@ -7139,7 +7160,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
 			});
 			heldSections = outcome.held;
-			if (lateAuxHoldRearmed + lateAuxHoldExpired + lateAuxHoldCeiling > 0) {
+			if (
+				lateAuxHoldRearmed +
+					lateAuxHoldExpired +
+					lateAuxHoldCeiling +
+					lateAuxHoldKept >
+				0
+			) {
 				// One row per turn: the `late_auxiliary_findings` row was logged
 				// before the cap ran, so a hold's re-arm (or loss) is only here.
 				logLatency({
@@ -7150,6 +7177,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					durationMs: 0,
 					metadata: {
 						rearmed: lateAuxHoldRearmed,
+						kept: lateAuxHoldKept,
 						expired: lateAuxHoldExpired,
 						ceilingExhausted: lateAuxHoldCeiling,
 						pendingAfter: pendingAuxiliaryCoverageSize(),

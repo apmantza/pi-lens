@@ -442,7 +442,8 @@ export function markPendingLatePrimaryCoverage(
 /**
  * #6094: the primary pairs whose answer is still owed (none delivered yet),
  * without draining. A delivered blocker's kept pair (#6206) is not pending:
- * it waits only for the answer that releases it.
+ * it waits only for the answer that releases it. Test seam: production
+ * reads {@link peekLatePrimaryPairsToSettle}.
  */
 export function peekPendingLatePrimaryCoverage(): PendingAuxCoverageEntry[] {
 	return [...pending.values()].filter(
@@ -578,9 +579,9 @@ export type DrainedPairSettlement =
  *  2. past the TTL or at the ceiling, nothing is written;
  *  3. otherwise the pair is re-armed (no settling answer yet: the probe
  *     failed, nothing newer, unsettled, stale) or, given
- *     `deliveredBlockerAtMs`, kept with that watermark (#6206, Ea6Y_: a
- *     primary answer recorded a blocker and was delivered, so a later clean
- *     publication can release the gate).
+ *     `deliveredBlockerAtMs` or an earlier watermark, kept with it (#6206,
+ *     Ea6Y_: a primary answer recorded a blocker and was delivered, so a
+ *     later clean publication can release the gate).
  * Every write decides against the live entry at the key, so a distinct
  * replacement is never overwritten or charged. `guard` wraps only the
  * write, so a refused write reads apart from an expired pair.
@@ -614,7 +615,11 @@ export function settleDrainedPendingPair(
 	);
 	if (landed === undefined) return "stale-scope";
 	if (!landed) return "superseded";
-	return scope.deliveredBlockerAtMs === undefined ? "rearmed" : "kept";
+	// A delivered pair stays kept on every later turn end: it owes no
+	// answer, so it is never counted as a scanner still scanning.
+	return (scope.deliveredBlockerAtMs ?? pair.deliveredAnswerAtMs) === undefined
+		? "rearmed"
+		: "kept";
 }
 
 /**
