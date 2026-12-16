@@ -13,16 +13,6 @@ vi.mock("../../../../clients/safe-spawn.js", async (importOriginal) => ({
 	safeSpawnAsync,
 }));
 
-vi.mock(
-	"../../../../clients/dispatch/runners/utils/runner-helpers.js",
-	async (importOriginal) => ({
-		...(await importOriginal<
-			typeof import("../../../../clients/dispatch/runners/utils/runner-helpers.js")
-		>()),
-		resolveToolCommandWithInstallFallback: async () => "prisma",
-	}),
-);
-
 // #6253: the NOSONAR reasons were added to the two message arms of
 // parsePrismaValidateOutput, which had no test; a dropped arm would put the whole
 // joined output in the finding message.
@@ -31,6 +21,11 @@ async function messageFor(stderr: string): Promise<string | undefined> {
 	try {
 		const filePath = path.join(env.tmpDir, "schema.prisma");
 		fs.writeFileSync(filePath, "model A {}\n");
+		// The project's own prisma binary, which the real registry resolver
+		// finds first; the spawn below is the only double.
+		const bin = path.join(env.tmpDir, "node_modules", ".bin");
+		fs.mkdirSync(bin, { recursive: true });
+		fs.writeFileSync(path.join(bin, "prisma"), "#!/bin/sh\n", { mode: 0o755 });
 		safeSpawnAsync.mockResolvedValue({
 			error: null,
 			status: 1,
