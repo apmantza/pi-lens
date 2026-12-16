@@ -54,8 +54,14 @@ const MISSING_SAMPLE = 5;
 
 export class LcovError extends Error {}
 
-/** Plain decimal digits only: `Number("")` is 0 and `Number("0x10")` is 16. */
-const uint = (text) => (/^\d+$/.test(text ?? "") ? Number(text) : Number.NaN);
+/**
+ * Plain decimal digits only (`Number("")` is 0, `Number("0x10")` is 16), and a
+ * safe integer (400 nines is `Infinity`). A line number starts at 1.
+ */
+const uint = (text, min = 0) => {
+	const n = /^\d+$/.test(text ?? "") ? Number(text) : Number.NaN;
+	return Number.isSafeInteger(n) && n >= min ? n : Number.NaN;
+};
 
 /** Code-unit order, so the report does not depend on the runner's locale. */
 const byText = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
@@ -112,13 +118,13 @@ export function parseLcov(text, label = "lcov") {
 		const { record } = current;
 		if (key === "DA") {
 			const [lineText, hitsText] = body.split(",");
-			const n = uint(lineText);
+			const n = uint(lineText, 1);
 			const hits = uint(hitsText);
 			if (Number.isNaN(n) || Number.isNaN(hits)) fail(lineNo, `bad DA ${body}`);
 			record.lines.set(n, (record.lines.get(n) ?? 0) + hits);
 		} else if (key === "FN") {
 			const comma = body.indexOf(",");
-			const n = uint(body.slice(0, comma));
+			const n = uint(body.slice(0, comma), 1);
 			const name = body.slice(comma + 1);
 			if (comma < 0 || Number.isNaN(n) || name === "")
 				fail(lineNo, `bad FN ${body}`);

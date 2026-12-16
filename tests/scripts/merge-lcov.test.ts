@@ -270,6 +270,11 @@ describe("merge-lcov (#6266)", () => {
 				["DA:-4,1", /bad DA/],
 				["DA:0x10,1", /bad DA/],
 				["DA:1e1,1", /bad DA/],
+				// Round 2 verify R2-3: a line 0, and a count past a safe integer
+				// (400 nines read as Infinity and was written out).
+				["DA:0,1", /bad DA/],
+				[`DA:1,${"9".repeat(400)}`, /bad DA/],
+				["FN:0,f", /bad FN /],
 				["BRDA:1,0,0,", /bad BRDA/],
 				["FN:,f", /bad FN /],
 				["FN:1,f\nFNDA:-1,f", /bad FNDA/],
