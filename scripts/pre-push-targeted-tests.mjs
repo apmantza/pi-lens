@@ -215,6 +215,9 @@ export const TREE_SCANNING_GOVERNANCE_TESTS = [
 	// Reads scripts/measure-lsp-idle-eviction.mjs as source (the script runs on
 	// load and cannot be imported), so no import path selects this test (#3645).
 	"tests/config/lsp-idle-eviction-measurement.test.ts",
+	// #6247: walks clients/, tools/, mcp/ and index.ts for every LSP method the
+	// client sends or handles, so any source edit can red it.
+	"tests/config/lsp-method-census.test.ts",
 	// #3472: these walk clients/ through a tests/support scanner module, so the
 	// census only sees them once it resolves a delegated walk.
 	"tests/clients/atomic-write-sweep.test.ts",
