@@ -1172,6 +1172,56 @@ describe("#2449 review round 2 — the settled sweep is incremental and honest",
 		}
 	});
 
+	it("reaches every tracked file when the widened capture bound is set and a stat stalls past the default bounds", async () => {
+		// RECURRENCE GUARDED: #5813. A loaded Windows runner stalled a stat past the
+		// sweep's 200 ms wall budget, the pass parked before the second tracked
+		// file, and the drift of that file was never reported ("expected [] to
+		// include ..."). Tests that assert WHAT the sweep saw widen the bound with
+		// `_setObservedTimeBoundsForTests`; the sweep used to ignore it. The stall
+		// is simulated on the first file's stat (500 ms clears both the 200 ms
+		// deadline and the 400 ms outer race): it is the load condition, not a
+		// product input.
+		const env = setupTestEnvironment("pi-lens-5813-stalled-stat-");
+		const realStat = fs.promises.stat.bind(fs.promises);
+		try {
+			const first = path.join(env.tmpDir, "first.ts");
+			const second = path.join(env.tmpDir, "second.ts");
+			fs.writeFileSync(first, SOURCE);
+			fs.writeFileSync(second, SOURCE);
+			const tracked = [first, second];
+			_setObservedTimeBoundsForTests({ captureMs: 30_000 });
+			const base = await runObservedSettledSweep({
+				turnIndex: 0,
+				getTrackedPaths: () => tracked,
+				record: recorder().record,
+			});
+			expect(base.scanned).toBe(2);
+
+			fs.writeFileSync(second, `const rewritten = 1;\n`);
+			const stat = vi.spyOn(fs.promises, "stat").mockImplementation((async (
+				target: fs.PathLike,
+			) => {
+				if (target === first) {
+					await new Promise((resolve) => setTimeout(resolve, 500));
+				}
+				return realStat(target);
+			}) as typeof fs.promises.stat);
+			const swept = await runObservedSettledSweep({
+				turnIndex: 1,
+				getTrackedPaths: () => tracked,
+				record: recorder().record,
+			});
+			stat.mockRestore();
+			expect(swept.reason).toBeUndefined();
+			expect(swept.scanned).toBe(2);
+			expect(swept.drifted).toEqual([normalizeMapKey(path.resolve(second))]);
+		} finally {
+			vi.restoreAllMocks();
+			_setObservedTimeBoundsForTests({});
+			env.cleanup();
+		}
+	});
+
 	it("does not replay a file whose mtime moved but whose bytes did not", async () => {
 		// F7. `touch` bumps mtime without moving a byte. The first cut fell back
 		// to size+mtime whenever a hash was missing on either side and replayed
