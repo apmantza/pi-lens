@@ -29,6 +29,12 @@ export interface WireRow {
 	registrations?: Array<{ id?: string; method?: string }>;
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
+	/** #6247: on the client's `initialize` request. */
+	declares?: { applyEdit: boolean; documentChanges: boolean };
+	/** #6247: on a `workspace/applyEdit` request. */
+	edit?: { shape: "changes" | "documentChanges" | "both" | "none" };
+	/** #6247: on the client's answer to an applyEdit request. */
+	answer?: { applied: unknown; reason: boolean; failedChange?: number };
 }
 
 export interface CellResult {
@@ -74,6 +80,19 @@ export interface SendWindow {
 
 export function sendWindows(rows: WireRow[], uri: string): SendWindow[];
 export function classifyInitializeRaw(rows: WireRow[]): CellResult;
+export function classifyWorkspaceEditShape(rows: WireRow[]): CellResult;
+export function classifyApplyEditAnswer(rows: WireRow[]): CellResult;
+export interface EditCommandProbe {
+	command: string;
+	file: string;
+	languageId: string;
+	text: string;
+	args: (filePath: string) => unknown[];
+}
+export const EDIT_COMMAND_PROBES: EditCommandProbe[];
+export function editCommandProbe(
+	advertised: readonly string[],
+): EditCommandProbe | undefined;
 export function classifyPublishVersion(
 	rows: WireRow[],
 	ctx: ProbeContext,

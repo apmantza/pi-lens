@@ -25,6 +25,10 @@
  *     `typescript-language-server-5.3.0-clean-to-clean.jsonl` and
  *     `yaml-language-server-2.0.0.jsonl` were taken with the #6255 r4
  *     sequence (`probeSequence`); the others with the earlier ones.
+ *     `typescript-language-server-5.3.0-edit.jsonl` is the #6247 slice 3
+ *     run on the same host, with the edit-command probe
+ *     (`EDIT_COMMAND_PROBES`): its organizeImports applyEdit and the
+ *     client's answer.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -39,11 +43,14 @@ import {
 	type WireRow,
 	artifactRows,
 	carryNights,
+	classifyApplyEditAnswer,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
+	classifyWorkspaceEditShape,
 	probeSequence,
 	serverRuleRows,
+	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import {
 	RULE_IDS,
@@ -506,6 +513,150 @@ describe("prerequisites and unmeasured logs (#6247)", () => {
 		const ctx = { uri: opened(fsac) };
 		expect(classifyPublishVersion(sendsOnly, ctx).cell).toBe("inconclusive");
 		expect(classifyRepublishOnChange(sendsOnly, ctx).cell).toBe("inconclusive");
+	});
+});
+
+// #6247 slice 3, the edit family. Recurrence: before slice 3 the client never
+// declared `workspace.applyEdit` (ruff 0.17.3 then refuses every edit
+// command), and an edit carrying both shapes applied both. These cells are
+// what the nightly says about each server's edits and the client's answers.
+describe("the edit family over a real wire log (#6247 slice 3)", () => {
+	const edit = () => wire("typescript-language-server-5.3.0-edit");
+	const withRow = (
+		rows: WireRow[],
+		match: (r: WireRow) => boolean,
+		patch: Partial<WireRow>,
+	): WireRow[] => rows.map((r) => (match(r) ? { ...r, ...patch } : r));
+	const isRequest = (r: WireRow) =>
+		r.dir === "recv" && r.method === "workspace/applyEdit";
+	const isAnswer = (r: WireRow) => r.answer !== undefined;
+
+	it("reads typescript-language-server's organizeImports edit as one shape, answered applied", () => {
+		const row = cells(edit());
+		expect(row.WORKSPACE_EDIT_SHAPE).toMatchObject({
+			cell: "yes",
+			raw: { shapes: { changes: 1 } },
+		});
+		expect(row.APPLY_EDIT_ANSWER).toMatchObject({
+			cell: "yes",
+			raw: { requests: 1, applied: 1, unanswered: 0, malformed: 0 },
+		});
+	});
+
+	it("reads an edit carrying both shapes as a WORKSPACE_EDIT_SHAPE departure", () => {
+		const rows = withRow(edit(), isRequest, { edit: { shape: "both" } });
+		expect(classifyWorkspaceEditShape(rows)).toMatchObject({
+			cell: "no",
+			raw: { shapes: { both: 1 } },
+		});
+	});
+
+	it("reads APPLY_EDIT_ANSWER as no when the client did not declare workspace.applyEdit", () => {
+		const rows = withRow(edit(), (r) => r.method === "initialize", {
+			declares: { applyEdit: false, documentChanges: false },
+		});
+		expect(classifyApplyEditAnswer(rows)).toMatchObject({
+			cell: "no",
+			raw: { reason: "the client did not declare workspace.applyEdit" },
+		});
+	});
+
+	it("reads a refusal without a failureReason as no, and a refusal with one as yes", () => {
+		const bare = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: false },
+		});
+		expect(classifyApplyEditAnswer(bare).cell).toBe("no");
+		const reasoned = withRow(edit(), isAnswer, {
+			answer: { applied: false, reason: true, failedChange: 0 },
+		});
+		expect(classifyApplyEditAnswer(reasoned).cell).toBe("yes");
+	});
+
+	it("reads an unanswered applyEdit as inconclusive, never yes", () => {
+		const rows = edit().filter((r) => !isAnswer(r));
+		expect(classifyApplyEditAnswer(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: { unanswered: 1 },
+		});
+	});
+
+	it("reads a server that sent no applyEdit as n/a on both edit rules", () => {
+		const row = cells(
+			wire("typescript-language-server-5.3.0-clean-to-clean"),
+			3,
+		);
+		expect(row.WORKSPACE_EDIT_SHAPE.cell).toBe("n/a");
+		expect(row.APPLY_EDIT_ANSWER.cell).toBe("n/a");
+	});
+
+	it("writes the edit rows from trace records, keeping no failure reason text (it names host paths)", () => {
+		const opts = { t0: 0, workspaceUri: "file:///home/u/ws" };
+		const request = wireRow(
+			{
+				type: "receive-request",
+				timestamp: 1,
+				message: {
+					id: 7,
+					method: "workspace/applyEdit",
+					params: { edit: { changes: {}, documentChanges: [] } },
+				},
+			},
+			opts,
+		);
+		expect(request.edit).toEqual({ shape: "both" });
+		const answer = wireRow(
+			{
+				type: "send-response",
+				timestamp: 2,
+				message: {
+					id: 7,
+					result: {
+						applied: false,
+						failureReason: "stale text document version for /home/u/ws/a.ts",
+						failedChange: 1,
+					},
+				},
+			},
+			opts,
+		);
+		expect(answer.answer).toEqual({
+			applied: false,
+			reason: true,
+			failedChange: 1,
+		});
+		expect(JSON.stringify(answer)).not.toContain("/home/u");
+		const init = wireRow(
+			{
+				type: "send-request",
+				timestamp: 0,
+				message: {
+					id: 0,
+					method: "initialize",
+					params: { capabilities: { workspace: { applyEdit: true } } },
+				},
+			},
+			opts,
+		);
+		expect(init.declares).toEqual({ applyEdit: true, documentChanges: false });
+	});
+
+	it("keeps the edit rows when it bounds the rest of the log", () => {
+		const rows = edit();
+		const filler: WireRow[] = Array.from({ length: 300 }, (_, i) => ({
+			t: i,
+			dir: "recv",
+			kind: "notification",
+			method: "$/progress",
+		}));
+		const padded = [rows[0], ...filler, ...rows.slice(1)];
+		const kept = artifactRows(padded, opened(rows));
+		expect(kept.omitted).toBeGreaterThan(0);
+		expect(classifyApplyEditAnswer(kept.rows)).toEqual(
+			classifyApplyEditAnswer(padded),
+		);
+		expect(classifyWorkspaceEditShape(kept.rows)).toEqual(
+			classifyWorkspaceEditShape(padded),
+		);
 	});
 });
 
