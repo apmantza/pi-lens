@@ -96,8 +96,10 @@ export function classifyResendIdentical(
 export type Agreement =
 	| "conforms"
 	| "contradicts"
+	| "policy-unmet"
 	| "not-declared"
-	| "not-exercised";
+	| "not-exercised"
+	| "unjudged";
 export interface Verdict {
 	declared: { path: string | null; value: unknown };
 	observed: unknown;
@@ -113,7 +115,7 @@ export const DECLARED: Record<
 	}
 >;
 export function judgeRow(
-	ruleId: string,
+	rule: { id: string; kind?: string },
 	entry: { cell: Cell; raw?: Record<string, unknown> },
 	capabilities: Record<string, unknown> | undefined,
 ): Verdict;
@@ -121,24 +123,63 @@ export function clientRuleRows(
 	rules: ReadonlyArray<{ id: string; probe: string }>,
 ): Record<string, RuleRow>;
 
+export function splitRules<R extends { decidedBy?: string }>(
+	rules: ReadonlyArray<R>,
+): { server: R[]; client: R[] };
+export interface SendStep {
+	method: "textDocument/didOpen" | "textDocument/didChange";
+	version: number;
+	text: string;
+	after: Array<"wait" | "drain">;
+}
+export function sendPlan(sequence: {
+	texts: string[];
+	resendVersion: number;
+}): SendStep[];
+export interface Evaluated {
+	measured: number;
+	expected: number;
+	budgetExhausted?: boolean;
+	notReached?: string[];
+}
+export function evaluation(input: {
+	servers: Record<string, { status: string }>;
+	notReached: string[];
+	budgetExhausted: boolean;
+}): { complete: boolean; evaluated: Required<Evaluated> };
+export function serverFlags(
+	info: object | undefined,
+	strategy: object | undefined,
+): string[];
+
 export interface FlagRules {
 	flag: string;
 	rules: string[];
 	why?: string;
+	/** What the rule's probe measures of the flag's own subject. */
+	measures?: string;
+	/** Why the rule's probe measures none of it: every server reads not exercised. */
+	unprobed?: string;
 }
 export const FLAG_RULES: FlagRules[];
 export interface FlagRuleEvidence {
 	conforms: Array<{ server: string; observed: unknown }>;
 	contradicts: Array<{ server: string; row: RuleRow }>;
+	policyUnmet: Array<{ server: string; row: RuleRow }>;
 	notDeclared: string[];
+	unjudged: string[];
 	notExercised: string[];
 }
 export function flagEvidence(
 	servers: Record<string, MatrixServer>,
 	ruleProbes: Record<string, { probe: string }>,
+	notReached?: string[],
 ): Array<{
 	flag: string;
 	why?: string;
+	measures?: string;
+	unprobed?: string;
+	carriers: string[];
 	rules: Record<string, FlagRuleEvidence | "pending">;
 }>;
 
@@ -168,7 +209,7 @@ export interface RuleRow {
 }
 
 export function serverRuleRows(
-	rules: ReadonlyArray<{ id: string; probe: string }>,
+	rules: ReadonlyArray<{ id: string; probe: string; kind?: string }>,
 	input: {
 		rows?: WireRow[];
 		uri?: string;
@@ -183,6 +224,8 @@ export function serverRuleRows(
 export interface MatrixServer {
 	status: string;
 	rows: Record<string, RuleRow>;
+	/** #6279: the FLAG_RULES flags this server carries. */
+	flags?: string[];
 	[key: string]: unknown;
 }
 
@@ -190,7 +233,8 @@ export interface Matrix {
 	schema: number;
 	rules: Record<string, { probe: string; [key: string]: unknown }>;
 	servers: Record<string, MatrixServer>;
-	evaluated: { measured: number; expected: number };
+	evaluated: Evaluated;
+	complete?: boolean;
 	/** #6279: the rules the client decides, reported once. */
 	client: { rows: Record<string, RuleRow> };
 	flags?: ReturnType<typeof flagEvidence>;

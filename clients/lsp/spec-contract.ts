@@ -83,7 +83,9 @@ export interface SpecRule {
 	/**
 	 * `client`: the outcome is what the client sends or answers, the same on
 	 * every server, so the nightly reports the rule once in its client row
-	 * instead of once per server (#6279). Absent: the server decides it.
+	 * instead of once per server (#6279). Absent: the server decides it, or
+	 * the outcome depends on the server, as with a push sent only to servers
+	 * with settings or a notice sent only for registered filters.
 	 */
 	readonly decidedBy?: "client";
 }
@@ -387,7 +389,6 @@ export const SPEC_RULES = [
 			"after the client renames or creates a file, the server is told with didRenameFiles or didCreateFiles",
 		defaultHandler: "NOTIFY_FILE_OPERATIONS",
 		probe: "pending",
-		decidedBy: "client",
 	},
 	// Lifecycle and sync.
 	{
@@ -524,7 +525,6 @@ export const SPEC_RULES = [
 			"the client tells the server its settings with didChangeConfiguration",
 		defaultHandler: "PUSH_SETTINGS_AFTER_INITIALIZED",
 		probe: "pending",
-		decidedBy: "client",
 	},
 	{
 		id: "WATCHED_FILES_NOTICE",
@@ -538,7 +538,6 @@ export const SPEC_RULES = [
 			"a change the client makes to a file on disk reaches the server as a watched-files event",
 		defaultHandler: "NOTIFY_OWN_WRITES",
 		probe: "pending",
-		decidedBy: "client",
 	},
 	{
 		id: "WORKSPACE_FOLDERS_ANSWER",

@@ -310,9 +310,10 @@ function pushPrerequisite(windows, rows, capabilities) {
 /**
  * PUBLISH_VERSION. The 3.18 text makes the field optional ("Optionally, the
  * version number of the document the diagnostics are published for"), so a
- * server that never sends it conforms (`shape: absent`, cell `yes`). A sent
- * version names the document the set was computed for, so two shapes depart:
- * `mixed` (some publishes carry a version, some do not) and `lagging`.
+ * server that never sends it conforms (`shape: absent`, cell `yes`), and so
+ * does one that stamps some publishes and not others (`mixed`, #6279 F3). A
+ * sent version names the document the set was computed for, so one thing
+ * departs: a `lagging` send, whatever the shape.
  *
  * A send is `lagging` when the last publish in its window carries an older
  * version and no publish stamped with the sent version arrives later in the
@@ -350,7 +351,9 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
 					? "lagging"
 					: "versioned";
 	return {
-		cell: shape === "absent" || shape === "versioned" ? "yes" : "no",
+		// #6279 F3: 3.18 makes `version` optional per publish, so `absent` and
+		// `mixed` hold the rule; only a stamp naming another version departs.
+		cell: lagging.length > 0 ? "no" : "yes",
 		raw: {
 			shape,
 			publishes: publishes.length,
@@ -548,12 +551,18 @@ const TAKES_CHANGES = {
  * #6279: per probed rule, the capability in the `initialize` reply that
  * promises the behaviour (`path`, read by `read`, a promise when `promises`
  * holds), and the fields of the probe's raw record that state what the server
- * did. A rule absent here, or with no `path`, binds every server that
- * reaches the probe: the 3.18 text gates it on no capability.
+ * did. A rule with no `path` binds every server that reaches the probe: a
+ * `spec` rule through the 3.18 text, a `policy` rule through pi-lens's
+ * assumption. A probed rule missing here reads `unjudged`.
  */
 export const DECLARED = {
 	INITIALIZE_RAW: { observe: (raw) => raw.textDocumentSync ?? null },
-	PUBLISH_VERSION: { observe: (raw) => raw.shape ?? null },
+	PUBLISH_VERSION: {
+		observe: (raw) => ({
+			shape: raw.shape ?? null,
+			lagging: raw.laggingSends?.length ?? null,
+		}),
+	},
 	REPUBLISH_ON_CHANGE: {
 		...TAKES_CHANGES,
 		observe: (raw) => ({
@@ -561,40 +570,71 @@ export const DECLARED = {
 			cleanToClean: raw.cleanToClean ?? null,
 		}),
 	},
+	// A declared sync promises to take changes, not to publish for unchanged
+	// bytes, so this policy rule is gated on nothing (#6279 F1).
 	RESEND_IDENTICAL_ANSWERED: {
-		...TAKES_CHANGES,
 		observe: (raw) => ({ answers: raw.answers ?? null }),
 	},
 };
 
+/** What binds a rule with no gating capability, by its kind. */
+const UNGATED = { spec: "bound by 3.18", policy: "pi-lens policy" };
+
 /**
- * #6279: one probed row's declared-versus-observed verdict.
+ * #6279: one probed row's declared-versus-observed verdict. The first
+ * matching line decides (the PR #6281 state table):
  *
+ * - `unjudged`: the rule has no DECLARED entry, or its kind is neither
+ *   `spec` nor `policy`. Fail closed: the census test reds on it.
  * - `not-exercised`: the cell is not a `yes` or `no` (inconclusive,
  *   unavailable, n/a), so there is no behaviour to compare.
  * - `not-declared`: the rule is gated on a capability the server did not
- *   declare (or the log holds no `initialize` reply to read it from), so the
- *   behaviour is outside any promise.
- * - `conforms` / `contradicts`: the server is bound by the rule, through its
- *   declaration or through the 3.18 text, and the cell is `yes` / `no`.
+ *   declare (or the log holds no `initialize` reply to read it from).
+ * - `conforms`: a `yes`. The server did what it declared, what 3.18 binds,
+ *   or what pi-lens's policy assumes.
+ * - `contradicts`: a `no` on a `spec` rule: the server did something other
+ *   than what it declared or the 3.18 text binds.
+ * - `policy-unmet`: a `no` on a `policy` rule, a measured deviation from
+ *   pi-lens policy and never a spec departure.
  *
- * @param {string} ruleId
+ * @param {{ id: string, kind?: string }} rule
  * @param {{ cell: string, raw?: Record<string, unknown> }} entry
  * @param {Record<string, unknown> | undefined} capabilities
  */
-export function judgeRow(ruleId, entry, capabilities) {
-	const spec = DECLARED[ruleId] ?? {};
+export function judgeRow(rule, entry, capabilities) {
+	const spec = DECLARED[rule.id];
+	const bound = UNGATED[rule.kind];
+	if (!spec || !bound)
+		return {
+			declared: { path: null, value: null },
+			observed: entry.cell,
+			agreement: "unjudged",
+		};
 	const declared = spec.path
 		? { path: spec.path, value: capabilities ? spec.read(capabilities) : null }
-		: { path: null, value: "bound by 3.18" };
-	const observed =
-		entry.raw && spec.observe ? spec.observe(entry.raw) : entry.cell;
+		: { path: null, value: bound };
+	const observed = entry.raw ? spec.observe(entry.raw) : entry.cell;
 	const verdict = (agreement) => ({ declared, observed, agreement });
 	if (entry.cell !== "yes" && entry.cell !== "no")
 		return verdict("not-exercised");
 	if (spec.path && !spec.promises(declared.value))
 		return verdict("not-declared");
-	return verdict(entry.cell === "yes" ? "conforms" : "contradicts");
+	if (entry.cell === "yes") return verdict("conforms");
+	return verdict(rule.kind === "policy" ? "policy-unmet" : "contradicts");
+}
+
+/**
+ * #6279: the rules the driver measures per server and the rules it reports
+ * once in the client row (`decidedBy: "client"`), from one rule list.
+ *
+ * @template {{ decidedBy?: string }} R
+ * @param {ReadonlyArray<R>} rules
+ */
+export function splitRules(rules) {
+	return {
+		server: rules.filter((rule) => rule.decidedBy !== "client"),
+		client: rules.filter((rule) => rule.decidedBy === "client"),
+	};
 }
 
 /**
@@ -619,6 +659,76 @@ export function clientRuleRows(rules) {
 }
 
 /**
+ * #6279: every send the driver makes on the probed document, in order, with
+ * the pauses after it: one `wait` after each text of `probeSequence`, the
+ * `drain` after the last, then the last text again, unchanged, as
+ * `resendVersion`, and one more `wait`. The driver sends exactly this list.
+ *
+ * @param {{ texts: string[], resendVersion: number }} sequence
+ */
+export function sendPlan({ texts, resendVersion }) {
+	const last = texts.length - 1;
+	return [
+		...texts.map((text, i) => ({
+			method: i === 0 ? "textDocument/didOpen" : "textDocument/didChange",
+			version: i + 1,
+			text,
+			after: i === last ? ["wait", "drain"] : ["wait"],
+		})),
+		{
+			method: "textDocument/didChange",
+			version: resendVersion,
+			text: texts[last],
+			after: ["wait"],
+		},
+	];
+}
+
+/**
+ * #6279 F4: the matrix's completeness. `expected` counts the servers it
+ * reached and the fixtures the budget left (`notReached`), so a cut night
+ * reads "N of M" with M over N, and `complete` is false.
+ *
+ * @param {{ servers: Record<string, { status: string }>, notReached: string[],
+ *   budgetExhausted: boolean }} input
+ */
+export function evaluation({ servers, notReached, budgetExhausted }) {
+	const all = Object.values(servers);
+	return {
+		complete: !budgetExhausted,
+		evaluated: {
+			measured: all.filter((s) => s.status === "measured").length,
+			expected: all.length + notReached.length,
+			budgetExhausted,
+			notReached,
+		},
+	};
+}
+
+/**
+ * #6279 F6: the FLAG_RULES flags a server carries: each one its definition
+ * (`LSPServerInfo`) or its wait-policy strategy row sets to a value other
+ * than its default. Defaults: absent, false, `"unmeasured"`, role
+ * `"language"`, and the budgets every strategy row repeats.
+ *
+ * @param {Record<string, unknown> | undefined} info
+ * @param {Record<string, unknown> | undefined} strategy
+ */
+export function serverFlags(info, strategy) {
+	const isDefault = (flag, value) =>
+		value === undefined ||
+		value === false ||
+		value === "unmeasured" ||
+		(flag === "role" && value === "language");
+	return FLAG_RULES.filter(({ why }) => why !== BUDGET)
+		.map(({ flag }) => flag)
+		.filter((flag) => {
+			const value = info?.[flag] ?? strategy?.[flag];
+			return !isDefault(flag, value);
+		});
+}
+
+/**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
  * `pending`; a probed rule reads its probe's cell, or `unavailable` when the
  * server was not measured (`rows` undefined). `declared` is the server's
@@ -630,7 +740,7 @@ export function clientRuleRows(rules) {
  * every probed rule: it started, so `unavailable` would hide it, and a cut
  * capture proves nothing either way.
  *
- * @param {ReadonlyArray<{ id: string, probe: string }>} rules
+ * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
  *   deviationFor?: (ruleId: string) => unknown }} input
@@ -671,7 +781,7 @@ export function serverRuleRows(rules, input) {
 			entry = { probe: rule.probe, cell, raw };
 		}
 		if (rule.probe !== "pending")
-			entry.verdict = judgeRow(rule.id, entry, ctx.capabilities);
+			entry.verdict = judgeRow(rule, entry, ctx.capabilities);
 		out[rule.id] = declared ? { ...entry, declared } : entry;
 	}
 	return out;
@@ -684,15 +794,42 @@ export function serverRuleRows(rules, input) {
  * policy, a budget, a vendor signal with no rule yet, or dead code. The
  * evidence table reads it, so a flag can go once its servers conform and
  * becomes a measured deviation where one contradicts its own declaration.
+ *
+ * A flag on a probed rule says what that probe measures of the flag's own
+ * subject (`measures`), or why it measures none of it (`unprobed`): an
+ * unprobed flag reads `not-exercised` on every server, so no `conforms`
+ * stands for a subject nobody measured (#6279 F2, F6).
  */
+const BUDGET = "a budget";
 export const FLAG_RULES = [
-	{ flag: "resendRecheck", rules: ["RESEND_IDENTICAL_ANSWERED"] },
-	// The fence orders publishes that carry no version.
-	{ flag: "diagnosticsFence", rules: ["PUBLISH_VERSION"] },
-	{ flag: "silentOnClean", rules: ["REPUBLISH_ON_CHANGE"] },
-	{ flag: "silentQuietWindowMs", rules: ["REPUBLISH_ON_CHANGE"] },
-	// Follows from the spec when the server declares `change: none`.
-	{ flag: "reopenOnResync", rules: ["REPUBLISH_ON_CHANGE"] },
+	{
+		flag: "resendRecheck",
+		rules: ["RESEND_IDENTICAL_ANSWERED"],
+		measures:
+			"whether an identical re-send of the probed document, nothing else pending, is answered; not a re-check against other documents' bytes",
+	},
+	{
+		flag: "diagnosticsFence",
+		rules: ["PUBLISH_VERSION"],
+		unprobed:
+			"no probe orders a reply against a version-less publish; PUBLISH_VERSION records only whether publishes carry a version",
+	},
+	{
+		flag: "silentOnClean",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		measures: "whether a clean-to-clean change is answered (`cleanToClean`)",
+	},
+	{
+		flag: "silentQuietWindowMs",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		unprobed: "the quiet window's length is not measured",
+	},
+	{
+		flag: "reopenOnResync",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		measures:
+			"whether each didChange is answered; a server that answers none reads inconclusive",
+	},
 	{ flag: "seedFirstPush", rules: ["FIRST_PUBLISH"] },
 	{ flag: "emptyFirstPublish", rules: ["FIRST_PUBLISH"] },
 	{ flag: "rescansOnSave", rules: ["SAVE_CHANGES_ANSWER"] },
@@ -725,9 +862,9 @@ export const FLAG_RULES = [
 	{ flag: "workspaceIndexing", rules: [], why: "a sweep budget" },
 	{ flag: "workspaceIndexingWarmWaitMs", rules: [], why: "a sweep budget" },
 	{ flag: "coldSpawnSyncConfirmMs", rules: [], why: "a cold-start budget" },
-	{ flag: "pullRetryBudgetMs", rules: [], why: "a budget" },
-	{ flag: "debounceMs", rules: [], why: "a budget" },
-	{ flag: "aggregateWaitMs", rules: [], why: "a budget" },
+	{ flag: "pullRetryBudgetMs", rules: [], why: BUDGET },
+	{ flag: "debounceMs", rules: [], why: BUDGET },
+	{ flag: "aggregateWaitMs", rules: [], why: BUDGET },
 	{
 		flag: "expectSemanticSecondPush",
 		rules: [],
@@ -736,18 +873,28 @@ export const FLAG_RULES = [
 ];
 
 /**
- * #6279: per flag and rule, which servers conform, which contradict (each
- * with its row), and which the probes did not exercise. A server whose rule
- * is gated on a capability it did not declare is listed under `notDeclared`.
- * A rule whose probe is pending reads `pending`, with no server lists.
+ * #6279: per flag and rule, the servers by agreement: `conforms` (with what
+ * was observed), `contradicts` and `policyUnmet` (each with its row),
+ * `notDeclared`, `unjudged` and `notExercised`. Fixtures the night's budget
+ * left (`notReached`) are listed as not exercised, so a cut night shows its
+ * holes (#6279 F4). A flag with `unprobed` lists every server as not
+ * exercised. `carriers` are the servers that set the flag. A rule whose probe
+ * is pending reads `pending`, with no server lists.
  *
- * @param {Record<string, { rows: Record<string, any> }>} servers
+ * @param {Record<string, { rows: Record<string, any>, flags?: string[] }>} servers
  * @param {Record<string, { probe: string }>} ruleProbes
+ * @param {string[]} [notReached]
  */
-export function flagEvidence(servers, ruleProbes) {
-	return FLAG_RULES.map(({ flag, rules, why }) => ({
+export function flagEvidence(servers, ruleProbes, notReached = []) {
+	const unreached = notReached.map((fixture) => `${fixture} (not reached)`);
+	return FLAG_RULES.map(({ flag, rules, why, measures, unprobed }) => ({
 		flag,
 		...(why ? { why } : {}),
+		...(measures ? { measures } : {}),
+		...(unprobed ? { unprobed } : {}),
+		carriers: Object.entries(servers)
+			.filter(([, server]) => server.flags?.includes(flag))
+			.map(([id]) => id),
 		rules: Object.fromEntries(
 			rules.map((rule) => {
 				if ((ruleProbes[rule]?.probe ?? "pending") === "pending")
@@ -755,19 +902,27 @@ export function flagEvidence(servers, ruleProbes) {
 				const lists = {
 					conforms: [],
 					contradicts: [],
+					policyUnmet: [],
 					notDeclared: [],
+					unjudged: [],
 					notExercised: [],
 				};
 				for (const [id, server] of Object.entries(servers)) {
 					const row = server.rows?.[rule];
-					const agreement = row?.verdict?.agreement ?? "not-exercised";
+					const agreement = unprobed
+						? "not-exercised"
+						: (row?.verdict?.agreement ?? "not-exercised");
 					if (agreement === "conforms")
 						lists.conforms.push({ server: id, observed: row.verdict.observed });
 					else if (agreement === "contradicts")
 						lists.contradicts.push({ server: id, row });
+					else if (agreement === "policy-unmet")
+						lists.policyUnmet.push({ server: id, row });
 					else if (agreement === "not-declared") lists.notDeclared.push(id);
+					else if (agreement === "unjudged") lists.unjudged.push(id);
 					else lists.notExercised.push(id);
 				}
+				lists.notExercised.push(...unreached);
 				return [rule, lists];
 			}),
 		),
@@ -848,14 +1003,23 @@ export function renderSummary(matrix) {
 		.filter(([, rule]) => rule.probe !== "pending")
 		.map(([id]) => id);
 	const pending = Object.keys(matrix.rules).length - probed.length;
+	const { measured, expected, notReached = [] } = matrix.evaluated;
 	const lines = [
 		`## LSP conformance matrix (schema ${matrix.schema})`,
 		"",
-		`${matrix.evaluated.measured} of ${matrix.evaluated.expected} servers measured; ${pending} rule(s) pending a probe.`,
+		`${measured} of ${expected} servers measured; ${pending} rule(s) pending a probe.`,
+	];
+	// #6279 F4: a budget-cut night says so and names what it did not reach.
+	if (matrix.complete === false)
+		lines.push(
+			"",
+			`Incomplete: the budget ran out; not reached: ${notReached.join(", ") || "none"}.`,
+		);
+	lines.push(
 		"",
 		`| server | status | ${probed.join(" | ")} |`,
 		`| --- | --- | ${probed.map(() => "---").join(" | ")} |`,
-	];
+	);
 	for (const [id, server] of Object.entries(matrix.servers)) {
 		lines.push(
 			`| ${id} | ${server.status} | ${probed.map((rule) => server.rows[rule].cell).join(" | ")} |`,
@@ -866,17 +1030,24 @@ export function renderSummary(matrix) {
 		"",
 		`Client row: ${Object.keys(matrix.client.rows).length} rule(s) decided by the client.`,
 		"",
-		"| flag | rule | conforms | contradicts | not declared | not exercised |",
-		"| --- | --- | --- | --- | --- | --- |",
+		"| flag | rule | carriers | conforms | contradicts | policy unmet | not declared | unjudged | not exercised |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
 	);
-	for (const { flag, why, rules } of matrix.flags ?? []) {
+	for (const { flag, why, unprobed, carriers, rules } of matrix.flags ?? []) {
 		const entries = Object.entries(rules);
-		if (entries.length === 0) lines.push(`| ${flag} | none: ${why} | | | | |`);
+		const carry = names(carriers ?? []);
+		if (entries.length === 0)
+			lines.push(`| ${flag} | none: ${why} | ${carry} | | | | | | |`);
 		for (const [rule, lists] of entries) {
+			if (lists === "pending") {
+				lines.push(`| ${flag} | ${rule} | ${carry} | pending | | | | | |`);
+				continue;
+			}
+			const conforms = unprobed
+				? `not exercised: ${unprobed}`
+				: names(lists.conforms);
 			lines.push(
-				lists === "pending"
-					? `| ${flag} | ${rule} | pending | | | |`
-					: `| ${flag} | ${rule} | ${names(lists.conforms)} | ${names(lists.contradicts)} | ${names(lists.notDeclared)} | ${names(lists.notExercised)} |`,
+				`| ${flag} | ${rule} | ${carry} | ${conforms} | ${names(lists.contradicts)} | ${names(lists.policyUnmet)} | ${names(lists.notDeclared)} | ${names(lists.unjudged)} | ${names(lists.notExercised)} |`,
 			);
 		}
 	}

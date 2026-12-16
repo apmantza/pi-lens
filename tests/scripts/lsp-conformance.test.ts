@@ -31,39 +31,45 @@
  */
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import { LSP_SERVERS } from "../../clients/lsp/server.js";
+import type { LspServerTraitDeclaration } from "../../clients/lsp/server-traits.js";
 import {
-	type Cell,
-	type MatrixServer,
-	MATRIX_SCHEMA,
-	PROBES,
-	type WireRow,
+	deviationFor,
+	RULE_IDS,
+	ruleProbeKey,
+	type ServerDeviations,
+	SPEC_RULES,
+	type SpecRule,
+} from "../../clients/lsp/spec-contract.js";
+import type { DiagnosticStrategy } from "../../clients/lsp/wait-policy/strategies.js";
+import { SERVER_DIAGNOSTIC_STRATEGIES } from "../../clients/lsp/wait-policy/strategies.js";
+import {
 	artifactRows,
+	type Cell,
 	carryNights,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
 	classifyResendIdentical,
 	clientRuleRows,
+	DECLARED,
+	evaluation,
 	FLAG_RULES,
 	flagEvidence,
+	MATRIX_SCHEMA,
+	type MatrixServer,
+	PROBES,
 	probeSequence,
 	renderSummary,
+	sendPlan,
+	serverFlags,
 	serverRuleRows,
+	splitRules,
+	type WireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
-import {
-	STRATEGY_TABLE_TRAITS,
-	serverTraits,
-} from "../../clients/lsp/server-traits.js";
-import {
-	RULE_IDS,
-	SPEC_RULES,
-	deviationFor,
-	ruleProbeKey,
-	type ServerDeviations,
-	type SpecRule,
-} from "../../clients/lsp/spec-contract.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
+import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
 function wire(name: string): WireRow[] {
 	const { rows, skipped } = readNdjsonRows<WireRow & Record<string, unknown>>(
@@ -87,8 +93,12 @@ const withCleanSequence = () =>
 
 const PUBLISH_METHOD = "textDocument/publishDiagnostics";
 
-/** The rule list as the driver builds it. */
-const rules = RULE_IDS.map((id) => ({ id, probe: ruleProbeKey(id) }));
+/** The rule list as the driver passes it: every rule, with its kind. */
+const rules = SPEC_RULES.map((rule) => ({
+	id: rule.id,
+	probe: ruleProbeKey(rule.id),
+	kind: rule.kind,
+}));
 
 /**
  * Synthetic wire rows on one document, for timings no installed server
@@ -190,8 +200,18 @@ describe("PUBLISH_VERSION over real wire logs (#6247)", () => {
 			send(12000, "didClose"),
 		];
 		const row = classifyPublishVersion(rows, { uri: DOC });
-		expect(row.cell).toBe("no");
-		expect(row.raw).toMatchObject({ shape: "mixed" });
+		// #6279 F3: 3.18 makes the field optional per publish, so presence is
+		// recorded and the rule holds.
+		expect(row.cell).toBe("yes");
+		expect(row.raw).toMatchObject({ shape: "mixed", laggingSends: [] });
+	});
+
+	it("reads lua's real mixed publishes as yes, with the presence recorded (#6279 F3)", () => {
+		// sumneko-lua sends a versioned set, then a version-less empty one.
+		const rows = wire("sumneko-lua-3.18.2-dev");
+		const row = classifyPublishVersion(rows, { uri: opened(rows) });
+		expect(row.raw?.shape).toBe("mixed");
+		expect(row.cell).toBe("yes");
 	});
 
 	it("passes a slow server whose answers arrive after the next send but carry their own version (review r1 case A)", () => {
@@ -820,6 +840,22 @@ describe("RESEND_IDENTICAL_ANSWERED over real wire logs (#6279)", () => {
 		expect(counted.raw?.unconfirmedSilent).toEqual([5]);
 	});
 
+	it("plans the identical re-send after the drain, as the driver sends it (#6279 F10)", () => {
+		// Recurrence: removing the driver's re-send block stayed green in
+		// round 1; the driver now sends exactly this plan.
+		const plan = sendPlan(withCleanSequence());
+		expect(plan.map((step) => step.version)).toEqual([1, 2, 3, 4, 5]);
+		expect(plan[0].method).toBe("textDocument/didOpen");
+		const [last, resend] = plan.slice(-2);
+		expect(last.after).toEqual(["wait", "drain"]);
+		expect(resend).toEqual({
+			method: "textDocument/didChange",
+			version: 5,
+			text: last.text,
+			after: ["wait"],
+		});
+	});
+
 	it("sends the re-send after the last text, for both sequences", () => {
 		expect(withCleanSequence().resendVersion).toBe(5);
 		expect(probeSequence({ seed: "seed", edit: "+" }).resendVersion).toBe(3);
@@ -839,15 +875,50 @@ describe("declared against observed (#6279)", () => {
 		});
 	}
 
-	it("reads clangd's unanswered re-send as a contradiction of its declared incremental sync", () => {
+	it("reads clangd's unanswered re-send as policy-unmet, never a contradiction of its declared sync (#6279 F1)", () => {
+		// Recurrence: round 1 bound this policy rule to the declared sync kind
+		// and read clangd, marksman, lua, tinymist and docker as contradicting
+		// their declaration. A declared sync promises to take changes, not to
+		// publish for identical bytes.
 		const { verdict } = rowsOf(
 			"clangd-22.1.0-resend",
 		).RESEND_IDENTICAL_ANSWERED;
 		expect(verdict).toEqual({
-			declared: { path: "textDocumentSync.change", value: "incremental" },
+			declared: { path: null, value: "pi-lens policy" },
 			observed: { answers: 0 },
-			agreement: "contradicts",
+			agreement: "policy-unmet",
 		});
+		expect(
+			rowsOf("tinymist-0.15.14-resend").RESEND_IDENTICAL_ANSWERED.verdict
+				?.agreement,
+		).toBe("policy-unmet");
+	});
+
+	it("reads a probed rule missing from DECLARED as unjudged, whatever its cell (#6279 F1)", () => {
+		// The real clangd log through a probed rule the verdict table does not
+		// know: fail closed, never conforms or contradicts.
+		const rows = wire("clangd-22.1.0-resend");
+		const row = serverRuleRows(
+			[{ id: "UNLISTED_RULE", probe: "publish-version", kind: "spec" }],
+			{ rows, uri: opened(rows) },
+		);
+		expect(row.UNLISTED_RULE.cell).toBe("yes");
+		expect(row.UNLISTED_RULE.verdict?.agreement).toBe("unjudged");
+		const noKind = serverRuleRows(
+			[{ id: "PUBLISH_VERSION", probe: "publish-version" }],
+			{ rows, uri: opened(rows) },
+		);
+		expect(noKind.PUBLISH_VERSION.verdict?.agreement).toBe("unjudged");
+	});
+
+	it("has a DECLARED entry for every probed rule, so no row reads unjudged (#6279 F1)", () => {
+		// The census: a probe landing without its verdict entry reds here.
+		const probed = SPEC_RULES.filter((r) => (r.probe as string) !== "pending");
+		// Four rules are probed today; fewer means the census judged nothing.
+		assertNonEmptyScan("probed rules", probed.length, 4);
+		expect(probed.filter((r) => !(r.id in DECLARED)).map((r) => r.id)).toEqual(
+			[],
+		);
 	});
 
 	it("reads typescript-language-server's answered re-send as conforming", () => {
@@ -865,12 +936,17 @@ describe("declared against observed (#6279)", () => {
 			.PUBLISH_VERSION.verdict;
 		expect(absent).toEqual({
 			declared: { path: null, value: "bound by 3.18" },
-			observed: "absent",
+			observed: { shape: "absent", lagging: 0 },
 			agreement: "conforms",
 		});
 		const lagging = rowsOf("fsautocomplete-0.87.0-A").PUBLISH_VERSION.verdict;
-		expect(lagging?.observed).toBe("lagging");
+		expect(lagging?.observed).toEqual({ shape: "lagging", lagging: 1 });
 		expect(lagging?.agreement).toBe("contradicts");
+		const mixed = rowsOf("sumneko-lua-3.18.2-dev").PUBLISH_VERSION.verdict;
+		expect(mixed).toMatchObject({
+			observed: { shape: "mixed", lagging: 0 },
+			agreement: "conforms",
+		});
 	});
 
 	it("reads a gated rule as not-declared when the log holds no initialize reply to read the promise from", () => {
@@ -907,7 +983,8 @@ describe("declared against observed (#6279)", () => {
 			uri: opened(rows),
 			resendVersion: 5,
 		});
-		expect(row.RESEND_IDENTICAL_ANSWERED.verdict).toMatchObject({
+		expect(row.REPUBLISH_ON_CHANGE.cell).toBe("yes");
+		expect(row.REPUBLISH_ON_CHANGE.verdict).toMatchObject({
 			declared: { value: "none" },
 			agreement: "not-declared",
 		});
@@ -948,6 +1025,27 @@ describe("the client row (#6279)", () => {
 		expect(Object.keys(row)).toContain("INITIALIZED_ONCE");
 	});
 
+	it("keeps the three rules whose outcome depends on the server in the server rows (#6279 F5)", () => {
+		// CONFIGURATION_PUSH goes only to a server with settings,
+		// FILE_OPERATION_NOTICES only where the server registered filters, and
+		// WATCHED_FILES_NOTICE carries the per-server reactions two flags name.
+		const { server, client } = splitRules(SPEC_RULES as readonly SpecRule[]);
+		const ids = client.map((r) => r.id);
+		expect(ids).toHaveLength(11);
+		for (const id of [
+			"CONFIGURATION_PUSH",
+			"FILE_OPERATION_NOTICES",
+			"WATCHED_FILES_NOTICE",
+		]) {
+			expect(ids, id).not.toContain(id);
+			expect(
+				server.map((r) => r.id),
+				id,
+			).toContain(id);
+		}
+		expect(server.length + client.length).toBe(SPEC_RULES.length);
+	});
+
 	it("never marks a probed rule as the client's: the driver would stop measuring it per server", () => {
 		// Recurrence this prevents: a rule with a server probe moved into the
 		// client row silently drops its probe from every server row.
@@ -963,10 +1061,11 @@ describe("per-flag evidence (#6279)", () => {
 	const matrixRules = Object.fromEntries(
 		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
 	);
-	function server(name: string): MatrixServer {
+	function server(name: string, flags: string[]): MatrixServer {
 		const rows = wire(name);
 		return {
 			status: "measured",
+			flags,
 			rows: serverRuleRows(rules, {
 				rows,
 				uri: opened(rows),
@@ -977,33 +1076,55 @@ describe("per-flag evidence (#6279)", () => {
 		};
 	}
 	const servers = {
-		cpp: server("clangd-22.1.0-resend"),
-		typescript: server("typescript-language-server-5.3.0-resend"),
-		python: server("pyright-1.1.414"),
+		cpp: server("clangd-22.1.0-resend", []),
+		typescript: server("typescript-language-server-5.3.0-resend", [
+			"resendRecheck",
+			"silentOnClean",
+		]),
+		python: server("pyright-1.1.414", ["resendRecheck"]),
+		yaml: server("yaml-language-server-2.0.0", ["diagnosticsFence"]),
 	};
-	const evidence = flagEvidence(servers, matrixRules);
+	const evidence = flagEvidence(servers, matrixRules, ["json"]);
 	const of = (flag: string) => {
 		const found = evidence.find((e) => e.flag === flag);
 		expect(found, flag).toBeDefined();
 		return found as (typeof evidence)[number];
 	};
+	const listsOf = (flag: string, rule: string) => {
+		const lists = of(flag).rules[rule];
+		if (lists === undefined || lists === "pending")
+			throw new Error(`${flag} ${rule} is probed`);
+		return lists;
+	};
 
-	it("lists resendRecheck's conforming, contradicting and unexercised servers, the contradiction with its row", () => {
-		const lists = of("resendRecheck").rules.RESEND_IDENTICAL_ANSWERED;
-		if (lists === "pending")
-			throw new Error("RESEND_IDENTICAL_ANSWERED is probed");
+	it("lists resendRecheck's carriers, what the probe measured, and a policy-unmet server with its row (#6279 F1, F6)", () => {
+		const lists = listsOf("resendRecheck", "RESEND_IDENTICAL_ANSWERED");
+		expect(of("resendRecheck").carriers).toEqual(["typescript", "python"]);
+		expect(of("resendRecheck").measures).toMatch(/identical re-send/);
 		expect(lists.conforms.map((e) => e.server)).toEqual(["typescript"]);
-		expect(lists.contradicts.map((e) => e.server)).toEqual(["cpp"]);
-		expect(lists.contradicts[0].row.cell).toBe("no");
-		expect(lists.notExercised).toEqual(["python"]);
+		expect(lists.contradicts).toEqual([]);
+		expect(lists.policyUnmet.map((e) => e.server)).toEqual(["cpp"]);
+		expect(lists.policyUnmet[0].row.cell).toBe("no");
+		// The pull carrier and the server the night did not reach.
+		expect(lists.notExercised).toEqual([
+			"python",
+			"yaml",
+			"json (not reached)",
+		]);
 	});
 
-	it("names the publish shape each server conforms with, so the fence's servers are visible", () => {
-		const lists = of("diagnosticsFence").rules.PUBLISH_VERSION;
-		if (lists === "pending") throw new Error("PUBLISH_VERSION is probed");
-		expect(lists.conforms).toEqual([
-			{ server: "cpp", observed: "versioned" },
-			{ server: "typescript", observed: "absent" },
+	it("reads the fence as not exercised on every server: PUBLISH_VERSION does not measure its subject (#6279 F2)", () => {
+		// Recurrence: round 1 listed yaml, a fence carrier, as conforming
+		// because it omits the version, the very reason it needs the fence.
+		const lists = listsOf("diagnosticsFence", "PUBLISH_VERSION");
+		expect(of("diagnosticsFence").unprobed).toMatch(/version-less publish/);
+		expect(lists.conforms).toEqual([]);
+		expect(lists.notExercised).toEqual([
+			"cpp",
+			"typescript",
+			"python",
+			"yaml",
+			"json (not reached)",
 		]);
 	});
 
@@ -1015,14 +1136,70 @@ describe("per-flag evidence (#6279)", () => {
 		expect(of("role").why).toBe("pi-lens policy");
 	});
 
-	it("maps every flag the client reads, and only to rules that exist", () => {
-		// Recurrence this prevents: a flag added to the strategy table or the
-		// trait record with no row here leaves the migration evidence silent
-		// about it.
-		const mapped = new Set(FLAG_RULES.map((f) => f.flag));
-		const traits = Object.keys(serverTraits({ role: "language" }));
-		for (const flag of [...STRATEGY_TABLE_TRAITS, ...traits])
-			expect(mapped.has(flag), flag).toBe(true);
+	it("names, for every flag on a probed rule, what the probe measures or why it does not", () => {
+		const probed = new Set<string>(
+			SPEC_RULES.filter((r) => (r.probe as string) !== "pending").map(
+				(r) => r.id,
+			),
+		);
+		for (const { flag, rules: ruleIds, measures, unprobed } of FLAG_RULES) {
+			if (!ruleIds.some((id) => probed.has(id))) continue;
+			expect(
+				[measures, unprobed].filter((v) => (v ?? "").length > 0),
+				flag,
+			).toHaveLength(1);
+		}
+	});
+
+	it("maps every strategy field and every declared trait, and only to rules that exist (#6279 F9)", () => {
+		// Recurrence: round 1 pinned 13 of 29 flags, so a deleted row or a new
+		// strategy field went unseen. The two records below fail to compile
+		// when a field is added to either type without a row here.
+		const strategyFields: { [K in keyof DiagnosticStrategy]-?: true } = {
+			seedFirstPush: true,
+			pullRetryBudgetMs: true,
+			debounceMs: true,
+			aggregateWaitMs: true,
+			expectSemanticSecondPush: true,
+			reopenOnResync: true,
+			rescansOnSave: true,
+			changeAnsweredOnSave: true,
+			didSaveOvertakesChange: true,
+			emptyUntilRulesRefreshed: true,
+			publishesOnClose: true,
+			silentOnClean: true,
+			workDoneProgress: true,
+			progressBeginGraceMs: true,
+			silentQuietWindowMs: true,
+			coldSpawnSyncConfirmMs: true,
+			emptyFirstPublish: true,
+			emptyUntilAnalyzed: true,
+			diagnosticsFence: true,
+			workspaceIndexing: true,
+			workspaceIndexingWarmWaitMs: true,
+			skipUnopenedCreatedWatch: true,
+		};
+		const traitFields: {
+			[K in keyof LspServerTraitDeclaration]-?: true;
+		} = {
+			role: true,
+			notifyInflightLimit: true,
+			replyOrdering: true,
+			resendRecheck: true,
+		};
+		const infoFlags = [
+			"echoesOwnNotice",
+			"idleEviction",
+			"autoPropagateDiagnostics",
+		];
+		const mapped = FLAG_RULES.map((f) => f.flag).sort();
+		expect(mapped).toEqual(
+			[
+				...Object.keys(strategyFields),
+				...Object.keys(traitFields),
+				...infoFlags,
+			].sort(),
+		);
 		const ids = new Set<string>(RULE_IDS);
 		for (const { flag, rules: ruleIds, why } of FLAG_RULES) {
 			for (const id of ruleIds)
@@ -1031,24 +1208,81 @@ describe("per-flag evidence (#6279)", () => {
 		}
 	});
 
-	it("prints the flag table in the run summary", () => {
+	it("reads each server's carried flags off its definition and strategy row (#6279 F6)", () => {
+		const of = (id: string) =>
+			serverFlags(
+				LSP_SERVERS.find((s) => s.id === id),
+				SERVER_DIAGNOSTIC_STRATEGIES[id],
+			);
+		expect(of("typescript")).toContain("resendRecheck");
+		expect(of("typescript")).toContain("silentOnClean");
+		// yaml also declares its measured idle-eviction behaviour.
+		expect(of("yaml")).toEqual(["diagnosticsFence", "idleEviction"]);
+		expect(of("cpp")).toEqual(["idleEviction"]);
+		// An `unmeasured` declaration is the default, not a carried flag.
+		expect(of("go")).not.toContain("idleEviction");
+		expect(of("ast-grep")).toEqual(
+			expect.arrayContaining(["role", "notifyInflightLimit", "replyOrdering"]),
+		);
+	});
+
+	it("prints the flag table in the run summary, carriers and unreached servers included", () => {
 		const summary = renderSummary({
 			schema: MATRIX_SCHEMA,
 			rules: matrixRules,
 			servers,
-			evaluated: { measured: 3, expected: 3 },
+			evaluated: {
+				measured: 4,
+				expected: 5,
+				budgetExhausted: true,
+				notReached: ["json"],
+			},
+			complete: false,
 			client: { rows: {} },
 			flags: evidence,
 		});
 		expect(summary).toContain(
-			"| resendRecheck | RESEND_IDENTICAL_ANSWERED | typescript | cpp | none | python |",
+			"| resendRecheck | RESEND_IDENTICAL_ANSWERED | typescript, python | typescript | none | cpp | none | none | python, yaml, json (not reached) |",
 		);
-		expect(summary).toContain("| role | none: pi-lens policy | | | | |");
 		expect(summary).toContain(
-			"| diagnosticsFence | PUBLISH_VERSION | cpp, typescript | none | none | python |",
+			"| diagnosticsFence | PUBLISH_VERSION | yaml | not exercised: ",
 		);
+		expect(summary).toContain("| role | none: pi-lens policy |");
 		expect(summary).toContain("Client row: 0 rule(s) decided by the client.");
-		// A flag with rules prints its rule rows, never a no-rule row.
 		expect(summary).not.toContain("| resendRecheck | none:");
+	});
+
+	it("says a budget-cut night is incomplete and names what it did not reach (#6279 F4)", () => {
+		// Recurrence: a 30 s budget run printed "1 of 1 servers measured" with
+		// complete true and dropped the cut servers from the flag table.
+		const summary = renderSummary({
+			schema: MATRIX_SCHEMA,
+			rules: matrixRules,
+			servers,
+			evaluated: {
+				measured: 4,
+				expected: 5,
+				budgetExhausted: true,
+				notReached: ["json"],
+			},
+			complete: false,
+			client: { rows: {} },
+			flags: evidence,
+		});
+		expect(summary).toContain("4 of 5 servers measured");
+		expect(summary).toContain(
+			"Incomplete: the budget ran out; not reached: json.",
+		);
+		expect(
+			evaluation({ servers, notReached: ["json"], budgetExhausted: true }),
+		).toEqual({
+			complete: false,
+			evaluated: {
+				measured: 4,
+				expected: 5,
+				budgetExhausted: true,
+				notReached: ["json"],
+			},
+		});
 	});
 });

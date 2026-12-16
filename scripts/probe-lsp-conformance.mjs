@@ -30,9 +30,10 @@
  * probe has not landed reads `pending`, so the pending count is the visible
  * coverage debt.
  *
- * #6279: between the drain and the didClose the last text goes once more,
- * unchanged, as `resendVersion`, with one more wait: RESEND_IDENTICAL_ANSWERED
- * asks whether a version-only change is answered.
+ * #6279: the sends follow `sendPlan`: after the drain the last text goes
+ * once more, unchanged, as `resendVersion`, with one more wait, and
+ * RESEND_IDENTICAL_ANSWERED asks whether that version-only change is
+ * answered.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
@@ -53,23 +54,27 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+	artifactRows,
+	carryNights,
+	clientRuleRows,
+	evaluation,
+	flagEvidence,
+	MATRIX_SCHEMA,
+	probeSequence,
+	renderSummary,
+	sendPlan,
+	serverFlags,
+	serverRuleRows,
+	splitRules,
+	tallyCells,
+	wireRow,
+} from "./lib/lsp-conformance.mjs";
+import {
 	adoptFixtureProjectTrust,
 	bootstrapFixtureWorkspace,
 	fixtureTrustRefusal,
 	withScratchHome,
 } from "./lib/lsp-fixture-workspace.mjs";
-import {
-	artifactRows,
-	carryNights,
-	clientRuleRows,
-	flagEvidence,
-	MATRIX_SCHEMA,
-	probeSequence,
-	renderSummary,
-	serverRuleRows,
-	tallyCells,
-	wireRow,
-} from "./lib/lsp-conformance.mjs";
 import { commentFor } from "./lib/probe-fixture.mjs";
 
 const repoRoot = path.resolve(
@@ -167,6 +172,9 @@ const { getLanguageId } = await imp("dist/clients/lsp/language.js");
 const { SPEC_RULES, deviationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
 );
+const { SERVER_DIAGNOSTIC_STRATEGIES } = await imp(
+	"dist/clients/lsp/wait-policy/strategies.js",
+);
 await adoptFixtureProjectTrust({ repoRoot });
 
 /** Every tapped record since the last server, with the client it came from. */
@@ -177,8 +185,7 @@ setLspWireTap((client, record) => {
 
 // #6279: a rule the client decides reads the same on every server, so it is
 // reported once, in the client row.
-const rules = SPEC_RULES.filter((rule) => rule.decidedBy !== "client");
-const clientRules = SPEC_RULES.filter((rule) => rule.decidedBy === "client");
+const { server: rules, client: clientRules } = splitRules(SPEC_RULES);
 const lsp = getLSPService();
 
 /** Thrown inside a probe once its server's bound has passed. */
@@ -242,13 +249,16 @@ let budgetExhausted = false;
  * Write the matrix as it stands. Called after every server and at the end, so
  * a run cut by its step bound keeps every row it measured.
  */
-function writeMatrix(complete) {
-	const measured = Object.values(servers).filter(
-		(s) => s.status === "measured",
-	);
+function writeMatrix(finished) {
+	// #6279 F4: a night the budget cut is never complete.
+	const { complete, evaluated } = evaluation({
+		servers,
+		notReached,
+		budgetExhausted,
+	});
 	const matrix = {
 		schema: MATRIX_SCHEMA,
-		complete,
+		complete: finished && complete,
 		date: new Date().toISOString(),
 		os: process.platform,
 		piLensSha: process.env.GITHUB_SHA ?? "unknown",
@@ -267,12 +277,7 @@ function writeMatrix(complete) {
 				},
 			]),
 		),
-		evaluated: {
-			measured: measured.length,
-			expected: Object.keys(servers).length,
-			budgetExhausted,
-			notReached,
-		},
+		evaluated,
 		previous: {
 			status: previous.status,
 			...(previous.matrix?.date ? { date: previous.matrix.date } : {}),
@@ -282,7 +287,7 @@ function writeMatrix(complete) {
 		client: { rows: clientRuleRows(clientRules) },
 	};
 	matrix.cells = tallyCells(servers);
-	matrix.flags = flagEvidence(servers, matrix.rules);
+	matrix.flags = flagEvidence(servers, matrix.rules, notReached);
 	fs.writeFileSync(
 		path.join(outDir, "lsp-conformance-matrix.json"),
 		`${JSON.stringify(matrix, null, 2)}\n`,
@@ -327,6 +332,10 @@ for (const fx of fixtures) {
 	servers[entry.serverId] = {
 		status: interrupted ?? entry.status ?? "unavailable",
 		fixture: fx.lang,
+		flags: serverFlags(
+			entry.info,
+			SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
 		rows:
@@ -399,25 +408,19 @@ async function probeFixture(fx, entry, bound) {
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
-		for (const [i, text] of sequence.texts.entries()) {
-			const version = i + 1;
-			if (version === 1)
-				await connection.sendNotification("textDocument/didOpen", {
-					textDocument: { uri, languageId, version, text },
-				});
-			else
-				await connection.sendNotification("textDocument/didChange", {
-					textDocument: { uri, version },
-					contentChanges: [{ text }],
-				});
-			await bound.sleep(waitMs);
+		const pause = { wait: waitMs, drain: drainMs };
+		for (const { method, version, text, after } of sendPlan(sequence)) {
+			await connection.sendNotification(
+				method,
+				method === "textDocument/didOpen"
+					? { textDocument: { uri, languageId, version, text } }
+					: {
+							textDocument: { uri, version },
+							contentChanges: [{ text }],
+						},
+			);
+			for (const step of after) await bound.sleep(pause[step]);
 		}
-		await bound.sleep(drainMs);
-		await connection.sendNotification("textDocument/didChange", {
-			textDocument: { uri, version: sequence.resendVersion },
-			contentChanges: [{ text: sequence.texts.at(-1) }],
-		});
-		await bound.sleep(waitMs);
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
