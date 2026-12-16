@@ -23,7 +23,7 @@ import {
 	type LSPClientState,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
-import { pathToUri } from "../../../clients/path-utils.js";
+import { normalizeMapKey, pathToUri } from "../../../clients/path-utils.js";
 import { TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL } from "../../../clients/lsp/sync-kind.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -71,6 +71,31 @@ function arm(serverId = "fsharp") {
 					];
 				}),
 	};
+}
+
+/** A document other than FILE; the retained-text cap counts each one. */
+const OTHER = (i: number) =>
+	path.join(path.parse(process.cwd()).root, "project", `Other${i}.fs`);
+
+/**
+ * Sends 128 documents past FILE, so the retained-text cap evicts FILE's text
+ * (its oldest entry) through the record rewrite in `recordSentContent`.
+ */
+async function evictFileText(s: ReturnType<typeof arm>): Promise<void> {
+	for (let i = 0; i < 128; i++) {
+		await handleNotifyOpen(
+			s.state,
+			OTHER(i),
+			"let x = 1\n",
+			"fsharp",
+			false,
+			true,
+			false,
+		);
+	}
+	expect(
+		s.state.documentContentHashes.get(normalizeMapKey(FILE))?.text,
+	).toBeUndefined();
 }
 
 afterEach(() => {
@@ -146,5 +171,38 @@ describe("#6218: didSave waits for the answer to its change (didSaveOvertakesCha
 			["textDocument/didChange", 1, null],
 			["textDocument/didSave", null, REAL],
 		]);
+	});
+
+	// Recurrence (verify r2 N1 on #6222): the eviction rewrite in
+	// `recordSentContent` rebuilt a document's record without `answered` once
+	// its text was evicted, so a standalone save for the version the server had
+	// already answered was held forever (wire empty).
+	it("sends a standalone save for an answered version after eviction past 128 documents", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		s.publish(0);
+		await evictFileText(s);
+		vi.mocked(s.state.connection.sendNotification).mockClear();
+		await handleNotifySave(s.state, FILE);
+		expect(s.wire()).toEqual([["textDocument/didSave", null, null]]);
+	});
+
+	// Recurrence (verify r2 N1 on #6222): the same rewrite dropped `heldSave`, so
+	// the publish that answered the in-flight version released nothing and the
+	// save was lost after eviction.
+	it("releases a save held before eviction when the server answers its version", async () => {
+		const s = arm();
+		await s.touch(SNAPSHOT);
+		s.publish(0);
+		await s.touch(REAL);
+		expect(s.wire()).toEqual([
+			["textDocument/didOpen", 0, null],
+			["textDocument/didSave", null, SNAPSHOT],
+			["textDocument/didChange", 1, null],
+		]);
+		await evictFileText(s);
+		vi.mocked(s.state.connection.sendNotification).mockClear();
+		s.publish(1);
+		expect(s.wire()).toEqual([["textDocument/didSave", null, REAL]]);
 	});
 });

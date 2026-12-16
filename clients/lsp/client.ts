@@ -3123,6 +3123,8 @@ function recordSentContent(
 			// it the save evidence (#4532 round 8 N1, shape 55): a landed save is
 			// not part of the payload, so a rebuild without `savedHash` made the
 			// next saved touch of the same bytes send a second didSave.
+			// #6218 (verify r2 N1): `answered` and `heldSave` are the held-save
+			// record, not payload; a rebuild without them held the next save forever.
 			state.documentContentHashes.set(oldestPath, {
 				version: binding.version,
 				hash: binding.hash,
@@ -3130,6 +3132,8 @@ function recordSentContent(
 				changedAtMs: binding.changedAtMs,
 				openedAtMs: binding.openedAtMs,
 				openedHash: binding.openedHash,
+				answered: binding.answered,
+				heldSave: binding.heldSave,
 			});
 			state.incrementalTextRetainedEntries = Math.max(
 				0,
