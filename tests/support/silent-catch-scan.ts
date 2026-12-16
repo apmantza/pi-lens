@@ -83,6 +83,7 @@
 
 import { createHash } from "node:crypto";
 import { parseRoot, walkAst } from "./ast-census.js";
+import { enclosingSymbolPath } from "./spawn-cwd-scan.js";
 import { stripSource } from "./sweep-kit.js";
 
 /** The napi node type is untyped, exactly as the sibling sweeps walk it. */
@@ -166,13 +167,25 @@ export interface CatchSite {
 	snippet: string;
 	/**
 	 * Content identity of the handler: 8 hex of the whitespace-collapsed raw
-	 * handler text. The ratchet pins this per site, so one silent handler added
-	 * while another is removed cannot cancel out (AGENTS.md shape 36).
+	 * handler text. It names a site in a census message; the ratchet does not
+	 * pin it, because a handler body edit would then re-pin the row (#6207).
 	 */
 	identity: string;
+	/**
+	 * The named functions and classes around the site, outermost first
+	 * (`Class.method`, `outer.inner`; anonymous callbacks contribute nothing),
+	 * from the shared `enclosingSymbolPath`, or `<module>`. The ratchet pins the per-file set of `form@enclosing` keys, so
+	 * one silent handler added while another is removed or spent on a `none:`
+	 * line in a different function cannot cancel out (AGENTS.md shape 36,
+	 * #4603 F3), while a line move or a handler body edit moves nothing.
+	 */
+	enclosing: string;
 	/** Why the site is `unclassified`; absent otherwise. */
 	problem?: string;
 }
+
+/** The `enclosing` of a site outside every named function and class. */
+const MODULE_LEVEL = "<module>";
 
 /** Descendants of `node`, not descending into nested functions. */
 function walkOwnBody(node: SgNode, visit: (node: SgNode) => void): void {
@@ -723,6 +736,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				...judge(body, body ?? node, strippings),
 				snippet: firstLine(body?.text() ?? node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 			});
 			return;
 		}
@@ -747,6 +761,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 				problem: call.problem,
 			});
 			return;
@@ -760,6 +775,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(node.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 				problem: `\`.${call.property}()\` names no handler at all`,
 			});
 			return;
@@ -775,6 +791,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 					records: [],
 					snippet: firstLine(handler.text()),
 					identity: handlerIdentity(source, span.start, span.end),
+					enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 					problem: `handler \`${handler.text()}\` is declared more than once in its scope, so the scan cannot tell which one runs`,
 				});
 				return;
@@ -792,6 +809,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				records: [],
 				snippet: firstLine(handler.text()),
 				identity: handlerIdentity(source, span.start, span.end),
+				enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 				problem: `handler \`${firstLine(handler.text())}\` does not resolve to a function this scan can follow`,
 			});
 			return;
@@ -813,6 +831,7 @@ export function scanSilentCatches(source: string): CatchSite[] {
 				targetRange.start.index,
 				targetRange.end.index,
 			),
+			enclosing: enclosingSymbolPath(node) ?? MODULE_LEVEL,
 		});
 	});
 	return sites;
