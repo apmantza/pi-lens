@@ -14,6 +14,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
 import {
 	collectFacts,
 	judge,
@@ -144,6 +145,26 @@ describe("post-publish-check judge (#6239)", () => {
 describe("post-publish-check usage (#6239)", () => {
 	it("lists the three package managers pi's installer supports", () => {
 		expect([...POST_PUBLISH_PMS]).toEqual(["npm", "pnpm", "bun"]);
+	});
+
+	// Recurrence (#6209 verify r2, F15): a manager list kept in two places drifts
+	// until a cell is silently missing. The script's list is the one pi supports;
+	// the workflow's matrix must run every entry of it.
+	it("is run by the release workflow under every one of them", () => {
+		const workflow = yaml.load(
+			fs.readFileSync(
+				path.resolve(
+					import.meta.dirname,
+					"../../.github/workflows/release.yml",
+				),
+				"utf8",
+			),
+		) as {
+			jobs: Record<string, { strategy?: { matrix?: { pm?: string[] } } }>;
+		};
+		expect(workflow.jobs["post-publish"].strategy?.matrix?.pm).toEqual([
+			...POST_PUBLISH_PMS,
+		]);
 	});
 
 	it.each([

@@ -4,7 +4,6 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import yaml from "../../clients/deps/js-yaml.js";
-import { POST_PUBLISH_PMS } from "../../scripts/post-publish-check.mjs";
 
 const ROOT = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
@@ -74,9 +73,6 @@ describe("release.yml witnesses the published package (#6239)", () => {
 			"fail-fast": false,
 			matrix: { pm: ["npm", "pnpm", "bun"] },
 		});
-		expect((check.strategy as { matrix: { pm: string[] } }).matrix.pm).toEqual([
-			...POST_PUBLISH_PMS,
-		]);
 	});
 
 	it("has one verdict step, with no `if` and no `continue-on-error` anywhere", () => {
