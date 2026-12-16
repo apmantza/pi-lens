@@ -70,6 +70,17 @@
  * names for ~70 modules, which #6250 r1 judged dearer than the gap. The brand
  * is a compile-time fact, so a runtime caller that bypasses `tsc` is
  * unchecked.
+ *
+ * Accepted residual (#6250 r2, F6): seven spellings still pass with no hit, and
+ * each needs deliberate evasion by an author who could as well write a cast.
+ * They are `.constructor` chains to `Function` (an arrow's and a String's),
+ * `process.getBuiltinModule("vm")`, a computed `["json"]` or `["js" + "on"]`
+ * member, a global shadowed by a binding elsewhere in the file (scope is
+ * ignored on purpose), and an imported decoder (above). Two rounds of new
+ * spellings on this gate is the signal to stop: it admits a short list and
+ * refuses the rest, and patching each further spelling is the enumeration that
+ * "gates fail closed" forbids. A new spelling is a finding for review, not a
+ * rule here.
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -1209,6 +1220,11 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 			[
 				"Function called",
 				`export const p = (raw: string) => Function("return " + raw)();`,
+				["GLOBAL"],
+			],
+			[
+				"eval reached through a shorthand property",
+				`export const p = (raw: string) => { const o = { eval }; return o.eval(raw); };`,
 				["GLOBAL"],
 			],
 			["fetch", `export const p = (u: string) => fetch(u);`, ["GLOBAL"]],
