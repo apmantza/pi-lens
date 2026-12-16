@@ -32,6 +32,9 @@ vi.mock("../../../clients/installer/index.js", () => ({
 	ensureTool,
 	getToolEnvironment,
 	findManagedToolBinary: vi.fn(async () => undefined),
+	// The store-only read of a launch whose installs are refused (#5410): an
+	// empty store, so these cells keep reading only their own candidates.
+	getToolPath: vi.fn(async () => undefined),
 }));
 
 vi.mock("../../../clients/lsp/launch.js", () => ({
@@ -2075,7 +2078,9 @@ describe("lsp server policy", () => {
 
 		ensureTool.mockResolvedValue(path.join(tmp, "bin", "taplo.exe"));
 		launchLSP.mockImplementation(async (command: string) => {
-			if (command.endsWith(path.join("bin", "taplo.exe"))) {
+			// Only the managed path: a suffix match also caught the project
+			// candidate `node_modules\.bin\taplo.exe` on Windows (#5410 F1).
+			if (command === path.join(tmp, "bin", "taplo.exe")) {
 				return {
 					process: { killed: false } as never,
 					stdin: {} as never,

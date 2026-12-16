@@ -669,18 +669,20 @@ describe("runner-helpers availability checker", () => {
 			pi: { getFlag: () => false },
 		} as unknown as DispatchContext;
 		// the `toml` LSP server (taplo lsp) is the sole primary for .toml, and
-		// the fact table maps it onto the taplo RUNNER capability with that
-		// binary as the availability gate.
-		const taploCover = lspPrimaryCoversFile(ctx, "taplo");
-		expect(taploCover?.serverId).toBe("toml");
-		expect(taploCover?.gateCommands).toEqual(["taplo"]);
+		// the fact table maps it onto the taplo RUNNER capability. The claim
+		// probes nothing: the lane's answer gates the skip (#5410).
+		expect(lspPrimaryCoversFile(ctx, "taplo")).toEqual({
+			serverId: "toml",
+			claimSource: "builtin-fact",
+		});
 		const sh = {
 			filePath: "/proj/deploy.sh",
 			pi: { getFlag: () => false },
 		} as unknown as DispatchContext;
-		const shellCover = lspPrimaryCoversFile(sh, "shellcheck");
-		expect(shellCover?.serverId).toBe("bash");
-		expect(shellCover?.gateCommands).toEqual(["bash-language-server"]);
+		expect(lspPrimaryCoversFile(sh, "shellcheck")).toEqual({
+			serverId: "bash",
+			claimSource: "builtin-fact",
+		});
 	});
 
 	it("lspPrimaryCoversFile: the shuck builtin fact covers shellcheck for .zsh (no-lsp stays kill-switched) (#3968)", () => {
@@ -689,9 +691,10 @@ describe("runner-helpers availability checker", () => {
 			pi: { getFlag: () => false },
 		} as unknown as DispatchContext;
 		// bash's `.zsh` claim narrowed (#3968), so shuck is the lone primary.
-		const cover = lspPrimaryCoversFile(ctx, "shellcheck");
-		expect(cover?.serverId).toBe("shuck");
-		expect(cover?.gateCommands).toEqual(["shuck"]);
+		expect(lspPrimaryCoversFile(ctx, "shellcheck")).toEqual({
+			serverId: "shuck",
+			claimSource: "builtin-fact",
+		});
 	});
 
 	it("lspPrimaryCoversFile: undefined when no-lsp kills the runner (#233)", () => {

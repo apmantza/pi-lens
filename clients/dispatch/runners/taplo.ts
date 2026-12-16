@@ -17,7 +17,7 @@ import type {
 	RunnerVerdict,
 } from "../types.js";
 import {
-	coveringLaneAvailable,
+	coveringLaneAnswered,
 	lspPrimaryCoversFile,
 	resolveToolCommandWithInstallFallback,
 } from "./utils/runner-helpers.js";
@@ -159,13 +159,13 @@ const taploRunner: RunnerDefinition = {
 
 		// #233, generalized (#3968): the `toml` LSP server IS `taplo lsp` (same
 		// binary), so the LSP covers this RUNNER's capability — the covers fact
-		// table (clients/lsp/server.ts `toml` → `taplo`) carries the mapping and
-		// the availability gates are the LSP's own binary. The warm server
-		// already produces these diagnostics — skip the redundant CLI scan.
-		// Stays active when the LSP is disabled/unavailable so TOML coverage
-		// never regresses.
+		// table (clients/lsp/server-covers.ts `toml` → `taplo`) carries the
+		// mapping. When that server's lane answered this file earlier in the
+		// group, its diagnostics are these — skip the redundant CLI scan. A lane
+		// that gave no answer (disabled, skipped, refused, crashed) leaves the
+		// CLI to run, so TOML coverage never regresses (#5410).
 		const cover = lspPrimaryCoversFile(ctx, "taplo");
-		if (cover && (await coveringLaneAvailable(ctx, cover))) {
+		if (cover && coveringLaneAnswered(ctx, cover)) {
 			return {
 				status: "skipped",
 				diagnostics: [],
@@ -176,8 +176,7 @@ const taploRunner: RunnerDefinition = {
 				// (defect shape 10). F2 adds the claim's provenance beside it.
 				skipReason: "covered-by-primary",
 				claimSource: cover.claimSource,
-				// #4484 round 8: the skip is a verdict only when that server's
-				// lane answers; the dispatcher voids it otherwise.
+				// #4484 round 8: the lane this skip defers to (it answered).
 				coveredBy: { runnerId: "lsp", serverId: cover.serverId },
 			};
 		}
