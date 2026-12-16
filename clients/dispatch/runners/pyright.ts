@@ -32,7 +32,41 @@ import {
 	EMPTY_REPORT,
 	finishParsedRun,
 	readReport,
+	type ReportShape,
+	type ShapedReport,
 } from "./utils/tool-failure.js";
+
+// A pyright document carries its `generalDiagnostics` array (fixture
+// runner-output/pyright/real); a diagnostic with no `message` makes the report
+// unreadable (#6216). `range` is omitted when pyright has no location (#1802).
+const PYRIGHT_REPORT = {
+	fields: {
+		generalDiagnostics: {
+			list: {
+				fields: {
+					message: "text",
+					severity: { optional: "string" },
+					file: { optional: "string" },
+					rule: { optional: "string" },
+					range: {
+						optional: {
+							fields: {
+								start: {
+									optional: {
+										fields: {
+											line: { optional: "number" },
+											character: { optional: "number" },
+										},
+									},
+								},
+							},
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 const pyrightRunner: RunnerDefinition = {
 	id: "pyright",
@@ -79,13 +113,9 @@ const pyrightRunner: RunnerDefinition = {
 		// on every run (fixture pyright/real, clean run), so `finishParsedRun`
 		// reads each of them as a parse error at a nonzero exit and as not
 		// checked (with its record) at exit 0.
-		const read = readReport(result.stdout || "", (out) => {
-			let data: { generalDiagnostics?: unknown } | null;
-			try {
-				data = JSON.parse(out.trim()) as {
-					generalDiagnostics?: unknown;
-				} | null;
-			} catch {
+		const read = readReport(result.stdout || "", (out, sink) => {
+			const data = sink.json(out.trim(), PYRIGHT_REPORT);
+			if (!data) {
 				logExtension({
 					subsystem: "runner:pyright",
 					message: `JSON parse failed for ${ctx.filePath} — raw output: ${out.trim().slice(0, 200)}`,
@@ -93,7 +123,6 @@ const pyrightRunner: RunnerDefinition = {
 				});
 				return null;
 			}
-			if (!Array.isArray(data?.generalDiagnostics)) return null;
 			const diagnostics = parsePyrightOutput(data, ctx.filePath);
 			// A pyright document with its `generalDiagnostics` array, empty here.
 			return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
@@ -116,22 +145,6 @@ const pyrightRunner: RunnerDefinition = {
 	},
 };
 
-interface PyrightDiagnostic {
-	severity?: "error" | "warning" | "information";
-	message?: string;
-	file?: string;
-	rule?: string;
-	// #1802 fix round: pyright's `--outputjson` output does NOT have a
-	// top-level `start`. Each diagnostic carries `range: { start, end }`,
-	// and pyright's own docs (docs/command-line.md, "JSON Output") state
-	// range positions are zero-based. `range` is omitted entirely when
-	// pyright has no location to report, so it must stay optional.
-	range?: {
-		start?: { line?: number; character?: number };
-		end?: { line?: number; character?: number };
-	};
-}
-
 /**
  * Map pyright's own severity vocabulary onto the four-tier `Diagnostic.severity`
  * (clients/dispatch/types.ts), the same way `normalizeBiomeSeverity` does for
@@ -143,7 +156,7 @@ interface PyrightDiagnostic {
  * `"hint"` tier in its own vocabulary, so that tier is unreachable here.
  */
 export function normalizePyrightSeverity(
-	raw: PyrightDiagnostic["severity"] | undefined,
+	raw: string | null | undefined,
 ): Diagnostic["severity"] {
 	// oxlint-disable-next-line typescript/switch-exhaustiveness-check -- warning and an absent severity both take the deliberate warning fallback (#1802, the comment below); a case "warning" would be the redundant branch that comment declines.
 	switch (raw) {
@@ -162,15 +175,11 @@ export function normalizePyrightSeverity(
 }
 
 export function parsePyrightOutput(
-	data: { generalDiagnostics?: unknown },
+	data: ShapedReport<typeof PYRIGHT_REPORT>,
 	_filePath: string,
 ): Diagnostic[] {
 	const diagnostics: Diagnostic[] = [];
-
-	// Pyright JSON output has generalDiagnostics array
-	const generalDiags = (
-		Array.isArray(data.generalDiagnostics) ? data.generalDiagnostics : []
-	) as PyrightDiagnostic[];
+	const generalDiags = data.generalDiagnostics;
 
 	for (const diag of generalDiags) {
 		// Skip if not for this file (pyright may output diagnostics for imports)
@@ -182,7 +191,7 @@ export function parsePyrightOutput(
 		// convert to (`range.start.line + 1`). `range` itself is omitted when
 		// pyright has nothing to point at, so both fall back to line 1.
 		const start = diag.range?.start;
-		const message = diag.message || "Type error";
+		const message = diag.message;
 		const severity = normalizePyrightSeverity(diag.severity);
 		const line = (start?.line ?? 0) + 1;
 		diagnostics.push({
@@ -203,7 +212,7 @@ export function parsePyrightOutput(
 			// must never widen what fails a turn (`semanticFor`).
 			semantic: semanticFor(severity),
 			tool: "pyright",
-			rule: diag.rule,
+			rule: diag.rule ?? undefined,
 		});
 	}
 

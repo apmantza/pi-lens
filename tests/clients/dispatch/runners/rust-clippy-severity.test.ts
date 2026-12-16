@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { readEntries } from "../../../support/runner-double.js";
 import {
 	normalizeClippyLevel,
 	parseClippyOutput,
@@ -73,7 +74,10 @@ describe("parseClippyOutput — six-level severity (#1802 fix round)", () => {
 			[{ file: "src/main.rs", line_start: 4, column_start: 2 }],
 			"erroneous_constant",
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].severity).toBe("hint");
 		expect(diags[0].semantic).toBe("warning");
@@ -86,7 +90,10 @@ describe("parseClippyOutput — six-level severity (#1802 fix round)", () => {
 			[{ file: "src/main.rs", line_start: 8, column_start: 1 }],
 			"question_mark",
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].severity).toBe("info");
 		expect(diags[0].semantic).toBe("warning");
@@ -98,7 +105,10 @@ describe("parseClippyOutput — six-level severity (#1802 fix round)", () => {
 			"ICE while type-checking",
 			[{ file: "src/main.rs", line_start: 1, column_start: 1 }],
 		);
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].severity).toBe("error");
 		expect(diags[0].semantic).toBe("blocking");
@@ -113,7 +123,10 @@ describe("parseClippyOutput — six-level severity (#1802 fix round)", () => {
 				spans: [],
 			},
 		});
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(0);
 	});
 
@@ -132,11 +145,64 @@ describe("parseClippyOutput — six-level severity (#1802 fix round)", () => {
 				"unused_variables",
 			),
 		].join("\n");
-		const diags = parseClippyOutput(raw, "src/main.rs");
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseClippyOutput(o, "src/main.rs", undefined, s),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0].severity).toBe("error");
 		expect(diags[0].semantic).toBe("blocking");
 		expect(diags[1].severity).toBe("warning");
 		expect(diags[1].semantic).toBe("warning");
+	});
+});
+
+// #6216: a `compiler-message` line without its `message` was skipped, so a
+// stream of such lines beside cargo's own `build-finished` read as a clean
+// crate. It makes the stream unreadable; cargo's clean stream stays clean.
+describe("parseClippyOutput reads cargo's stream through the owner (#6216)", () => {
+	const read = (lines: unknown[]) =>
+		readEntries(
+			lines.map((line) => JSON.stringify(line)).join("\n"),
+			(output, sink) =>
+				parseClippyOutput(output, "src/main.rs", undefined, sink),
+		);
+	const FINISHED = { reason: "build-finished", success: true };
+
+	it("reads a compiler-message without its message as no report", () => {
+		expect(read([{ reason: "compiler-message" }, FINISHED])).toBeNull();
+		expect(
+			read([{ reason: "compiler-message", message: { level: 3 } }, FINISHED]),
+		).toBeNull();
+		// A finding is never built with a made-up message ("Clippy warning").
+		expect(
+			read([
+				{ reason: "compiler-message", message: { message: " ", spans: [] } },
+				FINISHED,
+			]),
+		).toBeNull();
+	});
+
+	it("reads cargo's clean stream, and a message with no span, as clean", () => {
+		expect(read([FINISHED])).toEqual([]);
+		expect(
+			read([
+				{
+					reason: "compiler-message",
+					message: {
+						message: "aborting due to 1 previous error",
+						level: "failure-note",
+						code: null,
+						spans: [],
+					},
+				},
+				FINISHED,
+			]),
+		).toEqual([]);
+	});
+
+	it("reads a stream with no line cargo prints on every run as no report", () => {
+		expect(read([{ reason: "other" }])).toBeNull();
+		expect(read([{ message: "x" }])).toBeNull();
 	});
 });

@@ -60,7 +60,7 @@ import { getPrimaryDispatchGroup } from "../../../clients/language-policy.js";
 import type { LSPDiagnostic } from "../../../clients/lsp/client.js";
 import { resetProjectLensConfigCache } from "../../../clients/project-lens-config.js";
 import { pinFixtureHome, setupTestEnvironment } from "../test-utils.js";
-import { asRunner } from "../../support/runner-double.js";
+import { asRunner, parseWithSink } from "../../support/runner-double.js";
 
 const FIXTURES = path.join(__dirname, "../../fixtures");
 
@@ -147,10 +147,8 @@ describe("#5416: the blocking verdict does not depend on which JS linter answers
 	/** oxlint's captured warning-tier `no-unused-vars`, parsed by its runner. */
 	function oxlintUnused(file: string): Diagnostic[] {
 		return (
-			parseOxlintJson(
-				captured("oxlint", "warning-exit-zero").stdout,
-				file,
-				tmpDir,
+			parseWithSink(captured("oxlint", "warning-exit-zero").stdout, (o, s) =>
+				parseOxlintJson(o, file, tmpDir, s),
 			) ?? []
 		);
 	}
@@ -159,7 +157,11 @@ describe("#5416: the blocking verdict does not depend on which JS linter answers
 	function biomeUnused(file: string, severity: "warning" | "error") {
 		const report = JSON.parse(captured("biome-check-json", "real").stdout);
 		for (const d of report.diagnostics) d.severity = severity;
-		return parseBiomeJson(JSON.stringify(report), file, tmpDir).diagnostics;
+		return (
+			parseWithSink(JSON.stringify(report), (o, s) =>
+				parseBiomeJson(o, file, tmpDir, s),
+			) ?? []
+		);
 	}
 
 	/** The same file answered once with oxlint present, once with it absent. */
@@ -254,7 +256,7 @@ describe("#5416: one undefined name is one blocker", () => {
 			Record<string, unknown>
 		>;
 		return (
-			parseRuffJson(
+			parseWithSink(
 				JSON.stringify([
 					{
 						...item,
@@ -267,7 +269,7 @@ describe("#5416: one undefined name is one blocker", () => {
 						severity: "error",
 					},
 				]),
-				file,
+				(o, s) => parseRuffJson(o, file, s),
 			) ?? []
 		);
 	}
@@ -438,7 +440,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 
 	function ruffAt(file: string, code: string, message: string, row = 1) {
 		return (
-			parseRuffJson(
+			parseWithSink(
 				JSON.stringify([
 					{
 						code,
@@ -448,7 +450,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 						severity: "error",
 					},
 				]),
-				file,
+				(o, s) => parseRuffJson(o, file, s),
 			) ?? []
 		);
 	}
@@ -479,7 +481,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 
 	function oxlintAt(file: string, rule: string, message: string) {
 		return (
-			parseOxlintJson(
+			parseWithSink(
 				JSON.stringify({
 					diagnostics: [
 						{
@@ -491,8 +493,7 @@ describe("#5416: the class merge runs after every per-copy filter", () => {
 						},
 					],
 				}),
-				file,
-				tmpDir,
+				(o, s) => parseOxlintJson(o, file, tmpDir, s),
 			) ?? []
 		);
 	}

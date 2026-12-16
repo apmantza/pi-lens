@@ -40,6 +40,8 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
 
@@ -59,79 +61,71 @@ const TYPOS_EXIT_CODES: ToolExitCodes = { ran: [2] };
  *   "corrections": ["receive"]
  * }
  */
+/** Any typos JSONL record names its `type` (`typo`, `binary_file`, ...). */
+const TYPOS_RECORD = {
+	fields: { type: "string" },
+} as const satisfies ReportShape;
+
+// A `typo` record that misses its word or line makes the report unreadable
+// (#6216).
+const TYPOS_TYPO = {
+	fields: {
+		type: "string",
+		typo: "text",
+		line_num: "line",
+		path: { optional: "string" },
+		corrections: { optional: { list: "string" } },
+	},
+} as const satisfies ReportShape;
+
 /**
- * `null` is "this output is not a typos report" (#5411); `[]` is a report that
- * was read and holds nothing for this file. `finishParsedRun` tells them apart.
+ * `null` is "this output is not a typos report" (#5411); `EMPTY_REPORT` is a
+ * report that was read and holds nothing for this file. `finishParsedRun`
+ * tells them apart.
  */
 function parseTyposOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
-	// A line that parsed as a JSON object is a typos record, whatever file it
-	// names; none at all means the output was not typos JSONL.
+	// A line that reads as a typos record, whatever file it names; none at all
+	// means the output was not typos JSONL.
 	let readRecords = 0;
 	const absTarget = path.resolve(cwd, filePath);
 
-	if (!raw.trim()) {
-		return null;
-	}
-
-	const lines = raw
-		.trim()
-		.split("\n")
-		.filter((l) => l.trim());
-
-	for (const line of lines) {
-		try {
-			const parsed = JSON.parse(line) as {
-				type?: string;
-				path?: string;
-				line_num?: number;
-				byte_offset?: number;
-				typo?: string;
-				corrections?: string[];
-			};
-
-			// Only a typos record (it names its `type`) is a report line.
-			if (
-				parsed &&
-				typeof parsed === "object" &&
-				typeof parsed.type === "string"
-			)
-				readRecords += 1;
-			if (!parsed.typo || !parsed.line_num) continue;
-			// #3295: every typos JSONL record names its own `path`; a `typos.toml`
-			// `files.extend-exclude` or a directory argv makes that a second file.
-			if (
-				parsed.path &&
-				!pathsEqual(path.resolve(cwd, parsed.path), absTarget)
-			) {
-				continue;
-			}
-
-			const corrections = parsed.corrections?.join(", ") || "no suggestions";
-			const message = `Typo: "${parsed.typo}" → ${corrections}`;
-
-			diagnostics.push({
-				id: `typos-${parsed.line_num}-${parsed.typo}`,
-				message,
-				filePath,
-				line: parsed.line_num,
-				column: 1, // typos-cli doesn't provide column, just byte offset
-				severity: "warning",
-				semantic: "warning",
-				tool: "typos",
-				rule: "typo",
-				fixable: !!parsed.corrections?.length,
-				autoFixAvailable: false,
-				fixKind: parsed.corrections?.length ? "suggestion" : undefined,
-				fixSuggestion: parsed.corrections?.[0],
-			});
-		} catch (err) {
-			void err;
+	for (const line of raw.split("\n")) {
+		const entry = sink.json(line, TYPOS_RECORD);
+		if (!entry) continue;
+		readRecords += 1;
+		if (entry.type !== "typo") continue;
+		const typo = sink.json(line, TYPOS_TYPO);
+		if (!typo) continue;
+		// #3295: every typos JSONL record names its own `path`; a `typos.toml`
+		// `files.extend-exclude` or a directory argv makes that a second file.
+		if (typo.path && !pathsEqual(path.resolve(cwd, typo.path), absTarget)) {
+			continue;
 		}
+
+		const corrections = typo.corrections?.join(", ") || "no suggestions";
+		const message = `Typo: "${typo.typo}" → ${corrections}`;
+
+		diagnostics.push({
+			id: `typos-${typo.line_num}-${typo.typo}`,
+			message,
+			filePath,
+			line: typo.line_num,
+			column: 1, // typos-cli doesn't provide column, just byte offset
+			severity: "warning",
+			semantic: "warning",
+			tool: "typos",
+			rule: "typo",
+			fixable: !!typo.corrections?.length,
+			autoFixAvailable: false,
+			fixKind: typo.corrections?.length ? "suggestion" : undefined,
+			fixSuggestion: typo.corrections?.[0],
+		});
 	}
 
 	if (hasEntries(diagnostics)) return diagnostics;
@@ -173,7 +167,7 @@ const spellcheckRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"spellcheck",
 			{ result, exitCodes: TYPOS_EXIT_CODES },
-			(out) => parseTyposOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseTyposOutput(out, ctx.filePath, cwd, sink),
 			// typos prints nothing for a clean file (fixture spellcheck/real,
 			// clean run).
 			{

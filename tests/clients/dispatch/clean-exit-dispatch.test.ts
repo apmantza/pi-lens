@@ -533,6 +533,264 @@ describe.skipIf(POSIX_ONLY)(
 	},
 );
 
+// #6216: a parser declares the fields each record of its report carries, and a
+// record without one makes the report unreadable. Recurrence prevented: each
+// of these reports at exit 0 parsed to no finding (the record was dropped or
+// defaulted) and read as a clean file; `[{filePath, messages:[{}]}]` threw in
+// eslint, and actionlint's `[{}]` became a blocker with a made-up message.
+describe.skipIf(POSIX_ONLY)(
+	"a report holding a record without its required fields reads as not checked (#6216)",
+	() => {
+		const CREDO_PROJECT = {
+			"mix.exs": "defmodule A.MixProject do\nend\n",
+			".credo.exs": "%{}\n",
+		};
+		const PHPSTAN_PROJECT = { "phpstan.neon": "parameters:\n  level: 1\n" };
+		const VALE_PROJECT = {
+			".vale.ini": "StylesPath = styles\n[*.md]\nBasedOnStyles = Vale\n",
+		};
+		const ESLINT_PROJECT = {
+			"package.json": '{"type":"module"}\n',
+			"eslint.config.js": "export default [];\n",
+		};
+		interface Cell {
+			label: string;
+			runner: string;
+			tool: string;
+			file: string;
+			/** The report, given the target's absolute path. */
+			body: (abs: string) => string;
+			project?: Record<string, string>;
+		}
+		const json = (value: unknown) => JSON.stringify(value);
+		const UNREADABLE: Cell[] = [
+			{
+				label: "sqlfluff [{filepath, error}]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", error: "wrapper failed" }]),
+			},
+			{
+				label: "sqlfluff violations:[{}]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", violations: [{}] }]),
+			},
+			{
+				label: "stylelint [{source: other.css, error}]",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: () => json([{ source: "other.css", error: "wrapper failed" }]),
+			},
+			{
+				label: "swiftlint [{rule_id}]",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: () => json([{ rule_id: "colon" }]),
+			},
+			{
+				label: "tflint {errors: {message}}",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () => json({ errors: { message: "plugin failed" } }),
+			},
+			{
+				label: "vale {<target>: [{}]}",
+				runner: "vale",
+				tool: "vale",
+				file: "a.md",
+				body: (abs) => json({ [abs]: [{}] }),
+				project: VALE_PROJECT,
+			},
+			{
+				label: "ktlint [{}]",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: () => "[{}]",
+			},
+			{
+				label: "ktlint [{file, errors: [{}]}]",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: (abs) => json([{ file: abs, errors: [{}] }]),
+			},
+			{
+				label: "shellcheck [{file, level}]",
+				runner: "shellcheck",
+				tool: "shellcheck",
+				file: "a.sh",
+				body: (abs) => json([{ file: abs, level: "error" }]),
+			},
+			{
+				label: "oxlint {diagnostics: [{}]}",
+				runner: "oxlint",
+				tool: "oxlint",
+				file: "a.js",
+				body: () => json({ diagnostics: [{}], number_of_files: 1 }),
+			},
+			{
+				label: "eslint [{filePath, messages: [{}]}]",
+				runner: "eslint",
+				tool: "eslint",
+				file: "a.js",
+				body: (abs) => json([{ filePath: abs, messages: [{}] }]),
+				project: ESLINT_PROJECT,
+			},
+			{
+				label: "actionlint [{}]",
+				runner: "actionlint",
+				tool: "actionlint",
+				file: ".github/workflows/ci.yml",
+				body: () => "[{}]",
+			},
+			{
+				label: "credo {issues: [{}]}",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () => json({ issues: [{}] }),
+				project: CREDO_PROJECT,
+			},
+			{
+				label: "phpstan {files: {<target>: {messages: [{}]}}}",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: (abs) =>
+					json({ files: { [abs]: { errors: 1, messages: [{}] } }, errors: [] }),
+				project: PHPSTAN_PROJECT,
+			},
+			{
+				label: "rubocop {files: [{path, offenses: [{}]}]}",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) => json({ files: [{ path: abs, offenses: [{}] }] }),
+			},
+			{
+				label: "typos {type: typo} without its word",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "typo", path: "a.md" }),
+			},
+		];
+		const CLEAN: Cell[] = [
+			{
+				label: "sqlfluff violations:[]",
+				runner: "sqlfluff",
+				tool: "sqlfluff",
+				file: "a.sql",
+				body: () => json([{ filepath: "a.sql", violations: [] }]),
+			},
+			{
+				label: "stylelint warnings:[]",
+				runner: "stylelint",
+				tool: "stylelint",
+				file: "a.css",
+				body: (abs) => json([{ source: abs, warnings: [] }]),
+			},
+			{
+				label: "swiftlint []",
+				runner: "swiftlint",
+				tool: "swiftlint",
+				file: "a.swift",
+				body: () => "[]",
+			},
+			{
+				label: "tflint {issues: [], errors: []}",
+				runner: "tflint",
+				tool: "tflint",
+				file: "main.tf",
+				body: () => json({ issues: [], errors: [] }),
+			},
+			{
+				label: "vale {<target>: []}",
+				runner: "vale",
+				tool: "vale",
+				file: "a.md",
+				body: (abs) => json({ [abs]: [] }),
+				project: VALE_PROJECT,
+			},
+			{
+				label: "ktlint []",
+				runner: "ktlint",
+				tool: "ktlint",
+				file: "a.kt",
+				body: () => "[]",
+			},
+			{
+				label: "credo {issues: []}",
+				runner: "credo",
+				tool: "mix",
+				file: "lib/a.ex",
+				body: () => json({ issues: [] }),
+				project: CREDO_PROJECT,
+			},
+			{
+				label: "phpstan {files: []}",
+				runner: "phpstan",
+				tool: "phpstan",
+				file: "a.php",
+				body: () => json({ files: [], errors: [] }),
+				project: PHPSTAN_PROJECT,
+			},
+			{
+				label: "rubocop offenses: []",
+				runner: "rubocop",
+				tool: "rubocop",
+				file: "a.rb",
+				body: (abs) => json({ files: [{ path: abs, offenses: [] }] }),
+			},
+			{
+				label: "typos {type: binary_file}",
+				runner: "spellcheck",
+				tool: "typos",
+				file: "a.md",
+				body: () => json({ type: "binary_file", path: "a.md" }),
+			},
+		];
+
+		async function run(cell: Cell) {
+			const abs = path.join(env.tmpDir, cell.file);
+			plantShim(cell.tool, cell.body(abs));
+			return dispatchRunner(cell.runner, cell.file, "x\n", cell.project);
+		}
+
+		it.each(UNREADABLE)(
+			"$label at exit 0 reads as not checked",
+			async (cell) => {
+				const { outcome, inconclusive } = await run(cell);
+				expect(verdictOf(outcome, inconclusive, cell.runner)).toBe(
+					"no-verdict",
+				);
+				expect(outcome?.skipFault).toBe("report-unreadable");
+				const rows = getDegradationSummary().filter(
+					(row) => row.kind === "runner-parsed-nothing",
+				);
+				expect(rows.map((row) => row.latestReasons[0]?.subject)).toEqual([
+					cell.runner,
+				]);
+			},
+		);
+
+		it.each(CLEAN)(
+			"$label at exit 0 reads as clean (the control)",
+			async (cell) => {
+				const { outcome, inconclusive } = await run(cell);
+				expect(verdictOf(outcome, inconclusive, cell.runner)).toBe("clean");
+			},
+		);
+	},
+);
+
 // #6205 r3 F35: golangci-lint prints `Issues` as null or an array; any other
 // value is no report of it, not a clean file.
 describe.skipIf(POSIX_ONLY)(

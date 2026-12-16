@@ -17,6 +17,8 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
@@ -32,15 +34,27 @@ import { hasEntries } from "../types.js";
 // rule would read the failed run as a run that found nothing.
 const SQLFLUFF_EXIT_CODES: ToolExitCodes = { ran: [1] };
 
-type SqlfluffJson = Array<{
-	filepath?: string;
-	violations?: Array<{
-		code?: string;
-		description?: string;
-		line_no?: number;
-		line_pos?: number;
-	}>;
-}>;
+// sqlfluff's JSON report is an array of FILES, each with its `violations`
+// (fixture runner-output/sqlfluff/real). A record the parser cannot read as a
+// finding (no `violations`, a violation with no `description`) makes the report
+// unreadable (#6216); the fields it defaults stay optional.
+const SQLFLUFF_REPORT = {
+	list: {
+		fields: {
+			filepath: "string",
+			violations: {
+				list: {
+					fields: {
+						description: "text",
+						code: { optional: "string" },
+						line_no: { optional: "number" },
+						line_pos: { optional: "number" },
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 // sqlfluff's JSON lint output does not carry a per-violation fixable flag —
 // `sqlfluff fix` is a separate command and the lint surface doesn't tell us
@@ -100,64 +114,49 @@ const SQLFLUFF_FIXABLE_RULES = new Set<string>([
 	"ST02",
 ]);
 
-/** `null` is "no sqlfluff report" (#5258); `[]` is a report holding nothing. */
+/** `null` is "no sqlfluff report" (#5258); `EMPTY_REPORT` is a report holding nothing. */
 function parseSqlfluffOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const parsed = JSON.parse(raw) as SqlfluffJson;
-		// An array of records none of which is a sqlfluff file entry is no report.
-		if (
-			!Array.isArray(parsed) ||
-			!parsed.every(
-				(item) =>
-					typeof item === "object" &&
-					item !== null &&
-					(typeof item.filepath === "string" || Array.isArray(item.violations)),
-			)
-		)
-			return null;
+	const parsed = sink.json(raw, SQLFLUFF_REPORT);
+	if (!parsed) return null;
 
-		const diagnostics: Diagnostic[] = [];
-		const absTarget = path.resolve(cwd, filePath);
-		for (const item of parsed) {
-			// #3295: sqlfluff's JSON is an array of FILES; a jinja `{% include %}`
-			// or a directory argv puts a second one in it.
-			if (
-				item.filepath &&
-				!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
-			) {
-				continue;
-			}
-			for (const v of item.violations ?? []) {
-				if (!v.description) continue;
-				const code = v.code ?? "SQL";
-				const fixable = SQLFLUFF_FIXABLE_RULES.has(code);
-				diagnostics.push({
-					id: `sqlfluff-${v.line_no ?? 1}-${v.line_pos ?? 1}-${code}`,
-					message: `[${code}] ${v.description}`,
-					filePath,
-					line: v.line_no ?? 1,
-					column: v.line_pos ?? 1,
-					severity: "warning",
-					semantic: "warning",
-					tool: "sqlfluff",
-					rule: code,
-					fixable,
-					fixSuggestion: fixable
-						? "Run `sqlfluff fix` to apply the deterministic auto-correction for this rule."
-						: undefined,
-				});
-			}
+	const diagnostics: Diagnostic[] = [];
+	const absTarget = path.resolve(cwd, filePath);
+	for (const item of parsed) {
+		// #3295: sqlfluff's JSON is an array of FILES; a jinja `{% include %}`
+		// or a directory argv puts a second one in it.
+		if (
+			item.filepath &&
+			!pathsEqual(path.resolve(cwd, item.filepath), absTarget)
+		) {
+			continue;
 		}
-		// An array of sqlfluff file records (checked above), empty here.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
+		for (const v of item.violations) {
+			const code = v.code ?? "SQL";
+			const fixable = SQLFLUFF_FIXABLE_RULES.has(code);
+			diagnostics.push({
+				id: `sqlfluff-${v.line_no ?? 1}-${v.line_pos ?? 1}-${code}`,
+				message: `[${code}] ${v.description}`,
+				filePath,
+				line: v.line_no ?? 1,
+				column: v.line_pos ?? 1,
+				severity: "warning",
+				semantic: "warning",
+				tool: "sqlfluff",
+				rule: code,
+				fixable,
+				fixSuggestion: fixable
+					? "Run `sqlfluff fix` to apply the deterministic auto-correction for this rule."
+					: undefined,
+			});
+		}
 	}
+	// An array of sqlfluff file records (the owner read each), empty here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 // Exported for the parser unit tests (#112 sqlfluff slice).
@@ -212,7 +211,7 @@ const sqlfluffRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"sqlfluff",
 			{ result, exitCodes: SQLFLUFF_EXIT_CODES },
-			(out) => parseSqlfluffOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseSqlfluffOutput(out, ctx.filePath, cwd, sink),
 			{ parseOutput: result.stdout ?? "" },
 		);
 		if (run.skipped) return run.skipped;

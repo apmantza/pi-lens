@@ -31,11 +31,13 @@
  * | ANY   | none                                           | the `any` keyword      |
  * | TSDIR | none                                           | a `@ts-` comment       |
  * | DECL  | none                                           | a `declare` statement  |
- * | JSON  | `JSON.parse`, `Object.create` under `as      | any other position     |
- * |       |   <vocab>` or a declarator annotated with one  |                        |
- * | OBJ   | `Object.create/getPrototypeOf/prototype/keys/  | any other `Object.` or |
- * |       |   values/entries/fromEntries/hasOwn/freeze/    |   `Reflect.` member    |
- * |       |   isFrozen` (reads, or `create` under JSON)    |                        |
+ * | JSON  | `JSON.stringify` (#6216: a report is read by   | any other `JSON` or    |
+ * |       |   the owner's `ReportSink.json`, which checks  |   `globalThis` use     |
+ * |       |   each record against its parser's shape)      |                        |
+ * | OBJ   | `Object.getPrototypeOf/prototype/keys/values/  | any other `Object.` or |
+ * |       |   entries/fromEntries/hasOwn/freeze/isFrozen`; |   `Reflect.` member    |
+ * |       |   `Object.create` under `as <vocab>` or a      |                        |
+ * |       |   declarator annotated with one                |                        |
  * | IMP   | a plain named import of an owner module        | a namespace, default,  |
  * |       |                                                |   renamed, dynamic or  |
  * |       |                                                |   re-exported one; an  |
@@ -55,7 +57,8 @@
  *
  * Residuals (stated, not covered): a name imported from a module outside the
  * runners is trusted by its declared type, so a helper elsewhere that returns
- * `any` reaches a parser unseen; the brand is a compile-time fact, so a
+ * `any` reaches a parser unseen (a YAML or other decoder imported that way
+ * included: no runner reads a report through one today); the brand is a compile-time fact, so a
  * runtime caller that bypasses `tsc` is unchecked.
  */
 import * as fs from "node:fs";
@@ -166,7 +169,7 @@ const STRUCTURAL = new Set([
 	"interface_body",
 ]);
 const OBJECT_MEMBERS = new Set([
-	// `create` answers `any`: the JSON rule asks for its stated type.
+	// `create` answers `any`: the OBJ rule asks for its stated type.
 	"create",
 	"getPrototypeOf",
 	"prototype",
@@ -410,10 +413,38 @@ function forgeHits(root: SgNode, file: string): Hit[] {
 			at(node, "TSDIR", "a `@ts-` directive switches the type check off");
 	for (const node of root.findAll({ rule: { kind: "ambient_declaration" } }))
 		at(node, "DECL", "a `declare` statement states a value no code builds");
+	// #6216: a report is read through the owner (`ReportSink.json`), which
+	// checks each record against the fields its parser declared. The one
+	// admitted use of `JSON` is `JSON.stringify`; every other reference
+	// (`JSON.parse`, a computed member, an alias, `JSON` passed or destructured)
+	// reads text past the owner and is a hit, as is a reach for `JSON` through
+	// the global object.
+	for (const id of root.findAll({
+		rule: {
+			any: [
+				{ kind: "identifier", regex: "^(JSON|globalThis)$" },
+				{ kind: "property_identifier", regex: "^JSON$" },
+			],
+		},
+	})) {
+		const parent = id.parent();
+		const stringify =
+			id.kind() === "identifier" &&
+			id.text() === "JSON" &&
+			parent?.kind() === "member_expression" &&
+			parent.field("object")?.id() === id.id() &&
+			parent.field("property")?.text() === "stringify";
+		if (stringify) continue;
+		at(
+			id,
+			"JSON",
+			`\`${parent?.text().slice(0, 40) ?? id.text()}\` reads text past the owner; read a report through \`sink.json(text, shape)\``,
+		);
+	}
 	for (const call of root.findAll({ rule: { kind: "call_expression" } })) {
 		const callee = call.field("function");
 		const name = callee?.text().replace(/\s+/g, "");
-		if (name !== "JSON.parse" && name !== "Object.create") continue;
+		if (name !== "Object.create") continue;
 		let parent = call.parent();
 		while (parent?.kind() === "parenthesized_expression")
 			parent = parent.parent();
@@ -430,7 +461,7 @@ function forgeHits(root: SgNode, file: string): Hit[] {
 		}
 		at(
 			call,
-			"JSON",
+			"OBJ",
 			`\`${name}\` answers \`any\`; state its type with \`as\` or an annotation`,
 		);
 	}
@@ -569,7 +600,9 @@ const TRIVY =
 const PS_EMPTY =
 	"the runner's own PowerShell script prints the literal `[]` when Invoke-ScriptAnalyzer returns nothing (`if ($results.Count -eq 0) { Write-Output '[]' }`); every other text must be a ConvertTo-Json object or array whose items carry string RuleName and Severity, or it answers null (#6205 F19)";
 const PS_CLEAN =
-	"the runner's tail: EMPTY_REPORT from parsePSAnalyzerOutput (the script's `[]`) is the one clean answer, reached after the empty-stdout and unreadable-stdout checks above";
+	"the runner's tail: no entry read from parsePSAnalyzerOutput (the script's `[]`, through readReport) is the one clean answer, reached after the empty-stdout and unreadable-stdout checks above";
+const CARGO_STREAM =
+	"cargo prints its JSON message stream on every run, a clean one included (`compiler-artifact`, `build-finished`; fixture rust-clippy/real, clean run): EMPTY_REPORT only after such a line was read and no `compiler-message` named a finding; none answers null (#6205 F11)";
 const STATUS =
 	"statusIsVerdict: a row of tests/helpers/status-verdict-runners.ts with its fixture or documented contract; the set-equality test below keeps the two in step";
 const SILENT =
@@ -586,13 +619,11 @@ const PARSED_RUN =
 const CLAIMS: Record<string, string> = {
 	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce":
 		READ_REPORT,
-	"clients/dispatch/runners/actionlint.ts#parseActionlintJson:a465bcce~2":
-		READ_REPORT,
-	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:ec58c89a":
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:d4bf594e":
 		READ_REPORT,
 	"clients/dispatch/runners/credo.ts#parseCredoJson:a465bcce": READ_REPORT,
 	"clients/dispatch/runners/detekt.ts#parseDetektOutput:a465bcce": READ_REPORT,
-	"clients/dispatch/runners/eslint.ts#eslintRunner:c8e87952": READ_REPORT,
+	"clients/dispatch/runners/eslint.ts#eslintRunner:b3cc09e2": READ_REPORT,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a465bcce":
 		READ_REPORT,
 	"clients/dispatch/runners/hadolint.ts#parseHadolintOutput:a465bcce":
@@ -634,14 +665,16 @@ const CLAIMS: Record<string, string> = {
 		LINE_GRAMMAR,
 	"clients/dispatch/runners/golangci-lint.ts#parseGolangciJson:a941558f":
 		GOLANGCI,
-	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:dbe2bb94":
+	"clients/dispatch/runners/trivy-config.ts#parseTrivyConfigOutput:abb1a2cc":
 		TRIVY,
 	"clients/dispatch/runners/psscriptanalyzer.ts#parsePSAnalyzerOutput:3d4fd363":
 		PS_EMPTY,
-	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4":
+	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:677076b5":
 		PS_CLEAN,
-	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:f9cfb1d4~2":
-		PS_CLEAN,
+	"clients/dispatch/runners/helm-render.ts#parseRenderedTrivyOutput:25708c4a":
+		READ_REPORT,
+	"clients/dispatch/runners/rust-clippy.ts#parseClippyOutput:5eab8dc3":
+		CARGO_STREAM,
 	"clients/dispatch/runners/cpp-check.ts#cppCheckRunner:4075614e": STATUS,
 	"clients/dispatch/runners/dart-analyze.ts#dartAnalyzeRunner:4075614e": STATUS,
 	"clients/dispatch/runners/detekt.ts#detektRunner:4075614e": STATUS,
@@ -685,6 +718,12 @@ const CLAIMS: Record<string, string> = {
 
 /** Forge hits a source cannot avoid, each with its reason. */
 const EXEMPT: Record<string, string> = {
+	"clients/dispatch/runners/biome-check.ts#biomeCheckJsonRunner:bf71eafa":
+		"JSON: a pre-read of biome's `category` strings to ask `biome explain` for each rule's fix tier; any failure yields no categories, and the report itself is read by parseBiomeJson through the owner",
+	"clients/dispatch/runners/oxlint.ts#decideOxlintNoFiles:b7a0f681":
+		"JSON: the no-files decision admits one exact five-key summary object and refuses every other key, value or shape as unconfirmed (#1998); it states no finding and no clean reading",
+	"clients/dispatch/runners/phpstan.ts#anchorPhpstanConfig:5c74fbe2":
+		"JSON: `phpstan dump-parameters` output, the project config (excludePaths, ignoreErrors) to anchor; no report, and anything unreadable returns `unapplied`, which withholds the clean verdict",
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:56da3e04":
 		"a cached query row cast to TreeSitterQuery (pre-existing): a query record, never a verdict or a reading",
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:614b9d34":
@@ -789,7 +828,7 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				scannedCount: scanned,
 				minScanned: 60,
 				remediation:
-					"build a verdict only through clients/dispatch/types.ts (`cleanResult`, `findingsResult`) and a reading only through `parseToolRun`/`readReport`; state a parsed document's type with `as` a vocabulary type (`unknown`, a local shape, `Record<string, unknown>`), never `any`, an owner type or a `@ts-` directive",
+					"build a verdict only through clients/dispatch/types.ts (`cleanResult`, `findingsResult`) and a reading only through `parseToolRun`/`readReport`; read a report's JSON through `sink.json(text, shape)` with the fields its records must carry (#6216), and register a JSON read that is no report in EXEMPT with its reason; never `any`, an owner type or a `@ts-` directive",
 			});
 			expect(audit.problems).toEqual([]);
 		},
@@ -923,6 +962,44 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				"JSON.parse under an any annotation",
 				`export function p(raw: string) { const o: any = JSON.parse(raw); return o; }`,
 			],
+			// #6216: a report parsed past the owner states fields nobody checked.
+			// sqlfluff `[{filepath, error}]` cast to its shape read as clean.
+			[
+				"JSON.parse cast to unknown",
+				`export const p = (raw: string) => JSON.parse(raw) as unknown;`,
+			],
+			[
+				"JSON.parse cast to a local tool shape",
+				`interface R { files: unknown[] }\nexport const p = (raw: string) => JSON.parse(raw) as R;`,
+			],
+			[
+				"JSON.parse under a vocabulary annotation",
+				`interface R { files: unknown[] }\nexport function p(raw: string) { const o: R = JSON.parse(raw); return o; }`,
+			],
+			[
+				"a computed JSON member",
+				`export const p = (raw: string) => JSON["parse"](raw) as unknown;`,
+			],
+			[
+				"JSON bound to another name",
+				`const codec = JSON;\nexport const p = (raw: string) => codec.parse(raw) as unknown;`,
+			],
+			[
+				"parse destructured from JSON",
+				`const { parse } = JSON;\nexport const p = (raw: string) => parse(raw) as unknown;`,
+			],
+			[
+				"JSON reached through the global object",
+				`export const p = (raw: string) => globalThis.JSON.parse(raw) as unknown;`,
+			],
+			[
+				"the global object indexed by name",
+				`export const p = (raw: string) => globalThis["JSO" + "N"].parse(raw) as unknown;`,
+			],
+			[
+				"JSON passed to a helper",
+				`import { read } from "./elsewhere.js";\nexport const p = () => read(JSON);`,
+			],
 			// Imports: the census reads an owner name only through a plain import.
 			[
 				"a namespace import of an owner",
@@ -1027,13 +1104,10 @@ describe("a runner never reads an exit-0 run it could not read as clean (#5258)"
 				`export const r = x as { findAll(config: never): unknown[] };`,
 			],
 			["a satisfies check", `export const r = x satisfies unknown;`],
+			["JSON.stringify", `export const t = (x: unknown) => JSON.stringify(x);`],
 			[
-				"JSON.parse cast to unknown",
-				`export const p = (raw: string) => JSON.parse(raw) as unknown;`,
-			],
-			[
-				"JSON.parse under a vocabulary annotation",
-				`interface R { files: unknown[] }\nexport function p(raw: string) { const o: R = JSON.parse(raw); return o; }`,
+				"Object.create cast to unknown",
+				`export const o = Object.create(null) as unknown;`,
 			],
 			["Object.keys", `export const k = Object.keys(x);`],
 			[

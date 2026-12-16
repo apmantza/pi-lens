@@ -297,8 +297,9 @@ declare class OwnedReading {
  * verdict from it, so a runner never states a reading itself.
  *
  * - `not-a-report`: nothing in the output is a report this tool prints (the
- *   parser answered `null`), or the tool always prints a report and printed
- *   nothing.
+ *   parser answered `null`), the report holds a record that misses a field its
+ *   parser declared required (#6216, {@link ReportSink.json}), or the tool
+ *   always prints a report and printed nothing.
  * - `nothing`: a report that holds no entry at all, or blank output from a tool
  *   that prints nothing on a clean run.
  * - `entries`: a report that holds at least one finding, for this file or,
@@ -343,27 +344,147 @@ export interface OtherFileFinding {
 	readonly message: unknown;
 }
 
-function isOtherFileFinding(finding: OtherFileFinding): boolean {
-	return (
-		typeof finding.file === "string" &&
-		finding.file.trim() !== "" &&
-		Number.isInteger(finding.line) &&
-		Number(finding.line) >= 1 &&
-		typeof finding.message === "string" &&
-		finding.message.trim() !== ""
+/**
+ * The kind of one field a tool prints (#6216): `text` is a non-blank string,
+ * `number` a finite one, `line` a positive integer, `unknown` any value that is
+ * present.
+ */
+type FieldKind = "string" | "text" | "number" | "line" | "boolean" | "unknown";
+
+/**
+ * The shape of a tool's JSON report as its parser declares it (#6216): each
+ * record names its required fields and their kinds. `optional` admits an
+ * absent or null field, `nullable` a present one that may be null, `either`
+ * any one of its shapes. A field the shape does not name is not read.
+ */
+export type ReportShape =
+	| FieldKind
+	| { readonly list: ReportShape }
+	| { readonly map: ReportShape }
+	| { readonly fields: { readonly [field: string]: ReportShape } }
+	| { readonly optional: ReportShape }
+	| { readonly nullable: ReportShape }
+	| { readonly either: readonly ReportShape[] };
+
+type OptionalFields<F> = {
+	[K in keyof F]: F[K] extends { readonly optional: unknown } ? K : never;
+}[keyof F];
+
+/** The value a document of shape `S` holds once the owner has read it. */
+export type ShapedReport<S> = S extends "string" | "text"
+	? string
+	: S extends "number" | "line"
+		? number
+		: S extends "boolean"
+			? boolean
+			: S extends "unknown"
+				? unknown
+				: S extends { readonly list: infer E }
+					? readonly ShapedReport<E>[]
+					: S extends { readonly map: infer E }
+						? { readonly [key: string]: ShapedReport<E> }
+						: S extends { readonly fields: infer F }
+							? {
+									readonly [
+										K in Exclude<keyof F, OptionalFields<F>>
+									]: ShapedReport<F[K]>;
+								} & {
+									readonly [K in OptionalFields<F>]?: F[K] extends {
+										readonly optional: infer E;
+									}
+										? ShapedReport<E> | null
+										: never;
+								}
+							: S extends { readonly nullable: infer E }
+								? ShapedReport<E> | null
+								: S extends { readonly either: readonly (infer E)[] }
+									? ShapedReport<E>
+									: never;
+
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Whether `value` is the container `shape` starts with (an array or an object). */
+function sameContainer(value: unknown, shape: ReportShape): boolean {
+	if (typeof shape === "string") return false;
+	if ("either" in shape)
+		return shape.either.some((branch) => sameContainer(value, branch));
+	if ("list" in shape) return Array.isArray(value);
+	if ("map" in shape || "fields" in shape) return isJsonObject(value);
+	return false;
+}
+
+function conforms(value: unknown, shape: ReportShape): boolean {
+	switch (shape) {
+		case "string":
+			return typeof value === "string";
+		case "text":
+			return typeof value === "string" && value.trim() !== "";
+		case "number":
+			return typeof value === "number" && Number.isFinite(value);
+		case "line":
+			return Number.isInteger(value) && Number(value) >= 1;
+		case "boolean":
+			return typeof value === "boolean";
+		case "unknown":
+			return value !== undefined;
+	}
+	if ("optional" in shape)
+		return (
+			value === undefined || value === null || conforms(value, shape.optional)
+		);
+	if ("nullable" in shape)
+		return value === null || conforms(value, shape.nullable);
+	if ("either" in shape)
+		return shape.either.some((branch) => conforms(value, branch));
+	if ("list" in shape)
+		return Array.isArray(value) && value.every((v) => conforms(v, shape.list));
+	if (!isJsonObject(value)) return false;
+	// Own fields only: `JSON.parse` builds plain objects, and an inherited
+	// member (`constructor`) is no field the tool printed.
+	const own = new Map(Object.entries(value));
+	if ("map" in shape)
+		return [...own.values()].every((v) => conforms(v, shape.map));
+	return Object.entries(shape.fields).every(([field, fieldShape]) =>
+		conforms(own.get(field), fieldShape),
 	);
 }
 
+/** What {@link OtherFileFinding} must carry to count (#6205 F32). */
+const OTHER_FILE_FINDING = {
+	fields: { file: "text", line: "line", message: "text" },
+} as const satisfies ReportShape;
+
 /**
- * Handed to a parser with the output: the parser calls `otherFile()` for each
- * finding it read and dropped because it names another file (#3295), so the
- * reading can tell a report of other files from an empty one, and a nonzero
- * exit with only such findings reads clean. Only a runner whose tool runs over
- * more than the target (a package, a unit, a directory) calls it: a tool given
- * one file has no other file to report on, so its failing run with nothing
- * for the target is no verdict (#6205 F32).
+ * Handed to a parser with the output. It is the one way a parser reads a
+ * tool's JSON (#6216) and the one way it says a finding was about another
+ * file (#3295, #6205).
  */
 export interface ReportSink {
+	/**
+	 * Reads `text` as a JSON document of `shape` (#6216). Text that is no JSON,
+	 * or JSON whose top level is not the shape's container (an array for a
+	 * `list`, an object for a `map` or `fields`), is no document of this shape:
+	 * the answer is null and the parser may try another form. A document of
+	 * the right container holding a record that misses a required field, or
+	 * carries the wrong kind, at any depth, is a malformed report: the answer
+	 * is null and the reading is no report whatever the parser answers next,
+	 * so a dropped record can never leave a clean file behind.
+	 */
+	json<const S extends ReportShape>(
+		text: string,
+		shape: S,
+	): ShapedReport<S> | null;
+	/**
+	 * The parser calls it for each finding it read and dropped because it
+	 * names another file, so the reading can tell a report of other files from
+	 * an empty one, and a nonzero exit with only such findings reads clean.
+	 * Only a runner whose tool runs over more than the target (a package, a
+	 * unit, a directory) calls it: a tool given one file has no other file to
+	 * report on, so its failing run with nothing for the target is no verdict
+	 * (#6205 F32).
+	 */
 	otherFile(finding: OtherFileFinding): void;
 }
 
@@ -411,11 +532,37 @@ export function readReport<D>(
 			report: reading(options.silentWhenClean ? "nothing" : "not-a-report"),
 		};
 	let otherFiles = 0;
+	let malformed = false;
 	const parsed = parse(output, {
+		json<const S extends ReportShape>(
+			text: string,
+			shape: S,
+		): ShapedReport<S> | null {
+			let value: unknown;
+			try {
+				value = JSON.parse(text) as unknown;
+			} catch {
+				// none: text that is no JSON is no document of this shape; the parser may read another form, and a run it reads nothing from leaves its one `runner-parsed-nothing` record.
+				return null;
+			}
+			if (!sameContainer(value, shape)) return null;
+			if (!conforms(value, shape)) {
+				malformed = true;
+				return null;
+			}
+			// SAFETY: `conforms` just checked every field the shape names, at
+			// every depth, and `ShapedReport<S>` states exactly those fields.
+			return value as ShapedReport<S>;
+		},
 		otherFile: (finding) => {
-			if (isOtherFileFinding(finding)) otherFiles += 1;
+			if (conforms(finding, OTHER_FILE_FINDING)) otherFiles += 1;
 		},
 	});
+	// #6216: a malformed record makes the report unreadable, whatever the
+	// parser answers for the rest. Findings it read from another form of the
+	// output still stand.
+	if (malformed && parsed === EMPTY_REPORT)
+		return { diagnostics: [], report: reading("not-a-report") };
 	if (parsed === EMPTY_REPORT)
 		return {
 			diagnostics: [],

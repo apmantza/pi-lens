@@ -13,7 +13,7 @@ import { parseCredoJson } from "../../../../clients/dispatch/runners/credo.js";
 import { parseMypyOutput } from "../../../../clients/dispatch/runners/mypy.js";
 import { parsePhpstanJson } from "../../../../clients/dispatch/runners/phpstan.js";
 import { parseClippyOutput } from "../../../../clients/dispatch/runners/rust-clippy.js";
-import { reportEntries } from "../../../support/runner-double.js";
+import { readEntries, reportEntries } from "../../../support/runner-double.js";
 
 const cwd = path.resolve("/proj");
 const editedAbs = path.resolve(cwd, "edited.py");
@@ -60,7 +60,9 @@ describe("phpstan attribution (#265 A3)", () => {
 			errors: [],
 		});
 		const editedPhp = path.resolve(cwd, "src/Edited.php");
-		const diags = reportEntries(parsePhpstanJson(raw, editedPhp, cwd));
+		const diags = readEntries(raw, (o, s) =>
+			parsePhpstanJson(o, editedPhp, cwd, s),
+		);
 		expect(diags).toHaveLength(2);
 		expect(diags?.map((d) => d.filePath).sort()).toEqual(
 			[
@@ -87,7 +89,7 @@ describe("credo attribution (#265 A4)", () => {
 			],
 		});
 		const edited = path.resolve(cwd, "lib/edited.ex");
-		const diags = reportEntries(parseCredoJson(raw, edited, cwd));
+		const diags = readEntries(raw, (o, s) => parseCredoJson(o, edited, cwd, s));
 		expect(diags?.[0].filePath).toBe(path.resolve(cwd, "lib/other.ex"));
 	});
 });
@@ -113,7 +115,9 @@ describe("rust-clippy per-file resolution + lint-style filter (#265 B1)", () => 
 			clippyMsg("src/lib.rs", "warning"),
 			clippyMsg("src/other.rs", "error"),
 		].join("\n");
-		const diags = parseClippyOutput(raw, editedRs, cargoDir);
+		const diags =
+			readEntries(raw, (o, s) => parseClippyOutput(o, editedRs, cargoDir, s)) ??
+			[];
 		expect(diags.map((d) => d.filePath)).toEqual([
 			path.resolve(cargoDir, "src/lib.rs"),
 			path.resolve(cargoDir, "src/other.rs"),
@@ -125,7 +129,9 @@ describe("rust-clippy per-file resolution + lint-style filter (#265 B1)", () => 
 			clippyMsg("src/lib.rs", "warning"),
 			clippyMsg("src/other.rs", "error"),
 		].join("\n");
-		const all = parseClippyOutput(raw, editedRs, cargoDir);
+		const all =
+			readEntries(raw, (o, s) => parseClippyOutput(o, editedRs, cargoDir, s)) ??
+			[];
 		// Mirror the run()-level lint-style filter.
 		const absEdited = path.resolve(editedRs);
 		const kept = all.filter((d) => path.resolve(d.filePath) === absEdited);

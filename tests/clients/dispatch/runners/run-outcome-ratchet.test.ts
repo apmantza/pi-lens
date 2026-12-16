@@ -44,10 +44,6 @@ const NOT_YET_ON_PRIMITIVE: Record<string, string> = {
 	"lsp.ts": "language-server requests, no child process of its own",
 	"tree-sitter.ts": "in-process tree-sitter parse, no child process",
 	"yaml-rule-parser.ts": "in-process YAML rule evaluation, no child process",
-
-	// Spawning runners that already consult the spawn outcome with their own
-	// per-tool check. Correct today, not yet unified. #1737.
-	"psscriptanalyzer.ts": "reads its own exit status; #1737 strangler",
 };
 
 function runnerFiles(): string[] {

@@ -32,6 +32,9 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+	type ShapedReport,
 } from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
@@ -47,33 +50,40 @@ const OTHER_OUTPUT_FORMATS = [
 	"sarif",
 ];
 
-interface GolangciInlineReplacement {
-	StartCol?: number;
-	Length?: number;
-	NewString?: string;
-}
+const GOLANGCI_REPLACEMENT = {
+	fields: {
+		NeedOnlyDelete: { optional: "boolean" },
+		NewLines: { optional: { list: "string" } },
+		Inline: {
+			optional: { fields: { NewString: { optional: "string" } } },
+		},
+	},
+} as const satisfies ReportShape;
 
-interface GolangciReplacement {
-	NeedOnlyDelete?: boolean;
-	NewLines?: string[];
-	Inline?: GolangciInlineReplacement;
-}
+type GolangciReplacement = ShapedReport<typeof GOLANGCI_REPLACEMENT>;
 
-interface GolangciIssue {
-	FromLinter: string;
-	Text: string;
-	Severity?: string;
-	Pos: {
-		Filename: string;
-		Line: number;
-		Column: number;
-	};
-	Replacement?: GolangciReplacement | null;
-}
-
-interface GolangciOutput {
-	Issues: GolangciIssue[] | null;
-}
+// A golangci-lint report always carries an `Issues` key, `null` or an array
+// (#6205 F35); an issue that misses a field the finding is built from makes the
+// report unreadable (#6216).
+const GOLANGCI_REPORT = {
+	fields: {
+		Issues: {
+			nullable: {
+				list: {
+					fields: {
+						FromLinter: "text",
+						Text: "text",
+						Severity: { optional: "string" },
+						Pos: {
+							fields: { Filename: "string", Line: "number", Column: "number" },
+						},
+						Replacement: { optional: GOLANGCI_REPLACEMENT },
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 /**
  * Summarize a golangci-lint Replacement into a single-line fixSuggestion.
@@ -85,7 +95,7 @@ function describeReplacement(
 	replacement: GolangciReplacement | null | undefined,
 ): string | undefined {
 	if (!replacement) return undefined;
-	if (replacement.Inline?.NewString !== undefined) {
+	if (replacement.Inline?.NewString != null) {
 		return `Replace with: ${replacement.Inline.NewString}`;
 	}
 	if (replacement.NeedOnlyDelete) return "Delete this code";
@@ -108,61 +118,48 @@ function parseGolangciJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const output: GolangciOutput = JSON.parse(raw);
-		// A golangci-lint report always carries an `Issues` key, `null` or an
-		// array; anything else is no report (#6205 F35: `false`, `0` or `""`
-		// has no `filter`, and the catch below answers null).
-		if (
-			typeof output !== "object" ||
-			output === null ||
-			Array.isArray(output) ||
-			!("Issues" in output)
-		)
-			return null;
-		if (output.Issues === null) return EMPTY_REPORT;
+	const output = sink.json(raw, GOLANGCI_REPORT);
+	if (!output) return null;
+	if (output.Issues === null) return EMPTY_REPORT;
 
-		const absFile = path.resolve(cwd, filePath);
+	const absFile = path.resolve(cwd, filePath);
 
-		// #3278: one seam for reported-path attribution — see javac.ts. The base
-		// matters here more than anywhere else in the family: golangci-lint's
-		// `PathPrettifier` OVERWRITES `Pos.Filename` with `filepath.Rel(basePath,
-		// …)` before the JSON printer sees it (v1.64.8,
-		// `pkg/result/processors/path_prettifier.go:31` +
-		// `path_relativity.go:43`), so the spelling is relative to the child's
-		// base path — the `cwd` we spawned it in — and `path.resolve` with no
-		// base resolved it against the EXTENSION's cwd instead.
-		const diagnostics = output.Issues.filter((issue) =>
-			pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
-		).map((issue) => {
-			const severity = issue.Severity === "error" ? "error" : "warning";
-			// golangci-lint's JSON output emits a Replacement object per
-			// issue when `golangci-lint run --fix` would deterministically
-			// rewrite the code. Mirror the rust-clippy structured-output path
-			// (commit 221b34d): propagate the field to fixable / fixSuggestion
-			// so the diagnostic routes through actionable-warnings.
-			const fixSuggestion = describeReplacement(issue.Replacement);
-			return {
-				id: `golangci:${issue.FromLinter}:${issue.Pos.Line}`,
-				message: `${issue.FromLinter}: ${issue.Text}`,
-				filePath,
-				line: issue.Pos.Line,
-				column: issue.Pos.Column,
-				severity,
-				semantic: semanticFor(severity),
-				tool: "golangci-lint",
-				rule: issue.FromLinter,
-				defectClass: "correctness",
-				fixable: Boolean(issue.Replacement),
-				fixSuggestion,
-			} satisfies Diagnostic;
-		});
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
-	}
+	// #3278: one seam for reported-path attribution — see javac.ts. The base
+	// matters here more than anywhere else in the family: golangci-lint's
+	// `PathPrettifier` OVERWRITES `Pos.Filename` with `filepath.Rel(basePath,
+	// …)` before the JSON printer sees it (v1.64.8,
+	// `pkg/result/processors/path_prettifier.go:31` +
+	// `path_relativity.go:43`), so the spelling is relative to the child's
+	// base path — the `cwd` we spawned it in — and `path.resolve` with no
+	// base resolved it against the EXTENSION's cwd instead.
+	const diagnostics = output.Issues.filter((issue) =>
+		pathsEqual(path.resolve(cwd, issue.Pos.Filename), absFile),
+	).map((issue) => {
+		const severity = issue.Severity === "error" ? "error" : "warning";
+		// golangci-lint's JSON output emits a Replacement object per
+		// issue when `golangci-lint run --fix` would deterministically
+		// rewrite the code. Mirror the rust-clippy structured-output path
+		// (commit 221b34d): propagate the field to fixable / fixSuggestion
+		// so the diagnostic routes through actionable-warnings.
+		const fixSuggestion = describeReplacement(issue.Replacement);
+		return {
+			id: `golangci:${issue.FromLinter}:${issue.Pos.Line}`,
+			message: `${issue.FromLinter}: ${issue.Text}`,
+			filePath,
+			line: issue.Pos.Line,
+			column: issue.Pos.Column,
+			severity,
+			semantic: semanticFor(severity),
+			tool: "golangci-lint",
+			rule: issue.FromLinter,
+			defectClass: "correctness",
+			fixable: Boolean(issue.Replacement),
+			fixSuggestion,
+		} satisfies Diagnostic;
+	});
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 // Exported for the parser unit tests (#112 golangci-lint slice).
@@ -226,7 +223,7 @@ const golangciRunner: RunnerDefinition = {
 				// EXIT TABLE (golangci-lint v2 docs https://golangci-lint.run/docs/welcome/quick-start/; 2.14.0 exits 1 on findings and 3 on an unknown flag): 0 clean; 1 findings; 2 error; 3 error; 4 error; 5 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2, 3, 4, 5] },
 			},
-			(raw) => parseGolangciJson(raw, ctx.filePath, cwd),
+			(raw, sink) => parseGolangciJson(raw, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;

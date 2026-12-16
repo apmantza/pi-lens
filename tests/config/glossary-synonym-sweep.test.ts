@@ -715,9 +715,7 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// of dropping it, so the scope decides delivery only.
 		"clients/dispatch/runners/lsp.ts": 4,
 		"clients/dispatch/runners/prisma-validate.ts": 3,
-		"clients/dispatch/runners/psscriptanalyzer.ts": 1,
 		"clients/dispatch/runners/rust-clippy.ts": 2,
-		"clients/dispatch/runners/spellcheck.ts": 1,
 		"clients/dispatch/runners/tree-sitter.ts": 4,
 		"clients/dispatch/runners/utils/diagnostic-parsers.ts": 1,
 		"clients/dispatch/runners/utils/tool-failure.ts": 2,
@@ -1279,7 +1277,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		"clients/dispatch/runners/stylelint.ts": 5,
 		"clients/dispatch/runners/swiftlint.ts": 4,
 		"clients/dispatch/runners/taplo.ts": 4,
-		"clients/dispatch/runners/terragrunt.ts": 6,
+		// 6 -> 5 (#6216): `absPath` is required, no `path.resolve` default.
+		"clients/dispatch/runners/terragrunt.ts": 5,
 		"clients/dispatch/runners/tflint.ts": 6,
 		"clients/dispatch/runners/tree-sitter.ts": 2,
 		"clients/dispatch/runners/trivy-config.ts": 4,

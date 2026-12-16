@@ -15,68 +15,63 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
 
-interface HadolintResult {
-	line: number;
-	code: string;
-	message: string;
-	column: number;
-	file: string;
-	level: "error" | "warning" | "info" | "style";
-}
+// Every hadolint finding names its code, message, line and level (fixture
+// runner-output/hadolint/real); a record without one makes the report
+// unreadable (#6216).
+const HADOLINT_REPORT = {
+	list: {
+		fields: {
+			code: "text",
+			message: "text",
+			line: "number",
+			level: "string",
+			column: { optional: "number" },
+			file: { optional: "string" },
+		},
+	},
+} as const satisfies ReportShape;
 
 /** `null` is "no hadolint report" (#5258); `EMPTY_REPORT` is one holding nothing for this file. */
 function parseHadolintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	if (!raw.trim()) return null;
-	try {
-		const parsed = JSON.parse(raw) as HadolintResult[];
-		// An array of records none of which is a hadolint finding is no report.
-		if (
-			!Array.isArray(parsed) ||
-			!parsed.every(
-				(item) =>
-					typeof item === "object" &&
-					item !== null &&
-					(typeof item.code === "string" || typeof item.level === "string"),
-			)
-		)
-			return null;
+	const parsed = sink.json(raw, HADOLINT_REPORT);
+	if (!parsed) return null;
 
-		const absTarget = path.resolve(cwd, filePath);
-		const diagnostics = parsed.flatMap((item): Diagnostic[] => {
-			// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
-			// own `file`.
-			if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
-				return [];
-			}
-			const severity = item.level === "error" ? "error" : "warning";
-			return [
-				{
-					id: `hadolint-${item.code}-${item.line}`,
-					message: `[${item.code}] ${item.message}`,
-					filePath,
-					line: item.line,
-					column: item.column ?? 1,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "hadolint",
-					rule: item.code,
-					fixable: false,
-				},
-			];
-		});
-		// An array of hadolint records: a report, every finding in it elsewhere.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
-	}
+	const absTarget = path.resolve(cwd, filePath);
+	const diagnostics = parsed.flatMap((item): Diagnostic[] => {
+		// #3295: hadolint takes a LIST of Dockerfiles and names each finding's
+		// own `file`.
+		if (item.file && !pathsEqual(path.resolve(cwd, item.file), absTarget)) {
+			return [];
+		}
+		const severity = item.level === "error" ? "error" : "warning";
+		return [
+			{
+				id: `hadolint-${item.code}-${item.line}`,
+				message: `[${item.code}] ${item.message}`,
+				filePath,
+				line: item.line,
+				column: item.column ?? 1,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "hadolint",
+				rule: item.code,
+				fixable: false,
+			},
+		];
+	});
+	// An array of hadolint records: a report, every finding in it elsewhere.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const hadolintRunner: RunnerDefinition = {
@@ -110,7 +105,7 @@ const hadolintRunner: RunnerDefinition = {
 				// EXIT TABLE (Hadolint 2.12 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(out) => parseHadolintOutput(out, ctx.filePath, cwd),
+			(out, sink) => parseHadolintOutput(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 

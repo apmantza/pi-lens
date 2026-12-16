@@ -816,7 +816,9 @@ const DRIVERS: Record<string, Driver> = {
 		status: "failed",
 		reply: ({ filePath }) => ({
 			status: 2,
+			// Real typos JSONL names each record's `type` (#6216 reads it).
 			stdout: json({
+				type: "typo",
 				path: filePath,
 				line_num: 4,
 				byte_offset: 5,

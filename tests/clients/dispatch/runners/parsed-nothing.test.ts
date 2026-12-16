@@ -1020,6 +1020,111 @@ describe("readReport and readReportLines (#6205)", () => {
 		},
 	);
 
+	// #6216: a parser reads its report through `sink.json(text, shape)`, which
+	// checks each record against the fields the parser declared. Recurrence:
+	// sqlfluff's `[{filepath, error}]`, swiftlint's `[{rule_id}]` and ktlint's
+	// `[{}]` were cast to the tool's shape, their records dropped or defaulted,
+	// and each exit-0 run read as a clean file.
+	describe("sink.json reads a report against its parser's shape (#6216)", () => {
+		const SHAPE = {
+			list: {
+				fields: {
+					message: "text",
+					line: "line",
+					column: { optional: "number" },
+					fix: { nullable: "string" },
+					tags: { optional: { map: "boolean" } },
+					extra: { optional: "unknown" },
+				},
+			},
+		} as const;
+		const GOOD = { message: "m", line: 1, fix: null };
+
+		/** What the owner reads when the parser answers EMPTY_REPORT on a null read. */
+		async function readAs(raw: string) {
+			const failure = await owner();
+			return failure.readReport(raw, (out, sink) => {
+				const [first, ...rest] = sink.json(out, SHAPE) ?? [];
+				return first
+					? [first.message, ...rest.map((r) => r.message)]
+					: failure.EMPTY_REPORT;
+			}).report.kind;
+		}
+
+		it.each([
+			["no JSON", "not json"],
+			["another container", JSON.stringify({ message: "m" })],
+			["a scalar", "3"],
+			["an empty list", "[]"],
+		])(
+			"answers null without marking the report for %s, so the parser may try another form",
+			async (_label, raw) => {
+				expect(await readAs(raw)).toBe("nothing");
+			},
+		);
+
+		it.each([
+			["no message", { line: 1, fix: null }],
+			["a blank message", { ...GOOD, message: "  " }],
+			["a message that is no string", { ...GOOD, message: 3 }],
+			["line 0", { ...GOOD, line: 0 }],
+			["a fractional line", { ...GOOD, line: 1.5 }],
+			["a line that is a string", { ...GOOD, line: "1" }],
+			["a column that is a string", { ...GOOD, column: "1" }],
+			["no nullable field at all", { message: "m", line: 1 }],
+			["a map value of the wrong kind", { ...GOOD, tags: { a: "yes" } }],
+			["a record that is null", null],
+			["a record that is a list", [GOOD]],
+		])(
+			"reads a report holding a record with %s as no report",
+			async (_label, record) => {
+				expect(await readAs(JSON.stringify([GOOD, record]))).toBe(
+					"not-a-report",
+				);
+			},
+		);
+
+		it.each([
+			["only its required fields", GOOD],
+			["optional fields absent or null", { ...GOOD, column: null }],
+			["a nullable field set", { ...GOOD, fix: "x", column: 2 }],
+			["a map of its kind", { ...GOOD, tags: { a: true } }],
+			["a field the shape does not name", { ...GOOD, other: [{}] }],
+		])("reads a record with %s", async (_label, record) => {
+			expect(await readAs(JSON.stringify([record]))).toBe("entries");
+		});
+
+		it("keeps findings read from another form of the output", async () => {
+			const failure = await owner();
+			const read = failure.readReport(
+				`${JSON.stringify([{ line: 1 }])}\n`,
+				(out, sink) => {
+					sink.json(out, SHAPE);
+					return ["from the text form"];
+				},
+			);
+			expect(read).toEqual({
+				diagnostics: ["from the text form"],
+				report: { kind: "entries" },
+			});
+		});
+
+		it("checks a list of alternatives against any one of them", async () => {
+			const failure = await owner();
+			const either = {
+				either: [{ map: { list: "text" } }, { list: { list: "text" } }],
+			} as const;
+			const kind = (raw: string) =>
+				failure.readReport(raw, (out, sink) =>
+					sink.json(out, either) ? failure.EMPTY_REPORT : null,
+				).report.kind;
+			expect(kind('{"a":["x"]}')).toBe("nothing");
+			expect(kind('[["x"]]')).toBe("nothing");
+			expect(kind('[["x", 1]]')).toBe("not-a-report");
+			expect(kind('{"a":[" "]}')).toBe("not-a-report");
+		});
+	});
+
 	it("refuses a finding-shaped line its grammar cannot read, wherever it sits", async () => {
 		const { readReportLines, REPORT_LINE } = await owner();
 		const readLine = (line: string) =>
