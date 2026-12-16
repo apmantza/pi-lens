@@ -275,6 +275,7 @@ Ship line, from the outcomes:
 | any row FAILED | do not ship | 1 | N |
 | any row classified registry-unreachable (its lane UNMEASURED) | INCONCLUSIVE — no verdict, the skips are not green | 3 | N |
 | pi booted but zero rows PASSED | INCONCLUSIVE — no verdict | 3 | N |
+| `--mode release`: any `git-install-*` row not PASS, or none reported (#6239) | INCONCLUSIVE — no verdict, a `git:` install of the candidate was not witnessed | 3 | N |
 | any UNTESTED or SKIPPED, at least one PASS | ship with caveats, each named | 2 | N |
 | all PASS | ship | 0 | N |
 
@@ -294,9 +295,19 @@ vacuously, and its witness is that same empty stdout. The check is on CONTENT,
 not on the presence of a file.
 
 A usage or self-check error (bad option, unparseable matrix, arithmetic
-mismatch) exits **4**. **Exit 2 is the EXPECTED verdict for a working-tree run**:
+mismatch, a `--mode` the runner does not list) exits **4**. **Exit 2 is the
+EXPECTED verdict for a working-tree run** (`--mode working-tree`, the default):
 `git-install-loads` is SKIPPED without `--git-ref`. A CI lane should treat 2 as
 a warning and 1/3/4 as failures.
+
+**A release run is `--mode release --git-ref <sha>`, and it never exits 2 for a
+SKIPPED `git-install-*` row** (#6239). It admits one form of those rows, PASS:
+a row that is SKIPPED (no ref, no `bun` or `pnpm` on the host) or UNTESTED
+witnessed no `git:` install of the candidate, and a run that reported none at
+all witnessed none either. Either way the verdict is INCONCLUSIVE, exit 3, and
+the report's caveats name the rows. The verified-hosts table above records
+`git-install-loads` as SKIPPED on every host from 0.86.1 to 1.2.0: those were
+working-tree runs, and they are the reason the mode exists.
 
 ## Deliberately out of scope
 
