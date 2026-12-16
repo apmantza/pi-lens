@@ -30,7 +30,7 @@ export type BoundToCurrentDisk = boolean | "unknown";
 /**
  * The stored half of a binding: what a per-file diagnostics entry was computed
  * against. Captured at publish time on the owning client (see
- * `LSPClientState.diagnosticBindings`). Both fields are absent for a version-
+ * `DiagnosticEvidence.diagnosticBindings`). Both fields are absent for a version-
  * less publish; `contentHash` is present only when a server-reported version
  * matched the client's last-sent version for that document.
  */

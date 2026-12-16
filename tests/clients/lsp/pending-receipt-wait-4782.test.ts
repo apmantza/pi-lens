@@ -69,7 +69,7 @@ function startWait(state: LSPClientState) {
 	const settled: { at?: number; read?: LSPDiagnostic[] } = {};
 	const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS).then(() => {
 		settled.at = Date.now() - started;
-		settled.read = state.pushDiagnostics.get(KEY);
+		settled.read = state.evidence.pushDiagnostics.get(KEY);
 	});
 	return { wait, settled };
 }
@@ -211,7 +211,7 @@ describe("#4782: a later receipt in the quiet window outranks the stored answer"
 		await wait;
 
 		expect(settled.read).toEqual([NEW]);
-		expect(state.pushDiagnostics.get(KEY)).toEqual([NEW]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([NEW]);
 		expect(settled.at).toBe(0);
 	});
 
@@ -309,7 +309,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// Recurrence: #6013, the typos shape on every warm edit.
 	it("settles at arm on a seeded versioned empty publish for the sent version", async () => {
 		const { state, publish } = harness({ serverId: "typos" });
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 
 		const { wait, settled } = startWaitFrom(state, baseline);
@@ -325,7 +325,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// would settle on one computed for older bytes.
 	it("does not settle at arm on an unversioned empty publish", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 
@@ -362,7 +362,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// passed the version clause.
 	it("does not settle at arm on an unversioned empty publish after a versioned one", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		publish({ uri: URI, diagnostics: [] });
@@ -379,7 +379,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 	// quiet window outranks a stored versioned empty answer.
 	it("defers a stored versioned empty answer to a later pending receipt", async () => {
 		const { state, publish } = harness();
-		const baseline = state.diagnosticsVersionsByPath.get(KEY) ?? 0;
+		const baseline = state.evidence.diagnosticsVersionsByPath.get(KEY) ?? 0;
 		publish({ uri: URI, diagnostics: [], version: 1 });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
 		publish({ uri: URI, diagnostics: [FOUND], version: 1 });
@@ -390,7 +390,7 @@ describe("#6013: a versioned empty answer stored before the wait settles it", ()
 
 		expect(settled.outcome).toBe("answered");
 		expect(settled.at).toBeGreaterThan(0);
-		expect(state.pushDiagnostics.get(KEY)).toEqual([FOUND]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([FOUND]);
 	});
 });
 
@@ -510,7 +510,7 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 		await unanswered;
 		publish({ uri: URI, version: 1, diagnostics: [FOUND] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
-		const stored = state.pushDiagnostics.get(KEY) as LSPDiagnostic[];
+		const stored = state.evidence.pushDiagnostics.get(KEY) as LSPDiagnostic[];
 		const finding = stored[0];
 		const readFinding = vi.fn(() => finding);
 		Object.defineProperty(stored, "0", { get: readFinding });

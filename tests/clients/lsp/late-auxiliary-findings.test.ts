@@ -1122,8 +1122,8 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 				[
 					state.serverId,
 					{
-						diags: state.pushDiagnostics.get(key) ?? [],
-						publishedAt: state.pushDiagnosticTimestamps.get(key),
+						diags: state.evidence.pushDiagnostics.get(key) ?? [],
+						publishedAt: state.evidence.pushDiagnosticTimestamps.get(key),
 					},
 				],
 			]);
@@ -1252,7 +1252,9 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			scanner.receive(file, [diag(0, "at close")]);
 			await closeDocument(scanner.state, file);
 			expect(counts(file)).toEqual({ sent: 2, published: 2 });
-			expect(scanner.state.publicationStoreCountsByPath.has(key)).toBe(true);
+			expect(scanner.state.evidence.publicationStoreCountsByPath.has(key)).toBe(
+				true,
+			);
 
 			// The didChange fallback open starts a lifetime too.
 			scanner.receive(other, []);
@@ -1386,12 +1388,13 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 				await closeDocument(scanner.state, file);
 				await touchAndMark(scanner, file, V2, Date.now() - 10_000);
 				const beforeStale = counts().published;
-				const storedBeforeStale = scanner.state.pushDiagnostics.get(key);
+				const storedBeforeStale =
+					scanner.state.evidence.pushDiagnostics.get(key);
 				// The EARLIER close's own close-triggered publish, arriving late,
 				// now that the path is open again — BEFORE V2's real answer.
 				scanner.publish(file, []);
 				// Dropped: neither stored nor counted.
-				expect(scanner.state.pushDiagnostics.get(key)).toEqual(
+				expect(scanner.state.evidence.pushDiagnostics.get(key)).toEqual(
 					storedBeforeStale,
 				);
 				expect(counts().published).toBe(beforeStale);
@@ -1450,7 +1453,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 					backlogPending: 1,
 					cleanConfirmed: 0,
 				});
-				expect(scanner.state.pushDiagnostics.get(key)).toEqual([
+				expect(scanner.state.evidence.pushDiagnostics.get(key)).toEqual([
 					diag(0, "V2 REAL finding"),
 				]);
 
@@ -1464,7 +1467,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 				// next turn reported a false cleanConfirmed with the real finding
 				// gone. Fixed: dropped before either happens — the real finding
 				// survives verbatim and the backlog is unmoved.
-				expect(scanner.state.pushDiagnostics.get(key)).toEqual([
+				expect(scanner.state.evidence.pushDiagnostics.get(key)).toEqual([
 					diag(0, "V2 REAL finding"),
 				]);
 				const second = await turn();
@@ -1776,7 +1779,7 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			expect(counts(counted)).toEqual({ sent: 1, published: 0 });
 			expect(counts(first)).toEqual({ sent: 1, published: -1 });
 			expect(
-				scanner.state.publicationStoreCountsByPath.has(
+				scanner.state.evidence.publicationStoreCountsByPath.has(
 					normalizeMapKey(unopened),
 				),
 			).toBe(false);
@@ -2133,9 +2136,9 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			await touchAndMark(scanner, file, V1, Date.now() - 20_000);
 			await closeDocument(scanner.state, file);
 			scanner.publish(file, [diag(11, "V1-ONLY finding on line 12")]);
-			expect(scanner.state.pushDiagnostics.has(normalizeMapKey(file))).toBe(
-				false,
-			);
+			expect(
+				scanner.state.evidence.pushDiagnostics.has(normalizeMapKey(file)),
+			).toBe(false);
 			await touchAndMark(scanner, file, V2, Date.now() - 10_000);
 			scanner.publish(file, [diag(0, "V2 finding on line 1")]);
 

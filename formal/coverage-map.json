@@ -318,6 +318,11 @@
     "clients/lsp/pending-aux-coverage.ts": [
       "late-aux-drain"
     ],
+    "clients/lsp/diagnostic-evidence.ts": [
+      "lsp-document-lifecycle",
+      "lsp-diagnostics-freshness",
+      "late-aux-drain"
+    ],
     "clients/lsp/document-drift.ts": [
       "lsp-server-content"
     ],

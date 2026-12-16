@@ -193,13 +193,17 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 				if (!refreshed && event.publishedCount === 0) {
 					// An empty publish before the notification: not cached, no stamp,
 					// no emit, so it can neither end a wait nor read as "answered".
-					expect(state.pushDiagnostics.has(KEY)).toBe(false);
-					expect(state.diagnosticsVersionsByPath.get(KEY)).toBeUndefined();
+					expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
+					expect(
+						state.evidence.diagnosticsVersionsByPath.get(KEY),
+					).toBeUndefined();
 					expect(emitted).toEqual([]);
 				}
 			}
 			// What opengrep said last is what the cache holds, and it was emitted.
-			expect(state.pushDiagnostics.get(KEY)).toHaveLength(lastPublishCount);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(
+				lastPublishCount,
+			);
 			expect(emitted.length).toBeGreaterThan(0);
 		},
 	);
@@ -210,7 +214,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY]);
 	});
 
@@ -219,7 +223,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [FINDING] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
 		expect(emitted).toEqual([KEY]);
 	});
 
@@ -231,7 +235,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 
-		expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(emitted).toEqual([KEY, KEY]);
 	});
 
@@ -246,7 +250,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 			publish({ uri: uri(FILE), diagnostics: [], version: 0 });
 			vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 
-			expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 			expect(emitted).toEqual([KEY]);
 		},
 	);
@@ -260,7 +264,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 
 		expect(first.state.rulesGeneration).toBe(1);
 		expect(second.state.rulesGeneration ?? 0).toBe(0);
-		expect(second.state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(second.state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 	});
 
 	it("PAIR-REOPEN: two opens before the rules load keep #3482's backlog balanced through the notification", async () => {
@@ -280,7 +284,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 		expect(counts()).toEqual({ sent: 2, published: 2 });
-		expect(state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 
 		// The notification takes one back, the one republish for the open
 		// document restores it: balanced, and the findings are cached.
@@ -289,7 +293,7 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [FINDING] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 		expect(counts()).toEqual({ sent: 2, published: 2 });
-		expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
 	});
 
 	it("PAIR-SAVE: a save inside the rule-load window expects its own rescan publication and stays balanced", async () => {
@@ -306,14 +310,14 @@ describe("#4763 opengrep's empty publish before semgrep/rulesRefreshed", () => {
 		publish({ uri: uri(FILE), diagnostics: [] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 		expect(counts()).toEqual({ sent: 2, published: 2 });
-		expect(state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 
 		rulesRefreshed();
 		expect(counts()).toEqual({ sent: 2, published: 1 });
 		publish({ uri: uri(FILE), diagnostics: [FINDING] });
 		vi.advanceTimersByTime(OPENGREP_DEBOUNCE_MS * 2);
 		expect(counts()).toEqual({ sent: 2, published: 2 });
-		expect(state.pushDiagnostics.get(KEY)).toHaveLength(1);
+		expect(state.evidence.pushDiagnostics.get(KEY)).toHaveLength(1);
 	});
 
 	it("reports the held publishes once, on the lsp_rules_refreshed row", () => {
@@ -439,7 +443,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 			});
 			settle();
 
-			expect(state.pushDiagnostics.get(KEY)?.length).toBe(stored);
+			expect(state.evidence.pushDiagnostics.get(KEY)?.length).toBe(stored);
 			expect(emitted).toHaveLength(emittedCount);
 			expect(publicationCountsForPath(state, KEY).published).toBe(published);
 		},
@@ -456,7 +460,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
 		settle();
 
-		expect(arm.state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(arm.state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 		expect(arm.emitted).toEqual([]);
 		expect(publicationCountsForPath(arm.state, KEY).published).toBe(2);
 	});
@@ -472,7 +476,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		arm.showMessage(1, FATAL);
 		settle();
 
-		expect(arm.state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(arm.state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 		expect(arm.emitted).toEqual([]);
 		expect(publicationCountsForPath(arm.state, KEY).published).toBe(1);
 	});
@@ -489,7 +493,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		settle();
 
 		expect(arm.state.configLoadFailure).toBeUndefined();
-		expect(arm.state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(arm.state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 		expect(arm.emitted).toEqual([KEY]);
 	});
 
@@ -501,7 +505,7 @@ describe("#4764 x #4763 an auxiliary's publish acceptance table", () => {
 		arm.publish({ uri: uri(FILE), diagnostics: [] });
 		settle();
 
-		expect(arm.state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(arm.state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 	});
 });
 
@@ -563,7 +567,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 			if (role === "auxiliary") arm.rulesRefreshed();
 			arm.publish({ uri: uri(FILE), diagnostics: [] });
 			settle();
-			expect(arm.state.pushDiagnostics.get(KEY)).toEqual([]);
+			expect(arm.state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 			if (pending !== "none") {
 				arm.publish({
 					uri: uri(FILE),
@@ -573,7 +577,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 			arm.showMessage(1, FATAL);
 			settle();
 
-			expect(arm.state.pushDiagnostics.get(KEY)?.length).toBe(stored);
+			expect(arm.state.evidence.pushDiagnostics.get(KEY)?.length).toBe(stored);
 			expect(publicationCountsForPath(arm.state, KEY).published).toBe(
 				published,
 			);
@@ -613,7 +617,7 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 		settle();
 
 		expect(arm.state.configLoadFailure?.message).toContain("(retry)");
-		expect(arm.state.pushDiagnostics.has(KEY)).toBe(false);
+		expect(arm.state.evidence.pushDiagnostics.has(KEY)).toBe(false);
 	});
 
 	it("an informational message carrying the fatal text does not gate", () => {
@@ -628,6 +632,6 @@ describe("#4764 a late config failure versus stored and pending answers", () => 
 		settle();
 
 		expect(arm.state.configLoadFailure).toBeUndefined();
-		expect(arm.state.pushDiagnostics.get(KEY)).toEqual([]);
+		expect(arm.state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 	});
 });

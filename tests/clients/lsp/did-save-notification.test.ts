@@ -578,13 +578,17 @@ describe("a save with no content push (#3405 r1)", () => {
 			true,
 		);
 		const key = normalizeMapKey(TEST_FILE);
-		expect(rescanner.expectedPublicationsBeyondSends.get(key) ?? 0).toBe(0);
+		expect(
+			rescanner.evidence.expectedPublicationsBeyondSends.get(key) ?? 0,
+		).toBe(0);
 
 		vi.mocked(rescanner.connection.sendNotification).mockRejectedValue(
 			new Error("stream write failed"),
 		);
 		await expect(handleNotifySave(rescanner, TEST_FILE)).resolves.toBe(false);
-		expect(rescanner.expectedPublicationsBeyondSends.get(key) ?? 0).toBe(0);
+		expect(
+			rescanner.evidence.expectedPublicationsBeyondSends.get(key) ?? 0,
+		).toBe(0);
 	});
 });
 

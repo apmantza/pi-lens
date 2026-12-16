@@ -69,6 +69,11 @@ const HAND_ROLLED_GENERATION_GUARDS: Readonly<Record<string, string>> = {
 	// a stated reason, not exempted on principle. ---
 	"lsp/client.ts":
 		"#1682's per-(path, identifier) pull sequences: claimed at request time, re-checked at write time. A GenerationMap candidate, deferred because client.ts is the highest-traffic file in the repo and a behavior-identical proof there needs its own round",
+	// #6234: the evidence store's half of the same #1682 pull sequences and
+	// pull generations (claimed and bumped there, re-checked in client.ts),
+	// moved out of client.ts; deferred with it.
+	"lsp/diagnostic-evidence.ts":
+		"#1682's per-(path, identifier) pull sequences and per-path pull generations, moved out of client.ts with the evidence store (#6234): claimed and bumped here, re-checked at write time in client.ts. A GenerationMap candidate, deferred with lsp/client.ts above so the two halves migrate in one behavior-identical round",
 	"lsp/config.ts":
 		"the unknown-trust notice compares the degradation ledger's session generation only to re-arm a bounded log latch; the ledger owns the counter and reset, so replacing this scalar comparison with a second GenerationSource would duplicate session identity rather than guard a stale write",
 	"formatters.ts":

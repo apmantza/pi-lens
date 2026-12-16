@@ -630,10 +630,10 @@ describe("#6014 a failed pull is counted; a refused pull makes the server push-o
 		);
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
-		expect(state.documentPullOutcome).toBe("answered");
+		expect(state.evidence.documentPullOutcome).toBe("answered");
 		await clientWaitForDiagnostics(state, TEST_FILE, 60, { pullOnly: true });
 
 		expect(answers).toBeGreaterThanOrEqual(2);
-		expect(state.documentPullOutcome).toBe("answered");
+		expect(state.evidence.documentPullOutcome).toBe("answered");
 	});
 });

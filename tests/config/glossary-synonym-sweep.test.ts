@@ -674,8 +674,13 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// the sent document's existing `version` field, read once.
 		// 40 -> 41 (#6222 r4): the didChange sender marks its own record in
 		// flight only when that record carries the version it sent.
-		"clients/lsp/client.ts": 41,
+		// 41 -> 39 (#6234): the push binding's two reads of the `version` field
+		// moved to the evidence store with the write that makes them.
+		"clients/lsp/client.ts": 39,
 		"clients/lsp/diagnostic-binding.ts": 1,
+		// #6234: the stored binding's own `version` field, written and compared
+		// once where the push answer is stored (moved from client.ts).
+		"clients/lsp/diagnostic-evidence.ts": 2,
 		"clients/lsp/edits.ts": 24,
 		"clients/lsp/index.ts": 6,
 		"clients/lsp/lombok.ts": 6,

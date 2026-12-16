@@ -348,12 +348,14 @@ describe("the per-file publish stamp (#5040)", () => {
 	}): number | undefined {
 		return diagnosticsPublishedAtForPath(
 			{
-				pushDiagnosticTimestamps: new Map(
-					state.push === undefined ? [] : [["repo/a.py", state.push]],
-				),
-				documentPullDiagnosticTimestamps: new Map(
-					state.pull === undefined ? [] : [["repo/a.py", state.pull]],
-				),
+				evidence: {
+					pushDiagnosticTimestamps: new Map(
+						state.push === undefined ? [] : [["repo/a.py", state.push]],
+					),
+					documentPullDiagnosticTimestamps: new Map(
+						state.pull === undefined ? [] : [["repo/a.py", state.pull]],
+					),
+				},
 			} as unknown as Parameters<typeof diagnosticsPublishedAtForPath>[0],
 			"repo/a.py",
 		);

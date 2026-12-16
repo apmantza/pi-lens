@@ -238,12 +238,12 @@ describe("#5700 open-document cap: the victim", () => {
 			version: 0,
 			diagnostics: [D],
 		});
-		expect(state.pendingDiagnostics.has(key("a.ts"))).toBe(true);
+		expect(state.evidence.pendingDiagnostics.has(key("a.ts"))).toBe(true);
 		await open(state, "b.ts");
 		await vi.advanceTimersByTimeAsync(2_000);
 
 		expect(order).toEqual(["didOpen a.ts", "didOpen b.ts"]);
-		expect(state.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
+		expect(state.evidence.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
 	});
 
 	// Recurrence: a publish arriving while the retained cap close awaits didClose
@@ -276,7 +276,7 @@ describe("#5700 open-document cap: the victim", () => {
 			version: 1,
 			diagnostics: [D],
 		});
-		expect(state.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
+		expect(state.evidence.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
 
 		vi.useFakeTimers();
 		try {
@@ -290,11 +290,11 @@ describe("#5700 open-document cap: the victim", () => {
 				version: 2,
 				diagnostics: [late],
 			});
-			expect(state.pendingDiagnostics.has(key("a.ts"))).toBe(true);
+			expect(state.evidence.pendingDiagnostics.has(key("a.ts"))).toBe(true);
 
 			close.resolve();
 			await vi.advanceTimersByTimeAsync(2_000);
-			expect(state.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
+			expect(state.evidence.pushDiagnostics.get(key("a.ts"))).toEqual([D]);
 		} finally {
 			vi.useRealTimers();
 		}
