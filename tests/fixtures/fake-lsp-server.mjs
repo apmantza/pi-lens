@@ -163,8 +163,10 @@ function buildApplyEditSpec(commandArguments) {
 	return { uri, line, startCharacter, endCharacter, newText, raw, gated };
 }
 
-// #6247: what the client declared at initialize about workspace edits.
+// #6247: what the client declared at initialize about workspace edits, and
+// the shape of the last edit sent (relayed in the executeCommand result).
 let clientWorkspaceEdits = { applyEdit: false, documentChanges: false };
+let lastSentEditShape = null;
 
 function sendApplyEdit(spec) {
 	const textEdit = {
@@ -183,6 +185,7 @@ function sendApplyEdit(spec) {
 					],
 				}
 			: { changes: { [spec.uri]: [textEdit] } });
+	lastSentEditShape = Object.keys(edit).sort().join("+");
 	send({
 		jsonrpc: "2.0",
 		id: ++applyEditIdCounter,
@@ -2846,8 +2849,10 @@ function handle(raw) {
 			result: {
 				ran: pendingExec.command,
 				applied: data.result?.applied === true,
-				// #6247 slice 3: the client's whole ApplyWorkspaceEditResult.
+				// #6247 slice 3: the client's whole ApplyWorkspaceEditResult,
+				// and which shape the edit was sent in.
 				answer: data.result ?? null,
+				sentShape: lastSentEditShape,
 			},
 		});
 		pendingExec = null;

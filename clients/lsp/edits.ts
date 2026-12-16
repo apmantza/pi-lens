@@ -292,8 +292,9 @@ function parseTextDocumentEdit(
  * The parts of a WorkspaceEdit the client applies (#6247
  * WORKSPACE_EDIT_SHAPE). The client declares `workspaceEdit.documentChanges`,
  * and LSP 3.18 says "if documentChanges are present, the latter are preferred
- * over changes": an edit carrying both applies `documentChanges` and never
- * reads `changes`.
+ * over changes": an edit carrying both applies `documentChanges` and ignores
+ * `changes`. A malformed `changes` still refuses the edit: the parser
+ * validates whatever the server sent.
  */
 interface AppliedWorkspaceEditShape {
 	changes: Record<string, unknown[]>;
@@ -311,7 +312,7 @@ function parseWorkspaceEdit(edit: {
 	documentChanges?: unknown[];
 }): AppliedWorkspaceEditShape {
 	if (!isRecord(edit)) throw new Error("workspace edit must be an object");
-	if (edit.documentChanges === undefined && edit.changes !== undefined) {
+	if (edit.changes !== undefined) {
 		if (!isRecord(edit.changes))
 			throw new Error("workspace edit changes must be an object");
 		for (const [uri, edits] of Object.entries(edit.changes)) {
@@ -2027,7 +2028,6 @@ async function applyPlannedWorkspaceEdit(
 					descriptions.push(`Deleted ${relativeToCwd(filePath, cwd)}`);
 				}
 			}
-			cursor.op = undefined;
 		});
 	} catch (err) {
 		const partial = makeResult();

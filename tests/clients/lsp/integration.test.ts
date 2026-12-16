@@ -1793,9 +1793,10 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				{ gated: true },
 			]);
 			expect(res.executed).toBe(true);
-			expect((res.result as { answer: Answer }).answer).toEqual({
-				applied: true,
-			});
+			const result = res.result as { answer: Answer; sentShape: string };
+			expect(result.answer).toEqual({ applied: true });
+			// It also read `workspaceEdit.documentChanges`, so it chose that shape.
+			expect(result.sentShape).toBe("documentChanges");
 			expect(fs.readFileSync(file, "utf-8")).toBe("EDITED world");
 		});
 
@@ -1862,30 +1863,43 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 		it.skipIf(process.getuid?.() === 0)(
 			"APPLY_EDIT_ANSWER: answers a partial failure with the change that failed, keeping the ones before it (abort)",
 			async () => {
-				const first = fileIn("first.ts", "hello");
-				const locked = fileIn("locked.ts", "hello");
-				fs.chmodSync(locked, 0o444);
-				try {
-					const answer = await serverSends({
+				// The same failure in each shape: `failedChange` is the
+				// documentChanges index, or the key's position in `changes`.
+				const shapes = {
+					documentChanges: (a: string, b: string) => ({
 						documentChanges: [
 							{
-								textDocument: { uri: uriOf(first), version: null },
+								textDocument: { uri: uriOf(a), version: null },
 								edits: [insert("A")],
 							},
 							{
-								textDocument: { uri: uriOf(locked), version: null },
+								textDocument: { uri: uriOf(b), version: null },
 								edits: [insert("B")],
 							},
 						],
-					});
-					expect(answer.applied).toBe(false);
-					expect(answer.failedChange).toBe(1);
-					expect(answer.failureReason).toContain("already written");
-					expect(fs.readFileSync(first, "utf-8")).toBe("Ahello");
-					expect(fs.readFileSync(locked, "utf-8")).toBe("hello");
-				} finally {
-					// Windows refuses to remove a read-only file with its directory.
-					fs.chmodSync(locked, 0o644);
+					}),
+					changes: (a: string, b: string) => ({
+						changes: {
+							[uriOf(a)]: [insert("A")],
+							[uriOf(b)]: [insert("B")],
+						},
+					}),
+				};
+				for (const [name, edit] of Object.entries(shapes)) {
+					const first = fileIn(`first-${name}.ts`, "hello");
+					const locked = fileIn(`locked-${name}.ts`, "hello");
+					fs.chmodSync(locked, 0o444);
+					try {
+						const answer = await serverSends(edit(first, locked));
+						expect(answer.applied, name).toBe(false);
+						expect(answer.failedChange, name).toBe(1);
+						expect(answer.failureReason, name).toContain("already written");
+						expect(fs.readFileSync(first, "utf-8"), name).toBe("Ahello");
+						expect(fs.readFileSync(locked, "utf-8"), name).toBe("hello");
+					} finally {
+						// Windows refuses to remove a read-only file with its directory.
+						fs.chmodSync(locked, 0o644);
+					}
 				}
 			},
 		);
