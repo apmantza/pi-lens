@@ -593,7 +593,7 @@ async function probeFixture(fx, entry, bound) {
 				connection
 					.sendRequest("textDocument/diagnostic", {
 						textDocument: { uri },
-						...(previousResultId ? { previousResultId } : {}),
+						...(previousResultId === undefined ? {} : { previousResultId }),
 					})
 					.catch(() => {}),
 				PULL_MS,

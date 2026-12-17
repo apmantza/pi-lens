@@ -2891,6 +2891,33 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			});
 		});
 
+		it("reads the watcher in force at the Created event, so a later withdrawal leaves the declaration (ast-grep's log with an unregister planted; CodeRabbit on #6297)", () => {
+			const rows = wire("ast-grep-6279s3");
+			const reg = rows.find((r) => r.method === "client/registerCapability");
+			const unregister: WireRow = {
+				t: 0,
+				dir: "recv",
+				kind: "request",
+				method: "client/unregisterCapability",
+				registrations: reg?.registrations,
+			};
+			const at = (index: number) => [
+				...rows.slice(0, index),
+				{ ...unregister, t: rows[index].t },
+				...rows.slice(index),
+			];
+			const after = serverRow(
+				at(rows.findIndex(event(2)) + 1),
+			).WATCHED_FILES_NOTICE;
+			expect(after.raw).toMatchObject({ registered: true });
+			expect(after.verdict?.agreement).toBe("conforms");
+			const before = serverRow(
+				at(rows.findIndex(event(1))),
+			).WATCHED_FILES_NOTICE;
+			expect(before.raw).toMatchObject({ registered: false });
+			expect(before.verdict?.agreement).toBe("not-declared");
+		});
+
 		it("keeps a silence unjudged when the probed open went unanswered too (the control; ast-grep's log without any publish)", () => {
 			const rows = wire("ast-grep-6279s3").filter(
 				(r) => r.method !== PUBLISH_METHOD,
@@ -3066,6 +3093,32 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			expect(summary).toContain("- INITIALIZED_ONCE: yes.");
 			// The client's rules have no server column.
 			expect(summary).not.toContain("| INITIALIZED_ONCE");
+			// CodeRabbit on #6297: the client's probed rules counted as pending
+			// once they left the server columns, and a rule no trace judged
+			// counted as judged.
+			const pending = SPEC_RULES.filter((r) => r.probe === "pending").length;
+			expect(summary).toContain(
+				`0 of 0 servers measured; ${pending} rule(s) pending a probe.`,
+			);
+			const probedClient = clientSide.filter(
+				(r) => r.probe !== "pending",
+			).length;
+			expect(probedClient).toBeGreaterThan(0);
+			expect(summary).toContain(
+				`${clientSide.length} rule(s) decided by the client, ${probedClient} judged on the servers' traces.`,
+			);
+			const unjudged = renderSummary({
+				schema: MATRIX_SCHEMA,
+				rules: matrixRulesOf(),
+				servers: {},
+				evaluated: { measured: 0, expected: 0 },
+				client: { rows: clientRuleRows(clientSide, {}) },
+				flags: [],
+			});
+			expect(unjudged).toContain(
+				`${clientSide.length} rule(s) decided by the client, 0 judged on the servers' traces.`,
+			);
+			expect(unjudged).toContain("- INITIALIZED_ONCE: inconclusive.");
 		});
 
 		it("reads opengrep's reopen as balanced, and judges the client's own document, not the driver's", () => {
@@ -3194,6 +3247,21 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			});
 		});
 
+		it("keeps a pull left without a report inconclusive, though the first was answered (pyright's log, its second pull's reply dropped; CodeRabbit on #6297)", () => {
+			const rows = wire("pyright-1.1.414-6279s3");
+			const second = rows.filter(
+				(r) => r.method === "textDocument/diagnostic" && r.dir === "send",
+			)[1];
+			const cut = rows.filter(
+				(r) =>
+					!(r.dir === "recv" && r.kind === "response" && r.id === second.id),
+			);
+			expect(serverRow(cut).PULL_UNCHANGED).toMatchObject({
+				cell: "inconclusive",
+				raw: { pulls: 2, reports: ["full"] },
+			});
+		});
+
 		it("records what the undeclared pull capabilities would judge, and fails closed once the client declares one", () => {
 			const rows = wire("pyright-1.1.414-6279s3");
 			const row = serverRow(rows);
@@ -3295,26 +3363,42 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			"typescript-language-server-5.3.0-6279s3",
 		])
 			keepsWhatTheProbesRead(name);
-		// The bound still drops what no probe reads: typescript's replies to the
-		// edit probe's executeCommand requests, but not the shutdown's or the
-		// cancelled documentSymbol's.
-		const rows = pad(wire("typescript-language-server-5.3.0-6279s3"));
+		// CodeRabbit on #6297: CANCEL_REQUEST reads any later answered client
+		// request as the server still answering. typescript's log with the
+		// cancelled documentSymbol and the shutdown left unanswered keeps only
+		// the executeCommand replies as that witness; the bound kept none of
+		// them, so the artifact read inconclusive where the trace read no.
+		const full = wire("typescript-language-server-5.3.0-6279s3");
+		const silenced = new Set(
+			full
+				.filter(
+					(r) =>
+						r.dir === "send" &&
+						(r.method === "shutdown" ||
+							(r.method === "textDocument/documentSymbol" &&
+								full.some(
+									(c) => c.method === "$/cancelRequest" && c.cancels === r.id,
+								))),
+				)
+				.map((r) => r.id),
+		);
+		const rows = pad(
+			full.filter(
+				(r) =>
+					!(r.dir === "recv" && r.kind === "response" && silenced.has(r.id)),
+			),
+		);
 		const input = inputOf(rows);
+		expect(serverRuleRows(serverSide, input).CANCEL_REQUEST.cell).toBe("no");
 		const kept = artifactRows(rows, input.uri, [
 			input.watchedUri,
 			input.clientUri,
-		]).rows;
-		const replyTo = (method: string) =>
-			rows
-				.filter((r) => r.dir === "send" && r.method === method)
-				.map((q) =>
-					kept.some(
-						(r) => r.dir === "recv" && r.kind === "response" && r.id === q.id,
-					),
-				);
-		expect(replyTo("workspace/executeCommand")).toEqual([false, false]);
-		expect(replyTo("shutdown")).toEqual([true]);
-		expect(replyTo("textDocument/documentSymbol")).toEqual([true, true]);
+		]);
+		expect(kept.omitted).toBeGreaterThan(0);
+		expect(
+			serverRuleRows(serverSide, { ...input, rows: kept.rows }).CANCEL_REQUEST
+				.cell,
+		).toBe("no");
 	});
 
 	function pad(rows: WireRow[]): WireRow[] {

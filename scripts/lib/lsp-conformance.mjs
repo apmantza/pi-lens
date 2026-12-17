@@ -1713,9 +1713,10 @@ const NO_PULL = {
  * carried one.
  *
  * `no`: an `unchanged` report answered a pull that carried no previous
- * result id. `yes`: a report came, and none did that. `inconclusive`: no
- * report (every pull failed or went unanswered, `errorCodes`). `n/a`: no
- * pull sent.
+ * result id. `yes`: every pull got a report, and none did that.
+ * `inconclusive`: a pull failed or went unanswered (`errorCodes`), so the
+ * second pull, the one that can earn `unchanged`, may not have been
+ * judged. `n/a`: no pull sent.
  */
 export function classifyPullUnchanged(rows, { uri }) {
 	const pulls = pullsOn(rows, uri);
@@ -1733,7 +1734,10 @@ export function classifyPullUnchanged(rows, { uri }) {
 		(p) => p.reply.report.kind === "unchanged" && !p.request.previousResultId,
 	);
 	if (unasked) return { cell: "no", raw };
-	return { cell: reports.length > 0 ? "yes" : "inconclusive", raw };
+	return {
+		cell: reports.length === pulls.length ? "yes" : "inconclusive",
+		raw,
+	};
 }
 
 /**
@@ -1872,9 +1876,9 @@ export function classifyPositionEncoding(rows) {
  * (`client/registerCapability` naming `workspace/didChangeWatchedFiles`,
  * not unregistered). The method has no static capability.
  */
-function registeredWatcher(rows) {
+function registeredWatcher(rows, until = rows.length) {
 	const live = new Set();
-	for (const row of rows) {
+	for (const row of rows.slice(0, until)) {
 		if (row.dir !== "recv" || !row.registrations) continue;
 		for (const { id, method } of row.registrations) {
 			if (method !== WATCHED) continue;
@@ -1910,7 +1914,6 @@ export function classifyWatchedFilesNotice(
 	rows,
 	{ uri, watchedUri, capabilities },
 ) {
-	const registered = registeredWatcher(rows);
 	const event = (type) =>
 		rows.findIndex(
 			(r) =>
@@ -1919,6 +1922,12 @@ export function classifyWatchedFilesNotice(
 				r.watched?.some((c) => c.uri === watchedUri && c.type === type),
 		);
 	const created = watchedUri === undefined ? -1 : event(1);
+	// The watcher in force when the Created event went out: a later
+	// withdrawal does not undo what the server had declared for it.
+	const registered = registeredWatcher(
+		rows,
+		created < 0 ? rows.length : created,
+	);
 	if (created < 0)
 		return {
 			cell: "n/a",
@@ -2013,19 +2022,10 @@ export function artifactRows(rows, uri, also = []) {
 	// sent, which the client row reads (initialized, shutdown, exit and what
 	// came between them).
 	const uris = new Set([uri, ...also].filter((u) => typeof u === "string"));
-	// #6279 slice 2: the replies to the requests on the document (the
-	// documentSymbol the burst asks for), every progress report and the
-	// rules notice, which carry no document URI.
-	const asked = new Set(
-		rows
-			.filter(
-				(r) =>
-					r.dir === "send" &&
-					r.kind === "request" &&
-					(uris.has(r.uri) || r.method === "shutdown"),
-			)
-			.map((r) => r.id),
-	);
+	// #6279 slice 2: every progress report and the rules notice, which carry
+	// no document URI. Slice 3: every reply to a client request. The driver
+	// sends a fixed handful, and CANCEL_REQUEST reads any of them (the
+	// executeCommand replies included) as the server still answering.
 	const read = (r) =>
 		uris.has(r.uri) ||
 		(r.dir === "send" && r.kind !== "response") ||
@@ -2036,9 +2036,7 @@ export function artifactRows(rows, uri, also = []) {
 		r.progress !== undefined ||
 		r.method === "semgrep/rulesRefreshed" ||
 		r === init ||
-		(r.dir === "recv" &&
-			r.kind === "response" &&
-			(r.id === init?.id || asked.has(r.id)));
+		(r.dir === "recv" && r.kind === "response");
 	const kept = [];
 	let others = 0;
 	let omitted = 0;
@@ -3182,7 +3180,9 @@ export function renderSummary(matrix) {
 	const probed = Object.entries(matrix.rules)
 		.filter(([, rule]) => rule.probe !== "pending" && !rule.decidedBy)
 		.map(([id]) => id);
-	const pending = Object.keys(matrix.rules).length - probed.length;
+	const pending = Object.values(matrix.rules).filter(
+		(rule) => rule.probe === "pending",
+	).length;
 	const { measured, expected, fixtures, notReached = [] } = matrix.evaluated;
 	const reached = fixtures
 		? `; ${fixtures.reached} of ${fixtures.total} fixtures reached`
@@ -3219,6 +3219,9 @@ export function renderSummary(matrix) {
 		lines.push("", `Client faults on server rows: ${faults.join(", ")}.`);
 	// #6279 slice 3: each probed client rule, judged on every server's trace.
 	const clientRows = Object.entries(matrix.client.rows);
+	const judgedCount = clientRows.filter(
+		([, row]) => row.cell !== "pending" && row.raw?.judged > 0,
+	).length;
 	const judged = clientRows
 		.filter(([, row]) => row.cell !== "pending")
 		.map(([rule, row]) => {
@@ -3229,7 +3232,7 @@ export function renderSummary(matrix) {
 		});
 	lines.push(
 		"",
-		`Client row: ${clientRows.length} rule(s) decided by the client, ${judged.length} judged on the servers' traces.`,
+		`Client row: ${clientRows.length} rule(s) decided by the client, ${judgedCount} judged on the servers' traces.`,
 		...(judged.length > 0 ? ["", ...judged] : []),
 		"",
 		"| flag | rule | carriers | conforms | contradicts | policy unmet | not declared | unjudged | not exercised |",
