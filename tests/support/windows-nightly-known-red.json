@@ -592,10 +592,6 @@
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
-			"file": "tests/clients/lsp/lifecycle.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
 			"file": "tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts",
 			"shape": "undiagnosed-lsp-flow"
 		},
