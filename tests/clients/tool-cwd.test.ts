@@ -164,6 +164,21 @@ describe("resolveToolCwd (#2777)", () => {
 		).toBe(project);
 	});
 
+	// #6086 slice 2: every built-in server has an `lsp:<id>` row in
+	// ROOT_RULES now. A user-configured server under a built-in's id with no
+	// `rootMarkers` (clients/lsp/config.ts) must still get the dispatch root,
+	// not silently inherit the built-in's markers through that row.
+	it("reads no built-in row for a markerless LSP under a built-in id", () => {
+		const project = path.join(home, "repo");
+		const file = path.join(project, "svc", "main.go");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(project, "svc", "go.mod"), "module svc\n");
+		expect(toolCwd.rootRuleFor("lsp:go")?.markers.flat()).toContain("go.mod");
+		expect(
+			toolCwd.resolveToolCwd("lsp", "go", file, { cwd: project }).cwd,
+		).toBe(project);
+	});
+
 	it("anchors runner cwd from the file kind when the runner has no private table (#2965)", () => {
 		// Recurrence: 37 runner keys fell through to the git-root walk because
 		// RUNNER_MARKERS covered only eight keys and markersFor returned [] for the
