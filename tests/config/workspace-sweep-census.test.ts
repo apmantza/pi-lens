@@ -2,11 +2,12 @@
  * #6236: the workspace diagnostics sweep lives in `WorkspaceSweep`
  * (`clients/lsp/workspace-sweep.ts`) behind `WorkspaceSweepHost`.
  *
- * Invariants enforced (fail-closed, AGENTS.md shape 69):
- * 1. `clients/lsp/workspace-sweep.ts` imports nothing from `index.ts` /
- *    `./index.js` — no static import, type import, export-from, dynamic
- *    `import(...)`, `import("...").T` type reference, or `require(...)`
- *    whose specifier resolves to `index` (or is non-literal).
+ * Invariants enforced (fail-closed allow-list, AGENTS.md shape 69):
+ * 1. `clients/lsp/workspace-sweep.ts` admits only top-level `import`,
+ *    `import type`, and `export ... from` with one plain decoded string
+ *    literal resolving outside `clients/lsp/index.(ts|js)`; every other
+ *    import/export form, module-loader identifier reference, `import(...)`,
+ *    `import.meta`, or parser ERROR is a hit.
  * 2. `clients/lsp/index.ts` has exactly one `new WorkspaceSweep(...)` host
  *    implementation, holds none of the sweep's former helpers/constants, and
  *    reaches `this.workspaceSweep` only through its admitted public entries.
@@ -37,6 +38,16 @@ const INDEX_BASENAME = /^index(?:\.[cm]?[jt]s)?$/;
 const SWEEP_ENTRIES: ReadonlySet<string> = new Set([
 	"ensureWarmForSweep",
 	"runWorkspaceDiagnostics",
+]);
+
+/** Any reference to these identifiers is a module-loader position. */
+const FORBIDDEN_MODULE_IDENTIFIERS: ReadonlySet<string> = new Set([
+	"require",
+	"module",
+	"exports",
+	"createRequire",
+	"globalThis",
+	"__non_webpack_require__",
 ]);
 
 /** Former sweep internals that moved out of `clients/lsp/index.ts`. */
@@ -163,6 +174,17 @@ function decodeStringLiteral(text: string): string | null {
 	return out;
 }
 
+/** Decode JavaScript unicode escapes in an identifier spelling. */
+function decodeIdentifierName(text: string): string {
+	return text.replace(
+		/\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
+		(whole: string, braced?: string, plain?: string) => {
+			const cp = parseInt(braced ?? plain ?? "", 16);
+			return cp <= 0x10ffff ? String.fromCodePoint(cp) : whole;
+		},
+	);
+}
+
 function resolvesToIndexModule(specifier: string): boolean {
 	if (!specifier.startsWith(".") && !specifier.startsWith("/")) return false;
 	let bare = specifier.replace(/[?#].*$/, "");
@@ -184,14 +206,14 @@ function resolvesToIndexModule(specifier: string): boolean {
 	return dir === SWEEP_DIR;
 }
 
-function pushSpecifierVerdict(
+function admitOrHitSpecifier(
 	hits: string[],
 	specNode: SgNode | null | undefined,
 	form: string,
 	line: number,
 ): void {
 	if (!specNode) {
-		hits.push(`${line}: ${form} without specifier`);
+		hits.push(`${line}: ${form} without a plain string literal`);
 		return;
 	}
 	if (kindOf(specNode) !== "string") {
@@ -208,113 +230,67 @@ function pushSpecifierVerdict(
 	}
 }
 
-function classifyModuleCall(
-	fn: SgNode | null | undefined,
-): "import" | "require" | null {
-	if (!fn) return null;
-	const kind = kindOf(fn);
-	if (kind === "import") return "import";
-	if (
-		kind === "parenthesized_expression" ||
-		kind === "as_expression" ||
-		kind === "satisfies_expression" ||
-		kind === "non_null_expression"
-	) {
-		const named = fn.children().filter((child) => child.isNamed());
-		return named.length >= 1 ? classifyModuleCall(named[0]) : null;
-	}
-	if (kind === "identifier") return fn.text() === "require" ? "require" : null;
-	if (kind === "member_expression") {
-		const property = fn.field("property")?.text() ?? "";
-		const object = fn.field("object")?.text() ?? "";
-		if (property === "require") return "require";
-		if (
-			object === "require" &&
-			(property === "resolve" || property === "call" || property === "apply")
-		) {
-			return "require";
-		}
-	}
-	return null;
-}
-
 /**
- * Scan a TypeScript module for any import, export-from, import-equals require,
- * dynamic import, `import("...").T` type reference, or `require(...)` targeting
- * `index`. Every specifier that is not a plain decoded string literal is a hit
- * (fail closed on non-literal forms per shape 69).
+ * Allow-list scan of a TypeScript module: only top-level `import`,
+ * `import type`, and `export ... from` with one plain decoded string literal
+ * resolving outside `clients/lsp/index` are admitted. Every other module
+ * loader position is a hit.
  */
 export function indexImportHits(source: string): string[] {
 	const program = parse(Lang.TypeScript, source).root();
 	const hits: string[] = [];
 
-	// Fail closed on syntax the parser could not classify: a malformed import
-	// form (for example a non-literal import-equals require) must not slip
-	// through as an unparsed ERROR node.
+	// Parser ERROR is not admitted: a malformed import form must not slip
+	// through as an unclassified node.
 	for (const node of program.findAll({ rule: { kind: "ERROR" } })) {
 		hits.push(`${node.range().start.line + 1}: unparsed syntax ${node.text()}`);
 	}
 
 	for (const node of program.findAll({ rule: { kind: "import_statement" } })) {
+		const line = node.range().start.line + 1;
 		const src = node.field("source");
-		if (src) {
-			pushSpecifierVerdict(
-				hits,
-				src,
-				"static import",
-				node.range().start.line + 1,
-			);
-		} else if (
-			!node
-				.children()
-				.some((child) => kindOf(child) === "import_require_clause")
-		) {
+		if (!src) {
 			hits.push(
-				`${node.range().start.line + 1}: unrecognized import ${node.text()}`,
+				`${line}: import without a plain string literal ${node.text()}`,
 			);
+			continue;
 		}
+		admitOrHitSpecifier(hits, src, "static import", line);
 	}
 
 	for (const node of program.findAll({ rule: { kind: "export_statement" } })) {
 		const src = node.field("source");
 		if (src) {
-			pushSpecifierVerdict(hits, src, "re-export", node.range().start.line + 1);
+			admitOrHitSpecifier(hits, src, "re-export", node.range().start.line + 1);
 		} else if (node.children().some((child) => kindOf(child) === "from")) {
 			hits.push(
-				`${node.range().start.line + 1}: re-export without specifier ${node.text()}`,
+				`${node.range().start.line + 1}: re-export without a plain string literal ${node.text()}`,
 			);
 		}
 	}
 
-	for (const node of program.findAll({
-		rule: { kind: "import_require_clause" },
-	})) {
-		const children = node.children();
-		const open = children.findIndex((child) => child.text() === "(");
-		const arg =
-			open >= 0
-				? children.slice(open + 1).find((child) => child.isNamed())
-				: undefined;
-		pushSpecifierVerdict(
-			hits,
-			arg,
-			"import-equals require",
-			node.range().start.line + 1,
-		);
+	for (const node of program.findAll({ rule: { kind: "call_expression" } })) {
+		if (kindOf(node.field("function")) === "import") {
+			hits.push(
+				`${node.range().start.line + 1}: dynamic import ${node.text()}`,
+			);
+		}
 	}
 
-	for (const node of program.findAll({ rule: { kind: "call_expression" } })) {
-		const fn = node.field("function");
-		const callKind = classifyModuleCall(fn);
-		if (callKind === null) continue;
-		const args = node.field("arguments");
-		const firstArg = args?.children().find((c) => c.isNamed());
-		pushSpecifierVerdict(
-			hits,
-			firstArg,
-			`${callKind === "import" ? "dynamic import" : (fn?.text() ?? "require")} call`,
-			node.range().start.line + 1,
-		);
+	for (const node of program.findAll({ rule: { kind: "meta_property" } })) {
+		hits.push(`${node.range().start.line + 1}: ${node.text()}`);
+	}
+
+	for (const kind of NAME_KINDS) {
+		if (kind === "string_fragment") continue;
+		for (const token of program.findAll({ rule: { kind } })) {
+			const name = decodeIdentifierName(token.text());
+			if (FORBIDDEN_MODULE_IDENTIFIERS.has(name)) {
+				hits.push(
+					`${token.range().start.line + 1}: forbidden module identifier \`${token.text()}\``,
+				);
+			}
+		}
 	}
 
 	return hits.sort();
@@ -632,6 +608,28 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 		["parenthesized require", '(require)("./index.js");'],
 		["module.require call", 'module.require("./index.js");'],
 		["require.resolve call", 'require.resolve("./index.js");'],
+		["module subscript require", 'module["require"]("./index.js");'],
+		["aliased require", 'const load = require; load("./index.js");'],
+		[
+			"destructured require",
+			'const { require: load } = module; load("./index.js");',
+		],
+		[
+			"createRequire",
+			'const load = createRequire(import.meta.url); load("./index.js");',
+		],
+		["globalThis subscript require", 'globalThis["require"]("./index.js");'],
+		["escaped require identifier", 'const r = \\u0072equire("./index.js");'],
+		["exports binding", "exports.load = require;"],
+		[
+			"webpack require identifier",
+			'const load = __non_webpack_require__("./index.js");',
+		],
+		["import.meta", "const here = import.meta.url;"],
+		[
+			"import-equals require of a sibling",
+			'import y = require("./server-traits.js");',
+		],
 	])("refuses %s in workspace-sweep.ts", (_label, src) => {
 		expect(indexImportHits(src)).not.toEqual([]);
 	});
@@ -641,7 +639,7 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 			'import type { LSPClientInfo } from "./client.js";',
 			'import { isAuxiliary } from "./server-traits.js";',
 			'import { X } from "./\\u0063lient.js";',
-			'import y = require("./server-traits.js");',
+			'export { Y } from "./client.js";',
 		].join("\n");
 		expect(indexImportHits(src)).toEqual([]);
 	});
