@@ -4025,16 +4025,23 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 
 	it("CR-5: runs fast teardown after graceful shutdown times out, and skips it when graceful finishes", async () => {
 		const calls: Array<string> = [];
+		let releaseSlow: (() => void) | undefined;
 		const slowClient = {
 			shutdown: (opts: { fast?: boolean }) => {
 				calls.push(opts.fast ? "fast" : "graceful");
-				if (opts.fast) return Promise.resolve();
-				return new Promise(() => {}); // hangs past waitMs
+				if (opts.fast) {
+					releaseSlow?.();
+					return Promise.resolve();
+				}
+				return new Promise<void>((resolve) => {
+					releaseSlow = resolve;
+				});
 			},
 		};
 		const outcomeTimeout = await runGracefulShutdown(slowClient, 20, () => {
 			calls.push("snapshot");
 		});
+		releaseSlow?.();
 		expect(outcomeTimeout).toBe("timeout");
 		expect(calls).toEqual(["graceful", "snapshot", "fast"]);
 

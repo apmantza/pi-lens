@@ -1977,10 +1977,13 @@ function globToRegExp(pattern) {
 		} else if (ch === "{") {
 			const end = pattern.indexOf("}", i + 1);
 			if (end > i) {
-				const alts = pattern
-					.slice(i + 1, end)
-					.split(",")
-					.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+				const alts = [];
+				for (const alt of pattern.slice(i + 1, end).split(",")) {
+					let escaped = "";
+					for (const c of alt)
+						escaped += ".*+?^${}()|[]\\".includes(c) ? `\\${c}` : c;
+					alts.push(escaped);
+				}
 				out += `(?:${alts.join("|")})`;
 				i = end;
 			} else {
@@ -1997,7 +2000,7 @@ function globToRegExp(pattern) {
 				out += "\\[";
 			}
 		} else {
-			out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+			out += ".*+?^${}()|[]\\".includes(ch) ? `\\${ch}` : ch;
 		}
 	}
 	return new RegExp(`${out}$`);
