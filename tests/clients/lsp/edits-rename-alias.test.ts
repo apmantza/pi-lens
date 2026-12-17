@@ -1,6 +1,7 @@
 // lane: windows-vitest — #6285 r1 B2: the case-only overwriting rename is one
 // directory entry only on a case-insensitive filesystem, so only the Windows
-// lane runs the alias branch that keeps its bytes; Linux runs a plain rename.
+// lane runs the alias branch that keeps its bytes, and the link guard's case
+// alias (#6285 r3 M2); Linux runs a plain rename.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -84,6 +85,40 @@ describe("LSP workspace edits: a rename onto its own file (#6276 r1 C3)", () => 
 			await applyWorkspaceEdit(rename(lower, upper), dir);
 			expect(fs.readdirSync(dir)).toEqual(["Case.txt"]);
 			expect(fs.readFileSync(upper, "utf-8")).toBe("PRECIOUS");
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
+
+	it("refuses a symlink renamed onto its target under another case (#6285 r3 M2)", async (ctx) => {
+		// Recurrence: the link guard compared the target's spelling with the
+		// destination's, so on a case-insensitive filesystem a link to
+		// target.ts renamed onto Target.ts passed, and the apply deleted the
+		// file. On Linux the two names are two files and the rename applies.
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
+		try {
+			const target = path.join(dir, "target.ts");
+			const link = path.join(dir, "link.ts");
+			fs.writeFileSync(target, "PRECIOUS");
+			try {
+				fs.symlinkSync("target.ts", link, "file");
+			} catch (err) {
+				// A Windows host without the symlink privilege cannot build the cell.
+				if ((err as NodeJS.ErrnoException).code === "EPERM") ctx.skip();
+				throw err;
+			}
+			const upper = path.join(dir, "Target.ts");
+			const caseInsensitive = fs.existsSync(upper);
+			const applied = applyWorkspaceEdit(rename(link, upper), dir);
+			if (caseInsensitive) {
+				await expect(applied).rejects.toThrow("is a link to its destination");
+				expect(fs.readFileSync(target, "utf-8")).toBe("PRECIOUS");
+				expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+			} else {
+				await applied;
+				expect(fs.readlinkSync(upper)).toBe("target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("PRECIOUS");
+			}
 		} finally {
 			removeTempDirSync(dir);
 		}

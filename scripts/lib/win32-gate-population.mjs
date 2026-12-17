@@ -27,7 +27,7 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 	Object.freeze({
 		file: "tests/clients/lsp/edits-rename-alias.test.ts",
 		reason:
-			"#6285 r1 B2: a case-only overwriting rename is one directory entry only on a case-insensitive filesystem, so only a real Windows host runs the alias branch that keeps the file's bytes; the edit runs in-process, so no language server is required.",
+			"#6285 r1 B2: a case-only overwriting rename is one directory entry only on a case-insensitive filesystem, so only a real Windows host runs the alias branch that keeps the file's bytes, and the #6285 r3 M2 cell where a link renamed onto its target under another case is refused; the edit runs in-process, so no language server is required.",
 	}),
 	Object.freeze({
 		file: "tests/clients/lsp/get-all-diagnostics-prune.test.ts",

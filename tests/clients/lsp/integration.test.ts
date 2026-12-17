@@ -2342,6 +2342,57 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				);
 				expect(fs.readFileSync(inReal, "utf-8")).toBe("TARGET");
 
+				const renameOnto = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: overwrite,
+							},
+						],
+					});
+
+				// An absolute link text names the same entry as a relative one.
+				const absLink = path.join(tmpDir, "ci-abs.ts");
+				fs.symlinkSync(target, absLink);
+				expect((await renameOnto(absLink, target)).failureReason).toContain(
+					"is a link to its destination",
+				);
+
+				// #6285 r3 M1: `..` after a directory link climbs from the link's
+				// target, not from its spelling. The kernel resolves this link to
+				// ci-target.ts; a lexical fold named a parent of tmpDir instead,
+				// and the rename deleted the target.
+				fs.mkdirSync(path.join(tmpDir, "ci-sub", "deep"), { recursive: true });
+				fs.symlinkSync(
+					path.join("ci-sub", "deep"),
+					path.join(tmpDir, "ci-deeplink"),
+				);
+				const dotdot = path.join(tmpDir, "ci-dotdot.ts");
+				// Spelled by hand: path.join would fold the `..` this cell needs.
+				fs.symlinkSync("ci-deeplink/../../ci-target.ts", dotdot);
+				// The JS realpathSync folds `..` lexically too; the kernel does not.
+				expect(fs.realpathSync.native(dotdot)).toBe(
+					fs.realpathSync.native(target),
+				);
+				const dotdotAnswer = await renameOnto(dotdot, target);
+				expect(dotdotAnswer.applied).toBe(false);
+				expect(dotdotAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// A loop never resolves; the preflight refuses it before the guard.
+				const loopA = path.join(tmpDir, "ci-loop-a.ts");
+				const loopB = path.join(tmpDir, "ci-loop-b.ts");
+				fs.symlinkSync("ci-loop-b.ts", loopA);
+				fs.symlinkSync("ci-loop-a.ts", loopB);
+				expect((await renameOnto(loopA, loopB)).applied).toBe(false);
+				expect(fs.readlinkSync(loopA)).toBe("ci-loop-b.ts");
+				expect(fs.readlinkSync(loopB)).toBe("ci-loop-a.ts");
+
 				const jTarget = fileIn("j-target.ts", "TARGET");
 				const jLink = path.join(tmpDir, "j-link.ts");
 				fs.symlinkSync("j-target.ts", jLink);

@@ -1482,9 +1482,13 @@ async function entryPath(filePath: string): Promise<string> {
  * #6276 r2 V2: true when `source` is a symlink whose resolution chain passes
  * through the entry `destination` names. An overwriting rename would clear
  * that entry and leave the link pointing at its own name; GNU mv refuses the
- * pair too. Entries are compared as paths without following their final
- * component, so a hard link of the target or another link to it is a
- * separate entry and applies (#6285 CR-1, r2 N1).
+ * pair too. A hop is the destination when its entry path matches, or when it
+ * is one inode the parent listing does not hold under both names (a case or
+ * normalisation alias, #6285 r3 M2); a hard link of the target or another
+ * link to it is a separate entry and applies (#6285 CR-1, r2 N1). Each hop is
+ * handed to the kernel as the link spells it, so a `..` after a directory
+ * link climbs from that link's target (#6285 r3 M1). A chain longer than the
+ * cap is not resolved, so it is refused (#6285 r3 N5).
  */
 async function isLinkToDestination(
 	source: string,
@@ -1495,14 +1499,23 @@ async function isLinkToDestination(
 	const destinationEntry = await entryPath(destination);
 	let current = source;
 	for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
+		const text = await fs.readlink(current);
 		const next = await entryPath(
-			path.resolve(path.dirname(current), await fs.readlink(current)),
+			path.isAbsolute(text) ? text : path.dirname(current) + path.sep + text,
 		);
-		if (next === destinationEntry) return true;
+		if (await isSameEntry(next, destinationEntry)) return true;
 		if (!(await bigintLstatOrMissing(next))?.isSymbolicLink()) return false;
 		current = next;
 	}
-	return false;
+	return true;
+}
+
+/** One directory entry under two spellings (#6285 r3 M2), via directoryEntries. */
+async function isSameEntry(a: string, b: string): Promise<boolean> {
+	if (a === b) return true;
+	return (
+		(await isSameFsEntry(a, b)) && (await directoryEntries(a, b)) !== "two"
+	);
 }
 
 /**
