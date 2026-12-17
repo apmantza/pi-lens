@@ -1156,18 +1156,27 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 	const late = [];
 	let early = 0;
 	let beginDelayMs = null;
-	// Review r1 F6: a cycle counts only once every token it began has an
-	// `end` (a begin never ended, or ended under another kind, is no cycle).
-	const endedTokens = new Set(
-		rows
-			.filter((r) => r.dir === "recv" && r.progress?.kind === "end")
-			.map((r) => r.progress.token),
-	);
-	const begunSets = [];
+	// Review r1 F6, r2 V2: a cycle counts only once each begin in it has the
+	// `end` that follows it for the same token. rust-analyzer reuses its
+	// flycheck token every cycle, so an end from an earlier cycle answers
+	// nothing; a begin never ended, or ended under another kind, is no cycle.
+	const endedBegins = new Set();
+	const open = new Map();
+	for (const [i, r] of rows.entries()) {
+		if (r.dir !== "recv" || !r.progress) continue;
+		const { token, kind } = r.progress;
+		if (kind === "begin") open.set(token, i);
+		else if (kind === "end" && open.has(token)) {
+			endedBegins.add(open.get(token));
+			open.delete(token);
+		}
+	}
+	const beginsPerWindow = [];
 	for (const [k, w] of windows.entries()) {
 		const bound = windows[k + 1]?.index ?? (close < 0 ? rows.length : close);
 		const begun = new Set();
-		begunSets.push(begun);
+		const begins = [];
+		beginsPerWindow.push(begins);
 		const active = new Set();
 		let ended = false;
 		let previous;
@@ -1180,6 +1189,7 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 					if (begun.size === 0)
 						beginDelayMs = Math.max(beginDelayMs ?? 0, r.t - w.t);
 					begun.add(token);
+					begins.push(i);
 					active.add(token);
 				} else if (kind === "end" && active.delete(token) && active.size === 0)
 					ended = true;
@@ -1201,9 +1211,9 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 			previous = p;
 		}
 	}
-	const cycles = begunSets.filter(
-		(begun) =>
-			begun.size > 0 && [...begun].every((token) => endedTokens.has(token)),
+	const cycles = beginsPerWindow.filter(
+		(begins) =>
+			begins.length > 0 && begins.every((index) => endedBegins.has(index)),
 	).length;
 	const raw = { cycles, late, early, beginDelayMs };
 	if (late.length > 0) return { cell: "no", raw };
@@ -2089,7 +2099,7 @@ export const FLAG_RULES = [
 		subject: {
 			field: "early",
 			read: (raw) =>
-				typeof raw.early !== "number" || !(raw.cycles > 0)
+				typeof raw.early !== "number"
 					? null
 					: raw.early > 0
 						? "no"

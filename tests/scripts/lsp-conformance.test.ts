@@ -2373,6 +2373,30 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		);
 	});
 
+	it("pairs each progress begin with the end that follows it: rust-analyzer reuses its flycheck token (r3 V2)", () => {
+		// Recurrence: review r2 V2. rust-analyzer begins and ends
+		// `rust-analyzer/flycheck/0` three times (run 49952482867). With the
+		// last end removed (t50168), a flycheck still running at didClose, an
+		// end from an earlier cycle of the same token counted for the last
+		// begin, and the log read cycles 3.
+		const rows = wire("rust-analyzer-ci-49952482867");
+		const lastEnd = rows
+			.filter(
+				(r) =>
+					r.progress?.token === "rust-analyzer/flycheck/0" &&
+					r.progress.kind === "end",
+			)
+			.at(-1);
+		expect(lastEnd?.t).toBe(50168);
+		const running = rows.filter((r) => r !== lastEnd);
+		expect(
+			classifyWorkDoneProgress(running, { uri: opened(rows) }).raw,
+		).toMatchObject({ cycles: 2 });
+		expect(
+			classifyWorkDoneProgress(rows, { uri: opened(rows) }).raw,
+		).toMatchObject({ cycles: 3 });
+	});
+
 	it("reads rust-analyzer's flycheck progress bracketing its publishes", () => {
 		expect(row("rust", "WORKDONE_PROGRESS_READY")).toMatchObject({
 			cell: "yes",
