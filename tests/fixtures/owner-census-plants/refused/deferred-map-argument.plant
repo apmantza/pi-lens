@@ -1,0 +1,3 @@
+export function q91<T>(x: Map<string, Awaited<T>>): boolean {
+	return /opengrep/.test(JSON.stringify([...x]));
+}

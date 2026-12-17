@@ -566,35 +566,28 @@ class OwnerCensusRun {
 	}
 
 	/**
-	 * Does `type` hold a type parameter the checker cannot resolve here? An
-	 * object type is read through its alias's type arguments, its reference's
-	 * type arguments (its members are those, instantiated), or else its
-	 * properties and index values; a mapped type with no alias exposes none of
-	 * these, so it holds one, and so does a member with no type. A class's own
-	 * `this` type is bound to the class.
-	 * Call signatures are not read: a callable value is not the state.
+	 * Does `type` hold a type parameter the checker cannot resolve here? A
+	 * reference is read through its type arguments (its members are those,
+	 * instantiated); a mapped type exposes neither its keys nor its template,
+	 * so it holds one. Other object types (anonymous, non-generic) hold none
+	 * of their own: a local one with an open member bears the state already.
+	 * A class's own `this` type is bound to the class.
 	 */
 	private holdsParameter(type: Type, seen: Set<number>): boolean {
 		if (seen.has(type.id)) return false;
 		seen.add(type.id);
-		const holds = (types: readonly (Type | undefined)[]) =>
-			types.some((t) => !t || this.holdsParameter(t, seen));
+		const holds = (types: readonly Type[]) =>
+			types.some((t) => this.holdsParameter(t, seen));
 		if (type.isUnionType() || type.isIntersectionType())
 			return holds(type.getTypes());
 		if (type.isTypeParameter()) return !type.isThisType;
 		if (type.flags & TypeFlags.Instantiable)
 			return !(type.flags & TypeFlags.Primitive);
 		if (!type.isObjectType()) return false;
-		const alias = type.getAliasTypeArguments();
-		if (alias.length > 0) return holds(alias);
 		if (type.objectFlags & ObjectFlags.Mapped) return true;
-		if (type.isTypeReference())
-			return holds(this.checker.getTypeArguments(type as TypeReference));
-		const properties = this.checker.getPropertiesOfType(type);
 		return (
-			holds(
-				properties.length > 0 ? this.checker.getTypeOfSymbol(properties) : [],
-			) || holds(this.checker.getIndexInfosOfType(type).map((i) => i.valueType))
+			type.isTypeReference() &&
+			holds(this.checker.getTypeArguments(type as TypeReference))
 		);
 	}
 
