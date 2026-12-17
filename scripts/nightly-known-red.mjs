@@ -8,7 +8,7 @@
  * Usage:
  *   node scripts/nightly-known-red.mjs --platform windows|macos \
  *     --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] \
- *     [--report FILE] [--json FILE] [--run-url URL]
+ *     [--rerun-cap N] [--report FILE] [--json FILE] [--run-url URL]
  *
  * DIR holds one folder per shard (what `actions/download-artifact` makes of
  * one artifact per shard), each with `vitest-results.json`,
@@ -20,6 +20,7 @@
  * count is what a hang moves). The report says which. Exit 2: usage error, an
  * unreadable results dir, or a refused baseline.
  */
+import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	readdirSync,
@@ -30,15 +31,17 @@ import {
 import { join } from "node:path";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import {
+	applyAloneReruns,
 	baselinePath,
 	compareToBaseline,
 	parseBaseline,
 	renderReport,
+	rerunFilesFor,
 } from "./lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
 const USAGE =
-	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
+	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] [--rerun-cap N] [--report FILE] [--json FILE] [--run-url URL]";
 
 const VALUE_FLAGS = new Set([
 	"--platform",
@@ -48,6 +51,7 @@ const VALUE_FLAGS = new Set([
 	"--max-timeouts",
 	"--population",
 	"--baseline",
+	"--rerun-cap",
 	"--report",
 	"--json",
 	"--run-url",
@@ -114,7 +118,26 @@ function readShards(dir, populationName) {
 		});
 }
 
-export function main(argv = process.argv.slice(2), io = console) {
+/** Run one test file alone, through the same vitest CLI the shards use (#6305). */
+function runFileAlone(file) {
+	const run = spawnSync(
+		process.execPath,
+		["node_modules/vitest/vitest.mjs", "run", file, "--configLoader", "runner"],
+		{
+			cwd: process.cwd(),
+			encoding: "utf8",
+			maxBuffer: 64 * 1024 * 1024,
+			env: process.env,
+		},
+	);
+	return { passed: run.status === 0 && !run.error, exitCode: run.status };
+}
+
+export function main(
+	argv = process.argv.slice(2),
+	io = console,
+	{ runAlone = runFileAlone } = {},
+) {
 	let args;
 	let baselineFile;
 	try {
@@ -140,11 +163,15 @@ export function main(argv = process.argv.slice(2), io = console) {
 			args["max-timeouts"] === undefined
 				? 0
 				: integerAtLeast("max-timeouts", args["max-timeouts"], 0);
+		const rerunCap =
+			args["rerun-cap"] === undefined
+				? undefined
+				: integerAtLeast("rerun-cap", args["rerun-cap"], 0);
 		const parsed = parseBaseline(
 			JSON.parse(readFileSync(baselineFile, "utf8")),
 			{ platform: args.platform },
 		);
-		const verdict = compareToBaseline({
+		let verdict = compareToBaseline({
 			platform: args.platform,
 			baseline: parsed.rows,
 			baselineErrors: parsed.errors,
@@ -157,6 +184,17 @@ export function main(argv = process.argv.slice(2), io = console) {
 			minFiles,
 			maxTimedOut,
 		});
+		if (rerunCap !== undefined && verdict.status !== "refused") {
+			const { files } = rerunFilesFor(verdict.newFailures, rerunCap);
+			const passed = [];
+			for (const [index, file] of files.entries()) {
+				io.log(
+					`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
+				);
+				if (runAlone(file)?.passed === true) passed.push(file);
+			}
+			verdict = applyAloneReruns(verdict, { cap: rerunCap, passed });
+		}
 		const text = renderReport(verdict, { runUrl: args["run-url"] });
 		if (args.report) writeFileSync(args.report, text);
 		if (args.json)

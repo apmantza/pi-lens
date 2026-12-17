@@ -344,6 +344,7 @@ export function compareToBaseline({
 		refused: [...baselineErrors],
 		incomplete: [],
 		newFailures: [],
+		loadOnly: [],
 		timedOut: [],
 		timeoutBudget: [],
 		removable: [],
@@ -497,6 +498,73 @@ export function compareToBaseline({
 	return verdict;
 }
 
+/**
+ * The unique new-failure files to rerun alone, deterministic by name, cut to
+ * `cap`: only a valid repo-relative test path can be rerun, and everything
+ * past the cap is returned in `cut` so its failures stay new (#6305).
+ */
+export function rerunFilesFor(newFailures, cap) {
+	if (!Number.isInteger(cap) || cap < 0)
+		throw new Error("rerun cap must be a non-negative integer");
+	const files = [
+		...new Set(
+			newFailures
+				.map((failure) =>
+					typeof failure?.file === "string" && validFile(failure.file)
+						? failure.file
+						: null,
+				)
+				.filter((file) => file !== null),
+		),
+	].sort();
+	return { files: files.slice(0, cap), cut: files.slice(cap) };
+}
+
+/**
+ * Apply the alone-rerun outcomes to a verdict (#6305): a new failure whose
+ * file passed alone moves to `loadOnly`, while a failing file, a failure with
+ * no rerunnable file name, and every file cut by the cap stay in
+ * `newFailures`. Only an exact `true` pass moves a file; everything else fails
+ * closed and stays new.
+ */
+export function applyAloneReruns(verdict, { cap, passed = [] }) {
+	const passedSet = new Set(Array.isArray(passed) ? passed : []);
+	const { files, cut } = rerunFilesFor(verdict.newFailures, cap);
+	const attempted = new Set(files);
+	const loadOnly = [];
+	const newFailures = [];
+	for (const failure of verdict.newFailures) {
+		if (
+			typeof failure.file === "string" &&
+			attempted.has(failure.file) &&
+			passedSet.has(failure.file)
+		)
+			loadOnly.push(failure);
+		else newFailures.push(failure);
+	}
+	const next = {
+		...verdict,
+		newFailures,
+		loadOnly,
+		rerun: {
+			cap,
+			attempted: files,
+			passed: files.filter((file) => passedSet.has(file)),
+			failed: files.filter((file) => !passedSet.has(file)),
+			cut,
+		},
+	};
+	if (
+		next.status === "attention" &&
+		next.newFailures.length === 0 &&
+		next.incomplete.length === 0 &&
+		next.removable.length === 0 &&
+		next.timeoutBudget.length === 0
+	)
+		next.status = "clean";
+	return next;
+}
+
 /** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). Only a complete night asks. */
 function removalReason(row, entry) {
 	if (!entry) return "not-found";
@@ -551,6 +619,22 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 		verdict.newFailures,
 		(f) => `- ${where(f)}${f.message ? `: ${f.message}` : ""}`,
 	);
+	section(
+		"Load-only (passed alone)",
+		verdict.loadOnly ?? [],
+		(f) => `- ${where(f)}${f.message ? `: ${f.message}` : ""}`,
+	);
+	const cut = verdict.rerun?.cut ?? [];
+	if (cut.length > 0)
+		lines.push(
+			"",
+			`Rerun cap (${verdict.rerun.cap}) reached: ${cut.length} file(s) kept as new: ${cut
+				.slice(0, limit)
+				.map((file) => `\`${file}\``)
+				.join(
+					", ",
+				)}${cut.length > limit ? `, ... ${cut.length - limit} more` : ""}`,
+		);
 	section(
 		"Timed out (not counted as new)",
 		verdict.timedOut,

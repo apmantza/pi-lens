@@ -1158,6 +1158,231 @@ describe("nightly-known-red.mjs CLI", () => {
 		).toBe(2);
 		expect(errors.join("\n")).toContain("is not a directory");
 	});
+
+	// #6305: the weekly Windows compare listed each load-under-shard failure as
+	// new because the baseline rows name whole files, so four runs left 13
+	// different files, 11 of which passed alone. The compare job reruns each
+	// new-failure file once, alone, bounded; a passer is load-only and does not
+	// fail the run, a file that fails alone or the cap cuts stays new.
+	it("reruns each new-failure file once alone, reports passers as load-only, and keeps a failing file new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x"), fail("y")]),
+						fileResult("tests/b.test.ts", [fail("z")]),
+						fileResult("tests/known.test.ts", [fail("known")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([{ file: "tests/known.test.ts", issue: 1 }]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: file === "tests/a.test.ts" };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts", "tests/b.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(
+			verdict.loadOnly.map((f: { file: string; test: string }) => [
+				f.file,
+				f.test,
+			]),
+		).toEqual([
+			["tests/a.test.ts", "x"],
+			["tests/a.test.ts", "y"],
+		]);
+		expect(
+			verdict.newFailures.map((f: { file: string; test: string }) => [
+				f.file,
+				f.test,
+			]),
+		).toEqual([["tests/b.test.ts", "z"]]);
+		expect(verdict.rerun).toEqual({
+			cap: 5,
+			attempted: ["tests/a.test.ts", "tests/b.test.ts"],
+			passed: ["tests/a.test.ts"],
+			failed: ["tests/b.test.ts"],
+			cut: [],
+		});
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### Load-only (passed alone) (2)");
+		expect(text).toContain(
+			"- `tests/a.test.ts` > x: AssertionError: expected 1 to be 2",
+		);
+		expect(text).toContain("### New failures (1)");
+		expect(text).toContain("- `tests/b.test.ts` > z:");
+	});
+
+	it("does not fail the run when every new-failure file passes alone", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("tests/b.test.ts", [fail("y")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: () => ({ passed: true }),
+		});
+		expect(code).toBe(0);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.status).toBe("clean");
+		expect(verdict.newFailures).toEqual([]);
+		expect(verdict.loadOnly).toHaveLength(2);
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### Load-only (passed alone) (2)");
+		expect(text).not.toContain("### New failures");
+	});
+
+	it("stops after the stated total cap and keeps a file it cut new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("tests/b.test.ts", [fail("y")]),
+						fileResult("tests/c.test.ts", [fail("z")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "2"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: true };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts", "tests/b.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.rerun).toEqual({
+			cap: 2,
+			attempted: ["tests/a.test.ts", "tests/b.test.ts"],
+			passed: ["tests/a.test.ts", "tests/b.test.ts"],
+			failed: [],
+			cut: ["tests/c.test.ts"],
+		});
+		expect(verdict.newFailures.map((f: { file: string }) => f.file)).toEqual([
+			"tests/c.test.ts",
+		]);
+		expect(verdict.loadOnly).toHaveLength(2);
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### New failures (1)");
+		expect(text).toContain(
+			"Rerun cap (2) reached: 1 file(s) kept as new: `tests/c.test.ts`",
+		);
+	});
+
+	it("keeps a file with no readable name, or a rerun that is not a clean pass, new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("outside/bad.test.ts", [fail("y")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: "yes" as unknown as boolean };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.loadOnly).toEqual([]);
+		expect(verdict.newFailures).toHaveLength(2);
+		expect(verdict.rerun.failed).toEqual(["tests/a.test.ts"]);
+		expect(verdict.rerun.cut).toEqual([]);
+	});
+
+	it("does not rerun a new-failure file when --rerun-cap is absent", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(fileResult("tests/a.test.ts", [fail("x")])),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		let calls = 0;
+		const code = main(argv(l), quiet, {
+			runAlone: () => {
+				calls += 1;
+				return { passed: true };
+			},
+		});
+		expect(calls).toBe(0);
+		expect(code).toBe(1);
+	});
+
+	it("refuses a malformed --rerun-cap instead of running with an open bound", () => {
+		const l = layout(
+			{
+				"1": { report: report(), exit: 0 },
+				"2": { report: report(), exit: 0 },
+			},
+			baseline([]),
+		);
+		for (const cap of ["-1", "many", "1.5"]) {
+			const errors: string[] = [];
+			const io = { log: () => {}, error: (line: string) => errors.push(line) };
+			let ran = false;
+			expect(
+				main(argv(l, ["--rerun-cap", cap]), io, {
+					runAlone: () => {
+						ran = true;
+						return { passed: true };
+					},
+				}),
+			).toBe(2);
+			expect(ran).toBe(false);
+			expect(errors.join("\n")).toContain(
+				"--rerun-cap must be an integer of at least 0",
+			);
+		}
+	});
 });
 
 describe("timeouts and intermittent rows", () => {

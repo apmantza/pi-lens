@@ -153,22 +153,36 @@ jobs:
   # The verdict. It fails when the run differs from the baseline in any way
   # (a new failure, a row to remove, an incomplete run, a refused baseline), so
   # a red run is the same fact the tracking issue states.
+  #
+  # #6305: a new-failure file is rerun once alone on this Windows runner before
+  # it is called new, because shard load leaves files failing that pass alone
+  # (11 of 13 new files across the four probe runs). The job needs the checkout,
+  # dependencies and build to run vitest alone; its timeout stays below the
+  # suite job's 120 minutes while carrying the stated cap of alone reruns.
   windows-compare:
     name: Compare with the known-red baseline
     needs: windows-suite
     if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
+    runs-on: windows-latest
+    timeout-minutes: 45
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      # Same probe-home pin as the shard and the per-PR Windows lane.
+      - name: Pin PI_LENS_HOME under the runner temp dir
+        shell: bash
+        run: echo "PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home" >> "$GITHUB_ENV"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '22'
           package-manager-cache: false
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+      - name: Build
+        run: npm run build
       # One folder per shard artifact. No `merge-multiple`: the comparison
       # tells shards apart by folder.
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -181,18 +195,23 @@ jobs:
       # is an incomplete run).
       # 95 timed-out tests: the four probe runs carried 48 to 65 outside the
       # baselined files; see tests/support/windows-nightly-timeouts.json.
+      # `--rerun-cap 25`: one alone attempt per new-failure file, 25 files in
+      # total (the four probe runs had at most 9 new files, 13 distinct); a
+      # file past the cap is not rerun and stays new.
       - name: Compare with the baseline
         id: compare
         shell: bash
         env:
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PI_LENS_TEST_TIMEOUT_SCALE: '3'
+          PI_LENS_TEST_NO_LOCK: '1'
         run: |
           # -e is on by default: the summary below must run on a red verdict.
           set -u
           set +e
           report="$RUNNER_TEMP/windows-nightly-report"
           mkdir -p "$report"
-          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --population population.json --max-timeouts 95 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
+          node scripts/nightly-known-red.mjs --platform windows --results-dir "$RUNNER_TEMP/windows-nightly-results" --expect-shards "$NIGHTLY_SHARDS" --population population.json --max-timeouts 95 --rerun-cap 25 --report "$report/report.md" --json "$report/verdict.json" --run-url "$RUN_URL"
           status=$?
           if [[ -f "$report/report.md" ]]; then
             { echo "## Windows full suite against the known-red baseline"; cat "$report/report.md"; } >> "$GITHUB_STEP_SUMMARY"

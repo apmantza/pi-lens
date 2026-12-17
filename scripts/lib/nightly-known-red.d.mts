@@ -49,6 +49,14 @@ export interface NightlyVerdict {
 	refused: string[];
 	incomplete: string[];
 	newFailures: NightlyFailure[];
+	loadOnly: NightlyFailure[];
+	rerun?: {
+		cap: number;
+		attempted: string[];
+		passed: string[];
+		failed: string[];
+		cut: string[];
+	};
 	timedOut: NightlyFailure[];
 	/** One line when the timed-out count is above the budget. */
 	timeoutBudget: string[];
@@ -77,6 +85,14 @@ export declare function compareToBaseline(input: {
 	expectPopulation?: boolean;
 }): NightlyVerdict;
 
+export declare function rerunFilesFor(
+	newFailures: NightlyFailure[],
+	cap: number,
+): { files: string[]; cut: string[] };
+export declare function applyAloneReruns(
+	verdict: NightlyVerdict,
+	options: { cap: number; passed?: string[] },
+): NightlyVerdict;
 export declare function renderReport(
 	verdict: NightlyVerdict,
 	options?: { runUrl?: string; limit?: number },
