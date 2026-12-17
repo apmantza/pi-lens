@@ -2398,6 +2398,35 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			expect(answer.failureReason).toContain("one file under two paths");
 			expect(answer.failedChange).toBe(1);
 			expect(fs.readFileSync(a, "utf-8")).toBe("a");
+
+			// One file under one path at a time is not two paths: a file edited,
+			// renamed, then edited under its new name keeps both edits.
+			const c = fileIn("cr2-c.ts", "c");
+			const d = path.join(tmpDir, "cr2-d.ts");
+			const moved = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(c), version: null },
+						edits: [insert("C1-")],
+					},
+					{ kind: "rename", oldUri: uriOf(c), newUri: uriOf(d) },
+					{
+						// Positions read against the renamed file, C1- included.
+						textDocument: { uri: uriOf(d), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 4 },
+									end: { line: 0, character: 4 },
+								},
+								newText: "-D2",
+							},
+						],
+					},
+				],
+			});
+			expect(moved).toEqual({ applied: true });
+			expect(fs.readFileSync(d, "utf-8")).toBe("C1-c-D2");
 		});
 	});
 });

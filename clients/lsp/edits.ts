@@ -1491,8 +1491,10 @@ async function isLinkToDestination(
  * #6285 r1 CR-2: refuse text edits that reach one file through two paths
  * (hard links, or a symlink and its target). Each path's writes start from
  * that path's own base, so a later write through one path drops what an
- * earlier write through the other added. A path not on disk yet, or on a
- * filesystem with no inode, has nothing to share.
+ * earlier write through the other added. Paths are compared as the disk
+ * addresses they read from now, so a file renamed earlier in the edit is one
+ * path under both names. A path not on disk yet, or on a filesystem with no
+ * inode, has nothing to share.
  */
 async function claimTextFile(
 	textFiles: Map<string, string>,
@@ -1504,11 +1506,11 @@ async function claimTextFile(
 	if (!file || file.ino === 0n) return;
 	const key = `${file.dev}:${file.ino}`;
 	const named = textFiles.get(key);
-	if (named !== undefined && !pathsEqual(named, filePath))
+	if (named !== undefined && !pathsEqual(named, physicalPath))
 		throw new Error(
 			`text edits name one file under two paths: ${named} and ${filePath}`,
 		);
-	textFiles.set(key, filePath);
+	textFiles.set(key, physicalPath);
 }
 
 async function assertParentIsUsable(
