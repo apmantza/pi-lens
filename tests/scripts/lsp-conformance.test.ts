@@ -40,6 +40,8 @@
  *     against the servers on the maintainer host (save, burst, save-order
  *     and confirm steps; homes pinned under the lane TMPDIR), byte for byte
  *     except lua's one scratch-directory glob, rewritten to `/workspace`.
+ *     `typos-lsp-0.1.59-6279s2-unconfirmed.jsonl` is a run before the driver
+ *     sent the confirm change after the save.
  *     `fsautocomplete-ci-49848293687.jsonl` is the fsharp log of the CI
  *     artifact of run 49848293687, byte for byte (no dotnet on the host).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
@@ -2017,6 +2019,26 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		expect(lists("changeAnsweredOnSave", "SAVE_CHANGES_ANSWER")).toMatchObject({
 			policyUnmet: ["opengrep", "fallow"],
 		});
+	});
+
+	it("reads a save silence nothing later confirms as inconclusive, never yes", () => {
+		// typos' slice-2 log taken before the driver sent the confirm change:
+		// v3 answered at t20042, the bare save at t26047, then nothing.
+		const rows = wire("typos-lsp-0.1.59-6279s2-unconfirmed");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...probeSequence({ seed: "seed", edit: "+" }),
+		});
+		expect(row.SAVE_CHANGES_ANSWER).toMatchObject({
+			cell: "inconclusive",
+			raw: { changeAnswered: true, savePublishes: 0, confirmed: false },
+		});
+		const of = flagEvidence(
+			{ typos: { status: "measured", rows: row } },
+			matrixRules,
+		).find((e) => e.flag === "rescansOnSave")?.rules.SAVE_CHANGES_ANSWER;
+		expect(of).toMatchObject({ conforms: [], notExercised: ["typos"] });
 	});
 
 	it("reads the ranged change and same-tick save by the server's declaration (#6279 F20: not-declared passes through)", () => {
