@@ -38,6 +38,7 @@ import {
 } from "./lib/close-keywords.mjs";
 import { checkProse, proseSections } from "./check-prose.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { BoundedFifoMap } from "./lib/bounded-cache.mjs";
 
 const TEMPLATE_PATH = ".github/PULL_REQUEST_TEMPLATE.md";
 
@@ -5036,27 +5037,25 @@ function readAlignmentFamiliesFrom(root, git) {
 // One base/HEAD table read per process per repository root and git reader: the
 // lint runs once per body in production, but tests call it hundreds of times.
 // `git` is held in a WeakMap keyed by the reader function so a test seam gets
-// its own cache and the default reader is shared. Bounded so a process that
-// walks many fixture roots cannot grow it without limit.
+// its own cache and the default reader is shared. Each reader's cache is the
+// shared BoundedFifoMap (cap 32), so a process that walks many fixture roots
+// cannot grow it without limit (#2442).
 const ALIGNMENT_SOURCE_CACHE_MAX = 32;
 const alignmentSourceCache = new WeakMap();
 
 function cachedAlignmentFamiliesRead(root, git) {
 	let byRoot = alignmentSourceCache.get(git);
 	if (!byRoot) {
-		byRoot = new Map();
+		byRoot = new BoundedFifoMap(ALIGNMENT_SOURCE_CACHE_MAX);
 		alignmentSourceCache.set(git, byRoot);
 	}
-	if (byRoot.has(root)) return byRoot.get(root);
+	const cached = byRoot.get(root);
+	if (cached !== undefined) return cached;
 	let entry;
 	try {
 		entry = { source: readAlignmentFamiliesFrom(root, git) };
 	} catch (error) {
 		entry = { error };
-	}
-	if (byRoot.size >= ALIGNMENT_SOURCE_CACHE_MAX) {
-		const oldest = byRoot.keys().next().value;
-		if (oldest !== undefined) byRoot.delete(oldest);
 	}
 	byRoot.set(root, entry);
 	return entry;
