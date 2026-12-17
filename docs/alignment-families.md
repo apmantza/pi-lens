@@ -12,29 +12,39 @@ The family name is the text before the first colon in the Family column. Names c
 | 2 | Turn-off and deny keys: `lsp.disabledServers`, `dispatch.disabledRunners`, `tools.<name>.enabled`, `rules.<id>.disable` / `select`, env kill switches | `clients/config-core/deny.ts`, `clients/config-schema.ts`, `clients/tool-config.ts` |
 | 3 | Config tiers and nested owners: which readers resolve from the file's config owner and which from the workspace root; merge strategy per key | `clients/analysis-root.ts` (`resolveSessionConfigRoot`), `clients/config-core/resolve.ts`, `clients/config-core/merge.ts` |
 | 4 | Verdict and coverage wording: clean, unconfirmed, unavailable, not checked, disabled; the same state worded differently on different surfaces | `clients/dispatch/dispatcher.ts` (`buildCoverageNotice`), `clients/dispatch/runners/lsp.ts`, the `lens_diagnostics` / `lsp_diagnostics` tool output |
-| 5 | Tool parameter shapes across pi tools and MCP tools: names, defaults and accepted spellings of path / paths / scope / severity / wait parameters | `tools/shared.ts`, `mcp/input-schema.ts`, `mcp/tool-arguments.ts` |
+| 5 | Tool parameter shapes across pi tools and MCP tools: names, defaults and accepted spellings of path / paths / scope / severity / wait parameters | `tools/shared.ts`, `tools/ast-grep-search.ts`, `tools/ast-grep-outline.ts`, `tools/ast-grep-replace.ts`, `tools/effective-config.ts`, `tools/lens-diagnostic-mark.ts`, `tools/lens-diagnostics.ts`, `tools/lsp-diagnostics.ts`, `tools/lsp-navigation.ts`, `tools/module-report.ts`, `tools/symbol-search.ts`, `mcp/server.ts`, `mcp/input-schema.ts`, `mcp/tool-arguments.ts` |
 | 6 | Closed vocabularies: skip reasons (`RUNNER_SKIP_REASONS`), owner keys, degradation codes, `PILENS_CFG_*` diagnostic codes; one idea with two names, or one name with two meanings | `clients/config-diagnostic-codes.ts`, `clients/degradation-ledger.ts`, `tests/support/session-state-registry.ts` |
 | 7 | Env tunables: `PI_LENS_*` variables, how each is parsed (int, bool, list), clamped and defaulted, and what an unparseable value does | `git grep -n "process.env.PI_LENS_" clients tools index.ts` |
 | 8 | One object with different keys: a file, finding, session, turn, runner run, LSP document or blocker keyed by two spellings, or by a key that is not stable across its life (raw vs normalized path, URI vs path, display text, list position, a per-session counter) | `clients/path-keyed-map.ts` (`PathKeyedMap`), `clients/path-utils.ts` (the normalizers), `clients/finding-identity.ts`, `docs/invariants/`, `docs/defect-shapes.md` shape 1 |
-| 9 | Tool config presence: whether tool X counts as configured for a file, answered by the tool policy (`hasXConfig` helpers), each runner's own gate, the formatter's explicit-config check and effective-config; where each looks, how far it walks, and what counts as config | `clients/tool-policy.ts` (`getLinterPolicyForCwd`, the `hasXConfig` helpers), `clients/dispatch/runners/`, `clients/formatters.ts`, `clients/effective-config.ts`; known divergences are #5408 |
+| 9 | Tool config presence: whether tool X counts as configured for a file, answered by the tool policy (`hasXConfig` helpers), each runner's own gate, the formatter's explicit-config check and effective-config; where each looks, how far it walks, and what counts as config | `clients/tool-policy.ts`, `clients/tool-config-presence.ts`, `clients/formatters.ts`, `clients/effective-config.ts`, `clients/php-cs-fixer-config.ts`, `clients/dispatch/integration.ts`, `clients/dispatch/runners/ast-grep-napi.ts`, `clients/dispatch/runners/biome-check.ts`, `clients/dispatch/runners/credo.ts`, `clients/dispatch/runners/detekt.ts`, `clients/dispatch/runners/elixir-check.ts`, `clients/dispatch/runners/eslint.ts`, `clients/dispatch/runners/golangci-lint.ts`, `clients/dispatch/runners/javac.ts`, `clients/dispatch/runners/ktlint.ts`, `clients/dispatch/runners/mypy.ts`, `clients/dispatch/runners/oxlint.ts`, `clients/dispatch/runners/phpstan.ts`, `clients/dispatch/runners/shellcheck.ts`, `clients/dispatch/runners/shfmt.ts`, `clients/dispatch/runners/sqlfluff.ts`, `clients/dispatch/runners/stylelint.ts`, `clients/dispatch/runners/tflint.ts`, `clients/dispatch/runners/vale.ts`, `clients/dispatch/runners/yamllint.ts` |
 
 ## Machine-readable start-from rules
 
+The rules are read from the PR's base revision, never the PR working tree, so a
+PR cannot loosen its own check. When the base predates this section (the PR
+that adds it), the committed HEAD revision is read instead, still never the
+working tree.
+
 Each rule gives path globs and, for a family whose globs are broad, a `seam`:
-a JavaScript regular expression over the source with comments blanked. String,
-template and regular-expression text stay visible. A seam match whose span
-touches an added line is a hit unless the whole match fits the rule's `admit`
-expression. A rule with no seam counts every added non-whitespace token in its globs,
-admitting only static `import ... from "<literal>"` statements, so any code,
+a JavaScript regular expression over the source with comments, string and
+template text, and regular-expression text blanked by
+`blankCommentsAndStrings`; template substitutions are lexed as code. A seam
+match whose span touches an added line is a hit unless the whole match fits
+the rule's `admit` expression. A rule with no seam counts every added
+non-whitespace token in its globs, admitting only static
+`import ... from "<literal>"` statements on blanked text, so any code,
 punctuation or string added to a start-from file touches that family.
 
 The check fails closed. A form it cannot resolve to an admitted literal, such
 as a computed key, an alias, or a renamed member, is a hit. Env tunables reads
 the environment seam: any `PI_LENS` text, and any `process` reference other
-than `process.<member>` or `process.env.<NAME>` with a literal name outside
-`PI_LENS_*`. Known gaps: an env helper called with a name bound on an
-unchanged line, a name built from pieces that never spell `PI_LENS`, a change
-that only deletes lines, and files outside the start-from globs.
+than a member read on another object (`x.process`, `x?.process`,
+`x.process.killed`), `process.<member>`, or `process.env.<NAME>` with a
+literal name outside `PI_LENS_*`. Bare `process`, `process.env`,
+`globalThis.process.env`, and the spread `...process.env` hit. Known gaps:
+an env helper called with a name bound on an unchanged line, a name built from
+pieces that never spell `PI_LENS`, a change that only deletes lines, and files
+outside the start-from globs.
 
 ```json
 [
@@ -42,11 +52,11 @@ that only deletes lines, and files outside the start-from globs.
   {"family":"Turn-off and deny keys","globs":["clients/config-core/deny.ts","clients/config-schema.ts","clients/tool-config.ts"]},
   {"family":"Config tiers and nested owners","globs":["clients/analysis-root.ts","clients/config-core/resolve.ts","clients/config-core/merge.ts"]},
   {"family":"Verdict and coverage wording","globs":["clients/dispatch/dispatcher.ts","clients/dispatch/runners/lsp.ts","tools/lens-diagnostics.ts","tools/lsp-diagnostics.ts"]},
-  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/shared.ts","mcp/input-schema.ts","mcp/tool-arguments.ts"]},
+  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/shared.ts","tools/ast-grep-search.ts","tools/ast-grep-outline.ts","tools/ast-grep-replace.ts","tools/effective-config.ts","tools/lens-diagnostic-mark.ts","tools/lens-diagnostics.ts","tools/lsp-diagnostics.ts","tools/lsp-navigation.ts","tools/module-report.ts","tools/symbol-search.ts","mcp/server.ts","mcp/input-schema.ts","mcp/tool-arguments.ts"]},
   {"family":"Closed vocabularies","globs":["clients/config-diagnostic-codes.ts","clients/degradation-ledger.ts","tests/support/session-state-registry.ts"]},
-  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"seam":"PI_LENS|(?<![$/-])\\bprocess\\b(?![-$])(?:\\s*\\??\\.\\s*env\\b)?(?:\\s*(?:\\?\\.)?\\[|\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)?","admit":"process\\s*\\??\\.\\s*(?!env\\b)[A-Za-z_$][\\w$]*|process\\s*\\??\\.\\s*env\\s*\\??\\.\\s*(?!PI_LENS)[A-Za-z_$][\\w$]*"},
+  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"seam":"PI_LENS|(?:\\bglobalThis\\s*(?:\\?\\.)?\\s*\\.\\s*process\\b|(?:(?<!\\.)|(?<=\\.\\.))\\bprocess\\b)(?:\\s*\\??\\.\\s*env\\b(?:\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*|\\s*(?:\\?\\.)?\\[)?|\\s*(?:\\?\\.)?\\[|\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)?","admit":"(?:globalThis\\s*(?:\\?\\.)?\\s*\\.\\s*)?process\\s*\\??\\.\\s*(?!env\\b)[A-Za-z_$][\\w$]*|(?:globalThis\\s*(?:\\?\\.)?\\s*\\.\\s*)?process\\s*\\??\\.\\s*env\\s*\\??\\.\\s*(?!PI_LENS)[A-Za-z_$][\\w$]*"},
   {"family":"One object with different keys","globs":["clients/path-keyed-map.ts","clients/path-utils.ts","clients/finding-identity.ts"]},
-  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/formatters.ts","clients/effective-config.ts"]}
+  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/tool-config-presence.ts","clients/formatters.ts","clients/effective-config.ts","clients/php-cs-fixer-config.ts","clients/dispatch/integration.ts","clients/dispatch/runners/ast-grep-napi.ts","clients/dispatch/runners/biome-check.ts","clients/dispatch/runners/credo.ts","clients/dispatch/runners/detekt.ts","clients/dispatch/runners/elixir-check.ts","clients/dispatch/runners/eslint.ts","clients/dispatch/runners/golangci-lint.ts","clients/dispatch/runners/javac.ts","clients/dispatch/runners/ktlint.ts","clients/dispatch/runners/mypy.ts","clients/dispatch/runners/oxlint.ts","clients/dispatch/runners/phpstan.ts","clients/dispatch/runners/shellcheck.ts","clients/dispatch/runners/shfmt.ts","clients/dispatch/runners/sqlfluff.ts","clients/dispatch/runners/stylelint.ts","clients/dispatch/runners/tflint.ts","clients/dispatch/runners/vale.ts","clients/dispatch/runners/yamllint.ts"]}
 ]
 ```
 

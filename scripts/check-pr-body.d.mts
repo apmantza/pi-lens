@@ -47,6 +47,10 @@ export declare function lintRefsRemainders(
 	fullBody: string,
 	options?: { title?: string; trackerIssues?: number[] },
 ): string[];
+export declare function alignmentFamiliesSource(
+	cwd?: string,
+	git?: (args: string[], options?: Record<string, unknown>) => string,
+): string;
 export declare function parseAlignmentRules(source: string): Array<{
 	name: string;
 	globs: string[];

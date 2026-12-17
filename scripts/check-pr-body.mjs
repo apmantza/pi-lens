@@ -355,10 +355,15 @@ function blankCommentsAndStrings(source) {
 	return blankJavaScript(source);
 }
 
-function blankJavaScript(source, commentsOnly = false) {
-	// Alignment blanks comments only and lexes template substitutions as code;
-	// other consumers rely on whole-string masking and string locations.
-	const expressionBraces = commentsOnly ? [] : null;
+function blankJavaScript(
+	source,
+	commentsOnly = false,
+	lexTemplateExpressions = false,
+) {
+	// Other consumers rely on whole-string masking and string locations; the
+	// alignment seam blanks strings, templates and regex too and lexes template
+	// substitutions as code so `${process.env.PI_LENS_X}` stays visible.
+	const expressionBraces = commentsOnly || lexTemplateExpressions ? [] : null;
 	const hide = (char) => (char === "\n" ? "\n" : commentsOnly ? char : " ");
 	let state = "code";
 	let result = "";
@@ -4989,13 +4994,81 @@ export function parseAlignmentRules(source) {
 	return rules;
 }
 
+function tryShowAlignmentFamilies(root, git, rev) {
+	try {
+		return String(
+			git(["show", `${rev}:${ALIGNMENT_FAMILIES_PATH}`], {
+				cwd: root,
+				encoding: "utf8",
+				maxBuffer: MAX_SOURCE_BYTES,
+				stdio: ["ignore", "pipe", "ignore"],
+			}),
+		);
+	} catch {
+		return null;
+	}
+}
+
+function readAlignmentFamiliesFrom(root, git) {
+	const base = resolvePrBase(root, git);
+	const sources = [];
+	if (base) {
+		const baseSource = tryShowAlignmentFamilies(root, git, base);
+		if (baseSource !== null) sources.push(baseSource);
+	}
+	const headSource = tryShowAlignmentFamilies(root, git, "HEAD");
+	if (headSource !== null) sources.push(headSource);
+	for (const source of sources) {
+		try {
+			parseAlignmentRules(source);
+			return source;
+		} catch (error) {
+			// A base/head revision before the machine-readable block (this PR's
+			// bootstrap) has a table but no rules; any other parse failure is a
+			// malformed rule table and must fail closed.
+			if (!/Missing alignment rules/.test(String(error?.message ?? error)))
+				throw error;
+		}
+	}
+	return null;
+}
+
+/**
+ * The alignment rule table from the PR's base revision (merge-base), never the
+ * PR working tree. When the base predates the machine-readable block (the PR
+ * that adds it), the committed HEAD revision is read instead, still never the
+ * working tree. A non-repository fixture cwd falls back to this script's own
+ * checkout so unit fixtures keep their rules.
+ */
+export function alignmentFamiliesSource(
+	cwd = process.cwd(),
+	git = gitExecFileSync,
+) {
+	const local = readAlignmentFamiliesFrom(cwd, git);
+	if (local !== null) return local;
+	if (resolve(cwd) !== resolve(REPO_ROOT)) {
+		const root = readAlignmentFamiliesFrom(REPO_ROOT, gitExecFileSync);
+		if (root !== null) return root;
+	}
+	throw new Error(
+		`${ALIGNMENT_FAMILIES_PATH} could not be read from the PR base or HEAD revision`,
+	);
+}
+
 function lintAlignmentLine(sweepLines, options = {}) {
 	const found = sweepLines
 		.map((line) => /^Alignment:(.*)$/.exec(line.trim())?.[1])
 		.filter((value) => value !== undefined);
-	const rules = parseAlignmentRules(
-		readFileSync(resolve(REPO_ROOT, ALIGNMENT_FAMILIES_PATH)).toString(),
-	);
+	let rules;
+	try {
+		rules = parseAlignmentRules(
+			alignmentFamiliesSource(options.cwd, options.git),
+		);
+	} catch (error) {
+		return [
+			`Alignment: cannot read ${ALIGNMENT_FAMILIES_PATH} from the PR base: ${error instanceof Error ? error.message : String(error)}`,
+		];
+	}
 	const names = rules.map((rule) => rule.name);
 	const message = `PR body "Class sweep" needs exactly one line "Alignment: <family names, comma-separated>" or "Alignment: none: <reason of ${ALIGNMENT_NONE_MIN_REASON}+ characters>". Families: ${names.join("; ")}. See ${ALIGNMENT_FAMILIES_PATH}.`;
 	if (found.length !== 1) return [message];
@@ -5026,7 +5099,22 @@ function lintAlignmentLine(sweepLines, options = {}) {
 			errors.push(`Alignment: cannot read or verify ${file.post}`);
 			continue;
 		}
-		const visible = blankJavaScript(source, true).text;
+		const blanked = blankJavaScript(source, false, true);
+		let visible = blanked.text;
+		// Keep quote delimiters for simple string literals so the static-import
+		// admit list still recognises `import ... from "<literal>"` on blanked text.
+		let rebuilt = "";
+		let cursor = 0;
+		for (const string of blanked.strings) {
+			if (string.quote === "`" || string.start < cursor) continue;
+			rebuilt +=
+				visible.slice(cursor, string.start) +
+				string.quote +
+				visible.slice(string.start + 1, string.end - 1) +
+				string.quote;
+			cursor = string.end;
+		}
+		visible = rebuilt + visible.slice(cursor);
 		for (const rule of applicable) {
 			if (listed.includes(rule.name)) continue;
 			let line = 1;

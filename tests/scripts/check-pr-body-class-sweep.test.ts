@@ -1,4 +1,10 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import {
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -138,12 +144,6 @@ describe("alignment diff truth (#5076)", () => {
 			"Env tunables",
 		],
 		[
-			"env name through a binding",
-			"clients/example.ts",
-			['const NAME = "PI_LENS_NEW_MS";'],
-			"Env tunables",
-		],
-		[
 			"env computed member key",
 			"clients/example.ts",
 			["const raw = process.env[name];"],
@@ -162,12 +162,6 @@ describe("alignment diff truth (#5076)", () => {
 			"Env tunables",
 		],
 		[
-			"env module import",
-			"clients/example.ts",
-			['import { env } from "node:process";'],
-			"Env tunables",
-		],
-		[
 			"spread process.env",
 			"clients/example.ts",
 			["const copy = { ...process.env };"],
@@ -177,6 +171,36 @@ describe("alignment diff truth (#5076)", () => {
 			"globalThis.process.env computed key",
 			"clients/example.ts",
 			["const raw = globalThis.process.env[k];"],
+			"Env tunables",
+		],
+		[
+			"bare process reference",
+			"clients/example.ts",
+			["const raw = process;"],
+			"Env tunables",
+		],
+		[
+			"process.env without a literal member",
+			"clients/example.ts",
+			["const all = process.env;"],
+			"Env tunables",
+		],
+		[
+			"globalThis.process.env without a literal member",
+			"clients/example.ts",
+			["const all = globalThis.process.env;"],
+			"Env tunables",
+		],
+		[
+			"bare globalThis.process",
+			"clients/example.ts",
+			["const raw = globalThis.process;"],
+			"Env tunables",
+		],
+		[
+			"process passed as an argument",
+			"clients/example.ts",
+			["fn(process);"],
 			"Env tunables",
 		],
 		[
@@ -229,6 +253,56 @@ describe("alignment diff truth (#5076)", () => {
 			"a globalThis literal env read",
 			"clients/example.ts",
 			"const home = globalThis.process.env.HOME;",
+		],
+		[
+			"an optional member read named process",
+			"clients/example.ts",
+			"const raw = launched?.process;",
+		],
+		[
+			"a member read named process as an argument",
+			"clients/example.ts",
+			"killProcessTree(state.lspProcess.process, pid);",
+		],
+		[
+			"a member read named process in an assertion",
+			"clients/example.ts",
+			"const dead = (lspProcess.process as { killed?: boolean }).killed;",
+		],
+		[
+			"a bracket member read named process",
+			"clients/example.ts",
+			"const first = obj.process[0];",
+		],
+		[
+			"a string containing the word process",
+			"clients/example.ts",
+			'throw new Error("cannot process the file");',
+		],
+		[
+			"a string containing PI_LENS",
+			"clients/example.ts",
+			'const msg = "PI_LENS_IS_GREAT";',
+		],
+		[
+			"template text containing PI_LENS",
+			"clients/example.ts",
+			"const label = `PI_LENS_DEMO`;",
+		],
+		[
+			"regex text containing PI_LENS",
+			"clients/example.ts",
+			"const re = /PI_LENS_DEMO/;",
+		],
+		[
+			"a string bound env name",
+			"clients/example.ts",
+			'const NAME = "PI_LENS_NEW_MS";',
+		],
+		[
+			"an env module string import",
+			"clients/example.ts",
+			'import { env } from "node:process";',
 		],
 		["unrelated code", "clients/example.ts", "const total = a + b;"],
 		[
@@ -352,9 +426,9 @@ describe("alignment diff truth (#5076)", () => {
 			"const label = `Mode: ${ /* } */ process.env.PI_LENS_DEMO }`;",
 			true,
 		],
-		["nested text", "const label = `Mode: ${`PI_LENS_DEMO`}`;", true],
-		["plain text", "const label = `PI_LENS_DEMO`;", true],
-		["quoted text", 'const label = `Mode: ${"PI_LENS_DEMO"}`;', true],
+		["nested text", "const label = `Mode: ${`PI_LENS_DEMO`}`;", false],
+		["plain text", "const label = `PI_LENS_DEMO`;", false],
+		["quoted text", 'const label = `Mode: ${"PI_LENS_DEMO"}`;', false],
 		["no env text", "const label = `Mode: ${mode}`;", false],
 		[
 			"comment text",
@@ -484,13 +558,114 @@ describe("alignment diff truth (#5076)", () => {
 	it.each([
 		["unrelated code", "const unrelated = 1;", true],
 		["comment", "/*\ndisabledServers\n*/", false],
-		["string", "const text = `\nturned off\n`;", true],
+		["string", "const text = `\nturned off\n`;", false],
 	] as const)("counts %s in a start-from file", (_label, source, required) => {
 		const errors = alignmentErrors(
 			"clients/config-core/deny.ts",
 			source.split("\n"),
 		).join("\n");
 		expect(errors.includes("Turn-off and deny keys required")).toBe(required);
+	});
+	it.each([
+		[
+			"tools/ast-grep-outline.ts",
+			"Tool parameter shapes across pi tools and MCP tools",
+		],
+		[
+			"tools/ast-grep-replace.ts",
+			"Tool parameter shapes across pi tools and MCP tools",
+		],
+		["mcp/server.ts", "Tool parameter shapes across pi tools and MCP tools"],
+		["clients/tool-config-presence.ts", "Tool config presence"],
+		["clients/dispatch/runners/stylelint.ts", "Tool config presence"],
+		["clients/dispatch/runners/sqlfluff.ts", "Tool config presence"],
+		["clients/dispatch/runners/biome-check.ts", "Tool config presence"],
+	])("requires family %s for its owner file", (file, family) => {
+		const diff = `diff --git a/${file} b/${file}\n@@ -0,0 +1 @@\n+const addedPath = 1;\n`;
+		const errors = lintPrBody(
+			"## Class sweep\nAlignment: none: no alignment changes",
+			{
+				workingTree: true,
+				diff,
+				headFiles: new Map([[file, "const addedPath = 1;\n"]]),
+			},
+		).errors.join("\n");
+		expect(errors).toContain(`${family} required by ${file}:1`);
+	});
+
+	it("keeps families 5 and 9 table rows and JSON globs in lockstep", () => {
+		const doc = readFileSync(
+			join(repositoryRoot, "docs", "alignment-families.md"),
+			"utf8",
+		);
+		const rules = parseAlignmentRules(doc);
+		const familyRow = (name: string) =>
+			doc
+				.split("\n")
+				.find(
+					(line) =>
+						line.startsWith("| ") &&
+						line.includes(`: `) &&
+						line.includes(`| ${name}:`),
+				) ?? "";
+		for (const name of [
+			"Tool parameter shapes across pi tools and MCP tools",
+			"Tool config presence",
+		]) {
+			const rule = rules.find((candidate) => candidate.name === name);
+			expect(rule, name).toBeDefined();
+			const row = familyRow(name);
+			expect(row, name).not.toBe("");
+			for (const glob of rule.globs)
+				expect(row, `${name}: ${glob}`).toContain(```${glob}```);
+		}
+	});
+
+	it("reads alignment rules from the base revision, not a PR-tree edit", () => {
+		const baseDoc = readFileSync(
+			join(repositoryRoot, "docs", "alignment-families.md"),
+			"utf8",
+		);
+		const matchingBase = baseDoc.replace(
+			/"seam":"PI_LENS\|[^"]*"/,
+			'"seam":"total"',
+		);
+		const loosened = baseDoc.replace(
+			/"seam":"PI_LENS\|[^"]*"/,
+			'"seam":"ZZZNEVER"',
+		);
+		const checkout = mkdtempSync(join(tmpdir(), "pi-lens-alignment-base-"));
+		try {
+			mkdirSync(join(checkout, "docs"), { recursive: true });
+			writeFileSync(join(checkout, "docs", "alignment-families.md"), loosened);
+			const git = (args: string[]) => {
+				if (args[0] === "merge-base") return "base0000\n";
+				if (
+					args[0] === "show" &&
+					args[1] === "base0000:docs/alignment-families.md"
+				)
+					return matchingBase;
+				if (args[0] === "show" && args[1] === "HEAD:docs/alignment-families.md")
+					return loosened;
+				throw new Error(`unexpected git ${args.join(" ")}`);
+			};
+			const file = "clients/example.ts";
+			const source = "const total = 1;\n";
+			const diff = `diff --git a/${file} b/${file}\n@@ -0,0 +1 @@\n+const total = 1;\n`;
+			const errors = lintPrBody(
+				"## Class sweep\nAlignment: none: no alignment changes",
+				{
+					workingTree: true,
+					cwd: checkout,
+					git,
+					diff,
+					headFiles: new Map([[file, source]]),
+				},
+			).errors.join("\n");
+			expect(errors).toContain(`Env tunables required by ${file}:1`);
+		} finally {
+			rmSync(checkout, { recursive: true, force: true });
+		}
 	});
 });
 
