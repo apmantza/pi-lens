@@ -12,15 +12,23 @@
  * provides its answers here when it loads, and the registry reads them here.
  *
  * Before `safe-spawn.ts` loads, the process has spawned no child, so it holds
- * none and nothing is left to end: the defaults answer exactly that. The
- * provider lives on a process singleton because the held store does too: the
- * exit handler of one evaluation must see the children of every evaluation.
+ * none and nothing is left to end: the defaults answer exactly that. `mayHold`
+ * is the exception: an absent provider or an older graph's provider without
+ * it takes the conservative drain-then-check order, never early removal
+ * (#6308 F5). The provider lives on a process singleton because the held
+ * store does too: the exit handler of one evaluation must see the children of
+ * every evaluation.
  */
 import { getProcessSingleton } from "./process-singletons.js";
 
 export interface HeldChildrenLedger {
 	/** Whether any child is still held. */
 	holds(): boolean;
+	/** Whether any owned group is held, or a live owned command leader can
+	 *  still leave one held when it exits. Optional additive method on the
+	 *  version-2 cell shape; a provider from an older graph lacks it (#6308
+	 *  F5). Synchronous and spawn-free. */
+	mayHold?(): boolean;
 	/** SIGKILL every held child's process group now; true when each death
 	 *  is confirmed. Synchronous and spawn-free: it runs in `exit` handlers. */
 	end(): boolean;
@@ -47,7 +55,7 @@ export interface OwnedChildLedger {
 
 const FAMILY = "held-children.ledger";
 /** Bump when the cell's shape changes. */
-const VERSION = 2; // 2: releaseWhenGroupGone (#5985 B4)
+const VERSION = 2; // 2: releaseWhenGroupGone (#5985 B4); mayHold additive (#6308 F5)
 
 function cell(): {
 	ledger: HeldChildrenLedger | undefined;
@@ -83,6 +91,16 @@ export function removeOwnedChild(pid: number): Promise<void> {
 
 export function holdsChildren(): boolean {
 	return cell().ledger?.holds() ?? false;
+}
+
+/** Whether any owned group is held or an owned leader is still live and can
+ *  leave one held on exit: the question the quit removal asks before queueing
+ *  it early (#6308 F5). A missing provider or method cannot prove nothing is
+ *  held, so it answers true and the caller keeps the base ordering. */
+export function mayHoldChildren(): boolean {
+	const ledger = cell().ledger;
+	if (!ledger?.mayHold) return true;
+	return ledger.mayHold();
 }
 
 export function endHeldChildren(): boolean {
