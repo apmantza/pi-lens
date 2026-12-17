@@ -1521,6 +1521,21 @@ describe("nightly-known-red.mjs CLI", () => {
 		},
 	);
 
+	it("keeps an alone rerun new when the report counts zero passed tests despite a passed assertion", () => {
+		const l = oneFailure();
+		stageAlone({
+			"tests/a.test.ts": {
+				report: aloneReport("pass.json", "tests/a.test.ts", {
+					numPassedTests: 0,
+				}),
+				status: 0,
+			},
+		});
+		expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.loadOnly).toEqual([]);
+	});
+
 	it("keeps an alone rerun new when the JSON report proves a different file passed", () => {
 		const l = oneFailure();
 		stageAlone({
