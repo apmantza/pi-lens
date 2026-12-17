@@ -571,7 +571,7 @@ class OwnerCensusRun {
 	 * instantiated); a mapped type exposes neither its keys nor its template,
 	 * so it holds one. Other object types (anonymous, non-generic) hold none
 	 * of their own: a local one with an open member bears the state already.
-	 * A class's own `this` type is bound to the class.
+	 * A type parameter is a deferred type like any other.
 	 */
 	private holdsParameter(type: Type, seen: Set<number>): boolean {
 		if (seen.has(type.id)) return false;
@@ -580,7 +580,6 @@ class OwnerCensusRun {
 			types.some((t) => this.holdsParameter(t, seen));
 		if (type.isUnionType() || type.isIntersectionType())
 			return holds(type.getTypes());
-		if (type.isTypeParameter()) return !type.isThisType;
 		if (type.flags & TypeFlags.Instantiable)
 			return !(type.flags & TypeFlags.Primitive);
 		if (!type.isObjectType()) return false;

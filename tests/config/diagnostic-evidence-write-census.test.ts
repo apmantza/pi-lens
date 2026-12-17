@@ -859,6 +859,7 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["recursive-union-value", "escape v in ElementAccessExpression"],
 	["inline-mapped-parameter", "open-parameter q80(x) handed the state"],
 	["deferred-map-argument", "open-parameter q91(x) handed the state"],
+	["optional-map-argument", "open-parameter q93(x) handed the state"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -888,6 +889,7 @@ const CALLER_PLANTS: readonly string[] = [
 	"awaited-parameter",
 	"inline-mapped-parameter",
 	"deferred-map-argument",
+	"optional-map-argument",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */
