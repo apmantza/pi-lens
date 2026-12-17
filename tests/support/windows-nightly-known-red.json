@@ -604,26 +604,6 @@
 			"intermittent": true
 		},
 		{
-			"file": "tests/index-4632-s5-session-identity.test.ts",
-			"test": "#4632 slice 5: session identity on the real host > shared-infra teardown (#4554) > keeps a second activation's same-root secondary session local-only",
-			"reason": "one of 4 of 15 cases red on every run, alone included (windows-repeat-probe 50011566757; DIAG run 50018103183 printed instances.json at each read): the first case's row has no processStart and its host dispose removes it, but every later row carries the own-process start and the roots of disposed sessions stay listed (a later case reads the previous case's root still in its entry). A product finding on Windows, cause not isolated: deregisterInstance matches the entry by pid and start (isOwnEntry), and either the start it reads differs from the one written or the queued removal is lost; user-facing as stale roots in instances.json, which the reaper and other sessions read"
-		},
-		{
-			"file": "tests/index-4632-s5-session-identity.test.ts",
-			"test": "#4632 slice 5: session identity on the real host > shared-infra teardown (#4554) > keeps a different-root start's decline local-only",
-			"reason": "one of 4 of 15 cases red on every run, alone included (windows-repeat-probe 50011566757; DIAG run 50018103183 printed instances.json at each read): the first case's row has no processStart and its host dispose removes it, but every later row carries the own-process start and the roots of disposed sessions stay listed (a later case reads the previous case's root still in its entry). A product finding on Windows, cause not isolated: deregisterInstance matches the entry by pid and start (isOwnEntry), and either the start it reads differs from the one written or the queued removal is lost; user-facing as stale roots in instances.json, which the reaper and other sessions read"
-		},
-		{
-			"file": "tests/index-4632-s5-session-identity.test.ts",
-			"test": "#4632 slice 5: session identity on the real host > per-root session_start classification (#2129/#2130) > a secondary's shutdown drops only its OWN root",
-			"reason": "one of 4 of 15 cases red on every run, alone included (windows-repeat-probe 50011566757; DIAG run 50018103183 printed instances.json at each read): the first case's row has no processStart and its host dispose removes it, but every later row carries the own-process start and the roots of disposed sessions stay listed (a later case reads the previous case's root still in its entry). A product finding on Windows, cause not isolated: deregisterInstance matches the entry by pid and start (isOwnEntry), and either the start it reads differs from the one written or the queued removal is lost; user-facing as stale roots in instances.json, which the reaper and other sessions read"
-		},
-		{
-			"file": "tests/index-4632-s5-session-identity.test.ts",
-			"test": "#4632 slice 5: session identity on the real host > per-root session_start classification (#2129/#2130) > a declined root still registers itself, behind the primary",
-			"reason": "one of 4 of 15 cases red on every run, alone included (windows-repeat-probe 50011566757; DIAG run 50018103183 printed instances.json at each read): the first case's row has no processStart and its host dispose removes it, but every later row carries the own-process start and the roots of disposed sessions stay listed (a later case reads the previous case's root still in its entry). A product finding on Windows, cause not isolated: deregisterInstance matches the entry by pid and start (isOwnEntry), and either the start it reads differs from the one written or the queued removal is lost; user-facing as stale roots in instances.json, which the reaper and other sessions read"
-		},
-		{
 			"file": "tests/clients/npx-child-env-isolation.test.ts",
 			"shape": "path-spelling"
 		},
