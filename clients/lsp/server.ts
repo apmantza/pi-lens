@@ -9,6 +9,7 @@
 
 import type { LSPProcess } from "./launch.js";
 import type { ServerRootFunction } from "./server-roots.js";
+import type { ServerDeviations } from "./spec-contract.js";
 import type {
 	LspLaunchVariant,
 	LspOrphanProcess,
@@ -332,6 +333,12 @@ export interface LSPServerInfo {
 	 */
 	resendRecheck?: LspResendRecheck;
 	/**
+	 * Where this server departs from an LSP rule (`clients/lsp/spec-contract.ts`),
+	 * keyed by rule id, each with what was observed and where it was measured.
+	 * Read through `deviationFor`. Absent means the server follows every rule.
+	 */
+	deviations?: ServerDeviations;
+	/**
 	 * ID of the preferred language server this server backs up. Primary selection
 	 * already tries language servers in registry order; this marker prevents an
 	 * aggregate `clientScope: "all"` diagnostics pass from launching the fallback
@@ -358,7 +365,7 @@ export interface LSPServerInfo {
 	 * `requiresProjectRoot` only words an empty answer; this trait gates a spawn.
 	 */
 	spawnNeedsProjectFile?: boolean;
-	/** Simple command name whose absence disables spawn attempts briefly across roots. */
+	/** Simple command name whose absence at a root disables spawn attempts there briefly (#5410: per root, re-armed by a trust change). */
 	availabilityKey?: string;
 	/** Simple binary name whose project-local install must be refused for adopted roots. */
 	projectLocalCommand?: string;

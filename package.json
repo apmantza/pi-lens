@@ -1,6 +1,6 @@
 {
 	"name": "pi-lens",
-	"version": "4.6.1",
+	"version": "4.6.2",
 	"type": "module",
 	"description": "Real-time code feedback for pi — LSP, linters, formatters, type-checking, structural analysis & booboo",
 	"repository": {
@@ -97,6 +97,7 @@
 	},
 	"packageManager": "npm@11.18.0",
 	"files": [
+		"extension-build-guard.mjs",
 		"dist/index.js",
 		"dist/chunk-*.js",
 		"dist/mcp/cli.js",
@@ -116,6 +117,7 @@
 		"scripts/analyze-pi-lens-logs.mjs",
 		"scripts/install-selftest.mjs",
 		"scripts/lib/host-provided-deps.mjs",
+		"scripts/lib/install-log.mjs",
 		"scripts/lib/is-main-module.mjs",
 		"scripts/lib/latency-log-phases.mjs",
 		"scripts/lib/scratch-home-env.mjs",
@@ -176,11 +178,11 @@
 		"husky": "^9.1.7",
 		"jscpd": "5.4.3",
 		"json5": "^2.2.3",
-		"knip": "6.51.1",
-		"marked": "18.4.0",
-		"oxc-parser": "0.161.0",
-		"oxfmt": "0.81.0",
-		"oxlint": "1.96.0",
+		"knip": "6.55.0",
+		"marked": "18.4.1",
+		"oxc-parser": "0.162.0",
+		"oxfmt": "0.82.0",
+		"oxlint": "1.97.0",
 		"oxlint-tsgolint": "7.0.2009",
 		"publint": "0.3.25",
 		"semver": "^7.8.0",
@@ -192,7 +194,8 @@
 	"pi": {
 		"changelogPath": "CHANGELOG-USER.md",
 		"extensions": [
-			"./dist/index.js"
+			"./dist/index.js",
+			"./extension-build-guard.mjs"
 		],
 		"skills": [
 			"./skills"
@@ -204,6 +207,11 @@
 		"fsevents@2.3.3": false,
 		"protobufjs@7.6.6": true
 	},
+	"trustedDependencies": [
+		"@ast-grep/cli",
+		"esbuild",
+		"protobufjs"
+	],
 	"overrides": {
 		"@stryker-mutator/core": {
 			"minimatch": "$minimatch"

@@ -42,6 +42,7 @@ import { resetIgnoredConfigWarnCache } from "../../../clients/config-warn.js";
 import { wireUserNotifier } from "../../../clients/user-notify.js";
 import { removeTempDirSync } from "../test-utils.js";
 import { useConfigPath } from "../../support/global-config.js";
+import { asRunner } from "../../support/runner-double.js";
 const setConfigPath = useConfigPath();
 
 interface Counters {
@@ -57,7 +58,7 @@ function countingRunner(
 	const counters: Counters = { whenCalls: 0, runCalls: 0 };
 	return {
 		counters,
-		runner: {
+		runner: asRunner({
 			id,
 			appliesTo: ["jsts"],
 			priority: 10,
@@ -69,7 +70,7 @@ function countingRunner(
 				counters.runCalls += 1;
 				return result;
 			},
-		},
+		}),
 	};
 }
 

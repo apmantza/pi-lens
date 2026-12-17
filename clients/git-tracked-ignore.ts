@@ -32,7 +32,7 @@
  * the two — they solve different problems (#703 review).
  */
 
-import * as path from "node:path";
+import { isAbsolute, join } from "node:path";
 import { isExcludedDirName } from "./file-utils.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { normalizeEphemeralMapKey, normalizeMapKey } from "./path-utils.js";
@@ -58,6 +58,28 @@ function recordTruncatedLsFiles(
 // unavailable with one bounded ledger record per site.
 const MAX_LS_FILES_OUTPUT_BYTES = 16 * 1024 * 1024;
 
+function parseGitFileIds(
+	stdout: string,
+	fileId: (relative: string) => string,
+): Set<string> {
+	const ids = new Set<string>();
+	let previousDir = "";
+	let excluded = false;
+	for (const line of stdout.split("\n")) {
+		const rel = line.trim();
+		if (!rel) continue;
+		// Git groups siblings. Reuse only the last parent's decision, never a file id.
+		const slash = rel.lastIndexOf("/");
+		const dir = slash < 0 ? "" : rel.slice(0, slash);
+		if (dir !== previousDir) {
+			previousDir = dir;
+			excluded = dir.split("/").some((segment) => isExcludedDirName(segment));
+		}
+		if (!excluded) ids.add(fileId(rel));
+	}
+	return ids;
+}
+
 /**
  * Parses `git ls-files --others --ignored --exclude-standard` output
  * (repo-relative paths, one per line) into normalized map-key file ids.
@@ -68,21 +90,7 @@ export function parseUntrackedIgnoredOutput(
 	stdout: string,
 	cwd: string,
 ): Set<string> {
-	const ids = new Set<string>();
-	for (const line of stdout.split(/\r?\n/)) {
-		const rel = line.trim();
-		if (!rel) continue;
-		// Paths inside shared-excluded dirs (node_modules, dist, .git, …) can
-		// never be review-graph/map nodes — the graph walk itself routes
-		// exclusion through `isExcludedDirName` — so skip them BEFORE paying for
-		// `normalizeMapKey` (realpath-backed, per-call filesystem cost): on
-		// pi-lens itself this prunes a 66k-line ignored list (node_modules) down
-		// to ~1.6k paths that actually need normalizing.
-		const dirSegments = rel.split("/").slice(0, -1);
-		if (dirSegments.some((segment) => isExcludedDirName(segment))) continue;
-		ids.add(normalizeMapKey(path.join(cwd, rel)));
-	}
-	return ids;
+	return parseGitFileIds(stdout, (rel) => normalizeMapKey(join(cwd, rel)));
 }
 
 async function fetchUntrackedIgnoredIds(
@@ -174,16 +182,13 @@ export function parseTrackedFilesOutput(
 	stdout: string,
 	cwd: string,
 ): Set<string> {
-	const ids = new Set<string>();
 	const base = normalizeMapKey(cwd);
-	for (const line of stdout.split(/\r?\n/)) {
-		const rel = line.trim();
-		if (!rel) continue;
-		const dirSegments = rel.split("/").slice(0, -1);
-		if (dirSegments.some((segment) => isExcludedDirName(segment))) continue;
-		ids.add(normalizeEphemeralMapKey(path.join(base, rel)));
-	}
-	return ids;
+	// Ordinary Git paths are already normalized. Let Node join unusual spellings.
+	const prefix = isAbsolute(base) ? join(base, "./") : "";
+	return parseGitFileIds(stdout, (rel) => {
+		const simple = prefix && !/(^|\/)[./]|\\/.test(rel);
+		return normalizeEphemeralMapKey(simple ? prefix + rel : join(base, rel));
+	});
 }
 
 async function fetchTrackedFiles(

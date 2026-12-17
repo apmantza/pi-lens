@@ -4,19 +4,27 @@ import { pathsEqual } from "../../path-utils.js";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
 import { recordDegradationOnce } from "../../degradation-ledger.js";
+import { HOOK_WALL_BUDGET_MS } from "../../hook-budgets.js";
 import { PRIORITY } from "../priorities.js";
 import type {
 	Diagnostic,
 	DispatchContext,
+	NonEmptyDiagnostics,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { findingsResult } from "../types.js";
+import { findingsResult, hasEntries } from "../types.js";
 import {
 	createAvailabilityChecker,
 	resolveAdoptedRootCommand,
 } from "./utils/runner-helpers.js";
-import { parseToolRun, skipUnlessToolRan } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+	readReport,
+	skipUnlessToolRan,
+} from "./utils/tool-failure.js";
 
 // fish_indent ships with fish — not separately installable, no managed fallback
 const fishIndent = createAvailabilityChecker("fish_indent");
@@ -90,12 +98,19 @@ const fishIndentRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "fish-indent");
+		// #6130 R3: ONE wall deadline for the serial fish_indent-then-fish
+		// search, drawn once and passed down (the dart-analyze seam): each
+		// checker's first-use budget otherwise restarts per candidate, and a
+		// late-succeeding fish_indent plus a hanging fish ran past the 10 s
+		// tool_result_edit wall before either verdict could render.
+		const availabilityDeadlineAt =
+			Date.now() + HOOK_WALL_BUDGET_MS.tool_result_edit;
 		const cmd =
 			ctx.analysisRootMode === "adopted"
 				? resolveAdoptedRootCommand("fish_indent", ctx, cwd)
-				: (await fishIndent.isAvailableAsync(cwd))
+				: (await fishIndent.isAvailableAsync(cwd, availabilityDeadlineAt))
 					? fishIndent.getCommand(cwd)
 					: null;
 		if (!cmd) return toolAbsentSkip(cwd, { checker: fishIndent });
@@ -108,7 +123,7 @@ const fishIndentRunner: RunnerDefinition = {
 		const fishCmd =
 			ctx.analysisRootMode === "adopted"
 				? resolveAdoptedRootCommand("fish", ctx, cwd)
-				: (await fish.isAvailableAsync(cwd))
+				: (await fish.isAvailableAsync(cwd, availabilityDeadlineAt))
 					? fish.getCommand(cwd)
 					: null;
 		if (fishCmd) {
@@ -124,9 +139,9 @@ const fishIndentRunner: RunnerDefinition = {
 					output: syntax.stderr ?? "",
 					exitCodes: FISH_SYNTAX_EXIT_CODES,
 				},
-				(output) => parseSyntaxErrors(output, ctx.filePath, cwd),
+				(output) => entriesOnly(parseSyntaxErrors(output, ctx.filePath, cwd)),
 			);
-			if (parsed.diagnostics.length > 0) {
+			if (hasEntries(parsed.diagnostics)) {
 				return findingsResult(parsed.diagnostics, BLOCKING_VERDICT);
 			}
 		} else {
@@ -144,8 +159,22 @@ const fishIndentRunner: RunnerDefinition = {
 			cwd,
 		});
 
+		// `--check` prints nothing on a formatted file, so an exit 0 that printed
+		// something is no fish_indent answer (#5258): `finishParsedRun` withholds
+		// the clean verdict from it.
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			const read = readReport(
+				(result.stdout ?? "") + (result.stderr ?? ""),
+				() => null,
+				{ silentWhenClean: true },
+			);
+			return finishParsedRun({
+				tool: "fish_indent",
+				ctx,
+				result,
+				diagnostics: [],
+				report: read.report,
+			});
 		}
 
 		// A fish_indent that was killed or timed out reported no exit status and
@@ -175,7 +204,7 @@ const fishIndentRunner: RunnerDefinition = {
 			// if present.
 			const lineMatch = stderrLine.match(/\(line\s+(\d+)\)/);
 			const line = lineMatch ? Number(lineMatch[1]) : 1;
-			const diagnostics: Diagnostic[] = [
+			const diagnostics: NonEmptyDiagnostics = [
 				{
 					id: `fish-indent-parse-${ctx.filePath}`,
 					message: `fish_indent: ${stderrLine.trim()}`,
@@ -192,7 +221,7 @@ const fishIndentRunner: RunnerDefinition = {
 		}
 
 		// Clean stderr — file just needs formatting
-		const diagnostics: Diagnostic[] = [
+		const diagnostics: NonEmptyDiagnostics = [
 			{
 				id: `fish-indent-format-${ctx.filePath}`,
 				message: "Fish script is not formatted — run `fish_indent -w` to fix",
@@ -208,7 +237,10 @@ const fishIndentRunner: RunnerDefinition = {
 				fixKind: "manual",
 			},
 		];
-		return { status: "succeeded", diagnostics, semantic: "warning" };
+		return findingsResult(diagnostics, {
+			status: "succeeded",
+			semantic: "warning",
+		});
 	},
 };
 

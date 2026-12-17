@@ -63,7 +63,7 @@ import {
 	type ProcessTableOptions,
 	readProcessStart,
 } from "./process-snapshot.js";
-import { withDeadline } from "./deadline-utils.js";
+import { bounded, withDeadline } from "./deadline-utils.js";
 import { queueRegistryMutation } from "./instance-registry-tail.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import {
@@ -208,8 +208,21 @@ function registryPath(): string {
  * function, not a module constant: the reaper import is a cycle, usable only
  * inside function bodies (see the import's comment).
  */
-function startReadOptions(): ProcessTableOptions {
-	return {
+function processStartForRegistry(
+	childPid?: number,
+): Promise<string | undefined> {
+	// #6081: queued mutations may start after quit, with a cold OS identity
+	// cache. Keep conservative matching; never spawn an identity probe then.
+	if (exitRemovalState().quitDeadline !== undefined)
+		return Promise.resolve(
+			childPid === undefined ? ownProcessStartIfKnown() : undefined,
+		);
+	// #6132 F1: the options carry the process-snapshot owner's own type, not a
+	// local `node:child_process` binding: a type-only child_process import in
+	// this file joins the spawn census population (the census regex reads the
+	// clause across the preceding `import * as`), and this module spawns
+	// nothing itself.
+	const options: ProcessTableOptions = {
 		timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
 		onTimeout: (child) =>
 			terminateScannerChild(child, {
@@ -217,6 +230,9 @@ function startReadOptions(): ProcessTableOptions {
 				timeoutMs: BACKSTOP_SCAN_TIMEOUT_MS,
 			}),
 	};
+	return childPid === undefined
+		? ownProcessStart(options)
+		: readProcessStart(childPid, options);
 }
 
 /**
@@ -402,14 +418,19 @@ async function writeRegistryWithRetry(
 	});
 }
 
-function writeRegistrySync(file: RegistryFile, target = registryPath()): void {
-	const dir = path.dirname(target);
+/** False when the write was lost; the exit removal records it (#6081 r3). */
+function writeRegistrySync(
+	file: RegistryFile,
+	target = registryPath(),
+): boolean {
 	try {
-		fs.mkdirSync(dir, { recursive: true });
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		writeFileAtomic(target, JSON.stringify(file), { bestEffort: false });
+		return true;
 	} catch {
-		return;
+		// none: the caller owns the answer; a lost exit removal is recorded.
+		return false;
 	}
-	writeFileAtomic(target, JSON.stringify(file));
 }
 
 // --- Mutations (all read-modify-write whole file) ---
@@ -565,11 +586,12 @@ async function registerInstanceNow(
 	// it (still queued) and must not become the heartbeat's repair root.
 	if (!registrationIsCurrent(generation, normalizedRoot)) return;
 	rememberRegistrationRoot(projectRoot);
+	exitRemovalState().quitDeadline = undefined;
 	armExitRemoval();
 	const pid = process.pid;
 	const now = new Date().toISOString();
 	const identity = isSubagentSession() ? getSubagentIdentity() : undefined;
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	const subagent = identity
 		? {
 				marker: identity.marker,
@@ -691,7 +713,7 @@ async function registerInstanceRootNow(
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return;
 	const normalizedRoot = normalizeFilePath(projectRoot);
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	await withInstanceRegistryLock(registryPath(), async () => {
 		const file = await readRegistryAsync();
 		const idx = file.instances.findIndex((entry) =>
@@ -769,7 +791,7 @@ export async function updateHeartbeat(
 async function updateHeartbeatNow(patch: HeartbeatPatch): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return;
 	const pid = process.pid;
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	let missing = false;
 	await withInstanceRegistryLock(registryPath(), async () => {
 		const file = await readRegistryAsync();
@@ -784,6 +806,10 @@ async function updateHeartbeatNow(patch: HeartbeatPatch): Promise<void> {
 			missing = true;
 			return;
 		}
+		// #6081 r3: a heartbeat refreshes liveness, which a quitting host no
+		// longer has. One whose read straddled the quit start rewrote the
+		// file just before the quit removal, inside the same budget.
+		if (exitRemovalState().quitDeadline !== undefined) return;
 		const now = new Date().toISOString();
 		const current = file.instances[idx];
 		const lspChildren = patch.childUsage
@@ -986,9 +1012,9 @@ async function recordLspChildNow(
 	const pid = process.pid;
 	const now = new Date().toISOString();
 	const [selfStart, childStart] = await Promise.all([
-		ownProcessStart(startReadOptions()),
+		processStartForRegistry(),
 		entry.processStart === undefined
-			? readProcessStart(entry.pid, startReadOptions())
+			? processStartForRegistry(entry.pid)
 			: Promise.resolve(entry.processStart),
 	]);
 	const childEntry: LspChildEntry = {
@@ -1099,6 +1125,14 @@ export function removeLspChild(
 	pid: number,
 	expectedMarker?: string,
 ): Promise<void> {
+	if (exitRemovalState().quitDeadline !== undefined) {
+		incrementDegradationCount({
+			kind: "instance-registry-child-removal-deferred",
+			subject: String(process.pid),
+			reason: "quit retains child evidence until whole-host exit removal",
+		});
+		return Promise.resolve();
+	}
 	return queueRegistryMutation(() => removeLspChildNow(pid, expectedMarker));
 }
 
@@ -1107,7 +1141,7 @@ async function removeLspChildNow(
 	expectedMarker?: string,
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled() || !registryFileExists()) return;
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	await withInstanceRegistryLock(registryPath(), async () => {
 		const file = await readRegistryAsync();
 		const idx = file.instances.findIndex((inst) => isOwnEntry(inst, selfStart));
@@ -1137,17 +1171,23 @@ async function removeLspChildNow(
  *
  * `processExiting` (#5699): the host quits next. While it still holds LSP
  * children the entry stays, because it is the only record of them a later
- * session's reaper can read: their kill comes after this call, and the exit
- * hook ({@link armExitRemoval}) removes the entry once every kill is
- * confirmed. A host killed in between leaves the entry for the next sweep.
+ * session's reaper can read. The final quit slot removes it when no child
+ * remains held; otherwise the exit hook ({@link armExitRemoval}) removes it
+ * once every kill is confirmed. A host killed in between leaves recovery
+ * evidence for the next sweep.
  */
 export function deregisterInstance(
-	options: { processExiting?: boolean } = {},
+	options: { processExiting?: boolean; deadlineAt?: number } = {},
 ): void {
 	rememberRegistrationRoot(undefined);
 	registrationGeneration().bump();
 	if (!isInstanceRegistryEnabled()) return;
-	if (options.processExiting && holdsChildren()) return;
+	// #6081: quit joins the tail instead of blocking its own writer. Keep
+	// child evidence until the synchronous exit kill confirms the whole host.
+	if (options.processExiting) {
+		exitRemovalState().quitDeadline = options.deadlineAt;
+		return;
+	}
 	const selfStart = ownProcessStartIfKnown();
 	const removed = withInstanceRegistryLockSync(registryPath(), () => {
 		const next = withoutOwnEntry(readRegistrySync(), selfStart);
@@ -1171,7 +1211,16 @@ export function deregisterInstance(
 
 const EXIT_REMOVAL_FAMILY = "instance-registry.exit-removal";
 /** Bump when the cell's shape changes. */
-const EXIT_REMOVAL_VERSION = 1;
+const EXIT_REMOVAL_VERSION = 2; // quit deadline (#6081); no old-build migration
+
+// Older callbacks retain their targets and behavior; no migration (#6081).
+function exitRemovalState() {
+	return getProcessSingleton(EXIT_REMOVAL_FAMILY, EXIT_REMOVAL_VERSION, () => ({
+		target: undefined as string | undefined,
+		armed: false,
+		quitDeadline: undefined as number | undefined,
+	}));
+}
 
 /**
  * Remove this process's entry when the process exits (#5699), after its held
@@ -1193,27 +1242,62 @@ const EXIT_REMOVAL_VERSION = 1;
  * process ended without shutdown. The children still end first.
  */
 function armExitRemoval(): void {
-	const state = getProcessSingleton(
-		EXIT_REMOVAL_FAMILY,
-		EXIT_REMOVAL_VERSION,
-		() => ({ target: undefined as string | undefined, armed: false }),
-	);
+	const state = exitRemovalState();
 	state.target = registryPath();
 	if (state.armed) return;
 	state.armed = true;
-	process.once("exit", (code) => {
-		if (state.target) removeOwnEntryAtExit(state.target, code);
+	// Run before the sink exit flusher so a deferred removal is durable.
+	process.prependOnceListener("exit", (code) => {
+		if (state.target)
+			removeOwnEntryAtExit(state.target, code, state.quitDeadline, true);
 	});
 }
 
-function removeOwnEntryAtExit(target: string, code: number): void {
+/**
+ * #6081 r3: an expired quit deadline does not keep the row. The lock still
+ * makes one attempt, and the exit listener runs under this process's own
+ * fresh async hold on `target` (recorded as an own hold); under any other
+ * hold it acquires as usual (r5). A peer holding the lock (its lock-timeout
+ * record), an unproven identity or a refused write keeps it, each with its
+ * record. A rename the holder already queued in the libuv pool
+ * can still land after this removal (#6081 r4 F1, accepted).
+ */
+function removeOwnEntryAtExit(
+	target: string,
+	code: number,
+	deadlineAt?: number,
+	processExiting = false,
+): void {
 	if (!endHeldChildren() || code !== 0 || !fs.existsSync(target)) return;
 	const selfStart = ownProcessStartIfKnown();
-	withInstanceRegistryLockSync(target, () => {
-		const next = withoutOwnEntry(readRegistrySync(target), selfStart);
-		if (next) writeRegistrySync(next, target);
-		return true;
-	});
+	withInstanceRegistryLockSync(
+		target,
+		() => {
+			const file = readRegistrySync(target);
+			const next = withoutOwnEntry(file, selfStart);
+			if (next) {
+				if (!writeRegistrySync(next, target))
+					recordDegradationOnce({
+						kind: "instance-registry-quit-removal-deferred",
+						subject: String(process.pid),
+						reason:
+							"the registry write that removes the host row failed; retained it",
+						metadata: { cause: "write" },
+					});
+			} else if (file.instances.some((entry) => entry.pid === process.pid)) {
+				recordDegradationOnce({
+					kind: "instance-registry-quit-removal-deferred",
+					subject: String(process.pid),
+					reason:
+						"cached identity could not prove row ownership; retained recovery evidence",
+					metadata: { cause: "identity" },
+				});
+			}
+			return true;
+		},
+		deadlineAt,
+		processExiting,
+	);
 }
 
 /** Four lock waits (`LOCK_WAIT_MS`, 500 ms) of queued registry writes. */
@@ -1223,8 +1307,9 @@ const EXIT_SETTLE_MS = 2_000;
  * Join this process's queued registry writes before an explicit
  * `process.exit` (#5745 r4). The exit removal above is synchronous and does
  * not run while this process's own queued write holds the lock, so a worker
- * that exits mid-write leaves its entry behind. A no-op queued on the tail
- * lands after every write queued before it.
+ * that exits mid-write leaves its entry behind. The final slot lands after
+ * every write queued before it; on quit it removes the row when no child
+ * remains held, within the same deadline.
  *
  * A spawned command's row work is joined first (#5831): its removal is
  * chained after its row write, off the tail, so a write that landed late
@@ -1236,17 +1321,31 @@ const EXIT_SETTLE_MS = 2_000;
  * per process (r5 F5): the entry may outlive the process.
  */
 export async function settleRegistryWritesBeforeExit(): Promise<boolean> {
-	const settled = await withDeadline(
-		settleOwnedChildRows()
-			.then(() => queueRegistryMutation(async () => {}))
-			.then(() => true),
-		{ ms: EXIT_SETTLE_MS, onTimeout: "undefined" },
-	);
+	const deadlineAt = exitRemovalState().quitDeadline;
+	const work = settleOwnedChildRows()
+		.then(() =>
+			queueRegistryMutation(async () => {
+				// #6081: preserve the handler-return contract when no child is
+				// held. A held child keeps its recovery row until physical exit.
+				if (deadlineAt !== undefined && !holdsChildren())
+					removeOwnEntryAtExit(registryPath(), 0, deadlineAt);
+			}),
+		)
+		.then(() => true);
+	const settled =
+		deadlineAt === undefined
+			? await withDeadline(work, { ms: EXIT_SETTLE_MS, onTimeout: "undefined" })
+			: await bounded(work, {
+					ms: deadlineAt - Date.now(),
+					signal: undefined,
+					hook: "session_shutdown",
+					label: "instance-registry",
+				});
 	if (settled === true) return true;
 	recordDegradationOnce({
 		kind: "instance-registry-exit-settle-timeout",
 		subject: String(process.pid),
-		reason: `queued registry writes still pending after ${EXIT_SETTLE_MS}ms; this process's entry may outlive it`,
+		reason: `queued registry writes still pending at the exit deadline; this process's entry may outlive it`,
 	});
 	return false;
 }
@@ -1257,7 +1356,7 @@ export async function settleRegistryWritesBeforeExit(): Promise<boolean> {
  * and an ordinary async wait still cannot make it drop.
  */
 async function deregisterInstanceAfterHolder(): Promise<void> {
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	await withInstanceRegistryLock(
 		registryPath(),
 		async () => {
@@ -1453,7 +1552,7 @@ async function deregisterInstanceRootNow(
 ): Promise<void> {
 	if (!isInstanceRegistryEnabled()) return;
 	const normalizedRoot = normalizeFilePath(projectRoot);
-	const selfStart = await ownProcessStart(startReadOptions());
+	const selfStart = await processStartForRegistry();
 	await withInstanceRegistryLock(
 		registryPath(),
 		async () => {

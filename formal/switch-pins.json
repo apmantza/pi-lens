@@ -2246,7 +2246,24 @@
 						"ClearIntent"
 					]
 				}
-			]
+			],
+			"pins": {
+				"SharedDeadline": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-quit.test.ts",
+					"title": "does not start a fresh lock budget after the quit join (#6081)"
+				},
+				"DeferChildRemoval": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-session-replacement.test.ts",
+					"title": "keeps child evidence without a late registry write after quit (#6081)"
+				},
+				"ExitRemovesLate": {
+					"value": "TRUE",
+					"test": "tests/clients/instance-registry-quit.test.ts",
+					"title": "removes the row at exit while its own heartbeat holds the registry lock (#6081)"
+				}
+			}
 		},
 		"session-straddle": {
 			"notCodeChoice": [

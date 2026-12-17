@@ -52,11 +52,18 @@ const EXPECTED_PERMISSIONS: Record<
 			// #4291: the diff classifier reads the PR's file list.
 			scope: { contents: "read", "pull-requests": "read" },
 			smoke: { contents: "read" },
-			"npm-strict": { contents: "read" },
+			// #6193: calls install-cells.yml, whose jobs read contents only.
+			"install-cells": { contents: "read" },
 			"pi-load": { contents: "read" },
 			"lsp-handshake": { contents: "read" },
 			"mise-repro": { contents: "read" },
 			"host-range-smoke": { contents: "read", actions: "read" },
+		},
+	},
+	".github/workflows/strict-install.yml": {
+		workflow: {},
+		jobs: {
+			"strict-install-cold-cache": { contents: "read" },
 			"host-latest-smoke": { contents: "read" },
 			// #4077: the tracking issue is written by its own guarded job.
 			"host-latest-notify": { contents: "read", issues: "write" },

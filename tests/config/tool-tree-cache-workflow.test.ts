@@ -117,21 +117,105 @@ describe("tool-tree cache composite action (#4358)", () => {
 			expect(saveAt).toBeGreaterThan(lastInstall);
 		});
 
-		// Recurrence: review r1 F2. The key is first-wins for the week. Run
-		// 38586046285 went red at the LSP handshake layer, nine later layers were
-		// skipped, and the save still ran: that partial tree was then restored all
-		// week and re-downloaded the missing tools nightly. The save must wait for
-		// the LAST install-bearing step to have run (red or green), and still skip a
-		// cancel and an exact hit.
-		it("saves only once the last install step ran, not after a cancel or an exact hit", () => {
+		// Recurrence: review r1 F2 (#4358) and #6164 F1. The key is first-wins
+		// for the week. Run 38586046285 went red at the LSP handshake layer, nine
+		// later layers were skipped, and the save still ran: that partial tree
+		// was then restored all week. Later, adding `if: ${{ !cancelled() }}` to
+		// the final `--install` step (`lsp_budgets`) made
+		// `steps.lsp_budgets.outcome != 'skipped'` always true unless cancelled,
+		// re-opening the cache-poisoning path whenever an earlier `--install`
+		// step failed. For `tool-smoke.yml`, the save gate must require
+		// `outcome == 'success'` for EVERY `--install` step, admitting only the
+		// known-good state and refusing any failed, skipped, or unknown outcome.
+		it("saves only once the install steps ran cleanly, not after a cancel or an exact hit", () => {
 			const save = jobSteps[saveAt];
 			const restore = jobSteps[restoreAt];
 			const last = jobSteps[lastInstall];
 			expect(restore.id).toBeTruthy();
 			expect(last.id).toBeTruthy();
-			expect(save.if).toBe(
-				`\${{ !cancelled() && steps.${restore.id}.outputs.cache-hit != 'true' && steps.${last.id}.outcome != 'skipped' }}`,
-			);
+			if (file === ".github/workflows/tool-smoke.yml") {
+				const installSteps = jobSteps.filter(isInstall);
+				const installIds = installSteps.map((step) => {
+					expect(step.id, step.name).toBeTruthy();
+					return step.id as string;
+				});
+				const expected = [
+					"!cancelled()",
+					`steps.${restore.id}.outputs.cache-hit != 'true'`,
+					...installIds.map((id) => `steps.${id}.outcome == 'success'`),
+				].join(" && ");
+				expect(save.if).toBe(`\${{ ${expected} }}`);
+
+				// Evaluate the real workflow `if:` string across scenarios (same
+				// pattern as tests/config/release-publish-gate.test.ts).
+				const evaluateSaveIf = (
+					condition: string,
+					scenario: {
+						cancelled: boolean;
+						cacheHit: string;
+						outcomes: Record<string, string>;
+					},
+				): boolean => {
+					let expr = condition
+						.replace(/^\s*\$\{\{/, "")
+						.replace(/\}\}\s*$/, "")
+						.replaceAll("!cancelled()", String(!scenario.cancelled))
+						.replaceAll(
+							`steps.${restore.id}.outputs.cache-hit`,
+							JSON.stringify(scenario.cacheHit),
+						);
+					const sortedIds = [...installIds].sort((a, b) => b.length - a.length);
+					for (const id of sortedIds) {
+						expr = expr.replaceAll(
+							`steps.${id}.outcome`,
+							JSON.stringify(scenario.outcomes[id] ?? ""),
+						);
+					}
+					// biome-ignore lint/suspicious/noFunction: test-only evaluation of the workflow's own condition shape; every reference above is replaced with a literal
+					return new Function(`return (${expr})`)() === true;
+				};
+
+				const allSuccess = Object.fromEntries(
+					installIds.map((id) => [id, "success"]),
+				);
+				expect(
+					evaluateSaveIf(save.if as string, {
+						cancelled: false,
+						cacheHit: "false",
+						outcomes: allSuccess,
+					}),
+				).toBe(true);
+				expect(
+					evaluateSaveIf(save.if as string, {
+						cancelled: true,
+						cacheHit: "false",
+						outcomes: allSuccess,
+					}),
+				).toBe(false);
+				expect(
+					evaluateSaveIf(save.if as string, {
+						cancelled: false,
+						cacheHit: "true",
+						outcomes: allSuccess,
+					}),
+				).toBe(false);
+				for (const badId of installIds) {
+					for (const badOutcome of ["failure", "skipped", "cancelled", ""]) {
+						expect(
+							evaluateSaveIf(save.if as string, {
+								cancelled: false,
+								cacheHit: "false",
+								outcomes: { ...allSuccess, [badId]: badOutcome },
+							}),
+							`${badId}=${badOutcome}`,
+						).toBe(false);
+					}
+				}
+			} else {
+				expect(save.if).toBe(
+					`\${{ !cancelled() && steps.${restore.id}.outputs.cache-hit != 'true' && steps.${last.id}.outcome != 'skipped' }}`,
+				);
+			}
 		});
 
 		// Recurrence: parser-smoke installs the tier-1 subset; a key shared with

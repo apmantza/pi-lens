@@ -181,7 +181,7 @@ describe("classifyChangedFiles: the deep install smoke (#4291)", () => {
 	});
 });
 
-// #4363: `hotpath` decides whether hot-path-latency.yml times anything on a
+// #4363: `hotpath` decides whether ci.yml times anything on a
 // pull request. The lane becomes a required check, and a required check that
 // a path filter skips stays "Expected" forever, so the workflow always starts
 // and reads this verdict instead. Recurrence it keeps out: a docs-only PR
@@ -221,7 +221,6 @@ describe("classifyChangedFiles: the hot-path latency lane (#4363)", () => {
 		["clients"],
 		["clients-extra/a.ts"],
 		["clients/../docs/a.md"],
-		[".github/workflows/ci.yml"],
 	])("stays off for %s", (file) => {
 		expect(hotpath([file])).toBe(false);
 	});
@@ -273,7 +272,11 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 		const root = path.resolve(import.meta.dirname, "../..");
 		const pkg = JSON.parse(
 			fs.readFileSync(path.join(root, "package.json"), "utf8"),
-		) as { scripts: Record<string, string>; files: string[] };
+		) as {
+			scripts: Record<string, string>;
+			files: string[];
+			pi: { extensions: string[] };
+		};
 
 		const lifecycle = (name: string, seen = new Set<string>()): string[] => {
 			const command = pkg.scripts[name];
@@ -314,6 +317,12 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 				"package-lock.json",
 				...named,
 				...pkg.files.filter((entry) => /^scripts\/[^*]+\.m?js$/.test(entry)),
+				// A committed manifest entry (not the built `dist/` one) runs on every
+				// install: the #6210 guard sat in no list while its log writer did not
+				// either, so an edit to it alone ran no install cell.
+				...pkg.pi.extensions
+					.filter((entry) => !entry.startsWith("./dist/"))
+					.map((entry) => entry.replace(/^\.\//, "")),
 			]);
 			// Close over imports and tsconfig links until nothing new appears.
 			for (const file of roster) {
@@ -342,6 +351,9 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 				// Dropping either arm leaves the roster test green without these.
 				"scripts/analyze-pi-lens-logs.mjs",
 				"scripts/lib/process-scan.mjs",
+				// The `pi.extensions` arm, and the guard's dynamic import of the log.
+				"extension-build-guard.mjs",
+				"scripts/lib/install-log.mjs",
 			])
 				expect(roster.has(file), file).toBe(true);
 			expect(roster.size).toBeGreaterThan(15);
@@ -382,7 +394,7 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 		["binx/a.mjs"],
 		["clients/../docs/a.md"],
 		[".github/workflows/lint.yml"],
-		[".github/workflows/hot-path-latency.yml"],
+		[".github/workflows/tool-smoke.yml"],
 	])("stays off for %s", (file) => {
 		expect(install([file])).toBe(false);
 	});
@@ -626,6 +638,8 @@ const TRUST_SEAM_EXEMPT: Record<string, string> = {
 		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
 	"scripts/lib/lsp-fixture-workspace.mjs":
 		"fixture host adopting trust for its own process; its callers are pinned by tests/config/lsp-script-trust-census.test.ts",
+	"scripts/bench-discovery.mjs":
+		"benchmark host adopting trust for its own process through scripts/lib/lsp-fixture-workspace.mjs; never shipped and pi trust is not consulted",
 };
 
 describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {
@@ -864,7 +878,7 @@ describe("run (the CLI the changes job calls)", () => {
 	// Recurrence: master losing the full suite when a non-PR event was read as
 	// docs-only. Only a pull_request is ever classified; every other event runs
 	// everything and never reads the API.
-	it.each(["push", "merge_group", "workflow_dispatch", "schedule"])(
+	it.each(["push", "workflow_dispatch", "schedule"])(
 		"runs everything for a %s event without reading the API",
 		(event) => {
 			withOutput((files) => {
@@ -1045,17 +1059,17 @@ describe("run on a push (#3878)", () => {
 	// Recurrence: master model-checked on every push (63% of 13,800 TLC runner
 	// minutes in the 2026-12-10 audit). A push that moves no model must not.
 	it.each([
-		["a source file", ["clients/index.ts"]],
-		["a docs file", ["docs/ci.md"]],
-		["a test file", ["tests/a.test.ts", ".changelog/1-x.md"]],
-	])("leaves TLC to the nightly for a push of %s", (_label, files) => {
+		["a source file", ["clients/index.ts"], "true"],
+		["a docs file", ["docs/ci.md"], "false"],
+		["a test file", ["tests/a.test.ts", ".changelog/1-x.md"], "false"],
+	])("leaves TLC to the nightly for a push of %s", (_label, files, hotpath) => {
 		const seen: string[][] = [];
 		const { out, line } = push(pushArgs, (before, after) => {
 			seen.push([before, after]);
 			return files;
 		});
 		expect(seen).toEqual([[BEFORE, AFTER]]);
-		expect(out).toEqual({ ...FULL, formal: "false" });
+		expect(out).toEqual({ ...FULL, formal: "false", hotpath });
 		expect(line).toContain("waits for the nightly");
 	});
 
@@ -1066,10 +1080,13 @@ describe("run on a push (#3878)", () => {
 		["the cost table", ["scripts/tla-model-costs.json"]],
 		["ci.yml", [".github/workflows/ci.yml"]],
 	])("model-checks a push that moves %s", (_label, files) => {
-		expect(push(pushArgs, () => files).out).toEqual({
+		const { out, line } = push(pushArgs, () => files);
+		expect(out).toEqual({
 			...FULL,
 			formal: "true",
+			hotpath: ["a model", "ci.yml"].includes(_label) ? "true" : "false",
 		});
+		expect(line).toContain("push: TLA+ runs");
 	});
 
 	// Recurrence: the failure direction of every classifier is the full suite
@@ -1113,9 +1130,8 @@ describe("run on a push (#3878)", () => {
 		expect(out).toEqual({ ...FULL, formal: "true" });
 	});
 
-	// Recurrence: only a push narrows. A merge-queue run and a dispatch keep
-	// formal=true, and a docs-only list never turns them off.
-	it.each(["merge_group", "workflow_dispatch"])(
+	// Only a push narrows. Dispatch and schedule still run the full suite.
+	it.each(["schedule", "workflow_dispatch"])(
 		"keeps formal=true for a %s event that carries a range",
 		(event) => {
 			const args = ["--event", event, ...pushArgs.slice(2)];

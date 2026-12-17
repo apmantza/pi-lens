@@ -139,7 +139,7 @@ function recordBlockers(
 	options: { structured?: boolean } = {},
 ): void {
 	const bytes = fs.readFileSync(filePath);
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		filePath,
 		renderBlockers(diagnostics),
 		runtime.nextWriteIndex(),
@@ -577,7 +577,7 @@ describe("turn-end unresolved inline blockers honor dispositions (#3246)", () =>
 				kept: 0,
 				dispositionSuppressed: 1,
 			});
-			const snapshot = runtime.getInlineBlockersSnapshot();
+			const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]?.staleReason).toBe("dependency-drift");
 			expect(snapshot[0]?.policySuppressed).toBe(true);

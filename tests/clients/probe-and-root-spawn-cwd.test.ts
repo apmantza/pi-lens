@@ -103,6 +103,14 @@ beforeEach(() => {
 			cwd: options?.cwd,
 			hasCwdKey: options !== undefined && "cwd" in options,
 		});
+		// cargo prints its JSON stream on a clean build (fixture rust-clippy/real,
+		// clean run); empty output is no cargo report (#6205 F11).
+		if (args?.[1] === "--message-format=json")
+			return {
+				stdout: '{"reason":"build-finished","success":true}\n',
+				stderr: "",
+				status: 0,
+			};
 		return { stdout: "", stderr: "", status: 0 };
 	});
 	resetDegradationLedger();

@@ -10,6 +10,7 @@ import type {
 	RunnerDefinition,
 	RunnerResult,
 } from "../../clients/dispatch/types.js";
+import { asRunner } from "../support/runner-double.js";
 
 export interface MockRunnerConfig {
 	id: string;
@@ -22,7 +23,7 @@ export interface MockRunnerConfig {
 }
 
 export function createMockRunner(config: MockRunnerConfig): RunnerDefinition {
-	return {
+	return asRunner({
 		id: config.id,
 		appliesTo: config.appliesTo as any,
 		priority: config.priority ?? 10,
@@ -35,7 +36,7 @@ export function createMockRunner(config: MockRunnerConfig): RunnerDefinition {
 			}
 			return config.runResult;
 		},
-	};
+	});
 }
 
 // Pre-built mock runners for common scenarios

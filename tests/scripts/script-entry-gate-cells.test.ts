@@ -94,6 +94,7 @@ const CELLS: Record<string, Cell> = {
 	"extract-vitest-failures.mjs": {},
 	"gen-test-shard-weights.mjs": {},
 	"gen-tla-model-costs.mjs": {},
+	"git-install-smoke.mjs": {},
 	"guard-bash-probe.mjs": {},
 	// The PreToolUse hook reads its verdict from stdin: a `git stash` write is
 	// refused with exit 2, so a hook that never ran allows it with exit 0.
@@ -110,9 +111,18 @@ const CELLS: Record<string, Cell> = {
 	// Default argv is an unknown flag: the usage line and exit 2, no write.
 	"lint-prose-files.mjs": {},
 	"lsp-refresh-landing.mjs": {},
+	// Unknown flag: the usage line and exit 2, no report written.
+	"merge-lcov.mjs": {},
+	// Unknown flag: the usage line and exit 2, no mutation run.
+	"mutate.mjs": {},
 	"nightly-known-red.mjs": {},
+	// A clean result is its answer without a `gh` call: any other result files an
+	// issue through the real `gh` (#6239).
+	"notify-post-publish.mjs": { env: { POST_PUBLISH_RESULT: "success" } },
 	"npm-retry.mjs": { args: [] },
 	"playground-verify-rule.mjs": { args: ["--help"] },
+	// The probe flag has no value: the usage line and exit 2, no install (#6239).
+	"post-publish-check.mjs": {},
 	"pr-body-sections.mjs": {},
 	"pr-preflight.mjs": {},
 	"pr-worktree.mjs": {},

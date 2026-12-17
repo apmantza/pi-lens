@@ -155,6 +155,7 @@ import {
 	resetCascadePendingNeighbors,
 	settleCascadePendingAfterWrite,
 } from "../../clients/cascade-format.js";
+import { asRunner } from "../support/runner-double.js";
 
 function gate() {
 	let open!: () => void;
@@ -231,7 +232,7 @@ function scriptDispatch(verdicts: Record<string, "clean" | "blocker">) {
 }
 
 function inlineSummaries(runtime: RuntimeCoordinator) {
-	return runtime.getInlineBlockersSnapshot().map((r) => ({
+	return runtime.blockers.getInlineBlockersSnapshot().map((r) => ({
 		writeIndex: r.writeIndex,
 		blocker: r.summary.match(/BLOCKER-FROM-v\d/)?.[0],
 	}));
@@ -1033,26 +1034,30 @@ describe("formal/dispatch-pipeline replays", () => {
 				const entered = gate();
 				const release = gate();
 				const registry = new RunnerRegistry();
-				registry.register({
-					id: "gate-runner",
-					appliesTo: ["jsts"],
-					priority: 1,
-					run: async () => {
-						entered.open();
-						await release.p;
-						return { status: "succeeded", diagnostics: [], semantic: "none" };
-					},
-				});
-				registry.register({
-					id: "fixture-runner",
-					appliesTo: ["jsts"],
-					priority: 2,
-					run: async () => ({
-						status: "succeeded",
-						diagnostics: [],
-						semantic: "warning",
+				registry.register(
+					asRunner({
+						id: "gate-runner",
+						appliesTo: ["jsts"],
+						priority: 1,
+						run: async () => {
+							entered.open();
+							await release.p;
+							return { status: "succeeded", diagnostics: [], semantic: "none" };
+						},
 					}),
-				});
+				);
+				registry.register(
+					asRunner({
+						id: "fixture-runner",
+						appliesTo: ["jsts"],
+						priority: 2,
+						run: async () => ({
+							status: "succeeded",
+							diagnostics: [],
+							semantic: "warning",
+						}),
+					}),
+				);
 				vi.mocked(dispatchLintWithResult).mockImplementation(
 					async (fp, cwd, pi, ranges, _log, options) => {
 						const ctx = createDispatchContext(

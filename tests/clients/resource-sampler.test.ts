@@ -32,6 +32,28 @@ vi.mock("pidusage", () => ({
 	default: (...args: unknown[]) => pidusageMock(...args),
 }));
 
+type ReadProcFileFn = (path: string, encoding?: unknown) => Promise<unknown>;
+let fakeReadProcFile: ReadProcFileFn | undefined;
+vi.mock("node:fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:fs/promises")>();
+	return {
+		...actual,
+		readFile: (...args: Parameters<typeof actual.readFile>) => {
+			const [target, encoding] = args;
+			if (
+				fakeReadProcFile &&
+				typeof target === "string" &&
+				target.startsWith("/proc/")
+			) {
+				return fakeReadProcFile(target, encoding) as ReturnType<
+					typeof actual.readFile
+				>;
+			}
+			return actual.readFile(...args);
+		},
+	};
+});
+
 // Controllable fake `spawn`. Each test assigns `fakeSpawn` to shape the child's
 // behavior (emit stdout, emit an "error" event, close with a code, or throw
 // synchronously). Defaults to a child that closes immediately with empty
@@ -69,9 +91,9 @@ const {
 	walkDescendantPids,
 	startSpawnUsageSampler,
 	sampleProcessTreeCpuPercent,
-	__resetWindowsCpuHistoryForTests,
-	__windowsCpuHistorySizeForTests,
-	__windowsCpuHistoryHasForTests,
+	__resetCpuHistoryForTests,
+	__cpuHistorySizeForTests,
+	__cpuHistoryHasForTests,
 } = await import("../../clients/resource-sampler.js");
 
 /**
@@ -131,6 +153,7 @@ function requireMap<T>(result: Map<number, T> | null): Map<number, T> {
 afterEach(() => {
 	setPlatform(realPlatform);
 	fakeSpawn = () => makeFakeChild({ stdout: "" });
+	fakeReadProcFile = undefined;
 	timeoutControl.handler = undefined;
 	timeoutControl.called = false;
 	resetDegradationLedger();
@@ -216,7 +239,7 @@ describe("walkDescendantPids (pure BFS)", () => {
 describe("sampleProcesses (POSIX / pidusage path)", () => {
 	beforeEach(() => {
 		pidusageMock.mockReset();
-		setPlatform("linux");
+		setPlatform("darwin");
 	});
 
 	it("returns an empty map and never calls pidusage for an empty pid list", async () => {
@@ -296,10 +319,327 @@ describe("sampleProcesses (POSIX / pidusage path)", () => {
 	});
 });
 
+describe("sampleProcesses (Linux / procfs path)", () => {
+	const formatLinuxStat = (opts: {
+		pid: number;
+		comm?: string;
+		utime?: number | string;
+		stime?: number | string;
+		startTime?: number | string;
+		rssPages?: number | string;
+	}): string => {
+		const fields = Array.from({ length: 50 }, (_, i) => String(i));
+		fields[0] = "S";
+		fields[11] = String(opts.utime ?? 0);
+		fields[12] = String(opts.stime ?? 0);
+		fields[19] = String(opts.startTime ?? 100);
+		fields[21] = String(opts.rssPages ?? 2);
+		return `${opts.pid} (${opts.comm ?? "node"}) ${fields.join(" ")}`;
+	};
+
+	beforeEach(() => {
+		pidusageMock.mockReset();
+		setPlatform("linux");
+		__resetCpuHistoryForTests();
+		resetDegradationLedger();
+		fakeReadProcFile = async (target) => {
+			if (target === "/proc/111/stat") {
+				return formatLinuxStat({ pid: 111, rssPages: 2, startTime: 100 });
+			}
+			const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+			err.code = "ENOENT";
+			throw err;
+		};
+	});
+
+	it("reads /proc/<pid>/stat and never calls pidusage on Linux", async () => {
+		const result = requireMap(await sampleProcesses([111]));
+		expect(pidusageMock).not.toHaveBeenCalled();
+		expect(result.get(111)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
+	});
+
+	it("parses comm names containing spaces and closing parens", async () => {
+		fakeReadProcFile = async (target) => {
+			if (target === "/proc/222/stat") {
+				return formatLinuxStat({
+					pid: 222,
+					comm: "my ) weird app",
+					rssPages: 3,
+					startTime: 500,
+				});
+			}
+			const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+			err.code = "ENOENT";
+			throw err;
+		};
+		const result = requireMap(await sampleProcesses([222]));
+		expect(result.get(222)).toEqual({ rssBytes: 12_288, cpuPercent: 0 });
+	});
+
+	it("computes CPU% from utime+stime delta over elapsed wall time on the second tick", async () => {
+		vi.useFakeTimers();
+		try {
+			let utime = 10;
+			let stime = 5;
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/111/stat") {
+					return formatLinuxStat({
+						pid: 111,
+						utime,
+						stime,
+						rssPages: 4,
+						startTime: 100,
+					});
+				}
+				const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+
+			vi.setSystemTime(0);
+			const first = requireMap(await sampleProcesses([111]));
+			expect(first.get(111)).toEqual({ rssBytes: 16_384, cpuPercent: 0 });
+
+			vi.setSystemTime(1_000);
+			utime = 60; // +50 ticks = +500ms at CLK_TCK=100
+			const second = requireMap(await sampleProcesses([111]));
+			expect(second.get(111)?.cpuPercent).toBeCloseTo(50);
+			expect(second.get(111)?.rssBytes).toBe(16_384);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("reads custom AT_PAGESZ and AT_CLKTCK from /proc/self/auxv when present", async () => {
+		vi.useFakeTimers();
+		try {
+			const ptrSize = process.arch === "arm" || process.arch === "ia32" ? 4 : 8;
+			const auxv = Buffer.alloc(ptrSize * 6);
+			const writeEntry = (idx: number, key: number, val: number) => {
+				const off = idx * ptrSize * 2;
+				if (ptrSize === 8) {
+					auxv.writeBigUInt64LE(BigInt(key), off);
+					auxv.writeBigUInt64LE(BigInt(val), off + 8);
+				} else {
+					auxv.writeUInt32LE(key, off);
+					auxv.writeUInt32LE(val, off + 4);
+				}
+			};
+			writeEntry(0, 6, 16_384); // AT_PAGESZ = 16 KiB
+			writeEntry(1, 17, 250); // AT_CLKTCK = 250 Hz
+			writeEntry(2, 0, 0); // AT_NULL
+
+			let utime = 0;
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/self/auxv") return auxv;
+				if (target === "/proc/111/stat") {
+					return formatLinuxStat({
+						pid: 111,
+						utime,
+						stime: 0,
+						rssPages: 2,
+						startTime: 100,
+					});
+				}
+				const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+
+			vi.setSystemTime(0);
+			const first = requireMap(await sampleProcesses([111]));
+			expect(first.get(111)).toEqual({ rssBytes: 32_768, cpuPercent: 0 });
+
+			vi.setSystemTime(1_000);
+			utime = 125; // 125 / 250 = 500ms -> 50%
+			const second = requireMap(await sampleProcesses([111]));
+			expect(second.get(111)?.cpuPercent).toBeCloseTo(50);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("invalidates CPU history when Linux reuses a PID", async () => {
+		vi.useFakeTimers();
+		try {
+			let startTime = 100;
+			let utime = 0;
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/111/stat") {
+					return formatLinuxStat({
+						pid: 111,
+						utime,
+						rssPages: 1,
+						startTime,
+					});
+				}
+				const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+
+			vi.setSystemTime(0);
+			await sampleProcesses([111]);
+			expect(__cpuHistoryHasForTests(111, "100")).toBe(true);
+
+			vi.setSystemTime(10_000);
+			startTime = 999;
+			utime = 500;
+			const replacement = requireMap(await sampleProcesses([111]));
+			expect(replacement.get(111)?.cpuPercent).toBe(0);
+			expect(__cpuHistoryHasForTests(111, "100")).toBe(false);
+			expect(__cpuHistoryHasForTests(111, "999")).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("treats a Linux counter reset as unmeasured for that tick", async () => {
+		vi.useFakeTimers();
+		try {
+			let utime = 200;
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/111/stat") {
+					return formatLinuxStat({
+						pid: 111,
+						utime,
+						rssPages: 2,
+						startTime: 100,
+					});
+				}
+				const err = new Error(`ENOENT: ${target}`) as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+
+			vi.setSystemTime(0);
+			await sampleProcesses([111]);
+
+			vi.setSystemTime(10_000);
+			utime = 10;
+			expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	for (const [label, line] of [
+		["missing parens", "111 node S 1 2 3 4"],
+		["truncated fields", "111 (node) S 1 2 3"],
+		["non-numeric utime", formatLinuxStat({ pid: 111, utime: "NaN" })],
+		["negative rss", formatLinuxStat({ pid: 111, rssPages: -1 })],
+		["non-numeric starttime", formatLinuxStat({ pid: 111, startTime: "bad" })],
+	] as const) {
+		it(`leaves ${label} Linux /proc/stat line unmeasured`, async () => {
+			fakeReadProcFile = async () => line;
+			expect(requireMap(await sampleProcesses([111])).has(111)).toBe(false);
+		});
+	}
+
+	for (const code of ["ENOENT", "ESRCH", "EACCES", "EPERM"] as const) {
+		it(`treats ${code} on /proc/<pid>/stat as unsampled without recording a failure`, async () => {
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/111/stat") {
+					const err = new Error(`${code}: ${target}`) as NodeJS.ErrnoException;
+					err.code = code;
+					throw err;
+				}
+				const err = new Error("ENOENT") as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+			const sampled = requireMap(await sampleProcesses([111]));
+			expect(sampled.size).toBe(0);
+			expect(
+				getDegradationSummary().find(
+					(g) => g.kind === "resource-sampler-query-failed",
+				),
+			).toBeUndefined();
+		});
+	}
+
+	it("treats unexpected procfs read failures (e.g. EIO) as unknown and records degradation", async () => {
+		fakeReadProcFile = async (target) => {
+			if (target === "/proc/111/stat") {
+				const err = new Error("EIO: i/o error") as NodeJS.ErrnoException;
+				err.code = "EIO";
+				throw err;
+			}
+			const err = new Error("ENOENT") as NodeJS.ErrnoException;
+			err.code = "ENOENT";
+			throw err;
+		};
+		await expect(sampleProcesses([111])).resolves.toBeNull();
+		expect(
+			getDegradationSummary().find(
+				(g) => g.kind === "resource-sampler-query-failed",
+			),
+		).toMatchObject({
+			latestReasons: [{ subject: "linux-procfs-process-table" }],
+		});
+	});
+
+	it("caps dated Linux PID history and evicts the oldest entry", async () => {
+		fakeReadProcFile = async (target) => {
+			const match = /^\/proc\/(\d+)\/stat$/.exec(target);
+			if (match) {
+				const pid = Number(match[1]);
+				return formatLinuxStat({ pid, rssPages: 1, startTime: String(pid) });
+			}
+			const err = new Error("ENOENT") as NodeJS.ErrnoException;
+			err.code = "ENOENT";
+			throw err;
+		};
+		await sampleProcesses(Array.from({ length: 4_097 }, (_, i) => i + 1));
+		expect(__cpuHistorySizeForTests()).toBeLessThanOrEqual(4_096);
+		expect(__cpuHistoryHasForTests(1, "1")).toBe(false);
+		expect(__cpuHistoryHasForTests(4_097, "4097")).toBe(true);
+	});
+
+	it("samples Linux CPU bursts via sampleProcessTreeCpuPercent and startSpawnUsageSampler without pidusage", async () => {
+		vi.useFakeTimers();
+		try {
+			let tick = 0;
+			fakeReadProcFile = async (target) => {
+				if (target === "/proc/555/stat") {
+					const utime = tick * 50; // +500ms per 1s tick => 50% CPU
+					tick++;
+					return formatLinuxStat({
+						pid: 555,
+						utime,
+						rssPages: 3,
+						startTime: 10,
+					});
+				}
+				const err = new Error("ENOENT") as NodeJS.ErrnoException;
+				err.code = "ENOENT";
+				throw err;
+			};
+			vi.setSystemTime(0);
+			const verdictPromise = sampleProcessTreeCpuPercent(555, 1_000, 10);
+			await vi.runAllTimersAsync();
+			await expect(verdictPromise).resolves.toMatchObject({
+				busy: true,
+				measured: true,
+			});
+
+			const sampler = startSpawnUsageSampler(555, 1_000, 60_000);
+			await vi.advanceTimersByTimeAsync(0);
+			await vi.advanceTimersByTimeAsync(1_000);
+			const summary = sampler.stop();
+			expect(summary).not.toBeNull();
+			expect(summary?.peakRssBytes).toBe(12_288);
+			expect(pidusageMock).not.toHaveBeenCalled();
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+});
+
 describe("sampleProcesses (Windows / guarded CIM path)", () => {
 	beforeEach(() => {
 		pidusageMock.mockReset();
-		__resetWindowsCpuHistoryForTests();
+		__resetCpuHistoryForTests();
 		setPlatform("win32");
 		resetDegradationLedger();
 	});
@@ -316,14 +656,23 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 
 	it("parses RSS (WorkingSetSize) from the CIM output; first tick reports cpu 0", async () => {
 		// One row per pid: pid, workingSet, kernel100ns, user100ns, creationDate.
-		fakeSpawn = () =>
+		const spawn = vi.fn(() =>
 			makeFakeChild({
 				stdout:
 					"111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n222\t8192\t0\t0\t2026-08-30T00:00:01Z\r\n",
 				code: 0,
-			});
+			}),
+		);
+		fakeSpawn = spawn;
 
 		const result = requireMap(await sampleProcesses([111, 222]));
+		expect(spawn).toHaveBeenCalledExactlyOnceWith(
+			expect.any(String),
+			expect.arrayContaining([
+				expect.stringContaining("WHERE ProcessId=111 OR ProcessId=222"),
+			]),
+			expect.any(Object),
+		);
 		expect(result.get(111)).toEqual({ rssBytes: 4096, cpuPercent: 0 });
 		expect(result.get(222)).toEqual({ rssBytes: 8192, cpuPercent: 0 });
 	});
@@ -374,6 +723,8 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 			// The large inherited counter delta belongs to the predecessor. A
 			// replacement starts at zero instead of appearing busy.
 			expect(replacement.get(111)?.cpuPercent).toBe(0);
+			expect(__cpuHistoryHasForTests(111, "2026-08-30T00:00:00Z")).toBe(false);
+			expect(__cpuHistoryHasForTests(111, "2026-08-30T00:01:00Z")).toBe(true);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -425,13 +776,9 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		).join("\r\n");
 		fakeSpawn = () => makeFakeChild({ stdout: rows });
 		await sampleProcesses(Array.from({ length: 4_097 }, (_, i) => i + 1));
-		expect(__windowsCpuHistorySizeForTests()).toBeLessThanOrEqual(4_096);
-		expect(__windowsCpuHistoryHasForTests(1, "2026-08-30T00:00:0Z")).toBe(
-			false,
-		);
-		expect(
-			__windowsCpuHistoryHasForTests(4_097, "2026-08-30T00:00:4096Z"),
-		).toBe(true);
+		expect(__cpuHistorySizeForTests()).toBeLessThanOrEqual(4_096);
+		expect(__cpuHistoryHasForTests(1, "2026-08-30T00:00:0Z")).toBe(false);
+		expect(__cpuHistoryHasForTests(4_097, "2026-08-30T00:00:4096Z")).toBe(true);
 	});
 
 	it("marks a missing target unmeasured while tolerating missing descendants", async () => {
@@ -439,18 +786,38 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		try {
 			vi.setSystemTime(0);
 			const outputs = [
-				"200\t0\r\n", // descendant query: one child
-				"111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n", // target only
-				"200\t0\r\n",
-				"200\t4096\t0\t50000000\t2026-08-30T00:00:00Z\r\n", // target gone
+				"111\t1\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n200\t111\t\t\t\t\r\n",
+				"200\t111\t4096\t0\t50000000\t2026-08-30T00:00:00Z\r\n",
 			];
-			fakeSpawn = () => makeFakeChild({ stdout: outputs.shift() ?? "" });
+			const spawn = vi.fn(() =>
+				makeFakeChild({ stdout: outputs.shift() ?? "" }),
+			);
+			fakeSpawn = spawn;
 			const resultPromise = sampleProcessTreeCpuPercent(111, 1, 10);
 			await vi.runAllTimersAsync();
 			await expect(resultPromise).resolves.toMatchObject({
 				busy: false,
 				measured: false,
 				cpuPercent: null,
+			});
+			expect(spawn).toHaveBeenCalledTimes(2);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it("measures a present target when a descendant has no usage row", async () => {
+		vi.useFakeTimers();
+		try {
+			const row =
+				"111\t1\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n200\t111\t\t\t\t\r\n";
+			fakeSpawn = () => makeFakeChild({ stdout: row });
+			const resultPromise = sampleProcessTreeCpuPercent(111, 1, 10);
+			await vi.runAllTimersAsync();
+			await expect(resultPromise).resolves.toEqual({
+				busy: false,
+				measured: true,
+				cpuPercent: 0,
 			});
 		} finally {
 			vi.useRealTimers();
@@ -531,6 +898,42 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 		expect(settled).toBe(true);
 	});
 
+	it("uses one CIM query per tick and samples only the target and its descendants", async () => {
+		vi.useFakeTimers();
+		try {
+			const startedAt = "2026-08-30T00:00:00Z";
+			const spawn = vi.fn((_command: unknown, args: string[]) => {
+				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
+				const rows = query.includes("ParentProcessId")
+					? query.includes("WorkingSetSize")
+						? [
+								`111\t1\t100\t0\t0\t${startedAt}`,
+								`222\t111\t\t\t\t`,
+								`333\t222\t300\t0\t0\t${startedAt}`,
+								`444\t1\t900\t0\t0\t${startedAt}`,
+							]
+						: ["111\t1", "222\t111", "333\t222", "444\t1"]
+					: [`111\t100\t0\t0\t${startedAt}`, `333\t300\t0\t0\t${startedAt}`];
+				return makeFakeChild({ stdout: rows.join("\r\n") });
+			});
+			fakeSpawn = (...args) => spawn(args[0], args[1] as string[]);
+			const sampler = startSpawnUsageSampler(111, 750, 60_000);
+			await vi.advanceTimersByTimeAsync(0);
+			expect(spawn).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(750);
+			expect(spawn).toHaveBeenCalledTimes(2);
+			expect(sampler.stop()).toMatchObject({
+				sampleCount: 2,
+				peakRssBytes: 400,
+			});
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
 	it("does not turn a failed descendant process-table query into an empty tree", async () => {
 		fakeSpawn = () => makeFakeChild({ emitError: true });
 		vi.useFakeTimers();
@@ -576,12 +979,12 @@ describe("sampleProcesses (Windows / guarded CIM path)", () => {
 describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window", () => {
 	beforeEach(() => {
 		pidusageMock.mockReset();
-		__resetWindowsCpuHistoryForTests();
+		__resetCpuHistoryForTests();
 		resetDegradationLedger();
 	});
 
 	it("POSIX: a process idle across the window is flat, whatever its history carries", async () => {
-		setPlatform("linux");
+		setPlatform("darwin");
 		// What real pidusage returns for the "burned, then wedged" child: the
 		// baseline read averages in the burn since the heartbeat's observation,
 		// the window read sees an idle process.
@@ -606,7 +1009,7 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 	// 30-day PI_LENS_LSP_NOTIFY_STALL_CPU_SAMPLE_MS made the second read land at
 	// once and the "window" no window: a busy server read flat and was torn down.
 	it("POSIX: a thirty-day window is armed at the timer ceiling, not 1 ms", async () => {
-		setPlatform("linux");
+		setPlatform("darwin");
 		pidusageMock
 			.mockResolvedValueOnce({ "111": { cpu: 0, memory: 4096 } })
 			.mockResolvedValueOnce({ "111": { cpu: 95, memory: 4096 } });
@@ -625,7 +1028,7 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 	});
 
 	it("POSIX: a process burning across the window is busy on the window read alone", async () => {
-		setPlatform("linux");
+		setPlatform("darwin");
 		// The mirror case, and the one that keeps the fix honest: the baseline
 		// read is the 0% a freshly-seeded pid reports, so a BUSY verdict can only
 		// come from the window read.
@@ -652,19 +1055,26 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 		try {
 			vi.setSystemTime(0);
 			// The heartbeat's own read seeds this pid's baseline at 0 ms of CPU.
-			let outputs = ["111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n"];
-			fakeSpawn = () => makeFakeChild({ stdout: outputs.shift() ?? "" });
+			fakeSpawn = () =>
+				makeFakeChild({ stdout: "111\t4096\t0\t0\t2026-08-30T00:00:00Z\r\n" });
 			await sampleProcesses([111]);
 			// A second later the server has burned 800 ms of CPU and stopped: the
 			// discriminator's baseline read differences 800 ms over 1000 ms of wall
 			// clock (80%), and its window read sees the counter stand still.
 			vi.setSystemTime(1_000);
-			outputs = [
-				"", // descendant query: no children
-				"111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n",
-				"",
-				"111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n",
-			];
+			const spawn = vi.fn((_command: unknown, args: string[]) => {
+				const query = args[3];
+				if (query.includes("ParentProcessId") && /\bWHERE\b/i.test(query)) {
+					return makeFakeChild({ code: 1 });
+				}
+				const stdout = query.includes("ParentProcessId")
+					? query.includes("WorkingSetSize")
+						? "111\t1\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n"
+						: "111\t1\r\n"
+					: "111\t4096\t0\t8000000\t2026-08-30T00:00:00Z\r\n";
+				return makeFakeChild({ stdout });
+			});
+			fakeSpawn = (...args) => spawn(args[0], args[1] as string[]);
 			const verdict = sampleProcessTreeCpuPercent(111, 1_000, 10);
 			await vi.runAllTimersAsync();
 			await expect(verdict).resolves.toEqual({
@@ -672,6 +1082,7 @@ describe("#2358 sampleProcessTreeCpuPercent — the verdict is the sample window
 				measured: true,
 				cpuPercent: 0,
 			});
+			expect(spawn).toHaveBeenCalledTimes(2);
 		} finally {
 			vi.useRealTimers();
 		}
@@ -682,12 +1093,10 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 	// Mirrors tests/clients/instance-reaper-unref.test.ts's shape (#1153/#1160):
 	// a piped, `data`-listener-attached child re-references the libuv loop even
 	// after `child.unref()` unless its stdout pipe is unref'd too — this module
-	// has TWO such spawns (sampleProcessesWindows's CIM query, and
-	// findDescendantPidsWindows's descendant-tree CIM query used by
-	// startSpawnUsageSampler on Windows), and both must be unref'd.
+	// uses the same query seam for explicit PID and tree reads.
 	beforeEach(() => {
 		pidusageMock.mockReset();
-		__resetWindowsCpuHistoryForTests();
+		__resetCpuHistoryForTests();
 		setPlatform("win32");
 	});
 
@@ -715,13 +1124,10 @@ describe("resource-sampler: fire-and-forget CIM spawns are unref'd (#1155)", () 
 		}
 	});
 
-	it("startSpawnUsageSampler (findDescendantPidsWindows) unrefs its CIM child + stdout", async () => {
+	it("startSpawnUsageSampler unrefs its CIM child + stdout", async () => {
 		vi.useFakeTimers();
 		const spawned: ReturnType<typeof makeFakeChild>[] = [];
 		fakeSpawn = () => {
-			// Every call here is the descendant-lookup query (pid/parentPid rows) —
-			// empty output resolves to no descendants, which is fine; the point is
-			// only to observe the spawned child's unref calls.
 			const child = makeFakeChild({ stdout: "", code: 0 });
 			spawned.push(child);
 			return child;
@@ -745,7 +1151,7 @@ describe("startSpawnUsageSampler", () => {
 		// Force POSIX so the tick samples the bare pid via pidusage (no CIM
 		// descendant lookup) — keeps these focused on the accumulate/bracket
 		// logic; the Windows sampling path is covered above.
-		setPlatform("linux");
+		setPlatform("darwin");
 		vi.useFakeTimers();
 	});
 
@@ -806,7 +1212,7 @@ describe("startSpawnUsageSampler", () => {
  * the previous one had settled, and nothing ever expired the timer — only the
  * bracketed child's own settle (`exit`/`close`/`error` in safe-spawn) stopped
  * it. Three `opengrep.exe` and one `typos-lsp.exe` that hung for 5-6.4 hours
- * therefore kept polling, and because ONE Windows tick is two `powershell.exe`
+ * therefore kept polling, and because ONE Windows tick was two `powershell.exe`
  * CIM queries (descendant walk + usage read) plus a `taskkill.exe` whenever a
  * query blows `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS`, the host ended up parenting
  * 234 live processes (~10GB). The reporter's own rate check: one child, 3.3s,
@@ -820,7 +1226,7 @@ describe("startSpawnUsageSampler", () => {
 describe("#2968 startSpawnUsageSampler backpressure", () => {
 	beforeEach(() => {
 		pidusageMock.mockReset();
-		setPlatform("linux");
+		setPlatform("darwin");
 		vi.useFakeTimers();
 	});
 
@@ -850,8 +1256,7 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 	it("starts no second process-table query while the first is unsettled (Windows path)", async () => {
 		// Recurrence: the same guard counted where the report counted it — in
 		// spawned children. Every unguarded tick was one more `powershell.exe`
-		// (two, once the first query returns) against a box already too slow to
-		// answer the previous one.
+		// against a box already too slow to answer the previous one.
 		setPlatform("win32");
 		const spawned: ReturnType<typeof makeFakeChild>[] = [];
 		fakeSpawn = () => {
@@ -894,7 +1299,7 @@ describe("#2968 startSpawnUsageSampler backpressure", () => {
 	it("backs the interval off to the ceiling once the child outlives the short-lived window", async () => {
 		// Recurrence: the rate axis. The 750ms interval exists to catch
 		// short-lived children (the module's own comment says so); a child still
-		// running minutes later was paying the same two queries every 750ms.
+		// running minutes later was paying the same query cost every 750ms.
 		const sampledAt: number[] = [];
 		pidusageMock.mockImplementation(async () => {
 			sampledAt.push(Date.now());

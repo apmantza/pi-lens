@@ -120,7 +120,7 @@ function arm(
  *  its stored answer does not stand (#6073's one question, asked at the read). */
 const answer = (state: LSPClientState): number | undefined =>
 	diagnosticsVersionForPath(state, KEY) > 0
-		? state.pushDiagnostics.get(KEY)?.length
+		? state.evidence.pushDiagnostics.get(KEY)?.length
 		: undefined;
 
 /** Starts the wait a touch of version 0 arms, and records how it ended. */
@@ -128,11 +128,11 @@ function wait(state: LSPClientState, budgetMs = WAIT_MS) {
 	const startedAt = Date.now();
 	const result: { outcome?: string; atMs?: number; count?: number } = {};
 	void clientWaitForDiagnostics(state, FILE, budgetMs, {
-		minVersion: state.diagnosticsVersion,
+		minVersion: state.evidence.diagnosticsVersion,
 	}).then((outcome) => {
 		result.outcome = outcome;
 		result.atMs = Date.now() - startedAt;
-		result.count = state.pushDiagnostics.get(KEY)?.length;
+		result.count = state.evidence.pushDiagnostics.get(KEY)?.length;
 	});
 	return result;
 }
@@ -420,12 +420,12 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 		harness.publish(0);
 		harness.analyzed();
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
-		expect(harness.state.analyzedVersions?.get(KEY)).toBe(0);
+		expect(harness.state.evidence.analyzedVersions?.get(KEY)).toBe(0);
 
 		await closeDocument(harness.state, FILE);
-		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY)).toBe(false);
 		harness.analyzed();
-		expect(harness.state.analyzedVersions?.has(KEY)).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY)).toBe(false);
 	});
 
 	// Recurrence: PR #6087 review (Greptile, CodeRabbit): a notice for a version
@@ -433,9 +433,11 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 	it("a notice for an older version of an open document stores no marker", () => {
 		const harness = arm("fsharp", 3);
 		harness.analyzed(2);
-		expect(harness.state.analyzedVersions?.has(KEY) ?? false).toBe(false);
+		expect(harness.state.evidence.analyzedVersions?.has(KEY) ?? false).toBe(
+			false,
+		);
 		harness.analyzed(3);
-		expect(harness.state.analyzedVersions?.get(KEY)).toBe(3);
+		expect(harness.state.evidence.analyzedVersions?.get(KEY)).toBe(3);
 	});
 
 	it("an analyzed notice for the open stored version answers the wait", async () => {
@@ -460,13 +462,13 @@ describe("#6050 an empty publish counts once the server analyzed the version", (
 			publish(0);
 			await vi.advanceTimersByTimeAsync(1_000);
 			const holds = serverId === "php" || serverId === "opengrep";
-			expect(state.pushDiagnostics.has(KEY)).toBe(!holds);
+			expect(state.evidence.pushDiagnostics.has(KEY)).toBe(!holds);
 			handlers.get("semgrep/rulesRefreshed")?.(undefined);
 			publish(0);
 			await vi.advanceTimersByTimeAsync(1_000);
-			expect(state.pushDiagnostics.get(KEY)).toEqual([]);
+			expect(state.evidence.pushDiagnostics.get(KEY)).toEqual([]);
 			expect(answer(state)).toBe(0);
-			expect(state.analyzedVersions).toBeUndefined();
+			expect(state.evidence.analyzedVersions).toBeUndefined();
 		},
 	);
 });

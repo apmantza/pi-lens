@@ -73,6 +73,12 @@ export interface FileCreation {
 	/** The created path, as `normalizeMapKey` spells it. */
 	path: string;
 	at: number;
+	/**
+	 * #4535: the drift heartbeat found this change and its heal already sent
+	 * the new bytes to every server holding the file. The cache still counts
+	 * it; the #4320 touch-skip clock does not, since no server needs a re-send.
+	 */
+	sentByHeal?: true;
 }
 /** Created paths kept per session before the oldest fold. */
 export const MAX_FILE_CREATIONS = 1024;
@@ -87,15 +93,20 @@ export function noteWorkspaceFileCreated(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
+	sentByHeal?: true,
 ): void {
+	// A heal's record keys apart, so it never absorbs another origin's record
+	// for the same path and hides that one from the touch-skip clock.
+	const kind = sentByHeal ? "heal" : "";
 	for (const created of paths) {
-		const key = `${serverId}\0${root}\0${created}`;
+		const key = `${serverId}\0${root}\0${created}\0${kind}`;
 		const latest = Math.max(_fileCreations.get(key)?.at ?? 0, at);
 		for (const [, evicted] of _fileCreations.set(key, {
 			serverId,
 			root,
 			path: created,
 			at: latest,
+			...(sentByHeal ? { sentByHeal } : {}),
 		})) {
 			_allFilesChangedAt = Math.max(_allFilesChangedAt, evicted.at);
 		}
@@ -110,8 +121,9 @@ export function noteWorkspaceFilesChangedOnDisk(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
+	sentByHeal?: true,
 ): void {
-	noteWorkspaceFileCreated("", root, paths, at);
+	noteWorkspaceFileCreated("", root, paths, at, sentByHeal);
 }
 
 /**

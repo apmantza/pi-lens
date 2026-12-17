@@ -6,8 +6,8 @@
   Unknown wrappers and indirect guarded verbs fail closed. Text-consumer
   allowances recurse through command substitutions and execution contexts. A
   substitution's output is read both empty and opaque (shape 61).
-- The commit gate reads two states: the inline-blocker map's latch
-  (`RuntimeCoordinator`), then the persisted `turn-end-findings` record. A
+- The commit gate reads two states: the inline-blocker records
+  (`BlockerLedger`, `runtime.blockers`), then the persisted `turn-end-findings` record. A
   collect-later runner's blocking findings join the map through
   `clients/deferred-runner-blockers.ts`, never a second store: the turn-end
   late-runner lane records them before the blocker replay (so the replay is
@@ -53,9 +53,11 @@
   another session's record and the latch alone.
 - A write by pi-lens itself ends no blocker (#5998): no check ran, so nothing
   was proven fixed. The gate and the session read retire a record whose file
-  changed on disk (#5932), so a pi-lens writer whose file no dispatch checks
-  afterwards takes `holdBlockersOverOwnWrite` (`clients/own-write-blockers.ts`)
-  right before its first byte and settles it once the writer has ended, late
+  changed on disk (#5932); the gate first refuses once and names the re-check
+  (D1 of #5999), and a look that still finds the blocker re-arms the record at
+  the bytes it read instead (#5998). So a pi-lens writer whose file no
+  dispatch checks afterwards takes `holdBlockersOverOwnWrite`
+  (`clients/own-write-blockers.ts`) right before its first byte and settles it once the writer has ended, late
   children included. While a writer runs, its file's record stays. At the
   settle the record moves to the new bytes only when the bytes before the write
   were the recorded ones; an outside edit keeps its own rule.

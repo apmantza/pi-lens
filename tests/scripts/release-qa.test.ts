@@ -82,6 +82,7 @@ import {
 	scratchEnv,
 	renderCoverageLine,
 	renderReport,
+	RUN_MODES,
 	shipVerdict,
 	verdictExitCode,
 	GLOBAL_CONFIG_LOCATION_SERVER,
@@ -98,7 +99,11 @@ import {
 	planCodemodeRow,
 	runCodemodeNestedProbe,
 	summarizeToolEnds,
+	GIT_INSTALL_PM_ROW_IDS,
+	runGitInstallPmProbe,
 } from "../../scripts/release-qa.mjs";
+import { MISSING_BUILD_MESSAGE } from "../../extension-build-guard.mjs";
+import { PNPM_12_PIN } from "../../scripts/git-install-smoke.mjs";
 import { effectiveConfig } from "../../clients/effective-config.js";
 import { withGlobalConfig } from "../support/global-config.js";
 import { renderToolText } from "../../tools/render-compact.js";
@@ -1152,6 +1157,132 @@ describe("release-QA ship verdict (#2606)", () => {
 	});
 });
 
+// Recurrence (#6239): 4.6.2 published while a `git:` install of it failed under
+// Bun and pnpm, and release-QA read the SKIPPED `git-install-*` row as
+// ship-with-caveats: 10 of 13 verified-host rows in the baseline were SKIPPED,
+// and every one of those runs ended in exit 2. A release run now holds the
+// rows to PASS; a working-tree run keeps its documented exit 2.
+describe("release-QA run modes (#6239)", () => {
+	const gitRows = (outcome: string) => [
+		row("git-install-loads", outcome, outcome === "PASS" ? "" : "no --git-ref"),
+		row("git-install-bun", outcome, outcome === "PASS" ? "" : "bun absent"),
+		row("git-install-pnpm", outcome, outcome === "PASS" ? "" : "pnpm absent"),
+		row(
+			"git-install-pnpm12",
+			outcome,
+			outcome === "PASS" ? "" : "pnpm 12 not installable",
+		),
+	];
+
+	// The cell: one set of results, both modes.
+	it("reads one SKIPPED git-install row as exit 2 on a working tree and exit 3 on a release", () => {
+		const results = [
+			row("skills-registered", "PASS"),
+			row("git-install-loads", "SKIPPED", "no --git-ref"),
+		];
+		const tree = shipVerdict(results, { mode: "working-tree" });
+		expect(tree.verdict).toBe("SHIP-WITH-CAVEATS");
+		expect(verdictExitCode(tree.verdict)).toBe(2);
+		const release = shipVerdict(results, { mode: "release" });
+		expect(release.verdict).toBe("INCONCLUSIVE");
+		expect(release.caveats).toEqual([
+			"git-install-loads SKIPPED(no --git-ref)",
+		]);
+		expect(verdictExitCode(release.verdict)).toBe(3);
+	});
+
+	it("defaults to the working-tree mode when none is given", () => {
+		expect(shipVerdict([row("a", "PASS"), ...gitRows("SKIPPED")]).verdict).toBe(
+			"SHIP-WITH-CAVEATS",
+		);
+		expect(parseArgs([]).mode).toBe("working-tree");
+	});
+
+	it("ships a release run only when every git-install row PASSED", () => {
+		const verdict = shipVerdict([row("a", "PASS"), ...gitRows("PASS")], {
+			mode: "release",
+		});
+		expect(verdict.verdict).toBe("SHIP");
+		expect(verdictExitCode(verdict.verdict)).toBe(0);
+	});
+
+	it.each(["SKIPPED", "UNTESTED"])(
+		"refuses a release run when the Bun row is %s and the others PASSED",
+		(outcome) => {
+			const results = [
+				row("a", "PASS"),
+				...gitRows("PASS").map((r) =>
+					r.id === "git-install-bun" ? row(r.id, outcome, "bun absent") : r,
+				),
+			];
+			const verdict = shipVerdict(results, { mode: "release" });
+			expect(verdict.verdict).toBe("INCONCLUSIVE");
+			expect(verdict.caveats).toEqual([
+				`git-install-bun ${outcome}(bun absent)`,
+			]);
+			expect(verdictExitCode(verdict.verdict)).toBe(3);
+		},
+	);
+
+	it("refuses a release run that reported no git-install row at all", () => {
+		const verdict = shipVerdict([row("a", "PASS")], { mode: "release" });
+		expect(verdict.verdict).toBe("INCONCLUSIVE");
+		expect(verdict.reason).toContain("no git-install row");
+	});
+
+	it("holds only the git-install rows: another SKIPPED row stays a caveat", () => {
+		const verdict = shipVerdict(
+			[
+				row("codemode-nested-guard", "SKIPPED", "pi < 0.99"),
+				...gitRows("PASS"),
+			],
+			{ mode: "release" },
+		);
+		expect(verdict.verdict).toBe("SHIP-WITH-CAVEATS");
+		expect(verdictExitCode(verdict.verdict)).toBe(2);
+	});
+
+	it("keeps do-not-ship above the release refusal", () => {
+		const verdict = shipVerdict(
+			[row("a", "FAIL", "0 skills"), ...gitRows("SKIPPED")],
+			{ mode: "release" },
+		);
+		expect(verdict.verdict).toBe("DO-NOT-SHIP");
+	});
+
+	// A gate admits the modes it lists and refuses the rest: a typo, an empty
+	// string, an explicit undefined or null must not fall through to the
+	// working-tree reading and ship with caveats.
+	it.each([
+		["a near miss", "release2"],
+		["a different case", "Release"],
+		["the empty string", ""],
+		["undefined", undefined],
+		["null", null],
+		["a number", 1],
+	])(
+		"refuses to issue a ship verdict for an unknown mode: %s",
+		(_name, mode) => {
+			const verdict = shipVerdict([row("a", "PASS"), ...gitRows("PASS")], {
+				mode: mode as unknown as string,
+			});
+			expect(verdict.verdict).toBe("INCONCLUSIVE");
+			expect(verdict.reason).toContain("unknown run mode");
+			expect(verdictExitCode(verdict.verdict)).toBe(3);
+		},
+	);
+
+	it("parses --mode and refuses a value the runner does not list", () => {
+		expect(parseArgs(["--mode", "release"]).mode).toBe("release");
+		expect(parseArgs(["--mode", "working-tree"]).mode).toBe("working-tree");
+		expect(() => parseArgs(["--mode", "release2"])).toThrow(
+			/--mode must be one of working-tree, release, got release2/,
+		);
+		expect(() => parseArgs(["--mode"])).toThrow(/--mode requires a value/);
+		expect([...RUN_MODES]).toEqual(["working-tree", "release"]);
+	});
+});
+
 describe("release-QA report rendering (#2606)", () => {
 	it("carries each row's witness path and the excerpt that shows the result", () => {
 		const rows = [
@@ -2005,6 +2136,26 @@ describe("release-QA host-provided peer args (#2586 recombination)", () => {
 	});
 });
 
+/**
+ * The real CLI out of a throwaway tree, with a fake `npm` first on PATH. One
+ * spawn site for the call-site cells below (the ratchets count sites, not cells).
+ */
+function spawnReleaseQa(root: string, binDir: string, args: string[]) {
+	return spawnSync(
+		process.execPath,
+		[path.join(root, "scripts", "release-qa.mjs"), ...args],
+		{
+			cwd: root,
+			encoding: "utf8",
+			timeout: 120_000,
+			env: {
+				...process.env,
+				PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
+			},
+		},
+	);
+}
+
 describe("release-QA pack call site (#3887 F1)", () => {
 	it("parses lifecycle noise through main()'s npm pack call", () => {
 		// F1 mutation (a): reverting main() to
@@ -2026,6 +2177,10 @@ describe("release-QA pack call site (#3887 F1)", () => {
 				"scripts/release-qa.mjs",
 				// release-qa imports the shared RPC driver (#4401), and its phase reader.
 				"scripts/rpc-load-check.mjs",
+				// and the git-install rows import the smoke's verdict (#6193), which
+				// imports the extension entry's message (#6210).
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
 				"scripts/lib/is-main-module.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/scratch-home-env.mjs",
@@ -2087,37 +2242,155 @@ describe("release-QA pack call site (#3887 F1)", () => {
 			);
 			fs.chmodSync(fakePi, 0o755);
 
-			const result = spawnSync(
-				process.execPath,
-				[
-					path.join(root, "scripts", "release-qa.mjs"),
-					"--pi",
-					fakePi,
-					"--from",
-					"tree",
-					"--baseline",
-					BASELINE_PATH,
-					"--scratch-root",
-					scratchRoot,
-					"--out",
-					path.join(parent, "out"),
-				],
-				{
-					cwd: root,
-					encoding: "utf8",
-					timeout: 120_000,
-					env: {
-						...process.env,
-						PATH: `${binDir}${path.delimiter}${process.env.PATH ?? ""}`,
-					},
-				},
-			);
+			const result = spawnReleaseQa(root, binDir, [
+				"--pi",
+				fakePi,
+				"--from",
+				"tree",
+				"--baseline",
+				BASELINE_PATH,
+				"--scratch-root",
+				scratchRoot,
+				"--out",
+				path.join(parent, "out"),
+			]);
 			expect(result.error, String(result.error)).toBeUndefined();
 			expect(result.stdout).toContain("pi-lens-4.3.0.tgz");
 		} finally {
 			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
 		}
 	}, 150_000);
+});
+
+describe("release-QA --mode call site (#6239 review F1)", () => {
+	// Recurrence: `main` hands `opts.mode` to `shipVerdict`. Deleting that one
+	// line left every pure `shipVerdict` cell green, and `--mode release` then
+	// shipped with caveats (exit 2) on a SKIPPED git-install row, the defect the
+	// flag exists to end. The real CLI runs out of a throwaway tree with a fake
+	// npm and pi and a two-row baseline: `pack-skills-payload` PASSes (a run with
+	// no witnessed row is INCONCLUSIVE in either mode) and `git-install-loads` is
+	// SKIPPED without `--git-ref`, so the two modes must disagree on the exit code.
+	it("carries --mode release from the CLI into the verdict", () => {
+		const parent = fs.mkdtempSync(
+			path.join(REPO_ROOT, ".probe-home", "release-qa-modecall-"),
+		);
+		const root = path.join(parent, "tree");
+		const binDir = path.join(parent, "bin");
+		const fakePi = path.join(parent, "fake-pi.mjs");
+		const baseline = path.join(parent, "baseline.md");
+		try {
+			fs.mkdirSync(path.join(root, "scripts", "lib"), { recursive: true });
+			fs.mkdirSync(binDir, { recursive: true });
+			for (const rel of [
+				"scripts/release-qa.mjs",
+				"scripts/rpc-load-check.mjs",
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
+				"scripts/lib/is-main-module.mjs",
+				"scripts/lib/latency-log-phases.mjs",
+				"scripts/lib/scratch-home-env.mjs",
+				"scripts/lib/md-matrix.mjs",
+				"scripts/lib/mcp-stdio-client.mjs",
+				"scripts/supply-host-provided-deps.mjs",
+				"scripts/lib/host-provided-deps.mjs",
+				"package.json",
+			]) {
+				fs.copyFileSync(path.join(REPO_ROOT, rel), path.join(root, rel));
+			}
+			copyFixtureGitHelper(root);
+			gitInit(root, true);
+
+			fs.writeFileSync(
+				baseline,
+				[
+					"| row id | feature | modality | entry point | pass criterion | witness | reuse | umbrella |",
+					"| --- | --- | --- | --- | --- | --- | --- | --- |",
+					"| pack-skills-payload | the pack carries the skills | pack | npm pack | present | listing | none | — |",
+					"| git-install-loads | a git: install loads | git-install | pi install | loads | log | none | — |",
+					"",
+				].join("\n"),
+			);
+
+			// `npm install` lays down the package directory the runner looks for;
+			// nothing else is called on the `--from npm:` path.
+			const fakeNpm = path.join(binDir, "npm");
+			fs.writeFileSync(
+				fakeNpm,
+				[
+					"#!/usr/bin/env node",
+					'import fs from "node:fs";',
+					'import path from "node:path";',
+					"const args = process.argv.slice(2);",
+					'if (args[0] === "install") {',
+					'\tconst dir = path.join(process.cwd(), "node_modules", "pi-lens");',
+					"\tfs.mkdirSync(dir, { recursive: true });",
+					'\tfs.writeFileSync(path.join(dir, "package.json"), "{}");',
+					'\tfs.mkdirSync(path.join(dir, "dist"), { recursive: true });',
+					'\tfs.writeFileSync(path.join(dir, "dist", "index.js"), "");',
+					'\tfor (const n of ["a", "b", "c", "d"]) {',
+					'\t\tfs.mkdirSync(path.join(dir, "skills", n), { recursive: true });',
+					'\t\tfs.writeFileSync(path.join(dir, "skills", n, "SKILL.md"), "x");',
+					"\t}",
+					"\tprocess.exit(0);",
+					"}",
+					"process.exit(1);",
+					"",
+				].join("\n"),
+			);
+			fs.chmodSync(fakeNpm, 0o755);
+
+			fs.writeFileSync(
+				fakePi,
+				[
+					"#!/usr/bin/env node",
+					"const args = process.argv.slice(2);",
+					'if (args[0] === "install") process.exit(0);',
+					'process.stdin.setEncoding("utf8");',
+					'let buf = "";',
+					'process.stdin.on("data", (chunk) => {',
+					"\tbuf += chunk;",
+					'\tif (buf.includes("get_commands")) {',
+					'\t\tprocess.stdout.write(JSON.stringify({ type: "response", command: "get_commands", data: { commands: [] } }) + "\\n");',
+					'\t\tbuf = "";',
+					"\t}",
+					"});",
+					"process.stdin.resume();",
+					"",
+				].join("\n"),
+			);
+			fs.chmodSync(fakePi, 0o755);
+
+			const drive = (extra: string[], label: string) => {
+				const result = spawnReleaseQa(root, binDir, [
+					"--pi",
+					fakePi,
+					"--from",
+					"npm:pi-lens@4.3.0",
+					"--baseline",
+					baseline,
+					"--scratch-root",
+					path.join(parent, `scratch-${label}`),
+					"--out",
+					path.join(parent, `out-${label}`),
+					...extra,
+				]);
+				expect(result.error, String(result.error)).toBeUndefined();
+				return result;
+			};
+
+			const workingTree = drive([], "wt");
+			expect(workingTree.stdout, workingTree.stderr).toContain(
+				"verdict: SHIP-WITH-CAVEATS",
+			);
+			expect(workingTree.status).toBe(2);
+
+			const release = drive(["--mode", "release"], "rel");
+			expect(release.stdout, release.stderr).toContain("verdict: INCONCLUSIVE");
+			expect(release.status).toBe(3);
+		} finally {
+			fs.rmSync(parent, { recursive: true, force: true, maxRetries: 5 });
+		}
+	}, 280_000);
 });
 
 describe("release-QA dirty-checkout refusal (#2619 review F1)", () => {
@@ -2149,6 +2422,10 @@ describe("release-QA dirty-checkout refusal (#2619 review F1)", () => {
 				"scripts/release-qa.mjs",
 				// release-qa imports the shared RPC driver (#4401), and its phase reader.
 				"scripts/rpc-load-check.mjs",
+				// and the git-install rows import the smoke's verdict (#6193), which
+				// imports the extension entry's message (#6210).
+				"scripts/git-install-smoke.mjs",
+				"extension-build-guard.mjs",
 				"scripts/lib/is-main-module.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/scratch-home-env.mjs",
@@ -2757,5 +3034,218 @@ describe("release-QA codemode nested guard row (#3805)", () => {
 		it("expires, rather than completes, when the row never arrives", () => {
 			expect(run([], "b.ts", -1)).toBe("POLL_EXPIRED b.ts");
 		});
+	});
+});
+
+// Recurrence: #6193 and #6194. 4.6.2 shipped with a Bun and a pnpm `git:`
+// install of pi-lens both failing, while every release row installed the
+// packed tarball, where the root `prepare` never runs. These rows run the
+// git install of the candidate commit; `collect` stands in for the process
+// boundary (clone, install, probes), and the verdict is the smoke's own.
+describe("release-QA git install under Bun and pnpm (#6193, #6194)", () => {
+	const dirs: string[] = [];
+	afterEach(() => {
+		for (const d of dirs.splice(0))
+			fs.rmSync(d, { recursive: true, force: true });
+	});
+	const scratch = () => {
+		const d = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-release-qa-git-"));
+		dirs.push(d);
+		return d;
+	};
+	const ok = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+	const clean = (pm: "bun" | "pnpm") => ({
+		checkout: { ...ok(), step: "git checkout" },
+		install: ok("installed\n"),
+		report: ok(
+			pm === "bun"
+				? "Found 0 untrusted dependencies with scripts.\n"
+				: "Automatically ignored builds during installation:\n  None\n",
+		),
+		binary: {
+			path: "/w/pi-lens/node_modules/.bin/ast-grep",
+			present: true,
+			pinned: "0.51.3",
+			run: ok("ast-grep 0.51.3\n"),
+		},
+		entries: [{ rel: "./dist/index.js", present: true }],
+		piLoad: ok("PASS: pi-lens loaded"),
+	});
+
+	it("is a documented row for each manager", () => {
+		const ids = parseBaselineRows(baselineText()).rows.map((r) => r.id);
+		expect(ids).toEqual(
+			expect.arrayContaining([
+				GIT_INSTALL_PM_ROW_IDS.bun,
+				GIT_INSTALL_PM_ROW_IDS.pnpm,
+				GIT_INSTALL_PM_ROW_IDS.pnpm12,
+			]),
+		);
+	});
+
+	it("installs the exported commit from the checkout, in the scratch root", () => {
+		const scratchRoot = scratch();
+		const seen: Array<Record<string, unknown>> = [];
+		const raw = runGitInstallPmProbe(
+			"pnpm",
+			{ exportedCommit: "abc123", scratchRoot, piBin: "/bin/pi" },
+			{
+				repo: "/repo",
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return clean("pnpm");
+				},
+			},
+		);
+		expect(seen).toEqual([
+			{
+				pm: "pnpm",
+				repo: "/repo",
+				ref: "abc123",
+				work: path.join(scratchRoot, "git-install-pnpm"),
+				pi: "/bin/pi",
+			},
+		]);
+		expect(raw.status).toBe("pass");
+		expect(raw.witness?.content).toContain("installed");
+		expect(classifyRowOutcome(raw).outcome).toBe("PASS");
+	});
+
+	it("fails the row on the #6193 Bun prepare failure", () => {
+		const facts = {
+			...clean("bun"),
+			install: {
+				status: 1,
+				stdout: "",
+				stderr: 'error: prepare script from "pi-lens" exited with 1\n',
+			},
+		};
+		const raw = runGitInstallPmProbe(
+			"bun",
+			{ exportedCommit: "abc123", scratchRoot: scratch() },
+			{ collect: () => facts },
+		);
+		expect(raw.status).toBe("fail");
+		expect(raw.detail).toContain("[FAIL] install: exit 1");
+	});
+
+	// Recurrence (#6210): pnpm 12 skips the root `prepare` under `--prod` and
+	// exits 0, so the install reported success and pi loaded nothing. The row
+	// passes an unbuilt clone only when pi refuses it with the guard's message.
+	describe("pnpm 12 row (#6210)", () => {
+		const refused = {
+			status: 1,
+			stdout: `pi-exit: code=1 signal=null\npi stderr (tail):\nError: Failed to load extension "/w/extension-build-guard.mjs": Failed to load extension: ${MISSING_BUILD_MESSAGE}\n`,
+			stderr: "",
+		};
+		const unbuilt = (over: Record<string, unknown> = {}) => ({
+			...clean("pnpm"),
+			report: ok(
+				"Automatically ignored builds during installation:\n  Cannot identify as no node_modules found\n",
+			),
+			entries: [
+				{ rel: "./dist/index.js", present: false },
+				{ rel: "./extension-build-guard.mjs", present: true },
+			],
+			acceptMissingBuild: true,
+			piLoad: refused,
+			...over,
+		});
+		const ctx = () => ({
+			exportedCommit: "abc123",
+			scratchRoot: scratch(),
+			piBin: "/bin/pi",
+		});
+
+		it("installs the pinned pnpm 12 and judges the clone in accept mode", () => {
+			const seen: Array<Record<string, unknown>> = [];
+			const c = ctx();
+			const raw = runGitInstallPmProbe("pnpm12", c, {
+				repo: "/repo",
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return unbuilt({ pmInstall: ok("added 1 package") });
+				},
+			});
+			expect(seen).toEqual([
+				{
+					pm: "pnpm",
+					pmVersion: PNPM_12_PIN,
+					acceptMissingBuild: true,
+					repo: "/repo",
+					ref: "abc123",
+					work: path.join(c.scratchRoot, "git-install-pnpm12"),
+					pi: "/bin/pi",
+				},
+			]);
+			expect(raw.status).toBe("pass");
+			expect(raw.detail).toContain("[PASS] pm-install: installed");
+			expect(raw.detail).toContain("[PASS] pi-loads: pi refused");
+			expect(classifyRowOutcome(raw).outcome).toBe("PASS");
+		});
+
+		it("fails the row when pnpm 12 loads nothing and pi says nothing", () => {
+			const raw = runGitInstallPmProbe("pnpm12", ctx(), {
+				collect: () => unbuilt({ piLoad: ok("PASS: pi-lens loaded") }),
+			});
+			expect(raw.status).toBe("fail");
+			expect(raw.detail).toContain("[FAIL] pi-loads: pi did not refuse");
+		});
+
+		it("skips, never passes, when pnpm 12 cannot be installed", () => {
+			const raw = runGitInstallPmProbe("pnpm12", ctx(), {
+				collect: () => ({
+					acceptMissingBuild: true,
+					pmInstall: { status: 1, stderr: "ENOTFOUND registry" },
+				}),
+			});
+			expect(raw.status).toBe("unreachable");
+			expect(raw.detail).toContain(
+				`pnpm ${PNPM_12_PIN} could not be installed`,
+			);
+		});
+
+		it("does not install a package manager for the strict rows", () => {
+			const seen: Array<Record<string, unknown>> = [];
+			runGitInstallPmProbe("pnpm", ctx(), {
+				collect: (args: Record<string, unknown>) => {
+					seen.push(args);
+					return clean("pnpm");
+				},
+			});
+			expect(seen[0]).not.toHaveProperty("pmVersion");
+			expect(seen[0]).not.toHaveProperty("acceptMissingBuild");
+		});
+	});
+
+	it("skips, never passes, when the manager is not on PATH or no commit was exported", () => {
+		const enoent = Object.assign(new Error("spawnSync pnpm ENOENT"), {
+			code: "ENOENT",
+		});
+		const missing = runGitInstallPmProbe(
+			"pnpm",
+			{ exportedCommit: "abc123", scratchRoot: scratch() },
+			{
+				collect: () => ({
+					...clean("pnpm"),
+					install: { status: null, error: enoent },
+				}),
+			},
+		);
+		expect(missing.status).toBe("unreachable");
+		expect(missing.detail).toContain("pnpm is not on PATH");
+		let called = false;
+		const npmOnly = runGitInstallPmProbe(
+			"bun",
+			{ exportedCommit: "", scratchRoot: scratch() },
+			{
+				collect: () => {
+					called = true;
+					return clean("bun");
+				},
+			},
+		);
+		expect(npmOnly.status).toBe("unreachable");
+		expect(called).toBe(false);
 	});
 });

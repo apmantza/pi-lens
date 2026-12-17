@@ -19,6 +19,7 @@
  * corrupt the message stream.
  */
 
+import { nonNegativeIntEnv } from "../clients/env-utils.js";
 import { setProjectTrustState } from "../clients/project-trust.js";
 import * as fs from "node:fs";
 import * as net from "node:net";
@@ -207,12 +208,10 @@ const BUILD_STAMP = computeBuildStamp(STALENESS_STAT_PATH);
 // doesn't have to sleep out a full second per assertion. Parsed explicitly
 // rather than `Number(raw) || undefined` — that idiom would coerce a real
 // "0" override (disable the throttle entirely) back to the 1000ms default.
-const stalenessIntervalOverride = ((): number | undefined => {
-	const raw = process.env.PI_LENS_MCP_STALENESS_INTERVAL_MS;
-	if (raw === undefined) return undefined;
-	const parsed = Number(raw);
-	return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
-})();
+const stalenessIntervalOverride = nonNegativeIntEnv(
+	"PI_LENS_MCP_STALENESS_INTERVAL_MS",
+	undefined,
+);
 const STALENESS_GATE = new StalenessGate(BUILD_STAMP, {
 	checkIntervalMs: stalenessIntervalOverride,
 });

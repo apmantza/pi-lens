@@ -1,5 +1,5 @@
 import { toolAbsentSkip } from "./utils/runner-helpers.js";
-import { skipped } from "../types.js";
+import { hasEntries, skipped } from "../types.js";
 import * as path from "node:path";
 import { safeSpawnAsync } from "../../safe-spawn.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
@@ -8,11 +8,18 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { PRIORITY } from "../priorities.js";
 import { markUnanchored, withOverlayFile } from "./utils/ignore-anchor.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { createCwdCachedProbe } from "./utils/runner-helpers.js";
 
 const CREDO_PROBE_BUDGET_MS = 10_000;
@@ -32,52 +39,59 @@ const probeCredo = createCwdCachedProbe(
 	{ tool: "credo", budgetMs: CREDO_PROBE_BUDGET_MS },
 );
 
-interface CredoIssue {
-	filename: string;
-	line_no: number;
-	column: number | null;
-	message: string;
-	category: string;
-	check: string;
-	priority: number;
-}
-
-interface CredoOutput {
-	issues: CredoIssue[];
-}
+// A credo report is an object whose `issues` each name their check, message,
+// line and priority; an issue without one makes the report unreadable (#6216).
+// The line is null for an issue with no line (Credo.Issue defaults `line_no` to
+// nil and the JSON formatter prints it), which reads at line 1 (#6250 r5).
+const CREDO_REPORT = {
+	fields: {
+		issues: {
+			list: {
+				fields: {
+					check: "string",
+					message: "string",
+					line_no: { nullable: "number" },
+					priority: "number",
+					filename: { optional: "string" },
+					column: { optional: "number" },
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 // `mix credo <file>` is single-file-scoped today, so blanket attribution would
 // be correct — but map issue.filename (resolved against cwd) for robustness so
 // this stays correct if the invocation ever widens to a directory (#265 A4).
+/** `null` is "no credo report" (#5258); `EMPTY_REPORT` is a report holding nothing. */
 export function parseCredoJson(
 	raw: string,
 	fallbackPath: string,
 	cwd: string,
-): Diagnostic[] {
-	try {
-		const output: CredoOutput = JSON.parse(raw);
-		return (output.issues ?? []).map((issue) => ({
-			id: `credo:${issue.check}:${issue.line_no}`,
-			message: `[${issue.check}] ${issue.message}`,
-			filePath:
-				issue.filename && issue.filename.trim()
-					? path.isAbsolute(issue.filename)
-						? issue.filename
-						: path.resolve(cwd, issue.filename)
-					: fallbackPath,
-			line: issue.line_no,
-			column: issue.column ?? 1,
-			severity:
-				issue.priority <= 10 ? ("error" as const) : ("warning" as const),
-			semantic:
-				issue.priority <= 10 ? ("blocking" as const) : ("warning" as const),
-			tool: "credo",
-			rule: issue.check,
-			fixable: false,
-		}));
-	} catch {
-		return [];
-	}
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	const output = sink.json(raw, CREDO_REPORT);
+	if (!output) return null;
+	const diagnostics = output.issues.map((issue) => ({
+		id: `credo:${issue.check}:${issue.line_no ?? 1}`,
+		message: `[${issue.check}] ${issue.message}`,
+		filePath:
+			issue.filename && issue.filename.trim()
+				? path.isAbsolute(issue.filename)
+					? issue.filename
+					: path.resolve(cwd, issue.filename)
+				: fallbackPath,
+		line: issue.line_no ?? 1,
+		column: issue.column ?? 1,
+		severity: issue.priority <= 10 ? ("error" as const) : ("warning" as const),
+		semantic:
+			issue.priority <= 10 ? ("blocking" as const) : ("warning" as const),
+		tool: "credo",
+		rule: issue.check,
+		fixable: false,
+	}));
+	// An object whose `issues` is an array: credo's report, holding nothing.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 /**
@@ -243,7 +257,7 @@ const credoRunner: RunnerDefinition = {
 	// mix never walks up, so the seam answers for `cwd` alone.
 	requiresConfig: (cwd) => hasToolConfig("mix", cwd),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "credo");
 
 		if (!credoRunner.requiresConfig?.(cwd)) {
@@ -277,7 +291,7 @@ const credoRunner: RunnerDefinition = {
 		);
 		const refusal = CREDO_UNANCHORED_REFUSAL.exec(anchoredRun.stderr ?? "");
 		const result = refusal ? await spawnCredo([]) : anchoredRun;
-		const finish = (verdict: RunnerResult): RunnerResult =>
+		const finish = (verdict: RunnerVerdict): RunnerVerdict =>
 			refusal
 				? markUnanchored("credo", refusal[1] ?? "no reason given", verdict)
 				: verdict;
@@ -303,7 +317,7 @@ const credoRunner: RunnerDefinition = {
 					],
 				},
 			},
-			(raw) => parseCredoJson(raw, ctx.filePath, cwd),
+			(raw, sink) => parseCredoJson(raw, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;
@@ -313,6 +327,7 @@ const credoRunner: RunnerDefinition = {
 				ctx,
 				result,
 				diagnostics: parsed.diagnostics,
+				report: parsed.report,
 			}),
 		);
 	},

@@ -10,7 +10,7 @@
  * merge-base diff, read through `changedFiles` from pre-push-targeted-tests.mjs.
  * Every other doubt lints the whole PROSE_PATHS list (fail closed):
  *
- *   - any event other than pull_request (push, merge_group, workflow_dispatch);
+ *   - any event other than pull_request (push, workflow_dispatch);
  *   - a diff git cannot compute, such as a shallow checkout without the base;
  *   - a path git quotes (a non-ASCII or control-character name this filter
  *     cannot read, which would otherwise pass unlinted);

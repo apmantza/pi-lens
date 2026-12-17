@@ -111,6 +111,12 @@
       "spawnSync:python via tests/clients/dead-code-client.test.ts:62"
     ]
   },
+  "clients/dispatch/clean-exit-dispatch.test.ts": {
+    "reason": "starts real executable shims (eslint, shellcheck, yamllint, taplo) through the production dispatcher: the claim is that a real child that exits 0 and prints no report reaches the dispatcher as not checked, and every in-process spawn double answers the spawn its author imagined, which is the answer the 37 runners already misread (#5258). Judged: a mock does not serve; the matrix (tool-state-matrix.test.ts) already covers the mocked replay.",
+    "routes": [
+      "spawn:eslint via tests/clients/dispatch/clean-exit-dispatch.test.ts:160"
+    ]
+  },
   "clients/dispatch/runners/ast-grep-catalog-rules.test.ts": {
     "reason": "starts real `ast-grep` child process(es) (spawnSync), called from the file itself (tests/clients/dispatch/runners/ast-grep-catalog-rules.test.ts:293), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

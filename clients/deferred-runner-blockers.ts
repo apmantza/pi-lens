@@ -33,18 +33,35 @@
  */
 
 import * as fs from "node:fs";
-import { gateFindingsByPathFreshness } from "./advisory-provenance.js";
-import { hashContentBytes } from "./content-stamp.js";
 import {
+	gateFindingsByPathFreshness,
+	type FindingPathFreshness,
+} from "./advisory-provenance.js";
+import { hashContentBytes } from "./content-stamp.js";
+import { recordDegradationOnce } from "./degradation-ledger.js";
+import {
+	isRunnerRecheckQueued,
 	peekSettledRunnerFindings,
 	type PendingRunnerFindings,
 } from "./dispatch/pending-runner-findings.js";
 import { applyPushedFindingPolicy } from "./dispatch/finding-policy.js";
+import { toRunnerDisplayPath } from "./dispatch/runner-context.js";
 import { laneCopyStandsFor } from "./dispatch/lane-copies.js";
 import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
+import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
+import {
+	clearPendingAuxiliaryPairIfSame,
+	hasNewerLatePublication,
+	isAuxBacklogPublished,
+	peekLatePrimaryPairsToSettle,
+	type PendingAuxCoverageEntry,
+} from "./lsp/pending-aux-coverage.js";
+import { peekOwnedLspService } from "./lsp/service-singleton.js";
+import { getStrategy } from "./lsp/wait-policy/index.js";
 import { WARNINGS_AS_ERRORS_PROMOTION_NOTE } from "./dispatch/utils/format-utils.js";
 import {
 	ANY_POSITION,
+	foldedFindingIdentity,
 	recordedFindingsStillReported,
 } from "./finding-identity.js";
 import { stampLineHashes } from "./line-alignment.js";
@@ -67,6 +84,15 @@ export interface DeferredBlockerRecording {
 }
 
 export interface DeferredRunnerVerdict {
+	/**
+	 * #6146 r6 (F9): the freshness gate's verdict on the pending (edited)
+	 * file itself, probed through `gateFindingsByPathFreshness` with a
+	 * synthetic citation, so "missing" (deleted) and "stale" both read as
+	 * not-live even when the answer carries no finding on that file for the
+	 * gate to stat. `unknown` fails open to `"live"`, as the gate's own
+	 * partition does.
+	 */
+	editedFileFreshness: FindingPathFreshness;
 	/** Findings the freshness gate called stale: the answer is about older bytes. */
 	stale: readonly Diagnostic[];
 	/** Findings the freshness gate called current. */
@@ -93,8 +119,16 @@ export function judgeDeferredRunnerFindings(
 	const findings = (pending.result?.diagnostics ?? []).flatMap((d) =>
 		d.runnerFault === true ? [] : [d],
 	);
+	const editedFileFreshness = probeEditedFileFreshness(pending, cwd);
 	if (findings.length === 0) {
-		return { stale: [], live: 0, kept: [], suppressed: 0, bytes: undefined };
+		return {
+			editedFileFreshness,
+			stale: [],
+			live: 0,
+			kept: [],
+			suppressed: 0,
+			bytes: undefined,
+		};
 	}
 	const { "late-runner-findings": gate } = gateFindingsByPathFreshness({
 		cwd,
@@ -109,6 +143,7 @@ export function judgeDeferredRunnerFindings(
 	});
 	if (gate.live.length === 0) {
 		return {
+			editedFileFreshness,
 			stale: gate.stale,
 			live: 0,
 			kept: [],
@@ -123,12 +158,39 @@ export function judgeDeferredRunnerFindings(
 		content: bytes?.toString("utf-8"),
 	});
 	return {
+		editedFileFreshness,
 		stale: gate.stale,
 		live: gate.live.length,
 		kept,
 		suppressed,
 		bytes,
 	};
+}
+
+/**
+ * The gate's verdict on the pending file alone: a synthetic finding citing
+ * it, judged quietly (the real findings' gate above owns the records; this
+ * probe only reads the partition). A dropped probe is a deleted file.
+ */
+function probeEditedFileFreshness(
+	pending: PendingRunnerFindings,
+	cwd: string,
+): FindingPathFreshness {
+	const probe = { filePath: pending.filePath } as Diagnostic;
+	const { probe: gate } = gateFindingsByPathFreshness({
+		cwd,
+		quiet: true,
+		sources: {
+			probe: {
+				findings: [probe],
+				scannedAt: pending.markedAtMs,
+				citedPath: (finding: Diagnostic) => finding.filePath,
+			},
+		},
+	});
+	if (gate.live.length > 0) return "live";
+	if (gate.stale.length > 0) return "stale";
+	return "missing";
 }
 
 /**
@@ -150,7 +212,11 @@ export function recordDeferredRunnerBlockers(
 	// Round 5: and with its line's text in the settled bytes, as the pipeline
 	// stamps its record (`stampLineHashes`).
 	const blocking = stampLineHashes(
-		withoutLaneCopies(runtime, pending, survivors).flatMap((d) =>
+		withoutLaneCopies(
+			pending,
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			survivors,
+		).flatMap((d) =>
 			d.semantic === "blocking"
 				? [{ ...d, runnerId: d.runnerId ?? pending.runnerId }]
 				: [],
@@ -159,7 +225,7 @@ export function recordDeferredRunnerBlockers(
 		(d) => !d.filePath || pathsEqual(d.filePath, pending.filePath),
 	);
 	if (blocking.length === 0) return 0;
-	const recorded = runtime.recordDeferredInlineBlockers(
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
 		pending.filePath,
 		blocking,
 		{
@@ -176,81 +242,169 @@ export function recordDeferredRunnerBlockers(
 		// #4943: the producing write's session, stamped by the dispatch.
 		pending.sessionId,
 	);
-	// Same recompute every recording seam does: the latch re-derives from the map.
-	if (recorded > 0) runtime.updateGitGuardStatus(false, "");
+	// The gate reads the store when it asks (#5999), so it sees this record.
 	return recorded;
 }
 
 /**
- * #4484 round 2: retire the blockers a settled run of their own runner no
- * longer observes. `kept` is the run's policy survivors from
- * {@link judgeDeferredRunnerFindings}. A run that reached no verdict retires
- * only rows of independently answered servers. The coordinator requires the
- * run to be about the recorded bytes (read time and content hash), which also
- * refuses an answer about older bytes.
- *
- * @returns how many recorded blockers the run retired.
+ * What one settled run observes, derived once for the gate retire and the
+ * widget fold. Pure over (pending, verdict, recorded rows); callers keep
+ * only their own writes. `unconfirmedServerIds` is the gate's verbatim
+ * scope; `incompleteServerIds` the widget's (unconfirmed + deferred).
  */
-export function retireSettledRunnerBlockers(
-	runtime: RuntimeCoordinator,
+/** One recorded/observed promoted-warning match (r6/F5). */
+export interface StillPromotedMatch {
+	recordedKey: string;
+	observedKey: string;
+}
+
+export interface SettledRunnerObservation {
+	mayRetire: boolean;
+	reachedNoVerdict: boolean;
+	replaceRunnerRows: boolean;
+	observed: readonly Diagnostic[];
+	answeredServerIds: readonly string[] | undefined;
+	unconfirmedServerIds: readonly string[] | undefined;
+	incompleteServerIds: readonly string[];
+	/** Servers the run marked for late delivery (a subset of unconfirmed). */
+	deferredServerIds: readonly string[];
+	/** Unconfirmed servers with no late delivery queued: silent, not deferred. */
+	silentServerIds: readonly string[];
+	/**
+	 * Full matches (`{recordedKey, observedKey}`, each a folded identity
+	 * `foldedFindingIdentity@line`) of recorded promoted warnings this run
+	 * still reports at the advisory tier: the recorded row's key and the
+	 * observed copy's key, which differ when the recorded coordinate was
+	 * stale and the warning moved. The widget fold keeps one blocking row at
+	 * the observed line instead of storing the raw warning.
+	 */
+	stillPromotedMatches: readonly StillPromotedMatch[];
+	/**
+	 * #6146 r6 (F6): whether a re-check for this file and runner is still
+	 * queued after this settle drained — read from the pending queue that
+	 * owns it, so the widget never trusts its stored `recheckRunning` copy.
+	 */
+	recheckStillQueued: boolean;
+	outOfEditScope: readonly Diagnostic[];
+}
+
+export function settledRunnerObservation(
 	pending: PendingRunnerFindings,
 	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
-): number {
+	recordedRows: readonly Diagnostic[],
+): SettledRunnerObservation {
 	const result = pending.result;
-	// #4484 round 7: a settled skip that defers to a covering lane retires
-	// nothing. That lane's answer for these bytes is not known here, and its
-	// evidence may cover only the edit; the next inline write judges.
-	// #4509: a covered run read the bytes itself, so it retires as any run.
-	if (
-		!result ||
-		(reachedNoVerdict(result) && !result.answeredServerIds?.length) ||
-		(result.coveredBy !== undefined &&
-			result.skipReason === "covered-by-primary")
-	)
-		return 0;
-	const bytes = readBytes(pending.filePath);
-	// #4484 round 3: what the run's edit-range gate withheld is still
-	// observed, at its own line.
-	// #5998: so is a "stale" finding of this file. The freshness gate reads the
-	// mtime, the coordinator the bytes: the recorded bytes were only written
-	// again. One that cites another file says nothing about this file's blockers.
+	const reachedNoVerdictFlag = result ? reachedNoVerdict(result) : false;
+	// #4484 round 7: a covered-by-primary skip retires nothing (#4509: a
+	// covered run read the bytes itself, so it retires as any run).
+	const coveredByPrimary =
+		result?.coveredBy !== undefined &&
+		result.skipReason === "covered-by-primary";
+	const mayRetire =
+		result !== undefined &&
+		!(reachedNoVerdictFlag && !result.answeredServerIds?.length) &&
+		!coveredByPrimary;
+	const outOfEditScope = result?.outOfEditScope ?? [];
+	// #4484 r3 + #5998: out-of-edit-scope findings and same-file stale
+	// findings are still observed; another file's stale finding is not.
 	const reported = [
-		...withoutLaneCopies(runtime, pending, [
+		...withoutLaneCopies(pending, recordedRows, [
 			...verdict.kept,
 			...verdict.stale.flatMap((d) =>
 				pathsEqual(d.filePath, pending.filePath) ? [d] : [],
 			),
 		]),
-		...(result.outOfEditScope ?? []),
+		...outOfEditScope,
 	];
-	// #5910 review (AU5wx): a warning `--lens-warnings-as-errors` promoted is
-	// recorded as a blocker, but its runner re-checks it at its own advisory
-	// tier. That copy still observes the recorded row, which stays as it was.
-	// G1 (PR #5909 verify): the run is about the recorded bytes, so the copy
-	// counts only at the row's own line, as the retire below places it.
-	const stillPromoted = recordedFindingsStillReported(
-		(runtime.getInlineBlockerDiagnostics(pending.filePath) ?? []).flatMap((d) =>
-			d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
-		),
-		reported,
-		{ positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line) },
-	).map(({ recorded }) => recorded);
-	const retired = runtime.retireUnobservedRunnerBlockers(pending.filePath, {
-		runnerId: pending.runnerId,
+	// #5910/G1: a promoted warning's runner copy still observes its row,
+	// counted only at the row's own line.
+	const promoted = recordedRows.flatMap((d) =>
+		d.promotionNote === WARNINGS_AS_ERRORS_PROMOTION_NOTE ? [d] : [],
+	);
+	const stillPromotedPairs = recordedFindingsStillReported(promoted, reported, {
+		positionOf: (d) => (d.positionStale ? ANY_POSITION : d.line),
+	});
+	const stillPromoted = stillPromotedPairs.map(({ recorded }) => recorded);
+	return {
+		mayRetire,
+		reachedNoVerdict: reachedNoVerdictFlag,
+		replaceRunnerRows: mayRetire && !reachedNoVerdictFlag,
 		observed: [
 			...reported.flatMap((d) => (d.semantic === "blocking" ? [d] : [])),
 			...stillPromoted,
 		],
-		markedAtMs: pending.markedAtMs,
-		sha256: bytes ? hashContentBytes(bytes) : undefined,
-		...(reachedNoVerdict(result) && {
-			answeredServerIds: result.answeredServerIds,
-		}),
-		...(result.unconfirmedServerIds !== undefined && {
-			unconfirmedServerIds: result.unconfirmedServerIds,
-		}),
-	});
-	if (retired > 0) runtime.updateGitGuardStatus(false, "");
+		answeredServerIds:
+			reachedNoVerdictFlag || coveredByPrimary
+				? result?.answeredServerIds
+				: undefined,
+		unconfirmedServerIds: result?.unconfirmedServerIds,
+		incompleteServerIds: [
+			...new Set([
+				...(result?.unconfirmedServerIds ?? []),
+				...(result?.deferredServerIds ?? []),
+			]),
+		],
+		deferredServerIds: [...new Set(result?.deferredServerIds ?? [])],
+		silentServerIds: [
+			...new Set(
+				(result?.unconfirmedServerIds ?? []).flatMap((id) =>
+					(result?.deferredServerIds ?? []).includes(id) ? [] : [id],
+				),
+			),
+		],
+		stillPromotedMatches: stillPromotedPairs.map(({ recorded, observed }) => ({
+			recordedKey: `${foldedFindingIdentity({
+				...recorded,
+				message: recorded.message ?? "",
+			})}@${recorded.line ?? "?"}`,
+			observedKey: `${foldedFindingIdentity({
+				...observed,
+				message: observed.message ?? "",
+			})}@${observed.line ?? "?"}`,
+		})),
+		recheckStillQueued: isRunnerRecheckQueued(
+			pending.filePath,
+			pending.runnerId,
+		),
+		outOfEditScope,
+	};
+}
+
+/**
+ * #4484 r2: retire blockers a settled run of their runner no longer
+ * observes, per {@link settledRunnerObservation}. The coordinator also
+ * requires the run to be about the recorded bytes.
+ */
+export function retireSettledRunnerBlockers(
+	runtime: RuntimeCoordinator,
+	pending: PendingRunnerFindings,
+	verdict: Pick<DeferredRunnerVerdict, "kept" | "stale">,
+	observation?: SettledRunnerObservation,
+): number {
+	const obs =
+		observation ??
+		settledRunnerObservation(
+			pending,
+			verdict,
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+		);
+	if (!obs.mayRetire) return 0;
+	const bytes = readBytes(pending.filePath);
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(
+		pending.filePath,
+		{
+			runnerId: pending.runnerId,
+			observed: obs.observed,
+			markedAtMs: pending.markedAtMs,
+			sha256: bytes ? hashContentBytes(bytes) : undefined,
+			...(obs.answeredServerIds !== undefined && {
+				answeredServerIds: obs.answeredServerIds,
+			}),
+			...(obs.unconfirmedServerIds !== undefined && {
+				unconfirmedServerIds: obs.unconfirmedServerIds,
+			}),
+		},
+	);
 	return retired;
 }
 
@@ -261,14 +415,14 @@ export function retireSettledRunnerBlockers(
  * observed, so the run's own entry for it retires and the lane's copy stands.
  */
 function withoutLaneCopies(
-	runtime: RuntimeCoordinator,
 	pending: PendingRunnerFindings,
+	recordedRows: readonly Diagnostic[],
 	findings: readonly Diagnostic[],
 ): readonly Diagnostic[] {
 	const lane = pending.result?.coveredBy;
 	if (lane === undefined) return findings;
 	const standsFor = laneCopyStandsFor(
-		(runtime.getInlineBlockerDiagnostics(pending.filePath) ?? []).flatMap((d) =>
+		recordedRows.flatMap((d) =>
 			d.runnerId === lane.runnerId &&
 			(lane.serverId === undefined || d.serverId === lane.serverId)
 				? [d]
@@ -276,6 +430,284 @@ function withoutLaneCopies(
 		),
 	);
 	return findings.flatMap((d) => (standsFor(d) ? [] : [d]));
+}
+
+/**
+ * #6094: record the blocking survivors of one late PRIMARY answer (a
+ * language server's publish that landed after its clean verdict). The ONE
+ * recording seam for that population: the turn-end drain and the
+ * commit-gate absorb both ask it, so the blocker map holds one record per
+ * finding either way. Stamped with the server as `runnerId`, as
+ * {@link recordDeferredRunnerBlockers} stamps a runner, so a later fixed
+ * publication retires exactly these rows.
+ */
+export function recordLatePrimaryBlockers(
+	runtime: RuntimeCoordinator,
+	filePath: string,
+	serverId: string,
+	survivors: readonly Diagnostic[],
+	markedAtMs: number,
+	bytes: Buffer | undefined,
+	sessionId?: string,
+): number {
+	// CR: cached LSP diagnostics carry no serverId, so stamp the publishing
+	// server beside runnerId. Without it the dispatcher's inconclusive
+	// (runner, server) pair matches neither field and the carried row can
+	// vanish without a clean observation retiring it.
+	const blocking = stampLineHashes(
+		survivors.flatMap((d) =>
+			d.semantic === "blocking"
+				? [
+						{
+							...d,
+							runnerId: d.runnerId ?? serverId,
+							serverId: d.serverId ?? serverId,
+						},
+					]
+				: [],
+		),
+		bytes?.toString("utf-8"),
+		(d) => !d.filePath || pathsEqual(d.filePath, filePath),
+	);
+	if (blocking.length === 0) return 0;
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
+		filePath,
+		blocking,
+		{
+			recordedAtMs: markedAtMs,
+			...(bytes
+				? {
+						contentBaseline: {
+							size: bytes.byteLength,
+							sha256: hashContentBytes(bytes),
+						},
+					}
+				: {}),
+		},
+		sessionId,
+	);
+	return recorded;
+}
+
+/**
+ * #6094 r13: does a late primary pair's cached answer NOT settle it yet?
+ * The one predicate the commit-gate absorb and the turn-end drain both
+ * read (state table P5-P6d), so the two consumers cannot disagree about
+ * when a pair may be consumed. The caller has already required a
+ * publication newer than the pair's mark. Unsettled when:
+ *  - a newer publish waits in the client's quiet window (Db3): the stored
+ *    answer is about to be replaced, whatever it holds;
+ *  - the answer is empty and the server's check is still running
+ *    (`progressActive`, CR Jh), inside the trait's begin window since the
+ *    mark (r3), or the publication the pair was marked with is still
+ *    outstanding (EHS3F).
+ */
+export function latePrimaryAnswerUnsettled(
+	pair: PendingAuxCoverageEntry,
+	entry: Pick<
+		LatePrimaryProbeResult,
+		"diags" | "progressActive" | "publishPending"
+	>,
+	nowMs: number = Date.now(),
+): boolean {
+	if (entry.publishPending === true) return true;
+	if (entry.diags.length > 0) return false;
+	if (entry.progressActive === true) return true;
+	const grace = getStrategy(pair.serverId).progressBeginGraceMs;
+	if (grace !== undefined && nowMs - pair.markedAtMs < grace) return true;
+	return !isAuxBacklogPublished(pair);
+}
+
+/**
+ * #6094 r13 (Ez): reconcile one settled late primary answer with the
+ * blocker map: record its blocking survivors and retire every row this
+ * server recorded that the answer no longer reports. An empty `kept`
+ * retires them all (a clean settle). The one write the absorb and the drain
+ * both make, so a warning-only answer retires the error in either reader.
+ */
+export function reconcileLatePrimaryAnswer(
+	runtime: RuntimeCoordinator,
+	filePath: string,
+	serverId: string,
+	kept: readonly Diagnostic[],
+	markedAtMs: number,
+	bytes: Buffer | undefined,
+	sessionId?: string,
+): { recorded: number; retired: number } {
+	const recorded = recordLatePrimaryBlockers(
+		runtime,
+		filePath,
+		serverId,
+		kept,
+		markedAtMs,
+		bytes,
+		sessionId,
+	);
+	// CR: a conclusive current answer reconciles every row this server
+	// recorded — a warning-only repair retires errors it no longer reports
+	// instead of leaving them latched forever.
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
+		runnerId: serverId,
+		observed: kept.flatMap((d) =>
+			d.semantic === "blocking"
+				? [
+						{
+							...d,
+							runnerId: d.runnerId ?? serverId,
+							serverId: d.serverId ?? serverId,
+						},
+					]
+				: [],
+		),
+		markedAtMs,
+		sha256: bytes ? hashContentBytes(bytes) : undefined,
+	});
+	return { recorded, retired };
+}
+
+interface LatePrimaryProbeResult {
+	diags: { range?: { start?: { line?: number } } }[];
+	publishedAt?: number;
+	/**
+	 * CR: the cached empty answer was given while the server's deferred
+	 * check was still running (its `$/progress` token active), so it is
+	 * provisional and retires nothing.
+	 */
+	progressActive?: boolean;
+	/** #6094 r13 (Db3): a newer publish waits in the client's quiet window. */
+	publishPending?: boolean;
+}
+interface LatePrimaryProbeService {
+	readCachedDiagnosticsForServers(
+		filePath: string,
+		serverIds: ReadonlySet<string>,
+	): Promise<Map<string, LatePrimaryProbeResult>>;
+}
+
+/**
+ * #6094: the commit gate's absorb for late primary answers. Peeks (never
+ * drains — turn end still owns delivery) every primary pair a newer answer
+ * can settle, including (#6206) a delivered blocker's kept pair, probes its
+ * client cache, and records the blocking survivors of a publication newer
+ * than the pair's mark and its delivered answer, under the same freshness-then-
+ * policy verdict the turn-end drain applies (`quiet`: this peek writes no
+ * delivery record). A newer EMPTY publication means the error was fixed:
+ * the pair retires and its recorded blockers retire with it. A pair with
+ * no newer publication has answered nothing yet and gates nothing — the
+ * same rule as a still-running deferred runner.
+ */
+export async function absorbLatePrimaryBlockers(
+	runtime: RuntimeCoordinator,
+	cwd: string,
+	/** The absorbing session; a pair's producing session wins per pair. */
+	sessionId?: string,
+): Promise<
+	Pick<DeferredBlockerRecording, "recorded" | "retired"> & {
+		retiredFiles: string[];
+	}
+> {
+	const pairs = peekLatePrimaryPairsToSettle();
+	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
+	const service = peekOwnedLspService<LatePrimaryProbeService>();
+	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
+	const sessionGeneration = runtime.sessionGeneration;
+	let recorded = 0;
+	let retired = 0;
+	const retiredFiles: string[] = [];
+	const noteRetired = (filePath: string, count: number) => {
+		if (count <= 0) return;
+		retired += count;
+		if (!retiredFiles.includes(filePath)) retiredFiles.push(filePath);
+	};
+	const byFile = new Map<string, typeof pairs>();
+	for (const pair of pairs) {
+		const list = byFile.get(pair.filePath);
+		if (list) list.push(pair);
+		else byFile.set(pair.filePath, [pair]);
+	}
+	for (const [filePath, filePairs] of byFile) {
+		let cached: Map<string, LatePrimaryProbeResult>;
+		try {
+			cached = await service.readCachedDiagnosticsForServers(
+				filePath,
+				new Set(filePairs.map((p) => p.serverId)),
+			);
+		} catch (failure) {
+			// #6174 r14 (R14-F4): the pair stays pending (this probe answered
+			// nothing), and the failure is recorded once per file and session,
+			// not per commit attempt. Without the row, a commit gate that could
+			// not read the server read the same as a pair with no answer yet,
+			// and the drain's own `probeFailed` count only sees the drain's
+			// probe, which may succeed.
+			recordDegradationOnce({
+				kind: "late-primary-probe-failed",
+				subject: `absorb:${toRunnerDisplayPath(cwd, filePath)}`,
+				reason: `the commit-gate absorb could not read the primary's cached diagnostics: ${
+					failure instanceof Error ? failure.message : String(failure)
+				}`,
+			});
+			continue;
+		}
+		// CR ETUqz (shape 22): a session reset mid-probe retired the scope we
+		// started in; bail before recording, retiring, or clearing into the new
+		// session.
+		if (!runtime.isCurrentSession(sessionGeneration)) break;
+		for (const pair of filePairs) {
+			const entry = cached.get(pair.serverId);
+			// #6206: newer than the mark, and than the answer a kept pair
+			// already delivered (Ea6Y_).
+			if (!entry || !hasNewerLatePublication(pair, entry.publishedAt)) continue;
+			// CR Jh / r3 / EHS3F / r13 Db3: an answer that does not settle the
+			// pair yet retires nothing and keeps the pair for the real publish.
+			if (latePrimaryAnswerUnsettled(pair, entry)) continue;
+			const bytes = readBytes(filePath);
+			let kept: Diagnostic[] = [];
+			if (entry.diags.length > 0) {
+				// CR ETUq4: primary language-server findings use the primary tool
+				// convention (`"lsp"`, the default), matching
+				// `coveredSourcesForCheck`, while the reconcile stamps
+				// `runnerId`/`serverId` for per-server reconciliation.
+				const converted = convertLspDiagnostics(
+					entry.diags as Parameters<typeof convertLspDiagnostics>[0],
+					filePath,
+				);
+				const { "late-primary-findings": gate } = gateFindingsByPathFreshness({
+					cwd,
+					quiet: true,
+					sources: {
+						"late-primary-findings": {
+							findings: converted,
+							scannedAt: pair.markedAtMs,
+							citedPath: (finding: Diagnostic) => finding.filePath,
+						},
+					},
+				});
+				if (gate.live.length === 0) continue;
+				kept = applyPushedFindingPolicy(gate.live, {
+					cwd,
+					filePath,
+					content: bytes?.toString("utf-8"),
+				}).kept;
+			}
+			const outcome = reconcileLatePrimaryAnswer(
+				runtime,
+				filePath,
+				pair.serverId,
+				kept,
+				pair.markedAtMs,
+				bytes,
+				pair.sessionId ?? sessionId,
+			);
+			recorded += outcome.recorded;
+			noteRetired(filePath, outcome.retired);
+			// CR ETUrL: a clean settle consumes the pair, clearing only the exact
+			// snapshot object judged; a pair re-marked during the probe await
+			// keeps its newer object even within the same millisecond. A pair
+			// with findings stays for the turn-end drain, which delivers them.
+			if (entry.diags.length === 0) clearPendingAuxiliaryPairIfSame(pair);
+		}
+	}
+	return { recorded, retired, retiredFiles };
 }
 
 function readBytes(filePath: string): Buffer | undefined {

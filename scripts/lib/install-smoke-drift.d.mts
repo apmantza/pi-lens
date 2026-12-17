@@ -36,3 +36,52 @@ export function buildInstallSmokeDriftBody(
 export function buildInstallSmokeDriftComment(
 	report: InstallSmokeDriftReport,
 ): string;
+
+// #6238: the scheduled-run job table.
+export function scheduledRedTitle(workflow: string): string;
+
+export interface RunJob {
+	name: string;
+	conclusion: string | null | undefined;
+	steps: number;
+	labels: readonly string[];
+}
+
+export interface RedJob {
+	name: string;
+	conclusion: string;
+	unacquired: boolean;
+}
+
+export function isUnacquiredMacosLeg(job: RunJob): boolean;
+
+export function redJobs(
+	jobs: RunJob[],
+	runConclusion: string | null | undefined,
+): RedJob[];
+
+export function decideRunAction(run: {
+	jobs: RunJob[];
+	runConclusion: string | null | undefined;
+	attempt: number;
+}): {
+	action: "retry" | "file-or-refresh" | "close-if-open";
+	red: RedJob[];
+};
+
+export function redSetMarker(red: { name: string }[], day: string): string;
+
+export function buildInstallSmokeRedBody(
+	red: RedJob[],
+	opts: {
+		workflow: string;
+		runUrl?: string | null;
+		attempt: number;
+		day: string;
+	},
+): string;
+
+export function buildInstallSmokeRedComment(
+	red: RedJob[],
+	opts: { runUrl?: string | null; attempt: number; day: string },
+): string;

@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	checkAllowScriptsPolicy,
+	checkBunTrustPolicy,
+	checkPnpmBuildPolicy,
 	collectLifecyclePackages,
 } from "../../scripts/lib/allow-scripts-policy.mjs";
 
@@ -35,10 +37,18 @@ const script = (version: string, extra: Json = {}): Json => ({
 	...extra,
 });
 
-function runChecker(pkg: Json, lock: Json, installed?: Record<string, Json>) {
+function runChecker(
+	pkg: Json,
+	lock: Json,
+	installed?: Record<string, Json>,
+	workspaceYaml?: string,
+) {
 	const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-allow-1185-"));
 	tempDirs.push(root);
 	fs.writeFileSync(path.join(root, "package.json"), JSON.stringify(pkg));
+	if (workspaceYaml !== undefined) {
+		fs.writeFileSync(path.join(root, "pnpm-workspace.yaml"), workspaceYaml);
+	}
 	fs.writeFileSync(path.join(root, "package-lock.json"), JSON.stringify(lock));
 	for (const [installPath, manifest] of Object.entries(installed ?? {})) {
 		fs.mkdirSync(path.join(root, installPath), { recursive: true });
@@ -359,5 +369,252 @@ describe("allowScripts policy failure list (#1185)", () => {
 		expect(kinds({ allowScripts: ["dep-a@1.2.3"] }, lock)).toEqual([
 			"invalid-policy:allowScripts",
 		]);
+	});
+});
+
+// #6187: a git install (`pi install git:…`) makes this checkout the install
+// root. npm reads the root's allowScripts; Bun reads only the root's
+// trustedDependencies, so the approved @ast-grep/cli postinstall was blocked.
+describe("trustedDependencies mirrors the approvals for Bun (#6187)", () => {
+	const trust = (pkg: Json) =>
+		checkBunTrustPolicy(pkg).map((p) => `${p.kind}:${p.subject}`);
+	const approvals = {
+		"dep-a@1.2.3": true,
+		"dep-a@1.3.0": true,
+		"@scope/dep-b@2.0.0": true,
+		"dep-c@4.0.0": false,
+	};
+
+	it("accepts exactly the approved names, once each, in any order", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: ["@scope/dep-b", "dep-a"],
+			}),
+		).toEqual([]);
+	});
+
+	it("accepts an empty list when nothing is approved", () => {
+		expect(trust({ trustedDependencies: [] })).toEqual([]);
+		expect(
+			trust({
+				allowScripts: { "dep-c@4.0.0": false },
+				trustedDependencies: [],
+			}),
+		).toEqual([]);
+	});
+
+	// Without the field Bun falls back to its default trusted list
+	// (`bun pm default-trusted`, which includes esbuild), so it can run a
+	// script allowScripts never approved: the gate fails closed instead.
+	it("fails when trustedDependencies is absent, even with nothing approved", () => {
+		expect(trust({})).toEqual(["bun-trust-absent:trustedDependencies"]);
+		expect(trust({ allowScripts: { "dep-c@4.0.0": false } })).toEqual([
+			"bun-trust-absent:trustedDependencies",
+		]);
+		expect(trust({ allowScripts: approvals })).toEqual([
+			"bun-trust-absent:trustedDependencies",
+		]);
+	});
+
+	it("fails an approved script Bun would block", () => {
+		expect(
+			trust({ allowScripts: approvals, trustedDependencies: ["dep-a"] }),
+		).toEqual(["bun-trust-missing:@scope/dep-b"]);
+	});
+
+	// Bun trusts by name: listing `x` runs every version's script, including the
+	// one allowScripts skips, and leaving it out blocks the approved one.
+	it("fails a name allowScripts approves for one version and skips for another", () => {
+		const mixed = { "x@1.0.0": true, "x@2.0.0": false };
+		expect(trust({ allowScripts: mixed, trustedDependencies: ["x"] })).toEqual([
+			"bun-trust-mixed:x",
+		]);
+		expect(trust({ allowScripts: mixed, trustedDependencies: [] })).toEqual([
+			"bun-trust-mixed:x",
+		]);
+		expect(
+			trust({
+				allowScripts: { ...approvals, ...mixed },
+				trustedDependencies: ["@scope/dep-b", "dep-a", "x"],
+			}),
+		).toEqual(["bun-trust-mixed:x"]);
+	});
+
+	it("fails a trusted name that allowScripts skips or does not approve", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: ["@scope/dep-b", "dep-a", "dep-c", "dep-z"],
+			}),
+		).toEqual(["bun-trust-unapproved:dep-c", "bun-trust-unapproved:dep-z"]);
+	});
+
+	it("rejects a trustedDependencies that is not a list of names", () => {
+		expect(
+			trust({
+				allowScripts: approvals,
+				trustedDependencies: { "dep-a": true },
+			}),
+		).toEqual(["invalid-policy:trustedDependencies"]);
+		expect(
+			trust({ allowScripts: approvals, trustedDependencies: ["dep-a", 1] }),
+		).toEqual(["invalid-policy:trustedDependencies"]);
+	});
+
+	it("the CLI reports the drift and fails", () => {
+		const lock = lockWith({ "node_modules/dep-a": script("1.2.3") });
+		const result = runChecker(
+			{ allowScripts: { "dep-a@1.2.3": true }, trustedDependencies: [] },
+			lock,
+		);
+		expect(result.out).toContain("[bun-trust-missing]");
+		expect(result.status).toBe(1);
+		const absent = runChecker({ allowScripts: { "dep-a@1.2.3": true } }, lock);
+		expect(absent.out).toContain("[bun-trust-absent]");
+		expect(absent.status).toBe(1);
+		const ok = runChecker(
+			{ allowScripts: { "dep-a@1.2.3": true }, trustedDependencies: ["dep-a"] },
+			lock,
+			undefined,
+			"allowBuilds:\n  dep-a: true\n",
+		);
+		expect(ok.out).toContain(
+			"allowScripts policy matches the resolved lockfile",
+		);
+		expect(ok.status).toBe(0);
+	});
+});
+
+// #6189: pnpm 11 and 12 read approved build scripts only from
+// pnpm-workspace.yaml `allowBuilds` (a package.json `pnpm.onlyBuiltDependencies`
+// is ignored there; verified on pnpm 11.21.0 and 12.29.0), so a git install
+// under pnpm blocked the approved @ast-grep/cli postinstall exactly as Bun did
+// before #6188. The third list must name the same packages as allowScripts.
+describe("pnpm-workspace.yaml allowBuilds mirrors the approvals for pnpm (#6189)", () => {
+	const build = (pkg: Json, workspace?: unknown) =>
+		checkPnpmBuildPolicy(pkg, workspace).map((p) => `${p.kind}:${p.subject}`);
+	const approvals = {
+		"dep-a@1.2.3": true,
+		"dep-a@1.3.0": true,
+		"@scope/dep-b@2.0.0": true,
+		"dep-c@4.0.0": false,
+	};
+
+	it("accepts exactly the approved names, once each, in any order", () => {
+		expect(
+			build(
+				{ allowScripts: approvals },
+				{ allowBuilds: { "@scope/dep-b": true, "dep-a": true } },
+			),
+		).toEqual([]);
+	});
+
+	// A skip entry mirrors a skip: `false` never approves, so it is tolerated.
+	it("tolerates a false entry for a name allowScripts skips", () => {
+		expect(
+			build(
+				{ allowScripts: approvals },
+				{
+					allowBuilds: { "@scope/dep-b": true, "dep-a": true, "dep-c": false },
+				},
+			),
+		).toEqual([]);
+	});
+
+	it("accepts a missing workspace file or allowBuilds when nothing is approved", () => {
+		expect(build({}, undefined)).toEqual([]);
+		expect(build({ allowScripts: { "dep-c@4.0.0": false } }, {})).toEqual([]);
+	});
+
+	// pnpm blocks every dependency build script it is not told about, so an
+	// absent file is the failure the git install hit: one finding per name.
+	it("fails an approved script pnpm would block, with or without the file", () => {
+		expect(
+			build({ allowScripts: approvals }, { allowBuilds: { "dep-a": true } }),
+		).toEqual(["pnpm-builds-missing:@scope/dep-b"]);
+		expect(build({ allowScripts: approvals }, undefined)).toEqual([
+			"pnpm-builds-missing:@scope/dep-b",
+			"pnpm-builds-missing:dep-a",
+		]);
+		expect(build({ allowScripts: approvals }, { packages: [] })).toEqual([
+			"pnpm-builds-missing:@scope/dep-b",
+			"pnpm-builds-missing:dep-a",
+		]);
+	});
+
+	it("fails an approval of a name allowScripts skips or does not approve", () => {
+		expect(
+			build(
+				{ allowScripts: approvals },
+				{
+					allowBuilds: {
+						"@scope/dep-b": true,
+						"dep-a": true,
+						"dep-c": true,
+						"dep-z": true,
+					},
+				},
+			),
+		).toEqual(["pnpm-builds-unapproved:dep-c", "pnpm-builds-unapproved:dep-z"]);
+	});
+
+	// The by-name mix is reported once, by the Bun check; this check leaves the
+	// name alone in both directions rather than reporting it a second time.
+	it("leaves a name approved for one version and skipped for another to the Bun check", () => {
+		const mixed = { "x@1.0.0": true, "x@2.0.0": false };
+		expect(build({ allowScripts: mixed }, { allowBuilds: {} })).toEqual([]);
+		expect(
+			build({ allowScripts: mixed }, { allowBuilds: { x: true } }),
+		).toEqual([]);
+	});
+
+	// pnpm itself writes `allowBuilds: { pkg: "set this to true or false" }`
+	// into the file on a blocked install; a committed placeholder is undecided.
+	it("rejects an allowBuilds that is not a map of names to booleans", () => {
+		expect(
+			build({ allowScripts: approvals }, { allowBuilds: ["dep-a"] }),
+		).toEqual(["invalid-policy:allowBuilds"]);
+		expect(
+			build(
+				{ allowScripts: approvals },
+				{ allowBuilds: { "dep-a": "set this to true or false" } },
+			),
+		).toEqual(["invalid-policy:allowBuilds.dep-a"]);
+		expect(build({ allowScripts: approvals }, ["dep-a"])).toEqual([
+			"invalid-policy:pnpm-workspace.yaml",
+		]);
+	});
+
+	it("the CLI reads pnpm-workspace.yaml, reports the drift and fails", () => {
+		const lock = lockWith({ "node_modules/dep-a": script("1.2.3") });
+		const pkg = {
+			allowScripts: { "dep-a@1.2.3": true },
+			trustedDependencies: ["dep-a"],
+		};
+		const absent = runChecker(pkg, lock);
+		expect(absent.out).toContain("[pnpm-builds-missing]");
+		expect(absent.status).toBe(1);
+		const drift = runChecker(
+			pkg,
+			lock,
+			undefined,
+			"allowBuilds:\n  dep-a: true\n  dep-z: true\n",
+		);
+		expect(drift.out).toContain("[pnpm-builds-unapproved]");
+		expect(drift.status).toBe(1);
+		const broken = runChecker(pkg, lock, undefined, "allowBuilds: [unclosed\n");
+		expect(broken.out).toContain("pnpm-workspace.yaml");
+		expect(broken.status).toBe(1);
+		const ok = runChecker(
+			pkg,
+			lock,
+			undefined,
+			"allowBuilds:\n  dep-a: true\n",
+		);
+		expect(ok.out).toContain(
+			"allowScripts policy matches the resolved lockfile",
+		);
+		expect(ok.status).toBe(0);
 	});
 });

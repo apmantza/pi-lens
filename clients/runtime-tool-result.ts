@@ -39,7 +39,9 @@ import {
 	realpathOrResolve,
 	resolveToolCallFilePath,
 } from "./path-utils.js";
+import { nonNegativeIntEnv } from "./env-utils.js";
 import { detectFileKind } from "./file-kinds.js";
+import { isTestFileName } from "./file-role.js";
 import { commitBlockerReplay } from "./finding-delivery-gate.js";
 import { isSessionBookkeepingRoot } from "./analysis-root.js";
 import {
@@ -65,10 +67,12 @@ import {
 import { invalidateFormatterCacheForPath } from "./formatters.js";
 import { invalidateLanguagePolicyCacheForPath } from "./language-policy-for-file.js";
 import { judgeConfirmedDelete } from "./confirmed-delete.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import {
 	deliveredLineEvidence,
 	type ReadGuard,
 	scanFileLines,
+	splitLines,
 } from "./read-guard.js";
 import {
 	expectationFromToolInput,
@@ -101,6 +105,7 @@ import {
 	pendingObservationPaths,
 	settleObservedMutation,
 } from "./observed-mutation.js";
+import { recordPiLensWrite, recordToolResultWrite } from "./mutation-bridge.js";
 import {
 	replayThroughMutationBridge,
 	storedLineHashesFor,
@@ -1191,12 +1196,15 @@ const DEFAULT_DEBOUNCE_MS = 0;
 const MAX_DEBOUNCE_MS = 1000;
 
 function getDebounceMs(): number {
-	const raw = Number(process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS);
-	if (!Number.isFinite(raw) || raw < 0) return DEFAULT_DEBOUNCE_MS;
 	// Cap at 1s so turn_end and agent_end don't block on the timer for
 	// pathologically long windows. flushDebouncedToolResults below also
-	// short-circuits at boundary events.
-	return Math.min(raw, MAX_DEBOUNCE_MS);
+	// short-circuits at boundary events. Zero is a value: it is the default and
+	// the switch that turns the debounce off.
+	return nonNegativeIntEnv(
+		"PI_LENS_TOOL_RESULT_DEBOUNCE_MS",
+		DEFAULT_DEBOUNCE_MS,
+		MAX_DEBOUNCE_MS,
+	);
 }
 
 /**
@@ -1368,12 +1376,6 @@ function sourceForMutation(
 	return `agent-tool:${classification.toolName}`;
 }
 
-function singleRange(
-	ranges: Array<{ start: number; end: number }> | undefined,
-): ProjectChangeRange | undefined {
-	return ranges?.length === 1 ? ranges[0] : undefined;
-}
-
 export function recordProjectChange(args: {
 	runtime: RuntimeCoordinator;
 	cwd: string;
@@ -1537,9 +1539,20 @@ function refreshCachedExports(
 	}
 	try {
 		const freshContent = nodeFs.readFileSync(filePath, "utf-8");
+		// A source write of a name a test file holds takes the slot: the
+		// pre-write guard exempts a test-owned name on its owner side, and
+		// leaving the slot on the test file would let every later source
+		// definition of the name pass too (PR #6131 review F5). An existing
+		// non-test owner stays — first writer wins there, as before — and a
+		// test write never takes a source file's name.
+		const writtenIsTest = isTestFileName(filePath);
 		for (const match of freshContent.matchAll(exportRe)) {
 			const name = match[1];
-			if (!runtime.cachedExports.has(name)) {
+			const existing = runtime.cachedExports.get(name);
+			if (
+				existing === undefined ||
+				(!writtenIsTest && isTestFileName(existing))
+			) {
 				runtime.cachedExports.set(name, filePath);
 			}
 		}
@@ -1605,7 +1618,7 @@ function publishInlineVerdict(args: {
 		// confirmed-clean result can be ordered against it instead of racing it.
 		inlineVerdictApplied =
 			writeSession.guardedWrite(filePath, () =>
-				runtime.recordInlineBlockers(
+				runtime.blockers.recordInlineBlockers(
 					filePath,
 					inlineBlockerSummary,
 					// #3506: the token of the bytes the pipeline analysed.
@@ -1631,7 +1644,8 @@ function publishInlineVerdict(args: {
 		// `clearInlineBlockers` applies with no entry too, so the entry is read
 		// before it.
 		// Optional: a runtime double without the accessor never retires.
-		const hadOwnBlocker = runtime.hasInlineBlocker?.(filePath) ?? false;
+		const hadOwnBlocker =
+			runtime.blockers.hasInlineBlocker?.(filePath) ?? false;
 		// #5834: a newer write of the file (one pi aborted before it analysed,
 		// which reaches no blocker record) outdates this run's clean verdict, so
 		// it retires nothing and the file keeps its blocker. The claim was taken
@@ -1642,7 +1656,7 @@ function publishInlineVerdict(args: {
 				filePath,
 				() =>
 					cascadeWrite.handle.guardedWrite(filePath, () =>
-						runtime.clearInlineBlockers(
+						runtime.blockers.clearInlineBlockers(
 							filePath,
 							result.writeIndex ?? writeIndex,
 							result.orderTurn ?? writeOrderTurn,
@@ -1657,6 +1671,8 @@ function publishInlineVerdict(args: {
 								size: result.inlineBlockerFileContent?.size,
 								blocking: result.currentBlockerCount ?? 0,
 								readAtMs: result.analysisReadAtMs,
+								observed: result.reobservedBlockerDiagnostics,
+								anchor: result.analysisAnchor,
 							},
 						),
 					) ?? false,
@@ -1668,7 +1684,7 @@ function publishInlineVerdict(args: {
 	// #4484 round 3: the anchor follows the record, so it moves only with a
 	// verdict that applied.
 	if (inlineVerdictApplied)
-		runtime.setAnalysisAnchor(filePath, result.analysisAnchor);
+		runtime.blockers.setAnalysisAnchor(filePath, result.analysisAnchor);
 
 	// A superseded verdict must not latch the commit gate either (#3507).
 	if (resultLive) {
@@ -1694,7 +1710,7 @@ function publishInlineVerdict(args: {
 						: [],
 				),
 			);
-			for (const retired of runtime.retireForeignRows(
+			for (const retired of runtime.blockers.retireForeignRows(
 				"cited-file-clean",
 				(row) =>
 					!isCrossFileBlocker(row, filePath) &&
@@ -1762,11 +1778,9 @@ function publishInlineVerdict(args: {
 /**
  * #2464: the pipeline's own lint/diagnostics dispatch, factored out of the
  * block below that ALSO writes `turn-state.json` modified ranges and the
- * attributed change-log receipt (`cacheManager.addModifiedRange` /
- * `recordProjectChange`). The classified chain in `handleToolResult` still
- * does both, in the same order as before this split — see the call site
- * right after `recordProjectChange` below, which is byte-identical to what
- * used to be inlined there.
+ * attributed change-log receipt (`recordToolResultWrite`, #5551). The
+ * classified chain in `handleToolResult` still does both, ahead of this
+ * dispatch — see the call site right after `recordToolResultWrite` below.
  *
  * The observed-mutation early return (#2430/#2449 round 4, S4) is the SECOND
  * caller: the mutation bridge already recorded the turn-state range and the
@@ -1912,9 +1926,10 @@ async function dispatchPipelineAnalysis(args: {
 			modifiedRanges,
 			// #4484 r2: read when the dispatch returns, so a collect-later answer
 			// absorbed meanwhile is part of what the run carries forward.
-			priorInlineBlockers: () => runtime.getInlineBlockerDiagnostics(filePath),
+			priorInlineBlockers: () =>
+				runtime.blockers.getInlineBlockerDiagnostics(filePath),
 			// #4484 round 3: what those blockers' lines refer to.
-			priorAnalysisAnchor: () => runtime.getAnalysisAnchor(filePath),
+			priorAnalysisAnchor: () => runtime.blockers.getAnalysisAnchor(filePath),
 			ownWrite: holdBlockersOverOwnWrite(runtime),
 			telemetry: {
 				model: runtime.telemetryModel,
@@ -1995,6 +2010,14 @@ async function dispatchPipelineAnalysis(args: {
 	try {
 		result = await pipelinePromise;
 	} catch (pipelineErr) {
+		if (getFlag("lens-guard")) {
+			// #4733 r2 F12: about this file, so only its own next dispatch answers it.
+			// #4733 r5 G2: in the session that dispatched it, so a replaced
+			// session's late rejection cannot latch the live one.
+			sessionGeneration.guardedWrite(filePath, () =>
+				runtime.markGitGuardDispatchUnanswered(filePath, "pipeline_crash"),
+			);
+		}
 		dbg(`runPipeline crashed: ${pipelineErr}`);
 		logReadGuardEvent({
 			event: "edit_post_edit_pipeline_failed",
@@ -2033,17 +2056,13 @@ async function dispatchPipelineAnalysis(args: {
 		// evaluation. A registered primary owns the fleet; a known secondary
 		// must not tear it down. Keep the historical reset when no registration
 		// exists because synthetic callers and early startup have no role evidence.
-		const notice = sessionGeneration.guardedWrite(filePath, () => {
-			if (getFlag("lens-guard"))
-				runtime.markGitGuardDispatchUnanswered(filePath, "pipeline_crash");
-			const activePrimarySessionId = getActiveSessionId();
-			const crashBelongsToPrimary =
-				activePrimarySessionId === undefined ||
-				activePrimarySessionId === runtime.telemetrySessionId;
-			if (!getFlag("no-lsp") && crashBelongsToPrimary)
-				resetLSPService({ fast: true, reason: "pipeline_crash" });
-			return runtime.formatPipelineCrashNotice(filePath, pipelineErr);
-		});
+		const activePrimarySessionId = getActiveSessionId();
+		const crashBelongsToPrimary =
+			activePrimarySessionId === undefined ||
+			activePrimarySessionId === runtime.telemetrySessionId;
+		if (!getFlag("no-lsp") && crashBelongsToPrimary) {
+			resetLSPService({ fast: true, reason: "pipeline_crash" });
+		}
 
 		logLatency({
 			type: "tool_result",
@@ -2053,15 +2072,18 @@ async function dispatchPipelineAnalysis(args: {
 			result: "pipeline_crash",
 		});
 
+		const notice = runtime.formatPipelineCrashNotice(filePath, pipelineErr);
 		if (args.delivery.abandoned && !deps.signal?.aborted && notice) {
-			queueAgentAdvisory(
-				buildWithheldAdvisory(
-					event.toolName,
-					HOOK_WALL_BUDGET_MS.tool_result_edit,
-					[notice],
-					"inner-analysis-bound",
+			sessionGeneration.guardedWrite(filePath, () =>
+				queueAgentAdvisory(
+					buildWithheldAdvisory(
+						event.toolName,
+						HOOK_WALL_BUDGET_MS.tool_result_edit,
+						[notice],
+						"inner-analysis-bound",
+					),
+					deps.advisoryScope ?? sessionGeneration,
 				),
-				deps.advisoryScope ?? sessionGeneration,
 			);
 			// #5165 F3: the late REJECTION discloses on the same surface as the
 			// late success, so a reader of this phase counts both populations.
@@ -2334,11 +2356,12 @@ function ownEditEvidence(
 	filePath: string,
 	edit: { start: number; newText: string },
 ): ReturnType<typeof deliveredLineEvidence> {
-	const full = deliveredLineEvidence(edit.newText, edit.start);
-	if (!edit.newText.endsWith("\n")) return full;
-	const certain = deliveredLineEvidence(edit.newText.slice(0, -1), edit.start);
+	const newText = normalizeToLF(edit.newText);
+	const full = deliveredLineEvidence(newText, edit.start);
+	if (!newText.endsWith("\n")) return full;
+	const certain = deliveredLineEvidence(newText.slice(0, -1), edit.start);
 	try {
-		const next = nodeFs.readFileSync(filePath, "utf-8").split(/\r?\n/)[
+		const next = splitLines(nodeFs.readFileSync(filePath, "utf-8"))[
 			edit.start + certain.lineCount - 1
 		];
 		return next !== undefined && next.trim() === "" ? full : certain;
@@ -4791,7 +4814,7 @@ export async function handleToolResult(
 	// #2464 review round 3 (F1): the in-flight dedup and the already-analysed
 	// latch moved into `claimPipelineDispatch`, shared verbatim with the observed
 	// call site, which shipped round 2 with NEITHER check. The position is
-	// unchanged — still ABOVE `addModifiedRange`/`recordProjectChange`, so a
+	// unchanged — still ABOVE `recordToolResultWrite`, so a
 	// duplicate state still writes no turn-state range and no change-log
 	// receipt. Nothing may await between this claim and the dispatch below: the
 	// claim is only atomic because `dispatchPipelineAnalysis` registers before
@@ -4893,23 +4916,7 @@ export async function handleToolResult(
 			: mutation.touchedLines
 				? [{ start: mutation.touchedLines[0], end: mutation.touchedLines[1] }]
 				: undefined;
-	// #3596: turn-state.json is the live session's worklist (#2504).
-	const addTurnRange = (
-		range: { start: number; end: number },
-		importsChanged: boolean,
-	): void => {
-		if (entryLive)
-			cacheManager.addModifiedRange(
-				filePath,
-				range,
-				importsChanged,
-				turnStateCwd,
-				deps.sessionId ?? runtime.telemetrySessionId,
-				"pi",
-				undefined,
-				analysisRootMode,
-			);
-	};
+	let importsChanged = false;
 	try {
 		// #1334 S6: the host DECLARES this payload (`EditToolDetails`, a
 		// type-only export), so use it instead of re-declaring `{ diff?: string }`
@@ -4927,20 +4934,10 @@ export async function handleToolResult(
 			dbg(
 				`tool_result: diff content (first 500 chars): ${diff.substring(0, 500)}`,
 			);
-			const ranges = parseDiffRanges(diff);
-			modifiedRanges = ranges;
-			const importsChanged = /import\s/.test(diff) || /from\s+['"]/.test(diff);
+			modifiedRanges = parseDiffRanges(diff);
+			importsChanged = /import\s/.test(diff) || /from\s+['"]/.test(diff);
 			dbg(
-				`tool_result: parsed ${ranges.length} ranges, importsChanged=${importsChanged}`,
-			);
-			for (const range of ranges) {
-				dbg(
-					`tool_result: adding range ${range.start}-${range.end} for ${filePath}`,
-				);
-				addTurnRange(range, importsChanged);
-			}
-			dbg(
-				`tool_result: turn state after add: ${JSON.stringify(cacheManager.readTurnState(turnStateCwd))}`,
+				`tool_result: parsed ${modifiedRanges.length} ranges, importsChanged=${importsChanged}`,
 			);
 		} else if (
 			mutation.kind === "edit" &&
@@ -4952,9 +4949,8 @@ export async function handleToolResult(
 			// empty in turn-state.json. The shape adapter already resolved which
 			// lines the call touched — use those.
 			const content = nodeFs.readFileSync(filePath, "utf-8");
-			const importsChanged = /^import\s/m.test(content);
+			importsChanged = /^import\s/m.test(content);
 			modifiedRanges = adapterRanges;
-			for (const range of adapterRanges) addTurnRange(range, importsChanged);
 		} else if (
 			mutation.kind === "edit" &&
 			mutation.provenance === "declared" &&
@@ -4968,32 +4964,37 @@ export async function handleToolResult(
 			// symptom the issue reports. A host `edit` keeps its old behavior,
 			// because its ranges come from `details.diff` above.
 			const content = nodeFs.readFileSync(filePath, "utf-8");
-			const lineCount = content.split("\n").length;
-			const importsChanged = /^import\s/m.test(content);
-			modifiedRanges = [{ start: 1, end: lineCount }];
-			addTurnRange({ start: 1, end: lineCount }, importsChanged);
+			importsChanged = /^import\s/m.test(content);
+			modifiedRanges = [{ start: 1, end: content.split("\n").length }];
 		} else if (mutation.kind === "write" && nodeFs.existsSync(filePath)) {
 			const content = nodeFs.readFileSync(filePath, "utf-8");
-			const lineCount = content.split("\n").length;
-			const hasImports = /^import\s/m.test(content);
-			modifiedRanges = [{ start: 1, end: lineCount }];
-			addTurnRange({ start: 1, end: lineCount }, hasImports);
+			importsChanged = /^import\s/m.test(content);
+			modifiedRanges = [{ start: 1, end: content.split("\n").length }];
 		}
 	} catch (err) {
 		dbg(`turn state tracking error: ${err}`);
 		dbg(`turn state tracking error stack: ${(err as Error).stack}`);
 	}
 
-	recordProjectChange({
-		runtime,
-		cwd: turnStateCwd,
-		analysisRootMode,
-		filePath,
-		source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
-		changedRange: singleRange(modifiedRanges),
-		dbg,
-		sessionId: deps.sessionId,
-	});
+	// #5551: the call's own write records through the one writer body, one
+	// turn range per hunk while the session lives (#3596: turn-state.json is
+	// the live session's worklist, #2504) and its change-log row whatever the
+	// session, because the bytes landed. An adopted root records neither.
+	if (canWriteAnalysisRoot(analysisRootMode))
+		recordToolResultWrite({
+			runtime,
+			cacheManager,
+			session: writeSession,
+			filePath,
+			kind: mutation.kind,
+			hunks: modifiedRanges ?? [],
+			importsChanged,
+			turnStateCwd,
+			source: deps._mutationSourceOverride ?? sourceForMutation(mutation),
+			sessionId: deps.sessionId,
+			getFlag,
+			dbg,
+		});
 	// #5812 F2: the write outdates the file's last verdict before the early
 	// return below, which dispatches nothing when the clients are not ready.
 	noteCascadeWrite(filePath, []);
@@ -5184,51 +5185,46 @@ export async function handleToolResult(
 		invalidateFormatterCacheForPath(resolvedChanged);
 		invalidateLanguagePolicyCacheForPath(resolvedChanged);
 		if (!nodeFs.existsSync(resolvedChanged)) continue;
-		recordProjectChange({
-			runtime,
-			cwd: turnStateCwd,
-			analysisRootMode,
-			filePath: resolvedChanged,
-			source: "autofix",
-			dbg,
-			sessionId: deps.sessionId,
-		});
-		if (!resultLive) continue;
 		// Workspace-edit paths come from fileURLToPath and are normally absolute,
 		// so the turn-state cwd is inert for those values. Keep it in the resolve
 		// call because the producer's contract is cwd-relative URI resolution, and
 		// let pathsEqual ask the filesystem-aware path identity question (#3294).
+		// The dispatched file already holds the agent's own turn-state ranges and
+		// handled mark, so the pipeline's rewrite of it adds only its row.
 		if (
 			pathsEqual(
 				path.resolve(turnStateCwd, changedFile),
 				path.resolve(filePath),
 			)
-		)
-			continue;
-		// #5812 F2: no dispatch of its own follows this side-effect write.
-		noteCascadeWrite(resolvedChanged, []);
-		try {
-			const content = nodeFs.readFileSync(resolvedChanged, "utf-8");
-			const lineCount = content.split("\n").length;
-			const hasImports = /^import\s/m.test(content);
-			cacheManager.addModifiedRange(
-				resolvedChanged,
-				{ start: 1, end: lineCount },
-				hasImports,
-				turnStateCwd,
-				deps.sessionId ?? runtime.telemetrySessionId,
-				"pi",
-				undefined,
+		) {
+			recordProjectChange({
+				runtime,
+				cwd: turnStateCwd,
 				analysisRootMode,
-			);
-			dbg(
-				`tool_result: tracking pi-lens side-effect change for ${resolvedChanged}`,
-			);
-		} catch (err) {
-			dbg(
-				`tool_result: side-effect tracking failed for ${resolvedChanged}: ${err}`,
-			);
+				filePath: resolvedChanged,
+				source: "autofix",
+				dbg,
+				sessionId: deps.sessionId,
+			});
+			continue;
 		}
+		// #5551: a side-effect file records through the one writer body: its
+		// row and handled mark whatever the session, its whole-file turn-state
+		// range only while the session lives.
+		recordPiLensWrite({
+			writer: "pipeline",
+			runtime,
+			cacheManager,
+			session: writeSession,
+			filePath: resolvedChanged,
+			turnStateCwd,
+			source: "autofix",
+			sessionId: deps.sessionId,
+			getFlag,
+			dbg,
+		});
+		// #5812 F2: no dispatch of its own follows this side-effect write.
+		if (resultLive) noteCascadeWrite(resolvedChanged, []);
 	}
 
 	if (result.cascadePromise) {

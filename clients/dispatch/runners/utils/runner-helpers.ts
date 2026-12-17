@@ -81,7 +81,7 @@ import {
 	skipped,
 	type DispatchContext,
 	type RunnerClaimSource,
-	type RunnerResult,
+	type RunnerVerdict,
 } from "../../types.js";
 import { isInSpawnTimeoutCooldown } from "../../../spawn-timeout-cooldown.js";
 import { createAvailabilityProbeFlight } from "../../../availability-probe-flight.js";
@@ -185,7 +185,7 @@ export interface ToolSkipSource {
 export function toolAbsentSkip(
 	cwd: string,
 	tool: ToolSkipSource = {},
-): RunnerResult {
+): RunnerVerdict {
 	const ownVerdict = "verdict" in tool;
 	const checker = ownVerdict
 		? undefined
@@ -215,25 +215,13 @@ export function toolAbsentSkip(
 
 /**
  * The covering lane a runner should defer to: the file's SELECTED PRIMARY
- * server claims one of its declared runner capabilities, with the gate
- * commands the caller must probe (`DispatchContext.hasTool`) before honoring
- * the fact — a covering lane that cannot run never defers, so coverage never
- * regresses.
+ * server claims one of its declared runner capabilities. A claim is not a
+ * skip: the runner skips only when that server's lane answered
+ * (`coveringLaneAnswered`), so coverage never regresses.
  */
 export interface PrimaryRunnerCoverage {
 	/** The covering server's id (the file's selected primary). */
 	serverId: string;
-	/**
-	 * Probeable commands gating the covering lane. A builtin fact gates on
-	 * the fact's own commands; a CUSTOM row's declared claim gates on that
-	 * row's own command (projected from `CustomServerConfig.command`),
-	 * symmetric with the builtin facts — an absent custom binary means the
-	 * claim is not honored and the CLI runner runs, so coverage never
-	 * silently drops to a config typo (#3968 F2). A builtin-shaped row whose
-	 * claim comes only from a config-declared `covers` (never produced by the
-	 * real pipeline) carries none.
-	 */
-	gateCommands: readonly string[];
 	/**
 	 * Which fact source supplied the claim — row provenance, never an id
 	 * lookup (#3968 F2). The runners stamp it on the skip so the durable
@@ -253,9 +241,8 @@ export interface PrimaryRunnerCoverage {
  * The claim has two sources, read in one place: the server row's own
  * `covers` field (config-declared, the stacked PR's channel) and the builtin
  * facts table `BUILTIN_SERVER_RUNNER_COVERS` (clients/lsp/server-covers.ts —
- * the importable leaf, not the registry), which additionally carries the
- * availability gate commands. Callers gate with `coveringLaneAvailable` so a
- * missing covering lane never skips.
+ * the importable leaf, not the registry). Callers skip only when
+ * `coveringLaneAnswered` says the lane answered.
  *
  * The old spelling — `lspPrimaryCoversFile(ctx, "bash")`, a literal SERVER id
  * at a call site asking about a RUNNER's capability — was #3968's defect: a
@@ -263,8 +250,7 @@ export interface PrimaryRunnerCoverage {
  * workaround needed `disabledServers: ["bash"]` to make `bash` NOT the
  * primary). Non-spawning and conservative: honors the `no-lsp` kill switch;
  * the primary itself is availability-independent BY SELECTION (disabled
- * servers never select), and availability gate work happens in
- * `coveringLaneAvailable`.
+ * servers never select).
  */
 export function lspPrimaryCoversFile(
 	ctx: DispatchContext,
@@ -284,49 +270,36 @@ export function lspPrimaryCoversFile(
 	// with the builtin table, so an id-keyed fact lookup would inherit a
 	// claim the declared server never made — a `lsp.servers.bash` overlay is
 	// NOT the builtin bash server, and its bare registration must never
-	// suppress the CLI runner. eab4bcc12 dropped the false claim; this also
-	// scopes the GATE, which that round left ungated (a custom row's declared
-	// skip carried no probe at all).
+	// suppress the CLI runner.
 	const fact = primary.custom
 		? undefined
 		: BUILTIN_SERVER_RUNNER_COVERS.get(primary.id);
 	const covers = primary.covers ?? fact?.runnerIds;
 	if (!covers?.includes(runnerId)) return undefined;
-	// The gate follows the claim's source. A builtin fact probes the fact's
-	// commands; a custom claim probes the covering lane's own binary — the
-	// same shape `launchLSP` resolves, `command` being the binary token with
-	// args a separate field. A custom row whose command projection is absent
-	// (an older released writer's shape) cannot name a gate binary, so the
-	// claim is not honored at all: fail closed to the CLI runner.
-	const gateCommands = fact
-		? fact.gateCommands
-		: primary.custom
-			? primary.command
-				? [primary.command]
-				: undefined
-			: [];
-	if (gateCommands === undefined) return undefined;
 	return {
 		serverId: primary.id,
-		gateCommands,
 		claimSource: fact ? "builtin-fact" : "declared",
 	};
 }
 
 /**
- * The availability half of the seam: every gate command the covering fact
- * names must probe present (`ctx.hasTool`), else the runner must NOT skip —
- * coverage never regresses (#3968's "when the covering lane is absent, no
- * skip").
+ * The other half of the seam (#5410, #6201 decision B): the claimed server's
+ * lane must have answered this file in this dispatch, read from what the lane
+ * did (`DispatchContext.coveringLaneAnswered`), never forecast from binaries,
+ * trust or the launcher's plan. A lane that was disabled, skipped the file,
+ * was refused, crashed or is still pending did not answer, so the CLI runner
+ * runs (#3968's "when the covering lane is absent, no skip").
  */
-export async function coveringLaneAvailable(
+export function coveringLaneAnswered(
 	ctx: DispatchContext,
 	cover: PrimaryRunnerCoverage,
-): Promise<boolean> {
-	for (const gate of cover.gateCommands) {
-		if (!(await ctx.hasTool(gate))) return false;
-	}
-	return true;
+): boolean {
+	return (
+		ctx.coveringLaneAnswered?.({
+			runnerId: "lsp",
+			serverId: cover.serverId,
+		}) === true
+	);
 }
 
 /**
@@ -817,6 +790,36 @@ type AvailabilityCache = {
 /** Longest probe output kept for a rejected binary, chars from the end. */
 const REJECTED_OUTPUT_CHARS = 2000;
 
+/**
+ * The warm probe budget for a version probe with no explicit caller override,
+ * ms. A warm binary answers in a fraction of it; the budget is a ceiling, not
+ * a wait.
+ */
+const DEFAULT_PROBE_BUDGET_MS = 5_000;
+
+/**
+ * #6118: the FIRST-USE probe budget, ms. A cold first spawn of a present
+ * binary pays the host's first-launch cost (on the cold Windows image the
+ * first `helm version --short` took 5268 ms against the 5 s warm budget, run
+ * 48778726118, and read `transient cause=probe-timeout`), so the flight whose
+ * latch has never recorded gets 8 s — ~1.5x the observed cold floor, paid
+ * once per (cwd, tool). An explicit caller `probeTimeout` is never clobbered;
+ * a transient verdict's cooldown retries keep the warm budget; a typed ENOENT
+ * spends none of it (the spawn fails at once whatever the ceiling).
+ *
+ * The ceiling stays BELOW the blocking edit wall
+ * (`HOOK_WALL_BUDGET_MS.tool_result_edit`, 10 s): the availability probe
+ * runs inside that wall, and a budget that outlives it can never answer the
+ * turn — the wall abandons the wait first and the host receives the bare
+ * write result with no skip reason, while an honest `probe did not finish`
+ * needs the verdict rendered before the wall expires (round-2 red:
+ * `tests/real-harness/clean-verdict.test.ts`, the 40 s hanging probe). The
+ * ~2 s the budget leaves inside the wall cover the verdict render and the
+ * hook's remaining awaits; raising the constant above the wall re-arms that
+ * test.
+ */
+const FIRST_USE_PROBE_BUDGET_MS = 8_000;
+
 export interface AvailabilityCheckerOptions {
 	probeTimeout?: number;
 	fastPath?: (cwd: string) => string | null | Promise<string | null>;
@@ -953,9 +956,11 @@ const availabilityGeneration = createGenerationSource("dispatch-availability");
 export const getDispatchAvailabilityGeneration = (): number =>
 	availabilityGeneration.current();
 
-const checkerProbeFlights = createAvailabilityProbeFlight<
-	Awaited<ReturnType<typeof safeSpawnAsync>>
->({ generation: getDispatchAvailabilityGeneration });
+const checkerProbeFlights = createAvailabilityProbeFlight<{
+	result: Awaited<ReturnType<typeof safeSpawnAsync>>;
+	budgetMs: number;
+	deadlineAt: number;
+}>({ generation: getDispatchAvailabilityGeneration });
 
 export function recordAvailabilityProbeOverrun(
 	tool: string,
@@ -1307,7 +1312,7 @@ export function createAvailabilityChecker(
 	versionArgs: string[] = ["--version"],
 	options: AvailabilityCheckerOptions = {},
 ): {
-	isAvailableAsync: (cwd?: string) => Promise<boolean>;
+	isAvailableAsync: (cwd?: string, deadlineAt?: number) => Promise<boolean>;
 	getCommand: (cwd?: string) => string | null;
 	getOutcome: (cwd?: string) => AvailabilityOutcome | null;
 	getVerdict: (cwd?: string) => AvailabilityVerdict;
@@ -1429,6 +1434,7 @@ export function createAvailabilityChecker(
 		resolvedCwd: string,
 		verdict: AvailabilityVerdictNote,
 		publishes: boolean,
+		budgetMs: number,
 	): void {
 		let retryAfterMs: number | undefined;
 		if (publishes) {
@@ -1480,13 +1486,16 @@ export function createAvailabilityChecker(
 					hostStallMs: verdict.hostStallMs,
 				}),
 				...(retryAfterMs !== undefined && { retryAfterMs }),
-				budgetMs: options.probeTimeout ?? 5000,
+				budgetMs,
 			},
 			resolvedCwd,
 		);
 	}
 
-	async function isAvailableAsync(cwd?: string): Promise<boolean> {
+	async function isAvailableAsync(
+		cwd?: string,
+		outerDeadlineAt?: number,
+	): Promise<boolean> {
 		ensureCurrentGeneration();
 		const resolvedCwd = cwd || process.cwd();
 		const cache = getCache(resolvedCwd);
@@ -1537,6 +1546,27 @@ export function createAvailabilityChecker(
 
 		const promiseGeneration = checkerGeneration;
 		let promise: Promise<boolean>;
+		// #6118: the budget THIS flight probes under, decided once at its start.
+		// `getOutcome() === null` is the latch's "never recorded" state — the
+		// first use — and only that: a transient verdict's cooldown retry reads
+		// `transient` here and keeps the warm budget, and an explicit caller
+		// `probeTimeout` outranks both. The resets above (a replaced trust, a
+		// re-bound PATH, removed-binary feedback) have already cleared the latch,
+		// so a re-probe of a changed entry reads as a first use, which it is.
+		const selectedProbeBudgetMs =
+			options.probeTimeout ??
+			(cache.latch.getOutcome() === null
+				? FIRST_USE_PROBE_BUDGET_MS
+				: DEFAULT_PROBE_BUDGET_MS);
+		const probeBudgetMs =
+			outerDeadlineAt === undefined
+				? selectedProbeBudgetMs
+				: Math.min(
+						selectedProbeBudgetMs,
+						Math.max(0, outerDeadlineAt - Date.now()),
+					);
+		let enforcedProbeBudgetMs = probeBudgetMs;
+		let probeDeadlineAt = outerDeadlineAt;
 		// Whether this flight is still the current one for its key. A trust
 		// change replaces it in the table with a newer flight (#4776); once
 		// replaced, nothing it settles may reach the shared entry (#5595 B1).
@@ -1546,6 +1576,7 @@ export function createAvailabilityChecker(
 				resolvedCwd,
 				verdict,
 				inFlightByCwd.get(key)?.promise === promise,
+				enforcedProbeBudgetMs,
 			);
 		promise = (async () => {
 			const fastPath = await options.fastPath?.(resolvedCwd);
@@ -1664,24 +1695,41 @@ export function createAvailabilityChecker(
 				try {
 					const shared = checkerProbeFlights.run(
 						`checker:${command}|${versionArgs.join("|")}|${key}|${trustGeneration}|${checkerFlightGeneration}|${windowsExt}|${cmd}|${JSON.stringify(Object.entries(env ?? {}).sort(([a], [b]) => compareOrdinal(a, b)))}`,
-						() =>
-							// A bare PATH-only probe goes through the cwd-less probe seam
-							// (#2894): nothing it answers is read out of a project.
-							options.pathOnly
-								? probeToolAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+						async () => {
+							const deadlineAt = probeDeadlineAt ?? Date.now() + probeBudgetMs;
+							// The spawn draws the SMALLER of the selected budget and
+							// the remaining outer deadline: an outer wall deadline is
+							// the ceiling the whole check fits under, not a larger
+							// budget of its own — without the min, a wall-bound caller
+							// (dart-analyze's 10 s edit wall) hands the probe the full
+							// wall and spends the margin the first-use budget exists to
+							// keep (#6130 F3). The flight returns the timeout it
+							// enforced, so every joiner's record names the budget the
+							// flight actually enforced.
+							const remainingMs = Math.max(
+								0,
+								Math.min(probeBudgetMs, deadlineAt - Date.now()),
+							);
+							const result = options.pathOnly
+								? await probeToolAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										...(env !== undefined && { env }),
 										input: "",
 									})
-								: safeSpawnAsync(cmd, versionArgs, {
-										timeout: options.probeTimeout ?? 5000,
+								: await safeSpawnAsync(cmd, versionArgs, {
+										timeout: remainingMs,
 										cwd: resolvedCwd,
 										env,
 										input: "",
-									}),
+									});
+							return { result, budgetMs: remainingMs, deadlineAt };
+						},
 					);
 					probeJoined = shared.joined;
-					result = await shared.promise;
+					const flight = await shared.promise;
+					enforcedProbeBudgetMs = flight.budgetMs;
+					probeDeadlineAt ??= flight.deadlineAt;
+					result = flight.result;
 				} finally {
 					hostStallMs = stallSampler.stop();
 				}
@@ -1690,7 +1738,7 @@ export function createAvailabilityChecker(
 					command,
 					resolvedCwd,
 					elapsedMs,
-					options.probeTimeout ?? 5000,
+					enforcedProbeBudgetMs,
 					result.failure,
 				);
 
@@ -2171,14 +2219,18 @@ function toolBinaryChecker(
 				: order === "path-only" || order === "bound-path"
 					? { pathOnly: true, boundPath: order === "bound-path" }
 					: // markdownlint's autofix spawns from the config base, not the
-						// probe's cwd, so its PATH rung is bound too (#5891 r7).
-						{ order, boundPath: toolId === "markdownlint" }),
+						// probe's cwd, so its PATH rung is bound too (#5891 r7); so is
+						// mypy's, which spawns at its config (#6086).
+						{
+							order,
+							boundPath: toolId === "markdownlint" || toolId === "mypy",
+						}),
 			// CLI2 exits with status 2 before it reads config when it prints help.
 			...(markdownlintHelp && {
 				acceptProbeResult: ({ status, stdout }) =>
 					status === 2 &&
 					/^markdownlint-cli2 v\d+\.\d+\.\d+\b/m.test(stdout) &&
-					/^\s*- --no-globs\s/m.test(stdout),
+					/^\s*- --no-globs\s/m.test(stdout), // NOSONAR S8786: the `markdownlint-cli2 --help` text, bounded only by the 32 MiB spawn output cap; quadratic on a long line-break run (#6253)
 			}),
 		},
 	);

@@ -72,10 +72,11 @@ extend-exclude = [
 # checker live everywhere else.
 extend-ignore-re = [
   "(?Rm)^.*(#|//)\\s*spellchecker:disable-line$",
-  # #4603: the sweep pins are 16-hex content identities, and a hex digest can
-  # spell a flagged trigram by chance (`abd`, `ded`). Ignore the VALUE, not a
-  # word, so a re-pin is not a coin flip and no real trigram is blinded.
-  'identities: "[0-9a-f]{16}"',
+  # #4603: the sweep pins are 16-hex digests (the silent-catch site set, #6207),
+  # and a hex digest can spell a flagged trigram by chance (`abd`, `ded`,
+  # `ede`, `afe`). Ignore the VALUE, not a word, so a re-pin is not a coin flip
+  # and no real trigram is blinded.
+  'sites: "[0-9a-f]{16}"',
   # #6019: the kernel registry pins each site by `<declaration>:<8 hex>` (or
   # the 8 hex alone) in quotes, and a re-pin can spell a flagged trigram
   # (`"35f7afe3"` split into `afe`). Ignore the quoted hash with its colon or

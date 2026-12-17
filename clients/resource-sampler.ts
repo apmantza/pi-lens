@@ -12,10 +12,15 @@
  *    `spawn()`, stopped at `child.on("close", ...)`), tracking peak/average
  *    CPU% and RSS for that one invocation.
  *
- * On **Linux/macOS** it uses `pidusage` (procfs on Linux, `ps` on macOS) — a
- * small pure-JS package (one transitive dep, `safe-buffer`) that bundles like
- * the repo's other pure-JS runtime deps (minimatch, js-yaml) rather than
- * needing an EXTERNAL entry in scripts/bundle-dist.mjs.
+ * On **Linux** it reads `/proc/<pid>/stat` directly via `fs.promises.readFile`
+ * (using the shared parser in `clients/process-snapshot.ts` →
+ * `scripts/lib/process-scan.mjs`) instead of `pidusage`: `pidusage`'s
+ * procfile helper leaks freshly opened `/proc/<pid>/stat` file descriptors
+ * whenever a read errors, gradually accumulating unclosed descriptors in
+ * long-lived host processes. On **macOS** (remaining POSIX) it uses
+ * `pidusage` (`ps`), a small pure-JS package (one transitive dep,
+ * `safe-buffer`) that bundles cleanly without needing an EXTERNAL entry in
+ * `scripts/bundle-dist.mjs`.
  *
  * On **Windows** it does NOT use `pidusage`: pidusage's Windows path shells out
  * to `gwmi` via an internal `spawn(..., { shell: "powershell.exe" })` that has
@@ -44,6 +49,7 @@
  * clients/instance-reaper.ts (`decideOrphanReaping` vs `sweepOrphans`).
  */
 
+import { readFile } from "node:fs/promises";
 import pidusage from "pidusage";
 import { timerDelay } from "./env-utils.js";
 import {
@@ -51,7 +57,12 @@ import {
 	recordDegradationOnce,
 } from "./degradation-ledger.js";
 import { terminateScannerChild } from "./instance-reaper.js";
-import { queryProcessTable } from "./process-snapshot.js";
+import {
+	type LinuxAuxvConstants,
+	parseLinuxAuxv,
+	parseLinuxStatUsage,
+	queryProcessTable,
+} from "./process-snapshot.js";
 
 export const RESOURCE_SAMPLE_QUERY_TIMEOUT_MS = 2_000;
 
@@ -80,10 +91,14 @@ function recordQueryFailure(
 	});
 }
 
-// Read the platform live (not a module-load const) so both the Windows and the
-// POSIX sampling paths are exercisable in unit tests regardless of the host OS.
+// Read the platform live (not a module-load const) so Windows, Linux, and
+// remaining POSIX sampling paths are exercisable in unit tests regardless of the host OS.
 function runningOnWindows(): boolean {
 	return process.platform === "win32";
+}
+
+function runningOnLinux(): boolean {
+	return process.platform === "linux";
 }
 
 export interface ProcessUsage {
@@ -93,7 +108,7 @@ export interface ProcessUsage {
 
 /**
  * PURE BFS over a (pid, parentPid) snapshot: every live descendant of
- * `rootPid`, however deep. Split out from `findDescendantPidsWindows` so the
+ * `rootPid`, however deep. Split out from Windows tree sampling so the
  * tree-walk itself is unit-testable with a fake pid/ppid table — no real CIM
  * query/spawn involved (mirrors clients/instance-reaper.ts's pure/impure
  * split). Cycle-guarded (`visited`) in case a malformed/racy snapshot ever
@@ -127,100 +142,195 @@ export function walkDescendantPids(
 }
 
 /**
- * Windows-only descendant-pid resolution (best-effort; `[]` on any failure).
- *
- * WHY THIS EXISTS: `clients/safe-spawn.ts` spawns with `shell: true` on
- * Windows (needed for `.cmd`-shimmed tools like pyright/biome — see its
- * `buildWindowsShellCommand` docstring), so `child.pid` there is `cmd.exe`'s
- * pid, not the real tool's. `cmd.exe` itself does almost no work — sampling
- * only its pid would report ~0% CPU / minimal RSS for the entire spawn,
- * which is a misleading answer on the platform this repo primarily runs on.
- * Resolving the live descendant tree (cmd.exe's children, and THEIR
- * children — covers e.g. `npx` re-spawning `node`) via one CIM query per poll
- * tick lets the sampler aggregate the pids that are actually doing the work.
- * Mirrors the identity-verification CIM queries in clients/instance-reaper.ts.
+ * Per-pid CPU-time history shared by the Windows CIM and Linux procfs samplers.
+ * CPU% is a rate, so it needs two observations: `cpuMs` = cumulative kernel+user
+ * CPU time (ms) and `ts` = the wall clock (`Date.now()`, ms) of that observation.
+ * The next sample computes `cpu% = ΔcpuMs / ΔwallMs * 100`. Entries older than
+ * `CPU_HISTORY_MAX_AGE_MS` are pruned each tick so the map cannot grow without
+ * bound as pids come and go.
  */
-async function findDescendantPidsWindows(
-	rootPid: number,
-): Promise<number[] | null> {
-	if (!runningOnWindows() || !Number.isFinite(rootPid) || rootPid <= 0)
-		return [];
-	// One query pulls every process's (pid, parentPid) pair; walk the BFS in
-	// JS rather than issuing N queries for N tree levels. The listing itself is
-	// the shared seam (#2443), which also supplies the fire-and-forget spawn
-	// rails this call has always needed (#1155): the child AND its piped stdout
-	// are unref'd, so this one-shot query can never keep a settled
-	// `pi --print` process alive past its own close, and a scanner child that
-	// blows the timeout is tree-killed and verified rather than abandoned. The
-	// result status keeps a failed query distinct from a successful empty
-	// process table.
-	const result = await queryProcessTable(
-		{ fields: ["pid", "ppid"] },
-		{
-			timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
-			onTimeout: (child) =>
-				terminateScannerChild(child, {
-					kind: "resource-sampler-scanner-escalated",
-					timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
-				}),
-		},
-	);
-	if (result.status !== "ok") {
-		recordQueryFailure(
-			"windows-descendant-process-table",
-			result.status,
-			result.exitCode,
-		);
-		return null;
-	}
-
-	return walkDescendantPids(
-		rootPid,
-		result.rows.map((row) => [row.pid, row.ppid] as [number, number]),
-	);
-}
-
-/**
- * Per-pid CPU-time history for the Windows CIM sampler. CPU% is a rate, so it
- * needs two observations: `cpuMs` = cumulative kernel+user CPU time (ms) and
- * `ts` = the wall clock (Date.now, ms) of that observation. The next sample
- * computes `cpu% = ΔcpuMs / ΔwallMs * 100`, exactly as pidusage's gwmi does
- * (it divides both to seconds first; the ratio is identical). Entries older
- * than `CPU_HISTORY_MAX_AGE_MS` are pruned each tick so the map can't grow
- * without bound as pids come and go.
- */
-interface WindowsCpuHistoryEntry {
+interface CpuHistoryEntry {
 	processIdentity: string;
 	cpuMs: number;
 	ts: number;
 }
-const windowsCpuHistory = new Map<string, WindowsCpuHistoryEntry>();
+const cpuHistory = new Map<string, CpuHistoryEntry>();
 const CPU_HISTORY_MAX_AGE_MS = 60_000;
 const CPU_HISTORY_MAX_ENTRIES = 4_096;
+let linuxSystemConstantsPromise: Promise<LinuxAuxvConstants> | undefined;
 
 /**
- * TEST-ONLY: clear the Windows CPU%-history so a test's two-sample CPU%
- * assertion starts from a known-empty state (module-level state otherwise
- * persists across tests in the same worker).
+ * TEST-ONLY: clear the CPU%-history (and cached Linux auxv constants) so a
+ * test's two-sample CPU% assertion starts from a known-empty state
+ * (module-level state otherwise persists across tests in the same worker).
  */
-export function __resetWindowsCpuHistoryForTests(): void {
-	windowsCpuHistory.clear();
+export function __resetCpuHistoryForTests(): void {
+	cpuHistory.clear();
+	linuxSystemConstantsPromise = undefined;
 }
 
-export function __windowsCpuHistorySizeForTests(): number {
-	return windowsCpuHistory.size;
+export function __cpuHistorySizeForTests(): number {
+	return cpuHistory.size;
 }
 
-export function __windowsCpuHistoryHasForTests(
+export function __cpuHistoryHasForTests(
 	pid: number,
 	processIdentity: string,
 ): boolean {
-	return windowsCpuHistory.has(`${pid}:${processIdentity}`);
+	return cpuHistory.has(`${pid}:${processIdentity}`);
+}
+
+function recordCpuSample(
+	samples: Map<number, ProcessUsage>,
+	seen: Set<number>,
+	pid: number,
+	processIdentity: string,
+	cpuMs: number,
+	rssBytes: number,
+	now: number,
+): void {
+	const historyKey = `${pid}:${processIdentity}`;
+	// A reused PID must start a fresh rate window. Drop every prior identity
+	// for this PID before looking up the current one.
+	for (const [key, prior] of cpuHistory) {
+		if (
+			prior.processIdentity !== processIdentity &&
+			key.startsWith(`${pid}:`)
+		) {
+			cpuHistory.delete(key);
+		}
+	}
+	const prev = cpuHistory.get(historyKey);
+	if (prev && cpuMs < prev.cpuMs) {
+		// A counter reset is not a flat sample. Retire the baseline so the
+		// next valid observation starts a new rate window.
+		cpuHistory.delete(historyKey);
+		return;
+	}
+	let cpuPercent = 0;
+	if (prev) {
+		const wallMs = now - prev.ts;
+		if (wallMs > 0) {
+			cpuPercent = ((cpuMs - prev.cpuMs) / wallMs) * 100;
+			if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
+		}
+	}
+	cpuHistory.set(historyKey, { processIdentity, cpuMs, ts: now });
+	seen.add(pid);
+	samples.set(pid, { rssBytes, cpuPercent });
+}
+
+function pruneCpuHistory(seen: Set<number>, now: number): void {
+	// Prune stale history so pids that have gone away don't accumulate.
+	for (const [key, entry] of cpuHistory) {
+		const pid = Number(key.slice(0, key.indexOf(":")));
+		if (!seen.has(pid) && now - entry.ts > CPU_HISTORY_MAX_AGE_MS) {
+			cpuHistory.delete(key);
+		}
+	}
+	while (cpuHistory.size > CPU_HISTORY_MAX_ENTRIES) {
+		let oldestKey: string | undefined;
+		let oldestTs = Number.POSITIVE_INFINITY;
+		for (const [key, entry] of cpuHistory) {
+			if (entry.ts < oldestTs) {
+				oldestKey = key;
+				oldestTs = entry.ts;
+			}
+		}
+		if (oldestKey === undefined) break;
+		cpuHistory.delete(oldestKey);
+	}
+}
+
+function errnoCode(err: unknown): string | undefined {
+	if (typeof err !== "object" || err === null || !("code" in err)) {
+		return undefined;
+	}
+	const { code } = err as { code?: unknown };
+	return typeof code === "string" ? code : undefined;
+}
+
+async function getLinuxSystemConstants(): Promise<LinuxAuxvConstants> {
+	if (!linuxSystemConstantsPromise) {
+		linuxSystemConstantsPromise = readFile("/proc/self/auxv")
+			.then((buf) => parseLinuxAuxv(buf))
+			.catch(() => {
+				// none: non-Linux test hosts or restricted /proc fall back to standard Linux CLK_TCK=100 and PAGESIZE=4096.
+				return { clkTck: 100, pageSize: 4096 };
+			});
+	}
+	return await linuxSystemConstantsPromise;
+}
+
+/**
+ * Linux-only CPU%/RSS sampling directly via `/proc/<pid>/stat` (`fs.promises.readFile`),
+ * avoiding `pidusage`'s `procfile.js` FD leak on failed reads and spawning zero
+ * child processes. Exited (`ENOENT`/`ESRCH`) and inaccessible (`EACCES`/`EPERM`)
+ * pids remain absent without recording a failure; unexpected read errors record
+ * a single `linux-procfs-process-table` degradation event.
+ */
+async function sampleProcessesLinux(
+	valid: number[],
+): Promise<Map<number, ProcessUsage> | null> {
+	const samples = new Map<number, ProcessUsage>();
+	if (valid.length === 0) return samples;
+
+	const { clkTck, pageSize } = await getLinuxSystemConstants();
+	const reads = await Promise.all(
+		valid.map(async (pid) => {
+			try {
+				const raw = await readFile(`/proc/${pid}/stat`, "utf8");
+				return { pid, raw };
+			} catch (err: unknown) {
+				// none: classified deterministically below alongside parsed stat results.
+				return { pid, err };
+			}
+		}),
+	);
+
+	const now = Date.now();
+	const seen = new Set<number>();
+	let hasUnexpectedReadError = false;
+	for (const entry of reads) {
+		if ("err" in entry) {
+			const code = errnoCode(entry.err);
+			if (
+				code === "ENOENT" ||
+				code === "ESRCH" ||
+				code === "EACCES" ||
+				code === "EPERM"
+			) {
+				continue;
+			}
+			hasUnexpectedReadError = true;
+			continue;
+		}
+		const parsed = parseLinuxStatUsage(entry.raw);
+		if (!parsed) continue;
+		const cpuMs = (parsed.cpuTicks * 1000) / clkTck;
+		const rssBytes = parsed.rssPages * pageSize;
+		recordCpuSample(
+			samples,
+			seen,
+			entry.pid,
+			parsed.startTime,
+			cpuMs,
+			rssBytes,
+			now,
+		);
+	}
+	pruneCpuHistory(seen, now);
+
+	if (hasUnexpectedReadError) {
+		recordQueryFailure("linux-procfs-process-table", "read-error");
+		if (samples.size === 0) return null;
+	}
+	return samples;
 }
 
 /**
  * Windows-only CPU%/RSS sampling through the FULLY GUARDED process-table
- * seam (mirrors `findDescendantPidsWindows`): a synchronous throw from
+ * seam: a synchronous throw from
  * `spawn` (the `spawn UNKNOWN` crash vector, #620), a `child` `error` event,
  * or a non-zero/garbage exit all resolve to an errored/absent map — this
  * function can NEVER throw or reject. Deliberately does NOT call `pidusage`,
@@ -236,14 +346,20 @@ export function __windowsCpuHistoryHasForTests(
  * process's CPU baseline.
  */
 async function sampleProcessesWindows(
-	valid: number[],
+	target: { pids: number[] } | { rootPid: number },
 ): Promise<Map<number, ProcessUsage> | null> {
 	const samples = new Map<number, ProcessUsage>();
-	if (valid.length === 0) return samples;
+	const fields = [
+		"pid",
+		"rssBytes",
+		"cpuKernel100ns",
+		"cpuUser100ns",
+		"startedAt",
+	] as const;
 
-	// pids are pre-validated finite positive integers, and the seam validates
-	// them again before they reach the query text, so the filter is
-	// injection-safe. The seam also supplies the fire-and-forget spawn rails
+	// Tree reads project usage alongside parent PIDs in one snapshot. Explicit
+	// PID reads still narrow the query at the source. The shared query supplies
+	// fire-and-forget spawn rails
 	// (#1155: the child and its piped stdout are unref'd, so this one-shot
 	// query cannot keep a settled `pi --print` alive past its own close) and
 	// absorbs every failure mode this function used to guard inline — a
@@ -251,16 +367,12 @@ async function sampleProcessesWindows(
 	// async `error` event, a timeout, or a non-zero exit — reporting each
 	// through `status` rather than as an indistinguishable empty table.
 	const query = await queryProcessTable(
-		{
-			fields: [
-				"pid",
-				"rssBytes",
-				"cpuKernel100ns",
-				"cpuUser100ns",
-				"startedAt",
-			],
-			filter: { column: "ProcessId", op: "eq", values: valid },
-		},
+		"rootPid" in target
+			? { fields: [...fields, "ppid"] }
+			: {
+					fields,
+					filter: { column: "ProcessId", op: "eq", values: target.pids },
+				},
 		{
 			timeoutMs: RESOURCE_SAMPLE_QUERY_TIMEOUT_MS,
 			onTimeout: (child) =>
@@ -271,14 +383,31 @@ async function sampleProcessesWindows(
 		},
 	);
 	if (query.status !== "ok") {
-		recordQueryFailure("windows-process-table", query.status, query.exitCode);
+		recordQueryFailure(
+			"rootPid" in target
+				? "windows-descendant-process-table"
+				: "windows-process-table",
+			query.status,
+			query.exitCode,
+		);
 		return null;
 	}
 	try {
+		const selected =
+			"rootPid" in target
+				? new Set([
+						target.rootPid,
+						...walkDescendantPids(
+							target.rootPid,
+							query.rows.map((row) => [row.pid, row.ppid]),
+						),
+					])
+				: null;
 		const now = Date.now();
 		const seen = new Set<number>();
 		for (const row of query.rows) {
 			const pid = row.pid;
+			if (selected && !selected.has(pid)) continue;
 			const workingSet = row.rssBytes;
 			const kernel100ns = row.cpuKernel100ns;
 			const user100ns = row.cpuUser100ns;
@@ -295,55 +424,17 @@ async function sampleProcessesWindows(
 				continue;
 
 			const cpuMs = Math.round(kernel100ns / 1e4) + Math.round(user100ns / 1e4);
-			const historyKey = `${pid}:${processIdentity}`;
-			// A reused PID must start a fresh rate window. Drop every prior identity
-			// for this PID before looking up the current one.
-			for (const [key, prior] of windowsCpuHistory) {
-				if (
-					prior.processIdentity !== processIdentity &&
-					key.startsWith(`${pid}:`)
-				) {
-					windowsCpuHistory.delete(key);
-				}
-			}
-			const prev = windowsCpuHistory.get(historyKey);
-			if (prev && cpuMs < prev.cpuMs) {
-				// A counter reset is not a flat sample. Retire the baseline so the
-				// next valid observation starts a new rate window.
-				windowsCpuHistory.delete(historyKey);
-				continue;
-			}
-			let cpuPercent = 0;
-			if (prev) {
-				const wallMs = now - prev.ts;
-				if (wallMs > 0) {
-					cpuPercent = ((cpuMs - prev.cpuMs) / wallMs) * 100;
-					if (!Number.isFinite(cpuPercent) || cpuPercent < 0) cpuPercent = 0;
-				}
-			}
-			windowsCpuHistory.set(historyKey, { processIdentity, cpuMs, ts: now });
-			seen.add(pid);
-			samples.set(pid, { rssBytes: workingSet, cpuPercent });
+			recordCpuSample(
+				samples,
+				seen,
+				pid,
+				processIdentity,
+				cpuMs,
+				workingSet,
+				now,
+			);
 		}
-		// Prune stale history so pids that have gone away don't accumulate.
-		for (const [key, entry] of windowsCpuHistory) {
-			const pid = Number(key.slice(0, key.indexOf(":")));
-			if (!seen.has(pid) && now - entry.ts > CPU_HISTORY_MAX_AGE_MS) {
-				windowsCpuHistory.delete(key);
-			}
-		}
-		while (windowsCpuHistory.size > CPU_HISTORY_MAX_ENTRIES) {
-			let oldestKey: string | undefined;
-			let oldestTs = Number.POSITIVE_INFINITY;
-			for (const [key, entry] of windowsCpuHistory) {
-				if (entry.ts < oldestTs) {
-					oldestKey = key;
-					oldestTs = entry.ts;
-				}
-			}
-			if (oldestKey === undefined) break;
-			windowsCpuHistory.delete(oldestKey);
-		}
+		pruneCpuHistory(seen, now);
 	} catch {
 		// Parsing must never throw into the caller; best-effort.
 	}
@@ -358,7 +449,9 @@ async function sampleProcessesWindows(
  *
  * On Windows this uses a guarded CIM query (`sampleProcessesWindows`) and
  * never touches `pidusage`, whose unguarded internal spawn could crash the
- * host (#620, #533). On Linux/macOS it uses `pidusage`.
+ * host (#620, #533). On Linux it reads `/proc/<pid>/stat` directly via
+ * `fs.promises.readFile`, avoiding `pidusage`'s FD leak. On remaining POSIX
+ * platforms (macOS) it uses `pidusage`.
  */
 export async function sampleProcesses(
 	pids: number[],
@@ -369,7 +462,10 @@ export async function sampleProcesses(
 
 	if (runningOnWindows()) {
 		// Fully guarded; cannot throw/reject.
-		return await sampleProcessesWindows(valid);
+		return await sampleProcessesWindows({ pids: valid });
+	}
+	if (runningOnLinux()) {
+		return await sampleProcessesLinux(valid);
 	}
 
 	try {
@@ -499,14 +595,9 @@ export async function sampleProcessTreeCpuPercent(
 		measured: boolean;
 	} | null> => {
 		try {
-			const descendants = runningOnWindows()
-				? await findDescendantPidsWindows(targetPid)
-				: [];
-			if (descendants === null) return null;
-			const pids = runningOnWindows()
-				? [targetPid, ...descendants]
-				: [targetPid];
-			const usageByPid = await sampleProcesses(pids);
+			const usageByPid = runningOnWindows()
+				? await sampleProcessesWindows({ rootPid: targetPid })
+				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return null;
 			const targetUsage = usageByPid.get(targetPid);
 			if (!targetUsage) return { cpuPercent: 0, measured: false };
@@ -597,15 +688,14 @@ const SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER = 16;
  * Windows note: `clients/safe-spawn.ts` spawns with `shell: true` on Windows,
  * so `pid` here is `cmd.exe`'s pid, not the real tool's — sampling it alone
  * would report near-zero usage for the whole invocation. Each Windows tick
- * resolves `pid`'s live descendant tree (`findDescendantPidsWindows`) and
- * sums usage across `pid` + every descendant, so a `node`/`npx`-wrapped tool
+ * resolves `pid`'s live descendant tree and its usage from one CIM snapshot,
+ * then sums usage across `pid` + every descendant, so a `node`/`npx`-wrapped tool
  * (or one that re-execs itself) is actually captured. POSIX spawns are
  * unwrapped (`shell: false`), so `pid` there is already the real tool.
  *
  * ## Backpressure: three bounds, three axes (#2968, external report)
  *
- * A Windows tick is not free — it is TWO `powershell.exe` CIM queries (the
- * descendant walk plus the usage read), and a query that blows
+ * A Windows tick starts a `powershell.exe` CIM query, and a query that blows
  * `RESOURCE_SAMPLE_QUERY_TIMEOUT_MS` adds a `taskkill.exe`. With a `setInterval`
  * that neither waited for its own tick nor ever expired, four children that
  * hung for 5-6 hours left 234 live `powershell.exe`/`taskkill.exe` processes
@@ -614,7 +704,7 @@ const SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER = 16;
  *
  * 1. CONCURRENCY — a tick never starts while the previous one is unsettled
  *    (`inFlight`). The old `setInterval` fired regardless, so a query slower
- *    than the interval stacked one more pair of children every tick.
+ *    than the interval stacked more scanner children every tick.
  * 2. RATE — past `SPAWN_SAMPLE_FULL_RATE_TICKS` the delay doubles per tick up
  *    to `SPAWN_SAMPLE_MAX_INTERVAL_MULTIPLIER × intervalMs`. The short
  *    interval exists to catch short-lived children; a 180s runner (the
@@ -654,14 +744,9 @@ export function startSpawnUsageSampler(
 	const tick = async () => {
 		if (stopped) return;
 		try {
-			const descendants = runningOnWindows()
-				? await findDescendantPidsWindows(targetPid)
-				: [];
-			if (descendants === null) return;
-			const pids = runningOnWindows()
-				? [targetPid, ...descendants]
-				: [targetPid];
-			const usageByPid = await sampleProcesses(pids);
+			const usageByPid = runningOnWindows()
+				? await sampleProcessesWindows({ rootPid: targetPid })
+				: await sampleProcesses([targetPid]);
 			if (usageByPid === null) return;
 			if (stopped || usageByPid.size === 0) return;
 			let rssBytes = 0;
@@ -711,9 +796,8 @@ export function startSpawnUsageSampler(
 		}
 		tickCount++;
 		if (inFlight) {
-			// CONCURRENCY bound: the previous tick's process-table queries have
-			// not settled, so starting another would stack a second set of
-			// children on top of them (#2968's Windows pile-up).
+			// CONCURRENCY bound: the previous tick has not settled, so starting
+			// another could stack scanner children (#2968's Windows pile-up).
 			incrementDegradationCount({
 				kind: "resource-sampler-tick-overlapped",
 				subject: SPAWN_SAMPLER_LEDGER_SUBJECT,

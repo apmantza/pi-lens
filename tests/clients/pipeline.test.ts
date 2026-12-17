@@ -102,6 +102,7 @@ import {
 
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
+import { reportEntries } from "../support/runner-double.js";
 
 // #4019: the Windows lane declares PI_LENS_TEST_TIMEOUT_SCALE=3 because a
 // native path-canonicalization syscall per pipeline run makes a population
@@ -522,11 +523,14 @@ describe("Pipeline", () => {
 			"other.py",
 			"def f() -> int: ...\ntype Alias = int\n",
 		);
-		const [blocker] = parseMypyOutput(
-			"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
-			filePath,
-			tmpDir,
-		);
+		const [blocker] =
+			reportEntries(
+				parseMypyOutput(
+					"other.py:2: error: Type statement is only supported in Python 3.12 and greater  [syntax]",
+					filePath,
+					tmpDir,
+				),
+			) ?? [];
 		expect(blocker?.filePath).toBe(otherPath);
 		vi.mocked(dispatchLintWithResult).mockResolvedValue({
 			diagnostics: [blocker as Diagnostic],
@@ -2187,7 +2191,7 @@ describe("Pipeline", () => {
 	// #1641 review F1/F2: `inlineBlockerLines` is the structured field the
 	// turn-end past-EOF gate (`clients/blocker-past-eof.ts`) reads. It has
 	// exactly one production writer (`runPipeline`, here) — a test that calls
-	// `RuntimeCoordinator.recordInlineBlockers` directly proves nothing about
+	// `BlockerLedger.recordInlineBlockers` directly proves nothing about
 	// whether the pipeline actually populates it.
 	describe("inlineBlockerLines (#1641)", () => {
 		it("captures the cited lines from dispatch's blocking diagnostics", async () => {
@@ -2582,7 +2586,7 @@ describe("Pipeline", () => {
 
 	// #3190: the DURABLE record the pipeline hands the turn-end surface
 	// (`inlineBlockerSummary` / `Sources` / `Lines` / `Diagnostics`, consumed by
-	// `runtime.recordInlineBlockers`) is built from the SAME `deliverableBlockers`
+	// `runtime.blockers.recordInlineBlockers`) is built from the SAME `deliverableBlockers`
 	// set the 🔴 STOP block above renders — one gate, applied once here. Before
 	// this, a blocker whose cited file no longer exists was retracted from the
 	// tool result and then re-delivered at turn end, and the ungated

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import {
 	buildIsolatedExecInvocation,
 	createIsolatedExecPrefix,
+	execRunnerOf,
 	readLockedToolVersion,
 } from "../../scripts/lib/exec-isolation.mjs";
 
@@ -72,7 +73,7 @@ describe("createIsolatedExecPrefix (#2590, #2593)", () => {
 describe("buildIsolatedExecInvocation (#2593)", () => {
 	it("builds an npm exec argv isolated via --prefix, running the given execArgv", () => {
 		const { command, argv, options } = buildIsolatedExecInvocation({
-			npmCli: "/fake/npm-cli.js",
+			runnerCli: "/fake/npm-cli.js",
 			execPrefix: "/fake/prefix",
 			cwd: "/fake/cwd",
 			packageSpec: "some-pkg@1.2.3",
@@ -107,7 +108,7 @@ describe("buildIsolatedExecInvocation (#2593)", () => {
 	// a bypass, and not a version other than the one --package names.
 	it("approves exactly its own package spec for lifecycle scripts, never a wildcard or a bypass", () => {
 		const { argv } = buildIsolatedExecInvocation({
-			npmCli: "/fake/npm-cli.js",
+			runnerCli: "/fake/npm-cli.js",
 			execPrefix: "/fake/prefix",
 			cwd: "/fake/cwd",
 			packageSpec: "esbuild@0.28.1",
@@ -118,6 +119,72 @@ describe("buildIsolatedExecInvocation (#2593)", () => {
 		expect(argv).not.toContain("--dangerously-allow-all-scripts");
 		// The approval precedes `--`: after it npm would hand it to the binary.
 		expect(argv.indexOf(approvals[0] ?? "")).toBeLessThan(argv.indexOf("--"));
+	});
+});
+
+// #6193: a Bun `git:` install exited 1 at the root `prepare`. Bun rewrites
+// `npm run build:dist` to `bun run` and sets `npm_execpath` to its own binary,
+// and both build steps refused any runner but npm, so `bun install --omit=dev
+// --omit=peer` in a clone of pi-lens never built dist/. The runner is now read
+// from known-good forms only, and Bun's own `bun x --package` runs the tool.
+describe("execRunnerOf and the Bun runner (#6193)", () => {
+	it.each([
+		["/usr/lib/node_modules/npm/bin/npm-cli.js", "npm"],
+		["C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\npm-cli.js", "npm"],
+		["/usr/local/bin/npm", "npm"],
+		// The path Bun 1.4.4 set in the #6193 reproduction (npm-global install).
+		["/home/u/.npm-global/lib/node_modules/bun/bin/bun.exe", "bun"],
+		["/home/u/.bun/bin/bun", "bun"],
+		["C:\\Users\\u\\.bun\\bin\\bun.exe", "bun"],
+	])("reads %s as %s", (runnerCli, runner) => {
+		expect(execRunnerOf(runnerCli)).toBe(runner);
+	});
+
+	// Fail closed: a runner nobody planned for is refused, never passed npm or
+	// Bun flags it does not speak.
+	it.each([
+		["/home/u/.local/share/pnpm/pnpm.cjs"],
+		["/usr/lib/node_modules/corepack/dist/yarn.js"],
+		["/home/u/.bun/bin/bunx"],
+		["/opt/not-bun"],
+		[""],
+		[undefined],
+	])("refuses %s", (runnerCli) => {
+		expect(execRunnerOf(runnerCli)).toBeNull();
+		expect(() =>
+			buildIsolatedExecInvocation({
+				runnerCli,
+				execPrefix: "/fake/prefix",
+				cwd: "/fake/cwd",
+				packageSpec: "esbuild@0.28.2",
+				execArgv: ["esbuild"],
+			}),
+		).toThrow(/names neither npm nor bun/);
+	});
+
+	it("runs the exact spec through `bun x --package` from the given cwd", () => {
+		const bun = "/home/u/.bun/bin/bun";
+		expect(
+			buildIsolatedExecInvocation({
+				runnerCli: bun,
+				execPrefix: "/fake/prefix",
+				cwd: "/fake/cwd",
+				packageSpec: "typescript@7.0.2",
+				execArgv: ["tsc", "--project", "tsconfig.dist.json", "--noCheck"],
+			}),
+		).toEqual({
+			command: bun,
+			argv: [
+				"x",
+				"--package",
+				"typescript@7.0.2",
+				"tsc",
+				"--project",
+				"tsconfig.dist.json",
+				"--noCheck",
+			],
+			options: { cwd: "/fake/cwd", stdio: "inherit" },
+		});
 	});
 });
 

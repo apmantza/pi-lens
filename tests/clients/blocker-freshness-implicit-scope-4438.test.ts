@@ -56,7 +56,7 @@ function block(
 	recordedAtMs?: number,
 ): void {
 	const content = fs.readFileSync(filePath);
-	const at = runtime.recordInlineBlockers(
+	const at = runtime.blockers.recordInlineBlockers(
 		filePath,
 		"🔴 L1: probe blocker",
 		1,
@@ -74,7 +74,7 @@ function block(
 }
 
 function stale(runtime: RuntimeCoordinator): boolean | undefined {
-	return runtime.getInlineBlockersSnapshot()[0]?.stale;
+	return runtime.blockers.getInlineBlockersSnapshot()[0]?.stale;
 }
 
 /**
@@ -505,7 +505,7 @@ describe("inline-blocker sweep: ambient files (#4438)", () => {
 		expect(counts.revalidated).toBe(1);
 		expect(counts.kept).toBe(1);
 		const byFile = new Map(
-			runtime
+			runtime.blockers
 				.getInlineBlockersSnapshot()
 				.map((entry) => [path.basename(entry.filePath), entry.stale]),
 		);

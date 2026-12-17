@@ -3,6 +3,7 @@ import {
 	SWIFTLINT_FIXABLE_RULES,
 	parseSwiftLintOutput,
 } from "../../../../clients/dispatch/runners/swiftlint.js";
+import { readEntries } from "../../../support/runner-double.js";
 
 function violationJson(
 	violations: Array<{
@@ -46,7 +47,10 @@ describe("parseSwiftLintOutput — fixable propagation (#112 slice)", () => {
 				line: 20,
 			},
 		]);
-		const diags = parseSwiftLintOutput(raw, "Sources/Main.swift", ".") ?? [];
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(3);
 		for (const d of diags) {
 			expect(d.tool).toBe("swiftlint");
@@ -74,7 +78,10 @@ describe("parseSwiftLintOutput — fixable propagation (#112 slice)", () => {
 				line: 42,
 			},
 		]);
-		const diags = parseSwiftLintOutput(raw, "Sources/Main.swift", ".") ?? [];
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(3);
 		for (const d of diags) {
 			expect(d.fixable).toBe(false);
@@ -91,7 +98,10 @@ describe("parseSwiftLintOutput — fixable propagation (#112 slice)", () => {
 				severity: "Error",
 			},
 		]);
-		const diags = parseSwiftLintOutput(raw, "Sources/Main.swift", ".") ?? [];
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].severity).toBe("error");
 		expect(diags[0].semantic).toBe("blocking");
@@ -102,12 +112,26 @@ describe("parseSwiftLintOutput — fixable propagation (#112 slice)", () => {
 	// #5411: `[]` is a report that was read and holds nothing; `null` is output
 	// that is not a SwiftLint report, which `finishParsedRun` calls a parse error.
 	it("tells an empty report from output that is not a report", () => {
-		expect(parseSwiftLintOutput("", "Sources/Main.swift", ".")).toEqual([]);
-		expect(parseSwiftLintOutput("[]", "Sources/Main.swift", ".")).toEqual([]);
-		expect(parseSwiftLintOutput("not json", "Sources/Main.swift", ".")).toBe(
-			null,
-		);
-		expect(parseSwiftLintOutput("{}", "Sources/Main.swift", ".")).toBe(null);
+		expect(
+			readEntries("", (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			),
+		).toBeNull();
+		expect(
+			readEntries("[]", (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			),
+		).toEqual([]);
+		expect(
+			readEntries("not json", (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			),
+		).toBe(null);
+		expect(
+			readEntries("{}", (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			),
+		).toBe(null);
 	});
 
 	it("falls back to rule_id 'swiftlint' when missing — and that fallback is not fixable", () => {
@@ -120,7 +144,10 @@ describe("parseSwiftLintOutput — fixable propagation (#112 slice)", () => {
 				file: "Sources/Main.swift",
 			},
 		]);
-		const diags = parseSwiftLintOutput(raw, "Sources/Main.swift", ".") ?? [];
+		const diags =
+			readEntries(raw, (o, s) =>
+				parseSwiftLintOutput(o, "Sources/Main.swift", ".", s),
+			) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0].rule).toBe("swiftlint");
 		expect(diags[0].fixable).toBe(false);

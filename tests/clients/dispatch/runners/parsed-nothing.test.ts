@@ -24,6 +24,7 @@ import { fileURLToPath } from "node:url";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
 import { setupTestEnvironment } from "../../test-utils.js";
+import { reportEntries } from "../../../support/runner-double.js";
 
 const { safeSpawnAsync, getLinterPolicyForCwd } = vi.hoisted(() => ({
 	safeSpawnAsync: vi.fn(),
@@ -211,14 +212,19 @@ describe("runner-parsed-nothing (#1948)", () => {
 		}
 	});
 
-	it("records NOTHING when vale exits 0 with no output at all", async () => {
+	// #6205 F11/F13: vale prints a JSON document for a clean file (fixture
+	// vale/real, clean run: `{}`), so a run that printed nothing wrote no
+	// report. It was read as a clean file; it reaches no verdict and leaves its
+	// one record.
+	it("reads vale exit 0 with no output at all as not checked, with its record", async () => {
 		const env = setupTestEnvironment("pi-lens-1948-vale-silent-");
 		try {
 			const summary = await ledger();
 			const result = await runVale(env, { status: 0, stdout: "" });
 
-			expect(result.status).toBe("succeeded");
-			expect(parsedNothingRow(summary, "vale").group).toBeUndefined();
+			expect(result.status).toBe("skipped");
+			expect(result.skipFault).toBe("report-unreadable");
+			expect(parsedNothingRow(summary, "vale").group?.count).toBe(1);
 		} finally {
 			env.cleanup();
 		}
@@ -731,5 +737,455 @@ describe("detekt findings printed before exit 1 (#4522 F2)", () => {
 		} finally {
 			env.cleanup();
 		}
+	});
+});
+
+/**
+ * #5258: the one producer of the exit-0 verdict. Each row is a different
+ * answer to "the parser found nothing": a read report holding nothing, a run
+ * that printed nothing, bytes that are no report, and a tool whose exit status
+ * is its verdict.
+ *
+ * Recurrence prevented: 37 runners read exit 0 plus bytes no parser could read
+ * as `succeeded` with no findings (a crash banner rendered as a clean file).
+ * Deleting the exit-0 arm in `finishParsedRun` reds rows 2 and 4; deleting the
+ * `statusIsVerdict` exception reds row 5; deleting the `recordParsedNothing`
+ * exit-0 exception leaves rows 2 and 4 skipped but with no ledger row.
+ */
+describe("finishParsedRun reads exit 0 plus an unread report as not checked (#5258)", () => {
+	beforeEach(() => {
+		vi.resetModules();
+	});
+
+	async function finish(
+		input: {
+			status: number | null;
+			stdout?: string;
+			stderr?: string;
+			report?: "not-a-report" | "nothing" | "entries" | "silent";
+			statusIsVerdict?: true;
+		},
+		tool = "sometool",
+	) {
+		const summary = await ledger();
+		const failure =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		const { finishParsedRun, readReport } = failure;
+		// #6205: a reading is the owner's alone, so each comes from `readReport`.
+		const readings = {
+			"not-a-report": () => readReport("x", () => null).report,
+			nothing: () => readReport("x", () => failure.EMPTY_REPORT).report,
+			entries: () =>
+				readReport("x", (_out, sink) => {
+					sink.otherFile({ file: "other.txt", line: 1, message: "m" });
+					return failure.EMPTY_REPORT;
+				}).report,
+			silent: () =>
+				readReport("", () => null, { silentWhenClean: true }).report,
+		};
+		const fields = {
+			tool,
+			ctx: { filePath: "a.txt" },
+			result: {
+				status: input.status,
+				stdout: input.stdout,
+				stderr: input.stderr,
+			},
+			diagnostics: [],
+		};
+		const result =
+			input.report === undefined
+				? finishParsedRun({ ...fields, statusIsVerdict: true })
+				: finishParsedRun({
+						...fields,
+						report: readings[input.report](),
+						...(input.statusIsVerdict && { statusIsVerdict: true }),
+					});
+		return { result, summary };
+	}
+
+	it("row 1: a silent tool that printed nothing is clean", async () => {
+		const { result, summary } = await finish({ status: 0, report: "silent" });
+		expect(result.status).toBe("succeeded");
+		expect(result.diagnostics).toEqual([]);
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	it("row 2: bytes the parser could not read at exit 0 reach no verdict, and the record says so", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "<html>502 Bad Gateway</html>",
+			report: "not-a-report",
+		});
+		expect(result.status).toBe("skipped");
+		expect(result.skipFault).toBe("report-unreadable");
+		const { group, row } = parsedNothingRow(summary, "sometool");
+		expect(group?.count).toBe(1);
+		expect(row?.reason).toContain("exited 0");
+		expect(row?.reason).toContain("502 Bad Gateway");
+	});
+
+	it("row 3: a report that was read and holds nothing is clean, with no record", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "[]",
+			report: "nothing",
+		});
+		expect(result.status).toBe("succeeded");
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	// #6205 round 2: a runner that passes no reading must be a status-verdict
+	// runner (the input type says so), and its blank nonzero exit is no clean
+	// file: the old fallback read a missing reading as a silent tool's.
+	it("row 4: a status-verdict runner's blank output at a nonzero exit is a parse error", async () => {
+		const { result } = await finish({ status: 2, statusIsVerdict: true });
+		expect(result.status).toBe("failed");
+		expect(result.failureKind).toBe("parser_error");
+		expect(result.failureMessage).toBe(
+			"sometool exited 2 but its output could not be parsed",
+		);
+	});
+
+	it("row 5: a tool whose exit status is its verdict stays clean whatever it printed", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			stdout: "Compiling 1 file (.ex)\n",
+			report: "not-a-report",
+			statusIsVerdict: true,
+		});
+		expect(result.status).toBe("succeeded");
+		expect(summary.getDegradationSummary()).toEqual([]);
+	});
+
+	// #6205 F1/F4: a nonzero exit is clean only when the report named some entry
+	// (for another file, #3295). A report with no entry at all (cli2's
+	// `Summary:` line alone, an empty JSON array) explains nothing about the
+	// failure; it was read as clean.
+	it("row 6: at a nonzero exit only a report of other files is clean; an empty or unread one is a parse error", async () => {
+		const others = await finish({
+			status: 1,
+			stdout: "[...]",
+			report: "entries",
+		});
+		expect(others.result.status).toBe("succeeded");
+		const empty = await finish({ status: 1, stdout: "[]", report: "nothing" });
+		expect(empty.result.status).toBe("failed");
+		expect(empty.result.failureKind).toBe("parser_error");
+		expect(empty.result.failureMessage).toBe(
+			"sometool exited 1 but its report named no finding",
+		);
+		const unread = await finish({
+			status: 1,
+			stdout: "not a report",
+			report: "not-a-report",
+		});
+		expect(unread.result.status).toBe("failed");
+		expect(unread.result.failureKind).toBe("parser_error");
+	});
+
+	// #6205 F13: a tool that always prints a report and printed nothing reached
+	// no verdict, and that verdict leaves its record like any other.
+	it("row 7: blank output that is no report at exit 0 reaches no verdict and records it", async () => {
+		const { result, summary } = await finish({
+			status: 0,
+			report: "not-a-report",
+		});
+		expect(result.skipFault).toBe("report-unreadable");
+		const { group, row } = parsedNothingRow(summary, "sometool");
+		expect(group?.count).toBe(1);
+		expect(row?.reason).toContain("with 0 chars of output");
+	});
+
+	it("keeps one bounded row per tool across repeated unreadable exit-0 runs", async () => {
+		const summary = await ledger();
+		const { finishParsedRun, readReport } =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		for (let i = 0; i < 25; i++)
+			finishParsedRun({
+				tool: "sometool",
+				ctx: { filePath: `f${i}.txt` },
+				result: { status: 0, stdout: `banner ${i}`, stderr: "" },
+				diagnostics: [],
+				report: readReport(`banner ${i}`, () => null).report,
+			});
+		const rows = summary
+			.getDegradationSummary()
+			.filter((entry) => entry.kind === "runner-parsed-nothing");
+		expect(rows).toHaveLength(1);
+		expect(rows[0]?.count).toBe(25);
+		expect(rows[0]?.latestReasons.length).toBeLessThanOrEqual(5);
+	});
+
+	it("recordParsedNothing records exit 0 only when the caller says the output is unreadable", async () => {
+		const summary = await ledger();
+		const { recordParsedNothing } =
+			await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: 0,
+				output: "a clean run's banner",
+				parsedCount: 0,
+			}),
+		).toBe(false);
+		expect(summary.getDegradationSummary()).toEqual([]);
+		// A run that never exited (no status) is no exit-0 reading, whatever the
+		// caller says about its bytes (#5258).
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: null,
+				output: "garbage",
+				parsedCount: 0,
+				unreadable: true,
+			}),
+		).toBe(false);
+		expect(summary.getDegradationSummary()).toEqual([]);
+		expect(
+			recordParsedNothing({
+				tool: "sometool",
+				status: 0,
+				output: "garbage",
+				parsedCount: 0,
+				unreadable: true,
+			}),
+		).toBe(true);
+	});
+});
+
+/**
+ * #6205: the reading `finishParsedRun` judges, built by the owner alone.
+ *
+ * Recurrences prevented: markdownlint read a cli2 run that failed on a custom
+ * rule as clean because its `Summary:` line alone marked the report read (F1),
+ * a report with no entry at a nonzero exit read clean (F4), and 14 runners whose
+ * tool always prints a report read empty output as clean (F11).
+ */
+describe("readReport and readReportLines (#6205)", () => {
+	async function owner() {
+		return await import("../../../../clients/dispatch/runners/utils/tool-failure.js");
+	}
+
+	it("reads blank output as a report only from a tool that is silent on clean, and never calls the parser for it", async () => {
+		const { readReport } = await owner();
+		const parse = vi.fn((): [string] => ["x"]);
+		expect(readReport("  \n", parse).report.kind).toBe("not-a-report");
+		expect(readReport("", parse, { silentWhenClean: true }).report.kind).toBe(
+			"nothing",
+		);
+		expect(parse).not.toHaveBeenCalled();
+	});
+
+	it("tells a report of other files from an empty one and from no report", async () => {
+		const failure = await owner();
+		const { readReport } = failure;
+		expect(readReport("x", () => null).report.kind).toBe("not-a-report");
+		expect(readReport("x", () => failure.EMPTY_REPORT).report.kind).toBe(
+			"nothing",
+		);
+		expect(readReport("x", () => ["finding"]).report.kind).toBe("entries");
+		const others = readReport("x", (_out, sink) => {
+			sink.otherFile({ file: "other.go", line: 3, message: "unused x" });
+			return failure.EMPTY_REPORT;
+		});
+		expect(others).toEqual({ diagnostics: [], report: { kind: "entries" } });
+	});
+
+	// #6205 r3 F32: a record counts as another file's finding only when it is one:
+	// a path, a positive line and a message. Recurrence: real oxlint's error for
+	// an unreadable target names no file, a wrapper's `{filepath, error}` has no
+	// line or message, and each turned a failing run into a clean file.
+	it.each([
+		["no path", { file: undefined, line: 1, message: "m" }],
+		["an empty path", { file: "", line: 1, message: "m" }],
+		["a blank path", { file: "  ", line: 1, message: "m" }],
+		["a path that is no string", { file: 3, line: 1, message: "m" }],
+		["no line", { file: "o.go", line: undefined, message: "m" }],
+		["line 0", { file: "o.go", line: 0, message: "m" }],
+		["a fractional line", { file: "o.go", line: 1.5, message: "m" }],
+		["a line that is a string", { file: "o.go", line: "3", message: "m" }],
+		["no message", { file: "o.go", line: 1, message: undefined }],
+		["a blank message", { file: "o.go", line: 1, message: " " }],
+		["a message that is no string", { file: "o.go", line: 1, message: {} }],
+	])(
+		"never counts a record with %s as another file's finding",
+		async (_label, record) => {
+			const failure = await owner();
+			const read = failure.readReport("x", (_out, sink) => {
+				sink.otherFile(record);
+				return failure.EMPTY_REPORT;
+			});
+			expect(read.report.kind).toBe("nothing");
+		},
+	);
+
+	// #6216: a parser reads its report through `sink.json(text, shape)`, which
+	// checks each record against the fields the parser declared. Recurrence:
+	// sqlfluff's `[{filepath, error}]`, swiftlint's `[{rule_id}]` and ktlint's
+	// `[{}]` were cast to the tool's shape, their records dropped or defaulted,
+	// and each exit-0 run read as a clean file.
+	describe("sink.json reads a report against its parser's shape (#6216)", () => {
+		const SHAPE = {
+			list: {
+				fields: {
+					message: "text",
+					note: "string",
+					line: "line",
+					column: { optional: "number" },
+					fix: { nullable: "string" },
+					tags: { optional: { map: "boolean" } },
+					extra: { optional: "unknown" },
+				},
+			},
+		} as const;
+		const GOOD = { message: "m", note: "n", line: 1, fix: null };
+
+		/** What the owner reads when the parser answers EMPTY_REPORT on a null read. */
+		async function readAs(raw: string) {
+			const failure = await owner();
+			return failure.readReport(raw, (out, sink) => {
+				const [first, ...rest] = sink.json(out, SHAPE) ?? [];
+				return first
+					? [first.message, ...rest.map((r) => r.message)]
+					: failure.EMPTY_REPORT;
+			}).report.kind;
+		}
+
+		it.each([
+			["no JSON", "not json"],
+			["another container", JSON.stringify({ message: "m" })],
+			["a scalar", "3"],
+			["an empty list", "[]"],
+		])(
+			"answers null without marking the report for %s, so the parser may try another form",
+			async (_label, raw) => {
+				expect(await readAs(raw)).toBe("nothing");
+			},
+		);
+
+		it.each([
+			["no message", { note: "n", line: 1, fix: null }],
+			["no note", { message: "m", line: 1, fix: null }],
+			["a note that is no string", { ...GOOD, note: 3 }],
+			["a blank message", { ...GOOD, message: "  " }],
+			["a message that is no string", { ...GOOD, message: 3 }],
+			["line 0", { ...GOOD, line: 0 }],
+			["a fractional line", { ...GOOD, line: 1.5 }],
+			["a line that is a string", { ...GOOD, line: "1" }],
+			["a column that is a string", { ...GOOD, column: "1" }],
+			["no nullable field at all", { message: "m", note: "n", line: 1 }],
+			["a map value of the wrong kind", { ...GOOD, tags: { a: "yes" } }],
+			["a record that is null", null],
+			["a record that is a list", [GOOD]],
+		])(
+			"reads a report holding a record with %s as no report",
+			async (_label, record) => {
+				expect(await readAs(JSON.stringify([GOOD, record]))).toBe(
+					"not-a-report",
+				);
+			},
+		);
+
+		it.each([
+			["only its required fields", GOOD],
+			// `string` passes a blank value through, as the tools' own parsers did
+			// before the owner (#6250 F2); `text` refuses it above.
+			["a blank string field", { ...GOOD, note: " " }],
+			["optional fields absent or null", { ...GOOD, column: null }],
+			["a nullable field set", { ...GOOD, fix: "x", column: 2 }],
+			["a map of its kind", { ...GOOD, tags: { a: true } }],
+			["a field the shape does not name", { ...GOOD, other: [{}] }],
+		])("reads a record with %s", async (_label, record) => {
+			expect(await readAs(JSON.stringify([record]))).toBe("entries");
+		});
+
+		// Recurrence prevented: `conforms` once read `value[field]`, so a record
+		// that printed no `toString` still held one (inherited from Object). A
+		// field is what the tool printed: an own property.
+		it("counts only a record's own members as the fields it printed", async () => {
+			const failure = await owner();
+			const shape = { list: { fields: { toString: "unknown" } } } as const;
+			const kind = (raw: string) =>
+				failure.readReport(raw, (out, sink) =>
+					sink.json(out, shape) ? failure.EMPTY_REPORT : null,
+				).report.kind;
+			expect(kind("[{}]")).toBe("not-a-report");
+			expect(kind('[{"toString":1}]')).toBe("nothing");
+		});
+
+		it("keeps findings read from another form of the output", async () => {
+			const failure = await owner();
+			const read = failure.readReport(
+				`${JSON.stringify([{ line: 1 }])}\n`,
+				(out, sink) => {
+					sink.json(out, SHAPE);
+					return ["from the text form"];
+				},
+			);
+			expect(read).toEqual({
+				diagnostics: ["from the text form"],
+				report: { kind: "entries" },
+			});
+		});
+
+		it("checks a list of alternatives against any one of them", async () => {
+			const failure = await owner();
+			const either = {
+				either: [{ map: { list: "text" } }, { list: { list: "text" } }],
+			} as const;
+			const kind = (raw: string) =>
+				failure.readReport(raw, (out, sink) =>
+					sink.json(out, either) ? failure.EMPTY_REPORT : null,
+				).report.kind;
+			expect(kind('{"a":["x"]}')).toBe("nothing");
+			expect(kind('[["x"]]')).toBe("nothing");
+			expect(kind('[["x", 1]]')).toBe("not-a-report");
+			expect(kind('{"a":[" "]}')).toBe("not-a-report");
+		});
+	});
+
+	it("refuses a finding-shaped line its grammar cannot read, wherever it sits", async () => {
+		const { readReportLines, REPORT_LINE } = await owner();
+		const readLine = (line: string) =>
+			line.startsWith("Summary:") || line.startsWith("other.md:")
+				? REPORT_LINE
+				: line.startsWith("a.md:1 MD001")
+					? "finding"
+					: undefined;
+		expect(
+			reportEntries(
+				readReportLines("other.md:1 MD001 x\na.md:3 error\n", readLine),
+			),
+		).toBeNull();
+		expect(
+			reportEntries(
+				readReportLines("C:\\w\\a.md:3:1 custom\nSummary: 1\n", readLine),
+			),
+		).toBeNull();
+		// Banner and progress lines are no finding and are skipped.
+		expect(
+			reportEntries(
+				readReportLines(
+					"markdownlint-cli2 v0.24.2\nLinting: 1 file\na.md:1 MD001 x\nSummary: 1\n",
+					readLine,
+				),
+			),
+		).toEqual(["finding"]);
+	});
+
+	it("reads output with no line the grammar read as no report", async () => {
+		const { readReportLines, REPORT_LINE } = await owner();
+		expect(
+			reportEntries(
+				readReportLines(
+					"Traceback (most recent call last):\n",
+					() => undefined,
+				),
+			),
+		).toBeNull();
+		expect(
+			reportEntries(readReportLines("Summary: 0 issues\n", () => REPORT_LINE)),
+		).toEqual([]);
 	});
 });

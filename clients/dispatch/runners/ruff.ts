@@ -16,53 +16,86 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { parseRuffOutput } from "./utils/diagnostic-parsers.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd } from "../../tool-cwd.js";
-import { semanticFor } from "../types.js";
+import { hasEntries, semanticFor } from "../types.js";
 
-export function parseRuffJson(raw: string, filePath: string): Diagnostic[] {
-	try {
-		const parsed = JSON.parse(raw) as Array<{
-			code?: string;
-			message?: string;
-			filename?: string;
-			location?: { row?: number; column?: number };
-			severity?: string;
-			fix?: unknown;
-		}>;
-		if (!Array.isArray(parsed)) return [];
+/**
+ * The fields of a ruff violation the parser reads. Every one carries its
+ * `message` (fixture runner-output/ruff-lint/real), which a finding is never
+ * built without (#6216); the rest the parser defaults.
+ */
+const RUFF_FIELDS = {
+	message: "nonempty",
+	code: { optional: "string" },
+	filename: { optional: "string" },
+	location: {
+		optional: {
+			fields: {
+				row: { optional: "number" },
+				column: { optional: "number" },
+			},
+		},
+	},
+	severity: { optional: "string" },
+	fix: { optional: "unknown" },
+} as const;
 
-		const autofix = getAutofixCapability("ruff");
-		return parsed.map((item, index) => {
-			const severity = item.severity === "error" ? "error" : "warning";
-			const code = item.code || "ruff";
-			const toolFixable = Boolean(item.fix);
-			return {
-				id: `ruff-${code}-${item.location?.row ?? index + 1}`,
-				message: item.message || code,
-				filePath: item.filename || filePath,
-				line: item.location?.row ?? 1,
-				column: item.location?.column ?? 1,
-				severity,
-				semantic: semanticFor(severity),
-				tool: "ruff",
-				rule: code,
-				fixable: toolFixable,
-				autoFixAvailable:
-					toolFixable && (autofix?.safePipelineAutofix ?? false),
-				fixKind:
-					toolFixable && autofix?.fixKind !== "none"
-						? autofix?.fixKind
-						: undefined,
-			};
-		});
-	} catch {
-		return [];
-	}
+// A ruff violation names its `code` or its `filename` (#5258: an array of
+// records that do neither is no ruff report); a syntax error's `code` is null
+// (fixture runner-output/ruff-lint/real). A record that names neither makes the
+// report unreadable (#6216).
+const RUFF_REPORT = {
+	list: {
+		either: [
+			{ fields: { ...RUFF_FIELDS, code: "string" } },
+			{ fields: { ...RUFF_FIELDS, filename: "string" } },
+		],
+	},
+} as const satisfies ReportShape;
+
+/** `null` is "this is no ruff JSON report" (#5258); `[]` is a report holding nothing. */
+export function parseRuffJson(
+	raw: string,
+	filePath: string,
+	sink: ReportSink,
+): Diagnostic[] | null {
+	const parsed = sink.json(raw, RUFF_REPORT);
+	if (!parsed) return null;
+
+	const autofix = getAutofixCapability("ruff");
+	return parsed.map((item, index) => {
+		const severity = item.severity === "error" ? "error" : "warning";
+		const code = item.code || "ruff";
+		const toolFixable = Boolean(item.fix);
+		return {
+			id: `ruff-${code}-${item.location?.row ?? index + 1}`,
+			message: item.message,
+			filePath: item.filename || filePath,
+			line: item.location?.row ?? 1,
+			column: item.location?.column ?? 1,
+			severity,
+			semantic: semanticFor(severity),
+			tool: "ruff",
+			rule: code,
+			fixable: toolFixable,
+			autoFixAvailable: toolFixable && (autofix?.safePipelineAutofix ?? false),
+			fixKind:
+				toolFixable && autofix?.fixKind !== "none"
+					? autofix?.fixKind
+					: undefined,
+		};
+	});
 }
 
 const ruffRunner: RunnerDefinition = {
@@ -71,7 +104,7 @@ const ruffRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	lintsGivenContent: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "ruff");
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "ruff");
 		if (!cmd) {
@@ -114,14 +147,18 @@ const ruffRunner: RunnerDefinition = {
 		const run = parseToolRun(
 			"ruff",
 			{ result: checkResult, exitCodes: { ran: [1, 2] } },
-			(rawOutput) => {
+			(rawOutput, sink) => {
 				// The report is stdout: ruff prints deprecation notices on stderr
 				// beside a valid JSON document (#5411).
 				const output = stripAnsi(rawOutput);
-				const diagnostics = parseRuffJson(output, ctx.filePath);
-				return diagnostics.length > 0
-					? diagnostics
-					: parseRuffOutput(output, ctx.filePath, cwd);
+				const json = parseRuffJson(output, ctx.filePath, sink);
+				if (json !== null && hasEntries(json)) return json;
+				const text = parseRuffOutput(output, ctx.filePath, cwd);
+				if (hasEntries(text)) return text;
+				// #5258: a JSON array holding nothing is clean; output that is neither
+				// a report nor a finding line is no ruff report. Blank output never
+				// reaches here: the owner reads it as no report (#6205 F11).
+				return json !== null ? EMPTY_REPORT : null;
 			},
 			{ parseStreams: "stdout-else-stderr" },
 		);
@@ -131,6 +168,7 @@ const ruffRunner: RunnerDefinition = {
 			ctx,
 			result: checkResult,
 			diagnostics: run.diagnostics,
+			report: run.report,
 		});
 	},
 };

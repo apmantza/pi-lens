@@ -41,7 +41,10 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import type { RunnerResult } from "../../clients/dispatch/types.js";
-import { finishParsedRun } from "../../clients/dispatch/runners/utils/tool-failure.js";
+import {
+	finishParsedRun,
+	readReport,
+} from "../../clients/dispatch/runners/utils/tool-failure.js";
 import { _resetInstanceRegistryEnabledForTests } from "../../clients/instance-registry.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import {
@@ -190,7 +193,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 				env.tmpDir,
 				"fresh-session",
 			);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				consumer,
 				"🔴 L1 No exported member 'gitEnv' on './worktree.js'",
 				1,
@@ -258,7 +261,9 @@ describe("turn-end blocker freshness (#1631)", () => {
 				env.tmpDir,
 				"keep-session",
 			);
-			runtime.recordInlineBlockers(consumer, "🔴 a real blocker", 1, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(consumer, "🔴 a real blocker", 1, [
+				"lsp",
+			]);
 			// Pin the dependency in the past so it cannot read as drifted.
 			const past = new Date(Date.now() - 60_000);
 			fs.utimesSync(dep, past, past);
@@ -609,6 +614,7 @@ describe("turn-end blocker freshness (#1631)", () => {
 						ctx: { filePath },
 						result: { status: 2, stdout: "Oops! Something went wrong" },
 						diagnostics: [],
+						report: readReport("Oops! Something went wrong", () => null).report,
 					}),
 			});
 			expect(content).toContain(

@@ -34,6 +34,10 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { commitDurableStoreAsync } from "./durable-store.js";
+import {
+	_resetAgentNudgeEnabledForTests,
+	isAgentNudgeEnabled,
+} from "./env-utils.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { normalizeFilePath } from "./path-utils.js";
 
@@ -74,22 +78,16 @@ function recentTouchesPath(cwd: string): string {
 	return path.join(getProjectDataDir(cwd), "recent-touches.json");
 }
 
-// --- Kill switch: reuse the #485 flag (house style per clients/agent-nudge.ts) ---
+// --- Kill switch: the #485 flag, read through `isAgentNudgeEnabled` (env-utils.ts) ---
 // This module does not define its own env var — #492 is explicitly a feed
 // INTO the same nudge pipeline, so one switch governs the whole path
-// (producer, both consumers) as specified in the issue.
-let _enabledCache: boolean | undefined;
-
-function isRecentTouchesEnabled(): boolean {
-	if (_enabledCache === undefined) {
-		_enabledCache = process.env.PI_LENS_AGENT_NUDGE !== "0";
-	}
-	return _enabledCache;
-}
+// (producer, both consumers) as specified in the issue. The flag and its memo
+// live in env-utils.ts, so this module and agent-nudge.ts cannot hold two
+// copies a test resets out of step (#6166).
 
 /** Test-only: reset all module state between test files/cases. */
 export function _resetRecentTouchesForTests(): void {
-	_enabledCache = undefined;
+	_resetAgentNudgeEnabledForTests();
 	_lastSeenMtimeMs = undefined;
 	_lastSeenSizeBytes = undefined;
 	_lastConsumedCursor.clear();
@@ -167,7 +165,7 @@ export interface AppendRecentTouchesArgs {
 export async function appendRecentTouches(
 	args: AppendRecentTouchesArgs,
 ): Promise<void> {
-	if (!isRecentTouchesEnabled()) return;
+	if (!isAgentNudgeEnabled()) return;
 	if (args.paths.length === 0) return;
 	const pid = process.pid;
 	// The lock and the staging file both live in the project-data dir, so it
@@ -273,7 +271,7 @@ export interface ReadCrossProcessTouchesForSessionStartArgs {
 export async function readCrossProcessTouchesForSessionStart(
 	args: ReadCrossProcessTouchesForSessionStartArgs,
 ): Promise<RecentTouchEntry[]> {
-	if (!isRecentTouchesEnabled()) return [];
+	if (!isAgentNudgeEnabled()) return [];
 	try {
 		const selfPid = args.selfPid ?? process.pid;
 		const now = args.now ?? Date.now();
@@ -326,7 +324,7 @@ export interface ReadCrossProcessTouchesForTurnStartArgs {
 export async function readCrossProcessTouchesForTurnStart(
 	args: ReadCrossProcessTouchesForTurnStartArgs,
 ): Promise<RecentTouchEntry[]> {
-	if (!isRecentTouchesEnabled()) return [];
+	if (!isAgentNudgeEnabled()) return [];
 	try {
 		const target = recentTouchesPath(args.cwd);
 		let mtimeMs: number;

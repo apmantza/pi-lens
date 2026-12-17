@@ -104,7 +104,7 @@ async function dispatchOutcome(
 				observed = {
 					status: result.status,
 					semantic: result.semantic,
-					diagnostics: result.diagnostics,
+					diagnostics: [...result.diagnostics],
 				};
 			},
 		);

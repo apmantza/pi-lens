@@ -155,9 +155,12 @@ describe("dependency-drift delivery cap (#1950)", () => {
 				env.tmpDir,
 				sessionId,
 			);
-			runtime.recordInlineBlockers(consumer, "🔴 L1 a real blocker", 1, [
-				"lsp",
-			]);
+			runtime.blockers.recordInlineBlockers(
+				consumer,
+				"🔴 L1 a real blocker",
+				1,
+				["lsp"],
+			);
 
 			// The dependency drifts out-of-band after the verdict.
 			const future = new Date(Date.now() + 60_000);
@@ -174,7 +177,7 @@ describe("dependency-drift delivery cap (#1950)", () => {
 			// content the signature dedupe suppresses leaves that cache holding
 			// the PREVIOUS turn's content, which would make a content-only
 			// assertion pass even for a turn that never reached the agent.
-			let snapshot = runtime.getInlineBlockersSnapshot();
+			let snapshot = runtime.blockers.getInlineBlockersSnapshot();
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]?.staleDeliveryCount).toBe(1);
 
@@ -196,7 +199,7 @@ describe("dependency-drift delivery cap (#1950)", () => {
 				content = readTurnEndContent(cacheManager, env.tmpDir);
 				expect(content).toContain("[stale — re-run to confirm]");
 				expect(content).not.toContain("Not shown again after");
-				snapshot = runtime.getInlineBlockersSnapshot();
+				snapshot = runtime.blockers.getInlineBlockersSnapshot();
 				expect(snapshot).toHaveLength(1);
 				expect(snapshot[0]?.staleDeliveryCount).toBe(delivery);
 			}
@@ -218,7 +221,7 @@ describe("dependency-drift delivery cap (#1950)", () => {
 			// #1950 vs #1944: the wording must NOT claim the finding is
 			// unconfirmable — it may still be accurate.
 			expect(content).not.toContain("cannot be re-confirmed");
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 
 			expect(getDegradationSummary()).toEqual(
 				expect.arrayContaining([
@@ -245,7 +248,7 @@ describe("dependency-drift delivery cap (#1950)", () => {
 				sessionId,
 				DEPENDENCY_DRIFT_MAX_DELIVERIES + 1,
 			);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -276,17 +279,20 @@ describe("dependency-drift delivery cap (#1950)", () => {
 				env.tmpDir,
 				sessionId,
 			);
-			runtime.recordInlineBlockers(consumer, "🔴 L1 a real blocker", 1, [
-				"lsp",
-			]);
+			runtime.blockers.recordInlineBlockers(
+				consumer,
+				"🔴 L1 a real blocker",
+				1,
+				["lsp"],
+			);
 			const future = new Date(Date.now() + 60_000);
 			fs.utimesSync(dep, future, future);
 
 			// Turn 1: demoted and delivered — count becomes 1.
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, env.tmpDir));
-			expect(runtime.getInlineBlockersSnapshot()[0]?.staleDeliveryCount).toBe(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.staleDeliveryCount,
+			).toBe(1);
 			const turn1Content = readTurnEndContent(cacheManager, env.tmpDir);
 
 			// Turn 2: re-touch the SAME consumer with no other change — the
@@ -306,9 +312,9 @@ describe("dependency-drift delivery cap (#1950)", () => {
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, env.tmpDir));
 
 			// The count must NOT have advanced: this turn was never delivered.
-			expect(runtime.getInlineBlockersSnapshot()[0]?.staleDeliveryCount).toBe(
-				1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.staleDeliveryCount,
+			).toBe(1);
 			expect(readTurnEndContent(cacheManager, env.tmpDir)).toBe(turn1Content);
 		} finally {
 			env.cleanup();
@@ -355,15 +361,18 @@ describe("a cut drift advisory does not key the dedupe on the file set (#4921)",
 			}
 			// The live blocker alone overflows the 1000-char turn-end cap, so the
 			// drift advisory (rendered after it) is cut and stays pending.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				live,
 				`🔴 STOP — 1 issue(s) must be fixed:\n  L1: ${"x".repeat(1500)}`,
 				1,
 				["lsp"],
 			);
-			runtime.recordInlineBlockers(consumer, "🔴 L1 a drifted blocker", 1, [
-				"lsp",
-			]);
+			runtime.blockers.recordInlineBlockers(
+				consumer,
+				"🔴 L1 a drifted blocker",
+				1,
+				["lsp"],
+			);
 			const future = new Date(Date.now() + 60_000);
 			fs.utimesSync(dep, future, future);
 
@@ -393,9 +402,9 @@ describe("a cut drift advisory does not key the dedupe on the file set (#4921)",
 			// Turn 1 delivers the capped blocker; the drift advisory was cut, so
 			// its count never advanced.
 			expect(delivered[0]).toContain("must be fixed");
-			expect(runtime.getInlineBlockersSnapshot().length).toBe(2);
+			expect(runtime.blockers.getInlineBlockersSnapshot().length).toBe(2);
 			expect(
-				runtime
+				runtime.blockers
 					.getInlineBlockersSnapshot()
 					.every((entry) => (entry.staleDeliveryCount ?? 0) === 0),
 			).toBe(true);
@@ -442,9 +451,12 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 				sessionId,
 			);
 			// The advisory is the whole message and exceeds the 1000-char cap.
-			runtime.recordInlineBlockers(consumer, `🔴 L1 ${"x".repeat(1500)}`, 1, [
-				"lsp",
-			]);
+			runtime.blockers.recordInlineBlockers(
+				consumer,
+				`🔴 L1 ${"x".repeat(1500)}`,
+				1,
+				["lsp"],
+			);
 			const future = new Date(Date.now() + 60_000);
 			fs.utimesSync(dep, future, future);
 
@@ -455,7 +467,7 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 				consumeTurnEndFindings(cacheManager, env.tmpDir, runtime) !== undefined,
 			);
 			counts.push(
-				runtime
+				runtime.blockers
 					.getInlineBlockersSnapshot()
 					.map((entry) => entry.staleDeliveryCount ?? 0),
 			);
@@ -473,7 +485,7 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 						undefined,
 				);
 				counts.push(
-					runtime
+					runtime.blockers
 						.getInlineBlockersSnapshot()
 						.map((entry) => entry.staleDeliveryCount ?? 0),
 				);
@@ -523,10 +535,15 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 				env.tmpDir,
 				sessionId,
 			);
-			runtime.recordInlineBlockers(live, "🔴 L1 a live blocker", 1, ["lsp"]);
-			runtime.recordInlineBlockers(consumer, "🔴 L1 a drifted blocker", 1, [
+			runtime.blockers.recordInlineBlockers(live, "🔴 L1 a live blocker", 1, [
 				"lsp",
 			]);
+			runtime.blockers.recordInlineBlockers(
+				consumer,
+				"🔴 L1 a drifted blocker",
+				1,
+				["lsp"],
+			);
 			const future = new Date(Date.now() + 60_000);
 			fs.utimesSync(dep, future, future);
 
@@ -537,7 +554,7 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 				consumeTurnEndFindings(cacheManager, env.tmpDir, runtime) !== undefined,
 			);
 			counts.push(
-				runtime
+				runtime.blockers
 					.getInlineBlockersSnapshot()
 					.map((entry) => entry.staleDeliveryCount ?? 0),
 			);
@@ -555,7 +572,7 @@ describe("a leading oversized drift advisory still reaches the delivery cap (#49
 						undefined,
 				);
 				counts.push(
-					runtime
+					runtime.blockers
 						.getInlineBlockersSnapshot()
 						.map((entry) => entry.staleDeliveryCount ?? 0),
 				);
@@ -667,7 +684,7 @@ describe("self-drift demotion is content-confirmed and re-arming (#2982)", () =>
 				sessionId,
 			);
 			const baselineBytes = fs.readFileSync(target);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				target,
 				"🔴 hardcoded secret",
 				1,
@@ -693,7 +710,7 @@ describe("self-drift demotion is content-confirmed and re-arming (#2982)", () =>
 					sessionId,
 					turn,
 				);
-				const snapshot = runtime.getInlineBlockersSnapshot();
+				const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 				expect(snapshot).toHaveLength(1);
 				expect(snapshot[0]?.stale).toBe(false);
 			}

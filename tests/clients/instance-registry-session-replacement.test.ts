@@ -26,7 +26,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { queueRegistryMutation } from "../../clients/instance-registry-tail.js";
+import { flushAllNdjsonWriters } from "../../clients/ndjson-logger.js";
 import { normalizeFilePath } from "../../clients/path-utils.js";
+import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { waitFor } from "./interleaving-kit.js";
 import { removeTempDirSync } from "./test-utils.js";
 
@@ -109,6 +112,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
 	vi.restoreAllMocks();
+	vi.unstubAllEnvs();
 	peerReleases();
 	// The tail is a process singleton: settle it here so nothing queued by
 	// one case lands in the next case's directory. A queued mutation resolves
@@ -170,6 +174,156 @@ describe("instance registry across a session replacement (#3498)", () => {
 		await registry._settleRegistryMutationsForTests();
 		expect(removalStarted).toBe(true);
 	}
+
+	it("keeps child evidence without a late registry write after quit (#6081)", async () => {
+		vi.stubEnv("PI_LENS_TEST_MODE", "0");
+		await registry.registerInstance(ROOT_A);
+		await registry.recordLspChild({
+			pid: process.pid,
+			serverId: "self-evidence",
+			command: process.execPath,
+		});
+		registry.deregisterInstance({
+			processExiting: true,
+			deadlineAt: Date.now() + 500,
+		});
+		await registry.removeLspChild(process.pid);
+		const file = JSON.parse(fs.readFileSync(registryFilePath(), "utf8"));
+		expect(
+			file.instances
+				.find((row: { pid: number }) => row.pid === process.pid)
+				?.lspChildren.map((child: { pid: number }) => child.pid),
+		).toEqual([process.pid]);
+		expect(degradationCount("instance-registry-child-removal-deferred")).toBe(
+			1,
+		);
+		await flushAllNdjsonWriters();
+		expect(ledger.renderDegradationLines()).toContain(
+			"  instance-registry-child-removal-deferred: 1",
+		);
+		const sink = readNdjsonRows(path.join(dir, "latency.log"));
+		expect(sink.skipped).toBe(0);
+		expect(sink.rows).toContainEqual(
+			expect.objectContaining({
+				phase: "degradation_ledger",
+				metadata: expect.objectContaining({
+					kind: "instance-registry-child-removal-deferred",
+				}),
+			}),
+		);
+	});
+
+	it("keeps the quit deadline across a late child record and clears it on a new session (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		registry.deregisterInstance({
+			processExiting: true,
+			deadlineAt: Date.now() - 1,
+		});
+		await registry.recordLspChild({
+			pid: process.pid,
+			serverId: "late-self-evidence",
+			command: process.execPath,
+		});
+		// Read before the quit join: since #6081 r3 its final slot removes an
+		// unheld row even past the deadline.
+		const atQuit = JSON.parse(
+			fs.readFileSync(registryFilePath(), "utf8"),
+		).instances.filter((row: { pid: number }) => row.pid === process.pid);
+		expect(atQuit).toHaveLength(1);
+		expect(atQuit[0].lspChildren).toHaveLength(1);
+		expect(atQuit[0].lspChildren[0].processStart).toBeUndefined();
+		expect(await registry.settleRegistryWritesBeforeExit()).toBe(false);
+		await registry.registerInstance(ROOT_B);
+		expect(await registry.settleRegistryWritesBeforeExit()).toBe(true);
+		await registry.recordLspChild({
+			pid: process.pid,
+			serverId: "new-session-child",
+			command: process.execPath,
+		});
+		await registry.removeLspChild(process.pid);
+		const file = JSON.parse(fs.readFileSync(registryFilePath(), "utf8"));
+		expect(
+			file.instances.find((row: { pid: number }) => row.pid === process.pid)
+				.lspChildren,
+		).toEqual([]);
+	});
+
+	// #6081 r3: a heartbeat whose read straddled the quit start rewrote the
+	// whole file just before the quit removal: one more write inside the
+	// 500 ms budget, and a freshly renamed file for the removal's own rename
+	// to replace. A heartbeat refreshes liveness, which a quitting host no
+	// longer has, so it writes nothing once quit has started.
+	it("writes no heartbeat once quit has started (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		const readFile = fs.promises.readFile.bind(fs.promises);
+		const rename = fs.promises.rename.bind(fs.promises);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let entered = () => {};
+		const holding = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let writesAfterQuit = 0;
+		let quitStarted = false;
+		vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+			...args: Parameters<typeof fs.promises.readFile>
+		) => {
+			if (args[0] === registryFilePath()) {
+				entered();
+				await held;
+			}
+			return readFile(...args);
+		}) as typeof fs.promises.readFile);
+		vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+			if (quitStarted && to === registryFilePath()) writesAfterQuit += 1;
+			return rename(from, to);
+		});
+		const heartbeat = registry.updateHeartbeat();
+		await holding;
+		quitStarted = true;
+		registry.deregisterInstance({
+			processExiting: true,
+			deadlineAt: Date.now() + 500,
+		});
+		release();
+		await heartbeat;
+		expect(writesAfterQuit).toBe(0);
+		expect(ownEntry()).toBeDefined();
+	});
+
+	it("uses the quit deadline for a stalled registry join (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		let release = () => {};
+		const blocked = queueRegistryMutation(
+			() =>
+				new Promise<void>((resolve) => {
+					release = resolve;
+				}),
+		);
+		await Promise.resolve();
+		vi.useFakeTimers();
+		try {
+			registry.deregisterInstance({
+				processExiting: true,
+				deadlineAt: Date.now() + 50,
+			});
+			let answer: boolean | undefined;
+			const join = registry.settleRegistryWritesBeforeExit().then((value) => {
+				answer = value;
+			});
+			await vi.advanceTimersByTimeAsync(50);
+			expect(answer).toBe(false);
+			expect(degradationCount("instance-registry-exit-settle-timeout")).toBe(1);
+			release();
+			await blocked;
+			await join;
+		} finally {
+			release();
+			vi.useRealTimers();
+		}
+	});
 
 	it("removes the entry when shutdown lands while this process's heartbeat holds the lock", async () => {
 		await registry.registerInstance(ROOT_A);

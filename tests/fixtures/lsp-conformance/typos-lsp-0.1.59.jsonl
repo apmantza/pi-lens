@@ -1,0 +1,9 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":46,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix"],"workDoneProgress":false},"executeCommandProvider":{"commands":["ignore-in-project"]},"positionEncoding":"utf-16","textDocumentSync":2,"workspace":{"workspaceFolders":{"changeNotifications":true,"supported":true}}},"serverInfo":{"name":"typos","version":"0.1.59"}}}
+{"t":46,"dir":"send","kind":"notification","method":"initialized"}
+{"t":46,"dir":"send","kind":"notification","method":"workspace/didChangeConfiguration"}
+{"t":47,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/notes.md","version":1}
+{"t":48,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/notes.md","version":1,"count":5,"ranges":[[2,3],[2,27],[2,50],[3,5],[3,56]]}
+{"t":6051,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/notes.md","version":2}
+{"t":6052,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/notes.md","version":2,"count":5,"ranges":[[2,3],[2,27],[2,50],[3,5],[3,56]]}
+{"t":20054,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/notes.md"}

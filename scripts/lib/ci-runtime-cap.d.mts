@@ -7,6 +7,8 @@ export type JobCapEntry = {
 	name: string;
 	capMinutes: number;
 	pattern: RegExp;
+	gate?: string;
+	producerNames?: string[];
 };
 export declare function checkNamePattern(
 	jobName: string,
@@ -27,6 +29,7 @@ export declare function runtimeCapLines(args: {
 export declare function p90(values: number[]): number | undefined;
 export type JobRow = {
 	name?: string;
+	conclusion?: string | null;
 	started_at?: string | null;
 	completed_at?: string | null;
 };
@@ -51,5 +54,9 @@ export declare function p90CapReport(input: {
 	runs: readonly MasterRun[];
 	requiredChecks?: Iterable<string>;
 	ratio?: number;
-}): { warnings: P90Warning[]; measuredContexts: string[] };
+}): {
+	warnings: P90Warning[];
+	measuredContexts: string[];
+	unmeasuredProducers: string[];
+};
 export declare function formatP90Warning(w: P90Warning): string;

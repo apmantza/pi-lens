@@ -53,6 +53,14 @@
  * working-tree verdict — the git-install row is SKIPPED without `--git-ref`) ·
  * 3 BLOCKED or INCONCLUSIVE · 4 usage/self-check error.
  *
+ * RUN MODES (#6239)
+ * `--mode working-tree` (the default) is a run on a checkout: a SKIPPED
+ * `git-install-*` row is a caveat and the run ends in exit 2. `--mode release`
+ * is the run that decides a release: every `git-install-*` row must PASS, and a
+ * SKIPPED or UNTESTED one (no `--git-ref`, no `bun` or `pnpm` on the host)
+ * leaves the run INCONCLUSIVE, exit 3, with no ship verdict. A `--mode` this
+ * file does not list is a usage error (exit 4).
+ *
  * USAGE
  *   node scripts/release-qa.mjs [options]
  *     --pi <path>          pi binary to drive (default: `pi` on PATH)
@@ -62,6 +70,7 @@
  *     --out <dir>          where the report + evidence land (default: cwd)
  *     --poll-cap-ms <n>    cap for polled async rows (default 120000)
  *     --git-ref <ref>      enable the git-install row against this pushed ref
+ *     --mode <mode>        `working-tree` (default) or `release` (see RUN MODES)
  *     --keep               leave the scratch root on disk
  *     --scratch-root <dir> use this directory as the scratch root instead of
  *                          a fresh mkdtemp dir (created when missing; a
@@ -76,6 +85,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+import { PNPM_12_PIN, collectFacts, judge } from "./git-install-smoke.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import { McpStdioClient } from "./lib/mcp-stdio-client.mjs";
@@ -135,6 +145,27 @@ export const PUBLISH_TOOLCHAIN_ROW_ID = "publish-toolchain-pinned";
 export const CODEMODE_NESTED_ROW_ID = "codemode-nested-guard";
 
 /**
+ * The baseline rows that run a `git:` install of the candidate commit under
+ * Bun and pnpm (#6193, #6194), the way pi does: clone, then the package
+ * manager with pi's own arguments inside the clone, root `prepare` included.
+ * Both broke at 4.6.2 while every release row installed the packed tarball,
+ * where `prepare` never runs. npm's git install is `ci.yml`'s
+ * `prod-install-build` job on every pull request, and `git-install-loads`
+ * with `--git-ref`.
+ *
+ * `pnpm12` is the one row that accepts an unbuilt clone (#6210): pnpm 12 skips
+ * the root `prepare` under `--prod` and exits 0, and a git install is not
+ * supported there. The row passes only if pi refuses the clone with the
+ * extension entry's one clear message. It installs pnpm 12 itself, into the
+ * scratch root, because the host's pnpm is whatever it is.
+ */
+export const GIT_INSTALL_PM_ROW_IDS = {
+	bun: "git-install-bun",
+	pnpm: "git-install-pnpm",
+	pnpm12: "git-install-pnpm12",
+};
+
+/**
  * Short, schema-stable marker for the baseline's matrix table. Deliberately the
  * first two columns only: a marker naming a column that a later revision adds
  * or renames would stop finding the table and the runner would silently report
@@ -160,6 +191,17 @@ export const OUTCOME = Object.freeze({
 	UNTESTED: "UNTESTED",
 	SKIPPED: "SKIPPED",
 });
+
+/**
+ * The run modes (#6239). `working-tree` is the default and keeps the documented
+ * exit 2; `release` refuses a ship verdict while any `git-install-*` row did not
+ * PASS. A mode outside this list is never guessed at: `parseArgs` refuses it and
+ * `shipVerdict` answers INCONCLUSIVE.
+ */
+export const RUN_MODES = Object.freeze(["working-tree", "release"]);
+
+/** The rows a `git:` install of the candidate decides (`git-install-loads`, `git-install-bun`, ...). */
+const GIT_INSTALL_ROW = /^git-install(?:-|$)/;
 
 /**
  * Parse the baseline matrix into ordered row records.
@@ -339,9 +381,13 @@ export function renderCoverageLine(coverage) {
  * anything else would be worse.
  *
  * @param {ReadonlyArray<{ id: string, outcome: string, detail: string }>} results
- * @param {{ blocked?: boolean, blockedReason?: string }} [options]
+ * @param {{ blocked?: boolean, blockedReason?: string, mode?: string }} [options]
+ *   `mode` is one of `RUN_MODES`; omitted means `working-tree`.
  */
 export function shipVerdict(results, options = {}) {
+	// An omitted `mode` is the default; one passed as undefined, null or a
+	// string outside RUN_MODES is not a mode this runner knows (#6239).
+	const mode = "mode" in options ? options.mode : "working-tree";
 	if (options.blocked) {
 		return {
 			verdict: "BLOCKED",
@@ -383,6 +429,33 @@ export function shipVerdict(results, options = {}) {
 			reason: options.inconclusiveReason,
 			caveats: [],
 		};
+	}
+	// #6239: a release run admits one form of the git-install rows, PASS. A row
+	// that was SKIPPED (no --git-ref, no bun or pnpm on the host) or UNTESTED
+	// witnessed no `git:` install of the candidate, and 4.6.2 published while
+	// that install failed under Bun and pnpm. No row at all is the same absence.
+	// A mode this file does not list is refused here too, never read as
+	// working-tree.
+	if (!RUN_MODES.includes(mode)) {
+		return {
+			verdict: "INCONCLUSIVE",
+			reason: `unknown run mode ${JSON.stringify(mode)} (known: ${RUN_MODES.join(", ")})`,
+			caveats: [],
+		};
+	}
+	if (mode === "release") {
+		const gitRows = list.filter((r) => GIT_INSTALL_ROW.test(r.id));
+		const unwitnessed = gitRows.filter((r) => r.outcome !== OUTCOME.PASS);
+		if (gitRows.length === 0 || unwitnessed.length > 0) {
+			return {
+				verdict: "INCONCLUSIVE",
+				reason:
+					gitRows.length === 0
+						? "release run: no git-install row was reported, so no git: install of the candidate was witnessed"
+						: `release run: ${unwitnessed.length} git-install row(s) did not PASS, so a git: install of the candidate was not witnessed`,
+				caveats: unwitnessed.map((r) => `${r.id} ${formatOutcome(r)}`),
+			};
+		}
 	}
 	const caveats = list.filter(
 		(r) => r.outcome === OUTCOME.UNTESTED || r.outcome === OUTCOME.SKIPPED,
@@ -903,6 +976,79 @@ export function classifyPublishToolchain(observed) {
 	}
 	const shows = `npx -y "npm@${pin}" reported ${pin} and its publish --dry-run exited 0`;
 	return { status: "pass", detail: shows, shows };
+}
+
+/**
+ * Run `scripts/git-install-smoke.mjs`'s clone, install and probes for `pm`
+ * against the exported candidate commit, and read its six outcomes, the last
+ * being the run's own pi loading the clone. A host
+ * without `pm` on PATH cannot measure the row: SKIPPED with that reason, never
+ * PASS. Any other failed outcome is FAIL.
+ *
+ * `pnpm12` installs the pinned pnpm 12 itself (the smoke's `pmVersion`) and
+ * judges the clone with `acceptMissingBuild`: an unbuilt clone passes only when
+ * pi refuses it with the extension entry's message (#6210). That pnpm not
+ * installing (no registry) is SKIPPED, like a missing `pm`.
+ *
+ * @param {"bun" | "pnpm" | "pnpm12"} pm
+ * @param {{ exportedCommit?: string, scratchRoot: string, piBin?: string }} ctx
+ * @param {{ collect?: typeof collectFacts, repo?: string }} [deps]
+ */
+export function runGitInstallPmProbe(
+	pm,
+	ctx,
+	{ collect = collectFacts, repo = REPO_ROOT } = {},
+) {
+	if (!ctx.exportedCommit) {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail:
+				"no candidate commit was exported (--from npm:…): a git install " +
+				"clones a commit, so this row needs the checkout's HEAD",
+		};
+	}
+	const work = path.join(ctx.scratchRoot, `git-install-${pm}`);
+	fs.mkdirSync(work, { recursive: true });
+	const smokePm = pm === "pnpm12" ? "pnpm" : pm;
+	const facts = collect({
+		pm: smokePm,
+		repo,
+		ref: ctx.exportedCommit,
+		work,
+		pi: ctx.piBin,
+		...(pm === "pnpm12"
+			? { pmVersion: PNPM_12_PIN, acceptMissingBuild: true }
+			: {}),
+	});
+	const pmInstall = facts.pmInstall;
+	if (pmInstall && (pmInstall.error || pmInstall.status !== 0)) {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail: `${smokePm} ${PNPM_12_PIN} could not be installed, so the ${pm} git install was not measured`,
+		};
+	}
+	if (facts.install?.error?.code === "ENOENT") {
+		return {
+			status: "unreachable",
+			unmeasured: false,
+			detail: `${pm} is not on PATH, so the ${pm} git install was not measured`,
+		};
+	}
+	const results = judge(smokePm, facts);
+	const shows = results
+		.map((r) => `[${r.ok ? "PASS" : "FAIL"}] ${r.name}: ${r.detail}`)
+		.join("; ");
+	return {
+		status: results.every((r) => r.ok) ? "pass" : "fail",
+		detail: shows,
+		shows,
+		witness: {
+			ext: "txt",
+			content: `${facts.install?.stdout ?? ""}${facts.install?.stderr ?? ""}\n${shows}\n`,
+		},
+	};
 }
 
 /**
@@ -1704,7 +1850,8 @@ export function dirtyCheckoutRefusal(porcelain) {
  *
  * **2 is the EXPECTED verdict for a working-tree run**: the `git-install` row
  * is SKIPPED without `--git-ref`. A CI lane should treat 2 as a warning, and
- * 1/3/4 as failures.
+ * 1/3/4 as failures. A `--mode release` run never ends in 2 for that reason: a
+ * SKIPPED `git-install-*` row is exit 3 there (#6239).
  */
 export function verdictExitCode(verdict) {
 	switch (verdict) {
@@ -1830,6 +1977,7 @@ export function parseArgs(argv) {
 		out: process.cwd(),
 		pollCapMs: DEFAULT_POLL_CAP_MS,
 		gitRef: undefined,
+		mode: "working-tree",
 		keep: false,
 		scratchRoot: undefined,
 	};
@@ -1852,7 +2000,15 @@ export function parseArgs(argv) {
 		else if (arg === "--baseline") opts.baseline = value(++i, arg);
 		else if (arg === "--out") opts.out = value(++i, arg);
 		else if (arg === "--git-ref") opts.gitRef = value(++i, arg);
-		else if (arg === "--poll-cap-ms") {
+		else if (arg === "--mode") {
+			const raw = value(++i, arg);
+			if (!RUN_MODES.includes(raw)) {
+				throw new Error(
+					`--mode must be one of ${RUN_MODES.join(", ")}, got ${raw}`,
+				);
+			}
+			opts.mode = raw;
+		} else if (arg === "--poll-cap-ms") {
 			const raw = value(++i, arg);
 			const parsed = Number(raw);
 			if (!Number.isFinite(parsed) || parsed <= 0) {
@@ -2943,6 +3099,16 @@ const ROW_PROBES = {
 	[CODEMODE_NESTED_ROW_ID]: async (ctx) => {
 		return runCodemodeNestedProbe(ctx);
 	},
+
+	// #6193, #6194: a `git:` install under Bun and under pnpm, root `prepare`
+	// included, against the exported candidate commit.
+	[GIT_INSTALL_PM_ROW_IDS.bun]: async (ctx) => runGitInstallPmProbe("bun", ctx),
+	[GIT_INSTALL_PM_ROW_IDS.pnpm]: async (ctx) =>
+		runGitInstallPmProbe("pnpm", ctx),
+	// #6210: pnpm 12 skips the root `prepare`; the clone must end in pi's one
+	// clear refusal, not in a loaded-nothing success.
+	[GIT_INSTALL_PM_ROW_IDS.pnpm12]: async (ctx) =>
+		runGitInstallPmProbe("pnpm12", ctx),
 };
 
 /** Row ids this runner can execute. Exported for the drift guard. */
@@ -3298,6 +3464,7 @@ async function main() {
 		blocked,
 		blockedReason,
 		candidateFailure,
+		mode: opts.mode,
 		inconclusiveReason: unreachableRows.length
 			? `registry-unreachable row(s) left UNMEASURED: ${unreachableRows.join(", ")}`
 			: "",
@@ -3312,6 +3479,7 @@ async function main() {
 				? `${installSource} (packed from exported ${exportedCommit})`
 				: installSource,
 			pi: describePi(opts.pi, env).display,
+			"run mode": opts.mode,
 			baseline: path.relative(REPO_ROOT, opts.baseline).replaceAll("\\", "/"),
 			"scratch root": scratchRoot,
 			"polling cap": `${opts.pollCapMs}ms`,

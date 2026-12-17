@@ -14,16 +14,21 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import {
-	coveringLaneAvailable,
+	coveringLaneAnswered,
 	lspPrimaryCoversFile,
 	resolveToolCommandWithInstallFallback,
 } from "./utils/runner-helpers.js";
 import type { ToolExitCodes } from "./utils/spawn-outcome.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
-import { semanticFor } from "../types.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	parseToolRun,
+	type ReportAnswer,
+} from "./utils/tool-failure.js";
+import { hasEntries, semanticFor } from "../types.js";
 
 // Verified against taplo 0.10.0: 0 = clean, 1 = the file is invalid (lint
 // findings, or a schema it could not load), 2 = clap rejected the invocation.
@@ -43,7 +48,7 @@ const HEADER_PATTERN = /^\s*(error|warning):(.*)$/;
 const LOCATION_LEAD = "┌─";
 
 /** The `:line:column` tail of a codespan location line. */
-const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/;
+const LOCATION_PATTERN = /^\s*┌─\s+(.+?):(\d+):(\d+)$/; // NOSONAR S8786: one line of taplo output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run followed by a non-blank (20k chars 166 ms) (#6253)
 
 /**
  * Parse `taplo lint` output (#1937).
@@ -79,12 +84,12 @@ export function parseTaploOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
-): Diagnostic[] | null {
+): ReportAnswer<Diagnostic> {
 	const diagnostics: Diagnostic[] = [];
 	// A located codespan for ANY file is a taplo report; a header with no
 	// location (clap's own failures, #1937 round 2) is not.
 	let located = 0;
-	if (!raw.trim()) return diagnostics;
+	if (!raw.trim()) return null;
 	const absTarget = path.resolve(cwd, filePath);
 	const lines = stripAnsi(raw ?? "").split(/\r?\n/);
 
@@ -114,8 +119,9 @@ export function parseTaploOutput(
 			const location = LOCATION_PATTERN.exec(lines[j].trimEnd());
 			if (!location) continue;
 			located += 1;
-			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget))
+			if (!pathsEqual(path.resolve(cwd, location[1]!.trim()), absTarget)) {
 				continue;
+			}
 			line = Number.parseInt(location[2]!, 10) || 1;
 			column = Number.parseInt(location[3]!, 10) || 1;
 			break;
@@ -137,7 +143,9 @@ export function parseTaploOutput(
 		});
 	}
 
-	return located > 0 ? diagnostics : null;
+	if (located === 0) return null;
+	// Located codespans were read, every one about another file.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const taploRunner: RunnerDefinition = {
@@ -146,18 +154,18 @@ const taploRunner: RunnerDefinition = {
 	priority: PRIORITY.FORMAT_AND_LINT_PRIMARY,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "taplo");
 
 		// #233, generalized (#3968): the `toml` LSP server IS `taplo lsp` (same
 		// binary), so the LSP covers this RUNNER's capability — the covers fact
-		// table (clients/lsp/server.ts `toml` → `taplo`) carries the mapping and
-		// the availability gates are the LSP's own binary. The warm server
-		// already produces these diagnostics — skip the redundant CLI scan.
-		// Stays active when the LSP is disabled/unavailable so TOML coverage
-		// never regresses.
+		// table (clients/lsp/server-covers.ts `toml` → `taplo`) carries the
+		// mapping. When that server's lane answered this file earlier in the
+		// group, its diagnostics are these — skip the redundant CLI scan. A lane
+		// that gave no answer (disabled, skipped, refused, crashed) leaves the
+		// CLI to run, so TOML coverage never regresses (#5410).
 		const cover = lspPrimaryCoversFile(ctx, "taplo");
-		if (cover && (await coveringLaneAvailable(ctx, cover))) {
+		if (cover && coveringLaneAnswered(ctx, cover)) {
 			return {
 				status: "skipped",
 				diagnostics: [],
@@ -168,8 +176,7 @@ const taploRunner: RunnerDefinition = {
 				// (defect shape 10). F2 adds the claim's provenance beside it.
 				skipReason: "covered-by-primary",
 				claimSource: cover.claimSource,
-				// #4484 round 8: the skip is a verdict only when that server's
-				// lane answers; the dispatcher voids it otherwise.
+				// #4484 round 8: the lane this skip defers to (it answered).
 				coveredBy: { runnerId: "lsp", serverId: cover.serverId },
 			};
 		}
@@ -227,10 +234,12 @@ const taploRunner: RunnerDefinition = {
 
 		return finishParsedRun({
 			tool: "taplo",
+			// #5258 known-good form: its clean run prints tracing `INFO` lines on stderr (fixture taplo/real).
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: run.diagnostics,
-			unreadable: run.unreadable,
+			report: run.report,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

@@ -48,6 +48,7 @@ import {
 	SESSIONSTART_LOG_FILE,
 } from "../../../clients/sessionstart-logger.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { asRunner } from "../../support/runner-double.js";
 
 const UNAVAILABLE = "analysis unavailable";
 
@@ -217,14 +218,16 @@ describe("only the lsp runner's no-files-matched silences the notice", () => {
 	) {
 		const registry = new RunnerRegistry();
 		for (const [id, result] of rows) {
-			registry.register({
-				id,
-				appliesTo: ["csharp"],
-				priority: 10,
-				async run() {
-					return result;
-				},
-			});
+			registry.register(
+				asRunner({
+					id,
+					appliesTo: ["csharp"],
+					priority: 10,
+					async run() {
+						return result;
+					},
+				}),
+			);
 		}
 		const file = path.join(tmpDir, "Program.cs");
 		fs.writeFileSync(file, "class P {}\n");

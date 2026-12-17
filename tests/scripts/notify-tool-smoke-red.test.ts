@@ -83,6 +83,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "skipped",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "skipped",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -125,6 +127,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			),
 			SAVE_VERDICT_OUTCOME: "success",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "success",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP evaluated floor**");
@@ -152,6 +156,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("RESOLUTION_LAYER"),
 			...ok("EVALUATED_FLOOR"),
 			...ok("SAVE_VERDICT"),
+			...ok("LSP_BUDGETS"),
 			LSP_CASCADE_OUTCOME: "failure",
 			LSP_CASCADE_LOG: writeLog(
 				dir,
@@ -181,6 +186,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("RESOLUTION_LAYER"),
 			...ok("EVALUATED_FLOOR"),
 			...ok("SAVE_VERDICT"),
+			...ok("LSP_BUDGETS"),
 			LIVE_SUITES_OUTCOME: "failure",
 			LIVE_SUITES_LOG: writeLog(
 				dir,
@@ -223,6 +229,7 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			...ok("RESOLUTION_LAYER"),
 			...ok("EVALUATED_FLOOR"),
 			...ok("SAVE_VERDICT"),
+			...ok("LSP_BUDGETS"),
 			LIVE_SUITES_OUTCOME: "failure",
 			LIVE_SUITES_LOG: writeLog(
 				dir,
@@ -269,9 +276,54 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 				"save-verdict.log",
 				"save-verdict: measured NO row — no save-declaring server was reached; nothing was written\n",
 			),
+			LSP_BUDGETS_OUTCOME: "success",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 		});
 		expect(out).toContain("action=file-or-refresh");
 		expect(out).toContain("Failing layer: **LSP save verdict**");
+		expect(out).not.toContain("outside the tracked layers");
+	});
+
+	// #6163/#6164 F3: lsp_budgets is gating, so a budget-only red must file
+	// under its own layer name with its failing rows, not "(outside the tracked layers)".
+	it("files a tracker naming LSP production budgets and its failing rows when only that step failed (#6164 F3)", () => {
+		const dir = mkTempDir("pi-lens-tool-smoke-budgets-");
+		const ok = (name: string) => ({
+			[`${name}_OUTCOME`]: "success",
+			[`${name}_LOG`]: writeLog(
+				dir,
+				`${name}.log`,
+				"40 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)\n",
+			),
+		});
+		const budgetsLog = [
+			"Live tool-smoke (#209) — LSP production budgets (#6163)",
+			"",
+			"   LANG         RUNNER/SERVER                DIAG  DETAIL",
+			"✗  markdown     marksman [warm-clean]        0     warm-clean: budget-burn — warm clean edit waited out its budget: 1510ms of 1500ms budget (budget-burn)",
+			"",
+			"156 passed · 1 failed · 0 setup-failed · 8 skipped (tool/config unavailable)",
+			"",
+		].join("\n");
+		const out = runDryRun({
+			...ok("TOOL_LAYER"),
+			...ok("LSP_HANDSHAKE"),
+			...ok("LSP_GATE"),
+			...ok("LSP_CASCADE"),
+			...ok("LIVE_SUITES"),
+			...ok("LENS_FULL"),
+			...ok("FORMAT_LAYER"),
+			...ok("RESOLUTION_LAYER"),
+			...ok("EVALUATED_FLOOR"),
+			...ok("SAVE_VERDICT"),
+			LSP_BUDGETS_OUTCOME: "failure",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", budgetsLog),
+			JOB_STATUS: "failure",
+		});
+		expect(out).toContain("action=file-or-refresh");
+		expect(out).toContain("Failing layer: **LSP production budgets**");
+		expect(out).toContain("marksman [warm-clean]");
+		expect(out).toContain("budget-burn");
 		expect(out).not.toContain("outside the tracked layers");
 	});
 
@@ -316,6 +368,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "success",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "success",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -359,6 +413,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "skipped",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "skipped",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -407,6 +463,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "success",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "success",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "success",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -444,6 +502,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "skipped",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "skipped",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "failure",
 			RESOLUTION_LAYER_LOG: writeLog(
 				dir,
@@ -485,6 +545,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "skipped",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "skipped",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -522,6 +584,8 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 			EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 			SAVE_VERDICT_OUTCOME: "skipped",
 			SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+			LSP_BUDGETS_OUTCOME: "skipped",
+			LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 			RESOLUTION_LAYER_OUTCOME: "skipped",
 			RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 		});
@@ -637,6 +701,8 @@ const RED_ENV = (dir: string) => ({
 	EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 	SAVE_VERDICT_OUTCOME: "skipped",
 	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+	LSP_BUDGETS_OUTCOME: "skipped",
+	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 	RESOLUTION_LAYER_OUTCOME: "skipped",
 	RESOLUTION_LAYER_LOG: writeLog(dir, "resolution.log", ""),
 });
@@ -680,6 +746,8 @@ const GREEN_ENV = (dir: string) => ({
 	EVALUATED_FLOOR_LOG: writeLog(dir, "evaluated-floor.log", ""),
 	SAVE_VERDICT_OUTCOME: "success",
 	SAVE_VERDICT_LOG: writeLog(dir, "save-verdict.log", ""),
+	LSP_BUDGETS_OUTCOME: "success",
+	LSP_BUDGETS_LOG: writeLog(dir, "lsp-budgets.log", ""),
 	RESOLUTION_LAYER_OUTCOME: "success",
 	RESOLUTION_LAYER_LOG: writeLog(
 		dir,

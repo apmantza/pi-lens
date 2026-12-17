@@ -384,7 +384,7 @@ describe("lens_diagnostics mode=all agrees with a same-minute mode=full (#1634 c
 	it("reports a held blocker record as findings, never as no-matching-findings", async () => {
 		recordDiagnostics(file, []);
 		const runtime = new RuntimeCoordinator();
-		runtime.recordInlineBlockers(file, "🔴 STOP cors-wildcard", 1, [
+		runtime.blockers.recordInlineBlockers(file, "🔴 STOP cors-wildcard", 1, [
 			"ast-grep",
 		]);
 		const tool = createLensDiagnosticsTool(

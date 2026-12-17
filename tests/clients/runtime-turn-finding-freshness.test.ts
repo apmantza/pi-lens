@@ -682,7 +682,7 @@ describe("turn_end demoted-secret rendering (#1622 review M1/M2)", () => {
 				"export const a = 1;\nexport const b = 2;\n",
 			);
 			runtime.bumpFileSeq(blockedFile);
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				blockedFile,
 				"2 issue(s) must be fixed",
 				1,

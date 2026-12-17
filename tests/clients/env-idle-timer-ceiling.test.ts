@@ -20,10 +20,11 @@
  * authoritative cache, the review-graph workspace cache, the MCP warm word
  * index lease, the topology marker cache, the LSP registry's idle-window
  * readers) and reads the delay the host's `setTimeout` was handed. The contract per raw value: unset, zero,
- * negative and non-numeric values are the default; a positive integer is read as
- * written (the parser reads the leading integer, so `12ms` is 12, the
- * documented `PI_LENS_LSP_NAV_REQUEST_TIMEOUT_MS` behaviour); a value above the
- * ceiling is the ceiling. The count cells (client ceiling, open-document cap,
+ * negative and non-numeric values are the default; a whole number is read as
+ * written, with an optional `ms` suffix (`12ms` is 12) and surrounding spaces;
+ * every other text (`10s`, `2m`, `1e3`, `+7`, `12.5`) is refused and the
+ * default applies (#6166, the one text rule in `clients/env-utils.ts`); a value
+ * above the ceiling is the ceiling. The count cells (client ceiling, open-document cap,
  * warm-root cap) share the parse and have no ceiling.
  */
 import * as fs from "node:fs";
@@ -77,9 +78,10 @@ afterEach(() => {
 
 /**
  * Each raw value with the answer written out by hand: `"default"` or the delay
- * the knob must resolve to. The blank, whitespace, exponent, hex and sign rows
- * are the inputs a template or a shell export produces; the parse reads a
- * leading decimal integer, so `1e3` is 1 and `0x10` is 0 (the default).
+ * the knob must resolve to. The blank, whitespace, exponent, hex, sign and unit
+ * rows are the inputs a template or a shell export produces; the rule reads the
+ * whole text as a whole number, so `1e3`, `10s`, `2m` and `0x10` are the
+ * default.
  */
 const RAW_VALUES: ReadonlyArray<
 	readonly [
@@ -97,9 +99,13 @@ const RAW_VALUES: ReadonlyArray<
 	["hex", "0x10", "default"],
 	["seven", "7", 7],
 	["a padded integer", " 7 ", 7],
-	["a leading plus", "+7", 7],
-	["a leading integer", "12ms", 12],
-	["an exponent", "1e3", 1],
+	["a leading plus", "+7", "default"],
+	["a ms suffix", "12ms", 12],
+	["a padded ms suffix", " 12 ms ", 12],
+	["seconds", "10s", "default"],
+	["minutes", "2m", "default"],
+	["a fraction", "12.5", "default"],
+	["an exponent", "1e3", "default"],
 	["thirty days in ms", "2592000000", NODE_TIMER_CEILING_MS],
 	["the ceiling itself", "2147483647", NODE_TIMER_CEILING_MS],
 	["an unsafe integer", "99999999999999999999", "default"],
@@ -340,7 +346,8 @@ describe("the count knobs share the parse and take no ceiling", () => {
 		["negative", "-1", 8],
 		["non-numeric", "abc", 8],
 		["two", "2", 2],
-		["a leading integer", "3roots", 3],
+		["a trailing word", "3roots", 8],
+		["a ms suffix", "3ms", 3],
 	] as const)(
 		"the warm word-index root cap reads %s as the contract says",
 		(_label, raw, expected) => {

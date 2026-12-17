@@ -2058,6 +2058,48 @@ describe("scheduleStaleReconcile — widget self-corrects fixed files (#298 foll
 			await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
 		}
 	});
+
+	// RECURRENCE GUARDED: PR #6200 review CR4. The #5967 N4 keep (a stat that
+	// fails with anything but "missing" keeps the rows) ran before the clean
+	// branch, so a file checked clean and then unreadable kept a final clean
+	// record: the footer called a file nobody could read clean (shape 10). Only
+	// a record that holds findings stays; the clean one drops, as before N4.
+	it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+		"drops a clean record whose file turned unreadable, and keeps one with findings",
+		async () => {
+			const tmpDir = await fs.mkdtemp(
+				path.join(os.tmpdir(), "pi-lens-6200-unreadable-"),
+			);
+			const locked = path.join(tmpDir, "locked");
+			const clean = path.join(locked, "clean.ts");
+			const held = path.join(locked, "held.ts");
+			try {
+				await fs.mkdir(locked);
+				await fs.writeFile(clean, "export const a = 1;\n");
+				await fs.writeFile(held, "export const b = 1;\n");
+				recordDiagnostics(clean, [], 1, Date.now());
+				recordDiagnostics(
+					held,
+					[{ severity: "error", message: "real error", rule: "X" }],
+					1,
+					Date.now(),
+				);
+				await fs.chmod(locked, 0o000);
+				const dropped: string[] = [];
+				expect(
+					await reconcileStaleWidgetFiles((file) => dropped.push(file)),
+				).toBe(1);
+				expect(dropped).toEqual([clean]);
+				const shown = getFileDiagnosticSummaries().map((s) => s.filePath);
+				expect(shown).not.toContain(clean);
+				expect(shown).toContain(held);
+				expect(getFileDiagnostics(held)).toHaveLength(1);
+			} finally {
+				await fs.chmod(locked, 0o755).catch(() => {});
+				await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+			}
+		},
+	);
 });
 
 describe("per-entry observation timestamps — the stale gate drops entries, not whole records (#1186)", () => {
@@ -3342,7 +3384,9 @@ describe("renderWidget collapsed body", () => {
 			expect(collapsed).toHaveLength(2);
 			expect(collapsed[0]).toBe(expanded[0]);
 			const hint = visibleLine(collapsed[1] ?? "");
-			expect(hint).toContain(`${expanded.length - 1} more line`);
+			// Expanded carries its own hint row (#6147), so the hidden count is
+			// every expanded row below the header, that hint excluded.
+			expect(hint).toContain(`${expanded.length - 2} more line`);
 			expect(hint).toContain("click to expand");
 			expect(visibleWidth(collapsed[1] ?? "")).toBeLessThanOrEqual(width);
 			// Nothing the expanded body showed survives the collapse.
@@ -3353,6 +3397,25 @@ describe("renderWidget collapsed body", () => {
 		});
 	}
 
+	// #6147: the expanded frame answers the collapsed hint with its own dim
+	// line, so a click's second half is discoverable without guessing. The
+	// header is the click target and must stay byte-identical in both states.
+	it("ends the expanded frame with a collapse hint over an unchanged header", () => {
+		bodyFixture();
+
+		const expanded = renderWidget(120, theme);
+		const collapsed = renderWidget(120, theme, { collapsed: true });
+
+		expect(collapsed[0]).toBe(expanded[0]);
+		expect(visibleLine(collapsed[1] ?? "")).toContain("click to expand");
+		const hint = expanded.at(-1) ?? "";
+		expect(visibleLine(hint)).toContain("└─ click to collapse");
+		expect(visibleWidth(hint)).toBeLessThanOrEqual(120);
+		expect(visibleFrame(expanded.slice(0, -1))).toContain(
+			"collapsed-widget.ts",
+		);
+	});
+
 	// Recurrence prevented: a plural-only hint, `1 more lines`. The width cases
 	// above check `more line`, a prefix of `more lines`, so they pass on both
 	// spellings. Only a body with exactly one hidden row pins the singular.
@@ -3361,7 +3424,8 @@ describe("renderWidget collapsed body", () => {
 		recordDiagnostics(filePath, [
 			{ severity: "warning", line: 4, rule: "no-console", message: "w" },
 		]);
-		expect(renderWidget(120, theme)).toHaveLength(2);
+		// Header, the one body row, and the expanded collapse hint (#6147).
+		expect(renderWidget(120, theme)).toHaveLength(3);
 
 		const collapsed = renderWidget(120, theme, { collapsed: true });
 
@@ -3390,6 +3454,11 @@ describe("renderWidget collapsed body", () => {
 	// there would make a collapse GROW the widget.
 	it("adds no hint line when the header is the whole body", () => {
 		recordLsp("typescript", "/repo", "spawn_start");
+
+		// #6147: the expanded hint obeys the same header-only rule.
+		const expanded = renderWidget(120, theme);
+		expect(expanded).toHaveLength(1);
+		expect(visibleFrame(expanded)).not.toContain("click to collapse");
 
 		const lines = renderWidget(120, theme, { collapsed: true });
 

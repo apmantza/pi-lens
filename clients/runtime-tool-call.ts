@@ -5,8 +5,15 @@ import type { CacheManager } from "./cache-manager.js";
 import { resolveSessionConfigRoot } from "./analysis-root.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
 import { CODE_KINDS, detectFileKind } from "./file-kinds.js";
+import { isTestFileName } from "./file-role.js";
 import { isPathIgnoredByProject } from "./file-utils.js";
-import { evaluateGitGuard, isGitCommitOrPushAttempt } from "./git-guard.js";
+import {
+	evaluateGitGuard,
+	isGitCommitOrPushAttempt,
+	resolveCommitScope,
+	syncGitGuardRecord,
+} from "./git-guard.js";
+import { absorbLatePrimaryBlockers } from "./deferred-runner-blockers.js";
 import { gateStagedDelta } from "./staged-delta.js";
 import { dropHashlineAnchorMemo } from "./hashline-anchor.js";
 import { evaluateSharedCheckoutGuard } from "./shared-checkout-guard.js";
@@ -28,9 +35,16 @@ import {
 	type PendingOpaqueBaseline,
 } from "./opaque-mutation-scan.js";
 import { bounded } from "./deadline-utils.js";
-import { MAX_TIMER_DELAY_MS, nonNegativeIntEnv } from "./env-utils.js";
+import {
+	MAX_TIMER_DELAY_MS,
+	nonNegativeIntEnv,
+	positiveIntEnv,
+} from "./env-utils.js";
 import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
-import { normalizeForGuardMatch } from "./host-edit-normalize.js";
+import {
+	normalizeForGuardMatch,
+	normalizeToLF,
+} from "./host-edit-normalize.js";
 import { retargetReplacementIndentation } from "./indent-retarget.js";
 import {
 	expectationFromToolInput,
@@ -118,11 +132,9 @@ export const LSP_TOOLCALL_NAV_TOUCH_BUDGET_MS = Math.min(
 	) || 1500,
 	MAX_TIMER_DELAY_MS,
 );
-export const LSP_TOOLCALL_TOUCH_BUDGET_MS = Math.min(
-	Math.max(
-		0,
-		Number.parseInt(process.env.PI_LENS_TOOLCALL_TOUCH_MS ?? "750", 10) || 750,
-	),
+export const LSP_TOOLCALL_TOUCH_BUDGET_MS = positiveIntEnv(
+	"PI_LENS_TOOLCALL_TOUCH_MS",
+	750,
 	MAX_TIMER_DELAY_MS,
 );
 
@@ -296,8 +308,8 @@ function countOldTextMatches(
 }
 
 function isIndentationOnlyChange(before: string, after: string): boolean {
-	const beforeLines = before.replace(/\r\n/g, "\n").split("\n");
-	const afterLines = after.replace(/\r\n/g, "\n").split("\n");
+	const beforeLines = normalizeToLF(before).split("\n");
+	const afterLines = normalizeToLF(after).split("\n");
 	if (beforeLines.length !== afterLines.length) return false;
 	// Strip both leading and trailing whitespace: consistent with
 	// findIndentationInsensitiveCandidate which matches via .trimEnd(), so a
@@ -923,6 +935,55 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 		getFlag("lens-guard") &&
 		isGitCommitOrPushAttempt(toolName, event.input)
 	) {
+		// #6094: a primary error published after its clean verdict sits in
+		// the LSP client cache, not in any store the (synchronous) guard
+		// reads. Absorb it here — the async caller, before the guard —
+		// through the same collect-later owner the deferred-runner absorb
+		// uses, so the gate blocks while the late error holds. Peeks only:
+		// turn end still owns delivery.
+		const commitCwd = ctx.cwd ?? runtime.projectRoot;
+		const absorbed = (await bounded(
+			absorbLatePrimaryBlockers(runtime, commitCwd, deps.sessionId),
+			{
+				ms: HOOK_WALL_BUDGET_MS.agent_end,
+				signal: ctx.signal,
+				hook: "tool_call",
+				label: "late-primary-absorb",
+			},
+		)) ?? { recorded: 0, retired: 0, retiredFiles: [] };
+		// CR Js: persist the absorb's additions and retirements in the guard
+		// record (as evaluateGitGuard does for settled runners), scoped to
+		// the committing checkout, so a fresh process still sees them.
+		if (absorbed.recorded > 0 || absorbed.retiredFiles.length > 0) {
+			const scope = resolveCommitScope(toolName, event.input, commitCwd);
+			const inScope = scope
+				? (target: string) => scope.contains(path.resolve(commitCwd, target))
+				: undefined;
+			if (absorbed.recorded > 0) {
+				syncGitGuardRecord(
+					runtime,
+					cacheManager,
+					commitCwd,
+					undefined,
+					undefined,
+					undefined,
+					deps.sessionId,
+					inScope,
+				);
+			}
+			for (const retiredFile of absorbed.retiredFiles) {
+				syncGitGuardRecord(
+					runtime,
+					cacheManager,
+					commitCwd,
+					retiredFile,
+					undefined,
+					undefined,
+					deps.sessionId,
+					inScope,
+				);
+			}
+		}
 		const guard = evaluateGitGuard(
 			runtime,
 			cacheManager,
@@ -1627,13 +1688,13 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 					)
 					.filter((entry): entry is EditIndentTarget => entry !== null);
 		// Read the file once; derive the two normalized forms needed by
-		// tryCorrectIndentationMismatchFromContent (CRLF->LF only) and
+		// tryCorrectIndentationMismatchFromContent (CRLF and lone CR to LF) and
 		// countOldTextMatches / the autopatch bridge (host fuzzy-match space).
 		let crlfContent: string | undefined;
 		let matchNormalizedContent: string | undefined;
 		try {
 			const raw = nodeFs.readFileSync(filePath, "utf-8");
-			crlfContent = raw.replace(/\r\n/g, "\n");
+			crlfContent = normalizeToLF(raw);
 			matchNormalizedContent = normalizeOldTextForMatch(raw);
 		} catch {
 			// File unreadable — corrections will be skipped gracefully below.
@@ -2014,7 +2075,15 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 	// --- Pre-write duplicate detection ---
 	// Check if new content redefines functions that already exist elsewhere.
 	// Uses cachedExports (populated at session_start via ast-grep scan).
-	if (isWriteOrEdit && runtime.cachedExports.size > 0) {
+	// Test files are exempt on both sides: two test files that each define a
+	// local helper of the same name are not a duplicate, and "import instead"
+	// is wrong advice between them. A refused write there also tends to be
+	// routed around through the shell, which skips every other check.
+	if (
+		isWriteOrEdit &&
+		runtime.cachedExports.size > 0 &&
+		!(filePath && isTestFileName(filePath))
+	) {
 		const newContent = getNewContentFromToolCall(event);
 		if (newContent) {
 			const dupeWarnings: string[] = [];
@@ -2042,6 +2111,7 @@ async function handleToolCallImpl(deps: ToolCallDeps): Promise<ToolCallResult> {
 				const existingFile = runtime.cachedExports.get(name);
 				if (
 					existingFile &&
+					!isTestFileName(existingFile) &&
 					!pathsEqual(existingFile, filePath) &&
 					!currentFileExports?.has(name)
 				) {

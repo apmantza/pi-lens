@@ -30,7 +30,7 @@ export type BoundToCurrentDisk = boolean | "unknown";
 /**
  * The stored half of a binding: what a per-file diagnostics entry was computed
  * against. Captured at publish time on the owning client (see
- * `LSPClientState.diagnosticBindings`). Both fields are absent for a version-
+ * `DiagnosticEvidence.diagnosticBindings`). Both fields are absent for a version-
  * less publish; `contentHash` is present only when a server-reported version
  * matched the client's last-sent version for that document.
  */
@@ -122,6 +122,21 @@ export interface TouchFileResult {
 	diags: import("./client.js").LSPDiagnostic[];
 	/** Primary/custom servers with no pull or observed push diagnostics. */
 	diagnosticsUnsupportedServerIds?: string[];
+	/**
+	 * #6083: the ONE shared answer to "did the primary answer this touch?",
+	 * set by the producer on every COLLECTING touch. True exactly when the
+	 * touch completed its confirmation policy (Partials included: the primary
+	 * answered, an auxiliary did not) and no primary is diagnostics-
+	 * unsupported; false when the touch was inconclusive, a primary was
+	 * unavailable, or a custom primary has published nothing. A file kind
+	 * with no primary keeps its behaviour: an aux-only touch that confirms
+	 * reads true (vacuously — there was no primary to answer). Absent on a
+	 * non-collecting touch. Consumers read it through
+	 * {@link touchPrimaryAnswered} and never re-derive it from
+	 * `diagnosticsUnsupportedServerIds` or `confirmation` themselves, so a
+	 * new consumer cannot forget the unsupported-primary case.
+	 */
+	primaryAnswered?: boolean;
 	/** The file was declined because its nearest root is outside the session. */
 	skipReason?: "outside-project-root";
 	confirmation?: "confirmed" | "partial";
@@ -253,7 +268,12 @@ export type TouchInconclusiveReason =
 	| "server-loading"
 	| "server-load-failed"
 	| "mixed"
-	| "primary-unavailable";
+	| "primary-unavailable"
+	// #6094: the primary answered empty while server-announced checking
+	// work (`$/progress` under a `workDoneProgress` strategy trait) was
+	// still running, so the empty answer is a progress report, not a
+	// verdict: the file reads not-finished, never clean.
+	| "server-progress";
 
 /** Human-facing cause for an inconclusive touch, owned with its touch taxonomy. */
 export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
@@ -266,6 +286,7 @@ export const TOUCH_INCONCLUSIVE_REASON_PHRASE: Record<
 	"server-load-failed": "the language server failed to load",
 	mixed: "the document write and diagnostics wait did not both finish",
 	"primary-unavailable": "no primary language server answered",
+	"server-progress": "the language server is still checking",
 };
 
 /** The inputs {@link resolveTouchVerdict} decides a touch's honesty verdict from. */
@@ -312,6 +333,13 @@ export interface TouchVerdictInput {
 	 */
 	loadFailedServerIds?: readonly string[];
 	loadFailureDetail?: string;
+	/**
+	 * #6094: PRIMARY-role servers whose empty answer was given while
+	 * server-announced checking work was still active. The caller passes
+	 * only servers with no finding in the collected answer; an active
+	 * token beside a finding changes nothing (a finding stands).
+	 */
+	progressServerIds?: readonly string[];
 }
 
 /** The verdict fields {@link resolveTouchVerdict} produces. */
@@ -360,6 +388,14 @@ export function resolveTouchVerdict(input: TouchVerdictInput): TouchVerdict {
 			...(input.primaryUnavailableCause !== undefined && {
 				primaryUnavailableCause: input.primaryUnavailableCause,
 			}),
+		};
+	}
+	const progressIds = [...new Set(input.progressServerIds ?? [])];
+	if (progressIds.length > 0) {
+		return {
+			inconclusive: true,
+			inconclusiveServerIds: progressIds,
+			inconclusiveReason: "server-progress",
 		};
 	}
 	const notifyIds = [...new Set(input.primaryNotifyWriteTimedOutServerIds)];
@@ -508,6 +544,34 @@ export function touchCompletedConfirmationPolicy(
 	return (
 		result?.confirmation === "confirmed" || result?.confirmation === "partial"
 	);
+}
+
+/**
+ * #6083: did the PRIMARY answer this touch? The ONE reader behind every
+ * consumer's verdict (the mode=full sweep's timed-out/cache gate, the
+ * cascade's confirmed-touch predicate, the LSP runner's primary verdict,
+ * `lsp_diagnostics`' primary verdict, persistent reverify). Reads the
+ * producer's own `primaryAnswered` field; a result built before the field
+ * existed (an older warm incumbent's DTO, a legacy double) falls back to
+ * the confirmation policy — `confirmed`/`partial` both mean the primary
+ * answered — and anything else reads false, never as an answer. The
+ * unsupported-primary case needs no ids here: the producer already folded
+ * it into the field (and into suppressing `confirmation`).
+ */
+export function touchPrimaryAnswered(
+	result:
+		| {
+				readonly primaryAnswered?: boolean;
+				readonly confirmation?: string;
+				/** Accepted so a full `TouchFileResult` fits; the fallback below
+does not read it — the producer's field already folded it in. */
+				readonly diagnosticsUnsupportedServerIds?: readonly string[];
+		  }
+		| undefined,
+): boolean {
+	if (typeof result?.primaryAnswered === "boolean")
+		return result.primaryAnswered;
+	return touchCompletedConfirmationPolicy(result);
 }
 
 /**

@@ -379,7 +379,11 @@ describe("#5999 S1: a store another process holds", () => {
 		runtime.setTelemetryIdentity({ sessionId: "P" });
 		const file = path.join(env.tmpDir, "a.ts");
 		fs.writeFileSync(file, "debugger;\n");
-		runtime.recordInlineBlockers(file, "STOP", runtime.nextWriteIndex());
+		runtime.blockers.recordInlineBlockers(
+			file,
+			"STOP",
+			runtime.nextWriteIndex(),
+		);
 		const blockerDeliveries = [
 			{ filePath: file, displayPath: "a.ts", shown: "full" as const },
 		];
@@ -398,7 +402,7 @@ describe("#5999 S1: a store another process holds", () => {
 			expect(request()).toContain("REWRITTEN-SINCE");
 		});
 		expect(request()).toBeUndefined();
-		expect(runtime.peekBlockerFullDeliveryCount(file)).toBe(1);
+		expect(runtime.blockers.peekBlockerFullDeliveryCount(file)).toBe(1);
 	});
 
 	it("holds an MCP acknowledge that could not empty the slot, and shows the next message", () => {

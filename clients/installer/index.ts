@@ -66,7 +66,12 @@ import { registerBackgroundWriteDrain } from "../background-write-drains.js";
 import { BoundedLruCache } from "../bounded-cache.js";
 import { findCommandOnPath } from "../command-path.js";
 import { logExtension } from "../extension-log.js";
-import { isToolInstallDisabled, timerDelay } from "../env-utils.js";
+import {
+	isToolInstallDisabled,
+	MAX_TIMER_DELAY_MS,
+	positiveIntEnv,
+	testNpmScriptOverride,
+} from "../env-utils.js";
 import {
 	isFullyQualified,
 	isUnderDir,
@@ -89,6 +94,7 @@ const _installerRequire = createRequire(import.meta.url);
 import { createGunzip } from "node:zlib";
 import { pipeline } from "node:stream/promises";
 import { downloadInstallerFile as streamDownloadInstallerFile } from "./download.js";
+import { extractVersionToken } from "./version-token.js";
 import { TRANSIENT_MAX_COOLDOWN_MS } from "../dispatch/runners/utils/availability-policy.js";
 import {
 	getDegradationLedgerGeneration,
@@ -177,7 +183,22 @@ interface InstallLockHold {
  * has recycled, and that lock would poison every later install.
  */
 function installLockMaxAgeMs(): number {
-	return (Number(process.env.PI_LENS_INSTALL_TIMEOUT_MS) || 120_000) + 60_000;
+	return installTimeoutMs() + 60_000;
+}
+
+/**
+ * The owner's install bound (`PI_LENS_INSTALL_TIMEOUT_MS`, default 120 s), read
+ * once for the install spawn and the lock's stale age. Zero is invalid, not
+ * "no wait": a spawn armed with a 0 ms budget times out before it starts
+ * (`safeSpawnAsync`), so a zero or negative value is the default. Capped at the
+ * timer ceiling (#4907).
+ */
+function installTimeoutMs(): number {
+	return positiveIntEnv(
+		"PI_LENS_INSTALL_TIMEOUT_MS",
+		120_000,
+		MAX_TIMER_DELAY_MS,
+	);
 }
 
 /**
@@ -320,8 +341,7 @@ async function acquireInstallLock(): Promise<{
 	// (PI_LENS_INSTALL_TIMEOUT_MS, default 120s) — a 30s waiter gave up on a
 	// legitimate slow install and reported the tool unavailable for the whole
 	// session even though it arrived seconds later.
-	const timeoutMs =
-		Number(process.env.PI_LENS_INSTALL_LOCK_TIMEOUT_MS) || 150_000;
+	const timeoutMs = positiveIntEnv("PI_LENS_INSTALL_LOCK_TIMEOUT_MS", 150_000);
 	const deadline = Date.now() + timeoutMs;
 	const maxAgeMs = installLockMaxAgeMs();
 	let legacyHeldRecorded = false;
@@ -2855,11 +2875,6 @@ export function parsePinnedVersion(packageName: string): string | undefined {
 	return packageName.slice(at + 1) || undefined;
 }
 
-/** Extract the first semver-ish token (e.g. "3.5.10") from `--version` output. */
-function extractVersionToken(output: string): string | undefined {
-	return output.match(/\d+\.\d+\.\d+(?:[-+][\w.]+)?/)?.[0];
-}
-
 /**
  * Version reported by the last successful `--version` probe of a pi-lens
  * managed local npm install, keyed by toolId. Populated only inside
@@ -3464,7 +3479,10 @@ export function wasLastResolveTransient(toolId: string): boolean {
 export async function getToolPath(
 	toolId: string,
 	opts?: {
-		/** #4515: read only pi-lens's own store; spawn nothing found on PATH. */
+		/**
+		 * #4515: read only pi-lens's own store; spawn nothing found on PATH.
+		 * #5410: an npm shim there is read by presence, never run.
+		 */
 		storeOnly?: boolean;
 	},
 ): Promise<string | undefined> {
@@ -3523,21 +3541,28 @@ async function getToolPathResolved(
 		".bin",
 		tool.binaryName || tool.id,
 	);
-	if (installerPlatform() === "win32") {
-		// Prefer .cmd over extensionless — Node.js can't execute POSIX shell scripts on Windows
-		const cmdPath = `${localBase}.cmd`;
-		try {
-			await fs.access(cmdPath);
-			if (
-				await verifyToolBinary(
-					cmdPath,
+	// #5410 V1: a store-only read spawns nothing. An npm shim starts `node`
+	// through a PATH lookup (`#!/usr/bin/env node`, or the `.cmd` shim's
+	// fallback), and this process's PATH can reach a root not admitted for
+	// project code; the launcher's own spawn drops those entries. So the store
+	// read answers by presence and the launch is the only spawn.
+	const verifyLocal = (candidate: string): Promise<boolean> =>
+		storeOnly
+			? Promise.resolve(true)
+			: verifyToolBinary(
+					candidate,
 					recordVersion,
 					onTransient,
 					getToolVerificationTimeout(tool),
 					tool.checkArgs,
 					packageEntryVerification(tool),
-				)
-			) {
+				);
+	if (installerPlatform() === "win32") {
+		// Prefer .cmd over extensionless — Node.js can't execute POSIX shell scripts on Windows
+		const cmdPath = `${localBase}.cmd`;
+		try {
+			await fs.access(cmdPath);
+			if (await verifyLocal(cmdPath)) {
 				return cmdPath;
 			}
 			logSessionStart(
@@ -3551,16 +3576,7 @@ async function getToolPathResolved(
 		const exePath = `${localBase}.exe`;
 		try {
 			await fs.access(exePath);
-			if (
-				await verifyToolBinary(
-					exePath,
-					recordVersion,
-					onTransient,
-					getToolVerificationTimeout(tool),
-					tool.checkArgs,
-					packageEntryVerification(tool),
-				)
-			) {
+			if (await verifyLocal(exePath)) {
 				return exePath;
 			}
 			logSessionStart(
@@ -3573,16 +3589,7 @@ async function getToolPathResolved(
 	if (installerPlatform() !== "win32") {
 		try {
 			await fs.access(localBase);
-			if (
-				await verifyToolBinary(
-					localBase,
-					recordVersion,
-					onTransient,
-					getToolVerificationTimeout(tool),
-					tool.checkArgs,
-					packageEntryVerification(tool),
-				)
-			) {
+			if (await verifyLocal(localBase)) {
 				return localBase;
 			}
 			logSessionStart(
@@ -6060,10 +6067,7 @@ async function installNpmTool(
 		// Resolve the package manager for the tools dir and build install args.
 		const isWindows = installerPlatform() === "win32";
 		const pm = await resolveNodePackageManager(TOOLS_DIR);
-		const testNpmScript =
-			process.env.PI_LENS_TEST_MODE === "1"
-				? process.env.PI_LENS_TEST_NPM_SCRIPT
-				: undefined;
+		const testNpmScript = testNpmScriptOverride();
 		const pmCommand = testNpmScript ? process.execPath : pmBinary(pm);
 		// Use --ignore-scripts unless the package explicitly needs postinstall
 		// (e.g. biome downloads a platform-specific native binary via postinstall).
@@ -6072,12 +6076,8 @@ async function installNpmTool(
 			ignoreScripts: !needsScripts,
 		});
 
-		// #4907: a finite value is capped at the timer ceiling (a longer delay is
-		// armed as 1 ms); a non-finite one passes through unchanged, so
-		// `safeSpawnAsync`'s own parse applies its 30 s fallback, as on master.
-		const INSTALL_TIMEOUT_MS = timerDelay(
-			Number(process.env.PI_LENS_INSTALL_TIMEOUT_MS) || 120_000,
-		);
+		// #4907: capped at the timer ceiling (a longer delay is armed as 1 ms).
+		const INSTALL_TIMEOUT_MS = installTimeoutMs();
 		const runInstallAttempt = async (
 			args: string[],
 		): Promise<{ ok: boolean; stderr: string }> => {

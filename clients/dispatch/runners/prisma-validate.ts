@@ -6,7 +6,7 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { findGlobalBinary } from "../../package-manager.js";
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
@@ -39,8 +39,8 @@ function parsePrismaValidateOutput(
 	if (!output) return [];
 
 	const message =
-		output.match(/Error:\s*(.+)$/i)?.[1]?.trim() ??
-		output.match(/Validation Error Count:\s*\d+\s*(.+)$/i)?.[1]?.trim() ??
+		output.match(/Error:\s*(.+)$/i)?.[1]?.trim() ?? // NOSONAR S8786: one line of prisma validate output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
+		output.match(/Validation Error Count:\s*\d+\s*(.+)$/i)?.[1]?.trim() ?? // NOSONAR S8786: one line of prisma validate output, bounded only by the 32 MiB spawn output cap; quadratic on a long digit run (#6253)
 		output;
 	const lineMatch = output.match(/:(\d+)(?::\d+)?\b/);
 
@@ -82,7 +82,7 @@ const prismaValidateRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "prisma-validate");
 		const resolved = await resolvePrisma(cwd);
 		const absPath = path.resolve(cwd, ctx.filePath);
@@ -99,7 +99,16 @@ const prismaValidateRunner: RunnerDefinition = {
 		);
 
 		if (result.status === 0) {
-			return { status: "succeeded", diagnostics: [], semantic: "none" };
+			// #5258 known-good form: `prisma validate` exit 0 is "the schema is
+			// valid"; it prints that sentence, not a report. Its clean run has no
+			// captured fixture (documented behaviour only).
+			return finishParsedRun({
+				tool: "prisma-validate",
+				ctx,
+				result,
+				diagnostics: [],
+				statusIsVerdict: true,
+			});
 		}
 
 		const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
@@ -129,6 +138,7 @@ const prismaValidateRunner: RunnerDefinition = {
 			// run) is a tool that never validated, and goes to the shared
 			// parse-error arm instead of becoming a blocking "schema" finding.
 			diagnostics: findings,
+			statusIsVerdict: true,
 			classify: () => ({ status: "failed", semantic: "blocking" }),
 		});
 	},

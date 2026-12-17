@@ -7,30 +7,61 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { faultSkip } from "../types.js";
+import { faultSkip, hasEntries } from "../types.js";
 import {
 	resolveToolCommandWithInstallFallback,
 	toolAbsentSkip,
 } from "./utils/runner-helpers.js";
 import { spawnFailedWithNoOutput } from "./utils/spawn-outcome.js";
-import { faultIfCutShort, finishParsedRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	faultIfCutShort,
+	finishParsedRun,
+	readReport,
+	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+	type ShapedReport,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
-interface TerragruntDiagnostic {
-	severity?: string | number;
-	summary?: string;
-	detail?: string;
-	range?: {
-		filename?: string;
-		start?: { line?: number; column?: number };
-	};
-}
+// One `hcl validate` diagnostic: it names its `summary` or its `detail`, which
+// a finding's message is never built without (#6216: a record with neither read
+// as a finding with a made-up message). Every other field is optional: a
+// locationless error is a finding about the unit. A field of the wrong kind, or
+// an `invalid_files` entry with no `diagnostics` array, makes the report
+// unreadable.
+const TERRAGRUNT_FIELDS = {
+	severity: { optional: "unknown" },
+	summary: { optional: "string" },
+	detail: { optional: "string" },
+	range: {
+		optional: {
+			fields: {
+				filename: { optional: "string" },
+				start: {
+					optional: {
+						fields: {
+							line: { optional: "number" },
+							column: { optional: "number" },
+						},
+					},
+				},
+			},
+		},
+	},
+} as const;
 
-interface TerragruntInvalidFile {
-	diagnostics?: TerragruntDiagnostic[];
-}
+const TERRAGRUNT_DIAGNOSTIC = {
+	either: [
+		{ fields: { ...TERRAGRUNT_FIELDS, summary: "nonempty" } },
+		{ fields: { ...TERRAGRUNT_FIELDS, detail: "nonempty" } },
+	],
+} as const satisfies ReportShape;
+
+type TerragruntDiagnostic = ShapedReport<typeof TERRAGRUNT_DIAGNOSTIC>;
 
 function normalizeSeverity(raw: unknown): "error" | "warning" {
 	if (typeof raw === "number") return raw === 1 ? "error" : "warning";
@@ -38,14 +69,21 @@ function normalizeSeverity(raw: unknown): "error" | "warning" {
 	return "warning";
 }
 
-function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
-	if (Array.isArray(parsed)) return parsed as TerragruntDiagnostic[];
-	if (!parsed || typeof parsed !== "object") return [];
-	const invalidFiles = (parsed as { invalid_files?: unknown }).invalid_files;
-	if (!Array.isArray(invalidFiles)) return [];
-	return (invalidFiles as TerragruntInvalidFile[]).flatMap((f) =>
-		Array.isArray(f?.diagnostics) ? f.diagnostics : [],
-	);
+/** The diagnostics array, or the older `invalid_files` wrapper's diagnostics. */
+function readDiagnostics(
+	raw: string,
+	sink: ReportSink,
+): readonly TerragruntDiagnostic[] | null {
+	const list = sink.json(raw, { list: TERRAGRUNT_DIAGNOSTIC });
+	if (list) return list;
+	const wrapper = sink.json(raw, {
+		fields: {
+			invalid_files: {
+				list: { fields: { diagnostics: { list: TERRAGRUNT_DIAGNOSTIC } } },
+			},
+		},
+	});
+	return wrapper ? wrapper.invalid_files.flatMap((f) => f.diagnostics) : null;
 }
 
 /**
@@ -63,35 +101,40 @@ function toRawDiagnostics(parsed: unknown): TerragruntDiagnostic[] {
  * — not `[]`. The nested `{invalid_files:[{diagnostics:[...]}]}` wrapper and the
  * numeric (1=error/2=warning) severity encoding were NOT observed on v1.1.2 and
  * are retained only as a tolerant fallback for other/older shapes.
- * Malformed/unparseable input returns [].
+ * Malformed/unparseable input returns `null` (#5258): it is no report of this
+ * tool, which is not the same answer as a clean unit's empty output.
  */
 export function parseTerragruntOutput(
 	raw: string,
 	filePath: string,
-	absPath: string = path.resolve(filePath),
-): Diagnostic[] {
-	if (!raw.trim()) return [];
-	let parsed: unknown;
-	try {
-		parsed = JSON.parse(raw);
-	} catch {
-		return [];
-	}
+	absPath: string,
+	sink: ReportSink,
+): ReportAnswer<Diagnostic> {
+	// `hcl validate --json` prints an array of diagnostics (or the older
+	// `invalid_files` wrapper); any other JSON is no report.
+	const rawDiagnostics = readDiagnostics(raw, sink);
+	if (!rawDiagnostics) return null;
 
 	// Resolved against the unit dir, not compared by basename: a unit that
 	// includes its parent via find_in_parent_folders() gets diagnostics from a
 	// parent terragrunt.hcl, whose basename matches but whose lines do not.
 	const unitDir = path.dirname(absPath);
 	const diagnostics: Diagnostic[] = [];
-	for (const d of toRawDiagnostics(parsed)) {
-		if (!d || typeof d !== "object") continue;
+	for (const d of rawDiagnostics) {
 		const diagFile = d.range?.filename;
-		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath))
+		if (diagFile && !pathsEqual(path.resolve(unitDir, diagFile), absPath)) {
+			sink.otherFile({
+				file: diagFile,
+				line: d.range?.start?.line,
+				message: d.summary || d.detail,
+			});
 			continue;
+		}
 		const line = d.range?.start?.line ?? 1;
 		const column = d.range?.start?.column ?? 1;
 		const severity = normalizeSeverity(d.severity);
-		const message = d.summary ?? d.detail ?? "terragrunt hcl validate error";
+		// The shape admits no record without a non-empty summary or detail.
+		const message = d.summary || d.detail || "";
 		// No rule code in hcl validate output, so the message carries the identity.
 		const idMessage = message
 			.toLowerCase()
@@ -109,7 +152,8 @@ export function parseTerragruntOutput(
 			fixable: false,
 		});
 	}
-	return diagnostics;
+	// A JSON array or `invalid_files` object (the owner read each), empty here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 /**
@@ -150,7 +194,7 @@ const terragruntRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "terragrunt");
 
 		const cmd = await resolveToolCommandWithInstallFallback(cwd, "terragrunt");
@@ -166,11 +210,13 @@ const terragruntRunner: RunnerDefinition = {
 
 		if (spawnFailedWithNoOutput(result)) return faultSkip("did-not-run");
 
-		const diagnostics = parseTerragruntOutput(
+		// A clean unit prints nothing (fixture terragrunt/real, clean run).
+		const read = readReport(
 			result.stdout || "",
-			ctx.filePath,
-			absPath,
+			(out, sink) => parseTerragruntOutput(out, ctx.filePath, absPath, sink),
+			{ silentWhenClean: true },
 		);
+		const diagnostics = read.diagnostics;
 		// #4130: a validate cut short is a fault whatever it printed.
 		const cutShort = faultIfCutShort(result, diagnostics);
 		if (cutShort) return cutShort;
@@ -179,6 +225,7 @@ const terragruntRunner: RunnerDefinition = {
 			ctx,
 			result,
 			diagnostics,
+			report: read.report,
 			classify: (diagnostics) => {
 				const hasErrors = diagnostics.some((d) => d.severity === "error");
 				return {

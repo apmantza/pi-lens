@@ -22,32 +22,49 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 	PolicySkipReason,
 } from "../types.js";
-import { faultResult, faultSkip, skipped } from "../types.js";
+import { faultResult, faultSkip, hasEntries, skipped } from "../types.js";
 
 import { resolveToolCommandWithInstallFallback } from "./utils/runner-helpers.js";
 import { resolveRunnerCwd, resolveToolCwd } from "../../tool-cwd.js";
-import { finishParsedRun } from "./utils/tool-failure.js";
+import {
+	EMPTY_REPORT,
+	finishParsedRun,
+	readReport,
+	recordParsedNothing,
+	type ReportShape,
+	type ReportSink,
+} from "./utils/tool-failure.js";
 import { semanticFor } from "../types.js";
 
-interface BiomeDiagnostic {
-	severity: "error" | "warning" | "info" | "hint";
-	category: string;
-	message: string;
-	// Real `biome lint --reporter=json` output (probed against the shipped
-	// 2.5.x binary for #1810) carries `location.path`, never `location.source`
-	// — the field the parser and its fixtures assumed. There is also no
-	// `tags` field on a real diagnostic; `d.tags?.includes("fixable")` always
-	// missed, so `fixable`/`autoFixAvailable`/`fixKind` were permanently
-	// false. See `resolveBiomeFixKinds` for the real fixability signal.
-	location: {
-		path: string;
-		start: { line: number; column: number };
-		end: { line: number; column: number };
-	};
-}
+// Real `biome lint --reporter=json` output (probed against the shipped 2.5.x
+// binary for #1810) carries `location.path`, never `location.source` — the
+// field the parser and its fixtures assumed. There is also no `tags` field on
+// a real diagnostic; `d.tags?.includes("fixable")` always missed, so
+// `fixable`/`autoFixAvailable`/`fixKind` were permanently false. See
+// `resolveBiomeFixKinds` for the real fixability signal. A diagnostic with no
+// message or start position makes the report unreadable (#6216).
+const BIOME_REPORT = {
+	fields: {
+		diagnostics: {
+			list: {
+				fields: {
+					severity: "string",
+					category: { optional: "string" },
+					message: "string",
+					location: {
+						fields: {
+							path: { optional: "string" },
+							start: { fields: { line: "number", column: "number" } },
+						},
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 /**
  * Map biome's own severity vocabulary onto the four-tier `Diagnostic.severity`
@@ -62,7 +79,7 @@ interface BiomeDiagnostic {
  * hint/info never silently demotes an existing finding.
  */
 export function normalizeBiomeSeverity(
-	raw: BiomeDiagnostic["severity"] | undefined,
+	raw: string | undefined,
 ): Diagnostic["severity"] {
 	switch (raw) {
 		case "error":
@@ -96,65 +113,63 @@ export function biomeRuleNameFromCategory(
 	return parts[parts.length - 1] || undefined;
 }
 
+/**
+ * `null` is "no biome report": text that is no JSON, JSON without biome's
+ * `diagnostics` array (#6205 F3: every biome report carries it, fixture
+ * biome-check-json/real, clean run), or a diagnostic that misses a field the
+ * finding is built from (#6216). `[]` is a report naming nothing here.
+ */
 export function parseBiomeJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 	fixKindByRule?: ReadonlyMap<string, BiomeFixKind>,
-): { diagnostics: Diagnostic[]; parseError?: string } {
-	try {
-		const result = JSON.parse(raw);
-		const diagnostics: BiomeDiagnostic[] = result.diagnostics || [];
-		const autofix = getAutofixCapability("biome");
-		const absTarget = path.resolve(cwd, filePath);
+): Diagnostic[] | null {
+	const result = sink.json(raw, BIOME_REPORT);
+	if (!result) return null;
+	const autofix = getAutofixCapability("biome");
+	const absTarget = path.resolve(cwd, filePath);
 
-		return {
-			diagnostics: diagnostics.flatMap((d) => {
-				// #3295: `location.path` is biome's own name for the file each
-				// diagnostic is about; `biome.json` `files.includes` can widen the
-				// run past the argv.
-				if (
-					d.location?.path &&
-					!pathsEqual(path.resolve(cwd, d.location.path), absTarget)
-				)
-					return [];
-				{
-					const ruleName = biomeRuleNameFromCategory(d.category);
-					const fixKind = ruleName ? fixKindByRule?.get(ruleName) : undefined;
-					const isFixable = fixKind === "safe" || fixKind === "unsafe";
+	return result.diagnostics.flatMap((d) => {
+		// #3295: `location.path` is biome's own name for the file each
+		// diagnostic is about; `biome.json` `files.includes` can widen the
+		// run past the argv.
+		if (
+			d.location.path &&
+			!pathsEqual(path.resolve(cwd, d.location.path), absTarget)
+		) {
+			return [];
+		}
+		const category = d.category ?? undefined;
+		const ruleName = biomeRuleNameFromCategory(category);
+		const fixKind = ruleName ? fixKindByRule?.get(ruleName) : undefined;
+		const isFixable = fixKind === "safe" || fixKind === "unsafe";
 
-					return [
-						{
-							id: `biome:${d.category}:${d.location.start.line}`,
-							message: d.message,
-							filePath,
-							line: d.location.start.line,
-							column: d.location.start.column,
-							severity: normalizeBiomeSeverity(d.severity),
-							semantic: semanticFor(normalizeBiomeSeverity(d.severity)),
-							tool: "biome",
-							rule: d.category,
-							fixable: isFixable,
-							// Mirrors `biomeClient.fixFileAsync`'s own `lint --write` call
-							// (no `--unsafe`, clients/biome-client.ts): the pipeline only
-							// ever applies SAFE fixes, so only "safe" earns autoFixAvailable.
-							autoFixAvailable:
-								fixKind === "safe" && (autofix?.safePipelineAutofix ?? false),
-							fixKind:
-								isFixable && autofix?.fixKind !== "none"
-									? autofix?.fixKind
-									: undefined,
-						},
-					];
-				}
-			}),
-		};
-	} catch (err) {
-		return {
-			diagnostics: [],
-			parseError: err instanceof Error ? err.message : String(err),
-		};
-	}
+		return [
+			{
+				id: `biome:${category}:${d.location.start.line}`,
+				message: d.message,
+				filePath,
+				line: d.location.start.line,
+				column: d.location.start.column,
+				severity: normalizeBiomeSeverity(d.severity),
+				semantic: semanticFor(normalizeBiomeSeverity(d.severity)),
+				tool: "biome",
+				rule: category,
+				fixable: isFixable,
+				// Mirrors `biomeClient.fixFileAsync`'s own `lint --write` call
+				// (no `--unsafe`, clients/biome-client.ts): the pipeline only
+				// ever applies SAFE fixes, so only "safe" earns autoFixAvailable.
+				autoFixAvailable:
+					fixKind === "safe" && (autofix?.safePipelineAutofix ?? false),
+				fixKind:
+					isFixable && autofix?.fixKind !== "none"
+						? autofix?.fixKind
+						: undefined,
+			},
+		];
+	});
 }
 
 // Process-lifetime cache: a rule's fix kind is a static property of the
@@ -296,7 +311,7 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			ctx.configuredLint?.tools,
 		),
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "biome");
 		const policySkip = biomePolicySkip(cwd, ctx.configuredLint?.tools);
 		if (policySkip) return skipped(policySkip);
@@ -339,32 +354,56 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			// the parseError diagnostic as before.
 			let categories: (string | undefined)[] = [];
 			try {
-				const preParsed = JSON.parse(checkResult.stdout || "{}");
-				categories = (preParsed.diagnostics || []).map(
-					(d: { category?: string }) => d.category,
-				);
+				const preParsed = JSON.parse(checkResult.stdout || "{}") as {
+					diagnostics?: Array<{ category?: string }>;
+				} | null;
+				categories = (preParsed?.diagnostics || []).map((d) => d.category);
 			} catch {
 				categories = [];
 			}
 			fixKindByRule = await resolveBiomeFixKinds(cmd, cwd, categories);
 		}
 
-		const parsed =
+		// Exit 0 and 1 carry biome's JSON report; any other status has none to
+		// read, which the owner judges from the empty reading (#6205).
+		let parseError: string | undefined;
+		const read = readReport(
 			checkResult.status === 0 || checkResult.status === 1
-				? parseBiomeJson(
-						checkResult.stdout || "",
-						ctx.filePath,
-						cwd,
-						fixKindByRule,
-					)
-				: { diagnostics: [] as Diagnostic[] };
+				? checkResult.stdout || ""
+				: "",
+			(out, sink) => {
+				const parsed = parseBiomeJson(
+					out,
+					ctx.filePath,
+					cwd,
+					sink,
+					fixKindByRule,
+				);
+				if (parsed === null) {
+					parseError =
+						"no biome report: not JSON, no `diagnostics` array, or a diagnostic without its message or start position";
+					return null;
+				}
+				// A JSON object carrying biome's `diagnostics` array (the owner
+				// read each record) that names nothing for this file.
+				return hasEntries(parsed) ? parsed : EMPTY_REPORT;
+			},
+		);
 
-		if (parsed.parseError) {
+		if (parseError) {
 			const raw = checkResult.stdout || checkResult.stderr || "";
+			// #6205 F22: a report biome did not write leaves the owner's one record.
+			recordParsedNothing({
+				tool: "biome",
+				status: checkResult.status ?? null,
+				output: raw,
+				parsedCount: 0,
+				unreadable: true,
+			});
 			const preview = raw.replace(/\s+/g, " ").slice(0, 160);
 			const message =
 				"Biome JSON parse failed: " +
-				parsed.parseError +
+				parseError +
 				(preview ? " (output preview: " + preview + ")" : "");
 			return faultResult(
 				{ kind: "parser_error", failureMessage: message },
@@ -383,7 +422,11 @@ const biomeCheckJsonRunner: RunnerDefinition = {
 			tool: "biome",
 			ctx,
 			result: checkResult,
-			diagnostics: parsed.diagnostics,
+			diagnostics: read.diagnostics,
+			// A report that failed to parse returned above, so the reading is the
+			// owner's verdict on what biome printed (#5258, #6205): an empty
+			// stdout at exit 0 is no report, as biome prints one on every run.
+			report: read.report,
 		});
 	},
 };

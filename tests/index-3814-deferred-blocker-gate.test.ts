@@ -107,6 +107,7 @@ import {
 import { endMockSessions } from "./support/mock-session-teardown.js";
 import { createPiMock, makeCtx } from "./support/pi-mock.js";
 import { useGlobalConfig } from "./support/global-config.js";
+import { asRunner } from "./support/runner-double.js";
 
 const SESSION_ID = "pi-3814-deferred-gate-session";
 const RUNNER_ID = "slow-runner";
@@ -150,20 +151,24 @@ beforeEach(async () => {
 	fs.mkdirSync(path.dirname(filePath), { recursive: true });
 	fs.writeFileSync(filePath, "alpha();\n");
 	const registry = new RunnerRegistry();
-	registry.register({
-		id: RUNNER_ID,
-		appliesTo: ["jsts"],
-		priority: 1,
-		run: async (ctx) => runnerAnswer(ctx.filePath),
-	});
+	registry.register(
+		asRunner({
+			id: RUNNER_ID,
+			appliesTo: ["jsts"],
+			priority: 1,
+			run: async (ctx) => runnerAnswer(ctx.filePath),
+		}),
+	);
 	// A real non-TypeScript row: the same collect-later deferral and the same
 	// commit gate, reached only for a python file kind (#3896 R2).
-	registry.register({
-		id: PY_RUNNER_ID,
-		appliesTo: ["python"],
-		priority: 1,
-		run: async (ctx) => pyRunnerAnswer(ctx.filePath),
-	});
+	registry.register(
+		asRunner({
+			id: PY_RUNNER_ID,
+			appliesTo: ["python"],
+			priority: 1,
+			run: async (ctx) => pyRunnerAnswer(ctx.filePath),
+		}),
+	);
 	// The pipeline's own verdict: clean unless a test sets `inlineBlocker`, so
 	// the deferred runner is the only source of findings by default.
 	pipeline.runPipeline.mockImplementation(

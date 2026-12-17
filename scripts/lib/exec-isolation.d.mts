@@ -5,8 +5,12 @@ export declare function readLockedToolVersion(args: {
 
 export declare function createIsolatedExecPrefix(): string;
 
+export declare function execRunnerOf(
+	runnerCli: string | undefined,
+): "npm" | "bun" | null;
+
 export declare function buildIsolatedExecInvocation(args: {
-	npmCli: string;
+	runnerCli: string | undefined;
 	execPrefix: string;
 	cwd: string;
 	packageSpec: string;

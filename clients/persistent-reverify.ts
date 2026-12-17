@@ -51,7 +51,7 @@ import { enrichFileFromLsp } from "./actionable-warnings.js";
 import { bounded } from "./deadline-utils.js";
 import { logLatency } from "./latency-logger.js";
 import {
-	touchCompletedConfirmationPolicy,
+	touchPrimaryAnswered,
 	type TouchFileResult,
 } from "./lsp/diagnostic-binding.js";
 import { type getLSPService } from "./lsp/capabilities.js";
@@ -244,7 +244,7 @@ export async function runPersistentReverify(args: {
 		// warnings are kept verbatim and the render labels the gap.
 		// `touched.inconclusive` is resolveTouchVerdict's output, computed
 		// service-side, and is honored directly.
-		// R3-3: read the policy through `touchCompletedConfirmationPolicy`, the
+		// R3-3: read the policy through `touchPrimaryAnswered`, the
 		// #1470 seam, NOT the literal `confirmation !== "confirmed"` that
 		// `diagnostic-binding.ts:274-288` exists to forbid: `partial` means
 		// every server except the named cut-off auxiliaries answered, so the
@@ -259,8 +259,9 @@ export async function runPersistentReverify(args: {
 			touchedResult.inconclusive === true ||
 			touchedResult.binding?.boundToCurrentDisk === false ||
 			touchedResult.skipReason !== undefined ||
-			(touchedResult.diagnosticsUnsupportedServerIds ?? []).length > 0 ||
-			!touchCompletedConfirmationPolicy(touchedResult)
+			// #6083: the touch's own verdict folds in the unsupported-primary
+			// case the ids check used to name separately.
+			!touchPrimaryAnswered(touchedResult)
 		) {
 			outcomes.push({
 				filePath: entry.filePath,

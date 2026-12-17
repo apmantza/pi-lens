@@ -64,7 +64,38 @@ export function applyControl<
 	control: { entries?: Record<string, unknown>; failure?: string },
 ): Revert;
 export function decideExit(report: {
+	pr?: { judged: boolean };
 	revert?: { status: string; tests?: { verdict: string; accepted?: string }[] };
 	mutate?: { status: string };
 }): 0 | 1 | 2;
+export type ProofVerdict = {
+	verdict:
+		| "clean"
+		| "not_clean"
+		| "not_judged"
+		| "inconclusive"
+		| "red"
+		| "tool_failure";
+	cause: string;
+	schema: 1;
+	exit: number;
+	judged: boolean;
+	via: string;
+	source: string;
+	revert: string | null;
+	mutate: string | null;
+	counts: {
+		failed: number;
+		still_passes: number;
+		red_at_head: number;
+		compile_only: number;
+		accepted: number;
+	};
+};
+export function proofVerdict(report: {
+	outcome: number;
+	pr?: { judged: boolean; via?: string; source?: string };
+	revert?: { status: string; tests?: { verdict: string; accepted?: string }[] };
+	mutate?: { status: string; limits?: Limit[] };
+}): ProofVerdict;
 export function main(argv?: string[]): Promise<number>;

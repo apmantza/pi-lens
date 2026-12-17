@@ -135,7 +135,7 @@ function editDispatch(
 	const summary = formatDiagnostics(diagnostics, "blocking").trim();
 	const bytes = fs.readFileSync(filePath);
 	if (diagnostics.length > 0) {
-		runtime.recordInlineBlockers(
+		runtime.blockers.recordInlineBlockers(
 			filePath,
 			summary,
 			runtime.nextWriteIndex(),
@@ -150,9 +150,9 @@ function editDispatch(
 			diagnostics,
 		);
 	} else {
-		runtime.clearInlineBlockers(filePath);
+		runtime.blockers.clearInlineBlockers(filePath);
 	}
-	runtime.updateGitGuardStatus(diagnostics.length > 0, summary);
+	runtime.updateGitGuardStatus(diagnostics.length > 0, summary, filePath);
 	syncGitGuardRecord(runtime, cacheManager, cwd, filePath);
 }
 
@@ -452,9 +452,9 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const cacheManager = new CacheManager(false);
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			editDispatch(runtime, cacheManager, cwd, filePath, [diagnostic]);
-			expect(runtime.markInlineBlockerStale(filePath, "dependency-drift")).toBe(
-				true,
-			);
+			expect(
+				runtime.blockers.markInlineBlockerStale(filePath, "dependency-drift"),
+			).toBe(true);
 			registerEdit(cacheManager, cwd, filePath);
 			await handleTurnEnd(makeTurnEndDeps(runtime, cacheManager, cwd));
 
@@ -635,7 +635,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				blockingDiagnostic(filePath, 1, "alpha is unsafe"),
 			);
 			fs.rmSync(filePath);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			expect(runtime.gitGuardHasBlockers).toBe(false);
 
 			registerEdit(cacheManager, cwd, other);
@@ -697,6 +697,68 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				block: true,
 				unknown: true,
 			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// RECURRENCE GUARDED: PR #6200 review F1. A look without authorship that
+	// still found blockers re-armed the record at the bytes it read and kept the
+	// turn end's suppression verdict, which was about the old rows. The gate then
+	// trusted that verdict for the new bytes and passed a commit carrying a NEW
+	// unmarked blocker; before the re-arm it refused as inline_policy_stale.
+	it("drops the suppression verdict when a look re-arms the record at new bytes", () => {
+		const env = setupTestEnvironment("pi-lens-6200-rearm-suppressed-");
+		try {
+			const cwd = env.tmpDir;
+			const filePath = path.join(cwd, "own.ts");
+			const marked = "debugger; // marked false positive\n";
+			const added = `${marked}debugger; // new, unmarked\n`;
+			const stamp = (text: string) => ({
+				size: Buffer.byteLength(text),
+				sha256: createHash("sha256").update(text).digest("hex"),
+			});
+			const row = (line: number): Diagnostic => ({
+				...blockingDiagnostic(filePath, line, "debugger"),
+				runnerId: "ast-grep",
+			});
+			const t0 = Date.now() - 60_000;
+			fs.writeFileSync(filePath, marked);
+			fs.utimesSync(filePath, (t0 - 1_000) / 1000, (t0 - 1_000) / 1000);
+
+			const runtime = newRuntime();
+			runtime.projectRoot = cwd;
+			const cacheManager = new CacheManager(false);
+			runtime.blockers.recordInlineBlockers(
+				filePath,
+				"🔴 STOP L1",
+				1,
+				["ast-grep"],
+				[1],
+				stamp(marked),
+				[row(1)],
+				undefined,
+				t0,
+			);
+			runtime.blockers.applyInlineBlockerPolicyVerdicts([filePath]);
+			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(false);
+
+			fs.writeFileSync(filePath, added);
+			fs.utimesSync(filePath, (t0 + 2_000) / 1000, (t0 + 2_000) / 1000);
+			expect(
+				runtime.blockers.clearInlineBlockers(filePath, 2, undefined, {
+					authored: false,
+					...stamp(added),
+					blocking: 2,
+					readAtMs: t0 + 3_000,
+					observed: [row(1), row(2)],
+				}),
+			).toBe(false);
+
+			const record = runtime.blockers.getInlineBlockersSnapshot()[0];
+			expect(record?.recordedHash).toBe(stamp(added).sha256);
+			expect(record?.policySuppressed).not.toBe(true);
+			expect(evaluateGitGuard(runtime, cacheManager, cwd).block).toBe(true);
 		} finally {
 			env.cleanup();
 		}
@@ -874,9 +936,9 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const cacheManager = new CacheManager(false);
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			editDispatch(runtime, cacheManager, cwd, filePath, [diagnostic]);
-			expect(runtime.markInlineBlockerStale(filePath, "dependency-drift")).toBe(
-				true,
-			);
+			expect(
+				runtime.blockers.markInlineBlockerStale(filePath, "dependency-drift"),
+			).toBe(true);
 			markFalsePositive(cwd, diagnostic);
 
 			// A turn that writes nothing at all: the mark-only shape.
@@ -939,7 +1001,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 			const diagnostic = blockingDiagnostic(filePath, 1, "alpha is unsafe");
 			// Recorded exactly as `handleToolResult` records it when the pipeline
 			// had no readable content to fingerprint: no `contentBaseline`.
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				filePath,
 				formatDiagnostics([diagnostic], "blocking").trim(),
 				runtime.nextWriteIndex(),
@@ -948,7 +1010,7 @@ describe("git-guard commit gate honors the turn-end disposition policy (#3248)",
 				undefined,
 				[diagnostic],
 			);
-			runtime.updateGitGuardStatus(true, "blocker");
+			runtime.updateGitGuardStatus(true, "blocker", filePath);
 			syncGitGuardRecord(runtime, cacheManager, cwd, filePath);
 			markFalsePositive(cwd, diagnostic);
 

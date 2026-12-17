@@ -1,0 +1,762 @@
+Measured locally for #6115 with JRE 21 and TLC 1.7.4 (TLC2 Version 2.19).
+Command per config: java -Duser.home=<private home> -Djava.io.tmpdir=<private tmp> -XX:+UseParallelGC -cp <tla2tools.jar> tlc2.TLC -workers 1 -metadir <private tmp> -config <name>.cfg PullAnswer
+TLC verdicts, state traces and counts follow the measurements; host details omitted.
+
+ok   formal/lsp-diagnostics-freshness/PullAnswer.cfg: expected pass, got pass (0.9s, 1366 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutOldSlice.cfg: expected violated FreshDecision, got violated FreshDecision (0.9s, 1309 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutPending.cfg: expected violated NoPendingClean, got violated NoPendingClean (0.8s, 1142 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRenewRetire.cfg: expected violated FreshDecision, got violated FreshDecision (0.8s, 1081 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullMutRetire.cfg: expected violated NoDroppedAnswer, got violated NoDroppedAnswer (0.8s, 590 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullReplacementWitness.cfg: expected violated ReplacementNeverSettles, got violated ReplacementNeverSettles (0.9s, 1117 distinct states)
+ok   formal/lsp-diagnostics-freshness/PullScheduleWitness.cfg: expected violated ScheduleNeverFinds, got violated ScheduleNeverFinds (0.9s, 1366 distinct states)
+
+PullAnswer.cfg.tlc.log
+Model checking completed. No error has been found.
+4101 states generated, 1366 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+
+PullMutOldSlice.cfg.tlc.log
+Error: Invariant FreshDecision is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 5: <Keep line 105, col 5 to line 107, col 106 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 6: <Decide line 115, col 5 to line 122, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "finding"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = TRUE
+/\ failed = TRUE
+/\ push = "empty"
+3886 states generated, 1309 distinct states found, 387 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).
+
+PullMutPending.cfg.tlc.log
+Error: Invariant NoPendingClean is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = TRUE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Retire line 97, col 5 to line 103, col 95 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 6: <Decide line 115, col 5 to line 122, col 83 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "clean"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = FALSE
+/\ push = "empty"
+2913 states generated, 1142 distinct states found, 468 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 4).
+
+PullMutRenewRetire.cfg.tlc.log
+Error: Invariant FreshDecision is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 5: <Retire line 97, col 5 to line 103, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = TRUE
+/\ push = "empty"
+
+State 6: <Decide line 115, col 5 to line 122, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "clean"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = TRUE
+/\ push = "empty"
+2668 states generated, 1081 distinct states found, 504 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
+
+PullMutRetire.cfg.tlc.log
+Error: Invariant NoDroppedAnswer is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Retire line 97, col 5 to line 103, col 95 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 2]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = FALSE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "finding"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+2139 states generated, 590 distinct states found, 248 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
+
+PullReplacementWitness.cfg.tlc.log
+Error: Invariant ReplacementNeverSettles is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 0
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Begin line 56, col 5 to line 64, col 71 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"bare", "semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {"semantic"}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 1]
+/\ scenario = "round"
+/\ phase = 1
+/\ pullOnly = TRUE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Reply line 66, col 5 to line 84, col 52 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 2
+/\ pullOnly = TRUE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Keep line 105, col 5 to line 107, col 106 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 3
+/\ pullOnly = TRUE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 6: <Decide line 115, col 5 to line 122, col 83 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "clean"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "round"
+/\ phase = 4
+/\ pullOnly = TRUE
+/\ fullSeen = TRUE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = FALSE
+/\ push = "empty"
+2769 states generated, 1117 distinct states found, 485 states left on queue.
+The depth of the complete state graph search is 6.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 8 and the 95th percentile is 6).
+
+PullScheduleWitness.cfg.tlc.log
+Error: Invariant ScheduleNeverFinds is violated.
+Error: The behavior up to this point is:
+
+State 1: <Initial predicate>
+/\ pending = FALSE
+/\ proof = 1
+/\ unionStamp = 1
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 1, semantic |-> 1]
+/\ scenario = "schedule"
+/\ phase = 0
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 2: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 1
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "missing", semantic |-> "missing"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 3: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 0
+/\ unionStamp = 0
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 2
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "missing", semantic |-> "missing"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 4: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 3
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 5: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 4
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 6: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = TRUE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 5
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "empty"
+
+State 7: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = FALSE
+/\ verdict = "none"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 6
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = FALSE
+/\ failed = FALSE
+/\ push = "finding"
+
+State 8: <Schedule line 133, col 5 to line 146, col 87 of module PullAnswer>
+/\ pending = FALSE
+/\ proof = 2
+/\ unionStamp = 2
+/\ decisionFresh = TRUE
+/\ verdict = "finding"
+/\ remaining = {}
+/\ sources = {"bare", "semantic"}
+/\ baseline = 1
+/\ stamps = [bare |-> 0, semantic |-> 0]
+/\ scenario = "schedule"
+/\ phase = 7
+/\ pullOnly = TRUE
+/\ fullSeen = FALSE
+/\ slices = [bare |-> "empty", semantic |-> "empty"]
+/\ settled = TRUE
+/\ failed = FALSE
+/\ push = "finding"
+4101 states generated, 1366 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 8 and the 95th percentile is 3).

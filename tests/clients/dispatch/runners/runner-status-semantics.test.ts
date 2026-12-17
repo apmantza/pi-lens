@@ -882,6 +882,54 @@ describe("runner status/semantic edge cases", () => {
 		}
 	});
 
+	// #6205: with no finding the verdict leaves findingsResult for the owner's
+	// clean answer, which must not swallow a deferred auxiliary. Recurrence
+	// prevented: an unanswered primary with nothing kept read as a clean file.
+	it("keeps a finding-less touch with an unanswered primary deferred (#6205)", async () => {
+		const runner = (await import("../../../../clients/dispatch/runners/lsp.js"))
+			.default;
+		const env = setupTestEnvironment("pi-lens-lsp-6205-deferred-");
+		try {
+			const { reachedNoVerdict } =
+				await import("../../../../clients/dispatch/types.js");
+			const filePath = path.join(env.tmpDir, "main.ts");
+			fs.writeFileSync(filePath, "const x = 1;\n");
+
+			supportsLSP.mockReturnValue(true);
+			// ast-grep skips test files, so its one finding is dropped after the
+			// early no-diagnostic return and the tail sees an empty kept list.
+			touchFile.mockResolvedValue(
+				diagsResult(
+					[
+						{
+							severity: 2,
+							message: "no console",
+							source: "ast-grep",
+							code: "no-console-log",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 5 },
+							},
+						},
+					],
+					{
+						unconfirmedServerIds: ["opengrep"],
+						deferredServerIds: ["opengrep"],
+					},
+				),
+			);
+
+			const result = await runner.run(
+				ctx(filePath, env.tmpDir, { fileRole: "test" }) as never,
+			);
+			expect(result.status).toBe("deferred");
+			expect(result.diagnostics).toEqual([]);
+			expect(reachedNoVerdict(result)).toBe(true);
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("drops stale primary findings beside fresh answered findings (#4231)", async () => {
 		// #4231: a timed-out primary can retain its previous diagnostics. The
 		// runner must not turn that stale last-known error into a blocking result
@@ -1075,6 +1123,15 @@ describe("runner status/semantic edge cases", () => {
 			undefined,
 		],
 		["says nothing about the primary", {}, undefined],
+		[
+			"the touch's own verdict says the primary did not answer",
+			{
+				primaryAnswered: false,
+				confirmation: "confirmed",
+				diagnosticsUnsupportedServerIds: ["dexter"],
+			},
+			undefined,
+		],
 	] as const)(
 		"reads no verdict from an empty touch that %s (#6105)",
 		async (_label, extra, skipReason) => {

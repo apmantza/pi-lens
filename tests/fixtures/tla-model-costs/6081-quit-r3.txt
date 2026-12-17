@@ -1,0 +1,254 @@
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 31 and seed 7277845610778840256 with 1 worker on 32 cores with 4551MB heap and 64MB offheap memory [pid: 161079] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/session-registry/QuitExitBudget.tla
+Parsing file jtmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-16 19:49:08)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-16 19:49:08.
+Model checking completed. No error has been found.
+  Estimates of the probability that TLC did not check all reachable states
+  because two distinct states had the same fingerprint:
+  calculated (optimistic):  val = 3.7E-16
+166 states generated, 85 distinct states found, 0 states left on queue.
+The depth of the complete state graph search is 9.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-12-16 19:49:08)
+
+  ok   formal/session-registry/Quit6081Shared.cfg: expected pass, got pass (0.72s, 85 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 65 and seed 128401825148800233 with 1 worker on 32 cores with 4551MB heap and 64MB offheap memory [pid: 161173] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/session-registry/QuitExitBudget.tla
+Parsing file jtmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-16 19:49:09)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-16 19:49:09.
+Error: Invariant QuitBound is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 2: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 3: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 4: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 5: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 6: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 2
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 7: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 3
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 1
+/\ entry = FALSE
+
+State 8: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 3
+/\ peer = TRUE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "done"
+/\ exitAt = 1
+/\ entry = FALSE
+
+143 states generated, 84 distinct states found, 20 states left on queue.
+The depth of the complete state graph search is 8.
+The average outdegree of the complete state graph is 1 (minimum is 0, the maximum 4 and the 95th percentile is 3).
+Finished in 00s at (2026-12-16 19:49:09)
+
+  ok   formal/session-registry/Quit6081TwoDeadlines.cfg: expected violated QuitBound, got violated QuitBound (0.61s, 84 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 17 and seed -365092508797724160 with 1 worker on 32 cores with 4551MB heap and 64MB offheap memory [pid: 161305] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/session-registry/QuitExitBudget.tla
+Parsing file jtmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-16 19:49:09)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-16 19:49:10.
+Error: Invariant CleanQuit is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 2: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 3: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = FALSE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 4: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = TRUE
+/\ phase = "exit"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 5: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = TRUE
+/\ phase = "done"
+/\ exitAt = 0
+/\ entry = TRUE
+
+36 states generated, 25 distinct states found, 10 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-12-16 19:49:10)
+
+  ok   formal/session-registry/Quit6081LateRemoval.cfg: expected violated CleanQuit, got violated CleanQuit (0.61s, 25 distinct states)
+
+TLC2 Version 2.19 of 08 August 2024 (rev: 5a47802)
+Running breadth-first search Model-Checking with fp 117 and seed -8069633559795924169 with 1 worker on 32 cores with 4551MB heap and 64MB offheap memory [pid: 161374] (Linux 7.0.0-43-generic amd64, Eclipse Adoptium 21.0.12.1 x86_64, MSBDiskFPSet, DiskStateQueue).
+Parsing file formal/session-registry/QuitExitBudget.tla
+Parsing file jtmp/Naturals.tla
+Semantic processing of module Naturals
+Semantic processing of module QuitExitBudget
+Starting... (2026-12-16 19:49:10)
+Computing initial states...
+Finished computing initial states: 1 distinct state generated at 2026-12-16 19:49:10.
+Error: Invariant CleanQuit is violated.
+Error: The behavior up to this point is:
+State 1: <Initial predicate>
+/\ elapsed = 0
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 2: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 1
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 3: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 2
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "drain"
+/\ exitAt = 0
+/\ entry = TRUE
+
+State 4: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 2
+/\ peer = FALSE
+/\ recorded = FALSE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "exit"
+/\ exitAt = 2
+/\ entry = TRUE
+
+State 5: <Next line 48, col 9 to line 49, col 105 of module QuitExitBudget>
+/\ elapsed = 2
+/\ peer = FALSE
+/\ recorded = TRUE
+/\ own = TRUE
+/\ late = FALSE
+/\ phase = "done"
+/\ exitAt = 2
+/\ entry = TRUE
+
+49 states generated, 33 distinct states found, 14 states left on queue.
+The depth of the complete state graph search is 5.
+The average outdegree of the complete state graph is 2 (minimum is 0, the maximum 4 and the 95th percentile is 4).
+Finished in 00s at (2026-12-16 19:49:10)
+
+  ok   formal/session-registry/Quit6081ExitRetains.cfg: expected violated CleanQuit, got violated CleanQuit (0.60s, 33 distinct states)
+

@@ -30,7 +30,6 @@ import {
 	logCarriedDrops,
 	mergeGitGuardTestFailure,
 	readTurnEndGuardRecord,
-	resyncGitGuardAfterInlinePolicy,
 	retireSettledGitGuardRecord,
 	writeGitGuardRecord,
 	type BlockerPartition,
@@ -48,12 +47,9 @@ import {
 } from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
 import { logCascade } from "./cascade-logger.js";
-import { isUnderDir, normalizeMapKey } from "./path-utils.js";
-import {
-	boundDeferredTargets,
-	mergeDeferredTargets,
-	TEST_RUNNER_MAX_PERSISTED_TARGETS,
-} from "./deferred-test-targets.js";
+import { isUnderDir, normalizeMapKey, pathsEqual } from "./path-utils.js";
+import { TEST_RUNNER_MAX_PERSISTED_TARGETS } from "./deferred-test-targets.js";
+import { beginTurnDeferrals, commitTestRunRecord } from "./test-run-record.js";
 import { compareOrdinal } from "./string-utils.js";
 
 export { TEST_RUNNER_MAX_PERSISTED_TARGETS };
@@ -130,10 +126,8 @@ import { updateHeartbeat } from "./instance-registry.js";
 import { emitLensTurnFindings } from "./lens-events.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { isSubagentSession } from "./subagent-mode.js";
-import type {
-	ResolvedBlockerFile,
-	RuntimeCoordinator,
-} from "./runtime-coordinator.js";
+import type { BlockerLedger, ResolvedBlockerFile } from "./blocker-ledger.js";
+import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import type { TurnStateOwner } from "./cache-manager.js";
 import type { LensToolHost } from "./tool-config.js";
 import { formatRunDurationMs } from "./run-duration.js";
@@ -152,24 +146,39 @@ import {
 	advisoryPathKey,
 	snapshotAdvisoryProvenance,
 } from "./advisory-provenance.js";
+import { detectFileKind } from "./file-kinds.js";
+import { getPrimaryDispatchGroup } from "./language-policy.js";
 import { sweepInlineBlockerFreshness } from "./blocker-freshness.js";
 import { sweepInlineBlockerPastEof } from "./blocker-past-eof.js";
 // #2001/#2002: collect-later delivery for slow auxiliary LSP servers.
 import { getLSPService } from "./lsp/capabilities.js";
 import {
+	type DrainedPairSettlement,
 	drainPendingAuxCapEvictedCount,
 	drainPendingAuxiliaryCoverage,
+	hasNewerLatePublication,
 	isAuxBacklogPublished,
+	isForeignDrainedPair,
 	isPendingAuxiliaryPastRearmTtl,
-	rearmPendingAuxiliaryCoverage,
-	MAX_LATE_AUX_REARMS,
 	pendingAuxiliaryCoverageSize,
 	canRearmPendingAuxiliary,
+	settleDrainedPendingPair,
 } from "./lsp/pending-aux-coverage.js";
 import type { LSPDiagnostic } from "./lsp/client.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import { retagAuxiliaryDiagnostics } from "./dispatch/auxiliary-lsp.js";
-import { findingsResult, hasUsableResult } from "./dispatch/types.js";
+import {
+	findingsResult,
+	hasEntries,
+	hasUsableResult,
+	SKIP_FAULT_PHRASE,
+	SKIP_REASON_PHRASE,
+	type RunnerResult,
+} from "./dispatch/types.js";
+import {
+	PRIMARY_UNAVAILABLE_CAUSE,
+	TOUCH_INCONCLUSIVE_REASON_PHRASE,
+} from "./lsp/diagnostic-binding.js";
 import {
 	type PersistentReverifyResult,
 	runPersistentReverify,
@@ -194,9 +203,14 @@ import {
 } from "./dispatch/finding-policy.js";
 import { detectFileRole } from "./file-role.js";
 import {
+	absorbLatePrimaryBlockers,
 	judgeDeferredRunnerFindings,
+	latePrimaryAnswerUnsettled,
+	reconcileLatePrimaryAnswer,
 	recordDeferredRunnerBlockers,
 	retireSettledRunnerBlockers,
+	settledRunnerObservation,
+	type SettledRunnerObservation,
 } from "./deferred-runner-blockers.js";
 import {
 	applyInlineBlockerPolicy,
@@ -234,8 +248,10 @@ import { HOOK_WALL_BUDGET_MS } from "./hook-budgets.js";
 import {
 	drainRenderedDependencyDriftFilePaths,
 	getWidgetBlockingFilesForSweep,
+	getWidgetDeferredCoverageOwed,
 	incrementWidgetDependencyDriftDelivery,
 	markWidgetFileBlockersStale,
+	recordDeferredRunnerOutcome,
 	recordRunner,
 	retireWidgetDependencyDriftBlockers,
 } from "./widget-state.js";
@@ -1151,7 +1167,7 @@ function formatWriteOrdinal(n: number): string {
  * #4698: the commit-gate latch's own re-judge on a turn that wrote no file.
  *
  * The latch is reconciled with the turn-end disposition policy
- * (`resyncGitGuardAfterInlinePolicy`) at the point a file's post-policy
+ * (`applyInlineBlockerPolicyVerdicts`) at the point a file's post-policy
  * survivor set is final, and that point sits strictly BELOW the
  * `files.length === 0` early return: a `lens_diagnostic_mark` made on a turn
  * that wrote nothing took effect — the PULL surfaces that honour a mark
@@ -1206,7 +1222,7 @@ function resyncCommitGateForReadOnlyTurn(args: {
 	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
 	const policySuppressedPaths: string[] = [];
 	const inlinePolicyStart = Date.now();
-	for (const entry of args.runtime.getInlineBlockersSnapshot({
+	for (const entry of args.runtime.blockers.getInlineBlockersSnapshot({
 		sessionId: args.sessionId,
 	})) {
 		const tally = {
@@ -1226,11 +1242,14 @@ function resyncCommitGateForReadOnlyTurn(args: {
 	// reconciled away is not this pass's to move, and there is nothing to report.
 	if (inlinePolicyEntries.length === 0) return;
 	const guardLatchBefore = args.runtime.gitGuardHasBlockers;
-	resyncGitGuardAfterInlinePolicy({
-		runtime: args.runtime,
-		suppressedFilePaths: policySuppressedPaths,
-		sessionId: args.sessionId,
-	});
+	// The gate reads the store when it asks (#5999), so the verdicts are all
+	// it needs.
+	args.runtime.blockers.applyInlineBlockerPolicyVerdicts(
+		policySuppressedPaths,
+		{
+			sessionId: args.sessionId,
+		},
+	);
 	// The SAME per-turn record the edit turn's pass writes, through the same
 	// summarizer and with the same guard fields: one phase literal carries one
 	// semantic — the turn-end disposition policy pass, on either turn shape — so
@@ -1273,11 +1292,11 @@ function driftAxisOf(
  * advances it.
  */
 function driftCapNote(
-	runtime: Pick<RuntimeCoordinator, "peekInlineBlockerStaleDeliveryCount">,
+	blockers: Pick<BlockerLedger, "peekInlineBlockerStaleDeliveryCount">,
 	bPath: string,
 	axis: "dependency-drift" | "self-drift",
 ): string | undefined {
-	const staleDeliveries = runtime.peekInlineBlockerStaleDeliveryCount(bPath);
+	const staleDeliveries = blockers.peekInlineBlockerStaleDeliveryCount(bPath);
 	return admitBlockerReplay({
 		surface: "turn-end-demoted",
 		axis,
@@ -1554,8 +1573,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const quietSessionId = sessionId ?? runtime.telemetrySessionId;
 		if (
 			pendingRunnerFindingsSize() === 0 &&
-			!runtime.hasResolvedBlockerFiles() &&
-			(runtime.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
+			!runtime.blockers.hasResolvedBlockerFiles() &&
+			(runtime.blockers.getInlineBlockersSnapshot({ sessionId }).length === 0 ||
 				readDeliverySlot(cwd, deps.deliveryAddress ?? quietSessionId).last
 					?.sessionId !== quietSessionId)
 		)
@@ -1625,6 +1644,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		{ filePath: string; displayPath: string }
 	>();
 	const cappedBlockerText = new Map<string, string>();
+	/**
+	 * #6094 CR Ea6W7: files whose replay part the late-primary drain pruned
+	 * after a clean settle, by the snapshot record's own `filePath`. The
+	 * message no longer lists them as unresolved, so their resolution notice
+	 * is not held for the next turn end.
+	 */
+	const prunedReplayPaths = new Set<string>();
 	/**
 	 * #1622 review M2: findings the freshness gate demoted. A third tier between
 	 * blockers and advisories — not a blocker, because the cached coordinate is
@@ -1789,6 +1815,132 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// survivors only. Delivered after the replay, a finding the commit gate had
 	// recorded first reached the agent twice in one message, and the persisted
 	// record said no blockers.
+	// D-r6y: the one cause sentence both surfaces (widget reason, skip note)
+	// state for a skipped runner: its stated skip reason, else its fault
+	// (`faultSkip`, which sets no `skipReason`), else the primary's
+	// unavailability cause, else the inconclusive touch reason.
+	const skippedCause = (result: RunnerResult): string | undefined =>
+		result.skipReason !== undefined
+			? SKIP_REASON_PHRASE[result.skipReason]
+			: result.skipFault !== undefined
+				? SKIP_FAULT_PHRASE[result.skipFault]
+				: result.primaryUnavailableCause !== undefined
+					? PRIMARY_UNAVAILABLE_CAUSE[result.primaryUnavailableCause]
+					: result.inconclusiveReason !== undefined
+						? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+						: undefined;
+	// #6146: fold one settled deferred outcome into the file's widget
+	// record. A verdict clears the write's deferred unchecked reason and
+	// publishes the kept findings; a no-verdict settle keeps a reason
+	// naming the settled cause; a policy skip whose covering lane answers
+	// for itself leaves the reason alone; a wholly stale answer touches
+	// nothing, because a newer write owns that record.
+	const recordSettledWidgetOutcome = (
+		pending: (typeof pendingRunnerFindings)[number],
+		verdict: ReturnType<typeof judgeDeferredRunnerFindings>,
+		observation: SettledRunnerObservation,
+	): void => {
+		const result = pending.result;
+		if (!result || (verdict.stale.length > 0 && verdict.live === 0)) return;
+		// Thread 3: a cap-held delivery replay folds nothing — its complete
+		// answer already folded at the drain that requeued the subset.
+		if (pending.deliveryReplay === true) return;
+		// Thread 1/D-r6s/r6-F9: the verdict owner's freshness answer for the
+		// pending file alone; stale/missing folds nothing (B still delivers).
+		if (verdict.editedFileFreshness !== "live") return;
+		const settledUsable =
+			hasUsableResult(result) && result.inconclusive !== true;
+		// Round 3 (F2/state table): owed coverage is data on the record
+		// (`deferredCoverageOwed`), never the displayed text — a no-verdict
+		// rename must not lose it. A usable settle clears only when this
+		// runner establishes the owed coverage (primary group for in-flight,
+		// `lsp` for deferred-servers) AND the run carries no incomplete
+		// servers (D4r7-, the dispatcher's own unchecked shape). A verdict
+		// skip keeps the reason; a no-verdict settle renames it iff owed.
+		const owed = getWidgetDeferredCoverageOwed(pending.filePath);
+		const incompleteIds = observation.incompleteServerIds;
+		const incomplete = settledUsable && incompleteIds.length > 0;
+		const inPrimaryGroup = ((): boolean => {
+			if (owed !== "in-flight") return false;
+			const kind = detectFileKind(pending.filePath);
+			if (kind === undefined) return false;
+			const group = getPrimaryDispatchGroup(kind, !deps.getFlag("no-lsp"));
+			return group?.runnerIds.includes(pending.runnerId) ?? false;
+		})();
+		// F13: the settling runner owns the owed coverage — the same
+		// predicate establishesCoverage uses, minus its usability terms.
+		// An unrelated runner's no-verdict settle must not rename the
+		// reason the file is still waiting on.
+		const owedOwnership =
+			owed !== undefined &&
+			(owed === "in-flight" ? inPrimaryGroup : pending.runnerId === "lsp");
+		const establishesCoverage = settledUsable && !incomplete && owedOwnership;
+		// D-r6-: a verdict skip by the owed primary itself settles what the
+		// record was waiting for (it checked and matched nothing), so the
+		// reason names that cause instead of claiming the check still runs.
+		// It stays a reason, never a clean verdict.
+		const owedPrimaryVerdictSkip =
+			result.status === "skipped" &&
+			!observation.reachedNoVerdict &&
+			inPrimaryGroup;
+		const cause =
+			result.status === "skipped"
+				? skippedCause(result)
+				: result.inconclusiveReason !== undefined
+					? TOUCH_INCONCLUSIVE_REASON_PHRASE[result.inconclusiveReason]
+					: undefined;
+		const settledReason =
+			result.status === "failed"
+				? `${pending.runnerId} failed (${result.failureKind ?? "unknown"})${result.failureMessage ? `: ${result.failureMessage}` : ""}`
+				: result.status === "skipped"
+					? `${pending.runnerId} skipped${cause ? `: ${cause}` : ""}`
+					: `${pending.runnerId} reached no verdict${cause ? `: ${cause}` : ""}`;
+		// D-r65: deferred and silent are different sets (the dispatcher's own
+		// partition, carried by the shared observation): only servers a late
+		// delivery was queued for read "deferred".
+		const incompleteParts: string[] = [];
+		if (observation.deferredServerIds.length > 0)
+			incompleteParts.push(
+				`${observation.deferredServerIds.join(", ")} deferred`,
+			);
+		if (observation.silentServerIds.length > 0)
+			incompleteParts.push(`${observation.silentServerIds.join(", ")} silent`);
+		const incompleteReason = `${incompleteParts.join(", ")} (diagnostics are incomplete)`;
+		// F10: a no-verdict settle names the deferred/silent partition too.
+		const noVerdictReason =
+			observation.reachedNoVerdict && incompleteParts.length > 0
+				? `${settledReason}: ${incompleteReason}`
+				: settledReason;
+		recordDeferredRunnerOutcome(
+			pending.filePath,
+			pending.runnerId,
+			verdict.kept,
+			pending.writeIndex,
+			establishesCoverage
+				? "clear"
+				: incomplete
+					? { reason: incompleteReason }
+					: owedPrimaryVerdictSkip
+						? { reason: settledReason }
+						: (result.status === "skipped" && !observation.reachedNoVerdict) ||
+							  settledUsable
+							? "keep"
+							: owedOwnership
+								? { reason: noVerdictReason }
+								: "keep",
+			{
+				// Thread 4: row replacement follows the shared observation.
+				replaceRunnerRows: observation.replaceRunnerRows,
+				answeredServerIds: observation.answeredServerIds,
+				unconfirmedServerIds: incompleteIds,
+				outOfEditScope: observation.outOfEditScope,
+				promotedMatches: observation.stillPromotedMatches,
+				recheckStillQueued: observation.recheckStillQueued,
+				...(incomplete && { owedCoverage: "deferred-servers" as const }),
+				finishSnapshot: observation.replaceRunnerRows && !incomplete,
+			},
+		);
+	};
 	const runnerFindingsStart = Date.now();
 	const runnerDrainSignal = deps.signal;
 	const deliverySessionId = sessionId ?? runtime.telemetrySessionId;
@@ -1829,17 +1981,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	/** #3248: bounded per-turn on this lane's own row, never per finding. */
 	let runnerFindingsDispositionSuppressed = 0;
 	const runnerFindingsDeliveredIds: string[] = [];
+	/** #6105 F3: one skip line per runner per turn, never per file. */
+	const skipNoticedRunners = new Set<string>();
 	for (const pending of pendingRunnerFindings) {
 		const result = pending.result;
 		if (!result) continue;
-		recordRunner(
-			pending.filePath,
-			pending.runnerId,
-			result.status,
-			result.diagnostics.length,
-			Date.now() - pending.markedAtMs,
-			pending.writeIndex,
-		);
 		// #3796: a runner whose findings fail its check reports `failed` with
 		// `blocking_diagnostics`; that goes through the freshness gate and
 		// delivery like a success. Any other failed result (a fault kind, or
@@ -1861,6 +2007,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						...pending,
 						result: { ...result, diagnostics: [] },
 						carriedFromTurnKey: deliveryTurnKey,
+						deliveryReplay: true,
 					}),
 			});
 			// #4617 population B: the note names no file, so no file stamp can
@@ -1887,13 +2034,86 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			dropStaleRunnerFindings(pending);
 			runnerFindingsDropped += 1;
 		}
+		// One shared derivation of what this settle observes; the gate
+		// retire below and the widget fold both consume it.
+		const observation = settledRunnerObservation(
+			pending,
+			verdict,
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+		);
 		// #4484 r2: a settled run of a recorded blocker's own runner that no
 		// longer observes it retires it, before the replay below reads the map.
 		runnerBlockersRetired += retireSettledRunnerBlockers(
 			runtime,
 			pending,
 			verdict,
+			observation,
 		);
+		// The cause a settled skip states, in the coverage notice's vocabulary
+		// (#6105 F3 below): a stated skip reason, else the primary's
+		// unavailability cause, else the inconclusive touch reason.
+		const skipCause =
+			result.status === "skipped" ? skippedCause(result) : undefined;
+		// D4r7x/r6-F9: stamp the runner only for a live edited file, and
+		// never for a replay (it already folded at its first drain).
+		if (
+			pending.deliveryReplay !== true &&
+			verdict.editedFileFreshness === "live"
+		)
+			recordRunner(
+				pending.filePath,
+				pending.runnerId,
+				result.status,
+				result.diagnostics.length,
+				Date.now() - pending.markedAtMs,
+				pending.writeIndex,
+			);
+		// #6146: the settled outcome also folds into the file's widget
+		// record, whose deferred unchecked reason only a later write
+		// retired before this.
+		recordSettledWidgetOutcome(pending, verdict, observation);
+		// #6105 F3: a deferred runner that settled skipped used to say nothing
+		// at turn end: the edit read "⏳ Pending runners (reported at turn end):
+		// <id>" and then silence. No false clean and no blocker lifted, but the
+		// agent never learned the run reached no verdict, let alone why. Name the
+		// runner and the cause its result already states, once per runner per
+		// turn. The cause vocabulary is the one the coverage notice already reads:
+		// the runner's stated skip reason, else the primary's unavailability
+		// cause (the server-never-started skip states none of the former), else
+		// the inconclusive touch reason (a wait-budget timeout states none of the
+		// two). A skip that states none still renders, naming the runner. The
+		// branch sits after the retire above because a skipped result reaches no
+		// verdict: its findings half is empty and the live check below continues.
+		if (
+			result.status === "skipped" &&
+			!skipNoticedRunners.has(pending.runnerId)
+		) {
+			skipNoticedRunners.add(pending.runnerId);
+			const skipNote = `⏭️ Deferred runner ${pending.runnerId} skipped${skipCause ? `: ${skipCause}` : ""}`;
+			// #3813: the drain above removed this settled entry for good. If the
+			// cap cuts the note, hand it back for the next turn end. #4617: the
+			// requeue names the turn that held it, so a later turn stamps the
+			// re-rendered note carried rather than current.
+			deliveryHolds.push({
+				part: skipNote,
+				onHeld: () =>
+					requeueRunnerFindings({
+						...pending,
+						result,
+						carriedFromTurnKey: deliveryTurnKey,
+						deliveryReplay: true,
+					}),
+			});
+			// The note names no file, so no file stamp can vouch for it (#4617
+			// population B), same as the failure note above.
+			const carriedSkip =
+				pending.carriedFromTurnKey !== undefined &&
+				pending.carriedFromTurnKey < deliveryTurnKey;
+			if (carriedSkip) markCarriedPart(skipNote);
+			else markFilelessPart(skipNote);
+			// @delivery-surface: runtime-turn:late-runner-findings
+			advisoryParts.push(skipNote);
+		}
 		if (verdict.live === 0) continue;
 		const displayPath = toRunnerDisplayPath(cwd, pending.filePath);
 		const runnerKept = verdict.kept;
@@ -1923,7 +2143,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		const advisoryKept = runnerKept.flatMap((finding) =>
 			finding.semantic === "blocking" ? [] : [finding],
 		);
-		if (advisoryKept.length === 0) continue;
+		if (!hasEntries(advisoryKept)) continue;
 		const lines = advisoryKept.map(
 			(finding) =>
 				`  ${displayPath}:${finding.line ?? 1}:${finding.column ?? 1} [${finding.rule ?? finding.id}] ${finding.message}`,
@@ -1950,6 +2170,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				requeueRunnerFindings({
 					...pending,
 					result: findingsResult(advisoryKept, findingsOnly),
+					deliveryReplay: true,
 				}),
 		});
 		// @delivery-surface: runtime-turn:late-runner-findings
@@ -1982,15 +2203,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	});
 
 	// #5020: a row of a record that names a file since deleted has nothing left
-	// to fix and no dispatch will re-take it. The commit gate's latch is a memo
-	// of the map, so a retire re-derives it (the persisted record is rewritten
-	// by the composer below from the survivors, as for every other retire).
-	// Only this turn session's records: the composer persists this session's
-	// survivors into this cwd, so another session's row is its own turn end's
-	// to retire, against its own cwd (#4921; PR #5033 round 3 F1).
-	if (runtime.retireForeignRowsOfMissingFiles({ sessionId }).length > 0) {
-		runtime.updateGitGuardStatus(false, "");
-	}
+	// to fix and no dispatch will re-take it. The gate reads the store, and the
+	// persisted record is rewritten by the composer below from the survivors,
+	// as for every other retire. Only this turn session's records: the composer
+	// persists this session's survivors into this cwd, so another session's row
+	// is its own turn end's to retire, against its own cwd (#4921; PR #5033
+	// round 3 F1).
+	runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId });
 
 	// #1641: past-EOF gate. Runs BEFORE the dependency-drift sweep below — a
 	// cheap statSync per cited file is worth paying first so the pricier
@@ -2030,10 +2249,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const retirePastEofOnDelivery =
 		(bPath: string, deadLines: readonly number[], displayPath: string) =>
 		(): void => {
-			if (!runtime.retireDemotedPastEofBlocker(bPath, deadLines)) return;
-			// The retire left the commit-gate latch counting a record that is
-			// gone, as `retireInlineBlockerAndResyncGuard` does for a clean verdict.
-			runtime.updateGitGuardStatus(false, "");
+			if (!runtime.blockers.retireDemotedPastEofBlocker(bPath, deadLines))
+				return;
 			demotedFindingsRetired += 1;
 			// Bounded by the ledger's own per-kind/subject tally, and the subject
 			// keeps the discriminating identity (which store, which file).
@@ -2050,7 +2267,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			reason: "dependency-drift" | "self-drift",
 		) =>
 		(): void => {
-			const deliveryCount = runtime.incrementInlineBlockerStaleDelivery(bPath);
+			const deliveryCount =
+				runtime.blockers.incrementInlineBlockerStaleDelivery(bPath);
 			// The gate's rule, asked about the delivery just counted.
 			if (
 				admitBlockerReplay({
@@ -2060,8 +2278,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				}).shown !== "retire-note"
 			)
 				return;
-			if (!runtime.retireDemotedDriftBlocker(bPath, reason)) return;
-			runtime.updateGitGuardStatus(false, "");
+			if (!runtime.blockers.retireDemotedDriftBlocker(bPath, reason)) return;
 			demotedFindingsRetired += 1;
 			incrementDegradationCount({
 				kind: "demoted-finding-retired",
@@ -2110,11 +2327,64 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		},
 	});
 
+	// CR J3: reconcile late primaries AFTER the sweep, BEFORE the snapshot
+	// (before the sweep the sweep demotes them stale; after the snapshot
+	// they miss the replay and the persisted record). AbsorbSignal aliased
+	// so this bounded() keys apart from the scanner read's registered site.
+	const latePrimaryAbsorb = absorbLatePrimaryBlockers(runtime, cwd, sessionId);
+	const absorbSignal = deps.signal;
+	await bounded(latePrimaryAbsorb, {
+		ms: HOOK_WALL_BUDGET_MS.turn_end,
+		signal: absorbSignal,
+		hook: "turn_end",
+		label: "late-primary-absorb",
+	});
+
+	/**
+	 * The one renderer of a live (not demoted) blocker replay part: the
+	 * snapshot loop below, and the late-primary drain when it changes a
+	 * file's record after that snapshot (#6094 r13 E8).
+	 */
+	const pushLiveReplayPart = (
+		bPath: string,
+		displayPath: string,
+		policy: ReturnType<typeof applyInlineBlockerPolicy> & { body: string },
+	): void => {
+		// #5784: the gate's sentence for blockers carried without a verdict,
+		// indented so `clients/git-guard.ts` parses it as section body. Built
+		// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
+		// marked is out of the block, so it is out of the note too.
+		const note = unconfirmedBlockerNote(policy.keptDiagnostics, displayPath, {
+			on: "its latest write",
+			host,
+		});
+		const replayPart = `Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
+		// @delivery-surface: runtime-turn:unresolved-inline-blocker
+		blockerParts.push(replayPart);
+		// #4617: the replay is about this file, which a no-write turn did not
+		// edit; a late runner's blocking survivor is pending, not resolved.
+		citePart(replayPart, [bPath]);
+		// #5532: a blocker the model has had in full 3 times renders as one
+		// pointer line. The part stays in `blockerParts` as pushed: it is the
+		// commit gate's blocker text and the key of the stamp's citations. Only
+		// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
+		replayedBlockers.set(replayPart, { filePath: bPath, displayPath });
+		if (
+			admitBlockerReplay({
+				surface: "turn-end-replay",
+				fullDeliveries: runtime.blockers.peekBlockerFullDeliveryCount(bPath),
+			}).shown === "collapse"
+		)
+			cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
+	};
+
 	// Re-surface inline blockers from this turn that the agent didn't fix.
 	// These were shown inline during write/edit but the agent moved on without resolving them.
 	// #4921: only this turn session's: a concurrent in-process session shares
 	// the coordinator's map, and its blockers are its own turn end's to say.
-	const unresolvedBlockers = runtime.getInlineBlockersSnapshot({ sessionId });
+	const unresolvedBlockers = runtime.blockers.getInlineBlockersSnapshot({
+		sessionId,
+	});
 	/** #3246: one bounded record per TURN for the policy pass, never per finding. */
 	const inlinePolicyEntries: InlineBlockerPolicyTallyEntry[] = [];
 	/**
@@ -2154,7 +2424,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const degraded = degradeDemotedFindingBody(policy.body, { deadLines });
 			// #3813: asked, not retired. The retire runs once the cap has let
 			// this part through (the hold below); a cut part leaves it pending.
-			const retires = runtime.wouldRetireDemotedPastEofBlocker(
+			const retires = runtime.blockers.wouldRetireDemotedPastEofBlocker(
 				bPath,
 				deadLines,
 			);
@@ -2163,7 +2433,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			if (retires) {
 				retirementNote = formatRetirementNote(deadLines);
 			} else if (driftAxis !== undefined) {
-				retirementNote = driftCapNote(runtime, bPath, driftAxis);
+				retirementNote = driftCapNote(runtime.blockers, bPath, driftAxis);
 			}
 			const advisoryPart =
 				`${STALE_LINE_MARKER} ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${degraded.body}` +
@@ -2206,46 +2476,17 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				policySuppressedPaths.push(bPath);
 				continue;
 			}
-			// #5784: the gate's sentence for blockers carried without a verdict,
-			// indented so `clients/git-guard.ts` parses it as section body. Built
-			// from the rows the policy kept (#5788 round 3 R3-3): a row the agent
-			// marked is out of the block, so it is out of the note too.
-			const note = unconfirmedBlockerNote(policy.keptDiagnostics, displayPath, {
-				on: "its latest write",
-				host,
-			});
-			const replayPart = `Unresolved from this turn — ${displayPath}${suppressedByDispositionNote(policy.suppressed)}:\n${policy.body}${note === undefined ? "" : `\n  ${note}`}`;
-			// @delivery-surface: runtime-turn:unresolved-inline-blocker
-			blockerParts.push(replayPart);
-			// #4617: the replay is about this file, which a no-write turn did not
-			// edit; a late runner's blocking survivor is pending, not resolved.
-			citePart(replayPart, [bPath]);
-			// #5532: a blocker the model has had in full 3 times renders as one
-			// pointer line. The part stays in `blockerParts` as pushed: it is the
-			// commit gate's blocker text and the key of the stamp's citations. Only
-			// a pi delivery counts (`blockerDeliveries`), so an MCP count stays 0.
-			replayedBlockers.set(replayPart, { filePath: bPath, displayPath });
-			if (
-				admitBlockerReplay({
-					surface: "turn-end-replay",
-					fullDeliveries: runtime.peekBlockerFullDeliveryCount(bPath),
-				}).shown === "collapse"
-			)
-				cappedBlockerText.set(replayPart, cappedBlockerLine(displayPath));
+			pushLiveReplayPart(bPath, displayPath, { ...policy, body: policy.body });
 		}
 	}
 	// #3248: the post-policy survivor set per file is FINAL here. The commit
-	// gate reads a latch (`gitGuardHasBlockers`) before it ever reads the
-	// persisted record, and the policy wrote neither — so a file whose every
-	// blocker was just suppressed kept blocking `git commit` while the banner
-	// above said nothing about it. Recompute the latch from this set; the
-	// persisted record is rewritten or cleared further down by the writer that
-	// already owns it (`:4287` / `:4379`), from the same survivor set, and that
-	// clear is gated on the latch recomputed here.
+	// gate counts a record only while the policy has not suppressed it whole,
+	// so a file whose every blocker was just suppressed must carry that verdict
+	// before the gate next asks. The persisted record is rewritten or cleared
+	// further down by the writer that already owns it, from the same survivor
+	// set, and that clear reads the gate's view as it stands after this.
 	const guardLatchBefore = runtime.gitGuardHasBlockers;
-	resyncGitGuardAfterInlinePolicy({
-		runtime,
-		suppressedFilePaths: policySuppressedPaths,
+	runtime.blockers.applyInlineBlockerPolicyVerdicts(policySuppressedPaths, {
 		sessionId,
 	});
 	if (inlinePolicyEntries.length > 0) {
@@ -4475,7 +4716,30 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// --- Test runner: fire once per turn after all edits are done ---
 	// Runs for each unique test target across modified files; results remain in
 	// the pull-diagnostics cache and are delivered after the agent settles.
-	if (!getFlag("no-tests") && files.length > 0) {
+	//
+	// #6208 (maintainer decision 2026-12-15): a secondary (subagent) session
+	// runs none. The project keeps one test-run record, and a secondary's batch
+	// raced the primary's on it: both could allocate the same next generation.
+	// One selection row per primary turn says why its edits ran nothing.
+	const turnEndTests = !getFlag("no-tests") && files.length > 0;
+	if (turnEndTests && isSecondarySession) {
+		emitBounded(
+			"turn_end_test_selection",
+			`${cwd}:secondary:${sessionId ?? runtime.telemetrySessionId}`,
+			{
+				filePath: cwd,
+				durationMs: 0,
+				metadata: {
+					sessionId: sessionId ?? runtime.telemetrySessionId,
+					skipped: "secondary-session",
+					candidates: files.length,
+					selected: 0,
+				},
+			},
+			{ capPerTurn: { limit: 1, turnIndex: runtime.turnIndex } },
+		);
+	}
+	if (turnEndTests && !isSecondarySession) {
 		const seen = new Set<string>();
 		type TurnEndTestTarget = NonNullable<
 			ReturnType<TestRunnerClient["getTestRunTarget"]>
@@ -4550,114 +4814,39 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// stamps its own entries with below (`firedSessionId`), so this is a
 		// single comparison against one source of truth.
 		const turnSessionId = sessionId ?? runtime.telemetrySessionId;
-		const isThisSession = (entry: DeferredTestTarget): boolean =>
-			entry.sessionId === turnSessionId;
-		const entryPathKey = (entry: DeferredTestTarget): string =>
-			normalizeMapKey(path.resolve(cwd, entry.testFile));
 		/**
-		 * #2522 review round 3, F1: the retirement, carried forward.
+		 * #2522 review round 3, F1: the retirement, carried forward, and the rest
+		 * of what this turn settles about the persisted deferral lists. Round 2
+		 * announced a retirement and dropped it, so the candidate loop below
+		 * re-resolved the same file through `related`/`self` in the SAME turn and
+		 * ran it with a fresh attempt count. The retired set is persisted instead.
 		 *
-		 * Round 2 announced the retirement and dropped it on the floor, so the
-		 * candidate loop below re-resolved the very same file through
-		 * `related`/`self` in the SAME turn and ran it anyway with a fresh
-		 * (undefined) attempt count. Steady state was a 3-turn cycle that spawned
-		 * and cut the slow suite on every turn. The retired set is persisted on
-		 * the record instead.
+		 * Round 4, I1: this is a SELECTION filter and nothing more. A turn taken by
+		 * the other entry point into the same project (`clients/mcp/session.ts`
+		 * passes no `sessionId` and falls back to `telemetrySessionId`, while
+		 * `index.ts` passes pi's stable id) must not erase the other route's rows.
+		 * Which rows survive a write is the record owner's rule
+		 * (`commitTestRunRecord`, `clients/test-run-record.ts`, #6208); every
+		 * write below hands it this turn's settlement.
 		 *
-		 * Round 4, I1: this is a SELECTION filter and nothing more. Round 3 also
-		 * wrote the filtered list straight back, so a turn taken by the other
-		 * entry point into the same project — `clients/mcp/session.ts` passes no
-		 * `sessionId` and falls back to `telemetrySessionId`, while `index.ts`
-		 * passes pi's stable id — erased the entries belonging to the other
-		 * route. Both lists survive every write now; see `writeTestFindings`.
+		 * `resolvedDeferralKeys`: own rows this turn dispatched into `targets`,
+		 * retired at the cap, or dropped as unrunnable. `heldDeferred` (#2522 R4
+		 * I5): own rows that did not fit under `TEST_RUNNER_MAX_TARGETS`; they were
+		 * not run, so they keep their attempt count and stay on the list.
 		 */
-		const retiredCarry: DeferredTestTarget[] = (
-			priorTestCache?.retiredTargets ?? []
-		).filter(isThisSession);
-		const retiredKeys = new Set(retiredCarry.map(entryPathKey));
-		/**
-		 * Deferral entries of THIS session that this turn has settled: dispatched
-		 * into `targets`, retired at the cap, or dropped as unrunnable. Only
-		 * these may leave the persisted list, and only when this turn's own write
-		 * is not re-asserting them (a cut target comes straight back with
-		 * `attempts + 1`).
-		 */
-		const resolvedDeferralKeys = new Set<string>();
-		/**
-		 * #2522 review round 4, I5: entries this turn could not fit under
-		 * `TEST_RUNNER_MAX_TARGETS`. They were not run, so they keep their attempt
-		 * count and stay on the list — round 3 folded the over-cap case in with
-		 * "no longer resolves" and dropped them outright, so a carry larger than
-		 * the cap lost its tail every turn under a dbg line that said the files
-		 * were gone.
-		 */
-		const heldDeferred: DeferredTestTarget[] = [];
-		/**
-		 * The ONE writer of `test-runner-findings` in this block, so the rules
-		 * about what survives a write are stated once instead of at six call sites
-		 * that a seventh would silently not join (#2522 review round 3, F1; same
-		 * net-count rule as `retireTestFindings` in `runtime-context.ts`).
-		 *
-		 * Three rules, all of them round-4 invariants:
-		 *  - I1: the LIVE record is re-read here and merged into, never replaced.
-		 *    A row belonging to another session is untouchable — this turn may
-		 *    ignore it, never delete it.
-		 *  - I2: every write merges. A batch that publishes clean, a batch that
-		 *    publishes failures and a superseded batch all go through this, so
-		 *    none of them can overwrite a concurrent batch's cut set. Removal is
-		 *    narrow by construction: an entry leaves only if it is this session's,
-		 *    this turn settled it, and this write is not re-asserting it.
-		 *  - the persisted lists are bounded (`TEST_RUNNER_MAX_PERSISTED_TARGETS`)
-		 *    with this session's rows ordered LAST, so the bound sheds foreign
-		 *    rows first and can never evict what this turn just recorded.
-		 */
-		const boundPersisted = (
-			entries: DeferredTestTarget[],
-			label: string,
-		): DeferredTestTarget[] => {
-			const cappedTargets = boundDeferredTargets(
-				entries,
-				TEST_RUNNER_MAX_PERSISTED_TARGETS,
-				isThisSession,
-			);
-			if (cappedTargets.length !== entries.length) {
-				dbg(
-					`turn_end: ${label} test target list held ${entries.length} entries, bounded to the newest ${TEST_RUNNER_MAX_PERSISTED_TARGETS} (oldest foreign-session rows dropped)`,
-				);
-			}
-			return cappedTargets;
-		};
-		const writeTestFindings = (
-			record: TestRunnerFindingsCache,
-			ownDeferred: readonly DeferredTestTarget[],
-		): void => {
-			const live = cacheManager.readCache<TestRunnerFindingsCache>(
-				"test-runner-findings",
-				cwd,
-			)?.data;
-			const own = mergeDeferredTargets(heldDeferred, ownDeferred);
-			const ownKeys = new Set(own.map(entryPathKey));
-			const merged = mergeDeferredTargets(
-				live?.deferredTargets ?? [],
-				own,
-			).filter((entry) => {
-				if (!isThisSession(entry)) return true;
-				const key = entryPathKey(entry);
-				return !resolvedDeferralKeys.has(key) || ownKeys.has(key);
-			});
-			cacheManager.writeCache(
-				"test-runner-findings",
-				{
-					...record,
-					deferredTargets: boundPersisted(merged, "deferred"),
-					retiredTargets: boundPersisted(
-						mergeDeferredTargets(live?.retiredTargets ?? [], retiredCarry),
-						"retired",
-					),
-				},
-				cwd,
-			);
-		};
+		const turnDeferrals = beginTurnDeferrals({
+			cwd,
+			sessionId: turnSessionId,
+			prior: priorTestCache,
+			dbg,
+		});
+		const {
+			isOwn: isThisSession,
+			retired: retiredCarry,
+			resolvedKeys: resolvedDeferralKeys,
+			held: heldDeferred,
+		} = turnDeferrals;
+		const retiredKeys = new Set(retiredCarry.map(turnDeferrals.keyOf));
 		let deadDeferred = 0;
 		let heldOverCap = 0;
 		let foreignDeferred = 0;
@@ -4667,7 +4856,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const testFile = path.resolve(cwd, carried.testFile);
 			const carriedKey = normalizeMapKey(testFile);
 			// I1: another session still owes this run. Skip it, leave it on the
-			// record — `writeTestFindings` never removes a row this turn does not
+			// record — the record owner never removes a row this turn does not
 			// own.
 			if (!isThisSession(carried)) {
 				foreignDeferred++;
@@ -4955,16 +5144,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				generation: testRunGeneration,
 				files: provenanceFiles,
 			});
-			writeTestFindings(
-				{
-					...(priorTestCache ?? { content: "" }),
-					testRunGeneration,
-				},
-				// Consumed above into `targets` (or retired, or dropped). Anything
-				// this turn HELD is re-asserted by the writer itself; the batch's own
-				// outcome adds the NEW cut set below.
-				[],
-			);
+			// The carried list was consumed above into `targets` (or retired, or
+			// dropped). Anything this turn HELD is re-asserted by the owner; the
+			// batch's own outcome adds the NEW cut set below.
+			commitTestRunRecord(cacheManager, cwd, {
+				kind: "launch",
+				turn: turnDeferrals,
+				generation: testRunGeneration,
+			});
 			runTestTargetsBounded({
 				targets,
 				concurrency: TEST_RUNNER_BATCH_CONCURRENCY,
@@ -5105,15 +5292,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							// with two overlapping batches the targets the older one was
 							// cut on were never deferred, never re-selected, and the suite
 							// they belong to simply never ran again. Hand them over
-							// instead. Round 4, I2: the merge is `writeTestFindings`'s own
-							// rule now, not a second copy of it here — every branch below
-							// merges the same way, so a NEWER batch publishing after this
-							// one no longer flattens what this hand-over just recorded.
+							// instead. Round 4, I2: the merge is the record owner's rule,
+							// not a second copy of it here — every branch below merges the
+							// same way, so a NEWER batch publishing after this one no
+							// longer flattens what this hand-over just recorded.
 							if (deferredTargets.length > 0) {
-								writeTestFindings(
-									{ ...(current ?? { content: "" }) },
-									deferredTargets,
-								);
+								commitTestRunRecord(cacheManager, cwd, {
+									kind: "hand-over",
+									turn: turnDeferrals,
+									cut: deferredTargets,
+								});
 								dbg(
 									`turn_end: ${label}carried ${deferredTargets.length} cut target(s) into the newer generation's deferral set`,
 								);
@@ -5276,8 +5464,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// "fix before continuing", since the agent introduced
 						// nothing here to fix.
 						const runnerErrorOnly = !hasRealFailure;
-						writeTestFindings(
-							{
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish",
+							turn: turnDeferrals,
+							cut: deferredTargets,
+							fields: {
 								content,
 								stale,
 								results: resultValues,
@@ -5289,8 +5480,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								superseded,
 								runnerErrorOnly,
 							},
-							deferredTargets,
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5397,8 +5587,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// exactly as it was, because nothing here proves anything
 						// passed that was not already proven.
 						if (supersededByNewerGeneration("deferred ")) return;
-						writeTestFindings(
-							{
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish",
+							turn: turnDeferrals,
+							cut: deferredTargets,
+							fields: {
 								content: deferralNote,
 								stale,
 								results: resultValues,
@@ -5413,8 +5606,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								// error. See `TestRunnerFindingsCache.runnerErrorOnly`.
 								runnerErrorOnly: true,
 							},
-							deferredTargets,
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5439,13 +5631,16 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						const completedFiles = resultValues
 							.filter(isCompletedPassResult)
 							.map((value) => value.file);
-						writeTestFindings(
-							{
-								...(priorTestCache ?? { content: "" }),
-								content:
-									completedFiles.length > 0
-										? ""
-										: (priorTestCache?.content ?? ""),
+						// Nothing was cut. This turn's own settled entries drop out;
+						// I2 keeps every row this batch does not own — including a
+						// concurrent older batch's hand-over. With no completed pass
+						// the live content stays (#5257); a delivery that retired it
+						// while the batch ran is not undone (#6208).
+						commitTestRunRecord(cacheManager, cwd, {
+							kind: "publish-clean",
+							turn: turnDeferrals,
+							fields: {
+								content: completedFiles.length > 0 ? "" : undefined,
 								stale: false,
 								results: resultValues,
 								testRunGeneration,
@@ -5454,11 +5649,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 								provenance: publishedAgainst,
 								superseded,
 							},
-							// Nothing was cut. This turn's own settled entries drop out;
-							// I2 keeps every row this batch does not own — including a
-							// concurrent older batch's hand-over.
-							[],
-						);
+						});
 						try {
 							deps.onTestRunnerComplete?.({
 								cwd,
@@ -5502,12 +5693,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			// Nothing fired, so no batch outcome will write the list back, but this
 			// turn still settled part of it (targets retired at the cap, or dropped
 			// because their file is gone). Persist that here rather than re-reading
-			// a set of dead paths on every future turn; `writeTestFindings` carries
-			// this turn's retirements alongside, which is what the deferral-cap
-			// branch above depends on when it retires the LAST carried target and
-			// fires nothing. Rows this turn only HELD (over the cap) or does not
-			// own (another session's) are re-asserted by the writer itself.
-			writeTestFindings({ ...(priorTestCache ?? { content: "" }) }, []);
+			// a set of dead paths on every future turn. The owner carries this
+			// turn's retirements alongside, which is what the deferral-cap branch
+			// above depends on when it retires the LAST carried target and fires
+			// nothing. Rows this turn only HELD (over the cap) or does not own
+			// (another session's) are re-asserted by the owner itself.
+			commitTestRunRecord(cacheManager, cwd, {
+				kind: "carry",
+				turn: turnDeferrals,
+			});
 		}
 	}
 
@@ -6096,26 +6290,74 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				lateAuxCapEvicted: drainPendingAuxCapEvictedCount(),
 			})) ?? { drainedPairs: [], lateAuxCapEvicted: 0 });
 	const { drainedPairs, lateAuxCapEvicted } = lateAuxDrain;
+	// CR J9 / ETUrf: the draining turn's session is its deps id, else the
+	// coordinator's telemetry identity (the form `turnSessionId` uses above).
+	const drainSessionId = sessionId ?? runtime.telemetrySessionId;
 	/**
-	 * #4161: a re-arm after the probe's await lands only in this session.
-	 * True when it landed: a dropped one is the stale-write row's, never a
-	 * `rearmed` count (#4168 F2).
+	 * #6206: every write back to the store after the probe's await goes
+	 * through the store's one settle operation, which owns the order (a
+	 * foreign pair back verbatim, then the budget, then the live-entry
+	 * check). #4161: the write lands only in this session; a dropped one is
+	 * the stale-write row's, never a `rearmed` count (#4168 F2). One subject
+	 * for the store (#4168 F3): the row's count carries how many.
 	 */
-	const rearmLateAux = (pair: (typeof drainedPairs)[number]): boolean =>
-		isSecondarySession
-			? (rearmPendingAuxiliaryCoverage(pair), true)
-			: holdScope.guardedWrite(
-					// One subject for the store (#4168 F3): the row's count carries how many.
-					"turn-end:late-aux-rearm",
-					() => {
-						rearmPendingAuxiliaryCoverage(pair);
-						return true;
-					},
-				) === true;
+	const settleLateAux = (
+		pair: (typeof drainedPairs)[number],
+		deliveredBlockerAtMs?: number,
+	): DrainedPairSettlement =>
+		settleDrainedPendingPair(pair, {
+			drainSessionId,
+			deliveredBlockerAtMs,
+			guard: isSecondarySession
+				? undefined
+				: (write) => holdScope.guardedWrite("turn-end:late-aux-rearm", write),
+		});
+	/**
+	 * #6094 r13 (E8, Ez; Et): the drain changed this file's blocker record
+	 * after the replay snapshot. Re-render its replay part from the live
+	 * record through the one renderer, so this turn's message and persisted
+	 * record say what the commit gate reads. A file left with no record
+	 * keeps the R7-T3 prune, and its resolution notice rides this message
+	 * (Ea6W7).
+	 */
+	const refreshLatePrimaryReplay = (filePath: string): void => {
+		let pruned = false;
+		for (let i = blockerParts.length - 1; i >= 0; i -= 1) {
+			const part = blockerParts[i];
+			if (
+				part !== undefined &&
+				replayedBlockers.get(part)?.filePath === filePath
+			) {
+				blockerParts.splice(i, 1);
+				replayedBlockers.delete(part);
+				cappedBlockerText.delete(part);
+				pruned = true;
+			}
+		}
+		const held = runtime.blockers
+			.getInlineBlockersSnapshot({ sessionId })
+			.find((r) => !r.stale && pathsEqual(r.filePath, filePath));
+		const policy = held ? applyInlineBlockerPolicy(held, cwd) : undefined;
+		if (held && policy?.body !== undefined) {
+			pushLiveReplayPart(
+				held.filePath,
+				toRunnerDisplayPath(cwd, held.filePath),
+				{ ...policy, body: policy.body },
+			);
+		} else if (
+			pruned &&
+			!runtime.blockers?.getInlineBlockerDiagnostics(filePath)
+		) {
+			prunedReplayPaths.add(filePath);
+		}
+	};
 	let lateAuxDelivered = 0;
 	let lateAuxStale = 0;
 	let lateAuxMissing = 0;
 	let lateAuxRearmed = 0;
+	// #6206: delivered blockers' pairs kept for their release (the keep and
+	// each later turn end's re-keep); never in `rearmed` or `stuckPairs`.
+	let lateAuxPairsKept = 0;
 	// #3482: informational, like `probeFailed` — the pair still resolves
 	// through rearmed/expired/ceilingExhausted.
 	let lateAuxBacklogPending = 0;
@@ -6131,6 +6373,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	let lateAuxHoldRearmed = 0;
 	let lateAuxHoldExpired = 0;
 	let lateAuxHoldCeiling = 0;
+	// #6206: a delivered part's blocker pair kept once the delivery landed.
+	let lateAuxHoldKept = 0;
+	/** The drain's own buckets for a settled waiting pair. */
+	const countLateAuxSettlement = (settled: DrainedPairSettlement): void => {
+		if (settled === "rearmed") lateAuxRearmed += 1;
+		else if (settled === "kept") lateAuxPairsKept += 1;
+		else if (settled === "expired") lateAuxExpired += 1;
+		else if (settled === "ceiling") lateAuxCeilingExhausted += 1;
+	};
 	// #3102: dropped by the shared finding-policy stack (inline `pi-lens-ignore`
 	// / stored disposition / `.pi-lens.json` rule policy) and, separately, by the
 	// auxiliary profile's OWN native suppression inside `retagAuxiliaryDiagnostics`.
@@ -6161,6 +6412,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					{
 						diags: LSPDiagnostic[];
 						publishedAt?: number;
+						progressActive?: boolean;
 						notifyStallDemoted?: boolean;
 						demotedAt?: number;
 					}
@@ -6180,15 +6432,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// since the pair itself still resolves through rearmed/
 					// ceilingExhausted/expired below.
 					lateAuxProbeFailed += pairs.length;
-					for (const pair of pairs) {
-						if (canRearmPendingAuxiliary(pair)) {
-							if (rearmLateAux(pair)) lateAuxRearmed += 1;
-						} else if (isPendingAuxiliaryPastRearmTtl(pair)) {
-							lateAuxExpired += 1;
-						} else {
-							lateAuxCeilingExhausted += 1;
-						}
-					}
+					// CR ETUrf / EHS3S: the settle restores a foreign primary pair
+					// verbatim even when the probe rejects.
+					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
 					continue;
 				}
 				const displayLateAuxPath = toRunnerDisplayPath(cwd, lateAuxPath);
@@ -6218,10 +6464,29 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					return lateAuxContentValue;
 				};
 				for (const pair of pairs) {
+					// #6094: a primary pair rides this same drain; the role routes
+					// wording, the blocker recording, and the aux-only branches.
+					const isPrimaryPair = pair.role === "primary";
+					// CR J9: another session's primary pair is not this turn's to
+					// consume — restore it verbatim for its producing session's turn end.
+					if (isForeignDrainedPair(pair, drainSessionId)) {
+						// EHS3S: restore verbatim, at any count/TTL — retirement is
+						// the producing session's turn end (or the session reset),
+						// never a bystander's drain.
+						settleLateAux(pair);
+						continue;
+					}
 					const cachedEntry = cached.get(pair.serverId);
 					if (cachedEntry === undefined) {
 						// No live client for this server any more — best-effort probe,
 						// drop the pair silently.
+						lateAuxClientGone += 1;
+						continue;
+					}
+					if (cachedEntry.notifyStallDemoted && isPrimaryPair) {
+						// Notify-stall teardown/re-promotion is auxiliary lifecycle;
+						// a primary whose client was demoted has no live answer to
+						// probe, so the pair drops as clientGone (counted below).
 						lateAuxClientGone += 1;
 						continue;
 					}
@@ -6238,20 +6503,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// #2356: notify-stall teardown is a transient absence while the
 						// breaker cools down, but only for a pair marked before teardown.
 						lateAuxNotifyStallDemoted += 1;
-						const pastTtl = isPendingAuxiliaryPastRearmTtl(pair);
-						const atCeiling = (pair.rearmCount ?? 0) >= MAX_LATE_AUX_REARMS;
-						if (!pastTtl && !atCeiling) {
-							if (rearmLateAux(pair)) {
-								lateAuxRearmed += 1;
-								if (lateAuxStuckPairs.length < 20)
-									lateAuxStuckPairs.push({
-										filePath: pair.filePath,
-										serverId: pair.serverId,
-									});
-							}
-						} else {
-							if (pastTtl) lateAuxExpired += 1;
-							else lateAuxCeilingExhausted += 1;
+						const settled = settleLateAux(pair);
+						countLateAuxSettlement(settled);
+						if (settled === "rearmed") {
+							if (lateAuxStuckPairs.length < 20)
+								lateAuxStuckPairs.push({
+									filePath: pair.filePath,
+									serverId: pair.serverId,
+								});
+						} else if (settled === "expired" || settled === "ceiling") {
 							lateAuxCoverageGapPairs.push({
 								filePath: pair.filePath,
 								serverId: pair.serverId,
@@ -6267,9 +6527,15 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					const backlogPending = !isAuxBacklogPublished(pair);
 					if (backlogPending) lateAuxBacklogPending += 1;
 					if (
-						cachedEntry.publishedAt === undefined ||
-						cachedEntry.publishedAt <= pair.markedAtMs ||
-						backlogPending
+						// #6206: newer than the mark, and than the answer a kept
+						// primary pair already delivered (Ea6Y_).
+						!hasNewerLatePublication(pair, cachedEntry.publishedAt) ||
+						backlogPending ||
+						// CR Jh / r3 / r13 Db3: the one predicate the commit-gate
+						// absorb reads too — active progress, the begin window, or
+						// a publish still in the client's quiet window keeps a
+						// primary pair waiting, never clean.
+						(isPrimaryPair && latePrimaryAnswerUnsettled(pair, cachedEntry))
 					) {
 						// Still scanning (or published nothing yet) — keep waiting
 						// so a scan finishing before the NEXT turn end still
@@ -6278,19 +6544,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						// the delivery gate stats against — while the re-arm TTL is
 						// anchored on `lastRearmedAtMs`, advanced by every successful
 						// empty probe: the scanner is demonstrably alive, just slow.
-						if (canRearmPendingAuxiliary(pair)) {
-							if (rearmLateAux(pair)) {
-								lateAuxRearmed += 1;
-								if (lateAuxStuckPairs.length < 20)
-									lateAuxStuckPairs.push({
-										filePath: pair.filePath,
-										serverId: pair.serverId,
-									});
-							}
-						} else {
-							if (isPendingAuxiliaryPastRearmTtl(pair)) lateAuxExpired += 1;
-							else lateAuxCeilingExhausted += 1;
-						}
+						const settled = settleLateAux(pair);
+						countLateAuxSettlement(settled);
+						if (settled === "rearmed" && lateAuxStuckPairs.length < 20)
+							lateAuxStuckPairs.push({
+								filePath: pair.filePath,
+								serverId: pair.serverId,
+							});
 						continue;
 					}
 					// A demoted auxiliary still answers through this late path. Feed the
@@ -6298,7 +6558,10 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// delivery latency observed by the drain, not the scanner's total scan
 					// latency. Cache priming is
 					// below the freshness gate so a changed file cannot resurrect stale data.
-					if (typeof service.observeLateAuxiliaryAnswer === "function") {
+					if (
+						!isPrimaryPair &&
+						typeof service.observeLateAuxiliaryAnswer === "function"
+					) {
 						await bounded(
 							service.observeLateAuxiliaryAnswer(
 								lateAuxPath,
@@ -6314,6 +6577,24 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 					}
 					if (rawDiags.length === 0) {
+						if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+							// CR R7-T3: the absorb ran before the drain, so a clean settle
+							// that landed in between retires the recorded rows through the
+							// one reconcile the absorb calls, before the pair is consumed.
+							const lateAuxContent = readLateAuxContent();
+							const outcome = reconcileLatePrimaryAnswer(
+								runtime,
+								lateAuxPath,
+								pair.serverId,
+								[],
+								pair.markedAtMs,
+								lateAuxContent !== undefined
+									? Buffer.from(lateAuxContent)
+									: undefined,
+								pair.sessionId ?? drainSessionId,
+							);
+							if (outcome.retired > 0) refreshLatePrimaryReplay(lateAuxPath);
+						}
 						lateAuxCleanConfirmed += 1;
 						continue;
 					}
@@ -6330,18 +6611,33 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						continue;
 					}
 					const lateAuxContent = readLateAuxContent();
-					const converted = convertLspDiagnostics(anchored, lateAuxPath);
+					// CR ETUq4: primary language-server findings use the primary tool
+					// convention (`"lsp"`, the default), matching `coveredSourcesForCheck`;
+					// auxiliaries keep their own `pair.serverId` before retagging.
+					const converted = convertLspDiagnostics(
+						anchored,
+						lateAuxPath,
+						isPrimaryPair ? undefined : { tool: pair.serverId },
+					);
 					// #3046/#3047: the auxiliary's REAL tool id (and its own native
 					// inline suppression — opengrep's `# nosemgrep`, ast-grep's
 					// test-file gate), from the ONE shared derivation every other
 					// surface anchors a mark against. These diagnostics come straight
 					// off the aux client's cache, so nothing upstream applied it.
-					const retained = retagAuxiliaryDiagnostics(
-						converted,
-						anchored,
-						lateAuxContent ?? "",
-						{ cwd, fileRole: detectFileRole(lateAuxPath, lateAuxContent) },
-					);
+					// #6094: a primary's findings carry no auxiliary profile to
+					// retag or natively suppress; they take only the shared
+					// freshness + policy stack below, like any inline answer.
+					const retained = isPrimaryPair
+						? converted
+						: retagAuxiliaryDiagnostics(
+								converted,
+								anchored,
+								lateAuxContent ?? "",
+								{
+									cwd,
+									fileRole: detectFileRole(lateAuxPath, lateAuxContent),
+								},
+							);
 					lateAuxAuxSuppressed += converted.length - retained.length;
 					if (retained.length === 0) {
 						lateAuxAnswered += 1;
@@ -6356,17 +6652,27 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					// one), so a stale-arm replay would double-report old content.
 					// Both drops are COUNTED here and in the latency record below —
 					// never silent (shape 10).
-					const { "late-auxiliary-findings": gate } =
-						gateFindingsByPathFreshness({
-							cwd,
-							sources: {
-								"late-auxiliary-findings": {
-									findings: retained,
-									scannedAt: pair.markedAtMs,
-									citedPath: () => lateAuxPath,
+					const gate = isPrimaryPair
+						? gateFindingsByPathFreshness({
+								cwd,
+								sources: {
+									"late-primary-findings": {
+										findings: retained,
+										scannedAt: pair.markedAtMs,
+										citedPath: () => lateAuxPath,
+									},
 								},
-							},
-						});
+							})["late-primary-findings"]
+						: gateFindingsByPathFreshness({
+								cwd,
+								sources: {
+									"late-auxiliary-findings": {
+										findings: retained,
+										scannedAt: pair.markedAtMs,
+										citedPath: () => lateAuxPath,
+									},
+								},
+							})["late-auxiliary-findings"];
 					lateAuxStale += gate.stale.length;
 					lateAuxMissing +=
 						retained.length - gate.live.length - gate.stale.length;
@@ -6376,13 +6682,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							// with the SAME baseline and carry the ceiling count (#3482:
 							// a refreshed baseline absorbed the edit, so an older queued
 							// scan that published later passed both gates).
-							if (canRearmPendingAuxiliary(pair)) {
-								if (rearmLateAux(pair)) lateAuxRearmed += 1;
-							} else if (isPendingAuxiliaryPastRearmTtl(pair)) {
-								lateAuxExpired += 1;
-							} else {
-								lateAuxCeilingExhausted += 1;
-							}
+							countLateAuxSettlement(settleLateAux(pair));
 						} else {
 							lateAuxAnswered += 1;
 						}
@@ -6418,6 +6718,45 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							content: lateAuxContent,
 						});
 					lateAuxDispositionSuppressed += lateAuxSuppressedHere;
+					/**
+					 * #6206 (Ea6Y_): this answer recorded a blocker, so delivering it
+					 * keeps the pair, watermarked with this publication; a later
+					 * clean publish then has a pair to release the gate with.
+					 */
+					let deliveredBlockerAtMs: number | undefined;
+					if (isPrimaryPair && runtime.isCurrentSession(holdScope.scopeId)) {
+						// #6094 r13 (Ez, E8): the same reconcile the commit gate's
+						// absorb calls — record the blocking survivors and retire the
+						// rows this server no longer reports (a warning-only or fully
+						// suppressed answer retires the error) — then re-render this
+						// file's replay part, which was rendered before this probe, so
+						// this turn's message carries what the gate now holds.
+						const outcome = reconcileLatePrimaryAnswer(
+							runtime,
+							lateAuxPath,
+							pair.serverId,
+							lateAuxKept,
+							pair.markedAtMs,
+							lateAuxContent !== undefined
+								? Buffer.from(lateAuxContent)
+								: undefined,
+							pair.sessionId ?? drainSessionId,
+						);
+						if (outcome.recorded > 0 || outcome.retired > 0)
+							refreshLatePrimaryReplay(lateAuxPath);
+						if (lateAuxKept.some((f) => f.semantic === "blocking"))
+							deliveredBlockerAtMs = cachedEntry.publishedAt;
+					}
+					if (pair.deliveredAnswerAtMs !== undefined) {
+						// #6206 (6249 F1): this pair's answer was delivered already;
+						// a newer publication only settles it (the reconcile above
+						// retires or keeps the rows). Re-sending the advisory on
+						// every republish of the same answer is what base never did.
+						lateAuxAnswered += 1;
+						if (deliveredBlockerAtMs !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
+						continue;
+					}
 					if (lateAuxKept.length === 0) {
 						// Every late finding was suppressed. This is a PUSH surface:
 						// silence after a mark is the mark working, not a clean
@@ -6426,7 +6765,18 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxAnswered += 1;
 						continue;
 					}
-					const lines = lateAuxKept.map(
+					// CR J3: the replay above delivers blocking survivors; a
+					// primary pair's advisory carries only the rest.
+					const advisoryKept = isPrimaryPair
+						? lateAuxKept.filter((f) => f.semantic !== "blocking")
+						: lateAuxKept;
+					if (isPrimaryPair && advisoryKept.length === 0) {
+						lateAuxAnswered += 1;
+						if (deliveredBlockerAtMs !== undefined)
+							countLateAuxSettlement(settleLateAux(pair, deliveredBlockerAtMs));
+						continue;
+					}
+					const lines = advisoryKept.map(
 						(f) =>
 							`  ${displayLateAuxPath}:${f.line}:${f.column} [${f.rule}] ${f.message}`,
 					);
@@ -6438,20 +6788,51 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						lateAuxSuppressedHere > 0
 							? `; suppressed by disposition: ${lateAuxSuppressedHere} finding(s)`
 							: "";
-					const lateAuxPart = `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
-					// @delivery-surface: runtime-turn:late-auxiliary-findings
-					advisoryParts.push(lateAuxPart);
-					// #4617: the part is about this file, which a no-write turn did not edit.
-					citePart(lateAuxPart, [lateAuxPath]);
+					const lateAuxPart = isPrimaryPair
+						? `🕐 Late primary diagnostics (${pair.serverId} answered after its clean verdict${lateAuxSuppressedNote}):\n${lines.join("\n")}`
+						: `🕐 Late auxiliary diagnostics (${pair.serverId} answered after its grace window${lateAuxSuppressedNote}):\n${lines.join("\n")}`;
+					if (isPrimaryPair) {
+						// @delivery-surface: runtime-turn:late-primary-findings
+						advisoryParts.push(lateAuxPart);
+						// #4617: the part is about this file, which a no-write turn did not edit.
+						citePart(lateAuxPart, [lateAuxPath]);
+					} else {
+						// @delivery-surface: runtime-turn:late-auxiliary-findings
+						advisoryParts.push(lateAuxPart);
+						// #4617: the part is about this file, which a no-write turn did not edit.
+						citePart(lateAuxPart, [lateAuxPath]);
+					}
 					// #3813: the drain cleared the pair. A cut part re-arms it under
 					// the pair's own TTL and ceiling, with its baseline unmoved, so
-					// the scanner's findings are probed and re-gated next turn.
+					// the scanner's findings are probed and re-gated next turn. The
+					// hold settles fenced by the session, so it passes no guard.
+					// #6206: a delivered part that carried a blocker's warnings keeps
+					// the pair, as the blocker-only branch above does.
+					const heldBlockerAtMs = deliveredBlockerAtMs;
+					// canHold judges the budget at the cap; onHeld settles at that
+					// same instant, so the two cannot disagree (6249 F3).
+					let holdJudgedAtMs: number | undefined;
 					deliveryHolds.push({
 						part: lateAuxPart,
-						canHold: () => canRearmPendingAuxiliary(pair),
+						canHold: () => {
+							holdJudgedAtMs = Date.now();
+							return canRearmPendingAuxiliary(pair, holdJudgedAtMs);
+						},
+						...(heldBlockerAtMs !== undefined && {
+							onDelivered: () => {
+								const settled = settleDrainedPendingPair(pair, {
+									drainSessionId,
+									deliveredBlockerAtMs: heldBlockerAtMs,
+								});
+								if (settled === "kept") lateAuxHoldKept += 1;
+							},
+						}),
 						onHeld: () => {
-							rearmPendingAuxiliaryCoverage(pair);
-							lateAuxHoldRearmed += 1;
+							const settled = settleDrainedPendingPair(pair, {
+								drainSessionId,
+								nowMs: holdJudgedAtMs,
+							});
+							if (settled === "rearmed") lateAuxHoldRearmed += 1;
 						},
 						onDropped: () => {
 							// The bound the drain's own branches count as expired or
@@ -6516,6 +6897,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				stale: lateAuxStale,
 				missing: lateAuxMissing,
 				rearmed: lateAuxRearmed,
+				kept: lateAuxPairsKept,
 				backlogPending: lateAuxBacklogPending,
 				clientGone: lateAuxClientGone,
 				probeFailed: lateAuxProbeFailed,
@@ -6540,11 +6922,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	// file, how many blockers, and the retiring write; this composer only
 	// formats them. Consumed HERE, once, so a retire is delivered exactly once
 	// (the coordinator clears its list and the line cannot re-serve).
-	const unresolvedKeys = new Set(
-		unresolvedBlockers.map((record) =>
-			normalizeMapKey(path.resolve(record.filePath)),
-		),
-	);
+	const unresolvedKeys = new Set<string>();
+	for (const record of unresolvedBlockers) {
+		const { filePath } = record;
+		if (prunedReplayPaths.has(filePath)) continue;
+		unresolvedKeys.add(normalizeMapKey(path.resolve(filePath)));
+	}
 	// A file this message still lists under `Unresolved` is HELD for the next
 	// turn_end, not dropped: a retire that landed after the snapshot above
 	// (the awaits between it and here) is real, and discarding it leaves the
@@ -6604,7 +6987,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	const {
 		files: resolvedBlockerFileList,
 		dropped: resolvedBlockerFilesDropped,
-	} = runtime.consumeResolvedBlockerFiles(
+	} = runtime.blockers.consumeResolvedBlockerFiles(
 		(entry) => {
 			if (unresolvedKeys.has(normalizeMapKey(path.resolve(entry.filePath))))
 				return true;
@@ -6735,7 +7118,13 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				onFault: (cause) => dbg(`turn_end: delivery hold failed: ${cause}`),
 			});
 			heldSections = outcome.held;
-			if (lateAuxHoldRearmed + lateAuxHoldExpired + lateAuxHoldCeiling > 0) {
+			if (
+				lateAuxHoldRearmed +
+					lateAuxHoldExpired +
+					lateAuxHoldCeiling +
+					lateAuxHoldKept >
+				0
+			) {
 				// One row per turn: the `late_auxiliary_findings` row was logged
 				// before the cap ran, so a hold's re-arm (or loss) is only here.
 				logLatency({
@@ -6746,6 +7135,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					durationMs: 0,
 					metadata: {
 						rearmed: lateAuxHoldRearmed,
+						kept: lateAuxHoldKept,
 						expired: lateAuxHoldExpired,
 						ceilingExhausted: lateAuxHoldCeiling,
 						pendingAfter: pendingAuxiliaryCoverageSize(),

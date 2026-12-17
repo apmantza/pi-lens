@@ -204,16 +204,16 @@ function lineCount(value: string): number {
 	return lines;
 }
 
+/** A rule-file key at the start of a line: the pattern is YAML, not code. */
+const RULE_KEY_AT_LINE_START =
+	/(^|\n)\s*(id|language|rule|rules|kind|pattern|message|severity)\s*:/; // NOSONAR S8786: the pattern argument of the agent's tool call, bounded only by the call payload; quadratic on a long line-break run (#6253)
+
 function looksLikeRuleYamlOrPlainText(pattern: string): boolean {
 	const text = pattern.trim();
 	if (!text) return true;
 
 	const lower = text.toLowerCase();
-	if (
-		/(^|\n)\s*(id|language|rule|rules|kind|pattern|message|severity)\s*:/.test(
-			lower,
-		)
-	) {
+	if (RULE_KEY_AT_LINE_START.test(lower)) {
 		return true;
 	}
 

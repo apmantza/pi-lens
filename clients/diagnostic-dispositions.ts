@@ -114,6 +114,15 @@ export interface DispositionCandidate {
 	 * Absent: the candidate is its own finding.
 	 */
 	finding?: { tool?: string; rule?: string };
+	/**
+	 * The message as the runner reported it, when `message` is a display form
+	 * of it: the widget stores each row on one line (#5967 round 3). The alias
+	 * spellings read this one, because the first line of a multi-line message
+	 * is lost once its line breaks fold into spaces. Anchors need no such
+	 * field: `normalizeMessage` folds whitespace the same way the display does.
+	 * Absent: `message` is the runner's own text.
+	 */
+	rawMessage?: string;
 }
 
 export type Disposition = "false-positive" | "suppress" | "defer" | "flagged";
@@ -344,20 +353,21 @@ function statePath(cwd: string): string {
 	);
 }
 
-// mtime+size-keyed memoization: applyDispositions runs on EVERY per-edit
-// dispatch (hot path), so re-parsing this JSON file on every call is wasted
-// work once a project accumulates any real number of dispositions. Keyed on
-// (path, mtimeMs, ctimeMs, size) rather than just path so an external
-// edit/write is still picked up, and a chmod (which moves ctime and nothing
-// else) is too: a store made unreadable, or repaired, is re-read instead of
-// served from a verdict about its old permissions (#5983); `missing` caches
-// the "no state file yet" case too (very common — most files never get a
-// disposition) until a write actually creates one.
+// Memoized because applyDispositions runs on every per-edit dispatch (hot
+// path), so re-parsing this JSON file on each call is wasted work once a
+// project has any real number of dispositions. Keyed on (path, mtimeMs,
+// ctimeMs, mode, size) so an external write is still picked up, and so is a
+// chmod: a store made unreadable, or repaired, is re-read instead of served
+// from a verdict about its old permissions (#5983). Two chmods can share a
+// ctime tick, so the mode itself is part of the key. `missing` caches the
+// "no state file yet" case too (most files never get a disposition) until a
+// write creates one.
 interface StateCache {
 	path: string;
 	missing: boolean;
 	mtimeMs: number;
 	ctimeMs: number;
+	mode: number;
 	size: number;
 	state: DispositionStateFile;
 	// The fault this entry's empty state stands for, or null. Kept so a hit
@@ -376,7 +386,7 @@ const DISPOSITION_LOCK_RETRY_MS = 10;
 
 let beforeDispositionCommitForTests: (() => void) | null = null;
 let beforeDispositionCacheRefreshForTests: (() => void) | null = null;
-let dispositionStatSync: typeof fs.statSync = fs.statSync;
+let dispositionStatSync: (file: string) => fs.Stats = fs.statSync;
 
 /** Test seam after the caller's cached read and before commit lock acquisition. */
 export function _setBeforeDispositionCommitForTests(
@@ -393,7 +403,7 @@ export function _setBeforeDispositionCacheRefreshForTests(
 }
 
 export function _setDispositionStatForTests(
-	statSync: typeof fs.statSync | null,
+	statSync: typeof dispositionStatSync | null,
 ): void {
 	dispositionStatSync = statSync ?? fs.statSync;
 }
@@ -476,6 +486,7 @@ function readState(cwd: string): DispositionStateFile {
 			missing: true,
 			mtimeMs: -1,
 			ctimeMs: -1,
+			mode: -1,
 			size: -1,
 			state: empty,
 			fault,
@@ -488,6 +499,7 @@ function readState(cwd: string): DispositionStateFile {
 		!stateCache.missing &&
 		stateCache.mtimeMs === stat.mtimeMs &&
 		stateCache.ctimeMs === stat.ctimeMs &&
+		stateCache.mode === stat.mode &&
 		stateCache.size === stat.size
 	) {
 		return servedFromCache(stateCache, p);
@@ -497,8 +509,8 @@ function readState(cwd: string): DispositionStateFile {
 	// have hidden are shown, and the next commit refuses to overwrite it rather
 	// than publish one mark over a store that "was empty". Caching that empty
 	// state against this stat is not a trap: a rewrite changes mtime/size and a
-	// permission repair changes ctime, either of which invalidates it on the
-	// next readState call.
+	// permission repair changes ctime or mode, either of which invalidates it on
+	// the next readState call.
 	let fault: StoreFault | null = null;
 	const state = readDurableStore(p, STATE_SHAPE, (err) => {
 		fault = { kind: err.fault, cause: err.cause };
@@ -508,6 +520,7 @@ function readState(cwd: string): DispositionStateFile {
 		missing: false,
 		mtimeMs: stat.mtimeMs,
 		ctimeMs: stat.ctimeMs,
+		mode: stat.mode,
 		size: stat.size,
 		state,
 		fault,
@@ -548,6 +561,7 @@ function refreshStateCache(p: string, state: DispositionStateFile): void {
 		missing: false,
 		mtimeMs: stat.mtimeMs,
 		ctimeMs: stat.ctimeMs,
+		mode: stat.mode,
 		size: stat.size,
 		state,
 		fault: null,
@@ -765,12 +779,13 @@ export function _resetDeferredForTests(): void {
  * finding keeps the #5367 matching (#5711 review r1 F1). See
  * {@link messageAliases}. */
 function aliasSpellings(candidate: DispositionCandidate): string[] {
+	const message = candidate.rawMessage ?? candidate.message;
 	const spellings: string[] = [];
-	if (messageIsCutWhenDisplayed(candidate.message)) {
-		spellings.push(displayedMessage(candidate.message));
+	if (messageIsCutWhenDisplayed(message)) {
+		spellings.push(displayedMessage(message));
 	}
 	if (candidate.semantic !== "blocking") return spellings;
-	for (const spelling of [candidate.message, ...spellings]) {
+	for (const spelling of [message, ...spellings]) {
 		const bare = messageWithoutRulePrefix(spelling, candidate.rule);
 		if (bare !== undefined) spellings.push(bare);
 	}
@@ -884,15 +899,74 @@ export function applyDispositions<T extends DispositionCandidate>(
 	filePath: string,
 	content: string,
 ): T[] {
-	if (!diagnostics.length) return diagnostics;
+	const matched = matchedDispositions(diagnostics, cwd, filePath, content);
+	return matched.size === 0
+		? diagnostics
+		: diagnostics.filter((d) => !matched.has(d));
+}
+
+/** The mark that drops one candidate in {@link matchedDispositions}: the anchor it
+ * is stored under and what it says, and every stored anchor that drops the
+ * candidate, this one first. Two marks can name one finding (a STOP-form
+ * spelling and its full identity); a reader asking whether a given mark hides
+ * the finding reads `anchors`, since either mark alone would (#5967 r2 F5). */
+export interface DispositionMatch {
+	anchor: string;
+	disposition: "false-positive" | "suppress" | "defer";
+	anchors: string[];
+}
+
+/**
+ * Record that the mark stored under `anchor` drops `key`. Every anchor is
+ * kept; the decision (`anchor`, `disposition`) is the first persisted mark,
+ * or a defer while no persisted mark is known. A defer lives in memory for
+ * one session and is never a row's tag, so it never takes the decision from
+ * a false-positive or a suppress that also names the row: the widget tags the
+ * row from the decision, and an untagged error counts as blocking (PR #6271
+ * thread PRRT_kwDORt8rec7FGIBn).
+ */
+export function addDispositionMatch<K>(
+	matched: Map<K, DispositionMatch>,
+	key: K,
+	anchor: string,
+	disposition: DispositionMatch["disposition"],
+): void {
+	const known = matched.get(key);
+	if (known === undefined) {
+		matched.set(key, { anchor, disposition, anchors: [anchor] });
+		return;
+	}
+	if (!known.anchors.includes(anchor)) known.anchors.push(anchor);
+	if (known.disposition === "defer" && disposition !== "defer") {
+		known.anchor = anchor;
+		known.disposition = disposition;
+	}
+}
+
+/**
+ * The decision {@link applyDispositions} filters by, per candidate: the marks
+ * that drop it ({@link addDispositionMatch}), or no entry for a candidate no
+ * mark drops. A reader that
+ * must say WHICH mark hid a finding (the widget's tag, the mark tool's match
+ * count, #5967) reads it here instead of re-deriving the anchors, so it sees
+ * the same aliases and the same blocker rule the filter applies.
+ */
+export function matchedDispositions<T extends DispositionCandidate>(
+	diagnostics: T[],
+	cwd: string,
+	filePath: string,
+	content: string,
+): Map<T, DispositionMatch> {
+	const matched = new Map<T, DispositionMatch>();
+	if (!diagnostics.length) return matched;
 	const dispositions = readState(cwd).dispositions;
-	if (nothingToApply(dispositions, cwd)) return diagnostics;
+	if (nothingToApply(dispositions, cwd)) return matched;
 	const deferred = deferredAnchorsFor(cwd);
-	// #5367, #5709: a mark spelled from a RENDERED line - see `messageAliases`.
+	// #5367, #5709: a match spelled from a RENDERED line - see `messageAliases`.
 	// Computed once for the batch, because its ambiguity test is over the
 	// batch's live findings, not over one candidate.
 	const aliases = messageAliases(diagnostics);
-	return diagnostics.filter((d) => {
+	for (const d of diagnostics) {
 		const isBlocking = d.semantic === "blocking";
 		// The alias anchors use the same two derivations the primary pair uses,
 		// with the message replaced by an alias spelling. The WEAK anchors are
@@ -901,7 +975,7 @@ export function applyDispositions<T extends DispositionCandidate>(
 		const messages = [d.message, ...(aliases.get(d) ?? [])];
 		for (const message of messages) {
 			// The SAME shared derivation for every spelling: a second spelling of
-			// the anchor build is how a mark and a diagnostic stop converging in
+			// the anchor build is how a match and a diagnostic stop converging in
 			// the first place.
 			const { strict, weak } = anchorsForDiagnostic(
 				cwd,
@@ -909,22 +983,25 @@ export function applyDispositions<T extends DispositionCandidate>(
 				message === d.message ? d : { ...d, message },
 				content,
 			);
-			if (!isBlocking && deferred?.has(weak)) return false;
 			if (dispositions?.[strict]?.disposition === "false-positive") {
-				return false;
+				addDispositionMatch(matched, d, strict, "false-positive");
 			}
 			// Belt-and-braces: the inline `pi-lens-ignore` comment is the real
 			// suppress enforcement (see suppress-writer.ts) and normally already
-			// dropped this finding upstream via applyInlineSuppressions. This is a
-			// harmless second cover for the store-only audit trail case — gated
-			// off blocking findings per F1 above (the inline comment, unaffected
-			// by this gate, remains the real suppress mechanism for those too).
+			// dropped this finding upstream via applyInlineSuppressions. This is
+			// a harmless second cover for the store-only audit trail case -
+			// gated off blocking findings per F1 above (the inline comment,
+			// unaffected by this gate, remains the real suppress mechanism for
+			// those too).
 			if (!isBlocking && dispositions?.[weak]?.disposition === "suppress") {
-				return false;
+				addDispositionMatch(matched, d, weak, "suppress");
+			}
+			if (!isBlocking && deferred?.has(weak)) {
+				addDispositionMatch(matched, d, weak, "defer");
 			}
 		}
-		return true;
-	});
+	}
+	return matched;
 }
 
 /**

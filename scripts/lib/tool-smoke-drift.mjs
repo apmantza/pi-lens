@@ -2,7 +2,7 @@
 // side-effect-free (no fs/child_process/gh) so the parsing/body/decision
 // logic is unit-testable without a live `gh` CLI, mirroring
 // scripts/lib/install-smoke-drift.mjs's own testing pattern for the SAME
-// reason (that file: nightly `install-smoke` host-latest install drift;
+// reason (that file: nightly `strict-install.yml` host-latest install drift;
 // this file: nightly `tool-smoke` job-verdict drift — i.e. "did the Live
 // tool + LSP smoke job go red", not #529/#594's unrelated silentOnClean
 // telemetry, which stays in scripts/lib/drift-issue.mjs/

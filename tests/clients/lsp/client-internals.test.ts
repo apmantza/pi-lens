@@ -1184,7 +1184,7 @@ describe("handleNotifyOpen", () => {
 
 	it("clears diagnostics on open", async () => {
 		const state = createMockState();
-		state.pushDiagnostics.set(TEST_KEY, [
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old",
@@ -1197,7 +1197,7 @@ describe("handleNotifyOpen", () => {
 
 		await handleNotifyOpen(state, TEST_FILE, "const x = 1;", "typescript");
 
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
 	});
 });
 
@@ -1448,7 +1448,7 @@ describe("handleNotifyChange", () => {
 		const state = createMockState();
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.pushDiagnostics.set(TEST_KEY, [
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old push",
@@ -1458,7 +1458,7 @@ describe("handleNotifyChange", () => {
 				},
 			},
 		]);
-		state.documentPullDiagnostics.set(TEST_KEY, [
+		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old pull",
@@ -1471,8 +1471,8 @@ describe("handleNotifyChange", () => {
 
 		await handleNotifyChange(state, TEST_FILE, "const y = 2;");
 
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
 	});
 
 	it("does nothing when client is not alive", async () => {
@@ -1604,8 +1604,8 @@ describe("clientWaitForDiagnostics", () => {
 		vi.useFakeTimers();
 		try {
 			const state = createMockState();
-			state.diagnosticsVersion = 1;
-			state.pushDiagnostics.set(TEST_KEY, [
+			state.evidence.diagnosticsVersion = 1;
+			state.evidence.pushDiagnostics.set(TEST_KEY, [
 				{
 					severity: 1,
 					message: "error",
@@ -1634,8 +1634,8 @@ describe("clientWaitForDiagnostics", () => {
 
 	it("does not accept cached diagnostics at or below minVersion", async () => {
 		const state = createMockState();
-		state.diagnosticsVersion = 1;
-		state.pushDiagnostics.set(TEST_KEY, [
+		state.evidence.diagnosticsVersion = 1;
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "stale error",
@@ -1655,7 +1655,7 @@ describe("clientWaitForDiagnostics", () => {
 
 	it("resolves when diagnostics advance past minVersion", async () => {
 		const state = createMockState();
-		state.diagnosticsVersion = 1;
+		state.evidence.diagnosticsVersion = 1;
 
 		const waitPromise = clientWaitForDiagnostics(state, TEST_FILE, 5000, {
 			minVersion: 1,
@@ -1667,7 +1667,7 @@ describe("clientWaitForDiagnostics", () => {
 			// and a test that hand-rolls the bump would stop modelling a real publish.
 			// #4785 F4: a real publish stores before it emits, and the wait settles
 			// only while an answer is stored.
-			state.pushDiagnostics.set(TEST_KEY, []);
+			state.evidence.pushDiagnostics.set(TEST_KEY, []);
 			bumpDiagnosticsVersion(state, TEST_KEY);
 			state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 		}, 50);
@@ -1688,7 +1688,7 @@ describe("clientWaitForDiagnostics", () => {
 		const siblingKey = normalizeMapKey("/project/other.ts");
 		// This path's cache holds diagnostics from an EARLIER touch, preserved
 		// across the resync.
-		state.pushDiagnostics.set(TEST_KEY, [
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "previous finding",
@@ -1699,12 +1699,12 @@ describe("clientWaitForDiagnostics", () => {
 			},
 		]);
 		bumpDiagnosticsVersion(state, TEST_KEY);
-		const baseline = state.diagnosticsVersion;
+		const baseline = state.evidence.diagnosticsVersion;
 
 		// A publication for the SIBLING advances the client-global counter past the
 		// baseline. Nothing new landed for this file.
 		bumpDiagnosticsVersion(state, siblingKey);
-		expect(state.diagnosticsVersion).toBeGreaterThan(baseline);
+		expect(state.evidence.diagnosticsVersion).toBeGreaterThan(baseline);
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeLessThanOrEqual(
 			baseline,
 		);
@@ -1720,8 +1720,8 @@ describe("clientWaitForDiagnostics", () => {
 
 	it("still resolves immediately when THIS file's own publication is fresh", async () => {
 		const state = createMockState();
-		const baseline = state.diagnosticsVersion;
-		state.pushDiagnostics.set(TEST_KEY, [
+		const baseline = state.evidence.diagnosticsVersion;
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "own fresh finding",
@@ -1748,7 +1748,7 @@ describe("clientWaitForDiagnostics", () => {
 		// Simulate diagnostics arriving after a short delay (stored, then
 		// emitted, as the publish handler does: #4785 F4).
 		setTimeout(() => {
-			state.pushDiagnostics.set(TEST_KEY, []);
+			state.evidence.pushDiagnostics.set(TEST_KEY, []);
 			state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 		}, 50);
 
@@ -1784,7 +1784,7 @@ describe("clientWaitForDiagnostics", () => {
 			// Emit for the right file after a bit longer (stored first, as the
 			// publish handler does: #4785 F4).
 			setTimeout(() => {
-				state.pushDiagnostics.set(TEST_KEY, []);
+				state.evidence.pushDiagnostics.set(TEST_KEY, []);
 				state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 			}, 100);
 
@@ -1870,7 +1870,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		}, 20);
 
 		await wait;
-		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([]);
 	});
 
 	it("holds classic TypeScript's first publication until the settled push", async () => {
@@ -1886,7 +1886,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		vi.advanceTimersByTime(DEBOUNCE_WAIT_MS);
 		vi.useRealTimers();
 
-		expect(state.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"classic result",
 		);
 	});
@@ -1907,7 +1907,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		}
 
 		await wait;
-		expect(state.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"real error",
 		);
 	});
@@ -1926,7 +1926,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		await wait;
 
 		expect(Date.now() - startedAt).toBeLessThan(300);
-		expect(state.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"single result",
 		);
 	});
@@ -1945,15 +1945,15 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 			uri: pathToFileURL(TEST_FILE).href,
 			diagnostics: [diagnostic("stale pre-resync error", "2345")],
 		});
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 
 		clearDiagnosticsForPath(state, TEST_KEY);
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(false);
 
 		// Wait past the quiet window: the canceled timer must not fire and
 		// resurrect the pre-resync diagnostics.
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
 	});
 
 	it("drops a late push whose version lags the current document version, without poisoning the cache", async () => {
@@ -1984,8 +1984,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		// pushDiagnostics directly and don't consult isVersionStale (that check
 		// only gates clientWaitForDiagnostics), so a cached stale push would be
 		// served as current until the next fresh push overwrites it.
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticDocVersions.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticDocVersions.has(TEST_KEY)).toBe(false);
 	});
 
 	it("caches a push whose version matches the current document version (no false-positive drops)", async () => {
@@ -2009,10 +2009,10 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
-		const cached = state.pushDiagnostics.get(TEST_KEY);
+		const cached = state.evidence.pushDiagnostics.get(TEST_KEY);
 		expect(cached).toBeDefined();
 		expect(cached?.[0]?.message).toBe("current diagnostic");
-		expect(state.diagnosticDocVersions.get(TEST_KEY)).toBe(2);
+		expect(state.evidence.diagnosticDocVersions.get(TEST_KEY)).toBe(2);
 	});
 
 	it("still caches a push when the document version is unknown (version-less servers unaffected)", async () => {
@@ -2036,7 +2036,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
-		const cached = state.pushDiagnostics.get(TEST_KEY);
+		const cached = state.evidence.pushDiagnostics.get(TEST_KEY);
 		expect(cached).toBeDefined();
 		expect(cached?.[0]?.message).toBe("version-less diagnostic");
 	});
@@ -2074,7 +2074,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		});
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
-		expect(state.diagnosticBindings.get(TEST_KEY)).toEqual({
+		expect(state.evidence.diagnosticBindings.get(TEST_KEY)).toEqual({
 			version: 2,
 			contentHash: hashDiagnosticContent(content),
 		});
@@ -2107,8 +2107,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
 		// No diagnostics cached AND no binding recorded for the superseded push.
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 
 	it("records NO contentHash when the server omits version — version-less binding stays unknown (T3)", async () => {
@@ -2136,8 +2136,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		});
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(true);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 
 	it("binds version but no contentHash when the sent fingerprint is for a different version (I3 fallback → unknown)", async () => {
@@ -2166,7 +2166,7 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		});
 		await new Promise((resolve) => setTimeout(resolve, DEBOUNCE_WAIT_MS));
 
-		const binding = state.diagnosticBindings.get(TEST_KEY);
+		const binding = state.evidence.diagnosticBindings.get(TEST_KEY);
 		expect(binding?.version).toBe(2);
 		expect(binding?.contentHash).toBeUndefined();
 	});
@@ -2220,8 +2220,8 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 
 		// v4 < current v5 → superseded → dropped: no stale diagnostics cached and,
 		// critically, NO binding of resync #1's diagnostics to resync #2's content.
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 
 	// #1639: `logSequence` — the PUSH-path producer of
@@ -2535,8 +2535,8 @@ describe("logTypeScriptPullSettle — pull-settle record shape (#1639)", () => {
 		// basis unchanged. Pre-populate that basis directly (rather than via a
 		// real prior pull) so this settle is the first thing to ever touch
 		// `diagnosticsVersionsByPath` for this path: nothing is tracked yet.
-		state.pullResultIds.set(TEST_KEY, "r1");
-		state.documentPullDiagnostics.set(TEST_KEY, []);
+		state.evidence.pullResultIds.set(TEST_KEY, "r1");
+		state.evidence.documentPullDiagnostics.set(TEST_KEY, []);
 		state.connection.sendRequest = vi
 			.fn()
 			.mockResolvedValue({ kind: "unchanged" });
@@ -2621,10 +2621,10 @@ describe("pull-diagnostics content binding (#1104)", () => {
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 1000, { pullOnly: true });
 
-		expect(state.diagnosticBindings.get(TEST_KEY)).toEqual({
+		expect(state.evidence.diagnosticBindings.get(TEST_KEY)).toEqual({
 			contentHash: hashDiagnosticContent(content),
 		});
-		expect(state.pullResultIds.get(TEST_KEY)).toBe("r1");
+		expect(state.evidence.pullResultIds.get(TEST_KEY)).toBe("r1");
 	});
 
 	it("an 'unchanged' report (same resultId) inherits the prior diagnostics AND binding instead of reading as clean", async () => {
@@ -2651,7 +2651,7 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		});
 		state.connection.sendRequest = sendRequest;
 		await clientWaitForDiagnostics(state, TEST_FILE, 1000, { pullOnly: true });
-		const bindingAfterFull = state.diagnosticBindings.get(TEST_KEY);
+		const bindingAfterFull = state.evidence.diagnosticBindings.get(TEST_KEY);
 		expect(bindingAfterFull?.contentHash).toBe(hashDiagnosticContent(content));
 
 		// Second pull: server confirms nothing changed (no `items`). Pre-#1104 this
@@ -2662,8 +2662,12 @@ describe("pull-diagnostics content binding (#1104)", () => {
 		await clientWaitForDiagnostics(state, TEST_FILE, 1000, { pullOnly: true });
 
 		// The prior finding AND its binding both survived the unchanged report.
-		expect(state.documentPullDiagnostics.get(TEST_KEY)?.length).toBe(1);
-		expect(state.diagnosticBindings.get(TEST_KEY)).toEqual(bindingAfterFull);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)?.length).toBe(
+			1,
+		);
+		expect(state.evidence.diagnosticBindings.get(TEST_KEY)).toEqual(
+			bindingAfterFull,
+		);
 		// The second request echoed the resultId from the first.
 		expect(sendRequest.mock.calls[1]?.[1]).toMatchObject({
 			previousResultId: "r1",
@@ -2683,13 +2687,13 @@ describe("pull-diagnostics content binding (#1104)", () => {
 			items: [],
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 1000, { pullOnly: true });
-		expect(state.pullResultIds.get(TEST_KEY)).toBe("r1");
+		expect(state.evidence.pullResultIds.get(TEST_KEY)).toBe("r1");
 
 		// A resync (didChange) clears diagnostic state for the path.
 		await handleNotifyChange(state, TEST_FILE, "const x = 2;\n");
 
-		expect(state.pullResultIds.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 });
 
@@ -2850,7 +2854,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 				diagnosticProviderKind: "boolean",
 			},
 		});
-		state.pushDiagnostics.set(TEST_KEY, [
+		state.evidence.pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "push result",
@@ -2868,7 +2872,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 
 		await clientWaitForDiagnostics(state, TEST_FILE, 50);
 
-		expect(state.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.[0]?.message).toBe(
 			"push result",
 		);
 		expect(state.pullFailureHistory.length).toBeGreaterThanOrEqual(1);
@@ -2928,7 +2932,7 @@ describe("shutdown protocol race fixture (#1292)", () => {
 		const state = createMockState();
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 1);
-		state.diagnosticBindings.set(TEST_KEY, {
+		state.evidence.diagnosticBindings.set(TEST_KEY, {
 			version: 1,
 			contentHash: "existing",
 		});
@@ -2952,7 +2956,7 @@ describe("shutdown protocol race fixture (#1292)", () => {
 		)?.[1] as (() => unknown) | undefined;
 		await closeDocument(state, TEST_FILE);
 		expect(state.openDocuments.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 		state.isDestroyed = true;
 		expect(() => folders?.()).not.toThrow();
 
@@ -2971,8 +2975,8 @@ describe("shutdown protocol race fixture (#1292)", () => {
 			],
 		});
 		await Promise.resolve();
-		expect(state.pushDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 });
 
@@ -3514,13 +3518,13 @@ describe("per-path diagnostics versions (#1531)", () => {
 
 		// The client-global counter advanced — which is exactly why it cannot
 		// answer "did this server report on B?".
-		expect(state.diagnosticsVersion).toBe(1);
-		expect(state.pushDiagnostics.has(KEY_A)).toBe(true);
+		expect(state.evidence.diagnosticsVersion).toBe(1);
+		expect(state.evidence.pushDiagnostics.has(KEY_A)).toBe(true);
 		expect(diagnosticsVersionForPath(state, KEY_A)).toBe(1);
 		// The regression this pins: B never got a publication, so its per-path
 		// version must stay at its baseline. Reading the global counter here
 		// (pre-#1531 behavior) reports 1 > 0 and manufactures evidence.
-		expect(state.pushDiagnostics.has(KEY_B)).toBe(false);
+		expect(state.evidence.pushDiagnostics.has(KEY_B)).toBe(false);
 		expect(diagnosticsVersionForPath(state, KEY_B)).toBe(0);
 	});
 

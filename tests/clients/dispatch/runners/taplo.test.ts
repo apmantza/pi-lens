@@ -67,45 +67,44 @@ describe("taplo runner", () => {
 		);
 	});
 
-	it("self-skips (no CLI spawn) when the toml LSP covers the file + taplo present (#233)", async () => {
+	it("self-skips (no CLI spawn) when the toml LSP covers the file and its lane answered (#233, #5410)", async () => {
 		const env = setupTestEnvironment("pi-lens-taplo-");
 		try {
 			const filePath = path.join(env.tmpDir, "config.toml");
 			fs.writeFileSync(filePath, "a = 1\n");
 			lspPrimaryCoversFile.mockReturnValue({
-				// the seam's match shape: the toml LSP covers the taplo runner,
-				// gated on the LSP's own binary
+				// the seam's match shape: the toml LSP covers the taplo runner
 				serverId: "toml",
-				gateCommands: ["taplo"],
+				claimSource: "builtin-fact",
 			}); // toml LSP (taplo lsp) is primary
 
 			const runner = (
 				await import("../../../../clients/dispatch/runners/taplo.js")
 			).default;
-			const result = await runner.run(
-				createTomlCtx(filePath, env.tmpDir) as never,
-			);
+			// the toml lane answered earlier in the group (#5410)
+			const result = await runner.run({
+				...createTomlCtx(filePath, env.tmpDir),
+				coveringLaneAnswered: () => true,
+			} as never);
 
 			expect(result.status).toBe("skipped");
 			expect(safeSpawn).not.toHaveBeenCalled(); // no redundant CLI scan
-			// #4484 round 8 (Q1): the skip names its lane, so the dispatcher
-			// voids it when the toml server does not answer. Without it, a
-			// silent server's cover retired a recorded taplo blocker (the
-			// shellcheck twin is witness row 32, P39).
+			// #4484 round 8 (Q1): the skip names its lane, the one that
+			// answered (the shellcheck twin is witness row 32, P39).
 			expect(result.coveredBy).toEqual({ runnerId: "lsp", serverId: "toml" });
 		} finally {
 			env.cleanup();
 		}
 	});
 
-	it("still runs when taplo is unavailable as a tool (LSP can't cover) (#233)", async () => {
+	it("still runs when the toml lane gave no answer (#233, #5410)", async () => {
 		const env = setupTestEnvironment("pi-lens-taplo-");
 		try {
 			const filePath = path.join(env.tmpDir, "config.toml");
 			fs.writeFileSync(filePath, "a = 1\n");
 			lspPrimaryCoversFile.mockReturnValue({
 				serverId: "toml",
-				gateCommands: ["taplo"],
+				claimSource: "builtin-fact",
 			});
 			// A clean taplo run: exit 0, nothing on stdout, only tracing on
 			// stderr. The literal here used to be `{"errors":[]}`, a JSON
@@ -121,10 +120,10 @@ describe("taplo runner", () => {
 			const runner = (
 				await import("../../../../clients/dispatch/runners/taplo.js")
 			).default;
-			// taplo not available → LSP can't actually cover → run the CLI
+			// the lane did not answer (disabled, skipped, crashed) → run the CLI
 			const ctx = {
 				...createTomlCtx(filePath, env.tmpDir),
-				hasTool: async () => false,
+				coveringLaneAnswered: () => false,
 			};
 			const result = await runner.run(ctx as never);
 

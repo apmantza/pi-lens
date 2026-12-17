@@ -176,6 +176,7 @@ const SCRIPT_WRITERS: Record<string, string> = {
 	"scripts/lib/drift-issue.mjs": "gh issue create/edit/comment/close",
 	"scripts/notify-clean-signal-drift.mjs": "tracking issue",
 	"scripts/notify-install-smoke-drift.mjs": "tracking issue",
+	"scripts/notify-post-publish.mjs": "tracking issue",
 	"scripts/notify-tool-smoke-red.mjs": "gh issue create/edit/close",
 	"scripts/prune-actions-cache.mjs": "gh cache delete (--apply only)",
 	"scripts/upsert-tracking-issue.mjs": "tracking issue",
@@ -261,6 +262,10 @@ const READER_ACTIONS = [
 	"pnpm/action-setup",
 	"ruby/setup-ruby",
 	"shivammathur/setup-php",
+	// #6266: writes the analysis to SonarCloud; no GitHub state. The scan step of
+	// sonar-coverage.yml runs only on the schedule or on master (#4053), and the
+	// job holds `contents: read` only.
+	"sonarsource/sonarqube-scan-action",
 ];
 
 function actionName(uses: unknown): string | undefined {
@@ -424,9 +429,21 @@ function withVariableFindings(source: string, workflowPath: string): string[] {
 // only one.
 const REGISTERED_EXCEPTIONS: Record<string, string> = {};
 
+// A job-level call of a local reusable workflow is flagged as a writer because
+// its steps are invisible here. These callers grant the called jobs no write
+// scope (a called job's token never exceeds its caller job's permissions), so
+// they write nothing. The write-token sweep below never flags them.
+const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
+	".github/workflows/install-smoke.yml:install-cells":
+		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; its jobs only clone, install and probe",
+	".github/workflows/release.yml:install-cells":
+		"calls install-cells.yml with `permissions: contents: read`, which caps every called job's token; it must also run on a branch dispatch, so a master guard would hide the cells there",
+};
+
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
+// #6266: +1, sonar-coverage.yml (schedule and dispatch; it holds no write scope).
 const DISPATCHABLE_WORKFLOWS = 22;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
@@ -448,9 +465,12 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/tla-nightly.yml": 1,
 	".github/workflows/codeql.yml": 1,
 	".github/workflows/compat-smoke.yml": 1,
-	".github/workflows/install-smoke.yml": 1,
+	".github/workflows/strict-install.yml": 1,
 	".github/workflows/labels.yml": 1,
-	".github/workflows/release.yml": 3,
+	// #6239: +1, the p1 tracking-issue writer `post-publish-notify`.
+	".github/workflows/release.yml": 5,
+	// #6193: each calls the read-only install-cells.yml (registered above).
+	".github/workflows/install-smoke.yml": 1,
 	".github/workflows/shuffle-census-nightly.yml": 1,
 	".github/workflows/stale-open-issues.yml": 1,
 	".github/workflows/stale.yml": 1,
@@ -469,8 +489,9 @@ const WRITE_SCOPED_JOBS: Record<string, string> = {
 	".github/workflows/tla-nightly.yml:report": "issues",
 	".github/workflows/codeql.yml:upload": "security-events",
 	".github/workflows/compat-smoke.yml:compat-smoke-alert": "issues",
-	".github/workflows/install-smoke.yml:host-latest-notify": "issues",
+	".github/workflows/strict-install.yml:host-latest-notify": "issues",
 	".github/workflows/labels.yml:sync": "issues",
+	".github/workflows/release.yml:post-publish-notify": "issues",
 	".github/workflows/release.yml:publish-npm": "id-token",
 	".github/workflows/release.yml:release": "contents",
 	".github/workflows/shuffle-census-nightly.yml:publish-issue": "issues",
@@ -1182,14 +1203,13 @@ describe("workflow writer governance (#4053)", () => {
 				const unguarded = writers
 					.filter((record) => !record.guard.guarded)
 					.map((record) => record.id);
-				// No exception is registered since #4105, so a clean tree flags 0: the
-				// floor moves from "matched something" to "walked the writers" (the
+				// The floor is "walked the writers", not "matched something" (the
 				// detector itself is pinned by the fixture rows above).
 				const audit = auditRegistry({
 					sweepName: "unguarded dispatchable writers",
 					flagged: unguarded,
 					registered: [],
-					exemptions: REGISTERED_EXCEPTIONS,
+					exemptions: { ...REGISTERED_EXCEPTIONS, ...READ_ONLY_REUSABLE_CALLS },
 					minReasonLength: 30,
 					minFlagged: 0,
 					scannedCount: writers.length,

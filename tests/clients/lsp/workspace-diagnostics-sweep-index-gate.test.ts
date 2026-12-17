@@ -120,10 +120,13 @@ describe("runWorkspaceDiagnostics — sweep-scoped index gate for workspaceIndex
 		expect(waitCalls.length).toBe(3);
 
 		// First same-sweep touch to "marksman" pays the full strategy budget
-		// (1500ms per wait-policy/strategies.ts); the next two touches in the SAME
-		// sweep use the much shorter warm-wait budget (250ms) instead of
-		// independently re-paying the full 1500ms each.
-		expect(waitCalls[0]?.ms).toBe(1500);
+		// (1500ms per wait-policy/strategies.ts) — unless the client is warm,
+		// as this test primes it: #6161 caps a warm inherited client's wait
+		// at the measured 1300 ms quiet window, and the index this gate
+		// protects was built inside that client's initialize. The next two
+		// touches in the SAME sweep use the much shorter warm-wait budget
+		// (250ms) instead of independently re-paying the full 1500ms each.
+		expect(waitCalls[0]?.ms).toBe(1300);
 		expect(waitCalls[1]?.ms).toBe(250);
 		expect(waitCalls[2]?.ms).toBe(250);
 

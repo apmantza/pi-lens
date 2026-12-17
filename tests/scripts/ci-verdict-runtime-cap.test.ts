@@ -148,7 +148,7 @@ describe("#3920 item 3: a required job's runtime against its cap", () => {
 			{
 				check_runs: [
 					{
-						name: "Unit tests",
+						name: "CI gate",
 						status: "completed",
 						conclusion: "success",
 						started_at: "2026-10-20T07:00:00Z",
@@ -457,11 +457,27 @@ describe("#4680 r4 F1: ci-verdict runs in a checkout that was never built", () =
 describe("#3920 item 3: the caps come from the workflow YAML itself", () => {
 	it("resolves a matrix job's cap from its expanded check-run name", async () => {
 		const caps = await readJobTimeCaps(ROOT);
-		const shard = caps.filter((entry) =>
-			entry.pattern.test("TLA+ models (shard 4/4)"),
-		);
-		expect(shard.map((entry) => entry.jobId)).toEqual(["tla-shards"]);
-		expect(shard[0].capMinutes).toBe(20);
+		// #5505: the p90 window can straddle the shard rename.
+		for (const name of [
+			"TLA+ models (shard 4/4)",
+			"TLA+ checks (shard 4/4)",
+			"TLA+ checks (shard 10/12)",
+		]) {
+			const shard = caps.filter((entry) => entry.pattern.test(name));
+			expect(
+				shard.map((entry) => entry.jobId),
+				name,
+			).toEqual(["tla-shards"]);
+			expect(shard[0].capMinutes).toBe(20);
+		}
+		for (const name of [
+			"other TLA+ checks (shard 1/4)",
+			"TLA+ checks (shard 1/4) (advisory)",
+		])
+			expect(
+				caps.filter((entry) => entry.pattern.test(name)),
+				name,
+			).toEqual([]);
 		// The aggregate keeps its own cap; the two rows must not swallow each
 		// other's names.
 		expect(

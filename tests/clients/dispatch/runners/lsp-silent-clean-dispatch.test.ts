@@ -59,6 +59,28 @@ describe("LSP dispatch runner — a clean markdown edit reports a verdict, not a
 
 	afterEach(() => removeTempDirSync(cwd));
 
+	// #6173 round 2: the judged dispatch touch is a saved touch — the
+	// one-file, caller-initiated, post-write judged refresh the #3405
+	// invariant enumerates — so a save-only auxiliary (fallow) is reached
+	// through `saved`, never through a blanket client-side auto-save that
+	// background touches would also trip.
+	it("declares its touch a save so save-only auxiliaries answer it (#6173)", async () => {
+		const file = path.join(cwd, "note.md");
+		fs.writeFileSync(file, "# Note\n");
+		touchFile.mockResolvedValue({ diags: [] });
+
+		await lspRunner.run({
+			filePath: file,
+			cwd,
+			fileRole: "source",
+			pi: { getFlag: () => undefined },
+		} as never);
+
+		expect(touchFile).toHaveBeenCalledTimes(1);
+		const options = touchFile.mock.calls[0]?.[2] as { saved?: boolean };
+		expect(options.saved).toBe(true);
+	});
+
 	it("takes the with-auxiliary scope for a markdown edit", async () => {
 		// A control, not a red-first test: the runner is unchanged by #5774, so
 		// this passes on master too (#5775 review F4). It pins the scope the

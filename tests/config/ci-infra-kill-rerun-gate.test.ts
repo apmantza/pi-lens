@@ -519,29 +519,71 @@ describe("ci-infra-kill-rerun.yml classify label step for an advisory-only failu
 	});
 });
 
-describe("ci-verdict-labels.yml synchronize label cleanup (#2856)", () => {
+describe("ci-verdict-labels.yml PR label cleanup (#2856, #5505)", () => {
+	const workflow = yaml.load(
+		readFileSync(
+			resolve(REPO_ROOT, ".github/workflows/ci-verdict-labels.yml"),
+			"utf8",
+		),
+	) as Workflow;
+	const job = (workflow.jobs as Record<string, WorkflowJob>)[
+		"clear-stale-verdict-labels"
+	];
 	// Recurrence (#5002): a pull_request trigger here posts the workflow_run jobs
 	// as two skipped rows on every pushed PR head.
 	it("leaves the classifier workflow with no pull_request trigger", () => {
 		expect(Object.keys(loadWorkflow().on ?? {})).toEqual(["workflow_run"]);
 	});
 
-	it("synchronize cleanup removes both verdict labels", () => {
-		const workflow = yaml.load(
-			readFileSync(
-				resolve(REPO_ROOT, ".github/workflows/ci-verdict-labels.yml"),
-				"utf8",
-			),
-		) as Workflow;
-		expect(workflow.on?.pull_request?.types).toEqual(["synchronize"]);
-		const job = (workflow.jobs as Record<string, WorkflowJob>)[
-			"clear-stale-verdict-labels"
-		];
-		expect(job).toBeDefined();
-		const run = (job!.steps as WorkflowStep[]).find((step) => step.run)?.run;
-		expect(run).toContain("--remove-label 'ci:infra'");
-		expect(run).toContain("--remove-label 'ci:real'");
-		expect(job?.env).toMatchObject({ GH_REPO: "${{ github.repository }}" });
+	// A job-level fork guard on pull_request still posts a skipped row.
+	it("starts on a fresh CI request, not on the PR head or a rerun", () => {
+		const ci = yaml.load(
+			readFileSync(resolve(REPO_ROOT, ".github/workflows/ci.yml"), "utf8"),
+		) as { name: string };
+		expect(workflow.on).toEqual({
+			workflow_run: { workflows: [ci.name], types: ["requested"] },
+		});
+	});
+
+	// A workflow_run can name a namesake PR in another repository (#4382).
+	it.each([
+		["same-repo PR", ctx({}), true],
+		["fork", ctx({ headRepositoryFullName: FORK_REPO }), false],
+		["push", ctx({ event: "push" }), false],
+		[
+			"other repository",
+			ctx({
+				pullRequestUrl: `https://api.github.com/repos/${FORK_REPO}/pulls/123`,
+			}),
+			false,
+		],
+		["missing PR", ctx({ pullRequestUrl: "", pullRequestHeadSha: "" }), false],
+		["different head", ctx({ pullRequestHeadSha: "bbb222" }), false],
+	] as const)("checks the cleanup guard for %s", (_label, context, allowed) => {
+		expect(evaluateValue(String(job.if), context)).toBe(allowed);
+	});
+
+	it("removes both labels only from the current PR head", () => {
+		expect(job.permissions).toEqual({ "pull-requests": "write" });
+		expect(job.env).toMatchObject({
+			GH_REPO: "${{ github.repository }}",
+			PR_NUMBER: "${{ github.event.workflow_run.pull_requests[0].number }}",
+			HEAD_SHA: "${{ github.event.workflow_run.head_sha }}",
+		});
+		const run = String((job.steps as WorkflowStep[])[0].run);
+		expect(
+			run
+				.trim()
+				.split("\n")
+				.map((line) => line.trim()),
+		).toEqual([
+			'current=$(gh pr view "$PR_NUMBER" --json headRefOid --jq .headRefOid)',
+			'if [[ "$current" == "$HEAD_SHA" ]]; then',
+			`gh pr edit "$PR_NUMBER" --remove-label 'ci:infra' --remove-label 'ci:real'`,
+			"else",
+			expect.stringMatching(/^echo .*keeping its labels/),
+			"fi",
+		]);
 	});
 });
 

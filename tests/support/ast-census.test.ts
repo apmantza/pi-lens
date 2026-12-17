@@ -86,9 +86,13 @@ const CONSUMERS = [
 	"tests/config/bounded-eviction-idiom-sweep.test.ts",
 	// #5410: counts every client-owned binary-lookup primitive by AST leaf.
 	"tests/config/client-ladder-census.test.ts",
+	// #6166: classifies every numeric coercion of environment text by AST.
+	"tests/config/env-knob-parse-census.test.ts",
 	"tests/config/flag-read-registry-sweep.test.ts",
 	"tests/config/install-kill-switch-census.test.ts",
 	"tests/config/lsp-override-copy-census.test.ts",
+	// #6247: lists the LSP method census population (censusSourceFiles).
+	"tests/config/lsp-method-census.test.ts",
 	// #5418: classifies every `createAvailabilityChecker` reference in
 	// clients/dispatch/runners, so a CLI probe that is not a literal call, a
 	// plain import or the bound command-spec form reaches the census as unclassified.
@@ -181,6 +185,13 @@ interface AccessorAdmission {
  * anything reds too.
  */
 const ADMITTED_ACCESSOR_SITES: readonly AccessorAdmission[] = [
+	{
+		file: "tests/config/env-knob-parse-census.test.ts",
+		text: "return node ? node.namedChildren() : [];",
+		count: 1,
+		reason:
+			"#6166: `kids` reads ONE node's named children for a predicate (the operands of a call, the properties of an object literal); every walk goes through walkAst",
+	},
 	{
 		file: "tests/support/flag-read-scan.ts",
 		text: 'call.field("arguments")?.namedChildren()[0];',

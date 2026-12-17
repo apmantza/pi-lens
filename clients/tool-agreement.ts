@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { load as loadYaml } from "./deps/js-yaml.js";
+import { normalizeToLF } from "./host-edit-normalize.js";
 import { readProjectJson } from "./json-cache-read.js";
 import { findNearestMarkerRoot, toPosix } from "./path-utils.js";
 import { getDegradationLedgerGeneration } from "./degradation-ledger.js";
@@ -686,7 +687,7 @@ function yarnAgreement(
 	if (read.kind !== "text") return lockfileReadDecline(tool, "yarn.lock", read);
 	// Yarn writes CRLF or lone CR on some platforms; Classic block splitting is
 	// LF-only, so fold line endings once before either parse.
-	const raw = read.text.replace(/\r\n?/g, "\n");
+	const raw = normalizeToLF(read.text);
 	let doc: unknown;
 	let yamlOk = true;
 	try {

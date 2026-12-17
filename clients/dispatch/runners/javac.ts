@@ -9,10 +9,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
 import { createAvailabilityChecker } from "./utils/runner-helpers.js";
-import { finishParsedRun, parseToolRun } from "./utils/tool-failure.js";
+import {
+	entriesOnly,
+	finishParsedRun,
+	parseToolRun,
+} from "./utils/tool-failure.js";
 
 const javac = createAvailabilityChecker("javac", ".exe");
 
@@ -26,7 +30,7 @@ function parseJavacOutput(
 	const absTarget = path.resolve(cwd, filePath);
 
 	for (const line of lines) {
-		const match = line.match(/^(.*?\.java):(\d+):\s+(error|warning):\s+(.+)$/i);
+		const match = line.match(/^(.*?\.java):(\d+):\s+(error|warning):\s+(.+)$/i); // NOSONAR S8786: one line of javac output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		if (!match) continue;
 
 		const [, reportedFile, lineStr, severityLabel, message] = match;
@@ -68,7 +72,7 @@ const javacRunner: RunnerDefinition = {
 	priority: PRIORITY.GENERAL_ANALYSIS,
 	skipTestFiles: false,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		const cwd = resolveRunnerCwd(ctx, "javac");
 		const absPath = path.resolve(cwd, ctx.filePath);
 
@@ -115,11 +119,13 @@ const javacRunner: RunnerDefinition = {
 				// EXIT TABLE (javac 21 docs https://docs.oracle.com/en/java/javase/21/docs/specs/man/javac.html): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(output) => parseJavacOutput(output, ctx.filePath, cwd),
+			(output) => entriesOnly(parseJavacOutput(output, ctx.filePath, cwd)),
 		);
 		if (parsed.skipped) return parsed.skipped;
 		return finishParsedRun({
 			tool: "javac",
+			// #5258 known-good form: a compiler: exit 0 is "it compiled"; `Note:` lines at exit 0 are free-form.
+			statusIsVerdict: true,
 			ctx,
 			result,
 			diagnostics: parsed.diagnostics,

@@ -19,6 +19,7 @@ import {
 import {
 	type AstGrepNapi,
 	loadAstGrepNapi,
+	type SgNode,
 	type SgRoot,
 } from "../../deps/ast-grep-napi.js";
 import { buildEffectiveAstGrepCatalog } from "../ast-grep-catalog.js";
@@ -39,9 +40,14 @@ import type {
 	Diagnostic,
 	DispatchContext,
 	RunnerDefinition,
-	RunnerResult,
+	RunnerVerdict,
 } from "../types.js";
-import { findingsResult, spanOverlapsModifiedRanges } from "../types.js";
+import {
+	cleanResult,
+	findingsResult,
+	hasEntries,
+	spanOverlapsModifiedRanges,
+} from "../types.js";
 import { ruleCanMatchText } from "./ast-grep-literal-anchors.js";
 import {
 	calculateRuleComplexity,
@@ -595,7 +601,7 @@ export interface HtmlScriptInjection {
 	 */
 	startIndex: number;
 	/** Root of `body` parsed with the addon's JavaScript grammar. */
-	root: { findAll(config: never): unknown[] };
+	root: { findAll(config: unknown): unknown[] };
 }
 
 /**
@@ -679,6 +685,15 @@ function filePositionForIndex(
 	return { line: lo, column: index - lineStarts[lo] };
 }
 
+/** The subshape of an HTML `script_element` node this collection reads. */
+interface ScriptElement {
+	children(): Array<{
+		kind(): string;
+		range(): { start: { index: number } };
+		text(): string;
+	}>;
+}
+
 /**
  * Extract every `<script>` body from an HTML root and parse it as JavaScript
  * (#2347). Mirrors the ast-grep CLI/LSP: the injection is unconditional —
@@ -705,7 +720,7 @@ export function collectHtmlScriptInjections(
 	// ever drops the grammar.
 	const addon = sgModule as unknown as {
 		js?: {
-			parse(src: string): { root(): { findAll(config: never): unknown[] } };
+			parse(src: string): { root(): { findAll(config: unknown): unknown[] } };
 		};
 	};
 	if (!addon.js) {
@@ -719,15 +734,11 @@ export function collectHtmlScriptInjections(
 			htmlScanFailure: false,
 		};
 	}
-	let scripts: Array<{
-		children(): Array<{
-			kind(): string;
-			range(): { start: { index: number } };
-			text(): string;
-		}>;
-	}>;
+	let scripts: ScriptElement[];
 	try {
-		scripts = htmlRoot.findAll({ rule: { kind: "script_element" } }) as never;
+		scripts = htmlRoot.findAll({
+			rule: { kind: "script_element" },
+		}) as ScriptElement[];
 	} catch {
 		return {
 			injections: [],
@@ -932,8 +943,8 @@ const DIAGNOSTIC_SEVERITY_TIERS = new Set<Diagnostic["severity"]>([
 export function normalizeRuleSeverity(
 	raw: string | undefined,
 ): Diagnostic["severity"] {
-	const tier = raw as Diagnostic["severity"] | undefined;
-	return tier && DIAGNOSTIC_SEVERITY_TIERS.has(tier) ? tier : "warning";
+	for (const tier of DIAGNOSTIC_SEVERITY_TIERS) if (tier === raw) return tier;
+	return "warning";
 }
 
 /**
@@ -947,7 +958,7 @@ export function normalizeRuleSeverity(
  */
 export function evaluateAstGrepRules(
 	filePath: string,
-	rootNode: { findAll(config: never): unknown[] },
+	rootNode: { findAll(config: unknown): unknown[] },
 	cwd: string,
 	kind: string | undefined,
 	options: AstGrepEvaluateOptions = {},
@@ -1197,7 +1208,7 @@ export function evaluateAstGrepRules(
 				// `endLine` is the match's 0-based last FILE line, mapped the same
 				// way, for the per-edit span gate below (#4481 r2).
 				const scopes: Array<{
-					root: { findAll(config: never): unknown[] };
+					root: { findAll(config: unknown): unknown[] };
 					position(match: unknown): { line: number; column: number };
 					endLine(match: unknown): number;
 				}> = runsInsideHtmlScript
@@ -1274,7 +1285,7 @@ export function evaluateAstGrepRules(
 				for (const scope of scopes) {
 					let found: unknown[];
 					try {
-						found = scope.root.findAll(nativeConfig as never);
+						found = scope.root.findAll(nativeConfig);
 					} catch (err) {
 						if (!rejectLogged) {
 							rejectLogged = true;
@@ -1373,7 +1384,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 	priority: PRIORITY.SPECIALIZED_ANALYSIS,
 	skipTestFiles: true,
 
-	async run(ctx: DispatchContext): Promise<RunnerResult> {
+	async run(ctx: DispatchContext): Promise<RunnerVerdict> {
 		if (!canHandle(ctx.filePath)) {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
@@ -1494,7 +1505,7 @@ const astGrepNapiRunner: RunnerDefinition = {
 			return { status: "skipped", diagnostics: [], semantic: "none" };
 		}
 
-		let rootNode: any;
+		let rootNode: SgNode;
 		try {
 			rootNode = root.root();
 		} catch {
@@ -1600,22 +1611,21 @@ const astGrepNapiRunner: RunnerDefinition = {
 		}
 
 		const hasBlocking = diagnostics.some((d) => d.semantic === "blocking");
-		let semantic: "blocking" | "warning" | "none" = "none";
-		if (hasBlocking) {
-			semantic = "blocking";
-		} else if (diagnostics.length > 0) {
-			semantic = "warning";
-		}
-		return {
-			...findingsResult(diagnostics, {
-				status: hasBlocking ? "failed" : "succeeded",
-				semantic,
-			}),
+		const fields = {
 			...(outOfEditScope.length > 0 && { outOfEditScope }),
 			...(coveredByServer && {
 				coveredBy: { runnerId: "lsp", serverId: "ast-grep" },
 			}),
 		};
+		if (!hasEntries(diagnostics)) return cleanResult(fields);
+		return findingsResult(
+			diagnostics,
+			{
+				status: hasBlocking ? "failed" : "succeeded",
+				semantic: hasBlocking ? "blocking" : "warning",
+			},
+			fields,
+		);
 	},
 };
 

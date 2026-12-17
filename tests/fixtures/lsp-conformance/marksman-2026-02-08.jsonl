@@ -1,0 +1,9 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":939,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"textDocumentSync":{"openClose":true,"change":1},"hoverProvider":true,"completionProvider":{"triggerCharacters":["[","#","("]},"definitionProvider":true,"referencesProvider":true,"documentSymbolProvider":true,"workspaceSymbolProvider":true,"codeActionProvider":{"resolveProvider":false},"codeLensProvider":{},"renameProvider":true,"executeCommandProvider":{"commands":[]},"semanticTokensProvider":{"legend":{"tokenTypes":["class","class","enumMember"],"tokenModifiers":[]},"range":true,"full":{"delta":false}},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true},"fileOperations":{"didCreate":{"filters":[{"pattern":{"glob":"**/*.{md,markdown}","matches":"file","options":{"ignoreCase":true}}}]},"didDelete":{"filters":[{"pattern":{"glob":"**/*.{md,markdown}","matches":"file","options":{"ignoreCase":true}}}]}}}}}}
+{"t":939,"dir":"send","kind":"notification","method":"initialized"}
+{"t":940,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/bad.md","version":1}
+{"t":1222,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/bad.md","count":1,"ranges":[[6,32]]}
+{"t":6946,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/bad.md","version":2}
+{"t":12949,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/bad.md","version":3}
+{"t":13158,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/bad.md","count":0,"ranges":[]}
+{"t":18954,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/bad.md"}

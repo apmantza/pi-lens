@@ -32,6 +32,9 @@ const workflow = yaml.load(
 	>;
 	on?: { pull_request?: { types?: string[] } };
 };
+const ci = yaml.load(
+	readFileSync(resolve(ROOT, ".github/workflows/ci.yml"), "utf8"),
+) as typeof workflow;
 // #3838: the PR title / body / close-keyword jobs live in pr-metadata.yml.
 const metadataWorkflow = yaml.load(
 	readFileSync(resolve(ROOT, ".github/workflows/pr-metadata.yml"), "utf8"),
@@ -75,16 +78,13 @@ const tools = [
 describe("#2706 advisory tooling workflow contracts", () => {
 	it("hosts the seven tools in one job and keeps lint.yml's other jobs exact", () => {
 		expect(Object.keys(workflow.jobs)).toEqual([
-			"actionlint-markdownlint",
-			"oxfmt",
-			"knip",
 			"oxlint-advisory",
 			"lint-advisory",
 		]);
 	});
 
 	it("keeps oxfmt as a gating, named job", () => {
-		const job = workflow.jobs.oxfmt;
+		const job = ci.jobs.oxfmt;
 		expect(job?.name).toBe("oxfmt format check");
 		expect(job?.["continue-on-error"]).not.toBe(true);
 		expect(isAdvisoryCheck("oxfmt format check")).toBe(false);
@@ -95,7 +95,7 @@ describe("#2706 advisory tooling workflow contracts", () => {
 	// "(advisory)", a continue-on-error, or an ADVISORY_CHECKS entry would
 	// silently let that class merge again.
 	it("keeps knip as a gating, named job", () => {
-		const job = workflow.jobs.knip;
+		const job = ci.jobs.knip;
 		expect(job?.name).toBe("knip");
 		expect(job?.["continue-on-error"]).not.toBe(true);
 		expect(isAdvisoryCheck("knip")).toBe(false);
@@ -104,7 +104,7 @@ describe("#2706 advisory tooling workflow contracts", () => {
 	// #5002: one row for both linters. It stays gating, and neither tool's red
 	// may hide the other's or read green.
 	it("keeps actionlint and markdownlint in one gating job that reports both", () => {
-		const job = workflow.jobs["actionlint-markdownlint"];
+		const job = ci.jobs["actionlint-markdownlint"];
 		expect(job?.name).toBe("actionlint & markdownlint");
 		expect(job?.["continue-on-error"]).not.toBe(true);
 		expect(isAdvisoryCheck("actionlint & markdownlint")).toBe(false);

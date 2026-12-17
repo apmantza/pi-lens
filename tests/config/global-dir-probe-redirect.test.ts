@@ -1,3 +1,4 @@
+// flake-shape: real-process-spawn — Git status decides whether the redirected log dirties a temporary checkout (#6128).
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -6,10 +7,8 @@ import { fileURLToPath } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 // `tests/config/git-fixture-governance.test.ts` requires every direct Git
 // spawn under tests/ to route through this helper. It is also the RIGHT
-// wrapper here rather than a concession: it pins GIT_CONFIG_NOSYSTEM and
-// points GIT_CONFIG_GLOBAL at a nonexistent fixture file, so a developer's
-// own `core.excludesFile` cannot be what makes the assertion below pass —
-// the repo's committed `.gitignore` has to do the work on its own.
+// wrapper here rather than a concession: it isolates Git configuration so a
+// developer's `core.excludesFile` cannot make an ignore assertion pass.
 import { execFileSync } from "../support/git-fixture-env.js";
 import { getDegradationSummary } from "../../clients/degradation-ledger.js";
 import { getGlobalPiLensDir } from "../../clients/file-utils.js";
@@ -223,7 +222,7 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 		}
 	}, 40_000);
 
-	it("redirects a probe whose cwd is under os.tmpdir() with no worktree segment", async () => {
+	it("keeps a temporary Git checkout clean after writing a probe log", async () => {
 		const { root, fakeHome } = makeFixture("probe-tmpdir");
 		// No `.claude/worktrees` anywhere in this path and no PILENS_PROBE: the
 		// tmpdir branch is the ONLY thing that can fire here.
@@ -231,6 +230,7 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 		fs.mkdirSync(probeCwd, { recursive: true });
 
 		try {
+			execFileSync("git", ["init", "--quiet"], { cwd: probeCwd });
 			// The child's os.tmpdir() IS the fixture root, so cwd sits under it.
 			const facts = await runChild(probeCwd, fakeHome, root);
 			expect(
@@ -241,10 +241,58 @@ describe("getGlobalPiLensLogDir probe-home redirect (#2506)", () => {
 			expect(facts.logDir).toBe(path.join(probeCwd, ".pi-lens-probe-home"));
 			expect(facts.globalDir).toBe(path.join(fakeHome, ".pi-lens"));
 			expect(facts.toolsDir).toBe(path.join(fakeHome, ".pi-lens", "tools"));
+			expect(
+				fs.readFileSync(path.join(facts.logDir, "latency.log"), "utf8"),
+			).toContain("config-ignored");
+			expect(
+				execFileSync(
+					"git",
+					["status", "--porcelain", "--untracked-files=all"],
+					{
+						cwd: probeCwd,
+						encoding: "utf8",
+					},
+				),
+			).toBe("");
+			expect(
+				fs.readFileSync(path.join(facts.logDir, ".gitignore"), "utf8"),
+			).toBe("*\n");
 		} finally {
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	}, 40_000);
+
+	it.each(["existing file", "directory collision"])(
+		"keeps writing probe logs with an ignore-path %s",
+		async (scenario) => {
+			const { root, fakeHome } = makeFixture("probe-ignore-existing");
+			const probeCwd = path.join(root, "scratch-probe");
+			const probeHome = path.join(probeCwd, ".pi-lens-probe-home");
+			const ignorePath = path.join(probeHome, ".gitignore");
+
+			try {
+				fs.mkdirSync(probeHome, { recursive: true });
+				if (scenario === "existing file") {
+					fs.writeFileSync(ignorePath, "# existing rules\n*\n");
+				} else {
+					fs.mkdirSync(ignorePath);
+				}
+
+				await runChild(probeCwd, fakeHome, root);
+				expect(
+					fs.readFileSync(path.join(probeHome, "latency.log"), "utf8"),
+				).toContain("config-ignored");
+				if (scenario === "existing file") {
+					expect(fs.readFileSync(ignorePath, "utf8")).toBe(
+						"# existing rules\n*\n",
+					);
+				}
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+		40_000,
+	);
 
 	it("PILENS_PROBE=1 forces the redirect from an ordinary checkout neither branch would catch", async () => {
 		const { root, fakeHome, isolatedTmp } = makeFixture("probe-force");
@@ -601,6 +649,89 @@ describe("the recorded resolution is visible through the leaf's reader (#2506)",
 			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
+
+	it("does not record an existing ignore file as a failure (#6128)", () => {
+		const root = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-probe-ignore-existing-"),
+		);
+		const probeHome = path.join(root, ".pi-lens-probe-home");
+		fs.mkdirSync(probeHome, { recursive: true });
+		fs.writeFileSync(path.join(probeHome, ".gitignore"), "*\n");
+		const savedHome = process.env.PI_LENS_HOME;
+		const savedProbe = process.env.PILENS_PROBE;
+		const savedCwd = process.cwd();
+		try {
+			delete process.env.PI_LENS_HOME;
+			process.env.PILENS_PROBE = "1";
+			_resetProbeHomeRedirectStateForTests();
+			process.chdir(root);
+
+			getGlobalPiLensLogDir();
+			expect(
+				getDegradationSummary().some(
+					(entry) => entry.kind === "probe-home-ignore-file-failed",
+				),
+			).toBe(false);
+		} finally {
+			process.chdir(savedCwd);
+			if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+			else process.env.PI_LENS_HOME = savedHome;
+			if (savedProbe === undefined) delete process.env.PILENS_PROBE;
+			else process.env.PILENS_PROBE = savedProbe;
+			_resetProbeHomeRedirectStateForTests();
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it.each(["ignore path is a directory", "probe home is a file"])(
+		"records an ignore-file failure in the degradation ledger when the %s (#6128)",
+		(scenario) => {
+			const root = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-probe-ignore-failure-"),
+			);
+			const probeHome = path.join(root, ".pi-lens-probe-home");
+			const savedHome = process.env.PI_LENS_HOME;
+			const savedProbe = process.env.PILENS_PROBE;
+			const savedCwd = process.cwd();
+			try {
+				if (scenario === "probe home is a file") {
+					// mkdir throws EEXIST, but stat cannot look up .gitignore beneath a file.
+					fs.writeFileSync(probeHome, "occupies the probe home");
+				} else {
+					fs.mkdirSync(path.join(probeHome, ".gitignore"), { recursive: true });
+				}
+				delete process.env.PI_LENS_HOME;
+				process.env.PILENS_PROBE = "1";
+				_resetProbeHomeRedirectStateForTests();
+				process.chdir(root);
+
+				const resolved = getGlobalPiLensLogDir();
+				const group = getDegradationSummary().find(
+					(entry) => entry.kind === "probe-home-ignore-file-failed",
+				);
+				expect(pathsEqual(resolved, probeHome)).toBe(true);
+				expect(group?.latestReasons).toEqual([
+					{
+						subject: resolved,
+						reason:
+							scenario === "probe home is a file"
+								? "could not create the probe home or its .gitignore (EEXIST)"
+								: expect.stringMatching(
+										/^could not create the probe home or its \.gitignore \([A-Z]+\)$/,
+									),
+					},
+				]);
+			} finally {
+				process.chdir(savedCwd);
+				if (savedHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = savedHome;
+				if (savedProbe === undefined) delete process.env.PILENS_PROBE;
+				else process.env.PILENS_PROBE = savedProbe;
+				_resetProbeHomeRedirectStateForTests();
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	// round 3 (#2515/#2516): the reason string used to say "PI_LENS_HOME
 	// unset outside test mode", a leftover from the #2516 round 2 `isTestMode()`
