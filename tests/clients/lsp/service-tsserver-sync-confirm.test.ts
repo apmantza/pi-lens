@@ -5143,14 +5143,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 	it.each(["with-auxiliary", "all"] as const)(
 		"a late publication for touch 1 does not confirm touch 2 (%s)",
 		async (clientScope) => {
-			const { first, last, auxMessages, lastAuxRow } = await touches(
-				clientScope,
-				[DIRTY, CLEAN],
-				(touch, publish) => {
+			const { service, file, first, last, auxMessages, lastAuxRow } =
+				await touches(clientScope, [DIRTY, CLEAN], (touch, publish) => {
 					// Touch 1's scan outlives its wait; it answers once touch 2 has sent.
 					if (touch === 2) publish([AUX_FINDING]);
-				},
-			);
+				});
 			expect(first?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 			expect(auxMessages).toEqual([]);
 			expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
@@ -5166,6 +5163,23 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				outcome: clientScope === "all" ? "unbound" : "cut_off",
 				owedSends: 1,
 			});
+			// #6290 review F6: a cut row marks the bytes for collect-later
+			// delivery. Touch 1 was cut, so the pair is marked before and after
+			// slice 2 (master: marked with the "unbound" row too); touch 2's cut
+			// re-marks it. The turn-end drain reads the cache through this call
+			// and finds nothing to deliver: touch 1's finding still answers no
+			// send it can name.
+			const { hasPendingAuxiliaryCoverage } =
+				await import("../../../clients/lsp/pending-aux-coverage.js");
+			expect({
+				marked: hasPendingAuxiliaryCoverage(file, "opengrep-aux"),
+				cached: (
+					await service.readCachedDiagnosticsForServers(
+						file,
+						new Set(["opengrep-aux"]),
+					)
+				).get("opengrep-aux")?.diags,
+			}).toEqual({ marked: clientScope !== "all", cached: [] });
 		},
 	);
 

@@ -56,19 +56,44 @@ const SECTIONS = Number(process.env.VERIFY_MARKDOWN_SECTIONS ?? 5000);
 // retired lsp_diagnostics), which touches the file through the LSP service:
 // the dispatcher has no typst runner, and its edit check skips LSP for a
 // document this large. The tool states its verdict in prose: "confirmed
-// clean", or "check timed out" for an unconfirmed one.
-async function check(ctx, file, label) {
+// clean", "check timed out" for an unconfirmed one, or the fixture's finding.
+// Anything else (a refusal such as a file over queryMaxFileLines, a tool
+// error) exercised no binding, so it fails the drive instead of passing as a
+// report (#6290 review CR2).
+async function check(ctx, spec, label) {
 	const out = await ctx.call(
 		"pilens_diagnostics",
-		{ source: "lsp", path: file },
+		{ source: "lsp", path: spec.file },
 		label,
 	);
-	const status = /confirmed clean/.test(out.text)
-		? "succeeded"
-		: /timed out/.test(out.text)
-			? "skipped"
-			: "reported";
+	const status =
+		out.error || out.result?.isError
+			? "failed"
+			: /confirmed clean/.test(out.text)
+				? "succeeded"
+				: /timed out/.test(out.text)
+					? "skipped"
+					: spec.finding.test(out.text)
+						? "reported"
+						: "unrecognized";
+	if (status === "failed" || status === "unrecognized")
+		ctx.expect(
+			`${label} is answered by the LSP check`,
+			false,
+			`${status}: ${out.error?.message ?? out.text.slice(0, 300)}`,
+		);
 	return { out, status };
+}
+
+// The warm check opens the dirty fixture: it must report the fixture's
+// finding, or the server never answered and nothing after it means anything.
+async function warm(ctx, spec) {
+	const result = await check(ctx, spec, "warm: open dirty");
+	ctx.expect(
+		"warm check reports the fixture's finding",
+		result.status === "reported",
+		`lsp status ${result.status}, ${result.out.ms} ms`,
+	);
 }
 
 export async function setup(ctx, variant) {
@@ -104,32 +129,32 @@ function expectNotClean(ctx, spec, label, result) {
 
 export async function run(ctx, variant) {
 	if (variant === "slow-answer") {
-		await check(ctx, typst.file, "warm: open dirty");
+		await warm(ctx, typst);
 		// A: clean, compiled slower than its wait, so its answer is still due
 		// when B is sent.
 		ctx.write(typst.file, typst.clean(1, HEAVY));
-		await check(ctx, typst.file, "A: heavy clean");
+		await check(ctx, typst, "A: heavy clean");
 		// B: dirty and slow too, so its own answer comes after A's.
 		ctx.write(typst.file, typst.dirty(2, HEAVY));
 		expectNotClean(
 			ctx,
 			typst,
 			"B (dirty)",
-			await check(ctx, typst.file, "B: heavy dirty"),
+			await check(ctx, typst, "B: heavy dirty"),
 		);
 		return;
 	}
 	if (variant === "burst-finding") {
-		await check(ctx, typst.file, "warm: open dirty");
+		await warm(ctx, typst);
 		ctx.write(typst.file, typst.light(1));
-		await check(ctx, typst.file, "settle: light clean");
+		await check(ctx, typst, "settle: light clean");
 		// A dirty write and a clean write checked together: A's answer lands
 		// inside B's wait, B's own answer after it.
 		ctx.write(typst.file, typst.dirty(2, MEDIUM));
-		const first = check(ctx, typst.file, "A: dirty");
+		const first = check(ctx, typst, "A: dirty");
 		await ctx.sleep(30);
 		ctx.write(typst.file, typst.clean(3, SMALL));
-		const second = check(ctx, typst.file, "B: clean");
+		const second = check(ctx, typst, "B: clean");
 		const [, b] = await Promise.all([first, second]);
 		const reported = typst.finding.test(b.out.text);
 		ctx.expect(
@@ -140,14 +165,14 @@ export async function run(ctx, variant) {
 		return;
 	}
 	// silence-refused
-	await check(ctx, markdown.file, "warm: open dirty");
+	await warm(ctx, markdown);
 	ctx.write(markdown.file, markdown.clean(1, SECTIONS));
-	await check(ctx, markdown.file, "A: large clean");
+	await check(ctx, markdown, "A: large clean");
 	ctx.write(markdown.file, markdown.dirty(2, SECTIONS));
 	expectNotClean(
 		ctx,
 		markdown,
 		"B (dirty)",
-		await check(ctx, markdown.file, "B: large dirty"),
+		await check(ctx, markdown, "B: large dirty"),
 	);
 }
