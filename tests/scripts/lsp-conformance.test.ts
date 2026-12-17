@@ -2023,6 +2023,44 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 		expect(of.notExercised).toEqual(["ast-grep", "zizmor", "typos"]);
 	});
 
+	it("excludes a client-fault row from a subject flag's conforms and contradicts", () => {
+		// #6315 F12: a client-attributed cell says nothing about the
+		// server's trait, so it counts neither for nor against it.
+		const rowFor = (cleanToClean: string): MatrixServer => {
+			const base = server("typescript-language-server-5.3.0-clean-to-clean");
+			return {
+				...base,
+				rows: {
+					...base.rows,
+					REPUBLISH_ON_CHANGE: {
+						...base.rows.REPUBLISH_ON_CHANGE,
+						raw: {
+							...base.rows.REPUBLISH_ON_CHANGE.raw,
+							cleanToClean,
+						},
+						verdict: {
+							declared: { path: null, value: null },
+							observed: null,
+							agreement: "client-fault",
+						},
+					},
+				},
+			};
+		};
+		const evidence = flagEvidence(
+			{ silent: rowFor("silent"), nonempty: rowFor("nonempty") },
+			matrixRules,
+		);
+		const of = evidence.find((e) => e.flag === "silentOnClean")?.rules
+			.REPUBLISH_ON_CHANGE;
+		if (of === undefined || of === "pending") throw new Error("probed");
+		expect(of).toMatchObject({
+			conforms: [],
+			contradicts: [],
+			notExercised: ["silent", "nonempty"],
+		});
+	});
+
 	it("keeps the aggregate verdict on the row while the flag reads its subject", () => {
 		expect(
 			servers["docker-official"].rows.REPUBLISH_ON_CHANGE.verdict,
@@ -5789,6 +5827,19 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				capabilities: caps,
 			}),
 		).toMatchObject({ cell: "no", raw: { prepareEmpty: 0, invalid: 1 } });
+		// #6315 F11: the reply is CallHierarchyItem[] | null, never one item.
+		const singleObjectPrepare = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareCallHierarchy", {}),
+			response(3, 1, callItem),
+			request(4, 2, "callHierarchy/incomingCalls", { item: callItem }),
+			response(5, 2, []),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(singleObjectPrepare, {
+				capabilities: caps,
+			}),
+		).toMatchObject({ cell: "no", raw: { prepareItems: 0, invalid: 1 } });
 	});
 
 	it("judges client sends as client-fault, and splits EXECUTE_COMMAND_EDITS's ungated arm from afterResponse", () => {

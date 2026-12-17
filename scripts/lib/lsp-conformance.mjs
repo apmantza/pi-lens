@@ -3641,7 +3641,7 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			continue;
 		}
 		const shape = res.resultShape;
-		if (!shape || shape.callHierarchyItems !== shape.count) {
+		if (!shape || !shape.array || shape.callHierarchyItems !== shape.count) {
 			invalid += 1;
 			continue;
 		}
@@ -5585,7 +5585,8 @@ export function flagEvidence(servers, ruleProbes, notReached = []) {
 
 /**
  * #6279 F14: a flag's agreement from its own subject. A row outside any
- * promise or unjudged keeps that verdict; otherwise the subject decides:
+ * promise or unjudged keeps that verdict; a client-fault row is not the
+ * server's act and reads not exercised; otherwise the subject decides:
  * `yes` conforms, null is not exercised, and `no` departs the way the
  * rule's verdict departs (`policy-unmet` on a policy rule, else
  * `contradicts`).
@@ -5593,6 +5594,7 @@ export function flagEvidence(servers, ruleProbes, notReached = []) {
 function subjectAgreement(subject, row, flagValue) {
 	const whole = row?.verdict?.agreement ?? "not-exercised";
 	if (whole === "not-declared" || whole === "unjudged") return whole;
+	if (whole === "client-fault") return "not-exercised";
 	const value = row.raw ? subject.read(row.raw, flagValue) : null;
 	if (value === "yes") return "conforms";
 	if (value !== "no") return "not-exercised";
