@@ -109,6 +109,14 @@ function open(
 	});
 }
 
+/**
+ * One real pi session through the scripted formatter. The six-prompt case
+ * measured 1.9 to 2.6 s alone and 5.0 to 6.2 s under shard-like load; the
+ * sibling cases over half the default cap measured 2.6 to 4.8 s loaded.
+ * Sibling real-session files budget 60 s.
+ */
+const SESSION_TIMEOUT_MS = 60_000;
+
 const COMMIT = [step(commitAttempt(), "committing"), endTurn("committed")];
 
 function lastCommit(handle: PiSession): Received | undefined {
@@ -177,14 +185,18 @@ describe.skipIf(process.platform === "win32")(
 			expectBlocked(commit);
 		});
 
-		it("refuses the commit when the formatter wrote the file and then failed", async () => {
-			const { formatted, commit } = await formatThenCommit("failed", {
-				...SPACING,
-				exit: 1,
-			});
-			expect(formatted).toContain("const a = 1;");
-			expectBlocked(commit);
-		});
+		it(
+			"refuses the commit when the formatter wrote the file and then failed",
+			async () => {
+				const { formatted, commit } = await formatThenCommit("failed", {
+					...SPACING,
+					exit: 1,
+				});
+				expect(formatted).toContain("const a = 1;");
+				expectBlocked(commit);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
 		it("refuses the commit with the format in the write's own result", async () => {
 			const { formatted, commit } = await formatThenCommit(
@@ -208,100 +220,116 @@ describe.skipIf(process.platform === "win32")(
 			expectBlocked(commit);
 		});
 
-		it("refuses the commit of the conversation resumed after the format", async () => {
-			const { proj, target } = project("resumed", SPACING);
-			const first = await open(proj, raise(target, RAGGED));
-			await first.prompt("write the file");
-			expect(fs.readFileSync(target, "utf8")).toContain("const a = 1;");
-			const second = await first.restart(
-				{ reason: "resume", sessionFile: first.sessionFile() ?? "" },
-				COMMIT,
-			);
-			await second.prompt("commit it");
-			expectBlocked(lastCommit(second));
-			expect(second.errors).toEqual([]);
-		});
+		it(
+			"refuses the commit of the conversation resumed after the format",
+			async () => {
+				const { proj, target } = project("resumed", SPACING);
+				const first = await open(proj, raise(target, RAGGED));
+				await first.prompt("write the file");
+				expect(fs.readFileSync(target, "utf8")).toContain("const a = 1;");
+				const second = await first.restart(
+					{ reason: "resume", sessionFile: first.sessionFile() ?? "" },
+					COMMIT,
+				);
+				await second.prompt("commit it");
+				expectBlocked(lastCommit(second));
+				expect(second.errors).toEqual([]);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
-		it("still tells the next turns about the blocker, at its new line, and still refuses", async () => {
-			// The turn-end sweep compared the file with the bytes from before the
-			// format, demoted the record as drift and retired it after 3 notices.
-			const { proj, target } = project("turns", {
-				replace: [["const  a  =  1;", "const a =\n\t1;\n"]],
-			});
-			const notes = path.join(proj, "src", "notes.ts");
-			const handle = await open(proj, [
-				...raise(target, RAGGED),
-				...[1, 2, 3, 4].flatMap((n) => [
-					step(writeTarget(notes, `export const note = ${n};\n`), "notes"),
-					endTurn(`note ${n}`),
-				]),
-				...COMMIT,
-			]);
-			await handle.prompt("write the file");
-			for (const n of [1, 2, 3, 4]) await handle.prompt(`note ${n}`);
-			await handle.prompt("commit it");
-			expectBlocked(lastCommit(handle));
-			const told = handle.requests
-				.flat()
-				.filter((message) => message.role === "user")
-				.flatMap((message) => textBlocks(message))
-				.filter((text) => text.includes("Unresolved from this turn"));
-			expect(told.join("\n")).toContain("L5:");
-			expect(told.join("\n")).not.toContain("stale — re-run");
-			expect(handle.errors).toEqual([]);
-		});
+		it(
+			"still tells the next turns about the blocker, at its new line, and still refuses",
+			async () => {
+				// The turn-end sweep compared the file with the bytes from before the
+				// format, demoted the record as drift and retired it after 3 notices.
+				const { proj, target } = project("turns", {
+					replace: [["const  a  =  1;", "const a =\n\t1;\n"]],
+				});
+				const notes = path.join(proj, "src", "notes.ts");
+				const handle = await open(proj, [
+					...raise(target, RAGGED),
+					...[1, 2, 3, 4].flatMap((n) => [
+						step(writeTarget(notes, `export const note = ${n};\n`), "notes"),
+						endTurn(`note ${n}`),
+					]),
+					...COMMIT,
+				]);
+				await handle.prompt("write the file");
+				for (const n of [1, 2, 3, 4]) await handle.prompt(`note ${n}`);
+				await handle.prompt("commit it");
+				expectBlocked(lastCommit(handle));
+				const told = handle.requests
+					.flat()
+					.filter((message) => message.role === "user")
+					.flatMap((message) => textBlocks(message))
+					.filter((text) => text.includes("Unresolved from this turn"));
+				expect(told.join("\n")).toContain("L5:");
+				expect(told.join("\n")).not.toContain("stale — re-run");
+				expect(handle.errors).toEqual([]);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
-		it("lets the commit through once the agent fixed the formatted file", async () => {
-			const { proj, target } = project("fixed", SPACING);
-			const handle = await open(proj, [
-				...raise(target, RAGGED),
-				step(
-					fauxToolCall("edit", {
-						path: target,
-						edits: [{ oldText: "\tdebugger;\n", newText: "" }],
-					}),
-					"fixing",
-				),
-				endTurn("fixed"),
-				...COMMIT,
-			]);
-			await handle.prompt("write the file");
-			await handle.prompt("fix it");
-			await handle.prompt("commit it");
-			expect(fs.readFileSync(target, "utf8")).not.toContain("debugger");
-			expectRan(lastCommit(handle));
-			expect(handle.errors).toEqual([]);
-		});
+		it(
+			"lets the commit through once the agent fixed the formatted file",
+			async () => {
+				const { proj, target } = project("fixed", SPACING);
+				const handle = await open(proj, [
+					...raise(target, RAGGED),
+					step(
+						fauxToolCall("edit", {
+							path: target,
+							edits: [{ oldText: "\tdebugger;\n", newText: "" }],
+						}),
+						"fixing",
+					),
+					endTurn("fixed"),
+					...COMMIT,
+				]);
+				await handle.prompt("write the file");
+				await handle.prompt("fix it");
+				await handle.prompt("commit it");
+				expect(fs.readFileSync(target, "utf8")).not.toContain("debugger");
+				expectRan(lastCommit(handle));
+				expect(handle.errors).toEqual([]);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
-		it("does not vouch for bytes somebody else wrote before the format", async () => {
-			// The outside edit keeps its own rule (#5932): the record ends at the
-			// gate, after the one refusal that asks for a re-check (D1 of #5999).
-			// A format that stamped whatever it found would hold the commit over a
-			// blocker the outside edit removed, at every attempt.
-			const { proj, target } = project("outside", SPACING);
-			const [read, write] = raise(target, RAGGED);
-			const handle = await open(proj, [
-				read as PiFauxReply,
-				write as PiFauxReply,
-				() => {
-					fs.writeFileSync(target, RAGGED.replace("\tdebugger;\n", ""));
-					return endTurn("turn 1 done") as Record<string, unknown>;
-				},
-				...COMMIT,
-				...COMMIT,
-			]);
-			await handle.prompt("write the file");
-			const formatted = fs.readFileSync(target, "utf8");
-			expect(formatted).toContain("const a = 1;");
-			expect(formatted).not.toContain("debugger");
-			await handle.prompt("commit it");
-			expect(lastCommit(handle)?.text).toContain(
-				"changed outside pi-lens after pi-lens recorded a blocker in it",
-			);
-			await handle.prompt("commit it again");
-			expectRan(lastCommit(handle));
-			expect(handle.errors).toEqual([]);
-		});
+		it(
+			"does not vouch for bytes somebody else wrote before the format",
+			async () => {
+				// The outside edit keeps its own rule (#5932): the record ends at the
+				// gate, after the one refusal that asks for a re-check (D1 of #5999).
+				// A format that stamped whatever it found would hold the commit over a
+				// blocker the outside edit removed, at every attempt.
+				const { proj, target } = project("outside", SPACING);
+				const [read, write] = raise(target, RAGGED);
+				const handle = await open(proj, [
+					read as PiFauxReply,
+					write as PiFauxReply,
+					() => {
+						fs.writeFileSync(target, RAGGED.replace("\tdebugger;\n", ""));
+						return endTurn("turn 1 done") as Record<string, unknown>;
+					},
+					...COMMIT,
+					...COMMIT,
+				]);
+				await handle.prompt("write the file");
+				const formatted = fs.readFileSync(target, "utf8");
+				expect(formatted).toContain("const a = 1;");
+				expect(formatted).not.toContain("debugger");
+				await handle.prompt("commit it");
+				expect(lastCommit(handle)?.text).toContain(
+					"changed outside pi-lens after pi-lens recorded a blocker in it",
+				);
+				await handle.prompt("commit it again");
+				expectRan(lastCommit(handle));
+				expect(handle.errors).toEqual([]);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
 		/** Mark the blocker in the writing run, so its settle formats after. */
 		async function markThenFormat(name: string, script: Script) {
@@ -325,21 +353,29 @@ describe.skipIf(process.platform === "win32")(
 			return { formatted, commit: lastCommit(handle) };
 		}
 
-		it("keeps a marked blocker out of the gate when the format leaves its line alone", async () => {
-			const { formatted, commit } = await markThenFormat("marked", {
-				replace: [["digest(text: string)", "digest(\n\ttext: string,\n)"]],
-			});
-			expect(formatted).toContain("\ttext: string,");
-			expectRan(commit);
-		});
+		it(
+			"keeps a marked blocker out of the gate when the format leaves its line alone",
+			async () => {
+				const { formatted, commit } = await markThenFormat("marked", {
+					replace: [["digest(text: string)", "digest(\n\ttext: string,\n)"]],
+				});
+				expect(formatted).toContain("\ttext: string,");
+				expectRan(commit);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 
-		it("brings a marked blocker back when the format changed the marked line", async () => {
-			// A mark is bound to its line's text, so nobody judged the new text.
-			const { formatted, commit } = await markThenFormat("marked-line", {
-				replace: [['"md5"', "'md5'"]],
-			});
-			expect(formatted).toContain("'md5'");
-			expectBlocked(commit);
-		});
+		it(
+			"brings a marked blocker back when the format changed the marked line",
+			async () => {
+				// A mark is bound to its line's text, so nobody judged the new text.
+				const { formatted, commit } = await markThenFormat("marked-line", {
+					replace: [['"md5"', "'md5'"]],
+				});
+				expect(formatted).toContain("'md5'");
+				expectBlocked(commit);
+			},
+			SESSION_TIMEOUT_MS,
+		);
 	},
 );
