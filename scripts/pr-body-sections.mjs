@@ -353,7 +353,6 @@ function addedLines(read, range, paths) {
 		...paths,
 	]);
 	for (const { path, hunks } of readDiffFiles(diff)) {
-		if (path === null) continue;
 		added.set(
 			path,
 			hunks

@@ -338,10 +338,9 @@ describe("readers that delegate to readDiffFiles (#5894)", () => {
 		expect(parseAddedLines(patch)).toEqual(new Map([["n.ts", new Set([1])]]));
 	});
 
-	// Recurrence (#5894 review r1, F1): `if (path === null) continue;` in
-	// pr-body-sections.mjs, read through `run`. That skip has no observable effect:
-	// the null key is never looked up, so this test pins that the next test file's
-	// declarations are still credited after a deleted file's hunk, not the skip.
+	// Recurrence (#5894 review r1, F1): a deleted file's `+++ /dev/null` hunk in the
+	// -U0 payload read by pr-body-sections' addedLines, through `run`. The next test
+	// file's declarations must still be credited after it.
 	it("credits a test file's declarations after a deleted file's hunk in the -U0 payload", () => {
 		const patch = [
 			"--- a/tests/gone.test.ts",
