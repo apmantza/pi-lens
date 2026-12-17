@@ -258,6 +258,28 @@ let errorFirstPullSpent = false;
 // slow from its very first answer, with no earlier case priming it).
 let pullCount = process.env.FAKE_LSP_DELAY_FIRST_PULL === "1" ? 1 : 0;
 
+// #6233: where the fixture's own findings land. The character is in the wire
+// encoding the server itself uses — pair `FAKE_LSP_PUSH_DIAGNOSTIC_POSITION`
+// with `FAKE_LSP_POSITION_ENCODING=utf-8` to place a finding after a multibyte
+// glyph at the server's byte offset, and read back what the client stores.
+// "line:character".
+const PUSH_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PUSH_DIAGNOSTIC_POSITION;
+const PULL_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PULL_DIAGNOSTIC_POSITION;
+function parseWirePosition(spec) {
+	const colon = spec.indexOf(":");
+	return {
+		line: Number.parseInt(spec.slice(0, colon), 10),
+		character: Number.parseInt(spec.slice(colon + 1), 10),
+	};
+}
+function wirePositionRange(spec) {
+	const at = parseWirePosition(spec);
+	return {
+		start: at,
+		end: { line: at.line, character: at.character + 1 },
+	};
+}
+
 function sendPullPush(uri) {
 	send({
 		jsonrpc: "2.0",
@@ -1967,6 +1989,23 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		if (PUSH_DIAGNOSTIC_POSITION !== undefined) {
+			send({
+				jsonrpc: "2.0",
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: data.params?.textDocument?.uri,
+					diagnostics: [
+						{
+							severity: 1,
+							code: "FAKE-6233",
+							message: "finding after a multibyte glyph",
+							range: wirePositionRange(PUSH_DIAGNOSTIC_POSITION),
+						},
+					],
+				},
+			});
+		}
 		playWireSteps(
 			WIRE_SCRIPT.edits?.[wireEdits++],
 			data.params?.textDocument?.uri,
@@ -2465,6 +2504,14 @@ function handle(raw) {
 				});
 				return;
 			}
+			// #6233: the default finding can land at a configured wire position.
+			let defaultFindingRange = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 5 },
+			};
+			if (PULL_DIAGNOSTIC_POSITION !== undefined) {
+				defaultFindingRange = wirePositionRange(PULL_DIAGNOSTIC_POSITION);
+			}
 			const items = CLOSED_FILE_CACHE
 				? checkerDiagnostics(uri)
 				: isLoading() ||
@@ -2479,10 +2526,7 @@ function handle(raw) {
 								code: process.env.FAKE_LSP_DIAGNOSTIC_CODE ?? "FAKE1001",
 								source: PULL_DIAGNOSTIC_SOURCE,
 								message: PULL_DIAGNOSTIC_MESSAGE,
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 5 },
-								},
+								range: defaultFindingRange,
 							},
 						];
 			send({
@@ -2627,7 +2671,21 @@ function handle(raw) {
 				{
 					title: "Replace greeting",
 					kind: "quickfix",
-					data: { uri: data.params?.textDocument?.uri ?? "file:///test.ts" },
+					data: {
+						uri: data.params?.textDocument?.uri ?? "file:///test.ts",
+						// #6233: echo the request range back so a test can read the
+						// wire characters the client sent, observed server-side.
+						...(process.env.FAKE_LSP_CODE_ACTION_ECHO_RANGE === "1"
+							? {
+								echoRange: data.params?.range ?? null,
+								echoContextChars: (
+									data.params?.context?.diagnostics ?? []
+								).map(
+									(d) => d?.range?.start?.character ?? null,
+								),
+							}
+							: {}),
+					},
 				},
 			],
 		});

@@ -1190,6 +1190,13 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
+	/**
+	 * `lsp-diagnostic-ingest-read-failed`: #6233: the ingest conversion of a
+	 * server's diagnostic positions reads the file from disk for the line text;
+	 * the read failed, so the answer keeps the raw server offsets instead of
+	 * converting. Subject is the file. Once per file.
+	 */
+	| "lsp-diagnostic-ingest-read-failed"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"

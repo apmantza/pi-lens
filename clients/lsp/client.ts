@@ -10,7 +10,7 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import type { Stats } from "node:fs";
+import { readFileSync, type Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -80,6 +80,7 @@ import {
 } from "./content-scan.js";
 import {
 	ADVERTISED_POSITION_ENCODINGS,
+	characterOffsetFromEncoding,
 	convertCharacterOffset,
 	negotiatePositionEncoding,
 	type PositionEncoding,
@@ -2179,6 +2180,124 @@ function normalizeLspDiagnostics(
 	return diagnostics.map(normalizeLspDiagnostic);
 }
 
+/**
+ * #6233 (POSITION_ENCODING spec rule): inbound diagnostic ranges arrive in the
+ * encoding the server picked from the client's offer — "positions in both
+ * directions use the encoding the server chose" — and every stored reader
+ * (the converted `column`, the dedupe keys, the `codeAction` range) reads them
+ * as UTF-16. A UTF-8 server's findings therefore landed one multibyte surplus
+ * off, and `codeAction` shifted the column a SECOND time through
+ * `toWirePosition`. Convert once here, at ingest — the one seam between a
+ * server answer and every stored reader — so what `storePushAnswer` and the
+ * pull stores hold is UTF-16, and the outbound `codeAction` context converts
+ * back at its own server boundary ({@link toWireDiagnostics}).
+ *
+ * The line text is the file on disk, the same premise `toWirePosition` states
+ * (pi edits files on disk before the server answers). A read failure keeps the
+ * raw offsets — the pre-#6233 storage — rather than dropping the answer, the
+ * same fallback `toWirePosition` uses for a line it cannot read. UTF-16
+ * servers and empty answers pay nothing.
+ */
+function ingestLspDiagnostics(
+	state: LSPClientState,
+	filePath: string,
+	diagnostics: LSPDiagnostic[],
+): LSPDiagnostic[] {
+	const normalized = normalizeLspDiagnostics(diagnostics);
+	if (state.positionEncoding === "utf-16" || normalized.length === 0)
+		return normalized;
+	let content: string;
+	try {
+		content = readFileSync(filePath, "utf8");
+	} catch {
+		recordDegradationOnce({
+			kind: "lsp-diagnostic-ingest-read-failed",
+			subject: filePath,
+			reason: "diagnostic file read failed; keeping the raw server offsets",
+		});
+		return normalized;
+	}
+	return normalized.map((diagnostic) => ({
+		...diagnostic,
+		range: {
+			start: inboundPosition(
+				state.positionEncoding,
+				content,
+				diagnostic.range.start,
+			),
+			end: inboundPosition(
+				state.positionEncoding,
+				content,
+				diagnostic.range.end,
+			),
+		},
+	}));
+}
+
+function inboundPosition(
+	encoding: PositionEncoding,
+	content: string,
+	position: { line: number; character: number },
+): { line: number; character: number } {
+	return {
+		line: position.line,
+		character: characterOffsetFromEncoding(
+			encoding,
+			lineTextAt(content, position.line),
+			position.character,
+		),
+	};
+}
+
+/**
+ * #6233: the stored diagnostics are UTF-16 (ingest converted them); a request
+ * that hands them back to the server — the `codeAction` context — must carry
+ * them in the server's negotiated encoding, the same boundary conversion
+ * `toWirePosition` does for request positions. Well-formed offsets round-trip
+ * back to exactly what the server sent; a read failure keeps the stored
+ * offsets rather than dropping the context.
+ */
+async function toWireDiagnostics(
+	state: LSPClientState,
+	filePath: string,
+	diagnostics: LSPDiagnostic[],
+): Promise<LSPDiagnostic[]> {
+	if (state.positionEncoding === "utf-16" || diagnostics.length === 0)
+		return diagnostics;
+	let content: string;
+	try {
+		content = await readFile(filePath, "utf8");
+	} catch {
+		return diagnostics;
+	}
+	return diagnostics.map((diagnostic) => ({
+		...diagnostic,
+		range: {
+			start: wirePosition(
+				state.positionEncoding,
+				content,
+				diagnostic.range.start,
+			),
+			end: wirePosition(state.positionEncoding, content, diagnostic.range.end),
+		},
+	}));
+}
+
+function wirePosition(
+	encoding: PositionEncoding,
+	content: string,
+	position: { line: number; character: number },
+): { line: number; character: number } {
+	return {
+		line: position.line,
+		character: convertCharacterOffset(
+			encoding,
+			lineTextAt(content, position.line),
+			position.character,
+		),
+	};
+}
+
 /** #1531: the global counter's value when diagnostics were last stored for
  * `normalizedPath`, or 0 when nothing is stored. 0 is a safe floor because the
  * counter starts at 0 and only ever increases, so any later publication for the
@@ -2956,7 +3075,11 @@ export function setupIncomingHandlers(
 			// not also tell the first-publication gate this server reported. #4786:
 			// nor is an empty that lands in its finding's phase; refused here, it
 			// also leaves a pending finding's debounce timer running.
-			const newDiags = normalizeLspDiagnostics(params.diagnostics || []);
+			const newDiags = ingestLspDiagnostics(
+				state,
+				filePath,
+				params.diagnostics || [],
+			);
 			// Late/superseded-push guard: if the server stamped this push with a
 			// version and that version already lags the latest didChange we sent,
 			// this is analysis for an edit that's since been overtaken — caching it
@@ -4112,7 +4235,7 @@ async function pullDiagnosticSource(
 		const full =
 			report.kind === "unchanged"
 				? undefined
-				: normalizeLspDiagnostics(report.items ?? []);
+				: ingestLspDiagnostics(state, filePath, report.items ?? []);
 
 		// A malformed related report can still fail this source. Do not publish
 		// its primary answer, resultId or completion until processing succeeds.
@@ -4143,7 +4266,11 @@ async function pullDiagnosticSource(
 						identifier,
 					).length;
 				} else {
-					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
+					const relatedItems = ingestLspDiagnostics(
+						state,
+						relatedPath,
+						related?.items ?? [],
+					);
 					// #1104: a related document's diagnostics were NOT computed against
 					// content we independently sent/fingerprinted (we never requested
 					// it directly) — its binding stays honestly "unknown" rather than
@@ -4658,7 +4785,11 @@ export async function clientRequestWorkspaceDiagnostics(
 			}
 			// "full" (or a non-conforming server omitting `kind`, per the LSP
 			// default) — recompute and re-fingerprint.
-			const diagnostics = normalizeLspDiagnostics(item.items ?? []);
+			const diagnostics = ingestLspDiagnostics(
+				state,
+				filePath,
+				item.items ?? [],
+			);
 			// #3505 (b): bind the answer to the bytes pi-lens SENT the server, the
 			// same `documentContentHashes` record the push binding (#1095) uses.
 			// The #1104 disk read after the answer described the post-edit bytes
@@ -8769,9 +8900,10 @@ export async function createLSPClient(options: {
 						end: await toWirePosition(state, filePath, endLine, endCharacter),
 					},
 					context: {
-						diagnostics: getMergedDiagnosticsForPath(
+						diagnostics: await toWireDiagnostics(
 							state,
-							normalizeMapKey(filePath),
+							filePath,
+							getMergedDiagnosticsForPath(state, normalizeMapKey(filePath)),
 						),
 					},
 				},
