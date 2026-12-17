@@ -782,29 +782,32 @@ function checkEveryOpenDocument(changedUri, saved = false) {
 			params: { uri, diagnostics },
 		});
 	};
+	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
+	const defer = Number.isFinite(deferMs) && deferMs > 0;
 	if (DEPENDENTS_ON_SAVE) {
 		if (changedUri !== undefined && !saved) {
 			if (openDocuments.has(changedUri)) publish(changedUri);
 			return;
 		}
-		// A save re-checks the saved file's dependents only, as clangd does.
-		for (const uri of openDocuments.keys())
-			if (
-				uri !== changedUri &&
-				(changedUri === undefined || importsFile(uri, changedUri))
-			)
-				publish(uri);
-		return;
-	}
-	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
-	if (!(Number.isFinite(deferMs) && deferMs > 0)) {
+	} else if (!defer) {
 		for (const uri of openDocuments.keys()) publish(uri);
 		return;
-	}
-	if (changedUri !== undefined) publish(changedUri);
+	} else if (changedUri !== undefined) publish(changedUri);
+	// A save re-checks the saved file's dependents only, as clangd does; the
+	// other profile re-checks every other open document. Both wait
+	// `FAKE_LSP_DEFER_DEPENDENTS_MS` when set (#6294: clangd 22.1.1 published
+	// the dependent 55-60 ms after the save).
 	const dependents = [...openDocuments.keys()].filter(
-		(uri) => uri !== changedUri,
+		(uri) =>
+			uri !== changedUri &&
+			(!DEPENDENTS_ON_SAVE ||
+				changedUri === undefined ||
+				importsFile(uri, changedUri)),
 	);
+	if (!defer) {
+		for (const uri of dependents) publish(uri);
+		return;
+	}
 	setTimeout(() => {
 		for (const uri of dependents)
 			if (openDocuments.has(uri)) publish(uri);

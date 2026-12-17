@@ -125,6 +125,8 @@ beforeAll(async () => {
 			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
 			'process.env.FAKE_LSP_DEPENDENTS_ON_SAVE = "1";',
 			'process.env.FAKE_LSP_SAVE = "true";',
+			// #6294: a dependent's re-check lands after the save, as clangd's does.
+			'process.env.FAKE_LSP_DEFER_DEPENDENTS_MS = "300";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(trace)};`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
 			"",
@@ -401,5 +403,74 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		expect(await diagnose({ path: readerUser })).toContain(MISSING);
 
 		expect(await diagnose({ path: user })).toContain(MISSING);
+	}, 30_000);
+
+	// Recurrence: #6294, the dogfood of master 7594708220. After a header was
+	// broken and then restored, the dependent's read came before clangd's
+	// re-check of it: the skipped touch replayed the stored "Too few arguments"
+	// at once, the cache kept it, and it stayed past 8 s.
+	it("reads the dependent's answer through a change, a restore and a second change of its dependency", async () => {
+		const { user, dep } = pair("restored");
+		const OLD = "export const OLD = 1;\n";
+		fs.writeFileSync(dep, OLD);
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+		// The fake is a config-declared server, so #5131 holds one empty publish
+		// after the first-open notice it queued for the dependent, until the next
+		// watched-files flush; clangd is built in and never holds it. Opening
+		// another new file sends that flush.
+		const other = path.join(workspace, "restored_other.ts");
+		fs.writeFileSync(other, "export {};\n");
+		await diagnose({ path: other });
+
+		// The dogfood's flow: the files change on disk and only the dependent is
+		// queried; the query's drift look heals the dependency with a save.
+		const restore = withEnv({ PI_LENS_LSP_DRIFT_CHECK_MS: "0" });
+		try {
+			fs.writeFileSync(dep, "export const NEW = 1;\n");
+			expect(await diagnose({ paths: [user] })).toContain(MISSING);
+
+			fs.writeFileSync(dep, OLD);
+			const restored = await diagnose({ paths: [user] });
+			expect(restored).not.toContain(MISSING);
+			expect(restored).not.toContain("inconclusive=1");
+			// The next read may come from the cache, which must not keep a replay.
+			expect(await diagnose({ paths: [user] })).not.toContain(MISSING);
+
+			// Changed again: judged against the restore just sent, not the first
+			// break (shape 98).
+			fs.writeFileSync(dep, "export const NEW = 2;\n");
+			expect(await diagnose({ paths: [user] })).toContain(MISSING);
+		} finally {
+			restore();
+		}
+	}, 30_000);
+
+	// Recurrence: the bound on the rule above. A file that does not import the
+	// saved one gets no new answer after the save, so its wait lapses; its
+	// stored finding must still be the answer, on that read and the next. A
+	// rule that dropped the stored answer on a save, instead of waiting for
+	// the next one, loses it here.
+	it("keeps an unrelated file's finding after another file's save", async () => {
+		const { dep } = pair("bystander");
+		fs.writeFileSync(dep, "export const OLD = 1;\n");
+		const other = path.join(workspace, "bystander_other.ts");
+		fs.writeFileSync(other, 'import { X } from "./bystander_nowhere";\n');
+		const nowhere = "Cannot find module './bystander_nowhere'";
+		expect(await diagnose({ paths: [dep, other] })).toContain(nowhere);
+
+		const restore = withEnv({ PI_LENS_LSP_DRIFT_CHECK_MS: "0" });
+		try {
+			fs.writeFileSync(dep, "export const OLD = 2;\n");
+			const answers = [
+				await diagnose({ path: other }),
+				await diagnose({ path: other }),
+			];
+			for (const answer of answers) {
+				expect(answer).toContain(nowhere);
+				expect(answer).not.toContain("inconclusive");
+			}
+		} finally {
+			restore();
+		}
 	}, 30_000);
 });
