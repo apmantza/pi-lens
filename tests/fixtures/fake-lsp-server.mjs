@@ -1389,7 +1389,25 @@ function answerScriptedPull(id, uri) {
 }
 function replyToScriptedPull(id, uri, answer, first) {
 	const words = answer.split("+").filter((word) => !sendWireSignal(word));
-	if (words.includes("fail")) {
+	if (
+		words.includes("cancel") ||
+		words.includes("cancel-false") ||
+		words.includes("cancel-no-data")
+	) {
+		send({
+			jsonrpc: "2.0",
+			id,
+			error: {
+				code: -32802,
+				message: "server cancelled the request (retriggerRequest)",
+				...(words.includes("cancel-no-data")
+					? {}
+					: {
+							data: { retriggerRequest: words.includes("cancel") },
+						}),
+			},
+		});
+	} else if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
 		const unchanged = { kind: "unchanged", resultId: "wire" };

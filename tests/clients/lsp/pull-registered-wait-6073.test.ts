@@ -337,7 +337,13 @@ describe("a pull registered under an armed push wait (#6073)", () => {
 
 	it("a pull that failed before loading is asked again after it", async () => {
 		const { state, pulls } = pullingState(async (n) => {
-			if (n === 1) throw Object.assign(new Error("cancel"), { code: -32802 });
+			// #6232: a bare -32802 defaults to retriggerRequest:true and is re-asked
+			// inside the same pull; this case is a failure that waits for readiness.
+			if (n === 1)
+				throw Object.assign(new Error("cancel"), {
+					code: -32802,
+					data: { retriggerRequest: false },
+				});
 			return found();
 		});
 		register(state);

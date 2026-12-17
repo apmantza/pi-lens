@@ -97,7 +97,11 @@ import {
 	probeTsserverProjectIdentity,
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
-import type { RuleId, ServerDeviations } from "./spec-contract.js";
+import {
+	deviationFor,
+	type RuleId,
+	type ServerDeviations,
+} from "./spec-contract.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
@@ -1229,6 +1233,8 @@ const PULL_REQUEST_TIMEOUT_MS = positiveIntEnv(
 // is strict `<`), so the name reads literally: this is the floor value that
 // still gets a real attempt.
 const PULL_MIN_USABLE_BUDGET_MS = 5;
+/** #6232: ServerCancelled (-32802) asks the pull again at most this many times. */
+const MAX_SERVER_CANCELLED_RETRIGGERS = 1;
 const SHUTDOWN_REQUEST_TIMEOUT_MS = positiveIntEnv(
 	"PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS",
 	1000,
@@ -1639,6 +1645,9 @@ export interface LSPClientState {
 	 *  once from its strategy row and declared deviations (`answerRulesFor`).
 	 *  Absent reads the conformant rules. */
 	answerRules?: AnswerRules;
+	/** #6232: the server's declared, measured departures from LSP rules
+	 *  (`clients/lsp/spec-contract.ts`). Absent reads the conformant rules. */
+	deviations?: ServerDeviations;
 	/** #4763: empty publishes held since the last `lsp_rules_refreshed` row,
 	 *  which reports it and resets it. */
 	heldEmptyPublishes?: number;
@@ -4007,205 +4016,238 @@ async function pullDiagnosticSource(
 	// alone would let a slow answer from the earlier round land on top of a newer
 	// one. Re-checked at write time below.
 	const requestSequence = claimPullRequestSequence(state, sourceKey);
-	// #1889: give the request a cancellation token. `withDeadline` only abandons
-	// its await; aborting in the timeout branch below also sends `$/cancelRequest`
-	// so repeated touches cannot leave an aging backlog inside the server.
-	const requestStartedAt = Date.now();
-	// #5487: the readiness the server had announced when this request left.
-	const statusAtSend = state.serverStatus;
-	const effectiveTimeoutMs = Math.max(
-		1,
-		Math.min(PULL_REQUEST_TIMEOUT_MS, budgetMs),
-	);
-	const pullAbort = new AbortController();
-	const pullSettlement = { cancelled: false };
-	const requestPromise = safeSendRequest<{
-		kind?: string;
-		resultId?: string;
-		items?: LSPDiagnostic[];
-		relatedDocuments?: Record<
-			string,
-			{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
-		>;
-	}>(
-		state.connection,
-		"textDocument/diagnostic",
-		{
-			textDocument: { uri },
-			// #1667: name the source this request is for, so the server answers
-			// from that source instead of its default one.
-			...(identifier !== undefined && { identifier }),
-			...(previousResultId !== undefined && { previousResultId }),
-		},
-		pullAbort.signal,
-		pullSettlement,
-	);
-	try {
-		// withDeadline is the backstop against a hung pull-mode server: without it
-		// this await never settles unless the stream is destroyed. Bounded by the
-		// smaller of the absolute ceiling and the caller's remaining wait budget.
-		// On timeout the caught error yields `unavailable` below (never a false
-		// `clean`), so it falls through to the push-wait/timeout backstop.
-		const report = await withDeadline(
-			untilAborted(requestPromise, abortSignal, PULL_ABORTED),
-			{ ms: effectiveTimeoutMs },
+	// #6232: ServerCancelled asks once more within the caller's budget; a server
+	// that declares a deviation from the rule is not re-asked.
+	const pullDeadlineAt = Date.now() + Math.max(0, budgetMs);
+	const retriggerAllowed =
+		deviationFor(state, "SERVER_CANCELLED_RETRIGGER") === undefined;
+	let retriggered = 0;
+	for (;;) {
+		// #1889: give the request a cancellation token. `withDeadline` only abandons
+		// its await; aborting in the timeout branch below also sends `$/cancelRequest`
+		// so repeated touches cannot leave an aging backlog inside the server.
+		const requestStartedAt = Date.now();
+		// #5487: the readiness the server had announced when this request left.
+		const statusAtSend = state.serverStatus;
+		const effectiveTimeoutMs = Math.max(
+			1,
+			Math.min(PULL_REQUEST_TIMEOUT_MS, pullDeadlineAt - Date.now()),
 		);
-
-		if (report === PULL_ABORTED) {
-			// #5097: the abort is the timeout's transition without its record. The
-			// request is cancelled on the wire and tracked as abandoned, so a repeat
-			// touch of a server that ignores the cancel does not stack a second pull
-			// behind it (#1889); an Esc is no degradation, so no timeout telemetry,
-			// no late-answer watch and no failure-history row. `unavailable`, never
-			// `clean`: nothing was stored (#240).
-			trackAbandonedPullRequest(state, sourceKey, requestPromise);
-			pullAbort.abort();
-			return { status: "unavailable" };
-		}
-		if (!report) {
-			recordPullFailure(
-				state,
-				"textDocument/diagnostic",
-				new Error("empty response"),
+		const pullAbort = new AbortController();
+		const pullSettlement: RequestSettlement = { cancelled: false };
+		const requestPromise = safeSendRequest<{
+			kind?: string;
+			resultId?: string;
+			items?: LSPDiagnostic[];
+			relatedDocuments?: Record<
+				string,
+				{ kind?: string; resultId?: string; items?: LSPDiagnostic[] }
+			>;
+		}>(
+			state.connection,
+			"textDocument/diagnostic",
+			{
+				textDocument: { uri },
+				// #1667: name the source this request is for, so the server answers
+				// from that source instead of its default one.
+				...(identifier !== undefined && { identifier }),
+				...(previousResultId !== undefined && { previousResultId }),
+			},
+			pullAbort.signal,
+			pullSettlement,
+		);
+		try {
+			// withDeadline is the backstop against a hung pull-mode server: without it
+			// this await never settles unless the stream is destroyed. Bounded by the
+			// smaller of the absolute ceiling and the caller's remaining wait budget.
+			// On timeout the caught error yields `unavailable` below (never a false
+			// `clean`), so it falls through to the push-wait/timeout backstop.
+			const report = await withDeadline(
+				untilAborted(requestPromise, abortSignal, PULL_ABORTED),
+				{ ms: effectiveTimeoutMs },
 			);
-			return { status: "unavailable" };
-		}
 
-		const now = Date.now();
-		// #6073: dates the answer this source holds for a path, by the readiness the
-		// request left under. The only writer of the pull time: an `unchanged` report
-		// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
-		// aging because the server had nothing new to say. One about a file this
-		// client holds no pulled answer for dates nothing.
-		const dateAnswer = (answered: string): void =>
-			datePullAnswer(state, answered, identifier, now, statusAtSend?.revision);
-		// #1667: two ways this answer can already be obsolete, and neither may
-		// write. Report the round trip as unavailable - a superseded answer is not
-		// evidence the file is clean (#240).
-		//  - A resync landed while the request was in flight, so these findings
-		//    describe content that no longer exists.
-		//  - A LATER request for this same source has already been issued (an
-		//    overlapping fan-out), so this answer is the stale loser and would
-		//    clobber the newer result.
-		if (
-			pullGenerationFor(state, normalizedPath) !== generation ||
-			!isNewestPullRequest(state, sourceKey, requestSequence)
-		) {
-			return { status: "unavailable" };
-		}
-		// #5487: an EMPTY report from a server that was still loading (or whose
-		// readiness changed while this request was in flight) describes a workspace
-		// it had not finished reading, so it is no answer: nothing is stored, and
-		// every pull consumer (the touch wait, the `workspace/diagnostic/refresh`
-		// re-pull, the sweeps) sees `unavailable`, never a clean file. Findings in
-		// the report are findings whatever the status. See
-		// {@link pullDiagnosticsWhenReady} for the wait that asks again.
-		if (
-			reportCarriesNothing(report) &&
-			!pullAnswerIsSettled(state, statusAtSend)
-		) {
-			noteReadinessGate(state);
-			return { status: "unavailable" };
-		}
-		// #1104/#1667: unchanged inherits this source's slice, never an empty
-		// replacement. Only a full report supplies a new array to date.
-		const full =
-			report.kind === "unchanged"
-				? undefined
-				: normalizeLspDiagnostics(report.items ?? []);
+			if (report === PULL_ABORTED) {
+				// #5097: the abort is the timeout's transition without its record. The
+				// request is cancelled on the wire and tracked as abandoned, so a repeat
+				// touch of a server that ignores the cancel does not stack a second pull
+				// behind it (#1889); an Esc is no degradation, so no timeout telemetry,
+				// no late-answer watch and no failure-history row. `unavailable`, never
+				// `clean`: nothing was stored (#240).
+				trackAbandonedPullRequest(state, sourceKey, requestPromise);
+				pullAbort.abort();
+				return { status: "unavailable" };
+			}
+			if (!report) {
+				const retrigger = serverCancelledRetrigger(pullSettlement.error);
+				if (retrigger !== undefined) {
+					if (!retrigger || !retriggerAllowed) {
+						return { status: "unavailable" };
+					}
+					if (retriggered < MAX_SERVER_CANCELLED_RETRIGGERS) {
+						if (pullDeadlineAt - Date.now() < PULL_MIN_USABLE_BUDGET_MS) {
+							return { status: "unavailable" };
+						}
+						retriggered += 1;
+						continue;
+					}
+					recordPullFailure(
+						state,
+						"textDocument/diagnostic",
+						pullSettlement.error ?? new Error("server cancelled pull"),
+					);
+					return { status: "unavailable" };
+				}
+				recordPullFailure(
+					state,
+					"textDocument/diagnostic",
+					new Error("empty response"),
+				);
+				return { status: "unavailable" };
+			}
 
-		// A malformed related report can still fail this source. Do not publish
-		// its primary answer, resultId or completion until processing succeeds.
-		// #1531: related files are stored without a per-path version bump.
-		let relatedCount = 0;
-		if (report.relatedDocuments) {
-			for (const [relatedUri, related] of Object.entries(
-				report.relatedDocuments,
-			)) {
-				const relatedPath = uriToPath(relatedUri);
-				const relatedNormalized = normalizeMapKey(relatedPath);
-				// #6104: the primary report's own rule. An empty report whose request
-				// did not stay settled is no answer, so it replaces nothing: neither a
-				// finding nor an answer given since (#6073).
-				if (
-					reportCarriesNothing(related ?? {}) &&
-					!pullAnswerIsSettled(state, statusAtSend)
-				) {
-					continue;
-				}
-				// #1667: a related document's report belongs to the SAME source as
-				// the request that carried it, so it stores and inherits under that
-				// source's key too.
-				if (related?.kind === "unchanged") {
-					relatedCount += pullSourceDiagnostics(
-						state,
-						relatedNormalized,
-						identifier,
-					).length;
-				} else {
-					const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
-					// #1104: a related document's diagnostics were NOT computed against
-					// content we independently sent/fingerprinted (we never requested
-					// it directly) — its binding stays honestly "unknown" rather than
-					// borrowing the primary document's hash.
-					storeRelatedPullAnswer(
-						state,
-						relatedNormalized,
-						identifier,
-						relatedItems,
-					);
-					relatedCount += relatedItems.length;
-				}
-				dateAnswer(relatedNormalized);
-				if (related?.resultId !== undefined) {
-					recordPullResultId(
-						state,
-						pullSourceKey(relatedNormalized, identifier),
-						related.resultId,
-					);
+			const now = Date.now();
+			// #6073: dates the answer this source holds for a path, by the readiness the
+			// request left under. The only writer of the pull time: an `unchanged` report
+			// is a fresh answer too, so `getAllDiagnostics()` must not read the entry as
+			// aging because the server had nothing new to say. One about a file this
+			// client holds no pulled answer for dates nothing.
+			const dateAnswer = (answered: string): void =>
+				datePullAnswer(
+					state,
+					answered,
+					identifier,
+					now,
+					statusAtSend?.revision,
+				);
+			// #1667: two ways this answer can already be obsolete, and neither may
+			// write. Report the round trip as unavailable - a superseded answer is not
+			// evidence the file is clean (#240).
+			//  - A resync landed while the request was in flight, so these findings
+			//    describe content that no longer exists.
+			//  - A LATER request for this same source has already been issued (an
+			//    overlapping fan-out), so this answer is the stale loser and would
+			//    clobber the newer result.
+			if (
+				pullGenerationFor(state, normalizedPath) !== generation ||
+				!isNewestPullRequest(state, sourceKey, requestSequence)
+			) {
+				return { status: "unavailable" };
+			}
+			// #5487: an EMPTY report from a server that was still loading (or whose
+			// readiness changed while this request was in flight) describes a workspace
+			// it had not finished reading, so it is no answer: nothing is stored, and
+			// every pull consumer (the touch wait, the `workspace/diagnostic/refresh`
+			// re-pull, the sweeps) sees `unavailable`, never a clean file. Findings in
+			// the report are findings whatever the status. See
+			// {@link pullDiagnosticsWhenReady} for the wait that asks again.
+			if (
+				reportCarriesNothing(report) &&
+				!pullAnswerIsSettled(state, statusAtSend)
+			) {
+				noteReadinessGate(state);
+				return { status: "unavailable" };
+			}
+			// #1104/#1667: unchanged inherits this source's slice, never an empty
+			// replacement. Only a full report supplies a new array to date.
+			const full =
+				report.kind === "unchanged"
+					? undefined
+					: normalizeLspDiagnostics(report.items ?? []);
+
+			// A malformed related report can still fail this source. Do not publish
+			// its primary answer, resultId or completion until processing succeeds.
+			// #1531: related files are stored without a per-path version bump.
+			let relatedCount = 0;
+			if (report.relatedDocuments) {
+				for (const [relatedUri, related] of Object.entries(
+					report.relatedDocuments,
+				)) {
+					const relatedPath = uriToPath(relatedUri);
+					const relatedNormalized = normalizeMapKey(relatedPath);
+					// #6104: the primary report's own rule. An empty report whose request
+					// did not stay settled is no answer, so it replaces nothing: neither a
+					// finding nor an answer given since (#6073).
+					if (
+						reportCarriesNothing(related ?? {}) &&
+						!pullAnswerIsSettled(state, statusAtSend)
+					) {
+						continue;
+					}
+					// #1667: a related document's report belongs to the SAME source as
+					// the request that carried it, so it stores and inherits under that
+					// source's key too.
+					if (related?.kind === "unchanged") {
+						relatedCount += pullSourceDiagnostics(
+							state,
+							relatedNormalized,
+							identifier,
+						).length;
+					} else {
+						const relatedItems = normalizeLspDiagnostics(related?.items ?? []);
+						// #1104: a related document's diagnostics were NOT computed against
+						// content we independently sent/fingerprinted (we never requested
+						// it directly) — its binding stays honestly "unknown" rather than
+						// borrowing the primary document's hash.
+						storeRelatedPullAnswer(
+							state,
+							relatedNormalized,
+							identifier,
+							relatedItems,
+						);
+						relatedCount += relatedItems.length;
+					}
+					dateAnswer(relatedNormalized);
+					if (related?.resultId !== undefined) {
+						recordPullResultId(
+							state,
+							pullSourceKey(relatedNormalized, identifier),
+							related.resultId,
+						);
+					}
 				}
 			}
-		}
 
-		if (full)
-			storePullSourceDiagnostics(state, normalizedPath, identifier, full);
-		const primaryCount =
-			full?.length ??
-			pullSourceDiagnostics(state, normalizedPath, identifier).length;
-		dateAnswer(normalizedPath);
-		recordPullResultId(state, sourceKey, report.resultId);
+			if (full)
+				storePullSourceDiagnostics(state, normalizedPath, identifier, full);
+			const primaryCount =
+				full?.length ??
+				pullSourceDiagnostics(state, normalizedPath, identifier).length;
+			dateAnswer(normalizedPath);
+			recordPullResultId(state, sourceKey, report.resultId);
 
-		confirmPullAnswer(state, normalizedPath, full, round);
-		notePullAnswered(state);
-		state.diagnosticEmitter.emit("diagnostics", normalizedPath);
-		const totalCount = primaryCount + relatedCount;
-		return totalCount > 0
-			? { status: "found", count: totalCount, primaryCount }
-			: { status: "clean" };
-	} catch (err) {
-		if (isPullTimeoutError(err, effectiveTimeoutMs)) {
-			trackAbandonedPullRequest(state, sourceKey, requestPromise);
-			pullAbort.abort();
-			recordPullTimeoutTelemetry({
-				scope: normalizedPath,
-				identifier,
-				effectiveBudgetMs: effectiveTimeoutMs,
-				hadPreviousResultId: previousResultId !== undefined,
-				elapsedMs: Date.now() - requestStartedAt,
-				server: state.serverId,
-			});
-			armLateAnswerTelemetry({
-				requestPromise,
-				scope: normalizedPath,
-				identifier,
-				subject: sourceKey,
-				requestStartedAt,
-				server: state.serverId,
-				settlement: pullSettlement,
-			});
+			confirmPullAnswer(state, normalizedPath, full, round);
+			notePullAnswered(state);
+			state.diagnosticEmitter.emit("diagnostics", normalizedPath);
+			const totalCount = primaryCount + relatedCount;
+			return totalCount > 0
+				? { status: "found", count: totalCount, primaryCount }
+				: { status: "clean" };
+		} catch (err) {
+			if (isPullTimeoutError(err, effectiveTimeoutMs)) {
+				trackAbandonedPullRequest(state, sourceKey, requestPromise);
+				pullAbort.abort();
+				recordPullTimeoutTelemetry({
+					scope: normalizedPath,
+					identifier,
+					effectiveBudgetMs: effectiveTimeoutMs,
+					hadPreviousResultId: previousResultId !== undefined,
+					elapsedMs: Date.now() - requestStartedAt,
+					server: state.serverId,
+				});
+				armLateAnswerTelemetry({
+					requestPromise,
+					scope: normalizedPath,
+					identifier,
+					subject: sourceKey,
+					requestStartedAt,
+					server: state.serverId,
+					settlement: pullSettlement,
+				});
+			}
+			recordPullFailure(state, "textDocument/diagnostic", err);
+			return { status: "unavailable" };
 		}
-		recordPullFailure(state, "textDocument/diagnostic", err);
-		return { status: "unavailable" };
 	}
 }
 
@@ -8124,6 +8166,9 @@ export async function createLSPClient(options: {
 			options.deviations,
 			role,
 		),
+		...(options.deviations !== undefined && {
+			deviations: options.deviations,
+		}),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		rulesGeneration: 0,
@@ -9114,6 +9159,13 @@ export function isConnectionBusy(connection: MessageConnection): boolean {
  * - Late settlement of a released request: observed, never unhandled, and
  *   handed to `onLateSettle` after a timeout only.
  */
+/** #6232: what safeSendRequest observed when a cancellation folded the reply to `undefined`. */
+interface RequestSettlement {
+	cancelled: boolean;
+	/** The cancellation error, kept so a pull can read ServerCancelled's `data`. */
+	error?: unknown;
+}
+
 interface RequestBound {
 	timeoutMs: number;
 	/** Send `$/cancelRequest` when the timer fires. A caller abort always cancels; a call that must never cancel passes no signal. */
@@ -9138,7 +9190,7 @@ async function safeSendRequest<T>(
 	// so a server stops computing a result the agent has already abandoned (#238
 	// Item 1). The rejection that follows is swallowed (treated as `undefined`).
 	signal?: AbortSignal,
-	settlement?: { cancelled: boolean },
+	settlement?: RequestSettlement,
 	// #4801, #5097: vscode-jsonrpc settles a cancelled request only when the
 	// server answers it, so a server that ignores `$/cancelRequest` (a wedged
 	// one) holds the busy count for good. A caller that has given up on the
@@ -9222,7 +9274,10 @@ async function safeSendRequest<T>(
 				return reply as T;
 			} catch (err) {
 				if (isCancellationError(err)) {
-					if (settlement) settlement.cancelled = true;
+					if (settlement) {
+						settlement.cancelled = true;
+						settlement.error = err;
+					}
 					return undefined;
 				}
 				if (isStreamError(err)) {
@@ -9257,6 +9312,18 @@ async function safeSendRequest<T>(
 function isCancellationError(err: unknown): boolean {
 	const code = (err as { code?: unknown } | null)?.code;
 	return code === -32800 || code === -32802;
+}
+
+/**
+ * #6232: a ServerCancelled (-32802) error's retriggerRequest, defaulting to
+ * true when data is absent per the 3.18 specification. `undefined` for every
+ * other error.
+ */
+function serverCancelledRetrigger(err: unknown): boolean | undefined {
+	const candidate = err as { code?: unknown; data?: unknown } | null;
+	if (candidate?.code !== -32802) return undefined;
+	const data = candidate.data as { retriggerRequest?: unknown } | undefined;
+	return data?.retriggerRequest !== false;
 }
 
 // `ContentModified` (-32801): the document changed while the request was in
