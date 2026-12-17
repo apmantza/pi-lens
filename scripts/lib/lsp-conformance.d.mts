@@ -514,12 +514,12 @@ export function renderSummary(matrix: Matrix): string;
 export function settleWithin(
 	promise: Promise<unknown>,
 	ms: number,
-): Promise<"done" | "timeout">;
+): Promise<"done" | "timeout" | "rejected">;
 export function runGracefulShutdown(
 	client: { shutdown: (opts: { fast?: boolean }) => Promise<unknown> },
 	waitMs: number,
 	afterGraceful?: () => void | Promise<void>,
-): Promise<"done" | "timeout">;
+): Promise<"done" | "timeout" | "rejected">;
 export function conformanceExitCode(matrix: {
 	complete?: boolean;
 	evaluated?: { measured?: number; budgetExhausted?: boolean };

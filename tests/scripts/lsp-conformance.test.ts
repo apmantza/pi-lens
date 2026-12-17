@@ -1226,6 +1226,18 @@ describe("the two-night count (#6247)", () => {
 		});
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
+
+	it("bumps the schema to 9 so slice-3 and slice-4 nights are never compared (C8.1)", () => {
+		expect(MATRIX_SCHEMA).toBe(9);
+		const today = night("yes");
+		expect(carryNights(today, { schema: 8, servers: night("yes", 3) })).toBe(
+			"schema-mismatch",
+		);
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
+	});
 });
 
 describe("the probe's clean-plus-comment edit (#6247)", () => {
@@ -3890,6 +3902,125 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 				{ uri, watchedUri },
 			).raw?.registered,
 		).toBe(false);
+		// An absolute glob normalized to workspace matches the watched document.
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([{ globPattern: "/workspace/**/*.js", kind: 1 }]),
+				{ uri, watchedUri },
+			).raw?.registered,
+		).toBe(true);
+	});
+
+	it("CR-2: relativizes absolute watcher globs and redacts host paths before serialization (C2.1, C9.1)", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const registration = (watchers: unknown[]) =>
+			wireRow(
+				{
+					type: "recv-request",
+					timestamp: 10,
+					message: {
+						id: 1,
+						method: "client/registerCapability",
+						params: {
+							registrations: [
+								{
+									id: "w1",
+									method: "workspace/didChangeWatchedFiles",
+									registerOptions: { watchers },
+								},
+							],
+						},
+					},
+				},
+				opts,
+			);
+		expect(
+			registration([{ globPattern: "/tmp/ws/**/*.js", kind: 1 }])
+				.registrations?.[0]?.watchers,
+		).toEqual([{ globPattern: "/workspace/**/*.js", kind: 1 }]);
+		expect(
+			registration([
+				{
+					globPattern: {
+						baseUri: "file:///home/secret/other",
+						pattern: "*.js",
+					},
+					kind: 1,
+				},
+				{ globPattern: "/home/secret/proj/**/*.js", kind: 1 },
+			]).registrations?.[0]?.watchers,
+		).toEqual([
+			{
+				globPattern: {
+					baseUri: "file:///outside-workspace",
+					pattern: "*.js",
+				},
+				kind: 1,
+			},
+			{ globPattern: "/outside-workspace", kind: 1 },
+		]);
+		const serialized = JSON.stringify(
+			artifactRows(
+				[
+					registration([
+						{
+							globPattern: {
+								baseUri: "file:///home/secret/other",
+								pattern: "*.js",
+							},
+							kind: 1,
+						},
+						{ globPattern: "/home/secret/proj/**/*.js", kind: 1 },
+					]),
+				],
+				"file:///workspace/doc.js",
+			),
+		);
+		expect(serialized).not.toContain("/home/secret");
+		expect(serialized).not.toContain("/tmp/ws");
+	});
+
+	it("CR-2: refuses an over-complex or over-long watcher glob and reads inconclusive (C1.1)", () => {
+		const baseRows = wire("ast-grep-6279s3");
+		const uri = opened(baseRows);
+		const watchedUri = baseRows.find(
+			(r) =>
+				r.method === "textDocument/didOpen" &&
+				r.uri?.includes("watched-probe-"),
+		)?.uri;
+		expect(watchedUri).toBeDefined();
+		const withWatchers = (
+			watchers: NonNullable<
+				NonNullable<WireRow["registrations"]>[number]["watchers"]
+			>,
+		): WireRow[] =>
+			baseRows.map((r) =>
+				r.method === "client/registerCapability" && r.registrations
+					? {
+							...r,
+							registrations: r.registrations.map((reg) =>
+								reg.method === "workspace/didChangeWatchedFiles"
+									? { ...reg, watchers }
+									: reg,
+							),
+						}
+					: r,
+			);
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([{ globPattern: `${"**/".repeat(16)}x`, kind: 1 }]),
+				{ uri, watchedUri },
+			),
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: { registered: false, refusedWatcherGlob: true },
+		});
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([{ globPattern: `${"a".repeat(200)}.js`, kind: 1 }]),
+				{ uri, watchedUri },
+			).cell,
+		).toBe("inconclusive");
 	});
 
 	it("CR-3: uses the pull mode in force during the watched interval, not after didClose", () => {
@@ -4059,12 +4190,44 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 		expect(fastCalls).toEqual(["graceful", "snapshot"]);
 	});
 
+	it("CR-5: runs fast teardown when graceful shutdown rejects and surfaces the rejection", async () => {
+		const calls: Array<string> = [];
+		const rejectingClient = {
+			shutdown: (opts: { fast?: boolean }) => {
+				calls.push(opts.fast ? "fast" : "graceful");
+				return opts.fast
+					? Promise.resolve()
+					: Promise.reject(new Error("shutdown refused"));
+			},
+		};
+		await expect(
+			runGracefulShutdown(rejectingClient, 200, () => {
+				calls.push("snapshot");
+			}),
+		).rejects.toThrow("shutdown refused");
+		expect(calls).toEqual(["graceful", "snapshot", "fast"]);
+	});
+
 	it("fresh-document control: keeps a silent watched document inconclusive when a fresh control document is also silent", () => {
 		const baseRows = wire("terraform-ci-50003647855");
 		const uri = opened(baseRows);
 		const watchedUri = "file:///workspace/watched-probe-bad.tf";
 		const watchedControlUri = "file:///workspace/watched-control-bad.tf";
 		const lastT = baseRows.at(-1)?.t ?? 70_000;
+		const watchedOpen = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didOpen" &&
+				r.uri === watchedUri,
+		);
+		const watchedClose = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didClose" &&
+				r.uri === watchedUri,
+		);
+		const span = (watchedClose?.t ?? lastT) - (watchedOpen?.t ?? 0);
+		expect(span).toBeGreaterThan(2000);
 		const silentControlRows: WireRow[] = [
 			...baseRows,
 			{
@@ -4076,7 +4239,7 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 				version: 1,
 			},
 			{
-				t: lastT + 2010,
+				t: lastT + 10 + span,
 				dir: "send",
 				kind: "notification",
 				method: "textDocument/didClose",
@@ -4114,7 +4277,7 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 				ranges: [[2, 10]],
 			},
 			{
-				t: lastT + 2010,
+				t: lastT + 10 + span,
 				dir: "send",
 				kind: "notification",
 				method: "textDocument/didClose",
@@ -4131,6 +4294,88 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 			createdOpen: "silent",
 			freshControlAnswered: true,
 		});
+
+		// A slow control answered at 3 s, inside the watched span, counts as answered.
+		const slowAnsweredRows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 3000,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: watchedControlUri,
+				count: 1,
+				ranges: [[2, 10]],
+			},
+			{
+				t: lastT + 10 + span,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+		];
+		const slowAnsweredRes = classifyWatchedFilesNotice(slowAnsweredRows, {
+			uri,
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(slowAnsweredRes.cell).toBe("no");
+		expect(slowAnsweredRes.raw).toMatchObject({
+			createdOpen: "silent",
+			freshControlAnswered: true,
+		});
+	});
+
+	it("fresh-document control: ignores a control observed for a shorter span than the watched document (F4)", () => {
+		const baseRows = wire("terraform-ci-50003647855");
+		const uri = opened(baseRows);
+		const watchedUri = "file:///workspace/watched-probe-bad.tf";
+		const watchedControlUri = "file:///workspace/watched-control-bad.tf";
+		const lastT = baseRows.at(-1)?.t ?? 70_000;
+		const rows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 2010,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+			{
+				t: lastT + 3000,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: watchedControlUri,
+				count: 1,
+				ranges: [[2, 10]],
+			},
+		];
+		const res = classifyWatchedFilesNotice(rows, {
+			uri,
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(res.cell).toBe("no");
+		expect(res.raw).toMatchObject({ createdOpen: "silent" });
+		expect(res.raw?.freshControlAnswered ?? null).toBeNull();
 	});
 });
 
@@ -4161,6 +4406,24 @@ describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
 				cleanVersion: 2,
 			}).cell,
 		).toBe("n/a");
+	});
+
+	it("MIDWRITE_RECOVERY: cuts answers at the next change so a lagging publish cannot flip the verdict (F9)", () => {
+		const rows: WireRow[] = [
+			send(0, "didOpen", 1),
+			publish(1, 1, 2),
+			send(2, "didChange", 2),
+			publish(3, 2, 1),
+			send(4, "didChange", 3),
+			publish(5, 3, 0),
+			publish(6, 2, 0),
+		];
+		expect(
+			classifyMidwriteRecovery(rows, { uri: DOC, cleanVersion: 2 }),
+		).toMatchObject({
+			cell: "no",
+			raw: { seedCount: 2, cleanCount: 1 },
+		});
 	});
 
 	it("SERVER_STATUS_READY: reads quiescent readiness, flags empty-before-quiescent followed by non-empty, and keeps legacy logs inconclusive", () => {
@@ -4221,6 +4484,44 @@ describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
 		).toBe("n/a");
 	});
 
+	it("SERVER_STATUS_READY: compares only the same document version and requires a ready-interval publish (F2, C3.1, C4.1)", () => {
+		const uri = "file:///workspace/doc.ts";
+		const notice = (t: number, quiescent: boolean): WireRow => ({
+			t,
+			dir: "recv",
+			kind: "notification",
+			method: "experimental/serverStatus",
+			serverStatus: { health: "ok", quiescent },
+		});
+		const pub = (t: number, version: number, count: number): WireRow => ({
+			t,
+			dir: "recv",
+			kind: "notification",
+			method: PUBLISH_METHOD,
+			uri,
+			version,
+			count,
+			ranges: count > 0 ? [[0, 0]] : [],
+		});
+		const cross = classifyServerStatusReady(
+			[pub(1, 2, 0), notice(2, true), pub(3, 4, 1)],
+			{ uri },
+		);
+		expect(cross.cell).toBe("yes");
+		expect(cross.raw).toMatchObject({ emptyBefore: 1, nonEmptyAfter: 1 });
+		expect(
+			classifyServerStatusReady([pub(1, 2, 0), notice(2, true), pub(3, 2, 1)], {
+				uri,
+			}).cell,
+		).toBe("no");
+		expect(
+			classifyServerStatusReady(
+				[notice(1, false), pub(2, 2, 0), notice(3, true)],
+				{ uri },
+			).cell,
+		).toBe("inconclusive");
+	});
+
 	it("CONTENT_MODIFIED_RETRY: reads n/a when absent and inconclusive when -32801 arrives", () => {
 		const tsRows = wire("typescript-language-server-5.3.0-6279s3");
 		expect(classifyContentModifiedRetry(tsRows)).toMatchObject({
@@ -4265,6 +4566,54 @@ describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
 		expect(
 			classifyConfigurationAnswer(wire("pyright-1.1.414-6279s3")).cell,
 		).toBe("inconclusive");
+	});
+
+	it("CONFIGURATION_ANSWER and WORKSPACE_FOLDERS_ANSWER: keep partially checked responses inconclusive (F8, C5.1)", () => {
+		const partialConfig: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/configuration",
+				id: 1,
+				configItems: 2,
+			},
+			{ t: 2, dir: "send", kind: "response", id: 1, resultLength: 2 },
+			{
+				t: 3,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/configuration",
+				id: 2,
+			},
+			{ t: 4, dir: "send", kind: "response", id: 2 },
+		];
+		expect(classifyConfigurationAnswer(partialConfig)).toMatchObject({
+			cell: "inconclusive",
+			raw: { requests: 2, answered: 2, checked: 1, bad: 0 },
+		});
+		const partialFolders: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/workspaceFolders",
+				id: 1,
+			},
+			{ t: 2, dir: "send", kind: "response", id: 1, resultLength: 1 },
+			{
+				t: 3,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/workspaceFolders",
+				id: 2,
+			},
+			{ t: 4, dir: "send", kind: "response", id: 2 },
+		];
+		expect(classifyWorkspaceFoldersAnswer(partialFolders)).toMatchObject({
+			cell: "inconclusive",
+			raw: { requests: 2, answered: 2, checked: 1, bad: 0 },
+		});
 	});
 
 	it("CONFIGURATION_PUSH: reads post-initialized push on pyright as yes and pre-initialized push as no", () => {
@@ -4378,6 +4727,20 @@ describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
 			cell: "no",
 			raw: { unknown: 1 },
 		});
+		const missingUnregList: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "client/unregisterCapability",
+				id: 3,
+			},
+			{ t: 2, dir: "send", kind: "response", id: 3 },
+		];
+		expect(classifyDynamicUnregistration(missingUnregList)).toMatchObject({
+			cell: "no",
+			raw: { requests: 1, entries: 0, malformed: 1, unknown: 0, unanswered: 0 },
+		});
 	});
 
 	it("PROGRESS_CREATE_ANSWER: reads rust-analyzer and gleam as yes and flags unanswered create requests", () => {
@@ -4413,6 +4776,28 @@ describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
 			},
 		];
 		expect(classifyShowMessage(validMsg).cell).toBe("yes");
+		expect(
+			classifyShowMessage([
+				{
+					t: 1,
+					dir: "recv",
+					kind: "notification",
+					method: "window/showMessage",
+					showMessage: { type: 5, hasMessage: true },
+				},
+			]).cell,
+		).toBe("yes");
+		expect(
+			classifyShowMessage([
+				{
+					t: 1,
+					dir: "recv",
+					kind: "notification",
+					method: "window/showMessage",
+					showMessage: { type: 6, hasMessage: true },
+				},
+			]).cell,
+		).toBe("no");
 		expect(
 			classifyShowMessage([
 				{

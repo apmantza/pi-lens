@@ -40,9 +40,11 @@ export const CELLS = [
  * never compared cell by cell with a schema-6 one. 7 (#6279 slice 2) adds the
  * save, the burst and the save-order sends and their seven probes. 8 (#6279
  * slice 3) adds the cancel, pull, watched-files and client steps, the
- * graceful shutdown, and the client row's cells.
+ * graceful shutdown, and the client row's cells. 9 (#6279 slice 4) is the
+ * twelve slice-4 classifiers, the fresh-document control and its watched-span
+ * evidence, so a slice-3 night is never compared cell by cell with one.
  */
-export const MATRIX_SCHEMA = 8;
+export const MATRIX_SCHEMA = 9;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -165,6 +167,30 @@ export function relativizeUri(uri, workspaceUri) {
 }
 
 /**
+ * A watcher's absolute string glob, rewritten to the artifact's workspace
+ * namespace (`/workspace/...`) when it names the workspace, and a placeholder
+ * outside it so no host path reaches the artifact (#6279 C2.1, C9.1).
+ */
+function relativizeWatcherGlob(pattern, workspaceUri) {
+	if (typeof pattern !== "string" || !pattern.startsWith("/")) return pattern;
+	const root = String(workspaceUri)
+		.replace(/^file:\/\//, "")
+		.replace(/\/+$/, "");
+	if (pattern === root || pattern.startsWith(`${root}/`))
+		return `/workspace${pattern.slice(root.length)}`;
+	return "/outside-workspace";
+}
+
+/** A watcher basis URI within the workspace, or the redacted placeholder (#6279 C9.1). */
+function relativizeWatcherBase(uri, workspaceUri) {
+	if (typeof uri !== "string") return uri;
+	const rel = relativizeUri(uri, workspaceUri);
+	return rel === "file:///workspace" || rel.startsWith("file:///workspace/")
+		? rel
+		: "file:///outside-workspace";
+}
+
+/**
  * One wire row from one vscode-jsonrpc JSON trace record
  * (`{ type: "send-request" | "receive-notification" | ..., message, timestamp }`).
  *
@@ -207,12 +233,13 @@ export function wireRow(record, { t0, workspaceUri }) {
 				entry.watchers = r.registerOptions.watchers.map((w) => {
 					const gp = w?.globPattern;
 					let globPattern;
-					if (typeof gp === "string") globPattern = gp;
+					if (typeof gp === "string")
+						globPattern = relativizeWatcherGlob(gp, workspaceUri);
 					else if (gp && typeof gp === "object") {
 						const base =
 							typeof gp.baseUri === "string" ? gp.baseUri : gp.baseUri?.uri;
 						globPattern = {
-							baseUri: relativizeUri(base, workspaceUri),
+							baseUri: relativizeWatcherBase(base, workspaceUri),
 							pattern: typeof gp.pattern === "string" ? gp.pattern : "",
 						};
 					}
@@ -1953,10 +1980,35 @@ export function classifyPositionEncoding(rows) {
 }
 
 /**
+ * #6279 C1.1: a watcher glob is server-supplied and synchronous, so bound its
+ * length and wildcard count before compiling; a refused pattern returns null
+ * and the caller reads the declaration as unproven.
+ */
+const MAX_GLOB_LENGTH = 128;
+const MAX_GLOB_WILDCARDS = 8;
+
+function globComplexityOk(pattern) {
+	if (typeof pattern !== "string" || pattern.length > MAX_GLOB_LENGTH)
+		return false;
+	let wildcards = 0;
+	for (let i = 0; i < pattern.length; i += 1) {
+		const ch = pattern[i];
+		if (ch === "*") {
+			wildcards += 1;
+			if (pattern[i + 1] === "*") i += 1;
+		} else if (ch === "?") wildcards += 1;
+		if (wildcards > MAX_GLOB_WILDCARDS) return false;
+	}
+	return true;
+}
+
+/**
  * Compile an LSP 3.18 glob pattern (`*`, `**`, `?`, `{a,b}`, `[!a-z]`) to a
- * RegExp for matching a relative URI path (#6279 CR-2).
+ * RegExp for matching a relative URI path (#6279 CR-2). Null when the pattern
+ * is over the #6279 C1.1 complexity bound.
  */
 function globToRegExp(pattern) {
+	if (!globComplexityOk(pattern)) return null;
 	let out = "^";
 	for (let i = 0; i < pattern.length; i += 1) {
 		const ch = pattern[i];
@@ -2012,23 +2064,27 @@ function globToRegExp(pattern) {
  */
 function watcherCovers(watcher, uri, kindMask) {
 	const kind = typeof watcher?.kind === "number" ? watcher.kind : 7;
-	if ((kind & kindMask) === 0) return false;
+	if ((kind & kindMask) === 0) return "no";
 	const gp = watcher?.globPattern;
 	if (typeof gp === "string") {
+		const re = globToRegExp(gp);
+		if (!re) return "refused";
 		if (gp.startsWith("/")) {
 			const uriPath = uri.replace(/^file:\/\//, "");
-			return globToRegExp(gp).test(uriPath);
+			return re.test(uriPath) ? "yes" : "no";
 		}
 		const rel = uri.replace(/^file:\/\/\/workspace\/?/, "");
-		return globToRegExp(gp).test(rel);
+		return re.test(rel) ? "yes" : "no";
 	}
 	if (gp && typeof gp === "object" && typeof gp.pattern === "string") {
 		const base = String(gp.baseUri ?? "").replace(/\/+$/, "");
-		if (!base || !uri.startsWith(`${base}/`)) return false;
+		if (!base || !uri.startsWith(`${base}/`)) return "no";
+		const re = globToRegExp(gp.pattern);
+		if (!re) return "refused";
 		const rel = uri.slice(base.length + 1);
-		return globToRegExp(gp.pattern).test(rel);
+		return re.test(rel) ? "yes" : "no";
 	}
-	return false;
+	return "no";
 }
 
 /**
@@ -2049,13 +2105,18 @@ function registeredWatcher(rows, until = rows.length, uri, kindMask = 1 | 2) {
 			else if (row.method === "client/unregisterCapability") live.delete(id);
 		}
 	}
-	if (live.size === 0) return false;
-	if (uri === undefined) return true;
+	if (live.size === 0) return { registered: false, refused: false };
+	if (uri === undefined) return { registered: true, refused: false };
+	let refused = false;
 	for (const watchers of live.values()) {
-		if (!Array.isArray(watchers)) return true;
-		if (watchers.some((w) => watcherCovers(w, uri, kindMask))) return true;
+		if (!Array.isArray(watchers)) return { registered: true, refused: false };
+		for (const watcher of watchers) {
+			const covers = watcherCovers(watcher, uri, kindMask);
+			if (covers === "yes") return { registered: true, refused: false };
+			if (covers === "refused") refused = true;
+		}
 	}
-	return false;
+	return { registered: false, refused };
 }
 
 /**
@@ -2093,7 +2154,7 @@ export function classifyWatchedFilesNotice(
 	const created = watchedUri === undefined ? -1 : event(1);
 	// The watcher in force when the Created event went out: a later
 	// withdrawal does not undo what the server had declared for it.
-	const registered = registeredWatcher(
+	const { registered, refused } = registeredWatcher(
 		rows,
 		created < 0 ? rows.length : created,
 		watchedUri,
@@ -2101,7 +2162,20 @@ export function classifyWatchedFilesNotice(
 	if (created < 0)
 		return {
 			cell: "n/a",
-			raw: { reason: "no watched-files step in the log", registered },
+			raw: {
+				reason: "no watched-files step in the log",
+				registered,
+				...(refused ? { refusedWatcherGlob: true } : {}),
+			},
+		};
+	if (refused && !registered)
+		return {
+			cell: "inconclusive",
+			raw: {
+				registered: false,
+				refusedWatcherGlob: true,
+				reason: "a watcher glob was refused",
+			},
 		};
 	const sendOn = (method, from) =>
 		rows.findIndex(
@@ -2173,14 +2247,20 @@ export function classifyWatchedFilesNotice(
 					r.method === "textDocument/didClose",
 			);
 			const ctrlEnd = ctrlClose < 0 ? rows.length : ctrlClose;
-			freshControlAnswered = rows.some(
-				(r, i) =>
-					i > ctrlOpen &&
-					i < ctrlEnd &&
-					r.dir === "recv" &&
-					r.method === PUBLISH &&
-					r.uri === watchedControlUri,
-			);
+			const ctrlSpan =
+				(ctrlClose < 0 ? (rows.at(-1)?.t ?? 0) : rows[ctrlClose].t) -
+				rows[ctrlOpen].t;
+			// #6279 F4: only a control observed for at least the watched span can
+			// downgrade watched silence; a shorter observation proves nothing.
+			if (ctrlSpan >= span)
+				freshControlAnswered = rows.some(
+					(r, i) =>
+						i > ctrlOpen &&
+						i < ctrlEnd &&
+						r.dir === "recv" &&
+						r.method === PUBLISH &&
+						r.uri === watchedControlUri,
+				);
 		}
 	}
 	const confirmed =
@@ -2285,8 +2365,10 @@ export function classifyMidwriteRecovery(
 	const cleanW = windows.find(
 		(w) => w.method === "textDocument/didChange" && w.version === cleanVersion,
 	);
-	const openAnswers = openW ? answersTo(openW, publishes) : [];
-	const cleanAnswers = cleanW ? answersTo(cleanW, publishes) : [];
+	// #6279 F9: cut each settled answer at the next change, so a lagging
+	// publish stamped with the clean version cannot overwrite it.
+	const openAnswers = openW ? stepAnswers(openW, windows, publishes) : [];
+	const cleanAnswers = cleanW ? stepAnswers(cleanW, windows, publishes) : [];
 	const seedCount = openAnswers.at(-1)?.count ?? null;
 	const cleanCount = cleanAnswers.at(-1)?.count ?? null;
 	const raw = { seedCount, cleanCount };
@@ -2319,8 +2401,7 @@ export function classifyServerStatusReady(rows, { uri }) {
 			cell: "n/a",
 			raw: { reason: "no experimental/serverStatus in the log" },
 		};
-	const quiescentEntry = notices.find(([, r]) => r.serverStatus?.quiescent);
-	if (!quiescentEntry)
+	if (!notices.some(([, r]) => r.serverStatus?.quiescent === true))
 		return {
 			cell: "inconclusive",
 			raw: {
@@ -2329,26 +2410,92 @@ export function classifyServerStatusReady(rows, { uri }) {
 				reason: "no quiescent serverStatus recorded",
 			},
 		};
-	const [quiescentIndex] = quiescentEntry;
+	// Ready intervals: each quiescent:true notice until the next quiescent:false
+	// (or the end of the log), so later readiness transitions are accounted for.
+	const intervals = [];
+	let open = null;
+	for (const [i, r] of notices) {
+		const q = r.serverStatus?.quiescent === true;
+		if (q && open === null) open = i;
+		else if (!q && open !== null) {
+			intervals.push({ start: open, end: i });
+			open = null;
+		}
+	}
+	if (open !== null) intervals.push({ start: open, end: rows.length });
 	const publishes = [...rows.entries()].filter(
 		([, r]) => r.dir === "recv" && r.method === PUBLISH && r.uri === uri,
 	);
-	const before = publishes.filter(([i]) => i < quiescentIndex);
-	const after = publishes.filter(([i]) => i > quiescentIndex);
-	const emptyBefore = before.filter(([, r]) => (r.count ?? 0) === 0).length;
-	const nonEmptyAfter = after.filter(([, r]) => (r.count ?? 0) > 0).length;
+	if (publishes.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: {
+				notices: notices.length,
+				quiescent: true,
+				emptyBefore: 0,
+				nonEmptyAfter: 0,
+				reason: "no document publish in the log",
+			},
+		};
+	const sendVersionBefore = (index) => {
+		for (let j = index - 1; j >= 0; j -= 1) {
+			const r = rows[j];
+			if (
+				r.dir === "send" &&
+				r.uri === uri &&
+				DOC_SENDS.has(r.method) &&
+				r.method !== DID_SAVE &&
+				Number.isInteger(r.version)
+			)
+				return r.version;
+		}
+		return null;
+	};
+	const states = publishes.map(([i, r]) => ({
+		index: i,
+		count: r.count ?? 0,
+		state: Number.isInteger(r.version) ? r.version : sendVersionBefore(i),
+	}));
+	const firstStart = intervals[0].start;
+	const emptyBefore = states.filter(
+		(s) => s.index < firstStart && s.count === 0,
+	).length;
+	const nonEmptyAfter = states.filter(
+		(s) => s.index > firstStart && s.count > 0,
+	).length;
 	const raw = {
 		notices: notices.length,
 		quiescent: true,
 		emptyBefore,
 		nonEmptyAfter,
 	};
-	if (publishes.length === 0)
+	// #6279 F2/C3.1: pair an empty publish before quiescence with a non-empty
+	// publish after it only when both describe the same document state.
+	let unmetSameState = false;
+	for (const { start } of intervals) {
+		const emptyStates = new Set(
+			states
+				.filter((s) => s.index < start && s.count === 0)
+				.map((s) => s.state),
+		);
+		const nonEmptyStates = new Set(
+			states.filter((s) => s.index > start && s.count > 0).map((s) => s.state),
+		);
+		if ([...emptyStates].some((state) => nonEmptyStates.has(state)))
+			unmetSameState = true;
+	}
+	if (unmetSameState) return { cell: "no", raw };
+	// #6279 C4.1: yes needs a publish inside a ready interval, never a
+	// loading-time answer alone.
+	const readyPublish = states.some((s) =>
+		intervals.some(({ start, end }) => s.index > start && s.index < end),
+	);
+	if (!readyPublish)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "no document publish in the log" },
+			raw: { ...raw, reason: "no publish in the ready interval" },
 		};
-	return { cell: emptyBefore > 0 && nonEmptyAfter > 0 ? "no" : "yes", raw };
+	return { cell: "yes", raw };
 }
 
 /**
@@ -2425,6 +2572,11 @@ export function classifyConfigurationAnswer(rows) {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "legacy log without item/result lengths" },
 		};
+	if (checked < answered)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "an answered request had no shape to check" },
+		};
 	return { cell: "yes", raw };
 }
 
@@ -2488,6 +2640,11 @@ export function classifyWorkspaceFoldersAnswer(rows) {
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "legacy log without response shape" },
+		};
+	if (checked < answered)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "an answered request had no shape to check" },
 		};
 	return { cell: "yes", raw };
 }
@@ -2609,6 +2766,7 @@ export function classifyDynamicUnregistration(rows) {
 	const live = new Map();
 	let requests = 0;
 	let entries = 0;
+	let malformed = 0;
 	let unknown = 0;
 	let unanswered = 0;
 	for (let i = 0; i < rows.length; i += 1) {
@@ -2621,18 +2779,33 @@ export function classifyDynamicUnregistration(rows) {
 			}
 		} else if (row.method === "client/unregisterCapability") {
 			requests += 1;
-			for (const reg of row.registrations ?? []) {
-				entries += 1;
-				if (!reg?.id || live.get(reg.id) !== reg.method) unknown += 1;
-				else live.delete(reg.id);
+			const list = row.registrations;
+			if (!Array.isArray(list)) {
+				malformed += 1;
+			} else {
+				for (const reg of list) {
+					entries += 1;
+					if (
+						typeof reg?.id !== "string" ||
+						reg.id.length === 0 ||
+						typeof reg?.method !== "string" ||
+						reg.method.length === 0
+					)
+						malformed += 1;
+					else if (live.get(reg.id) !== reg.method) unknown += 1;
+					else live.delete(reg.id);
+				}
 			}
 			const res = clientResponseTo(rows, row.id, i);
 			if (!res || res.errorCode !== undefined) unanswered += 1;
 		}
 	}
 	if (requests === 0) return { cell: "n/a", raw: { requests: 0 } };
-	const raw = { requests, entries, unknown, unanswered };
-	return { cell: unknown === 0 && unanswered === 0 ? "yes" : "no", raw };
+	const raw = { requests, entries, malformed, unknown, unanswered };
+	return {
+		cell: malformed === 0 && unknown === 0 && unanswered === 0 ? "yes" : "no",
+		raw,
+	};
 }
 
 /**
@@ -2686,7 +2859,7 @@ export function classifyShowMessage(rows) {
 				typeof type !== "number" ||
 				!Number.isInteger(type) ||
 				type < 1 ||
-				type > 4 ||
+				type > 5 ||
 				hasMessage !== true
 			)
 				bad += 1;
@@ -4053,7 +4226,7 @@ export function settleWithin(promise, ms) {
 	return Promise.race([
 		Promise.resolve(promise).then(
 			() => "done",
-			() => "done",
+			() => "rejected",
 		),
 		guard,
 	]).finally(() => clearTimeout(timer));
@@ -4071,7 +4244,12 @@ export function settleWithin(promise, ms) {
  * @param {() => void | Promise<void>} [afterGraceful]
  */
 export async function runGracefulShutdown(client, waitMs, afterGraceful) {
-	const outcome = await settleWithin(client.shutdown({}), waitMs);
+	let rejection;
+	const closing = client.shutdown({}).catch((error) => {
+		rejection = error;
+		throw error;
+	});
+	const outcome = await settleWithin(closing, waitMs);
 	try {
 		if (afterGraceful) await afterGraceful();
 	} finally {
@@ -4083,6 +4261,10 @@ export async function runGracefulShutdown(client, waitMs, afterGraceful) {
 			}
 		}
 	}
+	// #6279 F5: a rejected graceful shutdown is not done: fast teardown ran
+	// above, and the rejection reaches the caller instead of reading as success.
+	if (outcome === "rejected")
+		throw rejection ?? new Error("graceful shutdown rejected");
 	return outcome;
 }
 

@@ -371,6 +371,7 @@ async function visit(fx) {
 		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
+		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
 			(!interrupted && entry.rows) ||
 			serverRuleRows(rules, {
@@ -653,7 +654,9 @@ async function probeFixture(fx, entry, bound) {
 					text: seedText,
 				},
 			});
-			await bound.sleep(WATCH_SETTLE_MS);
+			// #6279 F4: the control runs over the same observation span as the
+			// watched document, so a slow server answering it is not cut off.
+			await bound.sleep(WATCH_SETTLE_MS + waitMs);
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: controlUri },
 			});
@@ -688,20 +691,27 @@ async function probeFixture(fx, entry, bound) {
 		// shutdown, snapshot the wire before any fast teardown, and fall back
 		// to fast teardown when graceful shutdown times out.
 		let own = [];
-		const shutdownOutcome = await runGracefulShutdown(
-			client,
-			SHUTDOWN_WAIT_MS,
-			() => {
-				bound.checkpoint();
-				own = tapped.filter(
-					({ client: c }) =>
-						c.serverId === entry.serverId && c.root === client.root,
-				);
-			},
-		);
+		let shutdownOutcome;
+		try {
+			shutdownOutcome = await runGracefulShutdown(
+				client,
+				SHUTDOWN_WAIT_MS,
+				() => {
+					bound.checkpoint();
+					own = tapped.filter(
+						({ client: c }) =>
+							c.serverId === entry.serverId && c.root === client.root,
+					);
+				},
+			);
+		} catch (e) {
+			shutdownOutcome = "rejected";
+			entry.shutdown = `rejected: ${e?.message ?? e}`;
+		}
 		entry.shutDown = true;
-		if (shutdownOutcome === "timeout") {
-			// Already torn down fast inside runGracefulShutdown's finally.
+		if (shutdownOutcome !== "done") {
+			// Fast teardown already ran inside runGracefulShutdown's finally.
+			entry.shutdown ??= shutdownOutcome;
 		}
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
