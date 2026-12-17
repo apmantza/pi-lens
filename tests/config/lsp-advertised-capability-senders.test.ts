@@ -69,6 +69,13 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		kind: "sends",
 		method: "workspace/didChangeWatchedFiles",
 	},
+	// #6231 DIAGNOSTIC_REFRESH: gates the server's workspace/diagnostic/refresh,
+	// which the client already answers and re-pulls on.
+	"workspace.diagnostics": { kind: "namespace" },
+	"workspace.diagnostics.refreshSupport": {
+		kind: "modifier",
+		of: "workspace/diagnostic/refresh",
+	},
 	"textDocument.completion.completionItem": {
 		kind: "modifier",
 		of: "textDocument/completion",

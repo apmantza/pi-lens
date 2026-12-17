@@ -969,6 +969,39 @@ describe("a firing bound cancels the request its LSP work started (#5097)", () =
 		}
 	}, 20_000);
 
+	// #6231: rust-analyzer 1.99.1 sends workspace/diagnostic/refresh only when
+	// the client declares workspace.diagnostics.refreshSupport (4 refreshes
+	// with it, 1 without, measured 2026-12-17). This server gates its refresh
+	// the same way; without the declaration it withholds the request and the
+	// handler never re-pulls.
+	it("declares workspace.diagnostics.refreshSupport so a gated server's refresh reaches the handler and re-pulls", async () => {
+		const filePath = path.join(tmp, "a.ts");
+		fs.writeFileSync(filePath, "function greet() {}\n");
+		fs.writeFileSync(path.join(tmp, "package.json"), "{}");
+		const proc = await spawnFakeLspServer({
+			cwd: tmp,
+			env: {
+				...process.env,
+				FAKE_LSP_REFRESH_ON_OPEN: "1",
+				FAKE_LSP_REFRESH_REQUIRES_SUPPORT: "1",
+				FAKE_LSP_TRACE_FILE: trace,
+			},
+		});
+		procs.push(proc);
+		const client = await createLSPClient({
+			serverId: "fake",
+			process: proc,
+			root: tmp,
+		});
+		try {
+			await client.notify.open(filePath, "function greet() {}\n", "typescript");
+			await received("textDocument/diagnostic");
+		} finally {
+			await client.shutdown().catch(() => {});
+			await killProcessTree(proc.process, proc.pid).catch(() => {});
+		}
+	}, 20_000);
+
 	// Recurrence (#5654 review F3): the refresh re-pull stepped out of the
 	// AsyncLocalStorage scope only, so `getAmbientAbortSignal()` fell back to the
 	// hook-level turn signal, and a server's own refresh re-pull in an aborted turn
