@@ -50,7 +50,6 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it } from "vitest";
-import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import {
 	type EvidenceFields,
 	evidenceFields,
@@ -599,12 +598,18 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
  * value of a `subject:` or `serverId:` pair, or a substitution in a template
  * argument, directly inside an `emitBounded`, `incrementDegradationCount` or
  * `logLatency` call, and the `serverId:` key of such a pair. A dynamic
- * `import()` or `require()`, a `Reflect` or `Object` token, and a subscript
- * whose index is not a number literal are refused outright, since each can
- * reach a field by a computed name. So is any string or template text holding
- * a registered server id as a word (#6283 F5): the decision literal is the id
- * itself, so a read the field tokens miss (`JSON.stringify(state)`, a value
- * handed in from elsewhere) still has to spell it.
+ * `import()` or `require()` is refused outright.
+ *
+ * The state value itself stays inside the owner (#6230 slice 2; it replaces
+ * #6283 F5's list of server-id spellings, which a regex literal or a
+ * concatenated id walked past): a name the owner binds to an `LSPClientState`
+ * (a parameter typed with it, or an alias of one) may appear only as the
+ * object of a field read, the value of such an alias, or an argument to a
+ * function the owner declares once, whose parameter in that position is typed
+ * with `LSPClientState` too. Any other position (`JSON.stringify(state)`,
+ * `Reflect.get(state, k)`, `state[k]`, a return, an object member) hands the
+ * whole state, server id included, to code the field tokens cannot see, and
+ * is refused. So is `arguments`, an unnamed way to the same value.
  *
  * Does not prove: a field read through a value another module hands the owner
  * (an argument computed from the server id by a caller), or a server id the
@@ -636,12 +641,6 @@ const OWNER_STATE_READS: ReadonlySet<string> = new Set([
 	"serverStatus",
 	"workspaceDiagnosticsSupport",
 ]);
-
-/** The registry's server ids: a string in the owner that holds one as a word
- * is a decision on server identity, whatever produced the value it meets. */
-const SERVER_IDS: ReadonlySet<string> = new Set(
-	LSP_SERVERS.map((server) => server.id),
-);
 
 const TELEMETRY_CALLS: ReadonlySet<string> = new Set([
 	"emitBounded",
@@ -711,6 +710,184 @@ function isTelemetryServerId(token: SgNode): boolean {
 	);
 }
 
+/** Expressions that pass their operand's value through unchanged. */
+const STATE_WRAPPERS: ReadonlySet<string> = new Set([
+	"as_expression",
+	"non_null_expression",
+	"parenthesized_expression",
+	"satisfies_expression",
+]);
+
+const PARAMETER_KINDS = ["required_parameter", "optional_parameter"];
+
+/** The nodes that open a scope for a parameter or a local. */
+const FUNCTION_KINDS: ReadonlySet<string> = new Set([
+	"arrow_function",
+	"function_declaration",
+	"function_expression",
+	"generator_function_declaration",
+	"method_definition",
+]);
+
+/** Is this a named parameter typed with `LSPClientState` (bare, or inside
+ *  `Pick<>`, `Readonly<>` and the like)? */
+function isStateParameter(parameter: SgNode | undefined): boolean {
+	return (
+		!!parameter &&
+		PARAMETER_KINDS.includes(kindOf(parameter)) &&
+		kindOf(parameter.field("pattern")) === "identifier" &&
+		/\bLSPClientState\b/.test(parameter.field("type")?.text() ?? "")
+	);
+}
+
+/** Strip the pass-through wrappers off an expression. */
+function unwrapValue(
+	node: SgNode | null | undefined,
+): SgNode | null | undefined {
+	return node && STATE_WRAPPERS.has(kindOf(node))
+		? unwrapValue(node.children().find((child) => child.isNamed()))
+		: node;
+}
+
+/** Every place the owner's state value leaves the owner (see the block
+ *  comment). */
+function stateEscapes(program: SgNode): { node: SgNode; what: string }[] {
+	// The functions the owner declares. A name bound more than once (a
+	// shadowing local or parameter) admits no call.
+	const bindings = new Map<string, number>();
+	const bind = (name: string) =>
+		bindings.set(name, (bindings.get(name) ?? 0) + 1);
+	const functions = new Map<string, SgNode>();
+	for (const fn of program.findAll({
+		rule: { kind: "function_declaration" },
+	})) {
+		const name = fn.field("name")?.text() ?? "";
+		bind(name);
+		functions.set(name, fn);
+	}
+	for (const node of program.findAll({
+		rule: {
+			any: [
+				{ kind: "variable_declarator" },
+				...PARAMETER_KINDS.map((kind) => ({ kind })),
+			],
+		},
+	})) {
+		const name = node.field(
+			kindOf(node) === "variable_declarator" ? "name" : "pattern",
+		);
+		if (kindOf(name) === "identifier") bind(name?.text() ?? "");
+	}
+	// The state's names, per function that binds them: a reference is the
+	// state when a function around it binds its name so. Another function's
+	// local of the same name is not.
+	const scopeKey = (node: SgNode): string => {
+		for (let at: SgNode | null = node.parent(); at; at = at.parent())
+			if (FUNCTION_KINDS.has(kindOf(at)))
+				return `${at.range().start.index}:${at.range().end.index}`;
+		return "program";
+	};
+	const names = new Set<string>();
+	const add = (node: SgNode, name: string) =>
+		names.add(`${scopeKey(node)} ${name}`);
+	const isStateName = (node: SgNode, name: string): boolean => {
+		for (let at: SgNode | null = node.parent(); at; at = at.parent())
+			if (
+				FUNCTION_KINDS.has(kindOf(at)) &&
+				names.has(`${at.range().start.index}:${at.range().end.index} ${name}`)
+			)
+				return true;
+		return names.has(`program ${name}`);
+	};
+	for (const parameter of program.findAll({
+		rule: { any: PARAMETER_KINDS.map((kind) => ({ kind })) },
+	}))
+		if (isStateParameter(parameter))
+			add(parameter, parameter.field("pattern")?.text() ?? "");
+	// Aliases (`const legacy = state as unknown as {...}`), to a fixed point.
+	for (let grew = true; grew;) {
+		grew = false;
+		for (const declarator of program.findAll({
+			rule: { kind: "variable_declarator" },
+		})) {
+			const alias = declarator.field("name");
+			const value = unwrapValue(declarator.field("value"));
+			if (
+				alias &&
+				value &&
+				kindOf(alias) === "identifier" &&
+				kindOf(value) === "identifier" &&
+				isStateName(value, value.text()) &&
+				!isStateName(alias, alias.text())
+			) {
+				add(declarator, alias.text());
+				grew = true;
+			}
+		}
+	}
+	const escapes: { node: SgNode; what: string }[] = [];
+	for (const token of program.findAll({
+		rule: {
+			any: [{ kind: "identifier" }, { kind: "shorthand_property_identifier" }],
+		},
+	})) {
+		const name = token.text();
+		if (name === "arguments") {
+			escapes.push({ node: token, what: "arguments (an unnamed state)" });
+			continue;
+		}
+		if (!isStateName(token, name)) continue;
+		const own = token.parent();
+		// The binding itself.
+		if (
+			(PARAMETER_KINDS.includes(kindOf(own)) &&
+				sameNode(own?.field("pattern"), token)) ||
+			(kindOf(own) === "variable_declarator" &&
+				sameNode(own?.field("name"), token))
+		)
+			continue;
+		let value: SgNode = token;
+		let holder = token.parent();
+		while (holder && STATE_WRAPPERS.has(kindOf(holder))) {
+			value = holder;
+			holder = holder.parent();
+		}
+		if (
+			kindOf(holder) === "member_expression" &&
+			sameNode(holder?.field("object"), value)
+		)
+			continue;
+		if (
+			kindOf(holder) === "variable_declarator" &&
+			sameNode(holder?.field("value"), value) &&
+			isStateName(holder as SgNode, holder?.field("name")?.text() ?? "")
+		)
+			continue;
+		if (kindOf(holder) === "arguments") {
+			const call = holder?.parent();
+			const callee = call?.field("function");
+			const calleeName =
+				kindOf(callee) === "identifier" ? (callee?.text() ?? "") : "";
+			const fn =
+				kindOf(call) === "call_expression" && bindings.get(calleeName) === 1
+					? functions.get(calleeName)
+					: undefined;
+			const position = (holder?.children() ?? [])
+				.filter((child) => child.isNamed())
+				.findIndex((child) => sameNode(child, value));
+			const parameters = (fn?.field("parameters")?.children() ?? []).filter(
+				(child) => child.isNamed() && kindOf(child) !== "comment",
+			);
+			if (fn && isStateParameter(parameters[position])) continue;
+		}
+		escapes.push({
+			node: token,
+			what: `state value ${name} passed outside the owner (${kindOf(holder)})`,
+		});
+	}
+	return escapes;
+}
+
 /** Every server-identity read in the owner's source, as `<line> <what>`. */
 function ownerIdentityHits(
 	source: string,
@@ -742,26 +919,11 @@ function ownerIdentityHits(
 		if (kindOf(callee) === "import" || callee?.text() === "require")
 			at(call, "a dynamic import");
 	}
-	for (const subscript of program.findAll({
-		rule: { kind: "subscript_expression" },
-	})) {
-		if (kindOf(subscript.field("index")) !== "number")
-			at(subscript, "a computed subscript");
-	}
-	for (const fragment of program.findAll({
-		rule: { kind: "string_fragment" },
-	})) {
-		for (const word of fragment.text().split(/[^A-Za-z0-9_+-]+/))
-			if (SERVER_IDS.has(word)) at(fragment, `server id ${word}`);
-	}
+	for (const escape of stateEscapes(program)) at(escape.node, escape.what);
 	for (const token of program.findAll({
 		rule: { any: NAME_KINDS.map((kind) => ({ kind })) },
 	})) {
 		const name = token.text();
-		if (name === "Reflect" || name === "Object") {
-			at(token, `${name} (a computed field read)`);
-			continue;
-		}
 		if (!stateFields.has(name) || OWNER_STATE_READS.has(name)) continue;
 		if (name === "serverId" && isTelemetryServerId(token)) continue;
 		at(token, `client-state field ${name} (${kindOf(token)})`);
@@ -774,12 +936,6 @@ const STATE_FIELDS = clientStateFields(
 );
 
 describe("the evidence owner reads no server identity (#6230 I4)", () => {
-	it("reads the server ids from the registry", () => {
-		// An empty registry read would admit every literal.
-		assertNonEmptyScan("registered server ids", SERVER_IDS.size, 40);
-		expect(SERVER_IDS.has("opengrep")).toBe(true);
-	});
-
 	it("reads the client-state fields from LSPClientState", () => {
 		// A parse that found none would admit every token.
 		assertNonEmptyScan("LSPClientState fields", STATE_FIELDS.size, 60);
@@ -822,15 +978,19 @@ describe("the evidence owner reads no server identity (#6230 I4)", () => {
 		],
 		[
 			"a string subscript",
-			'if (state["serverId"] === "opengrep") {}',
-			"a computed subscript",
+			'function f(state: LSPClientState) { if (state["serverId"] === "opengrep") {} }',
+			"state value state passed outside the owner (subscript_expression)",
 		],
 		[
 			"a concatenated subscript",
-			'if (state["server" + "Id"] === "opengrep") {}',
-			"a computed subscript",
+			'function f(state: LSPClientState) { if (state["server" + "Id"] === "opengrep") {} }',
+			"state value state passed outside the owner (subscript_expression)",
 		],
-		["a Reflect read", 'Reflect.get(state, "server" + "Id");', "Reflect"],
+		[
+			"a Reflect read",
+			'function f(state: LSPClientState) { Reflect.get(state, "server" + "Id"); }',
+			"state value state passed outside the owner (arguments)",
+		],
 		[
 			"a comparison",
 			'if (state.serverId === "opengrep") {}',
@@ -867,22 +1027,53 @@ describe("the evidence owner reads no server identity (#6230 I4)", () => {
 			'if (state.serverRole === "auxiliary") {}',
 			"client-state field serverRole",
 		],
-		// #6283 F5: identity reached through a value no field token names. The
-		// decision literal is the server id itself, whatever reads it.
+		// #6283 F5 / #6230 slice 2: identity reached through the whole state
+		// value, which no field token names. The two spellings that walked past
+		// F5's server-id literal list: a regex literal and a concatenated id.
 		[
-			"a serialized read",
-			"if (JSON.stringify(state).includes('\"opengrep\"')) return rules;",
-			"server id opengrep",
+			"a regex literal over the serialized state",
+			"function f(state: LSPClientState) { if (/opengrep/.test(JSON.stringify(state))) return 1; }",
+			"state value state passed outside the owner (arguments)",
 		],
 		[
-			"an id compared with a value from elsewhere",
-			'if (label === "typescript") {}',
-			"server id typescript",
+			"a concatenated id over the serialized state",
+			'function f(state: LSPClientState) { if (JSON.stringify(state).includes("open" + "grep")) return 1; }',
+			"state value state passed outside the owner (arguments)",
 		],
 		[
-			"an id inside a template",
-			"if (key === `yaml:${path}`) {}",
-			"server id yaml",
+			"an alias handed out",
+			"function f(state: LSPClientState) { const s = state as unknown as object; return String(s); }",
+			"state value s passed outside the owner (arguments)",
+		],
+		[
+			"an alias handed out beside a same-named local elsewhere",
+			"function g(x: number[]) { const s = x; return String(s); }\nfunction f(state: LSPClientState) { const s = state; return String(s); }",
+			"state value s passed outside the owner (arguments)",
+		],
+		[
+			"a state returned",
+			"function f(state: LSPClientState) { return state; }",
+			"state value state passed outside the owner (return_statement)",
+		],
+		[
+			"a state in an object member",
+			"function f(state: LSPClientState) { record({ state }); }",
+			"state value state passed outside the owner (object)",
+		],
+		[
+			"an owner function whose parameter is not the state",
+			"function g(x: unknown) { return JSON.stringify(x); }\nfunction f(state: LSPClientState) { g(state); }",
+			"state value state passed outside the owner (arguments)",
+		],
+		[
+			"an owner function shadowed by a local",
+			"function g(s: LSPClientState) {}\nfunction f(state: LSPClientState) { const g = JSON.stringify; g(state); }",
+			"state value state passed outside the owner (arguments)",
+		],
+		[
+			"the arguments object",
+			"function f(state: LSPClientState) { JSON.stringify(arguments); }",
+			"arguments (an unnamed state)",
 		],
 	])("refuses %s", (_label, source, what) => {
 		expect(ownerIdentityHits(source, STATE_FIELDS).join("\n")).toContain(what);
@@ -898,8 +1089,14 @@ describe("the evidence owner reads no server identity (#6230 I4)", () => {
 					'logLatency({ type: "phase", metadata: { serverId: state.serverId } });',
 					'emitBounded("k", `${state.serverId}:dropped:${p}`, { metadata: { serverId: state.serverId } });',
 					"const first = changes[0];",
-					"const rules = state.answerRules;",
-					"const sent = state.documentVersions.get(p);",
+					"function g(state: LSPClientState, p: string) { return state.documentVersions.get(p); }",
+					"function f(state: LSPClientState) {",
+					"	const rules = state.answerRules;",
+					"	const legacy = state as unknown as { diagnostics?: Map<string, unknown> };",
+					"	legacy.diagnostics?.clear();",
+					"	(state as unknown as { x?: number }).x;",
+					"	return g(state, rules.publishOrder);",
+					"}",
 				].join("\n"),
 				STATE_FIELDS,
 			),
