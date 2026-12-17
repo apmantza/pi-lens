@@ -657,7 +657,7 @@ describe("alignment diff truth (#5076)", () => {
 				{
 					workingTree: true,
 					cwd: checkout,
-					git,
+					alignmentGit: git,
 					diff,
 					headFiles: new Map([[file, source]]),
 				},
@@ -666,6 +666,49 @@ describe("alignment diff truth (#5076)", () => {
 		} finally {
 			rmSync(checkout, { recursive: true, force: true });
 		}
+	});
+
+	it("reads the alignment rule table once per process per base", () => {
+		const baseDoc = readFileSync(
+			join(repositoryRoot, "docs", "alignment-families.md"),
+			"utf8",
+		);
+		const calls: string[][] = [];
+		const git = (args: string[]) => {
+			calls.push(args);
+			if (args[0] === "merge-base") return "cachebase\n";
+			if (
+				args[0] === "show" &&
+				args[1] === "cachebase:docs/alignment-families.md"
+			)
+				return baseDoc;
+			throw new Error(`unexpected git ${args.join(" ")}`);
+		};
+		const file = "clients/example.ts";
+		const source = "const total = 1;\n";
+		const diff = `diff --git a/${file} b/${file}\n@@ -0,0 +1 @@\n+const total = 1;\n`;
+		const options = {
+			workingTree: true,
+			cwd: repositoryRoot,
+			alignmentGit: git,
+			diff,
+			headFiles: new Map([[file, source]]),
+		};
+		for (let run = 0; run < 2; run += 1)
+			lintPrBody(
+				"## Class sweep\nAlignment: none: no alignment changes",
+				options,
+			);
+		expect(calls.filter(([command]) => command === "merge-base")).toHaveLength(
+			1,
+		);
+		expect(
+			calls.filter(
+				(args) =>
+					args[0] === "show" &&
+					args[1] === "cachebase:docs/alignment-families.md",
+			),
+		).toHaveLength(1);
 	});
 });
 

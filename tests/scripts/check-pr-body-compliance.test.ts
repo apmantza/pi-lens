@@ -1,11 +1,30 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import {
-	lintPrBody,
-	lintLocalPrBody,
+	lintPrBody as lintPrBodyRaw,
+	lintLocalPrBody as lintLocalPrBodyRaw,
 	lintPullRequestEvent,
 	testCorpus,
 } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	resolve(process.cwd(), "docs/alignment-families.md"),
+	"utf8",
+);
+const lintPrBody = (
+	body: string,
+	options: Parameters<typeof lintPrBodyRaw>[1] = {},
+) => lintPrBodyRaw(body, { alignmentSource: ALIGNMENT_SOURCE, ...options });
+const lintLocalPrBody = (
+	body: string,
+	cwd: Parameters<typeof lintLocalPrBodyRaw>[1],
+	git: Parameters<typeof lintLocalPrBodyRaw>[2],
+	options: Parameters<typeof lintLocalPrBodyRaw>[3] = {},
+) =>
+	lintLocalPrBodyRaw(body, cwd, git, {
+		alignmentSource: ALIGNMENT_SOURCE,
+		...options,
+	});
 
 const fixture = (pr: number, kind: string) =>
 	readFileSync(

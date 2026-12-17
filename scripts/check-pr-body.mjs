@@ -5033,22 +5033,58 @@ function readAlignmentFamiliesFrom(root, git) {
 	return null;
 }
 
+// One base/HEAD table read per process per repository root and git reader: the
+// lint runs once per body in production, but tests call it hundreds of times.
+// `git` is held in a WeakMap keyed by the reader function so a test seam gets
+// its own cache and the default reader is shared. Bounded so a process that
+// walks many fixture roots cannot grow it without limit.
+const ALIGNMENT_SOURCE_CACHE_MAX = 32;
+const alignmentSourceCache = new WeakMap();
+
+function cachedAlignmentFamiliesRead(root, git) {
+	let byRoot = alignmentSourceCache.get(git);
+	if (!byRoot) {
+		byRoot = new Map();
+		alignmentSourceCache.set(git, byRoot);
+	}
+	if (byRoot.has(root)) return byRoot.get(root);
+	let entry;
+	try {
+		entry = { source: readAlignmentFamiliesFrom(root, git) };
+	} catch (error) {
+		entry = { error };
+	}
+	if (byRoot.size >= ALIGNMENT_SOURCE_CACHE_MAX) {
+		const oldest = byRoot.keys().next().value;
+		if (oldest !== undefined) byRoot.delete(oldest);
+	}
+	byRoot.set(root, entry);
+	return entry;
+}
+
 /**
  * The alignment rule table from the PR's base revision (merge-base), never the
  * PR working tree. When the base predates the machine-readable block (the PR
  * that adds it), the committed HEAD revision is read instead, still never the
  * working tree. A non-repository fixture cwd falls back to this script's own
- * checkout so unit fixtures keep their rules.
+ * checkout so unit fixtures keep their rules. The read is cached once per
+ * process per root and git reader.
  */
 export function alignmentFamiliesSource(
 	cwd = process.cwd(),
 	git = gitExecFileSync,
 ) {
-	const local = readAlignmentFamiliesFrom(cwd, git);
-	if (local !== null) return local;
-	if (resolve(cwd) !== resolve(REPO_ROOT)) {
-		const root = readAlignmentFamiliesFrom(REPO_ROOT, gitExecFileSync);
-		if (root !== null) return root;
+	const root = resolve(cwd);
+	const local = cachedAlignmentFamiliesRead(root, git);
+	if (local.error) throw local.error;
+	if (local.source !== null) return local.source;
+	if (root !== resolve(REPO_ROOT)) {
+		const repo = cachedAlignmentFamiliesRead(
+			resolve(REPO_ROOT),
+			gitExecFileSync,
+		);
+		if (repo.error) throw repo.error;
+		if (repo.source !== null) return repo.source;
 	}
 	throw new Error(
 		`${ALIGNMENT_FAMILIES_PATH} could not be read from the PR base or HEAD revision`,
@@ -5061,11 +5097,15 @@ function lintAlignmentLine(sweepLines, options = {}) {
 		.filter((value) => value !== undefined);
 	let rules;
 	try {
-		rules = parseAlignmentRules(
-			typeof options.git === "function" && options.git !== gitExecFileSync
-				? alignmentFamiliesSource(options.cwd ?? REPO_ROOT, options.git)
-				: alignmentFamiliesSource(REPO_ROOT, gitExecFileSync),
-		);
+		rules = options.alignmentRules
+			? options.alignmentRules
+			: parseAlignmentRules(
+					options.alignmentSource ??
+						alignmentFamiliesSource(
+							options.alignmentGit ? (options.cwd ?? REPO_ROOT) : REPO_ROOT,
+							options.alignmentGit ?? gitExecFileSync,
+						),
+				);
 	} catch (error) {
 		return [
 			`Alignment: cannot read ${ALIGNMENT_FAMILIES_PATH} from the PR base: ${error instanceof Error ? error.message : String(error)}`,
@@ -5608,6 +5648,7 @@ export async function lintPullRequestEvent(
 	fetchImpl = globalThis.fetch,
 	event = eventPayload(),
 	diffImpl = localDiff,
+	lintOptions = {},
 ) {
 	const pullRequest = event.pull_request;
 	if (!pullRequest || !process.env.GITHUB_REPOSITORY)
@@ -5665,6 +5706,9 @@ export async function lintPullRequestEvent(
 	const result = lintPrBody(body, {
 		bugClosing: bugClosing === true || bugReferenced === true,
 		smokeGapIssueStates,
+		alignmentGit: lintOptions.alignmentGit,
+		alignmentSource: lintOptions.alignmentSource,
+		alignmentRules: lintOptions.alignmentRules,
 		existsOnBase: baseFileReader(),
 		shapeCatalog: shapeCatalogReader(),
 		diff,
@@ -5893,6 +5937,9 @@ export function lintLocalPrBody(
 		ref: options.ref,
 		headFiles: options.headFiles,
 		git,
+		alignmentGit: options.alignmentGit,
+		alignmentSource: options.alignmentSource,
+		alignmentRules: options.alignmentRules,
 		proseMode: options.proseMode,
 		title: options.title,
 		refsBody: fullBody,

@@ -26,6 +26,17 @@ export declare function lintPrBody(
 		diff?: string;
 		cwd?: string;
 		git?: (args: string[], options?: Record<string, unknown>) => string;
+		alignmentGit?: (
+			args: string[],
+			options?: Record<string, unknown>,
+		) => string;
+		alignmentSource?: string;
+		alignmentRules?: Array<{
+			name: string;
+			globs: string[];
+			seam: RegExp;
+			admit: RegExp | null;
+		}>;
 		ref?: string;
 		headFiles?: Map<string, string>;
 		testCorpus?: { paths: Set<string>; titles: Set<string> };
@@ -200,6 +211,17 @@ export declare function lintLocalPrBody(
 		refsRemainderTrackers?: number[];
 		/** Precomputed test corpus to reuse across repeated calls (#6044). */
 		testCorpus?: { paths: Set<string>; titles: Set<string> };
+		alignmentGit?: (
+			args: string[],
+			options?: Record<string, unknown>,
+		) => string;
+		alignmentSource?: string;
+		alignmentRules?: Array<{
+			name: string;
+			globs: string[];
+			seam: RegExp;
+			admit: RegExp | null;
+		}>;
 		/** #5953: the Gap issues' open states, resolved through gh before the lint. */
 		smokeGapIssueStates?: Map<number, string | null>;
 	},
@@ -243,6 +265,19 @@ export declare function lintPullRequestEvent(
 		pull_request?: { number: number; body?: string | null; title?: string };
 	},
 	diffImpl?: () => string,
+	lintOptions?: {
+		alignmentGit?: (
+			args: string[],
+			options?: Record<string, unknown>,
+		) => string;
+		alignmentSource?: string;
+		alignmentRules?: Array<{
+			name: string;
+			globs: string[];
+			seam: RegExp;
+			admit: RegExp | null;
+		}>;
+	},
 ): Promise<{ valid: boolean; repaired: boolean }>;
 export declare function localDiff(
 	cwd?: string,
