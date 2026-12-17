@@ -29,13 +29,15 @@ Needs the servers on PATH, with nothing downloaded:
 `VERIFY_SERVER_PATH=<dirs holding typescript-language-server,
 yaml-language-server, marksman>` and `PI_LENS_DISABLE_TOOL_INSTALL=1`.
 
-`scripts/verify.mjs drive lsp-edit-check <typescript|yaml|markdown>`. Every
-variant runs the same sequence, and every check must report the bytes it was
-asked about:
+`node $S/verify.mjs drive lsp-edit-check <variant>`, with `$S` the scripts
+directory from SKILL.md's Launch. Every variant runs the same sequence. Every
+check must report the bytes it was asked about, and every clean check must be
+confirmed: its LSP runner status in the result's JSON block is `succeeded`,
+not `skipped` (a wait that expired with no answer).
 
 - Eight steps, dirty and clean, two of them clean-to-clean.
 - A burst: the second write lands while the first check runs; the later
-  check reports no finding.
+  check reports no finding and is confirmed.
 - Three more steps after the burst.
 
 The variants:
@@ -53,7 +55,7 @@ The `latency <variant>:` line lists each step's milliseconds (`+` finding
 
 ## Gotchas
 
-- The verdict counts reported findings, not latency: a regression shows in
+- The verdict counts findings and confirmation, not latency: a regression shows in
   the `latency` line and in `lsp-empty-publish-unattributed` or
   `lsp-diagnostics-timeout` rows in the evidence home's `latency.log`.
 - typescript checks are confirmed through `typescript.tsserverRequest`, so

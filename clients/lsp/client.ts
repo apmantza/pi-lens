@@ -2959,15 +2959,15 @@ export function setupIncomingHandlers(
 			// Late/superseded-push guard: if the server stamped this push with a
 			// version and that version already lags the latest didChange we sent,
 			// this is analysis for an edit that's since been overtaken — caching it
-			// would let getDiagnostics()/getAllDiagnostics()/pruneDiagnostics() (none
-			// of which consult isVersionStale — that check only gates the *wait*
-			// helper below) serve stale results as current until the next genuinely
+			// would let getDiagnostics()/pruneDiagnostics() (neither reads the
+			// older-version binding of `readStoredAnswer`, which gates the wait and
+			// the listing) serve stale results as current until the next genuinely
 			// fresh push overwrites them. Drop it before it reaches the cache instead.
 			// Checked at write time (not at notification-receipt time) so a push that
 			// arrives fresh but whose debounce timer fires after a later didChange is
 			// still caught. Version-less servers (docVersion undefined) are
-			// unaffected — that's an intentional, separate tradeoff (see
-			// isVersionStale below), not something this guard touches.
+			// unaffected here: the send backlog binds their answers
+			// (PUBLISH_VERSION in `readStoredAnswer`, #6230).
 			//
 			// Known, deliberately out-of-scope gaps: the pull-diagnostics path
 			// (clientRequestPullDiagnostics/clientRequestWorkspaceDiagnostics) has no
@@ -7117,8 +7117,9 @@ async function toWirePosition(
 }
 
 // #276: drop a navigation result whose document was edited while the request was
-// in flight. Mirrors the diagnostics-path staleness check (isVersionStale) which
-// compares the version computed-against to the latest didChange. Default on;
+// in flight. Mirrors the diagnostics-path older-version binding
+// (`readStoredAnswer`), which compares the version computed-against to the
+// latest didChange. Default on;
 // PI_LENS_LSP_NAV_STALE_DROP=0 disables it if it ever over-drops.
 function navStaleDropEnabled(): boolean {
 	return process.env.PI_LENS_LSP_NAV_STALE_DROP !== "0";

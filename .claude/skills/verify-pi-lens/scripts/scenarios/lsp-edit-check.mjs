@@ -43,6 +43,39 @@ const CASES = {
 // d: dirty, c: clean. "c c" is the clean-to-clean edit.
 const SEQUENCE = ["d", "c", "c", "d", "c", "c", "d", "c"];
 
+// The LSP runner's status in the structured result `pilens_analyze` prints
+// (the fenced JSON block): "succeeded" when the server confirmed the bytes,
+// "failed" with a blocking finding, "skipped" when the wait expired with no
+// answer (#570). Absent: the result held no block to read.
+function lspStatus(text) {
+	const block = /```json\n([\s\S]*?)\n```/.exec(text);
+	if (!block) return "absent";
+	try {
+		return JSON.parse(block[1]).lsp?.status ?? "absent";
+	} catch {
+		return "absent";
+	}
+}
+
+// One step's two checks: the finding matches the bytes, and a clean step is
+// confirmed. A clean step with no finding but an unanswered wait reads
+// "skipped": an empty answer is not proof the bytes were checked.
+function expectStep(ctx, spec, label, kind, out) {
+	const reported = spec.finding.test(out.text);
+	ctx.expect(
+		`${label} reports ${kind === "d" ? "the finding" : "no finding"}`,
+		kind === "d" ? reported : !reported,
+		`${out.ms} ms`,
+	);
+	if (kind === "c")
+		ctx.expect(
+			`${label} is a confirmed clean check`,
+			lspStatus(out.text) === "succeeded",
+			`lsp status ${lspStatus(out.text)}`,
+		);
+	return reported;
+}
+
 export async function setup(ctx, variant) {
 	const dirs = process.env.VERIFY_SERVER_PATH;
 	if (!dirs)
@@ -69,13 +102,14 @@ export async function run(ctx, variant) {
 			{ file: spec.file },
 			`step ${n}: ${kind === "d" ? "dirty" : "clean"}`,
 		);
-		const reported = spec.finding.test(out.text);
-		rows.push(`${n}${kind}:${out.ms}ms${reported ? "+" : "-"}`);
-		ctx.expect(
-			`step ${n} (${kind === "d" ? "dirty" : "clean"}) reports ${kind === "d" ? "the finding" : "no finding"}`,
-			kind === "d" ? reported : !reported,
-			`${out.ms} ms`,
+		const reported = expectStep(
+			ctx,
+			spec,
+			`step ${n} (${kind === "d" ? "dirty" : "clean"})`,
+			kind,
+			out,
 		);
+		rows.push(`${n}${kind}:${out.ms}ms${reported ? "+" : "-"}`);
 	}
 	// A burst: the second edit is written while the first check still runs,
 	// so its send goes out with the first send's answer owed. The later check
@@ -95,12 +129,14 @@ export async function run(ctx, variant) {
 		`burst ${n + 1}: clean`,
 	);
 	const [, last] = await Promise.all([first, second]);
-	rows.push(`burst:${last.ms}ms${spec.finding.test(last.text) ? "+" : "-"}`);
-	ctx.expect(
-		"burst: the later (clean) check reports no finding",
-		!spec.finding.test(last.text),
-		`${last.ms} ms`,
+	const burstReported = expectStep(
+		ctx,
+		spec,
+		"burst: the later (clean) check",
+		"c",
+		last,
 	);
+	rows.push(`burst:${last.ms}ms${burstReported ? "+" : "-"}`);
 	// After the burst: a server that coalesced the two sends into one publish
 	// leaves one owed; the next ordinary checks must not pay for it.
 	for (const [offset, kind] of ["d", "c", "c"].entries()) {
@@ -111,13 +147,14 @@ export async function run(ctx, variant) {
 			{ file: spec.file },
 			`after burst ${m}: ${kind === "d" ? "dirty" : "clean"}`,
 		);
-		const reported = spec.finding.test(out.text);
-		rows.push(`${m}${kind}:${out.ms}ms${reported ? "+" : "-"}`);
-		ctx.expect(
-			`after burst ${m} (${kind === "d" ? "dirty" : "clean"}) reports ${kind === "d" ? "the finding" : "no finding"}`,
-			kind === "d" ? reported : !reported,
-			`${out.ms} ms`,
+		const reported = expectStep(
+			ctx,
+			spec,
+			`after burst ${m} (${kind === "d" ? "dirty" : "clean"})`,
+			kind,
+			out,
 		);
+		rows.push(`${m}${kind}:${out.ms}ms${reported ? "+" : "-"}`);
 	}
 	console.log(`latency ${variant}: ${rows.join(" ")}`);
 }
