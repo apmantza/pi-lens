@@ -296,141 +296,227 @@ export function indexImportHits(source: string): string[] {
 	return hits.sort();
 }
 
-function resolveConstantString(node: SgNode | null | undefined): string | null {
-	if (!node) return null;
-	const kind = kindOf(node);
-	if (kind === "string") return decodeStringLiteral(node.text());
-	if (
-		kind === "parenthesized_expression" ||
-		kind === "as_expression" ||
-		kind === "satisfies_expression" ||
-		kind === "non_null_expression"
-	) {
-		const named = node.children().filter((child) => child.isNamed());
-		return named.length >= 1 ? resolveConstantString(named[0]) : null;
+const WRAPPER_KINDS = new Set([
+	"parenthesized_expression",
+	"as_expression",
+	"satisfies_expression",
+	"non_null_expression",
+]);
+
+/** Named narrow receivers table B admits; keyed by declaration, not alias. */
+const NAMED_RECEIVER_CALLS = new Map([
+	[
+		"classifyCascadeWaitTier",
+		{
+			modules: new Set([
+				"clients/lsp/cascade-tier",
+				"clients/lsp/wait-policy/index",
+				"clients/lsp/wait-policy/classification",
+			]),
+			argumentIndex: 0,
+		},
+	],
+]);
+const NAMED_RECEIVER_PROPERTIES = new Set(["watchedFileSink"]);
+const ADMITTED_HOST_CONSTRUCTION_SITES = new Set(["clients/lsp/index.ts:1072"]);
+type ImportBinding = { moduleStem: string; importedName: string };
+
+function collectImportBindings(program: SgNode): Map<string, ImportBinding> {
+	const bindings = new Map<string, ImportBinding>();
+	for (const stmt of program.findAll({ rule: { kind: "import_statement" } })) {
+		if (/^import\s+type\b/.test(stmt.text())) continue;
+		const src = stmt.field("source");
+		const decoded = src ? decodeStringLiteral(src.text()) : null;
+		if (!decoded?.startsWith(".")) continue;
+		const stem = path.posix
+			.normalize(path.posix.join(SWEEP_DIR, decoded.replace(/[?#].*$/, "")))
+			.replace(/\.[cm]?[jt]sx?$/, "");
+		for (const spec of stmt.findAll({ rule: { kind: "import_specifier" } })) {
+			const imported = spec.field("name")?.text();
+			if (!imported) continue;
+			bindings.set(spec.field("alias")?.text() ?? imported, {
+				moduleStem: stem,
+				importedName: imported,
+			});
+		}
 	}
-	if (kind === "binary_expression") {
-		const named = node.children().filter((child) => child.isNamed());
-		if (named.length !== 2) return null;
-		if (!node.children().some((child) => child.text() === "+")) return null;
-		const left = resolveConstantString(named[0]);
-		if (left === null) return null;
-		const right = resolveConstantString(named[1]);
-		if (right === null) return null;
-		return left + right;
-	}
-	return null;
+	return bindings;
 }
 
-function collectServiceTypedNames(program: SgNode): Set<string> {
+function collectServiceLocals(program: SgNode): Set<string> {
 	const names = new Set<string>();
-	const candidates: Array<{
-		name: string;
-		typeText: string;
-		value: SgNode | null | undefined;
-	}> = [];
-	for (const decl of program.findAll({
-		rule: { kind: "variable_declarator" },
-	})) {
-		const name = decl.field("name");
-		if (!name || kindOf(name) !== "identifier") continue;
-		candidates.push({
-			name: name.text(),
-			typeText: decl.field("type")?.text() ?? "",
-			value: decl.field("value"),
-		});
-	}
-	for (const kind of ["required_parameter", "optional_parameter"] as const) {
-		for (const param of program.findAll({ rule: { kind } })) {
-			const typeText = param.field("type")?.text() ?? "";
-			if (!/\bLSPService\b/.test(typeText)) continue;
-			const id = param
-				.children()
-				.find((child) => kindOf(child) === "identifier");
-			if (id) names.add(id.text());
+	for (const kind of [
+		"variable_declarator",
+		"required_parameter",
+		"optional_parameter",
+	] as const)
+		for (const node of program.findAll({ rule: { kind } })) {
+			if (!/\bLSPService\b/.test(node.field("type")?.text() ?? "")) continue;
+			const id =
+				kind === "variable_declarator"
+					? node.field("name")
+					: node.children().find((c) => kindOf(c) === "identifier");
+			if (id && kindOf(id) === "identifier") names.add(id.text());
 		}
-	}
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const candidate of candidates) {
-			if (names.has(candidate.name)) continue;
-			if (
-				/\bLSPService\b/.test(candidate.typeText) ||
-				isThisOrServiceExpression(candidate.value, names)
-			) {
-				names.add(candidate.name);
-				changed = true;
-			}
-		}
-	}
 	return names;
 }
 
-function isThisOrServiceExpression(
-	node: SgNode | null | undefined,
-	serviceNames: ReadonlySet<string>,
-): boolean {
-	if (!node) return false;
-	const kind = kindOf(node);
-	if (kind === "this") return true;
-	if (kind === "identifier") {
-		return serviceNames.has(node.text()) || node.text() === "LSPService";
+function collectServiceOccurrences(
+	program: SgNode,
+	names: ReadonlySet<string>,
+): SgNode[] {
+	const seen = new Set<string>();
+	const out: SgNode[] = [];
+	const add = (n: SgNode): void => {
+		const r = n.range();
+		const key = `${r.start.index}-${r.end.index}`;
+		if (seen.has(key)) return;
+		seen.add(key);
+		out.push(n);
+	};
+	for (const n of program.findAll({ rule: { kind: "this" } })) add(n);
+	for (const n of program.findAll({ rule: { kind: "identifier" } })) {
+		if (!names.has(n.text())) continue;
+		const p = n.parent();
+		const pk = kindOf(p);
+		if (!p) continue;
+		if (pk === "variable_declarator" && sameNode(p.field("name"), n)) continue;
+		if (
+			(pk === "required_parameter" || pk === "optional_parameter") &&
+			p.children().some((c) => sameNode(c, n))
+		)
+			continue;
+		add(n);
 	}
-	if (
-		kind === "parenthesized_expression" ||
-		kind === "as_expression" ||
-		kind === "satisfies_expression" ||
-		kind === "non_null_expression"
-	) {
-		const named = node.children().filter((child) => child.isNamed());
-		return named.length >= 1
-			? isThisOrServiceExpression(named[0], serviceNames)
-			: false;
+	for (const kind of ["call_expression", "new_expression"] as const) {
+		for (const n of program.findAll({ rule: { kind } })) {
+			const fn =
+				kind === "call_expression"
+					? n.field("function")
+					: n.field("constructor");
+			if (
+				fn &&
+				["getLSPService", "peekLSPService", "LSPService"].includes(fn.text()) &&
+				(kind === "call_expression" ||
+					!["arrow_function", "return_statement"].includes(kindOf(n.parent())))
+			)
+				add(n);
+		}
 	}
-	if (kind === "call_expression") {
-		const fn = node.field("function")?.text() ?? "";
-		return fn === "getLSPService" || fn === "peekLSPService";
-	}
-	if (kind === "new_expression") {
-		return node.field("constructor")?.text() === "LSPService";
-	}
-	if (kind === "member_expression" || kind === "subscript_expression") {
-		return isThisOrServiceExpression(node.field("object"), serviceNames);
-	}
-	return false;
+	return out;
 }
 
-function serviceComputedAccessHits(
-	program: SgNode,
-	serviceNames: ReadonlySet<string>,
-): string[] {
-	const hits: string[] = [];
-	for (const node of program.findAll({
-		rule: { kind: "subscript_expression" },
-	})) {
-		const object = node.field("object");
-		if (!isThisOrServiceExpression(object, serviceNames)) continue;
-		const line = node.range().start.line + 1;
-		const index = node.field("index");
-		if (!index) {
-			hits.push(`${line}: computed access without an index`);
-			continue;
-		}
-		if (kindOf(index) === "template_string") {
-			hits.push(`${line}: template-literal computed access ${node.text()}`);
-			continue;
-		}
-		const key = resolveConstantString(index);
-		if (key === null) {
-			hits.push(`${line}: unresolvable computed access ${node.text()}`);
-		} else if (key === SWEEP_FIELD) {
-			hits.push(`${line}: computed access to \`${SWEEP_FIELD}\``);
-		} else if (FORMER_SWEEP_MEMBERS.has(key)) {
-			hits.push(`${line}: computed access to former sweep member \`${key}\``);
-		}
+function classifyServiceOccurrence(
+	node: SgNode,
+	source: string,
+	imports: ReadonlyMap<string, ImportBinding>,
+	file: string,
+): string | null {
+	let wrapped: SgNode = node;
+	while (WRAPPER_KINDS.has(kindOf(wrapped.parent())))
+		wrapped = wrapped.parent()!;
+	const parent = wrapped.parent();
+	const pk = kindOf(parent);
+	const line = node.range().start.line + 1;
+	if (!parent) return `${line}: LSPService instance used as root`;
+	if (pk === "member_expression" && sameNode(parent.field("object"), wrapped)) {
+		const prop = parent.field("property");
+		if (
+			["property_identifier", "private_property_identifier"].includes(
+				kindOf(prop),
+			)
+		)
+			return null;
+		return `${line}: non-identifier member access ${parent.text().slice(0, 60)}`;
 	}
-	return hits;
+	if (
+		pk === "subscript_expression" &&
+		sameNode(parent.field("object"), wrapped)
+	) {
+		const index = parent.field("index");
+		const key =
+			index && kindOf(index) === "string"
+				? decodeStringLiteral(index.text())
+				: null;
+		if (key === null)
+			return `${line}: non-literal computed access ${parent.text().slice(0, 80)}`;
+		if (key === SWEEP_FIELD)
+			return `${line}: computed access to \`${SWEEP_FIELD}\``;
+		if (FORMER_SWEEP_MEMBERS.has(key))
+			return `${line}: computed access to former sweep member \`${key}\``;
+		return null;
+	}
+	if (pk === "arguments") {
+		const call = parent.parent();
+		const ck = kindOf(call);
+		const idx = parent
+			.children()
+			.filter((c) => c.isNamed())
+			.findIndex((c) => sameNode(c, wrapped));
+		if (idx < 0) return `${line}: LSPService instance in unparsed argument`;
+		if (ck === "call_expression") {
+			const callee = call?.field("function");
+			const binding =
+				callee && kindOf(callee) === "identifier"
+					? imports.get(callee.text())
+					: undefined;
+			const receiver =
+				binding && NAMED_RECEIVER_CALLS.get(binding.importedName);
+			if (
+				receiver &&
+				binding &&
+				receiver.modules.has(binding.moduleStem) &&
+				receiver.argumentIndex === idx
+			)
+				return null;
+			return `${line}: LSPService instance passed as call argument`;
+		}
+		if (ck === "new_expression") {
+			const ctor = call?.field("constructor");
+			const binding =
+				ctor && kindOf(ctor) === "identifier"
+					? imports.get(ctor.text())
+					: undefined;
+			const callLine = call ? call.range().start.line + 1 : -1;
+			if (
+				idx === 0 &&
+				binding?.moduleStem === "clients/lsp/workspace-sweep" &&
+				binding.importedName === "WorkspaceSweep" &&
+				ADMITTED_HOST_CONSTRUCTION_SITES.has(`${file}:${callLine}`)
+			)
+				return null;
+			return `${line}: LSPService instance passed to new`;
+		}
+		return `${line}: LSPService instance passed as argument`;
+	}
+	if (pk === "pair" && sameNode(parent.field("value"), wrapped)) {
+		const key = parent.field("key");
+		const keyName = !key
+			? null
+			: kindOf(key) === "string"
+				? decodeStringLiteral(key.text())
+				: ["property_identifier", "identifier"].includes(kindOf(key))
+					? decodeIdentifierName(key.text())
+					: null;
+		if (keyName !== null && NAMED_RECEIVER_PROPERTIES.has(keyName)) return null;
+		return `${line}: LSPService instance as object property ${keyName ?? key?.text() ?? ""}`;
+	}
+	if (pk === "ERROR") {
+		const after = source.slice(wrapped.range().end.index);
+		const m = /^\s*\??\.\s*([A-Za-z_$][\w$]*)/.exec(after);
+		if (!m) return `${line}: LSPService instance in unparsed syntax`;
+		const name = decodeIdentifierName(m[1]!);
+		if (FORMER_SWEEP_MEMBERS.has(name))
+			return `${line}: former sweep member \`${name}\``;
+		if (name !== SWEEP_FIELD) return null;
+		const deleg = /^\s*\??\.\s*([A-Za-z_$][\w$]*)\s*\(/.exec(
+			after.slice(m[0].length),
+		);
+		return deleg && SWEEP_ENTRIES.has(deleg[1]!)
+			? null
+			: `${line}: unrecognized \`${SWEEP_FIELD}\` use`;
+	}
+	return `${line}: LSPService instance used as ${pk || "root"}`;
 }
 
 function isThisSweep(
@@ -440,33 +526,26 @@ function isThisSweep(
 	if (
 		kindOf(access) !== "member_expression" ||
 		access?.field("property")?.text() !== SWEEP_FIELD
-	) {
+	)
 		return false;
-	}
 	if (kindOf(access?.field("object")) === "this") return true;
-	// Tree-sitter-typescript error recovery after an earlier inline `import()`
-	// type can wrap `return this` in an ERROR sibling; verify the source text
-	// immediately preceding `.workspaceSweep` is literally `this`.
 	const prop = access?.field("property");
 	if (!prop) return false;
-	const beforeProp = source.slice(
+	// Error recovery after an inline `import()` type can wrap `return this` in ERROR.
+	const before = source.slice(
 		Math.max(0, prop.range().start.index - 16),
 		prop.range().start.index,
 	);
-	return /(?:^|[^\w$])this\s*\.\s*$/.test(beforeProp);
+	return /(?:^|[^\w$])this\s*\.\s*$/.test(before);
 }
 
 function isAdmittedSweepUse(token: SgNode, source: string): boolean {
 	const parent = token.parent();
-	// `private readonly workspaceSweep: WorkspaceSweep;`
-	if (kindOf(parent) === "public_field_definition") {
+	if (kindOf(parent) === "public_field_definition")
 		return sameNode(parent?.field("name"), token);
-	}
-	if (kindOf(token) !== "property_identifier" || !isThisSweep(parent, source)) {
+	if (kindOf(token) !== "property_identifier" || !isThisSweep(parent, source))
 		return false;
-	}
 	const above = parent?.parent();
-	// `this.workspaceSweep = new WorkspaceSweep(...)`
 	if (
 		kindOf(above) === "assignment_expression" &&
 		sameNode(above?.field("left"), parent as SgNode)
@@ -477,50 +556,137 @@ function isAdmittedSweepUse(token: SgNode, source: string): boolean {
 			right?.field("constructor")?.text() === SWEEP_CLASS
 		);
 	}
-	// `this.workspaceSweep.<entry>(...)`
-	if (!above || kindOf(above) !== "member_expression") {
-		return false;
-	}
+	if (!above || kindOf(above) !== "member_expression") return false;
 	const obj = above?.field("object");
-	if (!obj || obj.range().end.index !== (parent as SgNode).range().end.index) {
-		return false;
-	}
 	const member = above?.field("property");
 	const call = above?.parent();
 	const callee = call?.field("function");
 	return (
+		!!obj &&
+		obj.range().end.index === (parent as SgNode).range().end.index &&
 		kindOf(member) === "property_identifier" &&
 		SWEEP_ENTRIES.has(member?.text() ?? "") &&
 		kindOf(call) === "call_expression" &&
-		callee !== null &&
-		callee !== undefined &&
+		!!callee &&
 		callee.range().end.index === above.range().end.index
 	);
 }
 
-export function serviceSweepCensusHits(source: string): string[] {
+export function serviceSweepCensusHits(
+	source: string,
+	file = SERVICE_FILE,
+): string[] {
 	const program = parse(Lang.TypeScript, source).root();
 	const hits: string[] = [];
-	for (const kind of NAME_KINDS) {
+	for (const kind of NAME_KINDS)
 		for (const token of program.findAll({ rule: { kind } })) {
-			const text = token.text();
+			const text =
+				kind === "string_fragment"
+					? token.text()
+					: decodeIdentifierName(token.text());
 			const line = token.range().start.line + 1;
-			if (FORMER_SWEEP_MEMBERS.has(text)) {
+			if (FORMER_SWEEP_MEMBERS.has(text))
 				hits.push(`${line}: former sweep member \`${text}\``);
-			} else if (text === SWEEP_FIELD && !isAdmittedSweepUse(token, source)) {
+			else if (text === SWEEP_FIELD && !isAdmittedSweepUse(token, source))
 				hits.push(`${line}: unrecognized \`${SWEEP_FIELD}\` use`);
-			}
 		}
+	const imports = collectImportBindings(program);
+	for (const occ of collectServiceOccurrences(
+		program,
+		collectServiceLocals(program),
+	)) {
+		const hit = classifyServiceOccurrence(occ, source, imports, file);
+		if (hit) hits.push(hit);
 	}
-	hits.push(
-		...serviceComputedAccessHits(program, collectServiceTypedNames(program)),
-	);
 	return hits.sort();
 }
+
+export function watchedFileSinkTypeHits(source: string): string[] {
+	const program = parse(Lang.TypeScript, source).root();
+	const decl = program
+		.findAll({ rule: { kind: "interface_declaration" } })
+		.find((n) => n.field("name")?.text() === "WatchedFileSink");
+	if (!decl) return ["WatchedFileSink declaration missing"];
+	const hits: string[] = [];
+	if (
+		decl
+			.children()
+			.some((c) => kindOf(c).includes("extends") || c.text() === "extends")
+	)
+		hits.push("WatchedFileSink extends another type");
+	const members =
+		decl
+			.field("body")
+			?.children()
+			.filter((c) => c.isNamed() && c.kind() !== "comment") ?? [];
+	if (
+		members.length !== 1 ||
+		kindOf(members[0]) !== "method_signature" ||
+		members[0]?.field("name")?.text() !== "notifyExternalFileChange"
+	)
+		hits.push("WatchedFileSink must expose only notifyExternalFileChange");
+	for (const token of decl.findAll({ rule: { kind: "property_identifier" } })) {
+		const name = decodeIdentifierName(token.text());
+		if (name === SWEEP_FIELD || FORMER_SWEEP_MEMBERS.has(name))
+			hits.push(`WatchedFileSink exposes \`${name}\``);
+	}
+	return hits;
+}
+
+export function cascadeReceiverTypeHits(source: string): string[] {
+	const program = parse(Lang.TypeScript, source).root();
+	const hits: string[] = [];
+	let found = false;
+	for (const fn of program.findAll({
+		rule: { kind: "function_declaration" },
+	})) {
+		if (fn.field("name")?.text() !== "classifyCascadeWaitTier") continue;
+		found = true;
+		const first = fn
+			.field("parameters")
+			?.children()
+			.find(
+				(c) =>
+					kindOf(c) === "required_parameter" ||
+					kindOf(c) === "optional_parameter",
+			);
+		const typeText = (first?.field("type")?.text() ?? "")
+			.replace(/^:\s*/, "")
+			.trim();
+		if (
+			!/^Pick<\s*LSPService\s*,\s*["']getCapabilitySnapshots["']\s*>$/.test(
+				typeText,
+			)
+		)
+			hits.push(
+				`classifyCascadeWaitTier receiver type is not the narrow Pick: ${typeText}`,
+			);
+	}
+	if (!found) hits.push("classifyCascadeWaitTier declaration missing");
+	return hits;
+}
+
+const rows = (items: string[]): Array<[string, string]> =>
+	items.map((row) => [
+		row.slice(0, row.indexOf("|")),
+		row.slice(row.indexOf("|") + 1),
+	]);
 
 describe("#6236 workspace-sweep boundary census", () => {
 	const sweepSource = fs.readFileSync(path.join(root, SWEEP_FILE), "utf8");
 	const serviceSource = fs.readFileSync(path.join(root, SERVICE_FILE), "utf8");
+	const editsSource = fs.readFileSync(
+		path.join(root, "clients/lsp/edits.ts"),
+		"utf8",
+	);
+	const cascadeSource = fs.readFileSync(
+		path.join(root, "clients/lsp/cascade-tier.ts"),
+		"utf8",
+	);
+	const classificationSource = fs.readFileSync(
+		path.join(root, "clients/lsp/wait-policy/classification.ts"),
+		"utf8",
+	);
 
 	it("workspace-sweep.ts imports nothing from index.ts", () => {
 		expect(indexImportHits(sweepSource)).toEqual([]);
@@ -548,89 +714,68 @@ describe("#6236 workspace-sweep boundary census", () => {
 		);
 		expect([...called].sort()).toEqual([...SWEEP_ENTRIES].sort());
 	});
+
+	it("named receiver types stay narrow and expose no sweep member", () => {
+		for (const [fn, src] of [
+			[watchedFileSinkTypeHits, editsSource],
+			[cascadeReceiverTypeHits, cascadeSource],
+			[cascadeReceiverTypeHits, classificationSource],
+		] as const)
+			expect(fn(src)).toEqual([]);
+		expect(
+			watchedFileSinkTypeHits(
+				"interface WatchedFileSink { notifyExternalFileChange(p: string, t: number): Promise<void>; workspaceSweep: WorkspaceSweep; }",
+			),
+		).not.toEqual([]);
+		expect(
+			cascadeReceiverTypeHits(
+				"function classifyCascadeWaitTier(lspService: LSPService, filePath: string) { return lspService; }",
+			),
+		).not.toEqual([]);
+	});
 });
 
 describe("#6236 census detectors (shape 69 fail-closed)", () => {
-	it.each([
-		["static value import", 'import { LSPService } from "./index.js";'],
-		[
-			"static type import",
-			'import type { LSPTouchFileOptions } from "./index.js";',
-		],
-		["re-export from index", 'export { LSPService } from "./index.js";'],
-		[
-			"dynamic import literal",
-			'async function f() { return import("./index.js"); }',
-		],
-		[
-			"dynamic import via alias/variable",
-			'const mod = "./index.js"; async function f() { return import(mod); }',
-		],
-		[
-			"dynamic import via concat",
-			'async function f() { return import("./in" + "dex.js"); }',
-		],
-		["require literal", 'const m = require("./index.js");'],
-		["require via binding", 'const p = "./index.js"; const m = require(p);'],
-		["import() type", 'type T = import("./index.js").LSPService;'],
-		["import-equals require literal", 'import x = require("./index.js");'],
-		[
-			"import-equals via binding",
-			'const p = "./index.js"; import x = require(p);',
-		],
-		["side-effect import", 'import "./index.js";'],
-		[
-			"escaped static import specifier",
-			'import { X } from "./\\u0069ndex.js";',
-		],
-		["escaped re-export specifier", 'export { X } from "./\\u0069ndex.js";'],
-		[
-			"escaped dynamic import specifier",
-			'async function f() { return import("./\\u0069ndex.js"); }',
-		],
-		["escaped require specifier", 'const m = require("./\\u0069ndex.js");'],
-		[
-			"template-literal dynamic import",
-			"async function f() { return import(`./index.js`); }",
-		],
-		["template-literal require", "const m = require(`./index.js`);"],
-		["normalized import path", 'import { X } from "./sub/../index.js";'],
-		["parent-relative index import", 'import { X } from "../lsp/index.js";'],
-		[
-			"template-literal import-equals require",
-			"import x = require(`./index.js`);",
-		],
-		[
-			"non-literal dynamic import of a sibling",
-			"async function f() { return import(`./client.js`); }",
-		],
-		["non-literal require of a sibling", "const m = require(`./client.js`);"],
-		["parenthesized require", '(require)("./index.js");'],
-		["module.require call", 'module.require("./index.js");'],
-		["require.resolve call", 'require.resolve("./index.js");'],
-		["module subscript require", 'module["require"]("./index.js");'],
-		["aliased require", 'const load = require; load("./index.js");'],
-		[
-			"destructured require",
-			'const { require: load } = module; load("./index.js");',
-		],
-		[
-			"createRequire",
-			'const load = createRequire(import.meta.url); load("./index.js");',
-		],
-		["globalThis subscript require", 'globalThis["require"]("./index.js");'],
-		["escaped require identifier", 'const r = \\u0072equire("./index.js");'],
-		["exports binding", "exports.load = require;"],
-		[
-			"webpack require identifier",
-			'const load = __non_webpack_require__("./index.js");',
-		],
-		["import.meta", "const here = import.meta.url;"],
-		[
-			"import-equals require of a sibling",
-			'import y = require("./server-traits.js");',
-		],
-	])("refuses %s in workspace-sweep.ts", (_label, src) => {
+	it.each(
+		rows([
+			'static value import|import { LSPService } from "./index.js";',
+			'static type import|import type { LSPTouchFileOptions } from "./index.js";',
+			're-export from index|export { LSPService } from "./index.js";',
+			'dynamic import literal|async function f() { return import("./index.js"); }',
+			'dynamic import via alias/variable|const mod = "./index.js"; async function f() { return import(mod); }',
+			'dynamic import via concat|async function f() { return import("./in" + "dex.js"); }',
+			'require literal|const m = require("./index.js");',
+			'require via binding|const p = "./index.js"; const m = require(p);',
+			'import() type|type T = import("./index.js").LSPService;',
+			'import-equals require literal|import x = require("./index.js");',
+			'import-equals via binding|const p = "./index.js"; import x = require(p);',
+			'side-effect import|import "./index.js";',
+			'escaped static import specifier|import { X } from "./\\u0069ndex.js";',
+			'escaped re-export specifier|export { X } from "./\\u0069ndex.js";',
+			'escaped dynamic import specifier|async function f() { return import("./\\u0069ndex.js"); }',
+			'escaped require specifier|const m = require("./\\u0069ndex.js");',
+			"template-literal dynamic import|async function f() { return import(`./index.js`); }",
+			"template-literal require|const m = require(`./index.js`);",
+			'normalized import path|import { X } from "./sub/../index.js";',
+			'parent-relative index import|import { X } from "../lsp/index.js";',
+			"template-literal import-equals require|import x = require(`./index.js`);",
+			"non-literal dynamic import of a sibling|async function f() { return import(`./client.js`); }",
+			"non-literal require of a sibling|const m = require(`./client.js`);",
+			'parenthesized require|(require)("./index.js");',
+			'module.require call|module.require("./index.js");',
+			'require.resolve call|require.resolve("./index.js");',
+			'module subscript require|module["require"]("./index.js");',
+			'aliased require|const load = require; load("./index.js");',
+			'destructured require|const { require: load } = module; load("./index.js");',
+			'createRequire|const load = createRequire(import.meta.url); load("./index.js");',
+			'globalThis subscript require|globalThis["require"]("./index.js");',
+			'escaped require identifier|const r = \\u0072equire("./index.js");',
+			"exports binding|exports.load = require;",
+			'webpack require identifier|const load = __non_webpack_require__("./index.js");',
+			"import.meta|const here = import.meta.url;",
+			'import-equals require of a sibling|import y = require("./server-traits.js");',
+		]),
+	)("refuses %s in workspace-sweep.ts", (_label, src) => {
 		expect(indexImportHits(src)).not.toEqual([]);
 	});
 
@@ -647,97 +792,70 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 	const wrap = (body: string): string =>
 		`class LSPService {\n\tprivate readonly workspaceSweep: WorkspaceSweep;\n${body}\n}`;
 
-	it.each([
-		["a former sweep helper", "private async tryWorkspacePull() {}"],
-		["a former sweep constant", "const WORKSPACE_DIAGNOSTICS_CONCURRENCY = 8;"],
-		[
-			"an aliased workspaceSweep",
-			"f() { const s = this.workspaceSweep; s.runWorkspaceDiagnostics(x); }",
-		],
-		["a computed member access", "f() { this.workspaceSweep[name](x); }"],
-		[
-			"an unlisted member call",
-			"f() { this.workspaceSweep.tryWorkspacePull(x); }",
-		],
-		["workspaceSweep passed as a value", "f() { use(this.workspaceSweep); }"],
-		[
-			"an entry read without calling",
-			"f() { const fn = this.workspaceSweep.runWorkspaceDiagnostics; }",
-		],
-		[
-			"a string naming a former sweep member",
-			'f() { (this as any)["tryWorkspacePull"](); }',
-		],
-		[
-			"a concatenated workspaceSweep key",
-			'f() { use(this["work" + "spaceSweep"]); }',
-		],
-		[
-			"a concatenated sweep field and admitted entry",
-			'f() { this["workspace" + "Sweep"]["runWorkspaceDiagnostics"](x); }',
-		],
-		[
-			"a concatenated sweep field and former member",
-			'f() { this["workspace" + "Sweep"]["try" + "WorkspacePull"](x); }',
-		],
-		[
-			"a template-literal workspaceSweep key",
-			"f() { use(this[`workspaceSweep`]); }",
-		],
-		[
-			"a template-literal key with a substitution",
-			'f() { const part = "Sweep"; use(this[`workspace${part}`]); }',
-		],
-		[
-			"a template-literal former member key",
-			"f() { (this as any)[`tryWorkspacePull`](); }",
-		],
-		[
-			"a dynamic identifier key",
-			'f() { const key = "workspaceSweep"; use(this[key]); }',
-		],
-		[
-			"a parenthesized as-any concatenated key",
-			'f() { use((this as any)["work" + "spaceSweep"]); }',
-		],
-		[
-			"a concatenated former member on an LSPService-typed local",
-			'f() { const s: LSPService = this; s["try" + "WorkspacePull"](); }',
-		],
-		[
-			"a concatenated key on getLSPService()",
-			'f() { use(getLSPService()["work" + "spaceSweep"]); }',
-		],
-		[
-			"a dynamic identifier key with no literal name",
-			"f() { use(this[key]); }",
-		],
-		[
-			"a template-literal key for an unrelated member",
-			"f() { use(this[`notSweep`]); }",
-		],
-		[
-			"a parenthesized constant key naming a former member",
-			'f() { use(this[("try" + "WorkspacePull")]); }',
-		],
-		[
-			"a concatenated former member on an alias of this",
-			'f() { const s = this; s["try" + "WorkspacePull"](); }',
-		],
-		[
-			"a non-null assertion key with a substitution",
-			'f() { const part = "Sweep"; use((this!)[`workspace${part}`]); }',
-		],
-	])("refuses %s in clients/lsp/index.ts", (_label, body) => {
+	it.each(
+		rows([
+			"a former sweep helper|private async tryWorkspacePull() {}",
+			"a former sweep constant|const WORKSPACE_DIAGNOSTICS_CONCURRENCY = 8;",
+			"an aliased workspaceSweep|f() { const s = this.workspaceSweep; s.runWorkspaceDiagnostics(x); }",
+			"a computed member access|f() { this.workspaceSweep[name](x); }",
+			"an unlisted member call|f() { this.workspaceSweep.tryWorkspacePull(x); }",
+			"workspaceSweep passed as a value|f() { use(this.workspaceSweep); }",
+			"an entry read without calling|f() { const fn = this.workspaceSweep.runWorkspaceDiagnostics; }",
+			'a string naming a former sweep member|f() { (this as any)["tryWorkspacePull"](); }',
+			'a concatenated workspaceSweep key|f() { use(this["work" + "spaceSweep"]); }',
+			'a concatenated sweep field and admitted entry|f() { this["workspace" + "Sweep"]["runWorkspaceDiagnostics"](x); }',
+			'a concatenated sweep field and former member|f() { this["workspace" + "Sweep"]["try" + "WorkspacePull"](x); }',
+			"a template-literal workspaceSweep key|f() { use(this[`workspaceSweep`]); }",
+			'a template-literal key with a substitution|f() { const part = "Sweep"; use(this[`workspace${part}`]); }',
+			"a template-literal former member key|f() { (this as any)[`tryWorkspacePull`](); }",
+			'a dynamic identifier key|f() { const key = "workspaceSweep"; use(this[key]); }',
+			'a parenthesized as-any concatenated key|f() { use((this as any)["work" + "spaceSweep"]); }',
+			'a concatenated former member on an LSPService-typed local|f() { const s: LSPService = this; s["try" + "WorkspacePull"](); }',
+			'a concatenated key on getLSPService()|f() { use(getLSPService()["work" + "spaceSweep"]); }',
+			"a dynamic identifier key with no literal name|f() { use(this[key]); }",
+			"a template-literal key for an unrelated member|f() { use(this[`notSweep`]); }",
+			'a parenthesized constant key naming a former member|f() { use(this[("try" + "WorkspacePull")]); }',
+			'a concatenated former member on an alias of this|f() { const s = this; s["try" + "WorkspacePull"](); }',
+			'a non-null assertion key with a substitution|f() { const part = "Sweep"; use((this!)[`workspace${part}`]); }',
+			'a Reflect.get with a concatenated sweep key|f() { Reflect.get(this, "workspace" + "Sweep"); }',
+			'an Object.assign with a computed concatenated sweep key|f() { Object.assign(this, { ["workspace" + "Sweep"]: new WorkspaceSweep(host) }); }',
+			"an unlisted receiver call|f() { unlisted(this); }",
+			"an unlisted object property|f() { accept({ otherSink: this }); }",
+		]),
+	)("refuses %s in clients/lsp/index.ts", (_label, body) => {
 		expect(serviceSweepCensusHits(wrap(body))).not.toEqual([]);
 	});
 
-	it("admits plain constant computed accesses outside the sweep members", () => {
+	it("admits a plain string-literal subscript outside the sweep members", () => {
 		expect(
 			serviceSweepCensusHits(wrap('f() { use(this["notSweep"]); }')),
 		).toEqual([]);
 		expect(
 			serviceSweepCensusHits(wrap('f() { use(this["not" + "Sweep"]); }')),
+		).not.toEqual([]);
+	});
+
+	it("admits the named receivers, resolving an import alias by declaration", () => {
+		const withImport = (imports: string, body: string): string =>
+			`${imports}\n${wrap(body)}`;
+		const admitted = [
+			'import { classifyCascadeWaitTier as z } from "./cascade-tier.js";|f() { z(this, filePath, snapshots); }',
+			'import { classifyCascadeWaitTier } from "./cascade-tier.js";|f() { classifyCascadeWaitTier(this, filePath, snapshots); }',
+		];
+		for (const [imp, body] of rows(admitted))
+			expect(serviceSweepCensusHits(withImport(imp, body))).toEqual([]);
+		const refused = [
+			'import { classifyCascadeWaitTier } from "./server-traits.js";|f() { classifyCascadeWaitTier(this, filePath, snapshots); }',
+			'import { classifyCascadeWaitTier } from "./cascade-tier.js";|f() { other(this, filePath, snapshots); }',
+		];
+		for (const [imp, body] of rows(refused))
+			expect(serviceSweepCensusHits(withImport(imp, body))).not.toEqual([]);
+		expect(
+			serviceSweepCensusHits(
+				wrap(
+					"f() { applyWorkspaceEdit(edit, cwd, { watchedFileSink: this }); }",
+				),
+			),
 		).toEqual([]);
 	});
 });
