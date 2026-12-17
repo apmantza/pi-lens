@@ -626,10 +626,18 @@ file-scoped worklist and receives no project-wide scanner output.
     `tests/config/module-instance-coverage.test.ts`.
 
 33. **Source assertion for runtime behavior:** prefer a runtime probe; source
-    scans need proof that runtime observation is impossible.
+    scans need proof that runtime observation is impossible. A boundary the
+    compiler or a real-path test already holds is not re-checked by a source
+    census, which draws a new bypass every review round. Screen: before a
+    brief or round adds a source scan, name the runtime test or type check
+    that fails when the boundary breaks; if one exists, the scan does not
+    ship.
 
 34. **Spelling enumerator:** detect semantic structure, not a finite list of
-    syntactic spellings, and test an unlisted spelling.
+    syntactic spellings, and test an unlisted spelling. When a scan's second
+    review round finds a new spelling, stop patching: delete the scan if
+    shape 33's screen names a runtime test or type check that already guards
+    the boundary, otherwise redesign it around an admit list.
 
 35. **Platform-only red:** platform-dependent tests run under injectable
     `path.posix` and `path.win32` semantics on every authoritative lane.
