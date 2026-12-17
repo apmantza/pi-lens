@@ -75,10 +75,13 @@ import {
 	clientRuleRows,
 	conformanceExitCode,
 	DECLARED,
+	driveFileOperationProbes,
 	editCommandProbe,
 	evaluation,
+	fileOperationProbePlan,
 	flagEvidence,
 	MATRIX_SCHEMA,
+	probeRequestWindowMs,
 	probeSequence,
 	renderSummary,
 	runGracefulShutdown,
@@ -593,6 +596,151 @@ async function probeFixture(fx, entry, bound) {
 			);
 			bound.checkpoint();
 		}
+		// #6279 slice 5: batched result-shape, rename, code-action and
+		// file-operation probes on the open document. The wait is derived from
+		// the server's own measured request-response span, never a fixed cap.
+		const provider = (v) => v !== undefined && v !== null && v !== false;
+		const cap = declared ?? {};
+		const requested = [...tapped].filter(
+			({ client: c }) =>
+				c.serverId === entry.serverId && c.root === client.root,
+		);
+		const sentAt = new Map();
+		let maxSpan = 0;
+		for (const { record: r } of requested) {
+			const type = String(r?.type ?? "");
+			const id = r?.message?.id;
+			if (type.startsWith("send-") && id !== undefined && id !== null)
+				sentAt.set(id, r.timestamp);
+			if (type.includes("response") && sentAt.has(id)) {
+				const span = r.timestamp - sentAt.get(id);
+				if (Number.isFinite(span) && span > maxSpan) maxSpan = span;
+			}
+		}
+		const probeWindowMs = probeRequestWindowMs(maxSpan);
+		const batch = [];
+		const settle = (p, ms = probeWindowMs) =>
+			batch.push(
+				settleWithin(
+					Promise.resolve(p).catch(() => {}),
+					ms,
+				),
+			);
+		const pos = { line: 0, character: 0 };
+		const req = (method, params) => {
+			const p = connection.sendRequest(method, params).catch(() => {});
+			settle(p);
+		};
+		const locationProviders = [
+			["textDocument/definition", "definitionProvider"],
+			["textDocument/declaration", "declarationProvider"],
+			["textDocument/typeDefinition", "typeDefinitionProvider"],
+			["textDocument/implementation", "implementationProvider"],
+		];
+		for (const [method, key] of locationProviders)
+			if (provider(cap[key]))
+				req(method, { textDocument: { uri }, position: pos });
+		if (provider(cap.referencesProvider))
+			req("textDocument/references", {
+				textDocument: { uri },
+				position: pos,
+				context: { includeDeclaration: true },
+			});
+		if (provider(cap.hoverProvider))
+			req("textDocument/hover", { textDocument: { uri }, position: pos });
+		if (provider(cap.signatureHelpProvider))
+			req("textDocument/signatureHelp", {
+				textDocument: { uri },
+				position: pos,
+			});
+		if (provider(cap.documentSymbolProvider))
+			req("textDocument/documentSymbol", { textDocument: { uri } });
+		if (provider(cap.workspaceSymbolProvider))
+			req("workspace/symbol", {
+				query: path.basename(absFile, path.extname(absFile)),
+			});
+		if (provider(cap.renameProvider))
+			req("textDocument/rename", {
+				textDocument: { uri },
+				position: pos,
+				newName: "conformanceProbeRename",
+			});
+		if (provider(cap.codeActionProvider))
+			settle(client.codeAction(absFile, 0, 0, 0, 1).catch(() => undefined));
+		if (provider(cap.callHierarchyProvider)) {
+			const hierarchy = (async () => {
+				const prepared = await connection
+					.sendRequest("textDocument/prepareCallHierarchy", {
+						textDocument: { uri },
+						position: pos,
+					})
+					.catch(() => undefined);
+				const items = Array.isArray(prepared)
+					? prepared
+					: prepared
+						? [prepared]
+						: [];
+				if (items.length === 0) return;
+				await Promise.all([
+					connection
+						.sendRequest("callHierarchy/incomingCalls", { item: items[0] })
+						.catch(() => {}),
+					connection
+						.sendRequest("callHierarchy/outgoingCalls", { item: items[0] })
+						.catch(() => {}),
+				]);
+			})();
+			settle(hierarchy, probeRequestWindowMs(maxSpan) * 2);
+		}
+		const fo = cap.workspace?.fileOperations;
+		const fileOpPlan = fo
+			? fileOperationProbePlan(cap)
+			: {
+					sends: { willRename: false, didRename: false, didCreate: false },
+					notDriven: {},
+				};
+		let fileOpOld;
+		let fileOpNew;
+		let fileOpCreate;
+		if (Object.values(fileOpPlan.sends).some(Boolean)) {
+			const probeDir = path.dirname(absFile);
+			const probeBase = path.basename(absFile);
+			if (fileOpPlan.sends.willRename || fileOpPlan.sends.didRename) {
+				fileOpOld = path.join(probeDir, `fileop-old-${probeBase}`);
+				fileOpNew = path.join(probeDir, `fileop-new-${probeBase}`);
+				fs.writeFileSync(fileOpOld, sequence.texts[0]);
+				fs.writeFileSync(fileOpNew, sequence.texts[0]);
+			}
+			if (fileOpPlan.sends.didCreate) {
+				fileOpCreate = path.join(probeDir, `fileop-create-${probeBase}`);
+				fs.writeFileSync(fileOpCreate, sequence.texts[0]);
+			}
+			await driveFileOperationProbes(
+				fileOpPlan,
+				{
+					oldPath: fileOpOld,
+					newPath: fileOpNew,
+					createUri: fileOpCreate
+						? pathToFileURL(fileOpCreate).href
+						: undefined,
+				},
+				{
+					willRename: (oldP, newP) =>
+						settle(client.willRenameFiles(oldP, newP)),
+					didRename: (oldP, newP) => settle(client.didRenameFiles(oldP, newP)),
+					didCreate: (createUri) =>
+						settle(
+							connection.sendNotification("workspace/didCreateFiles", {
+								files: [{ uri: createUri }],
+							}),
+						),
+				},
+			);
+		}
+		await Promise.all(batch);
+		for (const file of [fileOpOld, fileOpNew, fileOpCreate])
+			if (file) fs.rmSync(file, { force: true });
+		bound.checkpoint();
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});

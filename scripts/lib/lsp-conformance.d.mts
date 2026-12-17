@@ -52,11 +52,21 @@ export interface WireRow {
 	registrations?: Array<{
 		id?: string;
 		method?: string;
+		commands?: string[];
 		watchers?: Array<{
 			globPattern?: string | { baseUri?: string; pattern?: string };
 			kind?: number;
 		}>;
 	}>;
+	command?: string | null;
+	files?: string[];
+	filePairs?: Array<{ oldUri?: string; newUri?: string }>;
+	/** #6315 F3: the item a callHierarchy incoming/outgoing request asks for. */
+	callItem?: Record<string, unknown> | null;
+	/** #6315 F3: the call-hierarchy items a prepareCallHierarchy reply returned. */
+	callItems?: Array<Record<string, unknown>>;
+	resultShape?: Record<string, unknown>;
+	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
@@ -109,6 +119,8 @@ export interface WireRow {
 		shape: "changes" | "documentChanges" | "both" | "none";
 		entries?: number;
 		resourceOps?: number;
+		versionedTextEdits?: number;
+		unversionedTextEdits?: number;
 	};
 	/** #6247: on the client's answer to an applyEdit request. */
 	answer?: { applied: unknown; reason: boolean; failedChange?: number };
@@ -291,6 +303,66 @@ export function classifyDynamicUnregistration(rows: WireRow[]): CellResult;
 export function classifyProgressCreateAnswer(rows: WireRow[]): CellResult;
 export function classifyShowMessage(rows: WireRow[]): CellResult;
 export function classifyTelemetryEvent(rows: WireRow[]): CellResult;
+export function classifyVersionedEditStale(
+	rows: WireRow[],
+	ctx?: Record<string, unknown>,
+): CellResult;
+export function classifyExecuteCommandEdits(
+	rows: WireRow[],
+	ctx?: Record<string, unknown>,
+): CellResult;
+export function classifyRenameResult(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyCodeActionResolve(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyWillRenameEdit(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyFileOperationNotices(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function fileOperationProbePlan(
+	capabilities: Record<string, unknown> | undefined,
+): {
+	sends: { willRename: boolean; didRename: boolean; didCreate: boolean };
+	notDriven: Record<string, string>;
+};
+export function driveFileOperationProbes(
+	plan: ReturnType<typeof fileOperationProbePlan>,
+	target: { oldPath: string; newPath: string; createUri?: string },
+	handlers: {
+		willRename: (oldPath: string, newPath: string) => unknown;
+		didRename: (oldPath: string, newPath: string) => unknown;
+		didCreate: (createUri: string | undefined) => unknown;
+	},
+): Promise<string[]>;
+export function classifyLocationResultShapes(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyNullIsNoResult(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyDocumentSymbolShapes(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyWorkspaceSymbolShapes(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function classifyCallHierarchyTwoStep(
+	rows: WireRow[],
+	ctx?: { capabilities?: Record<string, unknown> },
+): CellResult;
+export function probeRequestWindowMs(measuredSpanMs: number): number;
 
 export type Agreement =
 	| "conforms"
