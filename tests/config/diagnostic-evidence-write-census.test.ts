@@ -856,6 +856,7 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["conditional-parameter", "open-parameter q73(x) handed the state"],
 	["awaited-parameter", "open-parameter q74(x) handed the state"],
 	["readonly-holder-parameter", "escape box.v passed to JSON.stringify"],
+	["recursive-union-value", "escape v in ElementAccessExpression"],
 ];
 
 /** The file the caller plants are appended to. */
