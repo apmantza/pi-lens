@@ -1,16 +1,21 @@
 /**
- * #6226: `fixedThisTurn` is one set on the coordinator, and `handleTurnEnd`
- * cleared all of it for whichever session ended its turn. A concurrent
- * secondary session's turn end therefore dropped the primary's marks, and the
- * primary's next edit of the same file ran the immediate autofix a second time
- * (`pipeline.ts` reads `fixedThisTurn.has(filePath)` to skip it).
+ * #6226: `fixedThisTurn` is one store on the coordinator, which serves
+ * concurrent secondary sessions. `pipeline.ts` skips an immediate autofix of a
+ * file the store marks, so a mark must dedupe only the turn of the session
+ * that made it:
+ * - a secondary's turn end dropped the primary's marks, and the primary's next
+ *   edit of the same file ran the autofix twice (the issue);
+ * - a secondary's agent_end drain marked the files it fixed after its last
+ *   turn_end, no turn end ever dropped those marks, and the primary's autofix
+ *   of those files was skipped for the rest of the session (review r2, F9).
  *
- * Every mark below is made by the production add route: the agent_end drain
- * (`handleAgentEnd`) runs the real `runAutofix`, which marks the file once its
- * fixer changed it, with the arguments index.ts passes (`sessionRole`,
- * `currentSessionId`, `advisoryScope`). Only the Biome fixer is doubled, at
- * its client boundary, as runtime-agent-end-4862.test.ts does. The turn ends
- * are the real `handleTurnEnd` with the `sessionScope` index.ts hands it.
+ * Marks come from the production add routes: `markedBy` passes the tool_result
+ * route's arguments (the coordinator capture as the fence, the session's own
+ * scope ticket as the owner; runtime-tool-result.test.ts pins the call site),
+ * and `drain` runs the real agent_end drain (`handleAgentEnd`) and its real
+ * `runAutofix`, with only the Biome fixer doubled at its client boundary, as
+ * runtime-agent-end-4862.test.ts does. Turn ends are the real `handleTurnEnd`
+ * with the `sessionScope` index.ts hands it.
  */
 import * as fs from "node:fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -27,16 +32,23 @@ import {
 } from "../../clients/runtime-coordinator.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
-import { beginScope, type SessionScope } from "../../clients/session-scope.js";
+import {
+	beginScope,
+	type SessionScope,
+	sessionFencedFixedThisTurn,
+} from "../../clients/session-scope.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
-// #6226 compile pin: the facade's clear takes its owner, so a bare `clear()`
-// does not compile under any spelling (alias, destructure, bracket access);
-// the process-wide form is `clearAll()`. `npm run build` reds on an unused
-// directive if the owner ever becomes optional again.
+// #6226 compile pin: every read and clear of the store names its owner, so a
+// bare `has(path)` or `clear()` does not compile under any spelling (alias,
+// destructure, bracket access); the process-wide clear is `clearAll()`.
+// `npm run lint` (tsc over tests/, CI "Lint & type-check") reds on an unused
+// directive if either owner ever becomes optional again.
 void ((marks: FixedThisTurnMarks) => {
 	// @ts-expect-error the owner is required; clearAll() drops every mark.
 	marks.clear();
+	// @ts-expect-error the owner is required; a mark dedupes only its owner.
+	marks.has("a.ts");
 });
 
 const EMPTY_KNIP = {
@@ -49,10 +61,11 @@ const EMPTY_KNIP = {
 	summary: "skipped",
 };
 
-const PRIMARY_ID = "primary-session";
-const SECONDARY_ID = "secondary-session";
+type Role = "primary" | "secondary";
+const UNFIXED = "let v = 1;\n";
+const FIXED = "const v = 1;\n";
 
-describe("#6226 fixed-this-turn marks belong to the session that made them", () => {
+describe("#6226 fixed-this-turn marks dedupe only the turn of the session that made them", () => {
 	let env: ReturnType<typeof setupTestEnvironment>;
 	let runtime: RuntimeCoordinator;
 	let cacheManager: CacheManager;
@@ -90,6 +103,7 @@ describe("#6226 fixed-this-turn marks belong to the session that made them", () 
 	});
 
 	afterEach(() => {
+		vi.restoreAllMocks();
 		resetProjectTrust();
 		resetSessionScopedState(env.tmpDir);
 		env.cleanup();
@@ -105,32 +119,44 @@ describe("#6226 fixed-this-turn marks belong to the session that made them", () 
 		},
 	} as unknown as BiomeClient;
 
-	/**
-	 * One session edits `name` and its agent_end drain autofixes it, which
-	 * marks it through `sessionFencedFixedThisTurn` with the route's own
-	 * owner. The edit is also the session's modified range, so its turn end
-	 * is a real turn with a worklist.
-	 */
-	async function autofixedBy(
-		role: "primary" | "secondary",
-		name: string,
-	): Promise<string> {
-		const sessionId = role === "primary" ? PRIMARY_ID : SECONDARY_ID;
-		const file = createTempFile(env.tmpDir, `src/${name}.ts`, "let v = 1;\n");
+	const sessionIdOf = (role: Role) =>
+		role === "primary" ? "primary-session" : "secondary-session";
+	const scopeOf = (role: Role) =>
+		role === "primary" ? runtime.sessionScope : secondary;
+	const ownerOf = (role: Role) => scopeOf(role).scopeId;
+
+	/** `role` writes `name` with unfixed bytes; its turn end has a worklist. */
+	function editedBy(role: Role, name: string): string {
+		const file = createTempFile(env.tmpDir, `src/${name}.ts`, UNFIXED);
 		cacheManager.addModifiedRange(
 			file,
 			{ start: 1, end: 1 },
 			false,
 			env.tmpDir,
-			sessionId,
+			sessionIdOf(role),
 		);
+		return file;
+	}
+
+	/** The tool_result route's mark: coordinator fence, the session's owner. */
+	function markedBy(role: Role, file: string): void {
+		sessionFencedFixedThisTurn(
+			runtime.fixedThisTurn,
+			runtime.captureSessionGeneration(),
+			ownerOf(role),
+		).add(file);
+	}
+
+	/** `role` rewrites `file` unfixed and its agent_end drain autofixes it. */
+	async function drain(role: Role, file: string): Promise<void> {
+		fs.writeFileSync(file, UNFIXED);
 		runtime.deferMutation(
 			file,
 			env.tmpDir,
 			"edit",
 			env.tmpDir,
 			"autofix",
-			sessionId,
+			sessionIdOf(role),
 		);
 		const result = await handleAgentEnd({
 			ctxCwd: env.tmpDir,
@@ -144,25 +170,16 @@ describe("#6226 fixed-this-turn marks belong to the session that made them", () 
 			getFormatService: () => {
 				throw new Error("autofix-only records must not format");
 			},
-			currentSessionId: sessionId,
+			currentSessionId: sessionIdOf(role),
 			sessionRole: role === "primary" ? "primary" : "concurrent-secondary",
 			// index.ts:3966: the session's own scope, as `scopeOfSession` finds it.
-			advisoryScope: (role === "primary"
-				? runtime.sessionScope
-				: secondary
-			).capture(),
+			advisoryScope: scopeOf(role).capture(),
 		});
 		expect(result?.failed).toEqual([]);
-		expect(fs.readFileSync(file, "utf8")).toBe("const v = 1;\n");
-		expect(runtime.fixedThisTurn.has(file)).toBe(true);
-		return file;
 	}
 
-	/** One turn end through the real `handleTurnEnd`; no scope is the MCP shape. */
-	async function endTurn(
-		sessionId: string,
-		sessionScope: SessionScope | undefined,
-	): Promise<void> {
+	/** One turn end through the real `handleTurnEnd`; no role is the MCP shape. */
+	async function endTurn(role: Role | undefined): Promise<void> {
 		await handleTurnEnd({
 			ctxCwd: env.tmpDir,
 			getFlag: () => false,
@@ -178,72 +195,113 @@ describe("#6226 fixed-this-turn marks belong to the session that made them", () 
 			testRunnerClient: { getTestRunTarget: () => null },
 			resetLSPService: () => {},
 			resetFormatService: () => {},
-			sessionId,
-			...(sessionScope && { sessionScope }),
+			sessionId: role ? sessionIdOf(role) : "mcp-session",
+			...(role && { sessionScope: scopeOf(role) }),
 			// biome-ignore lint/suspicious/noExplicitAny: the dep surface is a dozen
 			// client interfaces; these cells state only what they exercise.
 		} as any);
 	}
 
 	it("keeps the primary's mark when a secondary session ends its turn", async () => {
-		const primaryFile = await autofixedBy("primary", "primary");
-		// The secondary's own edit, so its turn end reaches the clear.
-		const otherFile = createTempFile(env.tmpDir, "src/other.ts", "\n");
-		cacheManager.addModifiedRange(
-			otherFile,
-			{ start: 1, end: 1 },
-			false,
-			env.tmpDir,
-			SECONDARY_ID,
-		);
+		const file = editedBy("primary", "primary");
+		markedBy("primary", file);
+		editedBy("secondary", "other");
 
-		await endTurn(SECONDARY_ID, secondary);
+		await endTurn("secondary");
 
-		expect(runtime.fixedThisTurn.has(primaryFile)).toBe(true);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("primary"))).toBe(true);
 	});
 
-	// F1 (review r1): the drain's fence is the coordinator's scope, the
-	// primary's, for a secondary too. Stamped with the fence, the secondary's
-	// mark was cleared by the primary's turn end and kept by its own.
-	it("clears a secondary's autofix mark at its own turn end and not the primary's", async () => {
-		const secondaryFile = await autofixedBy("secondary", "secondary");
+	it("clears a secondary's mark at its own turn end and not the primary's", async () => {
+		const file = editedBy("secondary", "secondary");
+		markedBy("secondary", file);
+		editedBy("primary", "other");
 
-		await endTurn(PRIMARY_ID, runtime.sessionScope);
-		expect(runtime.fixedThisTurn.has(secondaryFile)).toBe(true);
+		await endTurn("primary");
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(true);
 
-		await endTurn(SECONDARY_ID, secondary);
-		expect(runtime.fixedThisTurn.has(secondaryFile)).toBe(false);
+		await endTurn("secondary");
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
 	});
 
 	it("still clears the primary's marks at the primary's turn end", async () => {
-		const primaryFile = await autofixedBy("primary", "primary");
+		const file = editedBy("primary", "primary");
+		markedBy("primary", file);
 
-		await endTurn(PRIMARY_ID, runtime.sessionScope);
+		await endTurn("primary");
 
-		expect(runtime.fixedThisTurn.has(primaryFile)).toBe(false);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("primary"))).toBe(false);
 	});
 
-	// F3 (review r1): the MCP route ends its turn with no session scope
-	// (clients/mcp/session.ts); that clear drops every mark, owned or not.
+	// Review r1 F3: the MCP route ends its turn with no session scope
+	// (clients/mcp/session.ts); that clear drops every owner's marks.
 	it("drops every mark at a turn end with no session scope (the MCP shape)", async () => {
-		const ownedFile = await autofixedBy("primary", "owned");
-		const unownedFile = createTempFile(env.tmpDir, "src/unowned.ts", "\n");
-		runtime.fixedThisTurn.add(unownedFile);
+		const file = editedBy("primary", "shared");
+		markedBy("primary", file);
+		markedBy("secondary", file);
 
-		await endTurn(PRIMARY_ID, undefined);
+		await endTurn(undefined);
 
-		expect(runtime.fixedThisTurn.has(ownedFile)).toBe(false);
-		expect(runtime.fixedThisTurn.has(unownedFile)).toBe(false);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("primary"))).toBe(false);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
 	});
 
-	it("leaves an unowned mark at a scoped turn end", async () => {
-		const ownedFile = await autofixedBy("primary", "owned");
-		const unownedFile = createTempFile(env.tmpDir, "src/unowned.ts", "\n");
-		runtime.fixedThisTurn.add(unownedFile);
+	// Review r2 CR1: two sessions marking one path kept only the last owner, so
+	// the second owner's turn end dropped the first owner's mark too.
+	it("keeps the primary's mark on a path both sessions marked when the secondary's turn ends", async () => {
+		const file = editedBy("primary", "shared");
+		markedBy("primary", file);
+		markedBy("secondary", file);
 
-		await endTurn(PRIMARY_ID, runtime.sessionScope);
+		await endTurn("secondary");
 
-		expect(runtime.fixedThisTurn.has(ownedFile)).toBe(false);
-		expect(runtime.fixedThisTurn.has(unownedFile)).toBe(true);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("primary"))).toBe(true);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
+	});
+
+	// Review r2 F9, the reader half: a mark another session made does not skip
+	// this session's autofix of the file.
+	it("runs the primary's autofix of a file the secondary marked", async () => {
+		const file = editedBy("secondary", "b");
+		markedBy("secondary", file);
+
+		await drain("primary", file);
+
+		expect(fs.readFileSync(file, "utf8")).toBe(FIXED);
+	});
+
+	// Review r2 F9, the verify's sequence in process: the secondary's drain
+	// fixes a file after its last turn end, then the primary writes it again.
+	it("runs the primary's autofix of a file the secondary's agent_end drain fixed", async () => {
+		const file = editedBy("secondary", "b");
+		await drain("secondary", file);
+		expect(fs.readFileSync(file, "utf8")).toBe(FIXED);
+
+		await drain("primary", file);
+
+		expect(fs.readFileSync(file, "utf8")).toBe(FIXED);
+	});
+
+	// Review r2 F9, the lifetime half: no turn end follows the drain, so its
+	// marks drop when the run ends and the store stays bounded.
+	it("drops a drain's own marks when its run ends", async () => {
+		const file = editedBy("secondary", "b");
+
+		await drain("secondary", file);
+
+		expect(fs.readFileSync(file, "utf8")).toBe(FIXED);
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
+	});
+
+	it("drops the session's marks when its agent_end drain throws", async () => {
+		const file = editedBy("secondary", "b");
+		markedBy("secondary", file);
+		vi.spyOn(runtime, "readGuardFor").mockImplementationOnce(() => {
+			throw new Error("drain fault");
+		});
+
+		await expect(drain("secondary", file)).rejects.toThrow("drain fault");
+
+		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
 	});
 });

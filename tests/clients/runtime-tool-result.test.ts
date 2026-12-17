@@ -4699,6 +4699,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 						checkedClean: false,
 					};
 				});
+				// The ticket the handler's mark is owned by (no advisoryScope).
+				const sessionOne = runtime.sessionScope.scopeId;
 				const handler = handleToolResult({
 					...toolResultDeps({ filePath, runtime, cacheManager }),
 					event: {
@@ -4714,7 +4716,7 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 				}
 				release.resolve();
 				await handler;
-				marked = runtime.fixedThisTurn.has(filePath);
+				marked = runtime.fixedThisTurn.has(filePath, sessionOne);
 			},
 		);
 		return marked;
@@ -4761,12 +4763,20 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 						},
 						advisoryScope: secondary.capture(),
 					});
-					expect(runtime.fixedThisTurn.has(filePath)).toBe(true);
+					const primaryOwner = runtime.sessionScope.scopeId;
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						true,
+					);
+					expect(runtime.fixedThisTurn.has(filePath, primaryOwner)).toBe(false);
 					// The primary's turn end clears its own marks only.
-					runtime.fixedThisTurn.clear(runtime.sessionScope.scopeId);
-					expect(runtime.fixedThisTurn.has(filePath)).toBe(true);
+					runtime.fixedThisTurn.clear(primaryOwner);
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						true,
+					);
 					runtime.fixedThisTurn.clear(secondary.scopeId);
-					expect(runtime.fixedThisTurn.has(filePath)).toBe(false);
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						false,
+					);
 				},
 			);
 		} finally {
@@ -6045,7 +6055,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
 			runtime.recordMutationToolReceipt(filePath, "write");
-			runtime.fixedThisTurn.add(filePath);
+			runtime.fixedThisTurn.add(filePath, runtime.sessionScope.scopeId);
 			vi.mocked(runPipeline).mockImplementation(async (_ctx, deps) => {
 				expect(deps.fixedThisTurn.has(filePath)).toBe(false);
 				return {

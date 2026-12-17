@@ -157,13 +157,6 @@ function recordViewIncomplete(
 
 export type DeferredMutationKind = "autofix" | "format";
 
-/**
- * Owner recorded for a fixed-this-turn mark whose caller named no owner (no
- * production route; harness callers). Scope tickets start above 0, so an
- * unowned mark is dropped only by {@link FixedThisTurnMarks.clearAll}.
- */
-const UNSCOPED_FIXED_MARK = 0;
-
 /** The per-turn path set the pipeline reads and marks. */
 export interface PathSetLike {
 	add(value: string): PathSetLike;
@@ -173,13 +166,18 @@ export interface PathSetLike {
 
 /**
  * The coordinator's fixed-this-turn marks (#6226). One coordinator serves
- * concurrent secondary sessions, so a mark names the session scope ticket that
- * owns it, and a turn end clears only its own session's marks. The clear takes
- * its owner as a required argument, so a bare `clear()` does not compile; the
- * process-wide form has its own name.
+ * concurrent secondary sessions, so every mark names the session scope ticket
+ * that owns it and dedupes only that owner's autofix: a path holds one mark
+ * per owner, `has` asks for one owner, and `clear` drops one owner's marks.
+ * Each owner argument is required, so a read or clear that forgets whose
+ * marks it means does not compile; the process-wide clear is `clearAll`.
  */
-export interface FixedThisTurnMarks extends PathSetLike {
-	add(value: string, owner?: number): FixedThisTurnMarks;
+export interface FixedThisTurnMarks {
+	add(value: string, owner: number): FixedThisTurnMarks;
+	/** Whether `owner` marked `value`; another session's mark does not count. */
+	has(value: string, owner: number): boolean;
+	/** Drop every owner's mark on `value` (a write followed by an edit). */
+	delete(value: string): boolean;
 	/** Drop the marks `owner` made; every other session's marks stay. */
 	clear(owner: number): void;
 	/** Drop every mark: a turn end with no session scope (the MCP route). */
@@ -429,16 +427,17 @@ export class RuntimeCoordinator {
 		ComplexityBaseline
 	>(MAX_BASELINE_FILES);
 	/**
-	 * Path → the session scope ticket that marked it fixed this turn, or
-	 * {@link UNSCOPED_FIXED_MARK} when the caller named no owner.
+	 * Path → the session scope tickets that marked it fixed in their turn.
 	 *
-	 * #6226: one coordinator serves concurrent secondary sessions, so this set
-	 * is process-wide, but the CLEAR is per session. Before the owner was
-	 * recorded, a secondary's turn end emptied the set and the primary's next
-	 * edit of the same file re-ran the immediate autofix it had already run
-	 * (`pipeline.ts` skips a fixer on `fixedThisTurn.has`).
+	 * #6226: one coordinator serves concurrent secondary sessions, so a mark is
+	 * per owner. Before it was, a secondary's turn end emptied the set and the
+	 * primary's next edit of the same file re-ran the immediate autofix it had
+	 * already run; and a secondary's agent_end drain mark, owned by nobody's
+	 * later turn end, skipped the primary's autofix for the rest of the session.
 	 */
-	private readonly _fixedThisTurn = new PathKeyedMap<number>(normalizeMapKey);
+	private readonly _fixedThisTurn = new PathKeyedMap<Set<number>>(
+		normalizeMapKey,
+	);
 	private readonly _writtenThisTurn = new PathKeyedMap<true>(normalizeMapKey);
 	private readonly _autofixDemotedThisTurn = new PathKeyedMap<true>(
 		normalizeMapKey,
@@ -1767,17 +1766,20 @@ export class RuntimeCoordinator {
 		// (sonar S7725).
 		const facade: FixedThisTurnMarks = {
 			add: (filePath, owner) => {
-				this._fixedThisTurn.set(filePath, owner ?? UNSCOPED_FIXED_MARK);
+				const owners = this._fixedThisTurn.get(filePath);
+				if (owners) owners.add(owner);
+				else this._fixedThisTurn.set(filePath, new Set([owner]));
 				return facade;
 			},
-			has: (filePath) => this._fixedThisTurn.has(filePath),
+			has: (filePath, owner) =>
+				this._fixedThisTurn.get(filePath)?.has(owner) === true,
 			delete: (filePath) => this._fixedThisTurn.delete(filePath),
 			clear: (owner) => {
-				const owned: string[] = [];
-				for (const [filePath, markOwner] of this._fixedThisTurn) {
-					if (markOwner === owner) owned.push(filePath);
+				const emptied: string[] = [];
+				for (const [filePath, owners] of this._fixedThisTurn) {
+					if (owners.delete(owner) && owners.size === 0) emptied.push(filePath);
 				}
-				for (const filePath of owned) this._fixedThisTurn.delete(filePath);
+				for (const filePath of emptied) this._fixedThisTurn.delete(filePath);
 			},
 			clearAll: () => this._fixedThisTurn.clear(),
 		};

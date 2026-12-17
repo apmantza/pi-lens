@@ -64,8 +64,8 @@ export interface LineageHandle extends GenerationHandle {
  * #6226: `owner` is the scope ticket of the session the work belongs to, and
  * it is separate from `fence`. The fence is the coordinator's scope at
  * capture, which is the primary's for a concurrent secondary too; the owner
- * is the session's own scope, so its own turn end clears the mark and another
- * session's turn end leaves it.
+ * is the session's own scope, so its own turn end clears the mark, another
+ * session's turn end leaves it, and only this session's reads see it.
  */
 export function sessionFencedFixedThisTurn(
 	set: FixedThisTurnMarks,
@@ -73,7 +73,10 @@ export function sessionFencedFixedThisTurn(
 	owner: number,
 ): PathSetLike {
 	const fixedThisTurn: PathSetLike = {
-		...set,
+		// #6226 r2: a mark dedupes only its owner's autofix; another session's
+		// mark on the same file does not skip this session's fixer.
+		has: (fixedPath) => set.has(fixedPath, owner),
+		delete: (fixedPath) => set.delete(fixedPath),
 		add: (fixedPath) => {
 			fence.guardedWrite(fixedPath, () => set.add(fixedPath, owner));
 			return fixedThisTurn;
