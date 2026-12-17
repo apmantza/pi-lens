@@ -70,11 +70,11 @@ const DISPOSITIONS: Record<string, Disposition> = {
 		method: "workspace/didChangeWatchedFiles",
 	},
 	// #6231 DIAGNOSTIC_REFRESH: gates the server's workspace/diagnostic/refresh,
-	// which the client already answers and re-pulls on.
+	// which the client registers a handler for and re-pulls on.
 	"workspace.diagnostics": { kind: "namespace" },
 	"workspace.diagnostics.refreshSupport": {
-		kind: "modifier",
-		of: "workspace/diagnostic/refresh",
+		kind: "consumes",
+		method: "workspace/diagnostic/refresh",
 	},
 	"textDocument.completion.completionItem": {
 		kind: "modifier",
@@ -320,6 +320,18 @@ function advertisedPaths(value: unknown, prefix = ""): string[] {
 	return [];
 }
 
+/**
+ * A consumes row promises a server-to-client handler, so the method name must be
+ * registered on the connection, not only named in a declaration table such as
+ * clients/lsp/spec-contract.ts's `handles`.
+ */
+function registersHandler(source: string, method: string): boolean {
+	const escaped = method.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+	return new RegExp(
+		`\\.(?:onRequest|onNotification)\\(\\s*["']${escaped}["']`,
+	).test(source);
+}
+
 function productionCode(): Map<string, string> {
 	const files = PRODUCTION_ROOTS.flatMap((root) =>
 		listSourceFiles(path.join(REPO_ROOT, root), { skipTests: true }),
@@ -376,13 +388,16 @@ describe("advertised LSP client capabilities have senders (#3405)", () => {
 				if (disposition?.kind !== "sends" && disposition?.kind !== "consumes") {
 					continue;
 				}
-				const needle = `"${disposition.method}"`;
-				const found = [...code].some(([, source]) => source.includes(needle));
+				const found = [...code].some(([, source]) =>
+					disposition.kind === "consumes"
+						? registersHandler(source, disposition.method)
+						: source.includes(`"${disposition.method}"`),
+				);
 				if (!found) missing.push(`${capabilityPath} -> ${disposition.method}`);
 			}
 			expect(
 				missing,
-				`advertised with no sender in clients/, tools/ or mcp/: ${missing.join(", ")}`,
+				`advertised with no sender or handler in clients/, tools/ or mcp/: ${missing.join(", ")}`,
 			).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,
