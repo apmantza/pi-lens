@@ -649,3 +649,63 @@ describe("the clean-gate step keeps the live grid-issue check's exit status (#59
 		]);
 	});
 });
+
+// #6279 slice 4 F6: a budget-cut partial conformance matrix exited 1 under
+// continue-on-error and no notifier read it, so the partial run stayed
+// invisible. The matrix stays report-only; the conformance step's complete
+// flag is wired through the job outputs into a tracker in tool-smoke-notify.
+describe("a partial LSP conformance matrix is filed, not passed silently (#6279 F6)", () => {
+	const workflow = loadWorkflow();
+	const smoke = workflow.jobs?.[JOB_NAME] as Job;
+	const notifySteps = (workflow.jobs?.[NOTIFY_JOB]?.steps ?? []) as Step[];
+
+	it("hands the notifier the conformance outcome and the matrix complete flag", () => {
+		expect(smoke.outputs?.lsp_conformance).toBe(
+			"${{ steps.lsp_conformance.outcome }}",
+		);
+		expect(smoke.outputs?.lsp_conformance_complete).toBe(
+			"${{ steps.lsp_conformance_status.outputs.complete }}",
+		);
+		const status = (smoke.steps as Step[]).find(
+			(s) => s.id === "lsp_conformance_status",
+		);
+		expect(status).toBeDefined();
+		expect(String(status?.if)).toContain("always()");
+		const run = String(status?.run ?? "");
+		expect(run).toContain("lsp-conformance-matrix.json");
+		expect(run).toContain('echo "complete=$complete"');
+		expect(run).toContain('>> "$GITHUB_OUTPUT"');
+	});
+
+	it("keeps the matrix report-only while wiring its flag to the tracker", () => {
+		const conformance = (smoke.steps as Step[]).find(
+			(s) => s.id === "lsp_conformance",
+		);
+		expect(
+			(conformance as Step & { "continue-on-error"?: unknown })?.[
+				"continue-on-error"
+			],
+		).toBe(true);
+		const tracker = notifySteps.find((s) =>
+			String(s.name ?? "").includes("partial LSP conformance matrix"),
+		);
+		expect(tracker).toBeDefined();
+		expect(
+			(tracker as Step & { "continue-on-error"?: unknown })?.[
+				"continue-on-error"
+			],
+		).toBe(true);
+		expect(tracker?.if).toBe("always()");
+		expect(tracker?.env?.CONFORMANCE_OUTCOME).toBe(
+			"${{ needs.tool-smoke.outputs.lsp_conformance }}",
+		);
+		expect(tracker?.env?.CONFORMANCE_COMPLETE).toBe(
+			"${{ needs.tool-smoke.outputs.lsp_conformance_complete }}",
+		);
+		const run = String(tracker?.run ?? "");
+		expect(run).toContain("scripts/upsert-tracking-issue.mjs");
+		expect(run).toContain("--clean --close-when-clean");
+		expect(run).toContain('--body-file "$body"');
+		expect(run).toContain("CONFORMANCE_COMPLETE");
+	});
+});

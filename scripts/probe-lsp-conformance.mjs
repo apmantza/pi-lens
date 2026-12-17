@@ -60,10 +60,9 @@
  * it reproduced and for how many nights (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
- * measures the servers earlier steps installed. It exits 1 only when it
- * measured no server at all (#4514's shape: an instrument that measured
- * nothing must not read green); a run stopped by its budget is a disclosed
- * partial run and exits 0.
+ * measures the servers earlier steps installed. It exits 1 when it measured
+ * no server at all (#4514) OR when the step budget cut the run short (#6279
+ * slice 4: a partial matrix is written and never passes as green).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -74,6 +73,7 @@ import {
 	carryNights,
 	clientRuleCells,
 	clientRuleRows,
+	conformanceExitCode,
 	DECLARED,
 	editCommandProbe,
 	evaluation,
@@ -81,14 +81,17 @@ import {
 	MATRIX_SCHEMA,
 	probeSequence,
 	renderSummary,
+	runGracefulShutdown,
 	saveKind,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
+	settleWithin,
 	splitRules,
 	syncKind,
 	tallyCells,
 	visitFixtures,
+	watchedControlWindowMs,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
 import {
@@ -127,10 +130,10 @@ if (!outDirFlag) {
 	process.exit(2);
 }
 const outDir = path.resolve(outDirFlag);
-// The budget: 2400 s for the step (#6279: tool-smoke.yml states the
+// The budget: 3000 s for the step (#6279 slice 4: tool-smoke.yml states the
 // arithmetic), 90 s per server, and a 6 s window per send (the
 // save-verdict probe's window).
-const budgetMs = Number(flagValue("--budget-seconds", "2400")) * 1000;
+const budgetMs = Number(flagValue("--budget-seconds", "3000")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // After the last send the capture stays open this long before didClose, so
 // an answer still in flight lands in the last window instead of past its
@@ -256,17 +259,6 @@ function serverBound() {
 	return bound;
 }
 
-/** Resolve with `promise`, or with "timeout" after `ms`. */
-function settleWithin(promise, ms) {
-	let timer;
-	const guard = new Promise((resolve) => {
-		timer = setTimeout(() => resolve("timeout"), ms);
-	});
-	return Promise.race([promise.then(() => "done"), guard]).finally(() =>
-		clearTimeout(timer),
-	);
-}
-
 /** The server the matrix measures for a fixture: its auxiliary, else its primary. */
 function probeServerId(fx, servers) {
 	const auxId = fx.auxiliaryServerIds?.[0];
@@ -380,6 +372,7 @@ async function visit(fx) {
 		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
+		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
 			(!interrupted && entry.rows) ||
 			serverRuleRows(rules, {
@@ -632,6 +625,7 @@ async function probeFixture(fx, entry, bound) {
 				});
 			fs.writeFileSync(watchedFile, seedText);
 			await event(1);
+			const watchedStartedAt = Date.now();
 			await connection.sendNotification("textDocument/didOpen", {
 				textDocument: {
 					uri: watchedUri,
@@ -645,6 +639,30 @@ async function probeFixture(fx, entry, bound) {
 			await bound.sleep(waitMs);
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: watchedUri },
+			});
+			const watchedSpanMs = Date.now() - watchedStartedAt;
+			bound.checkpoint();
+			// #6279 slice 4: fresh-document control (terraform, gleam). Open a
+			// second fresh post-start document with no Created watched-files
+			// notice to separate a server that ignores Created from one that
+			// stays silent on any newly created document.
+			const controlFile = path.join(dir, `watched-control-${base}`);
+			const controlUri = pathToFileURL(controlFile).href;
+			fs.writeFileSync(controlFile, seedText);
+			await connection.sendNotification("textDocument/didOpen", {
+				textDocument: {
+					uri: controlUri,
+					languageId,
+					version: 1,
+					text: seedText,
+				},
+			});
+			// #6279 R3-2: the control runs at least the watched document's real
+			// open-to-close span (including the Changed event send), plus a
+			// margin, so the classifier's same-span guard sees a full window.
+			await bound.sleep(watchedControlWindowMs(watchedSpanMs));
+			await connection.sendNotification("textDocument/didClose", {
+				textDocument: { uri: controlUri },
 			});
 			bound.checkpoint();
 		}
@@ -673,17 +691,34 @@ async function probeFixture(fx, entry, bound) {
 			? await runEditCommandProbe(client, editCommand, workspace, bound)
 			: undefined;
 		if (editProbe) entry.editProbe = editProbe;
-		// #6279 slice 3, SHUTDOWN_THEN_EXIT: the client's graceful shutdown,
-		// on the wire before the rows are read.
+		// #6279 slice 3, SHUTDOWN_THEN_EXIT, and slice 4 CR-5: run graceful
+		// shutdown, snapshot the wire before any fast teardown, and fall back
+		// to fast teardown when graceful shutdown times out.
+		let own = [];
+		let shutdownOutcome;
+		try {
+			shutdownOutcome = await runGracefulShutdown(
+				client,
+				SHUTDOWN_WAIT_MS,
+				() => {
+					bound.checkpoint();
+					own = tapped.filter(
+						({ client: c }) =>
+							c.serverId === entry.serverId && c.root === client.root,
+					);
+				},
+			);
+		} catch (e) {
+			shutdownOutcome = "rejected";
+			entry.shutdown = `rejected: ${e?.message ?? e}`;
+		}
 		entry.shutDown = true;
-		await settleWithin(client.shutdown({}), SHUTDOWN_WAIT_MS);
-		bound.checkpoint();
+		if (shutdownOutcome !== "done") {
+			// Fast teardown already ran inside runGracefulShutdown's finally.
+			entry.shutdown ??= shutdownOutcome;
+		}
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
-		const own = tapped.filter(
-			({ client: c }) =>
-				c.serverId === entry.serverId && c.root === client.root,
-		);
 		if (own.length === 0) {
 			// The tap saw nothing: a cell built from no wire is no measurement,
 			// so the server is not counted as measured.
@@ -703,6 +738,7 @@ async function probeFixture(fx, entry, bound) {
 					r.uri?.endsWith(`/${encodeURIComponent(name)}`),
 			)?.uri;
 		const watchedUri = openedUri(`watched-probe-${base}`);
+		const watchedControlUri = openedUri(`watched-control-${base}`);
 		const clientUri = openedUri(`client-probe-${base}`);
 		const input = {
 			rows,
@@ -714,6 +750,7 @@ async function probeFixture(fx, entry, bound) {
 			saveOrderVersion: sequence.saveOrderVersion,
 			editProbe,
 			watchedUri,
+			watchedControlUri,
 			clientUri,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};
@@ -723,7 +760,11 @@ async function probeFixture(fx, entry, bound) {
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 		entry.wire = `${entry.serverId}.jsonl`;
-		const kept = artifactRows(rows, relUri, [watchedUri, clientUri]);
+		const kept = artifactRows(rows, relUri, [
+			watchedUri,
+			watchedControlUri,
+			clientUri,
+		]);
 		if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
 		fs.writeFileSync(
 			path.join(outDir, entry.wire),
@@ -760,10 +801,14 @@ try {
 	await resetLSPService?.({ fast: true });
 } catch {}
 
+const exitCode = conformanceExitCode(matrix);
 if (matrix.evaluated.measured === 0) {
 	console.error(
 		`probe-lsp-conformance: measured NO server${progress.budgetExhausted ? " (budget exhausted first)" : ""}; this run proved nothing`,
 	);
-	process.exit(1);
+} else if (exitCode !== 0) {
+	console.error(
+		`probe-lsp-conformance: budget exhausted (${matrix.evaluated.fixtures.reached}/${matrix.evaluated.fixtures.total} fixtures reached; notReached: ${progress.notReached.join(", ")}) — partial matrix written`,
+	);
 }
-process.exit(0);
+process.exit(exitCode);

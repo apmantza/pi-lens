@@ -49,7 +49,14 @@ export interface WireRow {
 	version?: number;
 	count?: number;
 	ranges?: Array<[number, number]>;
-	registrations?: Array<{ id?: string; method?: string }>;
+	registrations?: Array<{
+		id?: string;
+		method?: string;
+		watchers?: Array<{
+			globPattern?: string | { baseUri?: string; pattern?: string };
+			kind?: number;
+		}>;
+	}>;
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
@@ -63,7 +70,21 @@ export interface WireRow {
 		relatedDocuments?: boolean;
 		/** #6279 slice 3: `workspace.diagnostics.refreshSupport`. */
 		refreshSupport?: boolean;
+		/** #6279 slice 4: `experimental.serverStatusNotification`. */
+		serverStatusNotification?: boolean;
 	};
+	/** #6279 slice 4: on `experimental/serverStatus`. */
+	serverStatus?: { health: string | null; quiescent: boolean };
+	/** #6279 slice 4: requested item count on `workspace/configuration`. */
+	configItems?: number | null;
+	/** #6279 slice 4: payload metadata on `window/showMessage`. */
+	showMessage?: { type: number | null; hasMessage: boolean };
+	/** #6279 slice 4: array length on a client response. */
+	resultLength?: number;
+	/** #6279 slice 4: true when a client response returned null. */
+	resultNull?: boolean;
+	/** #6279 slice 4: typeof non-array, non-null client response result. */
+	resultType?: string;
 	/** #6279 slice 3: on a `$/cancelRequest`, the id it cancels. */
 	cancels?: number | string;
 	/** #6279 slice 3: on a pull, whether it carried a previous result id. */
@@ -110,6 +131,8 @@ export interface ProbeContext {
 	editProbe?: EditProbeOutcome | undefined;
 	/** #6279 slice 3: the watched-files step's document. */
 	watchedUri?: string;
+	/** #6279 slice 4: fresh-document control opened without a Created notice. */
+	watchedControlUri?: string;
 	/** #6279 slice 3: the document the client itself opened. */
 	clientUri?: string;
 }
@@ -214,6 +237,8 @@ export function classifyWorkDoneProgress(
 	ctx: ProbeContext,
 ): CellResult;
 // #6279 slice 3.
+export const WATCHED_CONTROL_MARGIN_MS: number;
+export function watchedControlWindowMs(watchedSpanMs: number): number;
 export function classifyWatchedFilesNotice(
 	rows: WireRow[],
 	ctx: ProbeContext,
@@ -247,6 +272,25 @@ export function classifyServerCancelledRetrigger(
 	ctx: ProbeContext,
 ): CellResult;
 export function classifyPositionEncoding(rows: WireRow[]): CellResult;
+// #6279 slice 4.
+export function classifyMidwriteRecovery(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyServerStatusReady(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyContentModifiedRetry(rows: WireRow[]): CellResult;
+export function classifyConfigurationAnswer(rows: WireRow[]): CellResult;
+export function classifyConfigurationPush(rows: WireRow[]): CellResult;
+export function classifyWorkspaceFoldersAnswer(rows: WireRow[]): CellResult;
+export function classifyCapabilityGatedRequest(rows: WireRow[]): CellResult;
+export function classifyDynamicRegistration(rows: WireRow[]): CellResult;
+export function classifyDynamicUnregistration(rows: WireRow[]): CellResult;
+export function classifyProgressCreateAnswer(rows: WireRow[]): CellResult;
+export function classifyShowMessage(rows: WireRow[]): CellResult;
+export function classifyTelemetryEvent(rows: WireRow[]): CellResult;
 
 export type Agreement =
 	| "conforms"
@@ -429,6 +473,7 @@ export function serverRuleRows(
 		interrupted?: "timeout" | "crash";
 		editProbe?: EditProbeOutcome | undefined;
 		watchedUri?: string;
+		watchedControlUri?: string;
 		clientUri?: string;
 		deviationFor?: (ruleId: string) => unknown;
 	},
@@ -468,3 +513,16 @@ export function tallyCells(
 	servers: Record<string, MatrixServer>,
 ): Record<Cell, number>;
 export function renderSummary(matrix: Matrix): string;
+export function settleWithin(
+	promise: Promise<unknown>,
+	ms: number,
+): Promise<"done" | "timeout" | "rejected">;
+export function runGracefulShutdown(
+	client: { shutdown: (opts: { fast?: boolean }) => Promise<unknown> },
+	waitMs: number,
+	afterGraceful?: () => void | Promise<void>,
+): Promise<"done" | "timeout" | "rejected">;
+export function conformanceExitCode(matrix: {
+	complete?: boolean;
+	evaluated?: { measured?: number; budgetExhausted?: boolean };
+}): 0 | 1;
