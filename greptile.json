@@ -42,6 +42,11 @@
 				"scope": ["**/*"]
 			},
 			{
+				"path": "docs/invariants/lsp-feedback.md",
+				"description": "Standing invariants: LSP feedback, conformance and verdicts.",
+				"scope": ["**/*"]
+			},
+			{
 				"path": "docs/invariants/dispatch-runners.md",
 				"description": "Standing invariants: dispatch, runners, formatters and installers.",
 				"scope": ["**/*"]
