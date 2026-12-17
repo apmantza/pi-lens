@@ -548,10 +548,13 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// tell the two senses apart.
 		"clients/io-bridge-contract.ts": 2,
 		"clients/io-bridge.ts": 2,
+		// #6235: moved with the pacer from index.ts (36 -> 1): its per-server
+		// inflight `record` and the drain barrier's record identity checks.
+		"clients/lsp/aux-notify-pacer.ts": 35,
 		// #6104: two compares of a `SyncedDocumentRecord` by identity.
 		"clients/lsp/document-drift.ts": 21,
 		"clients/lsp/edits.ts": 1,
-		"clients/lsp/index.ts": 36,
+		"clients/lsp/index.ts": 1,
 		// #2416: migration records are the public config diagnostic rows; the
 		// glossary's retired noun is intentional in this record-owning module.
 		"clients/lsp/resolved-config.ts": 4,
