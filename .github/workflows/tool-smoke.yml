@@ -292,6 +292,8 @@ jobs:
       idle_measurement: ${{ steps.idle_measurement.outcome }}
       idle_promote: ${{ steps.idle_promote.outcome }}
       docs_diff: ${{ steps.docs_diff.outcome }}
+      lsp_conformance: ${{ steps.lsp_conformance.outcome }}
+      lsp_conformance_complete: ${{ steps.lsp_conformance_status.outputs.complete }}
     # The installer hits the GitHub REST API to resolve release assets.
     # Unauthenticated = 60 req/hr per IP, exhausted on shared-IP runners.
     # The auto-provided token raises this to 5000 req/hr; the installer sends it
@@ -1038,6 +1040,20 @@ jobs:
             gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
           done || true
           node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 3000 --per-server-seconds 90 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+      # #6279 slice 4 F6: the matrix stays report-only, but a budget-cut partial
+      # run must be visible to tool-smoke-notify. The complete flag is read from
+      # the matrix the probe wrote, not inferred from the step's own outcome.
+      - name: Read LSP conformance completeness
+        id: lsp_conformance_status
+        if: ${{ always() && steps.tool_tree.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          matrix="$RUNNER_TEMP/lsp-conformance/lsp-conformance-matrix.json"
+          complete=false
+          if [ -f "$matrix" ]; then
+            complete="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const m = JSON.parse(readFileSync(process.argv[1], "utf8")); process.stdout.write(m.complete === true && m.evaluated?.budgetExhausted !== true ? "true" : "false");' "$matrix")"
+          fi
+          echo "complete=$complete" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
         with:
@@ -1534,6 +1550,40 @@ jobs:
           # when a non-continue-on-error step actually failed somewhere in it.
           JOB_STATUS: ${{ needs.tool-smoke.result }}
         run: node scripts/notify-tool-smoke-red.mjs
+
+      # #6279 slice 4 F6: a budget-cut partial matrix exits 1 under
+      # continue-on-error, so without this tracker the nightly read green and the
+      # partial run was invisible. Files one tracking issue when the conformance
+      # step exited non-zero or the matrix is incomplete, and closes it only when
+      # the matrix is complete and the step succeeded.
+      - name: Notify on partial LSP conformance matrix (file/update/close tracking issue)
+        if: always()
+        continue-on-error: true
+        env:
+          CONFORMANCE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_conformance }}
+          CONFORMANCE_COMPLETE: ${{ needs.tool-smoke.outputs.lsp_conformance_complete }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: LSP conformance matrix incomplete (budget-cut)'
+          if [ "$CONFORMANCE_OUTCOME" = skipped ] || [ -z "$CONFORMANCE_OUTCOME" ]; then
+            exit 0
+          fi
+          if [ "$CONFORMANCE_OUTCOME" = success ] && [ "$CONFORMANCE_COMPLETE" = true ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+            exit 0
+          fi
+          body="$RUNNER_TEMP/lsp-conformance-partial.md"
+          {
+            echo "The nightly LSP conformance matrix did not finish cleanly."
+            echo
+            echo "Run: $RUN_URL"
+            echo "Outcome: ${CONFORMANCE_OUTCOME:-missing}; complete: ${CONFORMANCE_COMPLETE:-missing}"
+            echo
+            echo "The matrix is report-only; this issue exists so a budget-cut or partial run is never silent."
+          } > "$body"
+          gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+          node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
 
       # #4277: a census mismatch belongs in its own persistent issue, not in a
       # refresh PR that can be closed while its red logs go unread. This is an
