@@ -1,18 +1,21 @@
 /**
  * #6236 checker rules S and M for the workspace-sweep boundary census.
  *
- * S reads `clients/lsp/workspace-sweep.ts` through the TypeScript 7 checker:
- * type escapes (any type/declaration, `as any|unknown|never`, double
- * assertions, `@ts-ignore`/`@ts-expect-error`, `Function`/`Reflect`/
- * `Object.assign` applied to `this.host`, or an assertion to a type exposing
- * an LSPService-only member) are hits.
- * M reads the `LSPService` and `WorkspaceSweepHost` types: any former sweep
- * member name on either type, including through declaration merging, is a hit.
+ * S reads every expression node of a sweep module through the TypeScript
+ * checker: an expression whose type contains `any` at any depth of a union or
+ * intersection (or through a type parameter constraint, index signature, or
+ * type argument), any `as`/`<T>` assertion other than `as const`, and any
+ * `@ts-` directive comment is a hit. Type positions are not expressions.
+ * M reads `LSPService` and `WorkspaceSweepHost` on both the instance and the
+ * constructor (static) side: a former sweep member name, or a computed member
+ * name that does not resolve to one string literal, is a hit.
  */
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse } from "@ast-grep/napi";
 import {
+	isExpression,
+	isTypeNode,
 	SyntaxKind,
 	type Node as TsNodeBase,
 	type SourceFile,
@@ -22,17 +25,19 @@ import {
 	API,
 	type Checker,
 	type Project,
+	SymbolFlags,
 	type Symbol as TsSymbol,
 	TypeFlags,
 	type Type,
+	type TypeParameter,
+	type TypeReference,
 } from "typescript/unstable/sync";
 
 const root = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../..",
 );
-const SWEEP_FILE = "clients/lsp/workspace-sweep.ts";
-const SERVICE_FILE = "clients/lsp/index.ts";
+const PLANT_CONFIG = "tsconfig.__workspace_sweep_plants__.json";
 const FORMER_SWEEP_MEMBERS: ReadonlySet<string> = new Set([
 	"runWorkspaceDiagnosticsSwept",
 	"tryWorkspacePull",
@@ -46,19 +51,38 @@ const FORMER_SWEEP_MEMBERS: ReadonlySet<string> = new Set([
 	"workspacePullBudgetMs",
 	"DEFAULT_MAX_WORKSPACE_DIAGNOSTIC_FILES",
 ]);
+const PLANT_COMPILER_OPTIONS = {
+	target: "ES2022",
+	module: "nodenext",
+	moduleResolution: "nodenext",
+	strict: true,
+	esModuleInterop: true,
+	skipLibCheck: true,
+	allowImportingTsExtensions: true,
+	noEmit: true,
+	noUnusedLocals: true,
+	noUnusedParameters: true,
+	lib: ["ES2022"],
+	types: ["node"],
+};
 
 type TsNode = TsNodeBase & {
 	readonly name?: TsNode;
 	readonly type?: TsNode;
 	readonly expression?: TsNode;
 	readonly arguments?: readonly TsNode[];
-	readonly argumentExpression?: TsNode;
+	readonly members?: readonly TsNode[];
+	readonly constraint?: TsNode;
 	readonly text?: string;
 };
 
-type SweepCheckerResult = {
-	readonly typeHits: readonly string[];
-	readonly memberHits: readonly string[];
+export type SweepChecker = {
+	readonly typeEscapes: (sweepFile: string) => readonly string[];
+	readonly formerMembers: (
+		serviceFile: string,
+		hostFile: string,
+	) => readonly string[];
+	readonly close: () => void;
 };
 
 const normalPath = (file: string): string => {
@@ -87,115 +111,201 @@ function lineOf(sourceFile: SourceFile, node: TsNode): number {
 	);
 }
 
-function unwrapParens(node: TsNode | undefined): TsNode | undefined {
-	let current = node;
-	while (
-		current?.kind === SyntaxKind.ParenthesizedExpression &&
-		current.expression
-	)
-		current = current.expression;
-	return current;
+function collectExpressionNodes(sourceFile: TsNode): TsNode[] {
+	const nodes: TsNode[] = [];
+	const visit = (node: TsNode): void => {
+		if (isTypeNode(node)) return;
+		if (
+			node.kind === SyntaxKind.ImportDeclaration ||
+			node.kind === SyntaxKind.ExportDeclaration ||
+			node.kind === SyntaxKind.ImportEqualsDeclaration
+		)
+			return;
+		if (isExpression(node) && isExpressionPosition(node)) nodes.push(node);
+		node.forEachChild((child) => visit(child as TsNode));
+	};
+	visit(sourceFile);
+	return nodes;
 }
 
-function findNamedType(sourceFile: TsNode, name: string): TsNode | undefined {
+function isExpressionPosition(node: TsNode): boolean {
+	const parent = node.parent as TsNode | undefined;
+	if (!parent) return true;
+	switch (parent.kind) {
+		case SyntaxKind.ImportDeclaration:
+		case SyntaxKind.ExportDeclaration:
+		case SyntaxKind.ImportEqualsDeclaration:
+		case SyntaxKind.ImportSpecifier:
+		case SyntaxKind.ExportSpecifier:
+		case SyntaxKind.ImportClause:
+		case SyntaxKind.NamespaceImport:
+		case SyntaxKind.NamespaceExport:
+		case SyntaxKind.ExternalModuleReference:
+			return false;
+	}
+	if (parent.kind === SyntaxKind.ShorthandPropertyAssignment) return true;
+	if (parent.name === node) return false;
+	return true;
+}
+
+function typeContainsAny(
+	type: Type,
+	checker: Checker,
+	cache: Map<number, boolean>,
+	anyConstrained: ReadonlySet<number>,
+	visiting = new Set<number>(),
+): boolean {
+	const cached = cache.get(type.id);
+	if (cached !== undefined) return cached;
+	if (visiting.has(type.id)) return false;
+	visiting.add(type.id);
+	let result = (type.flags & TypeFlags.Any) !== 0;
+	if (!result && (type.isUnionType() || type.isIntersectionType())) {
+		result = type
+			.getTypes()
+			.some((member) =>
+				typeContainsAny(member, checker, cache, anyConstrained, visiting),
+			);
+	}
+	if (!result && type.isTypeParameter()) {
+		const parameter = type as TypeParameter;
+		const symbol = type.getSymbol();
+		if (symbol && anyConstrained.has(symbol.id)) {
+			result = true;
+		} else {
+			const constraint =
+				checker.getConstraintOfTypeParameter(parameter) ??
+				checker.getBaseConstraintOfType(parameter);
+			result =
+				constraint !== undefined &&
+				typeContainsAny(constraint, checker, cache, anyConstrained, visiting);
+		}
+	}
+	if (!result) {
+		let indexInfos: ReturnType<Checker["getIndexInfosOfType"]> = [];
+		try {
+			indexInfos = checker.getIndexInfosOfType(type);
+		} catch {
+			indexInfos = [];
+		}
+		result = indexInfos.some((info) =>
+			typeContainsAny(info.valueType, checker, cache, anyConstrained, visiting),
+		);
+	}
+	if (!result && type.isTypeReference()) {
+		for (const argument of checker.getTypeArguments(type as TypeReference)) {
+			if (typeContainsAny(argument, checker, cache, anyConstrained, visiting)) {
+				result = true;
+				break;
+			}
+		}
+	}
+	visiting.delete(type.id);
+	cache.set(type.id, result);
+	return result;
+}
+
+function directiveHits(sourceFile: SourceFile): string[] {
+	const hits: string[] = [];
+	for (const comment of parse(Lang.TypeScript, sourceFile.text)
+		.root()
+		.findAll({ rule: { kind: "comment" } })) {
+		if (!comment.text().includes("@ts-")) continue;
+		hits.push(
+			`${comment.range().start.line + 1}: @ts- directive ${comment.text().slice(0, 50)}`,
+		);
+	}
+	return hits;
+}
+
+function anyConstrainedSymbols(
+	sourceFile: SourceFile & TsNode,
+	checker: Checker,
+): Set<number> {
+	const constrained = new Set<number>();
+	walkTs(sourceFile, (node) => {
+		if (node.kind !== SyntaxKind.TypeParameter || !node.constraint) return;
+		const constraintType = checker.getTypeFromTypeNode(
+			node.constraint as unknown as Parameters<
+				Checker["getTypeFromTypeNode"]
+			>[0],
+		);
+		if (!constraintType || (constraintType.flags & TypeFlags.Any) === 0) return;
+		const symbol = node.name
+			? checker.getSymbolAtLocation(node.name)
+			: undefined;
+		if (symbol) constrained.add(symbol.id);
+	});
+	return constrained;
+}
+
+function typeEscapeHits(
+	sourceFile: SourceFile & TsNode,
+	checker: Checker,
+): string[] {
+	const hits = new Set(directiveHits(sourceFile));
+	const nodes = collectExpressionNodes(sourceFile);
+	if (nodes.length === 0) return [...hits].sort();
+	const types = checker.getTypeAtLocation(nodes);
+	const cache = new Map<number, boolean>();
+	const anyConstrained = anyConstrainedSymbols(sourceFile, checker);
+	nodes.forEach((node, index) => {
+		const line = lineOf(sourceFile, node);
+		const type = types[index];
+		if (type && typeContainsAny(type, checker, cache, anyConstrained)) {
+			hits.add(
+				`${line}: any type on expression ${node.getText(sourceFile).replace(/\s+/g, " ").slice(0, 50)}`,
+			);
+		}
+		if (
+			node.kind === SyntaxKind.AsExpression ||
+			node.kind === SyntaxKind.TypeAssertionExpression
+		) {
+			const typeText = node.type?.getText(sourceFile).trim() ?? "";
+			if (typeText !== "const") {
+				hits.add(`${line}: assertion to ${typeText || "<missing>"}`);
+			}
+		}
+	});
+	return [...hits].sort();
+}
+
+function findNamedType(
+	sourceFile: SourceFile & TsNode,
+	name: string,
+): TsNode | undefined {
 	let found: TsNode | undefined;
 	walkTs(sourceFile, (node) => {
 		if (
 			!found &&
 			(node.kind === SyntaxKind.ClassDeclaration ||
 				node.kind === SyntaxKind.InterfaceDeclaration) &&
-			node.name?.text === name
+			node.name?.getText(sourceFile) === name
 		)
 			found = node;
 	});
 	return found;
 }
 
-const ANY_DECLARATION_KINDS = new Set<number>([
-	SyntaxKind.VariableDeclaration,
-	SyntaxKind.Parameter,
-	SyntaxKind.PropertyDeclaration,
-	SyntaxKind.PropertySignature,
-]);
-
-function anyTypeEscape(node: TsNode, checker: Checker): boolean {
-	if (node.kind === SyntaxKind.AnyKeyword) return true;
-	if (!ANY_DECLARATION_KINDS.has(node.kind) || !node.name) return false;
-	const type = checker.getTypeAtLocation(node.name);
-	return type !== undefined && (type.flags & TypeFlags.Any) !== 0;
-}
-
-function hasSweepOnlyMember(
-	type: Type,
-	lspOnly: ReadonlySet<string>,
-	checker: Checker,
-	seen = new Set<number>(),
-): boolean {
-	if (seen.has(type.id)) return false;
-	seen.add(type.id);
-	if (type.isUnionType() || type.isIntersectionType()) {
-		return (type as Type & { getTypes(): readonly Type[] })
-			.getTypes()
-			.some((member) => hasSweepOnlyMember(member, lspOnly, checker, seen));
+function resolveDeclarations(
+	symbol: TsSymbol | undefined,
+	project: Project,
+): TsNode[] {
+	const declarations: TsNode[] = [];
+	for (const handle of symbol?.declarations ?? []) {
+		const declaration = handle.resolve(project) as TsNode | undefined;
+		if (declaration) declarations.push(declaration);
 	}
-	return checker
-		.getPropertiesOfType(type)
-		.some((property) => lspOnly.has(property.name));
+	return declarations;
 }
 
-function rootIsEscapeBuiltin(expr: TsNode, sourceFile: SourceFile): boolean {
-	const node = unwrapParens(expr);
-	if (!node) return false;
-	if (node.kind === SyntaxKind.Identifier) {
-		const name = node.getText(sourceFile);
-		return name === "Function" || name === "Reflect";
-	}
-	if (node.kind === SyntaxKind.PropertyAccessExpression) {
-		const object = unwrapParens(node.expression);
-		const property = node.name?.getText(sourceFile);
-		if (
-			object?.kind === SyntaxKind.Identifier &&
-			object.getText(sourceFile) === "Object" &&
-			property === "assign"
-		)
-			return true;
-		return object ? rootIsEscapeBuiltin(object, sourceFile) : false;
-	}
-	return false;
-}
-
-function isHostReference(node: TsNode, sourceFile: SourceFile): boolean {
-	if (
-		node.kind === SyntaxKind.PropertyAccessExpression &&
-		node.expression?.kind === SyntaxKind.ThisKeyword &&
-		node.name?.getText(sourceFile) === "host"
-	)
-		return true;
-	if (
-		node.kind === SyntaxKind.ElementAccessExpression &&
-		node.expression?.kind === SyntaxKind.ThisKeyword
-	)
-		return node.argumentExpression?.text === "host";
-	return false;
-}
-
-function containsHostReference(node: TsNode, sourceFile: SourceFile): boolean {
-	let found = false;
-	walkTs(node, (child) => {
-		if (!found && isHostReference(child, sourceFile)) found = true;
-	});
-	return found;
-}
-
-function formerMemberHits(
+function addFormerPropertyHits(
 	checker: Checker,
 	project: Project,
+	type: Type,
 	typeName: string,
-	type: Type | undefined,
-): string[] {
-	if (!type || type.isErrorType())
-		return [`${typeName} type could not be resolved`];
-	const hits = new Set<string>();
+	hits: Set<string>,
+): void {
 	for (const property of checker.getPropertiesOfType(type)) {
 		if (!FORMER_SWEEP_MEMBERS.has(property.name)) continue;
 		let declared = false;
@@ -204,160 +314,170 @@ function formerMemberHits(
 			if (!declaration) continue;
 			declared = true;
 			hits.add(
-				`${lineOf(declaration.getSourceFile(), declaration as TsNode)}: ${typeName} declares former sweep member \`${property.name}\``,
+				`${lineOf(declaration.getSourceFile(), declaration)}: ${typeName} declares former sweep member \`${property.name}\``,
 			);
 		}
 		if (!declared)
 			hits.add(`${typeName} declares former sweep member \`${property.name}\``);
 	}
+}
+
+function computedNameHits(
+	checker: Checker,
+	typeName: string,
+	declarations: readonly TsNode[],
+	hits: Set<string>,
+): void {
+	for (const declaration of declarations) {
+		for (const member of declaration.members ?? []) {
+			const nameNode = member.name;
+			if (nameNode?.kind !== SyntaxKind.ComputedPropertyName) continue;
+			const expression = nameNode.expression;
+			const nameType = expression
+				? checker.getTypeAtLocation(expression)
+				: undefined;
+			if (nameType?.isStringLiteralType()) {
+				const value = nameType.value;
+				if (FORMER_SWEEP_MEMBERS.has(value)) {
+					hits.add(
+						`${lineOf(declaration.getSourceFile(), member)}: ${typeName} declares former sweep member \`${value}\``,
+					);
+				}
+				continue;
+			}
+			hits.add(
+				`${lineOf(declaration.getSourceFile(), member)}: ${typeName} computed member name does not resolve to one string literal (${nameNode.getText(declaration.getSourceFile())})`,
+			);
+		}
+	}
+}
+
+function formerMemberHits(
+	checker: Checker,
+	project: Project,
+	typeName: string,
+	symbol: TsSymbol | undefined,
+): string[] {
+	if (!symbol) return [`${typeName} type could not be resolved`];
+	const hits = new Set<string>();
+	const declarations = resolveDeclarations(symbol, project);
+	const instanceType = checker.getDeclaredTypeOfSymbol(symbol);
+	if (!instanceType || instanceType.isErrorType()) {
+		hits.add(`${typeName} type could not be resolved`);
+	} else {
+		addFormerPropertyHits(checker, project, instanceType, typeName, hits);
+	}
+	const hasStaticSide =
+		(symbol.flags &
+			(SymbolFlags.Class |
+				SymbolFlags.ValueModule |
+				SymbolFlags.NamespaceModule)) !==
+			0 ||
+		declarations.some(
+			(node) =>
+				node.kind === SyntaxKind.ClassDeclaration ||
+				node.kind === SyntaxKind.ClassExpression,
+		);
+	if (hasStaticSide) {
+		const location = declarations.find((node) => node.name) ?? declarations[0];
+		const constructorType = location
+			? checker.getTypeOfSymbolAtLocation(symbol, location)
+			: undefined;
+		if (!constructorType || constructorType.isErrorType()) {
+			hits.add(`${typeName} constructor type could not be resolved`);
+		} else {
+			addFormerPropertyHits(checker, project, constructorType, typeName, hits);
+		}
+	}
+	computedNameHits(checker, typeName, declarations, hits);
 	return [...hits];
 }
 
-export function runWorkspaceSweepChecker(
-	overlayInput: Readonly<Record<string, string>> = {},
-): SweepCheckerResult {
-	const overlay = new Map(
-		Object.entries(overlayInput).map(([file, source]) => [
-			normalPath(path.resolve(root, file)),
-			source,
-		]),
-	);
+export function startWorkspaceSweepChecker(
+	virtualInput: Readonly<Record<string, string>> = {},
+): SweepChecker {
+	const virtual = new Map<string, string>();
+	for (const [file, source] of Object.entries(virtualInput)) {
+		virtual.set(normalPath(path.resolve(root, file)), source);
+	}
+	let configFile = path.resolve(root, "tsconfig.json");
+	if (virtual.size > 0) {
+		configFile = path.resolve(root, PLANT_CONFIG);
+		virtual.set(
+			normalPath(configFile),
+			JSON.stringify({
+				compilerOptions: PLANT_COMPILER_OPTIONS,
+				files: Object.keys(virtualInput),
+			}),
+		);
+	}
 	const api = new API({
 		cwd: root,
-		...(overlay.size > 0 ? { fs: overlayFs(overlay) } : {}),
+		...(virtual.size > 0 ? { fs: overlayFs(virtual) } : {}),
 	});
+	let project: Project | undefined;
 	try {
 		const snapshot = api.updateSnapshot({
-			openProjects: [path.join(root, "tsconfig.json")],
+			openProjects: [configFile],
 		});
-		const project = snapshot.getProjects()[0];
-		if (!project) return { typeHits: ["no tsconfig program"], memberHits: [] };
-		const checker = project.checker;
-		const sweepSf = project.program.getSourceFile(
-			path.resolve(root, SWEEP_FILE),
-		) as (SourceFile & TsNode) | undefined;
-		const serviceSf = project.program.getSourceFile(
-			path.resolve(root, SERVICE_FILE),
-		) as (SourceFile & TsNode) | undefined;
-		const memberHits: string[] = [];
-		if (!sweepSf) memberHits.push(`${SWEEP_FILE} not in program`);
-		if (!serviceSf) memberHits.push(`${SERVICE_FILE} not in program`);
-
-		const lspDecl = serviceSf
-			? findNamedType(serviceSf, "LSPService")
-			: undefined;
-		const hostDecl = sweepSf
-			? findNamedType(sweepSf, "WorkspaceSweepHost")
-			: undefined;
-		if (!lspDecl) memberHits.push("LSPService declaration missing");
-		if (!hostDecl) memberHits.push("WorkspaceSweepHost declaration missing");
-		const typeOf = (decl: TsNode | undefined): Type | undefined => {
-			const name = decl?.name;
-			const symbol: TsSymbol | undefined = name
-				? checker.getSymbolAtLocation(name)
-				: undefined;
-			return symbol ? checker.getDeclaredTypeOfSymbol(symbol) : undefined;
-		};
-		const lspType = typeOf(lspDecl);
-		const hostType = typeOf(hostDecl);
-		memberHits.push(
-			...formerMemberHits(checker, project, "LSPService", lspType),
-			...formerMemberHits(checker, project, "WorkspaceSweepHost", hostType),
-		);
-		const lspProps = new Set(
-			lspType ? checker.getPropertiesOfType(lspType).map((p) => p.name) : [],
-		);
-		const hostProps = new Set(
-			hostType ? checker.getPropertiesOfType(hostType).map((p) => p.name) : [],
-		);
-		const lspOnly = new Set(
-			[...lspProps].filter((name) => !hostProps.has(name)),
-		);
-
-		const typeHits = new Set<string>();
-		if (!sweepSf) {
-			typeHits.add(`${SWEEP_FILE} not in program`);
-			return {
-				typeHits: [...typeHits].sort(),
-				memberHits: [...new Set(memberHits)].sort(),
-			};
-		}
-		const nodes: TsNode[] = [];
-		walkTs(sweepSf, (node) => nodes.push(node));
-		const addHit = (node: TsNode, label: string): void => {
-			typeHits.add(`${lineOf(sweepSf, node)}: ${label}`);
-		};
-		for (const comment of parse(Lang.TypeScript, sweepSf.text)
-			.root()
-			.findAll({ rule: { kind: "comment" } })) {
-			const directive = /@ts-(?:ignore|expect-error)\b/.exec(comment.text());
-			if (directive)
-				typeHits.add(
-					`${comment.range().start.line + 1}: ${directive[0]} directive`,
-				);
-		}
-		for (const node of nodes) {
-			if (anyTypeEscape(node, checker))
-				addHit(
-					node,
-					`any type or declaration ${node.getText(sweepSf).slice(0, 50)}`,
-				);
-			if (
-				node.kind === SyntaxKind.AsExpression ||
-				node.kind === SyntaxKind.TypeAssertionExpression
-			) {
-				const inner = unwrapParens(node.expression);
-				if (
-					inner?.kind === SyntaxKind.AsExpression ||
-					inner?.kind === SyntaxKind.TypeAssertionExpression
-				)
-					addHit(node, "double assertion");
-				const typeNode = node.type;
-				if (!typeNode) {
-					addHit(node, "assertion without a type");
-					continue;
-				}
-				if (typeNode.getText(sweepSf).trim() === "const") continue;
-				const target = checker.getTypeFromTypeNode(
-					typeNode as unknown as Parameters<Checker["getTypeFromTypeNode"]>[0],
-				);
-				if (!target || target.isErrorType()) {
-					addHit(node, "assertion target type could not be resolved");
-					continue;
-				}
-				if (
-					(target.flags &
-						(TypeFlags.Any | TypeFlags.Unknown | TypeFlags.Never)) !==
-					0
-				) {
-					addHit(node, `assertion to ${typeNode.getText(sweepSf).trim()}`);
-					continue;
-				}
-				if (hasSweepOnlyMember(target, lspOnly, checker))
-					addHit(
-						node,
-						`assertion to a type exposing an LSPService-only member (${typeNode.getText(sweepSf).trim().slice(0, 50)})`,
-					);
-			}
-			if (
-				(node.kind === SyntaxKind.CallExpression ||
-					node.kind === SyntaxKind.NewExpression) &&
-				node.expression &&
-				rootIsEscapeBuiltin(node.expression, sweepSf) &&
-				(node.arguments ?? []).some((argument) =>
-					containsHostReference(argument, sweepSf),
-				)
-			)
-				addHit(
-					node,
-					`${node.expression.getText(sweepSf).slice(0, 60)} applied to this.host`,
-				);
-		}
-		return {
-			typeHits: [...typeHits].sort(),
-			memberHits: [...new Set(memberHits)].sort(),
-		};
-	} finally {
+		project =
+			snapshot.getProject(configFile) ?? snapshot.getProjects()[0] ?? undefined;
+		if (!project)
+			throw new Error("workspace sweep checker: no tsconfig program");
+	} catch (error) {
 		api.close();
+		throw error;
 	}
+	const checker = project.checker;
+	const program = project.program;
+	const sourceFile = (file: string): (SourceFile & TsNode) | undefined =>
+		program.getSourceFile(path.resolve(root, file)) as
+			| (SourceFile & TsNode)
+			| undefined;
+	return {
+		typeEscapes: (sweepFile: string): readonly string[] => {
+			const sweepSf = sourceFile(sweepFile);
+			if (!sweepSf) return [`${sweepFile} not in program`];
+			return typeEscapeHits(sweepSf, checker);
+		},
+		formerMembers: (
+			serviceFile: string,
+			hostFile: string,
+		): readonly string[] => {
+			const serviceSf = sourceFile(serviceFile);
+			const hostSf = sourceFile(hostFile);
+			const hits: string[] = [];
+			if (!serviceSf) hits.push(`${serviceFile} not in program`);
+			if (!hostSf) hits.push(`${hostFile} not in program`);
+			const lspDecl = serviceSf
+				? findNamedType(serviceSf, "LSPService")
+				: undefined;
+			const hostDecl = hostSf
+				? findNamedType(hostSf, "WorkspaceSweepHost")
+				: undefined;
+			if (serviceSf && !lspDecl) hits.push("LSPService declaration missing");
+			if (hostSf && !hostDecl)
+				hits.push("WorkspaceSweepHost declaration missing");
+			const symbolOf = (decl: TsNode | undefined): TsSymbol | undefined =>
+				decl?.name ? checker.getSymbolAtLocation(decl.name) : undefined;
+			hits.push(
+				...formerMemberHits(
+					checker,
+					project as Project,
+					"LSPService",
+					symbolOf(lspDecl),
+				),
+				...formerMemberHits(
+					checker,
+					project as Project,
+					"WorkspaceSweepHost",
+					symbolOf(hostDecl),
+				),
+			);
+			return [...new Set(hits)].sort();
+		},
+		close: (): void => {
+			api.close();
+		},
+	};
 }

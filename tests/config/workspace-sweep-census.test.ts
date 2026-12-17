@@ -4,34 +4,35 @@
  *
  * Invariants enforced (fail-closed allow-list, AGENTS.md shape 69):
  * A. `clients/lsp/workspace-sweep.ts` admits only top-level `import`,
- *    `import type`, and `export ... from` with one plain decoded string
- *    literal that resolves from the file's directory to an existing checkout
- *    file other than `clients/lsp/index.ts`, or a bare package name; every
- *    other import/export form, module-loader identifier reference,
- *    `import(...)`, `import.meta`, or parser ERROR is a hit.
- * S. `clients/lsp/workspace-sweep.ts` has no type escape: no `any` type or
- *    any-typed declaration/parameter, no `as any`/`unknown`/`never`, no
- *    double assertion, no `@ts-ignore`/`@ts-expect-error`, and no `Function`,
- *    `Reflect`, or `Object.assign` applied to `this.host`; an assertion to a
- *    type exposing an LSPService-only member is also a hit.
- * M. Neither `LSPService` nor `WorkspaceSweepHost` declares (directly or via
- *    declaration merging) any former sweep member name.
+ *    `import type`, and `export ... from` whose plain string-literal specifier
+ *    is in the explicit import list below (every current import, with its
+ *    reason) or is a `node:` builtin. Every other specifier, non-literal or
+ *    escaped specifier, dynamic import, require, `import.meta`, or parser
+ *    ERROR is a hit. There is no filesystem path resolution.
+ * S. Every expression node in `workspace-sweep.ts` must have a checker type
+ *    with no `any` at any depth of a union or intersection (or type-parameter
+ *    constraint, index signature, type argument); every `as`/`<T>` assertion
+ *    other than `as const` and every `@ts-` directive comment is a hit. Type
+ *    positions are not expressions.
+ * M. `LSPService` and `WorkspaceSweepHost`, on both instance and constructor
+ *    (static) sides and through declaration merging, declare no former sweep
+ *    member; a computed member name that is not one string literal is a hit.
  *
- * Does not prove: that another file does not import `index.ts` indirectly.
+ * Does not prove: that another file outside the sweep boundary does not import
+ * `index.ts`; the compiler's `WorkspaceSweepHost` type holds that side.
  */
 import * as fs from "node:fs";
+import { isBuiltin } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
-import { beforeAll, describe, expect, it } from "vitest";
-import { isUnderDir } from "../../clients/path-utils.js";
-import { runWorkspaceSweepChecker } from "../support/workspace-sweep-checker.js";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { startWorkspaceSweepChecker } from "../support/workspace-sweep-checker.js";
 
 const root = path.resolve(
 	path.dirname(fileURLToPath(import.meta.url)),
 	"../..",
 );
-
 const SWEEP_FILE = "clients/lsp/workspace-sweep.ts";
 const SERVICE_FILE = "clients/lsp/index.ts";
 const SWEEP_CLASS = "WorkspaceSweep";
@@ -41,6 +42,37 @@ const SWEEP_FIELD = "workspaceSweep";
 const SWEEP_ENTRIES: ReadonlySet<string> = new Set([
 	"ensureWarmForSweep",
 	"runWorkspaceDiagnostics",
+]);
+
+/** Every specifier `workspace-sweep.ts` imports at this head, with its reason. */
+const ADMITTED_IMPORTS: ReadonlyMap<string, string> = new Map([
+	["node:fs", "node builtin: sync file stats/reads"],
+	["node:fs/promises", "node builtin: async file stats/reads"],
+	["node:os", "node builtin: platform and tmp facts"],
+	["node:path", "node builtin: path joins and normalisation"],
+	["../deadline-utils.js", "withDeadline and untilAborted budgets"],
+	["../degradation-ledger.js", "recordDegradationOnce"],
+	["../dispatch/auxiliary-lsp.js", "auxiliary server suppression"],
+	["../env-utils.js", "timer ceiling and env numeric settings"],
+	["../file-role.js", "detectFileRole"],
+	["../file-utils.js", "ignore matchers and excluded dir names"],
+	["../latency-logger.js", "latency and phase records"],
+	["../path-utils.js", "path identity helpers"],
+	["../safe-spawn.js", "getAmbientAbortSignal"],
+	["../warm-attach.js", "warm attach diagnostics helpers"],
+	["./client.js", "type-only LSP client info and diagnostic types"],
+	["./client-registry.js", "type-only spawned server handle"],
+	["./config.js", "getServersForFileWithConfig"],
+	["./created-import-targets.js", "created import target announcement"],
+	["./diagnostic-binding.js", "diagnostic content and touch binding"],
+	["./grouping.js", "primary server grouping"],
+	["./inferred-project.js", "demoteInferredProjectDiagnostics"],
+	["./language-id.js", "lspLanguageIdForFile"],
+	["./server.js", "type-only server info"],
+	["./server-traits.js", "isAuxiliary"],
+	["./session-roots.js", "disabledPrimaries"],
+	["./workspace-diagnostics-cache.js", "workspace diagnostics cache context"],
+	["./workspace-sweep-hold.js", "acquireWorkspaceSweepHold"],
 ]);
 
 /** Any reference to these identifiers is a module-loader position. */
@@ -62,102 +94,10 @@ const NAME_KINDS = [
 	"string_fragment",
 ] as const;
 
-const BARE_PACKAGE =
-	/^(?:node:[\w./-]+|(?:@[\w.-]+\/)?[A-Za-z0-9][\w.-]*(?:\/[\w./-]+)?)$/;
-
 function kindOf(node: SgNode | null | undefined): string {
 	return node ? String(node.kind()) : "";
 }
 
-function decodeStringLiteral(text: string): string | null {
-	if (text.length < 2) return null;
-	const quote = text[0];
-	if ((quote !== '"' && quote !== "'") || text[text.length - 1] !== quote)
-		return null;
-	const body = text.slice(1, -1);
-	let out = "";
-	for (let i = 0; i < body.length; i += 1) {
-		const ch = body[i]!;
-		if (ch !== "\\") {
-			out += ch;
-			continue;
-		}
-		i += 1;
-		if (i >= body.length) return null;
-		const esc = body[i]!;
-		switch (esc) {
-			case "n":
-				out += "\n";
-				break;
-			case "r":
-				out += "\r";
-				break;
-			case "t":
-				out += "\t";
-				break;
-			case "b":
-				out += "\b";
-				break;
-			case "f":
-				out += "\f";
-				break;
-			case "v":
-				out += "\v";
-				break;
-			case "0":
-				if (/\d/.test(body[i + 1] ?? "")) return null;
-				out += "\0";
-				break;
-			case "'":
-				out += "'";
-				break;
-			case '"':
-				out += '"';
-				break;
-			case "`":
-				out += "`";
-				break;
-			case "\\":
-				out += "\\";
-				break;
-			case "\n":
-				break;
-			case "\r":
-				if (body[i + 1] === "\n") i += 1;
-				break;
-			case "x": {
-				const hex = body.slice(i + 1, i + 3);
-				if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
-				out += String.fromCharCode(parseInt(hex, 16));
-				i += 2;
-				break;
-			}
-			case "u": {
-				if (body[i + 1] === "{") {
-					const close = body.indexOf("}", i + 2);
-					if (close < 0) return null;
-					const hex = body.slice(i + 2, close);
-					if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return null;
-					const cp = parseInt(hex, 16);
-					if (cp > 0x10ffff) return null;
-					out += String.fromCodePoint(cp);
-					i = close;
-				} else {
-					const hex = body.slice(i + 1, i + 5);
-					if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
-					out += String.fromCharCode(parseInt(hex, 16));
-					i += 4;
-				}
-				break;
-			}
-			default:
-				return null;
-		}
-	}
-	return out;
-}
-
-/** Decode JavaScript unicode escapes in an identifier spelling. */
 function decodeIdentifierName(text: string): string {
 	return text.replace(
 		/\\u(?:\{([0-9a-fA-F]{1,6})\}|([0-9a-fA-F]{4}))/g,
@@ -168,10 +108,15 @@ function decodeIdentifierName(text: string): string {
 	);
 }
 
-function samePath(a: string, b: string): boolean {
-	return process.platform === "win32"
-		? a.toLowerCase() === b.toLowerCase()
-		: a === b;
+function plainSpecifier(specNode: SgNode): string | null {
+	const text = specNode.text();
+	if (text.length < 2) return null;
+	const quote = text[0];
+	if ((quote !== '"' && quote !== "'") || text[text.length - 1] !== quote)
+		return null;
+	const body = text.slice(1, -1);
+	if (body.includes("\\") || body.includes(quote)) return null;
+	return body;
 }
 
 function admitOrHitSpecifier(
@@ -179,8 +124,6 @@ function admitOrHitSpecifier(
 	specNode: SgNode | null | undefined,
 	form: string,
 	line: number,
-	file: string,
-	repoRoot: string,
 ): void {
 	if (!specNode) {
 		hits.push(`${line}: ${form} without a plain string literal`);
@@ -190,76 +133,28 @@ function admitOrHitSpecifier(
 		hits.push(`${line}: non-literal ${form} ${specNode.text()}`);
 		return;
 	}
-	const decoded = decodeStringLiteral(specNode.text());
-	if (decoded === null) {
-		hits.push(`${line}: undecodable ${form} ${specNode.text()}`);
+	const spec = plainSpecifier(specNode);
+	if (spec === null) {
+		hits.push(`${line}: escaped or undecodable ${form} ${specNode.text()}`);
 		return;
 	}
-	const pathShaped =
-		decoded.startsWith(".") ||
-		decoded.startsWith("/") ||
-		decoded.startsWith("\\") ||
-		/^[A-Za-z]:[\\/]/.test(decoded);
-	if (!pathShaped) {
-		if (BARE_PACKAGE.test(decoded)) return;
-		hits.push(
-			`${line}: ${form} unrecognized module specifier ${specNode.text()}`,
-		);
+	if (
+		ADMITTED_IMPORTS.has(spec) ||
+		(spec.startsWith("node:") && isBuiltin(spec))
+	)
 		return;
-	}
-	let spec = decoded.replace(/[?#].*$/, "");
-	if (spec.includes("%")) {
-		try {
-			spec = decodeURIComponent(spec);
-		} catch {
-			hits.push(`${line}: undecodable ${form} ${specNode.text()}`);
-			return;
-		}
-	}
-	const rootAbs = path.resolve(repoRoot);
-	const fileAbs = path.resolve(rootAbs, file);
-	const raw = path.resolve(path.dirname(fileAbs), spec);
-	const candidates = [raw];
-	if (raw.endsWith(".js")) candidates.push(`${raw.slice(0, -3)}.ts`);
-	const indexTarget = path.resolve(rootAbs, SERVICE_FILE);
-	if (candidates.some((candidate) => samePath(candidate, indexTarget))) {
-		hits.push(`${line}: ${form} resolves to clients/lsp/index.ts`);
-		return;
-	}
-	if (candidates.some((candidate) => !isUnderDir(candidate, rootAbs))) {
-		hits.push(`${line}: ${form} resolves outside the checkout`);
-		return;
-	}
-	const exists = candidates.some((candidate) =>
-		fs.statSync(candidate, { throwIfNoEntry: false })?.isFile(),
+	hits.push(
+		`${line}: ${form} specifier not in the import allow list ${specNode.text()}`,
 	);
-	if (!exists) {
-		hits.push(`${line}: ${form} cannot resolve ${specNode.text()}`);
-		return;
-	}
 }
 
-/**
- * Allow-list scan of a TypeScript module: only top-level `import`,
- * `import type`, and `export ... from` with one plain decoded string literal
- * resolving (from the file's directory, with `.js`→`.ts` mapping) to an
- * existing checkout file other than `clients/lsp/index.ts`, or a bare package
- * name, are admitted. Every other module loader position is a hit.
- */
-export function indexImportHits(
-	source: string,
-	file = SWEEP_FILE,
-	repoRoot = root,
-): string[] {
+export function indexImportHits(source: string): string[] {
 	const program = parse(Lang.TypeScript, source).root();
 	const hits: string[] = [];
 
-	// Parser ERROR is not admitted: a malformed import form must not slip
-	// through as an unclassified node.
 	for (const node of program.findAll({ rule: { kind: "ERROR" } })) {
 		hits.push(`${node.range().start.line + 1}: unparsed syntax ${node.text()}`);
 	}
-
 	for (const node of program.findAll({ rule: { kind: "import_statement" } })) {
 		const line = node.range().start.line + 1;
 		const src = node.field("source");
@@ -269,27 +164,18 @@ export function indexImportHits(
 			);
 			continue;
 		}
-		admitOrHitSpecifier(hits, src, "static import", line, file, repoRoot);
+		admitOrHitSpecifier(hits, src, "static import", line);
 	}
-
 	for (const node of program.findAll({ rule: { kind: "export_statement" } })) {
 		const src = node.field("source");
 		if (src) {
-			admitOrHitSpecifier(
-				hits,
-				src,
-				"re-export",
-				node.range().start.line + 1,
-				file,
-				repoRoot,
-			);
+			admitOrHitSpecifier(hits, src, "re-export", node.range().start.line + 1);
 		} else if (node.children().some((child) => kindOf(child) === "from")) {
 			hits.push(
 				`${node.range().start.line + 1}: re-export without a plain string literal ${node.text()}`,
 			);
 		}
 	}
-
 	for (const node of program.findAll({ rule: { kind: "call_expression" } })) {
 		if (kindOf(node.field("function")) === "import") {
 			hits.push(
@@ -297,11 +183,9 @@ export function indexImportHits(
 			);
 		}
 	}
-
 	for (const node of program.findAll({ rule: { kind: "meta_property" } })) {
 		hits.push(`${node.range().start.line + 1}: ${node.text()}`);
 	}
-
 	for (const kind of NAME_KINDS) {
 		if (kind === "string_fragment") continue;
 		for (const token of program.findAll({ rule: { kind } })) {
@@ -313,7 +197,6 @@ export function indexImportHits(
 			}
 		}
 	}
-
 	return hits.sort();
 }
 
@@ -326,16 +209,223 @@ const rows = (items: string[]): Array<[string, string]> =>
 const sweepSource = fs.readFileSync(path.join(root, SWEEP_FILE), "utf8");
 const serviceSource = fs.readFileSync(path.join(root, SERVICE_FILE), "utf8");
 
-describe("#6236 workspace-sweep boundary census", () => {
-	let real: ReturnType<typeof runWorkspaceSweepChecker>;
-	beforeAll(() => {
-		real = runWorkspaceSweepChecker();
-	});
+const PLANT_S = "clients/lsp/__ws_plant_s__.ts";
+const PLANT_S_CLEAN = "clients/lsp/__ws_plant_s_clean__.ts";
+const PLANT_M_SERVICE = "clients/lsp/__ws_plant_m_service__.ts";
+const PLANT_M_AUGMENT = "clients/lsp/__ws_plant_m_augment__.ts";
+const PLANT_M_HOST = "clients/lsp/__ws_plant_m_host__.ts";
 
-	it("workspace-sweep.ts imports nothing from index.ts", () => {
+const S_PLANT_LINES = [
+	"void JSON.parse(JSON.stringify(this.host)).getCapabilitySnapshots();",
+	"void Object.getPrototypeOf(this.host).getCapabilitySnapshots();",
+	'void Object["getPrototypeOf"](this.host).getCapabilitySnapshots();',
+	'void global.Reflect.get(this.host, "getCapabilitySnapshots");',
+	"function looseHelper(value: unknown) { return JSON.parse(JSON.stringify(value)); }",
+	"void looseHelper(this.host).getCapabilitySnapshots();",
+	"type Loose = ReturnType<typeof JSON.parse>;",
+	"void (this.host as { [key: string]: Loose }).getCapabilitySnapshots();",
+	"function leakT<T>(v: WorkspaceSweepHost): T { return v as T; }",
+	"void leakT<{ getCapabilitySnapshots(): void }>(this.host).getCapabilitySnapshots();",
+	'void Reflect["get"](this.host, "x");',
+	"void (this.host as any).someLspServiceMember;",
+	"void (this.host as unknown);",
+	"void (this.host as never);",
+	"void (this.host as { checkDestroyed(): boolean } as WorkspaceSweepHost);",
+	"void (this.host as { getCapabilitySnapshots(): void });",
+	"void (this.host as WorkspaceSweepHost);",
+	'void Reflect.get(this.host, "x");',
+	"void escapedAny;",
+	"void looseMap;",
+	"void loosePromise;",
+	"void looseUnion;",
+	"void looseIntersection;",
+	"function anyBound<T extends any>(value: T) { void value; }",
+] as const;
+const S_PLANT_EXTRAS = [
+	"declare const escapedAny: any;",
+	"declare const looseMap: { [key: string]: any };",
+	"declare const loosePromise: Promise<any>;",
+	"declare const looseUnion: Promise<any> | undefined;",
+	"declare const looseIntersection: { [key: string]: any } & { tag: string };",
+	"type Leaked = any;",
+	"export const keepAny = (value: Leaked) => value;",
+].join("\n");
+const S_PLANT_SOURCE =
+	`${sweepSource}\nexport class SweepEscapePlant {\n\tconstructor(private readonly host: WorkspaceSweepHost) {}\n\tprobe(): void {\n` +
+	`${S_PLANT_LINES.map((line) => `\t\t${line}`).join("\n")}\n\t}\n}\n${S_PLANT_EXTRAS}\n` +
+	"// @ts-ignore\n// @ts-expect-error\n// @ts-nocheck\n// @ts-check\n";
+const S_PLANT_CLEAN =
+	`${sweepSource}\nexport const frozen = [1, 2] as const;\n` +
+	'export class SafeHostUse {\n\tconstructor(private readonly host: WorkspaceSweepHost) {}\n\tprobe(): void {\n\t\tconst host = this.host;\n\t\tvoid Object.assign({}, host);\n\t\tvoid Object["assign"]({}, this.host);\n\t}\n}\n';
+
+const M_SERVICE_SOURCE = [
+	"export class LSPService {",
+	"\tprivate tryWorkspacePull(): void {}",
+	"\tstatic WORKSPACE_DIAGNOSTICS_CONCURRENCY = 8;",
+	'\tpublic ["try" + "WorkspacePull"](): void {}',
+	'\tpublic ["warmupRetryBackoffMs"](): void {}',
+	"}",
+	"export interface LSPService {",
+	"\trunWorkspaceDiagnosticsSwept(): void;",
+	"}",
+	"",
+].join("\n");
+const M_AUGMENT_SOURCE = [
+	'import "./__ws_plant_m_service__.js";',
+	'declare module "./__ws_plant_m_service__.js" {',
+	"\tinterface LSPService {",
+	"\t\tworkspacePullBudgetMs(): number;",
+	"\t}",
+	"}",
+	"",
+].join("\n");
+const M_HOST_SOURCE = [
+	"export interface WorkspaceSweepHost {",
+	"\twarmupTimeoutMs(): number;",
+	"}",
+	"",
+].join("\n");
+
+function lineOf(source: string, marker: string): number {
+	const index = source.indexOf(marker);
+	if (index < 0) throw new Error(`plant marker missing: ${marker}`);
+	return source.slice(0, index).split("\n").length;
+}
+
+type PlantRow = readonly [label: string, marker: string, expected: string];
+const S_PLANTS: readonly PlantRow[] = [
+	["S1 JSON.parse escape", "JSON.parse(JSON.stringify(this.host))", "any type"],
+	["S1 getPrototypeOf escape", "Object.getPrototypeOf(this.host)", "any type"],
+	[
+		"S1 computed getPrototypeOf",
+		'Object["getPrototypeOf"](this.host)',
+		"any type",
+	],
+	["S1 global Reflect escape", "global.Reflect.get(this.host", "any type"],
+	["S1 helper returning any", "void looseHelper(this.host)", "any type"],
+	["S1 any-typed expression", "void escapedAny;", "any type"],
+	["S1 any through index signature depth", "void looseMap;", "any type"],
+	["S1 any through type argument depth", "void loosePromise;", "any type"],
+	["S1 any through union depth", "void looseUnion;", "any type"],
+	["S1 any through intersection depth", "void looseIntersection;", "any type"],
+	[
+		"S1 any-constrained type parameter",
+		"function anyBound<T extends any>",
+		"any type",
+	],
+	[
+		"S2 aliased-any index assertion",
+		"(this.host as { [key: string]: Loose })",
+		"assertion to",
+	],
+	["S2 generic type-parameter assertion", "return v as T", "assertion to"],
+	["T1 computed Reflect.get", 'Reflect["get"](this.host, "x")', "any type"],
+	["as any assertion", "(this.host as any)", "assertion to"],
+	["as unknown assertion", "(this.host as unknown)", "assertion to"],
+	["as never assertion", "(this.host as never)", "assertion to"],
+	[
+		"double assertion",
+		"(this.host as { checkDestroyed(): boolean } as WorkspaceSweepHost)",
+		"assertion to",
+	],
+	[
+		"LSPService-only assertion",
+		"(this.host as { getCapabilitySnapshots(): void })",
+		"assertion to",
+	],
+	[
+		"non-as-const assertion",
+		"(this.host as WorkspaceSweepHost)",
+		"assertion to",
+	],
+	["direct Reflect.get", 'Reflect.get(this.host, "x")', "any type"],
+	["@ts-ignore directive", "// @ts-ignore", "@ts-"],
+	["@ts-expect-error directive", "// @ts-expect-error", "@ts-"],
+	["T4 @ts-nocheck directive", "// @ts-nocheck", "@ts-"],
+	["@ts-check directive prefix", "// @ts-check", "@ts-"],
+];
+
+const M_PLANTS: readonly (readonly [
+	label: string,
+	source: string,
+	marker: string,
+	expected: string,
+])[] = [
+	[
+		"former LSPService member",
+		M_SERVICE_SOURCE,
+		"private tryWorkspacePull",
+		"LSPService declares former sweep member `tryWorkspacePull`",
+	],
+	[
+		"T3 static former LSPService member",
+		M_SERVICE_SOURCE,
+		"static WORKSPACE_DIAGNOSTICS_CONCURRENCY",
+		"LSPService declares former sweep member `WORKSPACE_DIAGNOSTICS_CONCURRENCY`",
+	],
+	[
+		"M1 computed LSPService key",
+		M_SERVICE_SOURCE,
+		'["try" + "WorkspacePull"]',
+		"computed member name does not resolve to one string literal",
+	],
+	[
+		"computed literal former LSPService member",
+		M_SERVICE_SOURCE,
+		'["warmupRetryBackoffMs"]',
+		"LSPService declares former sweep member `warmupRetryBackoffMs`",
+	],
+	[
+		"merged LSPService interface member",
+		M_SERVICE_SOURCE,
+		"runWorkspaceDiagnosticsSwept",
+		"LSPService declares former sweep member `runWorkspaceDiagnosticsSwept`",
+	],
+	[
+		"augmented LSPService member",
+		M_AUGMENT_SOURCE,
+		"workspacePullBudgetMs",
+		"LSPService declares former sweep member `workspacePullBudgetMs`",
+	],
+	[
+		"merged WorkspaceSweepHost member",
+		M_HOST_SOURCE,
+		"warmupTimeoutMs",
+		"WorkspaceSweepHost declares former sweep member `warmupTimeoutMs`",
+	],
+];
+
+let realTypeHits: readonly string[];
+let realMemberHits: readonly string[];
+let plantTypeHits: readonly string[];
+let cleanPlantTypeHits: readonly string[];
+let plantMemberHits: readonly string[];
+let checker: ReturnType<typeof startWorkspaceSweepChecker> | undefined;
+
+beforeAll(() => {
+	checker = startWorkspaceSweepChecker({
+		[SWEEP_FILE]: sweepSource,
+		[SERVICE_FILE]: serviceSource,
+		[PLANT_S]: S_PLANT_SOURCE,
+		[PLANT_S_CLEAN]: S_PLANT_CLEAN,
+		[PLANT_M_SERVICE]: M_SERVICE_SOURCE,
+		[PLANT_M_AUGMENT]: M_AUGMENT_SOURCE,
+		[PLANT_M_HOST]: M_HOST_SOURCE,
+	});
+	realTypeHits = checker.typeEscapes(SWEEP_FILE);
+	realMemberHits = checker.formerMembers(SERVICE_FILE, SWEEP_FILE);
+	plantTypeHits = checker.typeEscapes(PLANT_S);
+	cleanPlantTypeHits = checker.typeEscapes(PLANT_S_CLEAN);
+	plantMemberHits = checker.formerMembers(PLANT_M_SERVICE, PLANT_M_HOST);
+});
+afterAll(() => {
+	checker?.close();
+});
+
+describe("#6236 workspace-sweep boundary census", () => {
+	it("workspace-sweep.ts imports only admitted specifiers", () => {
 		expect(indexImportHits(sweepSource)).toEqual([]);
 	});
-
 	it("LSPService constructs WorkspaceSweep exactly once and calls both entries", () => {
 		const program = parse(Lang.TypeScript, serviceSource).root();
 		const news = program
@@ -355,13 +445,11 @@ describe("#6236 workspace-sweep boundary census", () => {
 		}
 		expect([...called].sort()).toEqual([...SWEEP_ENTRIES].sort());
 	});
-
 	it("workspace-sweep.ts has no type escapes", () => {
-		expect(real.typeHits).toEqual([]);
+		expect(realTypeHits).toEqual([]);
 	});
-
 	it("neither LSPService nor WorkspaceSweepHost declares a former sweep member", () => {
-		expect(real.memberHits).toEqual([]);
+		expect(realMemberHits).toEqual([]);
 	});
 });
 
@@ -404,162 +492,54 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 			'webpack require identifier|const load = __non_webpack_require__("./index.js");',
 			"import.meta|const here = import.meta.url;",
 			'import-equals require of a sibling|import y = require("./server-traits.js");',
+			'A1 capabilities chain|import { getLSPService } from "./capabilities.js";',
+			'A1 barrel re-export|export { X } from "./barrel.js";',
+			'A2 symlink specifier|import { X } from "./link.js";',
+			'escaped admitted specifier|import { X } from "./\\u0063lient.js";',
 		]),
 	)("refuses %s in workspace-sweep.ts", (_label, src) => {
 		expect(indexImportHits(src)).not.toEqual([]);
 	});
 
-	it("admits non-index sibling imports", () => {
-		const src = [
-			'import type { LSPClientInfo } from "./client.js";',
-			'import { isAuxiliary } from "./server-traits.js";',
-			'import { X } from "./\\u0063lient.js";',
-			'export { Y } from "./client.js";',
-			'import os from "node:os";',
-			'import path from "node:path";',
-		].join("\n");
-		expect(indexImportHits(src)).toEqual([]);
-	});
-
-	it("resolves the pi-lens checkout plant to clients/lsp/index.ts", () => {
-		const hits = indexImportHits(
-			'import { X } from "../../../pi-lens/clients/lsp/index.js";',
-			"/checkout/pi-lens/clients/lsp/workspace-sweep.ts",
-			"/checkout/pi-lens",
-		);
-		expect(hits).toEqual(["1: static import resolves to clients/lsp/index.ts"]);
+	it("admits an admitted specifier and a node builtin", () => {
 		expect(
 			indexImportHits(
-				'import { X } from "../../../pi-lens/clients/lsp/index.js";',
-			),
-		).not.toEqual([]);
-	});
-
-	it("refuses an outside or missing module specifier", () => {
-		expect(
-			indexImportHits('import { X } from "../../../../outside.js";'),
-		).not.toEqual([]);
-		expect(
-			indexImportHits('import { X } from "./missing-module.js";'),
-		).not.toEqual([]);
-	});
-
-	const appendSweep = (body: string, extra = ""): string =>
-		`${sweepSource}\nexport class SweepEscapePlant {\n\tconstructor(private readonly host: WorkspaceSweepHost) {}\n\tprobe(): void {\n${body}\n\t}\n}\n${extra}`;
-	const typeHitsFor = (body: string, extra = ""): readonly string[] =>
-		runWorkspaceSweepChecker({ [SWEEP_FILE]: appendSweep(body, extra) })
-			.typeHits;
-	const memberHitsFor = (
-		overlay: Readonly<Record<string, string>>,
-	): readonly string[] => runWorkspaceSweepChecker(overlay).memberHits;
-
-	it("refuses any type or any-typed declaration in workspace-sweep.ts", () => {
-		const hits = typeHitsFor(
-			"",
-			"type Leaked = any;\nexport const keep = (value: Leaked) => value;\n",
-		);
-		expect(hits.some((hit) => hit.includes("any type or declaration"))).toBe(
-			true,
-		);
-	});
-
-	it("refuses as any, as unknown, and as never casts of the host", () => {
-		const hits = typeHitsFor(
-			"void (this.host as any).someLspServiceMember;\nvoid (this.host as unknown);\nvoid (this.host as never);",
-		);
-		expect(
-			hits.filter((hit) => hit.includes("assertion to ")).length,
-		).toBeGreaterThanOrEqual(3);
-	});
-
-	it("refuses a double assertion in workspace-sweep.ts", () => {
-		const hits = typeHitsFor(
-			"void (this.host as { checkDestroyed(): boolean } as WorkspaceSweepHost);",
-		);
-		expect(hits.some((hit) => hit.includes("double assertion"))).toBe(true);
-	});
-
-	it("refuses an assertion to a type exposing an LSPService-only member", () => {
-		const hits = typeHitsFor(
-			"void (this.host as { getCapabilitySnapshots(): void });",
-		);
-		expect(hits.some((hit) => hit.includes("LSPService-only member"))).toBe(
-			true,
-		);
-	});
-
-	it("refuses @ts-ignore and @ts-expect-error directives in workspace-sweep.ts", () => {
-		const hits = typeHitsFor(
-			"",
-			"// @ts-ignore\nexport const ignored = 1;\n/* @ts-expect-error */\nexport const expected = 2;\n",
-		);
-		expect(hits.filter((hit) => hit.includes("@ts-")).length).toBe(2);
-	});
-
-	it("refuses Function, Reflect, and Object.assign applied to this.host", () => {
-		const hits = typeHitsFor(
-			'void Reflect.get(this.host, "x");\nvoid Object.assign({}, this.host);\nFunction.prototype.call.call(() => {}, this.host);',
-		);
-		expect(hits.some((hit) => hit.includes("Reflect.get"))).toBe(true);
-		expect(hits.some((hit) => hit.includes("Object.assign"))).toBe(true);
-		expect(
-			hits.some((hit) => hit.includes("Function.prototype.call.call")),
-		).toBe(true);
-	});
-
-	it("admits as const and a non-escaping assertion", () => {
-		expect(
-			typeHitsFor(
-				"void (this.host as WorkspaceSweepHost);",
-				"export const frozen = [1, 2] as const;\n",
+				'import { isAuxiliary } from "./server-traits.js";\nimport os from "node:os";\nimport path from "node:path";',
 			),
 		).toEqual([]);
 	});
 
-	it("refuses a former sweep member added directly to LSPService", () => {
-		const planted = serviceSource.replace(
-			"export class LSPService {\n",
-			"export class LSPService {\n\tprivate tryWorkspacePull(): void {}\n",
-		);
-		expect(planted).not.toBe(serviceSource);
+	it("refuses the pi-lens checkout index path (C1)", () => {
 		expect(
-			memberHitsFor({ [SERVICE_FILE]: planted }).some((hit) =>
-				hit.includes(
-					"LSPService declares former sweep member `tryWorkspacePull`",
-				),
+			indexImportHits(
+				'import { X } from "../../../pi-lens/clients/lsp/index.js";',
 			),
-		).toBe(true);
+		).toEqual([
+			'1: static import specifier not in the import allow list "../../../pi-lens/clients/lsp/index.js"',
+		]);
 	});
 
-	it("refuses a former sweep member merged into LSPService", () => {
-		const planted = `${serviceSource}\nexport interface LSPService {\n\trunWorkspaceDiagnosticsSwept(): void;\n}\n`;
-		expect(
-			memberHitsFor({ [SERVICE_FILE]: planted }).some((hit) =>
-				hit.includes(
-					"LSPService declares former sweep member `runWorkspaceDiagnosticsSwept`",
-				),
-			),
-		).toBe(true);
+	it("admits as const and type-safe Object.assign of the host", () => {
+		expect(cleanPlantTypeHits).toEqual([]);
 	});
 
-	it("refuses a module augmentation of LSPService through declaration merging", () => {
-		const planted = `${sweepSource}\ndeclare module "./index.js" {\n\tinterface LSPService {\n\t\tworkspacePullBudgetMs(): number;\n\t}\n}\n`;
-		expect(
-			memberHitsFor({ [SWEEP_FILE]: planted }).some((hit) =>
-				hit.includes(
-					"LSPService declares former sweep member `workspacePullBudgetMs`",
+	it.each(S_PLANTS)(
+		"refuses %s in workspace-sweep.ts",
+		(_label, marker, expected) => {
+			const line = lineOf(S_PLANT_SOURCE, marker);
+			expect(
+				plantTypeHits.some(
+					(hit) => hit.startsWith(`${line}:`) && hit.includes(expected),
 				),
-			),
-		).toBe(true);
-	});
+			).toBe(true);
+		},
+	);
 
-	it("refuses a former sweep member merged into WorkspaceSweepHost", () => {
-		const planted = `${sweepSource}\nexport interface WorkspaceSweepHost {\n\twarmupTimeoutMs(): number;\n}\n`;
+	it.each(M_PLANTS)("refuses %s", (_label, source, marker, expected) => {
+		const line = lineOf(source, marker);
 		expect(
-			memberHitsFor({ [SWEEP_FILE]: planted }).some((hit) =>
-				hit.includes(
-					"WorkspaceSweepHost declares former sweep member `warmupTimeoutMs`",
-				),
+			plantMemberHits.some(
+				(hit) => hit.startsWith(`${line}:`) && hit.includes(expected),
 			),
 		).toBe(true);
 	});
