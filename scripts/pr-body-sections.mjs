@@ -47,6 +47,7 @@ import { readFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { classifyChangedFiles } from "./ci-changed-files.mjs";
+import { readDiffFiles } from "./lib/diff-hunks.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { classifyTlaCoverage, loadCoverageMap } from "./lib/tla-coverage.mjs";
@@ -332,12 +333,10 @@ function renderTlaLine(families) {
 	return `TLA+ unaffected: <fill: ${families[0]} — the reason this change leaves the family's model untouched.${others} Or delete this line and change a .tla/.cfg under one of ${dirs} instead>`;
 }
 
-const HUNK_HEADER = /^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/;
-
 /**
- * The added lines per path of `git diff -U0` over the named paths. A hunk
- * header says how many lines follow it, so a content line that prints as
- * `+++ b/x` is read as content and never as the next file's header.
+ * The added lines per path of `git diff -U0` over the named paths. The shared
+ * reader counts each hunk's lines from its `@@` header, so a content line that
+ * prints as `+++ b/x` is read as content and never as the next file's header.
  */
 function addedLines(read, range, paths) {
 	const added = new Map();
@@ -353,27 +352,14 @@ function addedLines(read, range, paths) {
 		"--",
 		...paths,
 	]);
-	let current = null;
-	let oldLeft = 0;
-	let newLeft = 0;
-	for (const line of diff.split("\n")) {
-		if (oldLeft > 0 && line.startsWith("-")) oldLeft -= 1;
-		else if (newLeft > 0 && line.startsWith("+")) {
-			newLeft -= 1;
-			if (current)
-				added.set(current, `${added.get(current)}${line.slice(1)}\n`);
-		} else if (!line.startsWith("\\")) {
-			oldLeft = 0;
-			newLeft = 0;
-			const hunk = HUNK_HEADER.exec(line);
-			if (hunk) {
-				oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
-				newLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
-			} else if (line.startsWith("+++ ")) {
-				current = line.startsWith("+++ b/") ? line.slice(6) : null;
-				if (current) added.set(current, "");
-			}
-		}
+	for (const { path, hunks } of readDiffFiles(diff)) {
+		added.set(
+			path,
+			hunks
+				.flatMap((hunk) => hunk.added)
+				.map(({ text }) => `${text}\n`)
+				.join(""),
+		);
 	}
 	return added;
 }

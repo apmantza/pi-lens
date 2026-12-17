@@ -150,7 +150,7 @@ export function isAuxiliary(bearer: LspRoleBearer | undefined): boolean {
  * `"single-task-ordered"` = the server drains its message stream in order on
  * one task, so a request written after N `didOpen`s is answered after those N
  * are scanned. That is the property that makes the auxiliary notify barrier
- * (`paceAuxNotify`, clients/lsp/index.ts) SOUND: one round-trip proves the
+ * (`paceAuxNotify`, clients/lsp/aux-notify-pacer.ts) SOUND: one round-trip proves the
  * backlog was processed. Measured against the real ast-grep-lsp binary over 30
  * repository files (#1722): an idle `workspace/symbol` reply lands in 0 ms,
  * the same reply after 30 didOpens in 2263 ms with 29 of 30 publishes already

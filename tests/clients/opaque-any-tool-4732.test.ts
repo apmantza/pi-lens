@@ -857,7 +857,7 @@ describe("which calls pay for git status (#4732)", () => {
 		fs.writeFileSync(file, "export const a = 1;\n");
 		// As a pi write whose immediate autofix fixed the file leaves the turn.
 		runtime.recordMutationToolReceipt(file, "write");
-		runtime.fixedThisTurn.add(file);
+		runtime.fixedThisTurn.add(file, runtime.sessionScope.scopeId);
 		const event = {
 			toolName: "dir_ext_tool",
 			toolCallId: "4737-r4-receipt-1",
@@ -870,7 +870,9 @@ describe("which calls pay for git status (#4732)", () => {
 		fs.writeFileSync(file, "export const a = 2;\n");
 		await handleToolResult(resultDeps(runtime, event));
 		expect(await analysedSince(offset)).toEqual(["dir_ext_tool src/a.ts"]);
-		expect(runtime.fixedThisTurn.has(file)).toBe(false);
+		expect(runtime.fixedThisTurn.has(file, runtime.sessionScope.scopeId)).toBe(
+			false,
+		);
 	});
 
 	it("sends an observed file to the servers before a sibling the same call rewrote is checked", async () => {

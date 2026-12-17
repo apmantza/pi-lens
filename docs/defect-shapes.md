@@ -192,6 +192,18 @@ fixes its members says so instead of quoting a before and after.
     publish. Instance and sweep: `HISTORY.md`. Screen: does the
     write's value come from a read of the same target with an await between, and
     is any ordering field assigned outside the lock?
+98. **Skipped touch skips the diagnostic wait:** skipping a redundant
+    content notification also skips waiting for the server's next answer, so
+    the stored answer replays before a newer answer arrives even though the
+    session records already hold the latest timestamp of another file's save.
+    Seen so far: after a header was broken and then restored, a skipped touch
+    replayed the dependent's stored finding although the server had since
+    been sent the restoring save. Every state table on a freshness seam
+    carries change, then revert, then change-again rows. Census: not
+    countable as one command. Enforcer: none: judgment-only. Instance:
+    `HISTORY.md`. Screen: does a skipped touch still wait for the server's
+    next answer after a later save of another file, and does the state table
+    have change, revert and change-again rows?
 
 </important>
 
@@ -310,7 +322,11 @@ file-scoped worklist and receives no project-wide scanner output.
     failure through the real entry point and read the record it wrote.
 
 43. **Prose mistaken for executable structure:** define lexical states and
-    reachability before scanning shell, workflow, or source text.
+    reachability before scanning shell, workflow, or source text. Inside a
+    `git diff` hunk, an added line `++ b/x` prints as `+++ b/x`, so a patch
+    reader takes a file header from its hunk state, never from the line text;
+    `readDiffFiles` in `scripts/lib/diff-hunks.mjs` is the one reader. Screen:
+    does a diff reader decide "header" from line text alone?
 
 61. **Stand-in for unknown text stripped per consumer:** when a lexer leaves a
     placeholder for text it cannot know (a command substitution's output),

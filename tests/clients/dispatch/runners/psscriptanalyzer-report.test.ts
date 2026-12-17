@@ -42,7 +42,10 @@ describe("parsePSAnalyzerOutput reads only the script's own shapes (#6205 F19)",
 		["a banner", "WARNING: module loaded"],
 		// #6216: a record the parser would have dropped is no clean file.
 		["a record without Message", JSON.stringify({ ...RECORD, Message: "" })],
-		["a record without Line", JSON.stringify({ ...RECORD, Line: null })],
+		[
+			"a record whose Line is a string",
+			JSON.stringify({ ...RECORD, Line: "3" }),
+		],
 		["a record at line 0", JSON.stringify([RECORD, { ...RECORD, Line: 0 }])],
 	])("answers no report for %s", (_name, raw) => {
 		expect(read(raw)).toBeNull();
@@ -50,6 +53,31 @@ describe("parsePSAnalyzerOutput reads only the script's own shapes (#6205 F19)",
 
 	it("reads the script's `[]` marker as a report holding nothing", () => {
 		expect(read("[]\n")).toEqual([]);
+	});
+
+	// Recurrence: #6136, the nightly Tool layer's `powershell psscriptanalyzer
+	// report-missing` row. PSScriptAnalyzer 1.25.0 under pwsh 7.7.1 printed this
+	// exact output for tests/fixtures/tool-smoke/powershell/bad.ps1: the
+	// file-level PSUseBOMForUnicodeEncodedFile record has `Line: null`, and #6216
+	// made one such record void the whole report, so the real finding after it
+	// was lost and the run read as "produced no result".
+	it("reads a file-level record (Line null) beside a line finding, anchored at line 1", () => {
+		const real =
+			'[{"RuleName":"PSUseBOMForUnicodeEncodedFile","Severity":"Warning","Line":null,"Column":null,"Message":"Missing BOM encoding for non-ASCII encoded file \'bad.ps1\'"},{"RuleName":"PSUseDeclaredVarsMoreThanAssignments","Severity":"Warning","Line":3,"Column":1,"Message":"The variable \'unused\' is assigned but never used."}]';
+		const found = read(real);
+		expect(rules(found)).toEqual([
+			"PSUseBOMForUnicodeEncodedFile:1",
+			"PSUseDeclaredVarsMoreThanAssignments:3",
+		]);
+		expect(found?.[0]).toMatchObject({ line: 1, column: 1 });
+	});
+
+	it("reads a lone file-level record as a finding, not a clean file or a lost report", () => {
+		expect(
+			rules(
+				read(JSON.stringify({ ...RECORD, RuleName: "PSUseBOM", Line: null })),
+			),
+		).toEqual(["PSUseBOM:1"]);
 	});
 
 	it("reads one record (ConvertTo-Json unwraps a single item) and an array of them", () => {

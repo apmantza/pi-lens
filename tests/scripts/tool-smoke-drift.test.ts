@@ -640,6 +640,32 @@ describe("decideToolSmokeAction (#2723 review F3)", () => {
 			outsideTrackedLayers: false,
 		});
 	});
+
+	// #6298 review F3 / CodeRabbit O1: with layer independence, an untracked
+	// gating step can fail while every tracked layer still runs and succeeds.
+	it("promotes close-if-open to file-or-refresh when job.status is 'failure' (#6298 F3)", () => {
+		const layers = [
+			buildLayer(
+				"Tool layer",
+				"success",
+				"40 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)",
+			),
+			buildLayer(
+				"LSP handshake layer",
+				"success",
+				"38 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)",
+			),
+			buildLayer(
+				"Format layer",
+				"success",
+				"10 passed · 0 failed · 0 setup-failed · 0 skipped (tool/config unavailable)",
+			),
+		];
+		expect(decideToolSmokeAction({ layers }, "failure")).toEqual({
+			action: "file-or-refresh",
+			outsideTrackedLayers: true,
+		});
+	});
 });
 
 describe("layersGenuinelyClean (#2723 review F4)", () => {

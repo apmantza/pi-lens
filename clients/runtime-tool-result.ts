@@ -1901,9 +1901,13 @@ async function dispatchPipelineAnalysis(args: {
 	// #3763 r2: `runAutofix` marks the file fixed after its fixer awaits; a
 	// replaced session's mark would skip the next session's own autofix of
 	// that file (the #3576 facade of the agent_end drain, for this caller).
+	// #6226: the mark's owner is the session this tool result is for, the
+	// scope its advisories go to; `sessionGeneration` is the coordinator's
+	// (the primary's) and stays the fence only.
 	const fixedThisTurn = sessionFencedFixedThisTurn(
 		runtime.fixedThisTurn,
 		sessionGeneration,
+		(deps.advisoryScope ?? sessionGeneration).scopeId,
 	);
 	// #5804: the write has no verdict until a run publishes one a language
 	// server answered for, so a crash, timeout or abort leaves the file's

@@ -235,6 +235,48 @@ describe("#743 — per-server notify-write deadlines", () => {
 		);
 	});
 
+	it("repeated rejected writes are not backpressure strikes and never demote", async () => {
+		// #6235: a rejected write is not stdin backpressure, so it stays out of
+		// the #743 streak (the pacer's `write` returns `rejected` before the
+		// strike). Recurrence: folding touchFile's six-call protocol into one
+		// entry could charge a rejection as a timeout; that mutation survived
+		// every pacer suite before this case.
+		const { LSPService } = await import("../../../clients/lsp/index.js");
+		const service = new LSPService();
+
+		const rejectingClient = makeClient(false);
+		rejectingClient.notify.open = vi.fn(() =>
+			Promise.reject(new Error("transport refused the write")),
+		);
+		getServersForFileWithConfig.mockReturnValue([makeServer("rejecting")]);
+		createLSPClient.mockResolvedValue(rejectingClient);
+
+		const brokenMap = (
+			service as unknown as {
+				state: { broken: Map<string, number> };
+			}
+		).state.broken;
+
+		// One more than the timeout threshold, distinct content each time.
+		for (let i = 0; i < 4; i++) {
+			const p = service.touchFile(FILE, `content-${i}`, {
+				clientScope: "all",
+				diagnostics: "document",
+				collectDiagnostics: true,
+				source: "test",
+			});
+			await vi.advanceTimersByTimeAsync(NOTIFY_BUDGET_MS + 20);
+			await p;
+		}
+		await vi.advanceTimersByTimeAsync(NOTIFY_BUDGET_MS);
+
+		expect(rejectingClient.notify.open).toHaveBeenCalledTimes(4);
+		expect([...brokenMap.keys()].some((k) => k.startsWith("rejecting:"))).toBe(
+			false,
+		);
+		expect(rejectingClient.shutdown).not.toHaveBeenCalled();
+	});
+
 	it("a successful write resets the consecutive-timeout streak so demotion needs a fresh run", async () => {
 		const { LSPService } = await import("../../../clients/lsp/index.js");
 		const service = new LSPService();

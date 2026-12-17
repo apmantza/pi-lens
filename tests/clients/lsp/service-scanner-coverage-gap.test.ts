@@ -213,8 +213,10 @@ function brokenKeys(service: unknown): string[] {
 function streakKeys(service: unknown): string[] {
 	return [
 		...(
-			service as { notifyWriteBackpressureStreak: Map<string, number> }
-		).notifyWriteBackpressureStreak.keys(),
+			service as {
+				notifyPacer: { notifyWriteBackpressureStreak: Map<string, number> };
+			}
+		).notifyPacer.notifyWriteBackpressureStreak.keys(),
 	];
 }
 
@@ -753,9 +755,9 @@ describe("#1459 — sweep fan-out must not black out a scanner silently", () => 
 		// late-pair probe must retain the reason for that temporary absence.
 		(
 			service as unknown as {
-				demoteForNotifyStall: (...args: unknown[]) => void;
+				notifyPacer: { demoteForNotifyStall: (...args: unknown[]) => void };
 			}
-		).demoteForNotifyStall(
+		).notifyPacer.demoteForNotifyStall(
 			AUX_KEY_PREFIX,
 			{ client: aux, info: makeServer("opengrep", "auxiliary") },
 			file,

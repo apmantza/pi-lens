@@ -38,9 +38,11 @@ export const CELLS = [
  * #6276's edit family; 6 (#6279) adds the identical re-send, the verdicts,
  * the client row and the flag evidence on top of it, so a schema-5 night is
  * never compared cell by cell with a schema-6 one. 7 (#6279 slice 2) adds the
- * save, the burst and the save-order sends and their seven probes.
+ * save, the burst and the save-order sends and their seven probes. 8 (#6279
+ * slice 3) adds the cancel, pull, watched-files and client steps, the
+ * graceful shutdown, and the client row's cells.
  */
-export const MATRIX_SCHEMA = 7;
+export const MATRIX_SCHEMA = 8;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -121,6 +123,10 @@ const DOC_SENDS = new Set([
 	DID_SAVE,
 ]);
 const PUBLISH = "textDocument/publishDiagnostics";
+/** LSP ServerCancelled: a server cancelled a request (3.17). */
+const SERVER_CANCELLED = -32802;
+const WATCHED = "workspace/didChangeWatchedFiles";
+const PULL = "textDocument/diagnostic";
 const PROGRESS = "$/progress";
 
 /**
@@ -220,8 +226,39 @@ export function wireRow(record, { t0, workspaceUri }) {
 			applyEdit: workspace?.applyEdit === true,
 			documentChanges: workspace?.workspaceEdit?.documentChanges === true,
 			workDoneProgress: params.capabilities?.window?.workDoneProgress === true,
+			// #6279 slice 3: the offer POSITION_ENCODING judges the choice
+			// against, and the two declarations the pull family is gated on.
+			positionEncodings: Array.isArray(
+				params.capabilities?.general?.positionEncodings,
+			)
+				? params.capabilities.general.positionEncodings
+				: null,
+			relatedDocuments:
+				params.capabilities?.textDocument?.diagnostic
+					?.relatedDocumentSupport === true,
+			refreshSupport: workspace?.diagnostics?.refreshSupport === true,
 		};
 	}
+	// #6279 slice 3: the request a `$/cancelRequest` names (CANCEL_REQUEST),
+	// whether a pull carried a previous result id (PULL_UNCHANGED), the uri
+	// and kind of each watched-files event (WATCHED_FILES_NOTICE), and the
+	// shape of a pull's report or its ServerCancelled error.
+	if (message.method === "$/cancelRequest") row.cancels = params.id;
+	if (message.method === "textDocument/diagnostic")
+		row.previousResultId = typeof params.previousResultId === "string";
+	if (
+		message.method === "workspace/didChangeWatchedFiles" &&
+		Array.isArray(params.changes)
+	)
+		row.watched = params.changes.map((c) => ({
+			uri: relativizeUri(c?.uri, workspaceUri),
+			type: c?.type,
+		}));
+	if (message.error?.code === SERVER_CANCELLED)
+		row.retrigger =
+			typeof message.error.data?.retriggerRequest === "boolean"
+				? message.error.data.retriggerRequest
+				: null;
 	if (message.method === "workspace/applyEdit")
 		row.edit = editShape(params.edit);
 	const result = message.result;
@@ -240,6 +277,18 @@ export function wireRow(record, { t0, workspaceUri }) {
 				: {}),
 		};
 	}
+	if (
+		kind === "response" &&
+		(result?.kind === "full" || result?.kind === "unchanged")
+	)
+		row.report = {
+			kind: result.kind,
+			resultId: typeof result.resultId === "string",
+			related:
+				result.relatedDocuments && typeof result.relatedDocuments === "object"
+					? Object.keys(result.relatedDocuments).length
+					: 0,
+		};
 	if (
 		kind === "response" &&
 		result &&
@@ -1408,6 +1457,569 @@ export function classifyResourceOperationOrder(rows, ctx = {}) {
 	return { cell: "yes", raw };
 }
 
+/** The client's `initialize` request row, or undefined. */
+function initializeRequest(rows) {
+	return rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+}
+
+/** A client request or notification (not a response to the server). */
+const clientSend = (r) =>
+	r.dir === "send" && (r.kind === "request" || r.kind === "notification");
+
+/** The first response the server sent to request `id` after row `from`. */
+function responseTo(rows, id, from) {
+	return rows.find(
+		(r, i) =>
+			i > from && r.dir === "recv" && r.kind === "response" && r.id === id,
+	);
+}
+
+/**
+ * INITIALIZED_ONCE (#6279 slice 3), the client's act on the real spawn path
+ * (the driver sends nothing before it): `initialized` goes once, after a
+ * successful `initialize` reply (one carrying a `result`) and before any
+ * other client request or notification. The client's answers to requests the
+ * server sent meanwhile are responses, which the rule does not count.
+ *
+ * `no`: no `initialized`, more than one, one before the reply, or another
+ * request or notification sent before it (`sendsBefore`). `inconclusive`:
+ * no `initialize` request, no reply, or a reply without a `result` (an error
+ * reply).
+ */
+export function classifyInitializedOnce(rows) {
+	const request = initializeRequest(rows);
+	if (!request)
+		return { cell: "inconclusive", raw: { reason: "no initialize request" } };
+	const at = rows.indexOf(request);
+	const replyRow = responseTo(rows, request.id, at);
+	if (!replyRow)
+		return { cell: "inconclusive", raw: { reason: "no initialize reply" } };
+	if (!replyRow.result)
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: "initialize reply had no result",
+				...(replyRow.errorCode !== undefined
+					? { errorCode: replyRow.errorCode }
+					: {}),
+			},
+		};
+	const reply = rows.indexOf(replyRow);
+	const sent = [...rows.entries()]
+		.filter(([, r]) => clientSend(r) && r.method === "initialized")
+		.map(([i]) => i);
+	const first = sent[0] ?? rows.length;
+	const sendsBefore = rows
+		.filter((r, i) => i > at && i < first && clientSend(r))
+		.map((r) => r.method);
+	const raw = {
+		initialized: sent.length,
+		beforeReply: sent.some((i) => i < reply),
+		sendsBefore,
+	};
+	const once = sent.length === 1 && !raw.beforeReply;
+	return { cell: once && sendsBefore.length === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * SHUTDOWN_THEN_EXIT (#6279 slice 3), the client's act: the driver ends each
+ * server with the client's graceful shutdown. `shutdown` first, `exit` after
+ * its response, and no other request or notification after `shutdown`.
+ *
+ * `no`: `exit` sent before a received shutdown response, more than one
+ * `exit`, or another send after `shutdown` (`sendsAfter`). `inconclusive`:
+ * no `shutdown` or no `exit` in the log (a server cut by its bound is shut
+ * down fast, with neither), or the server never answered `shutdown` while
+ * the client sent one `exit` and nothing else after `shutdown`.
+ */
+export function classifyShutdownThenExit(rows) {
+	const at = rows.findIndex(
+		(r) => clientSend(r) && r.kind === "request" && r.method === "shutdown",
+	);
+	if (at < 0)
+		return { cell: "inconclusive", raw: { reason: "no shutdown in the log" } };
+	const exits = [...rows.entries()]
+		.filter(([i, r]) => i > at && clientSend(r) && r.method === "exit")
+		.map(([i]) => i);
+	if (exits.length === 0)
+		return { cell: "inconclusive", raw: { reason: "no exit in the log" } };
+	const reply = rows.indexOf(responseTo(rows, rows[at].id, at));
+	const sendsAfter = rows
+		.filter((r, i) => i > at && clientSend(r) && r.method !== "exit")
+		.map((r) => r.method);
+	const raw = {
+		answered: reply >= 0,
+		exitAfterAnswer: reply >= 0 && reply < exits[0],
+		exits: exits.length,
+		sendsAfter,
+	};
+	if (exits.length !== 1 || sendsAfter.length > 0) return { cell: "no", raw };
+	if (reply < 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "server did not answer shutdown before exit" },
+		};
+	return { cell: raw.exitAfterAnswer ? "yes" : "no", raw };
+}
+
+/**
+ * The client's own document sends on `uri` (#6279 slice 3): the driver opens,
+ * changes and closes one document through the real client
+ * (`client.notify.open`, `client.closeDocument`), so these rows are the
+ * client's document logic, unlike the driver's raw sequence on the probed
+ * document.
+ */
+function clientDocumentSends(rows, uri) {
+	if (uri === undefined) return [];
+	return rows.filter(
+		(r) =>
+			clientSend(r) &&
+			r.uri === uri &&
+			(r.method === "textDocument/didOpen" ||
+				r.method === "textDocument/didChange" ||
+				r.method === "textDocument/didClose"),
+	);
+}
+
+const NO_CLIENT_DOCUMENT = {
+	cell: "inconclusive",
+	raw: { reason: "no document the client itself opened is in the log" },
+};
+
+/**
+ * OPEN_CLOSE_BALANCED (#6279 slice 3) on the client's own document
+ * (`clientUri`): no didOpen while the document is already open. `no` counts
+ * such opens (`reopened`); `inconclusive` with no client open.
+ */
+export function classifyOpenCloseBalanced(rows, { clientUri }) {
+	const sends = clientDocumentSends(rows, clientUri);
+	if (!sends.some((r) => r.method === "textDocument/didOpen"))
+		return NO_CLIENT_DOCUMENT;
+	let open = false;
+	let reopened = 0;
+	for (const r of sends) {
+		if (r.method === "textDocument/didOpen") {
+			if (open) reopened += 1;
+			open = true;
+		} else if (r.method === "textDocument/didClose") open = false;
+	}
+	return { cell: reopened > 0 ? "no" : "yes", raw: { reopened } };
+}
+
+/**
+ * CLOSE_AFTER_OPEN (#6279 slice 3) on the client's own document: every
+ * didClose follows a didOpen with no didClose between. `no` counts the
+ * others (`unopened`); `inconclusive` with no client close.
+ */
+export function classifyCloseAfterOpen(rows, { clientUri }) {
+	const sends = clientDocumentSends(rows, clientUri);
+	if (!sends.some((r) => r.method === "textDocument/didClose"))
+		return NO_CLIENT_DOCUMENT;
+	let open = false;
+	let unopened = 0;
+	for (const r of sends) {
+		if (r.method === "textDocument/didOpen") open = true;
+		else if (r.method === "textDocument/didClose") {
+			if (!open) unopened += 1;
+			open = false;
+		}
+	}
+	return { cell: unopened > 0 ? "no" : "yes", raw: { unopened } };
+}
+
+/**
+ * CHANGE_VERSION_INCREASES (#6279 slice 3) on the client's own document:
+ * each didChange carries an integer version above the one before it (the
+ * open's or the last change's; a close starts again). `no` lists the pairs
+ * that did not increase (`stale`); `inconclusive` with no client change.
+ */
+export function classifyChangeVersionIncreases(rows, { clientUri }) {
+	const sends = clientDocumentSends(rows, clientUri);
+	if (!sends.some((r) => r.method === "textDocument/didChange"))
+		return NO_CLIENT_DOCUMENT;
+	let last;
+	const stale = [];
+	for (const r of sends) {
+		if (r.method === "textDocument/didClose") last = undefined;
+		else if (r.method === "textDocument/didOpen") last = r.version;
+		else {
+			const increases =
+				Number.isInteger(r.version) && (last === undefined || r.version > last);
+			if (!increases) stale.push([last ?? null, r.version ?? null]);
+			last = r.version;
+		}
+	}
+	return { cell: stale.length > 0 ? "no" : "yes", raw: { stale } };
+}
+
+/**
+ * CANCEL_REQUEST (#6279 slice 3), the server's half: "A request that got
+ * canceled still needs to return from the server and send a response back."
+ * The driver sends one documentSymbol request with its `$/cancelRequest`
+ * right behind it, where the server provides document symbols.
+ *
+ * `yes`: every cancelled request got a response (a result or an error).
+ * `no`: one got none, while the server answered a request the client sent
+ * after the cancel (the graceful `shutdown`), so it was live. `inconclusive`:
+ * unanswered, with nothing later answered. `n/a`: nothing was cancelled.
+ */
+export function classifyCancelRequest(rows) {
+	const cancels = [...rows.entries()].filter(
+		([, r]) => clientSend(r) && r.method === "$/cancelRequest",
+	);
+	if (cancels.length === 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "no request was cancelled (no documentSymbol provider)" },
+		};
+	const outcomes = cancels.map(([i, r]) => {
+		const request = rows.findIndex(
+			(x, j) =>
+				j < i && clientSend(x) && x.kind === "request" && x.id === r.cancels,
+		);
+		const reply =
+			request < 0 ? undefined : responseTo(rows, r.cancels, request);
+		const live = rows.some(
+			(x, j) =>
+				j > i &&
+				clientSend(x) &&
+				x.kind === "request" &&
+				responseTo(rows, x.id, j) !== undefined,
+		);
+		return { answered: reply !== undefined, errorCode: reply?.errorCode, live };
+	});
+	const unanswered = outcomes.filter((o) => !o.answered);
+	const raw = {
+		cancelled: outcomes.length,
+		answered: outcomes.length - unanswered.length,
+		errorCodes: outcomes.map((o) => o.errorCode ?? null),
+	};
+	if (unanswered.length === 0) return { cell: "yes", raw };
+	return { cell: unanswered.some((o) => o.live) ? "no" : "inconclusive", raw };
+}
+
+/** Each pull the client sent on `uri`, and the response to it if logged. */
+function pullsOn(rows, uri) {
+	return [...rows.entries()]
+		.filter(
+			([, r]) =>
+				clientSend(r) &&
+				r.kind === "request" &&
+				r.method === PULL &&
+				r.uri === uri,
+		)
+		.map(([i, request]) => ({
+			request,
+			reply: responseTo(rows, request.id, i),
+		}));
+}
+
+const NO_PULL = {
+	cell: "n/a",
+	raw: { reason: "no pull sent: the server announced no pull diagnostics" },
+};
+
+/**
+ * PULL_UNCHANGED (#6279 slice 3): "A server can only return `unchanged` if
+ * result IDs are provided." On a pull server the driver pulls the probed
+ * document twice, the second time with the first report's `resultId` when it
+ * carried one.
+ *
+ * `no`: an `unchanged` report answered a pull that carried no previous
+ * result id. `yes`: every pull got a report, and none did that.
+ * `inconclusive`: a pull failed or went unanswered (`errorCodes`), so the
+ * second pull, the one that can earn `unchanged`, may not have been
+ * judged. `n/a`: no pull sent.
+ */
+export function classifyPullUnchanged(rows, { uri }) {
+	const pulls = pullsOn(rows, uri);
+	if (pulls.length === 0) return NO_PULL;
+	const reports = pulls.filter((p) => p.reply?.report);
+	const raw = {
+		pulls: pulls.length,
+		reports: reports.map((p) => p.reply.report.kind),
+		withPrevious: pulls.filter((p) => p.request.previousResultId).length,
+		errorCodes: pulls
+			.map((p) => p.reply?.errorCode)
+			.filter((c) => c !== undefined),
+	};
+	const unasked = reports.some(
+		(p) => p.reply.report.kind === "unchanged" && !p.request.previousResultId,
+	);
+	if (unasked) return { cell: "no", raw };
+	return {
+		cell: reports.length === pulls.length ? "yes" : "inconclusive",
+		raw,
+	};
+}
+
+/**
+ * PULL_RELATED_DOCUMENTS (#6279 slice 3): related documents are the client's
+ * to ask for (`textDocument.diagnostic.relatedDocumentSupport`), and pi-lens
+ * does not, so no server is promised anything: `n/a`, with the count of
+ * related documents a report carried anyway (`related`). Were the client to
+ * declare it, the cell reads `inconclusive` until the probe judges the
+ * reports (fail closed). `n/a` also with no pull sent.
+ */
+export function classifyPullRelatedDocuments(rows, { uri }) {
+	const pulls = pullsOn(rows, uri);
+	if (pulls.length === 0) return NO_PULL;
+	const related = pulls.reduce(
+		(n, p) => n + (p.reply?.report?.related ?? 0),
+		0,
+	);
+	if (initializeRequest(rows)?.declares?.relatedDocuments === true)
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"the client declares relatedDocumentSupport: the probe does not judge the reports yet",
+				related,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason: "the client does not declare relatedDocumentSupport",
+			related,
+		},
+	};
+}
+
+/**
+ * DIAGNOSTIC_REFRESH (#6279 slice 3): a server asks the client to pull again
+ * with `workspace/diagnostic/refresh` where the client declared
+ * `workspace.diagnostics.refreshSupport`. pi-lens declares none, so no server
+ * is promised anything: `n/a`, with the refresh requests a server sent
+ * anyway (`refreshes`). Were the client to declare it, `inconclusive` until
+ * the probe judges them (fail closed).
+ */
+export function classifyDiagnosticRefresh(rows) {
+	const refreshes = rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/diagnostic/refresh",
+	).length;
+	if (initializeRequest(rows)?.declares?.refreshSupport === true)
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"the client declares refreshSupport: the probe does not judge the refreshes yet",
+				refreshes,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason:
+				"the client does not declare workspace.diagnostics.refreshSupport",
+			refreshes,
+		},
+	};
+}
+
+/**
+ * SERVER_CANCELLED_RETRIGGER (#6279 slice 3): a pull answered with
+ * ServerCancelled (-32802) is asked again when `retriggerRequest` is true or
+ * absent. Asking again is the client's act, and the driver's raw pulls do
+ * not retrigger, so the probe records only whether a server cancelled a pull
+ * and what it said (`retrigger`): `inconclusive` when one did, `n/a` when
+ * none did or no pull was sent.
+ */
+export function classifyServerCancelledRetrigger(rows, { uri }) {
+	const pulls = pullsOn(rows, uri);
+	if (pulls.length === 0) return NO_PULL;
+	const cancelled = pulls.filter(
+		(p) => p.reply?.errorCode === SERVER_CANCELLED,
+	);
+	if (cancelled.length === 0)
+		return {
+			cell: "n/a",
+			raw: {
+				reason: "no pull was answered with ServerCancelled",
+				pulls: pulls.length,
+			},
+		};
+	return {
+		cell: "inconclusive",
+		raw: {
+			reason:
+				"asking again is the client's act; the driver's raw pull does not",
+			serverCancelled: cancelled.length,
+			retrigger: cancelled.map((p) => p.reply.retrigger ?? null),
+		},
+	};
+}
+
+/**
+ * POSITION_ENCODING (#6279 slice 3): "The server can pick one of the
+ * encodings offered by the client and signals that encoding back to the
+ * client via the initialize result's property
+ * capabilities.positionEncoding." Read off the `initialize` pair: the
+ * client's offer (`offered`) and the server's choice (`chosen`). An absent
+ * choice is UTF-16 ("If omitted it defaults to 'utf-16'"), which every
+ * client supports, so it holds, and so does UTF-16 itself.
+ *
+ * `yes`: absent, UTF-16, or one the client offered. `no`: another encoding.
+ * `inconclusive`: no reply, or a log older than the recorded offer. The
+ * positions themselves are not compared.
+ */
+export function classifyPositionEncoding(rows) {
+	const reply = initializeReply(rows);
+	const offered = initializeRequest(rows)?.declares?.positionEncodings;
+	if (!reply?.result || !Array.isArray(offered))
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: reply?.result
+					? "the client's offer is not in the log"
+					: "no initialize reply",
+			},
+		};
+	const chosen = reply.result.capabilities?.positionEncoding ?? null;
+	const holds =
+		chosen === null || chosen === "utf-16" || offered.includes(chosen);
+	return { cell: holds ? "yes" : "no", raw: { offered, chosen } };
+}
+
+/**
+ * Whether the server registered for watched-file events
+ * (`client/registerCapability` naming `workspace/didChangeWatchedFiles`,
+ * not unregistered). The method has no static capability.
+ */
+function registeredWatcher(rows, until = rows.length) {
+	const live = new Set();
+	for (const row of rows.slice(0, until)) {
+		if (row.dir !== "recv" || !row.registrations) continue;
+		for (const { id, method } of row.registrations) {
+			if (method !== WATCHED) continue;
+			if (row.method === "client/registerCapability") live.add(id);
+			else if (row.method === "client/unregisterCapability") live.delete(id);
+		}
+	}
+	return live.size > 0;
+}
+
+/**
+ * WATCHED_FILES_NOTICE (#6279 slice 3): how the server handles the
+ * watched-file events the client sends for its own writes. After the probed
+ * document closes, the driver writes a second document (`watchedUri`) with
+ * the seed text, sends a Created event for it while it is unopened, opens
+ * it, and after a settle sends a Changed event for its unchanged bytes, then
+ * waits. It does so on a server that registered a watcher, or that carries
+ * a flag naming the rule (`skipUnopenedCreatedWatch`, kotlin;
+ * `echoesOwnNotice`, groovy).
+ *
+ * `createdOpen`: `answered` when the open got a publish before the Changed
+ * event; `silent` when it got none at all while the probed document's open
+ * was answered within the same span (the control: the server answers
+ * opens) and the server does not pull; null otherwise. `echo`: whether a publish after the Changed event
+ * carries a set other than the last one before it (null with none before).
+ *
+ * `no`: `silent`, or an echo. `yes`: answered, and no echo. `inconclusive`:
+ * neither. `n/a`: no watched step in the log. `registered` is what the
+ * verdict reads as the declaration: a server that registered no watcher is
+ * owed no event, so its `no` is no departure from anything it declared.
+ */
+export function classifyWatchedFilesNotice(
+	rows,
+	{ uri, watchedUri, capabilities },
+) {
+	const event = (type) =>
+		rows.findIndex(
+			(r) =>
+				clientSend(r) &&
+				r.method === WATCHED &&
+				r.watched?.some((c) => c.uri === watchedUri && c.type === type),
+		);
+	const created = watchedUri === undefined ? -1 : event(1);
+	// The watcher in force when the Created event went out: a later
+	// withdrawal does not undo what the server had declared for it.
+	const registered = registeredWatcher(
+		rows,
+		created < 0 ? rows.length : created,
+	);
+	if (created < 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "no watched-files step in the log", registered },
+		};
+	const sendOn = (method, from) =>
+		rows.findIndex(
+			(r, i) =>
+				i > from &&
+				clientSend(r) &&
+				r.uri === watchedUri &&
+				r.method === method,
+		);
+	const open = sendOn("textDocument/didOpen", created);
+	const changed = event(2);
+	if (open < 0 || changed < open)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "the watched step is incomplete in the log", registered },
+		};
+	const close = sendOn("textDocument/didClose", changed);
+	const end = close < 0 ? rows.length : close;
+	const publishes = [...rows.entries()]
+		.filter(
+			([i, r]) =>
+				i > open &&
+				i < end &&
+				r.dir === "recv" &&
+				r.method === PUBLISH &&
+				r.uri === watchedUri,
+		)
+		.map(([index, r]) => ({
+			index,
+			count: r.count ?? 0,
+			ranges: r.ranges ?? [],
+		}));
+	const before = publishes.filter((p) => p.index < changed);
+	const after = publishes.filter((p) => p.index > changed);
+	// The control: the probed document's first answer to its open came within
+	// the span the watched document had open.
+	const span = (close < 0 ? rows.at(-1) : rows[close]).t - rows[open].t;
+	const probedOpen = sendWindows(rows, uri).find(
+		(w) => w.method === "textDocument/didOpen",
+	);
+	const controlMs = probedOpen?.publishes[0]
+		? probedOpen.publishes[0].t - probedOpen.t
+		: null;
+	// A pull server answers an open through the pull, which the step does not
+	// send (rust-analyzer pushes only cargo check), so its silence is no
+	// measurement.
+	const confirmed =
+		controlMs !== null &&
+		controlMs <= span &&
+		!isPullServer(capabilities, rows);
+	const createdOpen =
+		before.length > 0
+			? "answered"
+			: publishes.length === 0 && confirmed
+				? "silent"
+				: null;
+	const echo =
+		before.length === 0
+			? null
+			: after.some((p) => setKey(p) !== setKey(before.at(-1)));
+	const raw = {
+		registered,
+		createdOpen,
+		echo,
+		before: before.length,
+		after: after.length,
+		controlMs,
+	};
+	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
+	return { cell: createdOpen === "answered" ? "yes" : "inconclusive", raw };
+}
+
 /**
  * The rows the artifact keeps for one server: every row a probe reads (the
  * `initialize` pair, capability registrations, every row on the probed
@@ -1416,30 +2028,31 @@ export function classifyResourceOperationOrder(rows, ctx = {}) {
  * the rest (rust-analyzer sends about 160 `$/progress` notifications before
  * its first publish).
  */
-export function artifactRows(rows, uri) {
+export function artifactRows(rows, uri, also = []) {
 	const init = rows.find(
 		(r) =>
 			r.dir === "send" && r.kind === "request" && r.method === "initialize",
 	);
-	// #6279 slice 2: the replies to the requests on the document (the
-	// documentSymbol the burst asks for), every progress report and the
-	// rules notice, which carry no document URI.
-	const asked = new Set(
-		rows
-			.filter((r) => r.dir === "send" && r.kind === "request" && r.uri === uri)
-			.map((r) => r.id),
-	);
+	// #6279 slice 3: the documents of the watched-files step and the client's
+	// own sequence (`also`), and every request and notification the client
+	// sent, which the client row reads (initialized, shutdown, exit and what
+	// came between them).
+	const uris = new Set([uri, ...also].filter((u) => typeof u === "string"));
+	// #6279 slice 2: every progress report and the rules notice, which carry
+	// no document URI. Slice 3: every reply to a client request. The driver
+	// sends a fixed handful, and CANCEL_REQUEST reads any of them (the
+	// executeCommand replies included) as the server still answering.
 	const read = (r) =>
-		r.uri === uri ||
+		uris.has(r.uri) ||
+		(r.dir === "send" && r.kind !== "response") ||
+		(r.dir === "recv" && r.method === "workspace/diagnostic/refresh") ||
 		r.registrations !== undefined ||
 		r.edit !== undefined ||
 		r.answer !== undefined ||
 		r.progress !== undefined ||
 		r.method === "semgrep/rulesRefreshed" ||
 		r === init ||
-		(r.dir === "recv" &&
-			r.kind === "response" &&
-			(r.id === init?.id || asked.has(r.id)));
+		(r.dir === "recv" && r.kind === "response");
 	const kept = [];
 	let others = 0;
 	let omitted = 0;
@@ -1475,6 +2088,22 @@ export const PROBES = {
 	"workdone-progress": (rows, ctx) => classifyWorkDoneProgress(rows, ctx),
 	"resource-operation-order": (rows, ctx) =>
 		classifyResourceOperationOrder(rows, ctx),
+	// #6279 slice 3.
+	"watched-files-notice": (rows, ctx) => classifyWatchedFilesNotice(rows, ctx),
+	"initialized-once": (rows) => classifyInitializedOnce(rows),
+	"shutdown-then-exit": (rows) => classifyShutdownThenExit(rows),
+	"open-close-balanced": (rows, ctx) => classifyOpenCloseBalanced(rows, ctx),
+	"close-after-open": (rows, ctx) => classifyCloseAfterOpen(rows, ctx),
+	"change-version-increases": (rows, ctx) =>
+		classifyChangeVersionIncreases(rows, ctx),
+	"cancel-request": (rows) => classifyCancelRequest(rows),
+	"pull-unchanged": (rows, ctx) => classifyPullUnchanged(rows, ctx),
+	"pull-related-documents": (rows, ctx) =>
+		classifyPullRelatedDocuments(rows, ctx),
+	"diagnostic-refresh": (rows) => classifyDiagnosticRefresh(rows),
+	"server-cancelled-retrigger": (rows, ctx) =>
+		classifyServerCancelledRetrigger(rows, ctx),
+	"position-encoding": (rows) => classifyPositionEncoding(rows),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -1616,7 +2245,98 @@ export const DECLARED = {
 						misplaced: raw.misplaced ?? null,
 					},
 	},
+	// #6279 slice 3. A watcher has no static capability: the declaration is
+	// the registration, read off the probe's own record.
+	WATCHED_FILES_NOTICE: {
+		path: "client/registerCapability workspace/didChangeWatchedFiles",
+		readRaw: (raw) => raw.registered ?? null,
+		promises: (registered) => registered === true,
+		measures:
+			"on a server that registered a watcher or carries a watch flag: whether a document opened after a Created event for it is answered, and whether a Changed event for its unchanged bytes brings another set",
+		observe: (raw) => ({
+			createdOpen: raw.createdOpen ?? null,
+			echo: raw.echo ?? null,
+		}),
+	},
+	CANCEL_REQUEST: {
+		measures:
+			"whether a documentSymbol request cancelled right after it was sent still gets a response, the server shown live by a later answer",
+		observe: (raw) => ({
+			answered: raw.answered ?? null,
+			cancelled: raw.cancelled ?? null,
+		}),
+	},
+	PULL_UNCHANGED: {
+		measures:
+			"two pulls of the probed document on a pull server, the second with the first report's resultId: whether an unchanged report answers a pull that carried none",
+		observe: (raw) => ({ reports: raw.reports ?? null }),
+	},
+	PULL_RELATED_DOCUMENTS: {
+		measures:
+			"the related documents the pull reports carry; the client declares no relatedDocumentSupport, so nothing is judged",
+		observe: (raw) => ({ related: raw.related ?? null }),
+	},
+	DIAGNOSTIC_REFRESH: {
+		measures:
+			"the workspace/diagnostic/refresh requests a server sent; the client declares no refreshSupport, so nothing is judged",
+		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
+	},
+	SERVER_CANCELLED_RETRIGGER: {
+		measures:
+			"whether a pull is answered with ServerCancelled, and its retriggerRequest; asking again is the client's act, which the raw pull does not exercise",
+		observe: (raw) => ({ serverCancelled: raw.serverCancelled ?? null }),
+	},
+	POSITION_ENCODING: {
+		measures:
+			"the encoding the initialize reply chose against the client's offer; the positions themselves are not compared",
+		observe: (raw) => ({
+			offered: raw.offered ?? null,
+			chosen: raw.chosen ?? null,
+		}),
+	},
+	// The client row (#6279 slice 3): each rule judged on every measured
+	// server's trace and reported once; `observe` reads the aggregate.
+	INITIALIZED_ONCE: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, one initialized after the initialize reply and before any other client request or notification",
+		observe: (raw) => clientAggregate(raw),
+	},
+	SHUTDOWN_THEN_EXIT: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, the client's graceful shutdown: exit once, after the shutdown response, and nothing else after shutdown",
+		observe: (raw) => clientAggregate(raw),
+	},
+	OPEN_CLOSE_BALANCED: {
+		actor: "client",
+		measures:
+			"a document the client itself opens, changes and closes on every measured server: no second didOpen before a didClose",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CLOSE_AFTER_OPEN: {
+		actor: "client",
+		measures:
+			"a document the client itself opens, changes and closes on every measured server: no didClose without an open",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CHANGE_VERSION_INCREASES: {
+		actor: "client",
+		measures:
+			"a document the client itself opens, changes and closes on every measured server: each didChange version above the last",
+		observe: (raw) => clientAggregate(raw),
+	},
 };
+
+/** What a client-row verdict observed: the servers whose trace departed. */
+function clientAggregate(raw) {
+	return {
+		judged: raw.judged ?? null,
+		departs: Array.isArray(raw.departs)
+			? raw.departs.map((d) => d.server)
+			: null,
+	};
+}
 
 /** What binds a rule with no gating capability, by its kind. */
 const UNGATED = { spec: "bound by 3.18", policy: "pi-lens policy" };
@@ -1654,8 +2374,17 @@ export function judgeRow(rule, entry, capabilities) {
 			observed: entry.cell,
 			agreement: "unjudged",
 		};
+	// #6279 slice 3: a declaration made by registration is read off the
+	// probe's own record (`readRaw`), not the initialize reply.
 	const declared = spec.path
-		? { path: spec.path, value: capabilities ? spec.read(capabilities) : null }
+		? {
+				path: spec.path,
+				value: spec.readRaw
+					? spec.readRaw(entry.raw ?? {})
+					: capabilities
+						? spec.read(capabilities)
+						: null,
+			}
 		: {
 				path: null,
 				value: spec.actor === "client" ? "the client's answer" : bound,
@@ -1688,21 +2417,68 @@ export function splitRules(rules) {
 /**
  * #6279: the client row. A rule marked `decidedBy: "client"` has the same
  * outcome on every server (the client sends or answers it), so it is
- * reported once here, not once per server. None has a nightly probe; the
- * client's own tests cover them against the fake server.
+ * reported once here, not once per server. Slice 3 judges the probed ones
+ * on every measured server's trace (`clientCells`, from `clientRuleCells`):
+ * `no` when any trace departs (each named under `departs` with its record),
+ * `yes` when at least one trace was judged and none departed, and
+ * `inconclusive` when none was judged. A rule with no probe reads `pending`.
+ *
+ * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
+ * @param {Record<string, { clientCells?: Record<string, { cell: string,
+ *   raw?: Record<string, unknown> }> }>} [servers]
+ */
+export function clientRuleRows(rules, servers = {}) {
+	return Object.fromEntries(
+		rules.map((rule) => {
+			if (rule.probe === "pending")
+				return [
+					rule.id,
+					{
+						probe: rule.probe,
+						cell: "pending",
+						raw: { reason: "decided by the client, the same on every server" },
+					},
+				];
+			const traces = Object.entries(servers)
+				.map(([server, s]) => ({ server, ...s.clientCells?.[rule.id] }))
+				.filter((t) => t.cell !== undefined);
+			const departs = traces.filter((t) => t.cell === "no");
+			const conforms = traces.filter((t) => t.cell === "yes");
+			const raw = {
+				judged: departs.length + conforms.length,
+				conforms: conforms.map((t) => t.server),
+				departs: departs.map(({ server, raw: r }) => ({ server, raw: r })),
+				notExercised: traces
+					.filter((t) => t.cell !== "yes" && t.cell !== "no")
+					.map((t) => ({ server: t.server, cell: t.cell })),
+			};
+			const cell =
+				departs.length > 0
+					? "no"
+					: conforms.length > 0
+						? "yes"
+						: "inconclusive";
+			const entry = { probe: rule.probe, cell, raw };
+			return [rule.id, { ...entry, verdict: judgeRow(rule, entry, undefined) }];
+		}),
+	);
+}
+
+/**
+ * #6279 slice 3: one server's cells for the client's rules, read off its
+ * trace, for `clientRuleRows` to fold together. A rule with no probe is
+ * left out.
  *
  * @param {ReadonlyArray<{ id: string, probe: string }>} rules
+ * @param {Parameters<typeof serverRuleRows>[1]} input
  */
-export function clientRuleRows(rules) {
+export function clientRuleCells(rules, input) {
+	const ctx = probeContext(input);
 	return Object.fromEntries(
-		rules.map((rule) => [
-			rule.id,
-			{
-				probe: rule.probe,
-				cell: "pending",
-				raw: { reason: "decided by the client, the same on every server" },
-			},
-		]),
+		rules
+			.filter((rule) => rule.probe !== "pending" && PROBES[rule.probe])
+			.map((rule) => [rule.id, PROBES[rule.probe](input.rows ?? [], ctx)])
+			.map(([id, { cell, raw }]) => [id, { cell, raw }]),
 	);
 }
 
@@ -1875,6 +2651,29 @@ export function serverFlags(info, strategy) {
 }
 
 /**
+ * What every probe reads besides the rows: the probed document, the
+ * sequence's versions, the edit command's outcome, and since #6279 slice 3
+ * the documents of the watched-files step (`watchedUri`) and of the client's
+ * own sequence (`clientUri`).
+ */
+function probeContext(input) {
+	const { rows, uri, cleanVersion, cleanAgainVersion, resendVersion } = input;
+	const { burst, saveOrderVersion, editProbe, watchedUri, clientUri } = input;
+	return {
+		uri,
+		capabilities: rows ? classifyInitializeRaw(rows).capabilities : undefined,
+		cleanVersion,
+		cleanAgainVersion,
+		resendVersion,
+		burst,
+		saveOrderVersion,
+		editProbe,
+		watchedUri,
+		clientUri,
+	};
+}
+
+/**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
  * `pending`; a probed rule reads its probe's cell, or `unavailable` when the
  * server was not measured (`rows` undefined). `declared` is the server's
@@ -1892,20 +2691,8 @@ export function serverFlags(info, strategy) {
  *   deviationFor?: (ruleId: string) => unknown }} input
  */
 export function serverRuleRows(rules, input) {
-	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
-	const { deviationFor, resendVersion, editProbe } = input;
-	const { burst, saveOrderVersion } = input;
-	const init = rows ? classifyInitializeRaw(rows) : undefined;
-	const ctx = {
-		uri,
-		capabilities: init?.capabilities,
-		cleanVersion,
-		cleanAgainVersion,
-		resendVersion,
-		burst,
-		saveOrderVersion,
-		editProbe,
-	};
+	const { rows, interrupted, deviationFor } = input;
+	const ctx = probeContext(input);
 	const out = {};
 	for (const rule of rules) {
 		const declared = deviationFor?.(rule.id);
@@ -2188,8 +2975,33 @@ export const FLAG_RULES = [
 							: null,
 		},
 	},
-	{ flag: "skipUnopenedCreatedWatch", rules: ["WATCHED_FILES_NOTICE"] },
-	{ flag: "echoesOwnNotice", rules: ["WATCHED_FILES_NOTICE"] },
+	// #6279 slice 3: the watched-files step, each flag on its own field.
+	{
+		flag: "skipUnopenedCreatedWatch",
+		rules: ["WATCHED_FILES_NOTICE"],
+		measures:
+			"whether a document opened right after a Created event for it, sent while it was unopened, is answered (`createdOpen`); a silence counts once the probed document's open was answered within the same span",
+		subject: {
+			field: "createdOpen",
+			read: (raw) =>
+				raw.createdOpen === "answered"
+					? "yes"
+					: raw.createdOpen === "silent"
+						? "no"
+						: null,
+		},
+	},
+	{
+		flag: "echoesOwnNotice",
+		rules: ["WATCHED_FILES_NOTICE"],
+		measures:
+			"whether a Changed event for an open document whose bytes did not change brings a publish with another set (`echo`)",
+		subject: {
+			field: "echo",
+			read: (raw) =>
+				raw.echo === false ? "yes" : raw.echo === true ? "no" : null,
+		},
+	},
 	{
 		flag: "publishesOnClose",
 		rules: [],
@@ -2380,10 +3192,13 @@ const caveatLine = ({ flag, measures }) => `- ${flag} measures ${measures}.`;
 
 /** A Markdown summary: one line per server, one column per probed rule. */
 export function renderSummary(matrix) {
+	// The client's rules have no per-server cell (#6279 slice 3).
 	const probed = Object.entries(matrix.rules)
-		.filter(([, rule]) => rule.probe !== "pending")
+		.filter(([, rule]) => rule.probe !== "pending" && !rule.decidedBy)
 		.map(([id]) => id);
-	const pending = Object.keys(matrix.rules).length - probed.length;
+	const pending = Object.values(matrix.rules).filter(
+		(rule) => rule.probe === "pending",
+	).length;
 	const { measured, expected, fixtures, notReached = [] } = matrix.evaluated;
 	const reached = fixtures
 		? `; ${fixtures.reached} of ${fixtures.total} fixtures reached`
@@ -2418,9 +3233,23 @@ export function renderSummary(matrix) {
 	);
 	if (faults.length > 0)
 		lines.push("", `Client faults on server rows: ${faults.join(", ")}.`);
+	// #6279 slice 3: each probed client rule, judged on every server's trace.
+	const clientRows = Object.entries(matrix.client.rows);
+	const judgedCount = clientRows.filter(
+		([, row]) => row.cell !== "pending" && row.raw?.judged > 0,
+	).length;
+	const judged = clientRows
+		.filter(([, row]) => row.cell !== "pending")
+		.map(([rule, row]) => {
+			const departs = (row.raw?.departs ?? []).map((d) => d.server);
+			const on =
+				departs.length > 0 ? ` (departs on ${departs.join(", ")})` : "";
+			return `- ${rule}: ${row.cell}${on}.`;
+		});
 	lines.push(
 		"",
-		`Client row: ${Object.keys(matrix.client.rows).length} rule(s) decided by the client.`,
+		`Client row: ${clientRows.length} rule(s) decided by the client, ${judgedCount} judged on the servers' traces.`,
+		...(judged.length > 0 ? ["", ...judged] : []),
 		"",
 		"| flag | rule | carriers | conforms | contradicts | policy unmet | not declared | unjudged | not exercised |",
 		"| --- | --- | --- | --- | --- | --- | --- | --- | --- |",

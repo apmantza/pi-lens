@@ -1,5 +1,18 @@
 # HISTORY
 
+## 2026-12-17 — skipped touch skips the diagnostic wait (shape 98)
+
+Source: the read-only dogfood of the 4.6.3 candidate (#6294). After #6289,
+a header broken and then restored left its dependent reading the error past
+8 s on real clangd 22.1.1, which had published the dependent clean 59 ms
+after the restoring save. The skipped touch replayed the stored finding in
+10 ms and the cache kept it. #6289's state table and its verify drove change
+sequences only, never a change followed by a revert. The fix waits, after a
+landed save of another file, for the server's next answer. The case "reads
+the dependent's answer through a change, a restore and a second change of
+its dependency" in
+`tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts` is the guard.
+
 ## 2026-12-17 — a flag subject reads a cell that could not judge (shape 97)
 
 Source: three review rounds on one shape in PR #6288 (#6279 slice 2, the

@@ -308,8 +308,10 @@ describe("#3401 the workflow wiring", () => {
 		expect(seedIdx).toBeLessThan(indexOfRun("characterize-lsp.mjs"));
 		expect(seedIdx).toBeLessThan(indexOfRun("probe-clean-signal.mjs"));
 		const step = steps[seedIdx];
+		// The scope guard stays whole behind the failure-proof head (#6136): a
+		// branch dispatch must never swap a PR branch's own doc for the bot's.
 		expect(step.if).toBe(
-			"github.event_name == 'schedule' || github.ref == 'refs/heads/master'",
+			"${{ !cancelled() && steps.tool_tree.outcome == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}",
 		);
 		expect(step["continue-on-error"]).toBe(true);
 		// `continue-on-error` does not bound a hung fetch; only a step timeout does.

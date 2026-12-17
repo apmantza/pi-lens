@@ -4699,6 +4699,8 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 						checkedClean: false,
 					};
 				});
+				// The ticket the handler's mark is owned by (no advisoryScope).
+				const sessionOne = runtime.sessionScope.scopeId;
 				const handler = handleToolResult({
 					...toolResultDeps({ filePath, runtime, cacheManager }),
 					event: {
@@ -4714,7 +4716,7 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 				}
 				release.resolve();
 				await handler;
-				marked = runtime.fixedThisTurn.has(filePath);
+				marked = runtime.fixedThisTurn.has(filePath, sessionOne);
 			},
 		);
 		return marked;
@@ -4726,6 +4728,61 @@ describe("runtime-tool-result writers across a replacement (#3596)", () => {
 
 	it("an immediate autofix in its own session marks the file fixed (#3763)", async () => {
 		expect(await immediateAutofixMark(false)).toBe(true);
+	});
+
+	// #6226 review r1 F1: the handler fences the mark with the coordinator's
+	// scope, which is the primary's for a concurrent secondary too. Stamped
+	// with that fence, a secondary's mark was cleared by the primary's turn end
+	// and kept by its own. The owner is the scope the call's advisories go to.
+	it("a secondary's tool-result autofix mark belongs to the secondary's scope (#6226)", async () => {
+		const { runPipeline } = await import("../../clients/pipeline.js");
+		const secondary = beginScope({ role: "secondary" });
+		try {
+			await acrossReplacement(
+				"fixed-mark-owner",
+				async ({ filePath, runtime, cacheManager }) => {
+					vi.mocked(runPipeline).mockReset();
+					vi.mocked(runPipeline).mockImplementation(async (ctx, deps) => {
+						// What `runAutofix` does once its fixer returned (pipeline.ts).
+						if (ctx.autofixMode === "immediate")
+							deps.fixedThisTurn.add(filePath);
+						return {
+							output: "",
+							hasBlockers: false,
+							isError: false,
+							fileModified: false,
+							checkedClean: false,
+						};
+					});
+					await handleToolResult({
+						...toolResultDeps({ filePath, runtime, cacheManager }),
+						event: {
+							toolName: "write",
+							input: { path: filePath, content: "export const x = 2;\n" },
+							content: [{ type: "text", text: "ok" }],
+						},
+						advisoryScope: secondary.capture(),
+					});
+					const primaryOwner = runtime.sessionScope.scopeId;
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						true,
+					);
+					expect(runtime.fixedThisTurn.has(filePath, primaryOwner)).toBe(false);
+					// The primary's turn end clears its own marks only.
+					runtime.fixedThisTurn.clear(primaryOwner);
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						true,
+					);
+					runtime.fixedThisTurn.clear(secondary.scopeId);
+					expect(runtime.fixedThisTurn.has(filePath, secondary.scopeId)).toBe(
+						false,
+					);
+				},
+			);
+		} finally {
+			vi.mocked(runPipeline).mockReset();
+			retireScope(secondary, "shutdown");
+		}
 	});
 });
 
@@ -5998,7 +6055,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 			const runtime = new RuntimeCoordinator();
 			runtime.projectRoot = env.tmpDir;
 			runtime.recordMutationToolReceipt(filePath, "write");
-			runtime.fixedThisTurn.add(filePath);
+			runtime.fixedThisTurn.add(filePath, runtime.sessionScope.scopeId);
 			vi.mocked(runPipeline).mockImplementation(async (_ctx, deps) => {
 				expect(deps.fixedThisTurn.has(filePath)).toBe(false);
 				return {

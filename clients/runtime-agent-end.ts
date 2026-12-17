@@ -207,24 +207,47 @@ function retireChangedAuthorshipBeforeDrain(
 	);
 }
 
-export async function handleAgentEnd({
-	signal,
-	ctxCwd,
-	getFlag,
-	getFlagSource,
-	notify,
-	dbg,
-	runtime,
-	cacheManager,
-	getFormatService,
-	biomeClient,
-	ruffClient,
-	getAutofixClients,
-	currentSessionId,
-	sessionRole = "primary",
-	advisoryScope,
-	staleAfterMs = DEFERRED_FORMAT_STALE_AFTER_MS,
-}: AgentEndDeps): Promise<AgentEndFormatSummary | undefined> {
+/**
+ * The agent_end hook: the run's deferred-mutation drain, then the run-end
+ * drop of this session's fixed-this-turn marks.
+ *
+ * #6226 r2: the drain runs after the run's last turn_end, so no turn end
+ * clears the marks its autofix makes. They drop here, when the run ends, on
+ * every exit of the drain, a throw included.
+ */
+export function handleAgentEnd(
+	deps: AgentEndDeps,
+): Promise<AgentEndFormatSummary | undefined> {
+	const markOwner = (
+		deps.advisoryScope ?? deps.runtime.captureSessionGeneration()
+	).scopeId;
+	return drainAgentEnd(deps, markOwner).finally(() =>
+		deps.runtime.fixedThisTurn.clear(markOwner),
+	);
+}
+
+async function drainAgentEnd(
+	{
+		signal,
+		ctxCwd,
+		getFlag,
+		getFlagSource,
+		notify,
+		dbg,
+		runtime,
+		cacheManager,
+		getFormatService,
+		biomeClient,
+		ruffClient,
+		getAutofixClients,
+		currentSessionId,
+		sessionRole = "primary",
+		advisoryScope,
+		staleAfterMs = DEFERRED_FORMAT_STALE_AFTER_MS,
+	}: AgentEndDeps,
+	/** The scope ticket that owns this drain's fixed marks (`handleAgentEnd`). */
+	markOwner: number,
+): Promise<AgentEndFormatSummary | undefined> {
 	// Backstop for read captures (#4185 R2-3, round 4). A call's capture is
 	// released when the call ends (`handleToolExecutionEnd`); only a run that
 	// dies between a read's tool_call and its tool_execution_end (a throw in
@@ -525,9 +548,12 @@ export async function handleAgentEnd({
 	const lateFormatCompletions: Promise<void>[] = [];
 	// #3576: runAutofix marks a file fixed after its fixer awaits; a replaced
 	// session's mark would skip the next session's own autofix of that file.
+	// #6226: the mark's owner is the draining session's own scope (the one its
+	// advisory goes to); `session` is the coordinator's and stays the fence.
 	const fixedThisTurn = sessionFencedFixedThisTurn(
 		runtime.fixedThisTurn,
 		session,
+		markOwner,
 	);
 	// #3528 r2: every claimed file a replaced session's drain does not start is
 	// named once, not only the first one each loop meets.

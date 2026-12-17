@@ -57,7 +57,23 @@ export interface WireRow {
 		applyEdit: boolean;
 		documentChanges: boolean;
 		workDoneProgress?: boolean;
+		/** #6279 slice 3: `general.positionEncodings`, null when absent. */
+		positionEncodings?: string[] | null;
+		/** #6279 slice 3: `textDocument.diagnostic.relatedDocumentSupport`. */
+		relatedDocuments?: boolean;
+		/** #6279 slice 3: `workspace.diagnostics.refreshSupport`. */
+		refreshSupport?: boolean;
 	};
+	/** #6279 slice 3: on a `$/cancelRequest`, the id it cancels. */
+	cancels?: number | string;
+	/** #6279 slice 3: on a pull, whether it carried a previous result id. */
+	previousResultId?: boolean;
+	/** #6279 slice 3: a watched-files notification's events. */
+	watched?: Array<{ uri?: string; type?: number }>;
+	/** #6279 slice 3: a ServerCancelled error's `retriggerRequest`. */
+	retrigger?: boolean | null;
+	/** #6279 slice 3: a pull's report. */
+	report?: { kind: "full" | "unchanged"; resultId: boolean; related: number };
 	/** #6279 slice 2: a didChange whose content change carries a range. */
 	ranged?: boolean;
 	/** #6279 slice 2: on a didSave, whether it carried the text. */
@@ -92,6 +108,10 @@ export interface ProbeContext {
 	burst?: { older: number; newer: number };
 	saveOrderVersion?: number;
 	editProbe?: EditProbeOutcome | undefined;
+	/** #6279 slice 3: the watched-files step's document. */
+	watchedUri?: string;
+	/** #6279 slice 3: the document the client itself opened. */
+	clientUri?: string;
 }
 
 export function relativizeUri(
@@ -193,6 +213,40 @@ export function classifyWorkDoneProgress(
 	rows: WireRow[],
 	ctx: ProbeContext,
 ): CellResult;
+// #6279 slice 3.
+export function classifyWatchedFilesNotice(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyInitializedOnce(rows: WireRow[]): CellResult;
+export function classifyShutdownThenExit(rows: WireRow[]): CellResult;
+export function classifyOpenCloseBalanced(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyCloseAfterOpen(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyChangeVersionIncreases(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyCancelRequest(rows: WireRow[]): CellResult;
+export function classifyPullUnchanged(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyPullRelatedDocuments(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyDiagnosticRefresh(rows: WireRow[]): CellResult;
+export function classifyServerCancelledRetrigger(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyPositionEncoding(rows: WireRow[]): CellResult;
 
 export type Agreement =
 	| "conforms"
@@ -212,6 +266,8 @@ export const DECLARED: Record<
 	{
 		path?: string;
 		read?: (capabilities: Record<string, unknown>) => unknown;
+		/** #6279 slice 3: a declaration read off the probe's record. */
+		readRaw?: (raw: Record<string, unknown>) => unknown;
 		promises?: (value: unknown) => boolean;
 		observe?: (raw: Record<string, unknown>) => unknown;
 		/** "client": the cell judges the client's act, never the server's. */
@@ -226,8 +282,21 @@ export function judgeRow(
 	capabilities: Record<string, unknown> | undefined,
 ): Verdict;
 export function clientRuleRows(
-	rules: ReadonlyArray<{ id: string; probe: string }>,
+	rules: ReadonlyArray<{ id: string; probe: string; kind?: string }>,
+	servers?: Record<
+		string,
+		{
+			clientCells?: Record<
+				string,
+				{ cell: Cell; raw?: Record<string, unknown> }
+			>;
+		}
+	>,
 ): Record<string, RuleRow>;
+export function clientRuleCells(
+	rules: ReadonlyArray<{ id: string; probe: string }>,
+	input: Parameters<typeof serverRuleRows>[1],
+): Record<string, { cell: Cell; raw?: Record<string, unknown> }>;
 
 export function splitRules<R extends { decidedBy?: string }>(
 	rules: ReadonlyArray<R>,
@@ -324,6 +393,7 @@ export function flagEvidence(
 export function artifactRows(
 	rows: WireRow[],
 	uri: string | undefined,
+	also?: Array<string | undefined>,
 ): { rows: WireRow[]; omitted: number };
 
 export const PROBES: Record<
@@ -358,6 +428,8 @@ export function serverRuleRows(
 		saveOrderVersion?: number;
 		interrupted?: "timeout" | "crash";
 		editProbe?: EditProbeOutcome | undefined;
+		watchedUri?: string;
+		clientUri?: string;
 		deviationFor?: (ruleId: string) => unknown;
 	},
 ): Record<string, RuleRow>;
@@ -369,6 +441,8 @@ export interface MatrixServer {
 	flags?: string[];
 	/** #6279 slice 2: each carried flag's value. */
 	flagValues?: Record<string, unknown>;
+	/** #6279 slice 3: this server's cells for the client's rules. */
+	clientCells?: Record<string, { cell: Cell; raw?: Record<string, unknown> }>;
 	[key: string]: unknown;
 }
 

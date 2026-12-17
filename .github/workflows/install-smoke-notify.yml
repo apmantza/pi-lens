@@ -1,11 +1,23 @@
 name: scheduled run notify
 
 # Reports the SCHEDULED runs of install-smoke.yml and grammar-health.yml
-# (#6238), the two scheduled workflows with a macOS matrix leg. Before this
-# file a nightly run with a failed or cancelled job notified nobody: 7 of the
-# 14 install-smoke runs between 2026-11-30 and 2026-12-15 were red, every one
-# of them only because a macOS leg was `cancelled` with no step run, and
-# strict-install.yml's tracker (scripts/notify-install-smoke-drift.mjs,
+# (#6238), the two scheduled workflows with a macOS matrix leg, and since #6293
+# of every other scheduled workflow that files no tracker of its own: CodeQL,
+# lifecycle-smoke, osv-scan, parser-smoke and sonar-coverage. The census is
+# tests/config/scheduled-workflow-follow-up.test.ts: a workflow with a
+# `schedule:` trigger is listed below or named, with its reason, in that
+# test's exemption table, and a new one reds until it is. A workflow that
+# already files its own tracker (tool-smoke, tool-smoke-windows,
+# unit-windows-nightly, tla-nightly, shuffle-census-nightly, compat-smoke,
+# strict-install) stays off this list, or a red night would file two issues.
+# Every tracker is filed `area:tests,priority:p2` and found by `area:tests`
+# alone (scripts/lib/install-smoke-drift.mjs), so a later re-prioritisation
+# never hides it from the next run.
+#
+# Before this file a nightly run with a failed or cancelled job notified
+# nobody: 7 of the 14 install-smoke runs between 2026-11-30 and 2026-12-15 were
+# red, every one of them only because a macOS leg was `cancelled` with no step
+# run, and strict-install.yml's tracker (scripts/notify-install-smoke-drift.mjs,
 # step-outcome mode) reads one job of another workflow.
 #
 # Cause of those cancels, read from the jobs of runs 46479992542, 47351275909,
@@ -31,7 +43,14 @@ name: scheduled run notify
 # ci-infra-kill-rerun.yml.
 on:
   workflow_run:
-    workflows: [install-smoke, "Grammar health (nightly)"]
+    workflows:
+      - install-smoke
+      - "Grammar health (nightly)"
+      - CodeQL
+      - "Lifecycle smoke (nightly)"
+      - OSV scan
+      - "Parser smoke (real binaries, tier 1)"
+      - "SonarCloud coverage scan (nightly, advisory)"
     types: [completed]
 
 # One notifier per triggering workflow AND run, so an attempt-1 clean-up cannot
