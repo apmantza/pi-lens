@@ -751,9 +751,15 @@ function replyOrder(rows, w, uri) {
  * answered, and none is stale. `inconclusive`: no burst (no clean text), no
  * answer, or no seed start to tell the texts apart by.
  *
- * `fence` holds what `diagnosticsFence` reads on a server that stamps no
- * version: the stale count and the order of the documentSymbol reply the
- * driver asked for after the newer send.
+ * A server that stamps no version cannot stamp the older content as the
+ * newer version, and its answer to the older change lands in the newer
+ * window in order (docker, toml, zig, fish, prisma and tinymist in tool-smoke
+ * run 49940379817). Its cell reads the settled publish alone: `no` only when
+ * the window ends on the older findings.
+ *
+ * `fence` holds what `diagnosticsFence` reads on such a server: every stale
+ * publish in the window, the ones the fence drops, and the order of the
+ * documentSymbol reply the driver asked for after the newer send.
  */
 export function classifyStaleAfterBurst(
 	rows,
@@ -787,15 +793,20 @@ export function classifyStaleAfterBurst(
 	);
 	const stamped = publishes.some((p) => p.version !== null);
 	const answers = answersTo(newer, publishes);
-	const stale = answers.filter(
-		(p) => p.count > 0 && starts(p).every((s) => seedStarts.has(s)),
-	).length;
+	const isStale = (p) =>
+		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
+	const inWindow = answers.filter(isStale).length;
+	const stale = stamped
+		? inWindow
+		: answers.length > 0 && isStale(answers.at(-1))
+			? 1
+			: 0;
 	const raw = {
 		stamped,
 		answers: answers.length,
 		stale,
 		clean: clean?.count ?? null,
-		fence: { stale, replyOrder: replyOrder(rows, newer, uri) },
+		fence: { stale: inWindow, replyOrder: replyOrder(rows, newer, uri) },
 	};
 	if (!clean || seedStarts.size === 0)
 		return {
@@ -1360,7 +1371,7 @@ export const DECLARED = {
 	STALE_AFTER_BURST: {
 		...TAKES_CHANGES,
 		measures:
-			"whether a publish read as the second of two changes sent in one tick carries the first one's findings",
+			"whether a publish stamped as the second of two changes sent in one tick carries the first one's findings; on a server that stamps none, whether the window settles on them",
 		observe: (raw) => ({
 			stamped: raw.stamped ?? null,
 			stale: raw.stale ?? null,

@@ -42,6 +42,9 @@
  *     except lua's one scratch-directory glob, rewritten to `/workspace`.
  *     `typos-lsp-0.1.59-6279s2-unconfirmed.jsonl` is a run before the driver
  *     sent the confirm change after the save.
+ *     `dockerfile-ci-49940379817.jsonl` and `expert-ci-49940379817.jsonl`
+ *     are the `docker` and `expert` logs of run 49940379817 (this slice's
+ *     sequence on CI), byte for byte.
  *     `fsautocomplete-ci-49848293687.jsonl` is the fsharp log of the CI
  *     artifact of run 49848293687, byte for byte (no dotnet on the host).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
@@ -1994,6 +1997,51 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		expect(fence.notExercised).toEqual(
 			expect.arrayContaining(["cpp", "lua", "rust"]),
 		);
+	});
+
+	it("reads docker's in-order answer to the older change as fence work, not a stale stamp (run 49940379817)", () => {
+		// Recurrence: the first CI night read six servers that stamp no
+		// version as departing. docker answers v6 (seed) with [5,5], then v7
+		// (clean) with [], both in v7's window: the rule's "stamped as the
+		// newer version" cannot happen, and the window settles clean.
+		const rows = wire("dockerfile-ci-49940379817");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		expect(row.STALE_AFTER_BURST).toMatchObject({
+			cell: "yes",
+			raw: {
+				stamped: false,
+				answers: 2,
+				stale: 0,
+				fence: { stale: 1, replyOrder: "publish-first" },
+			},
+		});
+		// The fence still reads the older answer the client would drop.
+		const fence = flagEvidence(
+			{ docker: { status: "measured", rows: row } },
+			matrixRules,
+		).find((e) => e.flag === "diagnosticsFence")?.rules.STALE_AFTER_BURST;
+		if (fence === undefined || fence === "pending") throw new Error("probed");
+		expect(fence.contradicts.map((e) => e.server)).toEqual(["docker"]);
+	});
+
+	it("reads expert's change-and-save answer, another set than its bare save got for the same text (run 49940379817)", () => {
+		// expert answers only on save: the bare save of seed+comment got
+		// [3,4]; the ranged change to the same text with a save in one tick
+		// got [3,4],[3,4].
+		const rows = wire("expert-ci-49940379817");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		expect(row.SAVE_AFTER_CHANGE_ORDER).toMatchObject({
+			cell: "no",
+			raw: { expected: 1, settled: 2, sameSet: false },
+		});
 	});
 
 	it("reads a save rescan as a publish the save added, and a change answered only on save as departing", () => {
