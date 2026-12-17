@@ -2105,6 +2105,12 @@
       "execFile:getconf via tests/tools/lsp-diagnostics-created-outside-4346.test.ts:242"
     ]
   },
+  "tools/lsp-diagnostics-dependent-refresh-4535.test.ts": {
+    "reason": "#4535: drives the production lsp_diagnostics handler, LSPService and client over a real stdio fake-server child (`node`) in its FAKE_LSP_DEPENDENTS_ON_SAVE profile. The defects are wire orderings (a heal's didSave, an identical re-send the server answers with silence), which a mocked client cannot show; same shape as the #4532 gap-13 file.",
+    "routes": [
+      "spawn:node via tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts:43"
+    ]
+  },
   "tools/lsp-diagnostics-drift-sweep-4532.test.ts": {
     "reason": "starts real `node` child process(es) (spawn), called from the file itself (tests/tools/lsp-diagnostics-drift-sweep-4532.test.ts:78), directly or through the code it drives. Queued by the #5100 population run over the five CI shards, not yet judged: decide per file whether a mock serves, or promote it to the census (flake-shape header, baseline row, lane).",
     "routes": [

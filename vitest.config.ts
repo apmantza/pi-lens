@@ -465,6 +465,10 @@ const lspSpawnHeavyInclude = [
 	// edit applier over a real stdio fake-server child (a project custom
 	// server); waits on a real handshake and diagnostics rounds like #4320's.
 	"tests/tools/lsp-diagnostics-created-outside-4346.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child in its dependents-on-save profile; waits on a real
+	// handshake and a push round per call, like #4532's unheld-import file.
+	"tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics and lsp_navigation handlers and
 	// LSPService over a real stdio fake-server child (a project custom server);
 	// waits on a real handshake and pull rounds like #4320's.

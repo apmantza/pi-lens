@@ -677,6 +677,28 @@ function walkAmbient(dir) {
 	}
 }
 
+/** Each named import in `text`, with the files its source can resolve to. */
+function importsOf(text, dir) {
+	return [
+		...text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g),
+	].map((match) => {
+		const spec = match[2];
+		const candidates = spec.startsWith(".")
+			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
+			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
+		return { match, candidates };
+	});
+}
+
+/** Whether the open document `uri` imports the file `savedUri` names. */
+function importsFile(uri, savedUri) {
+	const saved = fileURLToPath(savedUri);
+	const text = openDocuments.get(uri) ?? "";
+	return importsOf(text, path.dirname(fileURLToPath(uri))).some(
+		({ candidates }) => candidates.includes(saved),
+	);
+}
+
 function checkerDiagnostics(uri) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
@@ -687,13 +709,8 @@ function checkerDiagnostics(uri) {
 	};
 	const report = (code, message) =>
 		diagnostics.push({ severity: 1, source: "fake-checker", code, message, range });
-	for (const match of text.matchAll(
-		/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g,
-	)) {
+	for (const { match, candidates } of importsOf(text, dir)) {
 		const spec = match[2];
-		const candidates = spec.startsWith(".")
-			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
-			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
 		const view = candidates
 			.map((candidate) => viewOf(candidate))
 			.find((candidate) => candidate !== undefined);
@@ -738,14 +755,47 @@ function checkerDiagnostics(uri) {
 // debounced timer, measured +360..400 ms). A watched-files event names no open
 // document, so it defers them all. A drain reply can then come before the
 // dependents' answers.
-function checkEveryOpenDocument(changedUri) {
+//
+// #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
+// (raw-server controls in #4535): a didOpen or didChange re-checks only that
+// document, a didSave re-checks the open documents that import the saved
+// file (its dependents; #6289 r2 narrowed it from every open document), a
+// watched-files event only drops the closed view it names (no re-check: the
+// next re-send of a dependent reads the new bytes), and a document is
+// published only when its answer differs from the last one published for it,
+// so an identical re-send after the answer already went out is silent.
+// Pyrefly 1.3.2 also re-checks dependents on the watched-files event.
+const DEPENDENTS_ON_SAVE = process.env.FAKE_LSP_DEPENDENTS_ON_SAVE === "1";
+const lastPublished = new Map();
+function checkEveryOpenDocument(changedUri, saved = false) {
 	if (process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER !== "1") return;
-	const publish = (uri) =>
+	const publish = (uri) => {
+		const diagnostics = checkerDiagnostics(uri);
+		if (DEPENDENTS_ON_SAVE) {
+			const answer = JSON.stringify(diagnostics);
+			if (lastPublished.get(uri) === answer) return;
+			lastPublished.set(uri, answer);
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri, diagnostics: checkerDiagnostics(uri) },
+			params: { uri, diagnostics },
 		});
+	};
+	if (DEPENDENTS_ON_SAVE) {
+		if (changedUri !== undefined && !saved) {
+			if (openDocuments.has(changedUri)) publish(changedUri);
+			return;
+		}
+		// A save re-checks the saved file's dependents only, as clangd does.
+		for (const uri of openDocuments.keys())
+			if (
+				uri !== changedUri &&
+				(changedUri === undefined || importsFile(uri, changedUri))
+			)
+				publish(uri);
+		return;
+	}
 	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
 	if (!(Number.isFinite(deferMs) && deferMs > 0)) {
 		for (const uri of openDocuments.keys()) publish(uri);
@@ -2138,6 +2188,8 @@ function handle(raw) {
 	// capability gate is proved over the wire and not only in the negotiation
 	// unit. Off by default.
 	if (data.method === "textDocument/didSave") {
+		if (CLOSED_FILE_CACHE && DEPENDENTS_ON_SAVE)
+			checkEveryOpenDocument(data.params?.textDocument?.uri, true);
 		// #3405: a save-triggered server's WHOLE diagnose pass runs here and
 		// nowhere else (Expert recompiles the Mix project on didSave and on
 		// nothing else). `FAKE_LSP_PUBLISH_ON_SAVE=1` reproduces that shape: the
@@ -2210,7 +2262,7 @@ function handle(raw) {
 				if (change.type === 3) ambientFiles.delete(changed);
 				else ambientFiles.add(changed);
 			}
-			checkEveryOpenDocument();
+			if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])
