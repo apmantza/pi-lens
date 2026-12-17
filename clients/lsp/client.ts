@@ -8116,7 +8116,12 @@ export async function createLSPClient(options: {
 		// #5131 round 2: the echo hold reads a config-declared server, or a
 		// built-in row that declares `echoesOwnNotice`.
 		holdsOwnNoticeEcho: custom === true || echoesOwnNotice === true,
-		answerRules: answerRulesFor(serverId, launchVariant, options.deviations),
+		answerRules: answerRulesFor(
+			serverId,
+			launchVariant,
+			options.deviations,
+			role,
+		),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		rulesGeneration: 0,

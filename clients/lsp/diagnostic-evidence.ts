@@ -1484,8 +1484,9 @@ export interface AnswerRules {
 	readonly emptyUntilAnalyzed: boolean;
 	/** PUBLISH_VERSION: how long an owed send may go unanswered before the
 	 *  next send presumes it will not be answered on its own (coalesced into
-	 *  a later publication, skipped as unchanged, or lost). Absent: the
-	 *  late-auxiliary re-arm TTL (`readLateAuxRearmTtlMs`). */
+	 *  a later publication, skipped as unchanged, or lost). Absent (an
+	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
+	 *  (`readLateAuxRearmTtlMs`). */
 	readonly owedLapsesAfterMs?: number | undefined;
 }
 

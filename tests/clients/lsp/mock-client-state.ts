@@ -142,6 +142,7 @@ export function createMockState(
 			state.serverId,
 			state.launchVariant,
 			getServerById(state.serverId)?.deviations,
+			state.serverRole,
 		);
 	}
 	// #271: mirror production — the queue flushes a batched didChangeWatchedFiles

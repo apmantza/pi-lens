@@ -1647,6 +1647,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				serverId = "fake-versionless",
 				budgetMs = 1500,
 				versionless = true,
+				role = undefined as "auxiliary" | undefined,
 			} = {},
 		) {
 			const file = path.join(tmp, KEY_FILE);
@@ -1661,6 +1662,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				serverId,
 				process: proc,
 				root: tmp,
+				...(role && { role }),
 			});
 			try {
 				const opened = client.diagnosticsVersion;
@@ -1762,6 +1764,59 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				pathVersion: true,
 				bound: false,
 			});
+		}, 15_000);
+
+		// #6041: an auxiliary's late answer may come long after the wait for
+		// it ended (the late-aux TTL, minutes), so its owed send does not lapse
+		// at the wait budget: the same sequence keeps the unanswered send owed,
+		// and the touch's empty answer stays unattributed. The lapse's measured
+		// reasons (typescript-language-server, yaml-language-server) are
+		// primaries.
+		it("keeps an auxiliary's unanswered send owed past the wait budget", async () => {
+			expect(
+				await touch(
+					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
+					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+					{ serverId: "fake-aux", role: "auxiliary" },
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 F3: a finding stamped with a version older than the latest send
+		// is not that send's answer. A preserveDiagnostics resync keeps the
+		// store, and a wait with no baseline (the warm-up and debounced push-only
+		// waits in index.ts) then sees the older finding.
+		it("does not take a preserved older-version finding as the latest send's answer", async () => {
+			const file = path.join(tmp, KEY_FILE);
+			const proc = await spawnFixture({
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
+					edits: [[[20, "finding"]], []],
+				}),
+			});
+			const client = await createLSPClient({
+				serverId: "fake-versioned",
+				process: proc,
+				root: tmp,
+			});
+			try {
+				const opened = client.diagnosticsVersion;
+				await client.notify.open(file, "bad\n", "fake");
+				expect(
+					await client.waitForDiagnostics(file, 5_000, { minVersion: opened }),
+				).toBe("answered");
+				await client.notify.open(file, "bad v2\n", "fake", true);
+				expect(await client.waitForDiagnostics(file, 800)).toBe(
+					"deadline-expired",
+				);
+			} finally {
+				await client.shutdown();
+			}
 		}, 15_000);
 
 		// Measured: yaml-language-server 2.0.0 and intelephense publish once
