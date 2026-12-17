@@ -1,0 +1,3 @@
+export function a8(state: LSPClientState, p: string): number {
+	return (state.documentVersions.get(p) ?? 0) + (state?.evidence.diagnosticsVersion ?? 0);
+}

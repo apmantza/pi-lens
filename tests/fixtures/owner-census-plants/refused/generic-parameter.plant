@@ -1,0 +1,6 @@
+function q6g<T>(x: T): string {
+	return JSON.stringify(x);
+}
+export function q6(state: LSPClientState): string {
+	return q6g(state);
+}

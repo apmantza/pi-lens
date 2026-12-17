@@ -1,0 +1,4 @@
+export function q20(state: LSPClientState): string {
+	const view = state as unknown as { valueOf(_: TemplateStringsArray): object };
+	return JSON.stringify(view.valueOf``);
+}

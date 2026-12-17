@@ -1,0 +1,2 @@
+import { stripDiagnosticNoiseLines } from "./client.js";
+export const m14 = stripDiagnosticNoiseLines;

@@ -1,0 +1,4 @@
+export function m1(state: LSPClientState): boolean {
+	const { serverId } = state;
+	return serverId === "x";
+}

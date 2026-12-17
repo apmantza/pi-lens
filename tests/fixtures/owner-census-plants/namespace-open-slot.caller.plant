@@ -1,0 +1,5 @@
+import { Q44 } from "./.owner-plant-refused.js";
+export function q44caller(state: LSPClientState): boolean {
+	Q44.box.v = state;
+	return Q44.read();
+}

@@ -1,0 +1,8 @@
+function q37g(s: LSPClientState): string {
+	return s.root;
+}
+export function q37(state: LSPClientState): boolean {
+	// @ts-expect-error a planted rebinding of an owner function
+	q37g = JSON.stringify;
+	return /o/.test(q37g(state));
+}

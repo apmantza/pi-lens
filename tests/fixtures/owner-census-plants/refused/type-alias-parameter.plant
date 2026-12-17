@@ -1,0 +1,4 @@
+type Ctx = LSPClientState;
+export function p8(s: Ctx): boolean {
+	return /opengrep/.test(JSON.stringify(s));
+}

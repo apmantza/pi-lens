@@ -1,0 +1,7 @@
+function q7g(s: LSPClientState): string;
+function q7g(s: unknown): string {
+	return JSON.stringify(s);
+}
+export function q7(state: LSPClientState): string {
+	return q7g(state);
+}

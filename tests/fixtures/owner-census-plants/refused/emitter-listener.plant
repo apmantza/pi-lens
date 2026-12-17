@@ -1,0 +1,5 @@
+export function q22(state: LSPClientState): void {
+	state.diagnosticEmitter.on("diagnostics", (sent: unknown) => {
+		if (/opengrep/.test(JSON.stringify(sent))) state.heldEmptyPublishes = 0;
+	});
+}

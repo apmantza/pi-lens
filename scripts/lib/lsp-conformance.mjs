@@ -40,9 +40,11 @@ export const CELLS = [
  * never compared cell by cell with a schema-6 one. 7 (#6279 slice 2) adds the
  * save, the burst and the save-order sends and their seven probes. 8 (#6279
  * slice 3) adds the cancel, pull, watched-files and client steps, the
- * graceful shutdown, and the client row's cells.
+ * graceful shutdown, and the client row's cells. 9 (#6279 slice 4) is the
+ * twelve slice-4 classifiers, the fresh-document control and its watched-span
+ * evidence, so a slice-3 night is never compared cell by cell with one.
  */
-export const MATRIX_SCHEMA = 8;
+export const MATRIX_SCHEMA = 9;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -165,6 +167,30 @@ export function relativizeUri(uri, workspaceUri) {
 }
 
 /**
+ * A watcher's absolute string glob, rewritten to the artifact's workspace
+ * namespace (`/workspace/...`) when it names the workspace, and a placeholder
+ * outside it so no host path reaches the artifact (#6279 C2.1, C9.1).
+ */
+function relativizeWatcherGlob(pattern, workspaceUri) {
+	if (typeof pattern !== "string" || !pattern.startsWith("/")) return pattern;
+	const root = String(workspaceUri)
+		.replace(/^file:\/\//, "")
+		.replace(/\/+$/, "");
+	if (pattern === root || pattern.startsWith(`${root}/`))
+		return `/workspace${pattern.slice(root.length)}`;
+	return "/outside-workspace";
+}
+
+/** A watcher basis URI within the workspace, or the redacted placeholder (#6279 C9.1). */
+function relativizeWatcherBase(uri, workspaceUri) {
+	if (typeof uri !== "string") return uri;
+	const rel = relativizeUri(uri, workspaceUri);
+	return rel === "file:///workspace" || rel.startsWith("file:///workspace/")
+		? rel
+		: "file:///outside-workspace";
+}
+
+/**
  * One wire row from one vscode-jsonrpc JSON trace record
  * (`{ type: "send-request" | "receive-notification" | ..., message, timestamp }`).
  *
@@ -193,13 +219,38 @@ export function wireRow(record, { t0, workspaceUri }) {
 			.map((d) => [d?.range?.start?.line, d?.range?.start?.character]);
 	}
 	// Dynamic registration (`client/registerCapability`) is how pyright
-	// announces pull diagnostics, so the methods it names are kept.
+	// announces pull diagnostics and how servers register file watchers, so the
+	// methods — and for watched files, their watcher globs and kinds (#6279
+	// CR-2) — are kept.
 	const registrations = params.registrations ?? params.unregisterations;
 	if (Array.isArray(registrations))
-		row.registrations = registrations.map((r) => ({
-			id: r?.id,
-			method: r?.method,
-		}));
+		row.registrations = registrations.map((r) => {
+			const entry = { id: r?.id, method: r?.method };
+			if (
+				r?.method === WATCHED &&
+				Array.isArray(r?.registerOptions?.watchers)
+			) {
+				entry.watchers = r.registerOptions.watchers.map((w) => {
+					const gp = w?.globPattern;
+					let globPattern;
+					if (typeof gp === "string")
+						globPattern = relativizeWatcherGlob(gp, workspaceUri);
+					else if (gp && typeof gp === "object") {
+						const base =
+							typeof gp.baseUri === "string" ? gp.baseUri : gp.baseUri?.uri;
+						globPattern = {
+							baseUri: relativizeWatcherBase(base, workspaceUri),
+							pattern: typeof gp.pattern === "string" ? gp.pattern : "",
+						};
+					}
+					return {
+						...(globPattern !== undefined ? { globPattern } : {}),
+						...(typeof w?.kind === "number" ? { kind: w.kind } : {}),
+					};
+				});
+			}
+			return entry;
+		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
@@ -237,6 +288,9 @@ export function wireRow(record, { t0, workspaceUri }) {
 				params.capabilities?.textDocument?.diagnostic
 					?.relatedDocumentSupport === true,
 			refreshSupport: workspace?.diagnostics?.refreshSupport === true,
+			// #6279 slice 4: experimental.serverStatusNotification (SERVER_STATUS_READY).
+			serverStatusNotification:
+				params.capabilities?.experimental?.serverStatusNotification === true,
 		};
 	}
 	// #6279 slice 3: the request a `$/cancelRequest` names (CANCEL_REQUEST),
@@ -261,7 +315,29 @@ export function wireRow(record, { t0, workspaceUri }) {
 				: null;
 	if (message.method === "workspace/applyEdit")
 		row.edit = editShape(params.edit);
+	// #6279 slice 4: workspace, registration and server-status wire fields.
+	if (message.method === "experimental/serverStatus")
+		row.serverStatus = {
+			health: typeof params.health === "string" ? params.health : null,
+			quiescent: params.quiescent === true,
+		};
+	if (message.method === "workspace/configuration")
+		row.configItems = Array.isArray(params.items) ? params.items.length : null;
+	if (message.method === "window/showMessage")
+		row.showMessage = {
+			type: typeof params.type === "number" ? params.type : null,
+			hasMessage: typeof params.message === "string",
+		};
 	const result = message.result;
+	if (direction === "send" && kind === "response") {
+		if (Array.isArray(result)) row.resultLength = result.length;
+		else if (result === null) row.resultNull = true;
+		else if (
+			result !== undefined &&
+			!(typeof result === "object" && "applied" in result)
+		)
+			row.resultType = typeof result;
+	}
 	if (
 		direction === "send" &&
 		kind === "response" &&
@@ -345,13 +421,14 @@ function initializeReply(rows) {
 
 /**
  * Whether the server announced pull diagnostics (3.17): a static
- * `diagnosticProvider`, or a `textDocument/diagnostic` registration that was
- * not unregistered.
+ * `diagnosticProvider`, or a `textDocument/diagnostic` registration in force
+ * at row `until` (#6279 CR-3: a post-close unregistration does not rewrite
+ * the mode in force during an earlier interval).
  */
-function isPullServer(capabilities, rows) {
+function isPullServer(capabilities, rows, until = rows.length) {
 	if (capabilities?.diagnosticProvider) return true;
 	const live = new Set();
-	for (const row of rows) {
+	for (const row of rows.slice(0, until)) {
 		if (row.dir !== "recv" || !row.registrations) continue;
 		for (const { id, method } of row.registrations) {
 			if (method !== "textDocument/diagnostic") continue;
@@ -453,8 +530,18 @@ export function sendWindows(rows, uri) {
 	return windows;
 }
 
-/** A publish's diagnostic set, as far as a row keeps it: count and starts. */
-const setKey = (p) => `${p.count}:${JSON.stringify(p.ranges ?? [])}`;
+/**
+ * A publish's diagnostic set, as far as a row keeps it: count and sorted
+ * starts (#6279 CR-4: order-independent, so reordered diagnostics do not
+ * read as a different set).
+ */
+const setKey = (p) => {
+	const ranges = [...(p.ranges ?? [])].sort(
+		(a, b) =>
+			(a?.[0] ?? -1) - (b?.[0] ?? -1) || (a?.[1] ?? -1) - (b?.[1] ?? -1),
+	);
+	return `${p.count}:${JSON.stringify(ranges)}`;
+};
 
 /**
  * The publishes that answer the send which opened window `w`, out of every
@@ -1544,19 +1631,24 @@ export function classifyShutdownThenExit(rows) {
 	const exits = [...rows.entries()]
 		.filter(([i, r]) => i > at && clientSend(r) && r.method === "exit")
 		.map(([i]) => i);
-	if (exits.length === 0)
-		return { cell: "inconclusive", raw: { reason: "no exit in the log" } };
 	const reply = rows.indexOf(responseTo(rows, rows[at].id, at));
 	const sendsAfter = rows
 		.filter((r, i) => i > at && clientSend(r) && r.method !== "exit")
 		.map((r) => r.method);
 	const raw = {
 		answered: reply >= 0,
-		exitAfterAnswer: reply >= 0 && reply < exits[0],
+		exitAfterAnswer: exits.length > 0 && reply >= 0 && reply < exits[0],
 		exits: exits.length,
 		sendsAfter,
 	};
-	if (exits.length !== 1 || sendsAfter.length > 0) return { cell: "no", raw };
+	// #6279 CR-1: a post-shutdown send violates 3.18 even when `exit` is absent.
+	if (sendsAfter.length > 0) return { cell: "no", raw };
+	if (exits.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no exit in the log" },
+		};
+	if (exits.length !== 1) return { cell: "no", raw };
 	if (reply < 0)
 		return {
 			cell: "inconclusive",
@@ -1888,21 +1980,229 @@ export function classifyPositionEncoding(rows) {
 }
 
 /**
+ * #6279 C1.1: a watcher glob is server-supplied and synchronous, so bound its
+ * length and wildcard count before compiling; a refused pattern returns null
+ * and the caller reads the declaration as unproven.
+ */
+const MAX_GLOB_LENGTH = 128;
+const MAX_GLOB_WILDCARDS = 8;
+
+function globComplexityOk(pattern) {
+	if (typeof pattern !== "string" || pattern.length > MAX_GLOB_LENGTH)
+		return false;
+	let wildcards = 0;
+	for (let i = 0; i < pattern.length; i += 1) {
+		const ch = pattern[i];
+		if (ch === "*") {
+			wildcards += 1;
+			if (pattern[i + 1] === "*") i += 1;
+		} else if (ch === "?") wildcards += 1;
+		if (wildcards > MAX_GLOB_WILDCARDS) return false;
+	}
+	return true;
+}
+
+/**
+ * Compile an LSP 3.18 glob pattern (`*`, `**`, `?`, `{a,b}`, `[!a-z]`) to a
+ * token list matched in linear time (#6279 CR-2, R3-1). Null when the pattern
+ * is over the #6279 C1.1 input bound or has an invalid character class.
+ */
+function compileGlob(pattern) {
+	if (!globComplexityOk(pattern)) return null;
+	const tokens = [];
+	let literal = "";
+	const flushLiteral = () => {
+		if (literal) {
+			tokens.push({ type: "literal", value: literal });
+			literal = "";
+		}
+	};
+	for (let i = 0; i < pattern.length; i += 1) {
+		const ch = pattern[i];
+		if (ch === "*") {
+			flushLiteral();
+			if (pattern[i + 1] === "*") {
+				if (pattern[i + 2] === "/") {
+					tokens.push({ type: "globstarSlash" });
+					i += 2;
+				} else {
+					tokens.push({ type: "globstar" });
+					i += 1;
+				}
+			} else {
+				tokens.push({ type: "star" });
+			}
+		} else if (ch === "?") {
+			flushLiteral();
+			tokens.push({ type: "qmark" });
+		} else if (ch === "{") {
+			const end = pattern.indexOf("}", i + 1);
+			if (end > i) {
+				flushLiteral();
+				tokens.push({
+					type: "alt",
+					values: pattern.slice(i + 1, end).split(","),
+				});
+				i = end;
+			} else {
+				literal += ch;
+			}
+		} else if (ch === "[") {
+			const end = pattern.indexOf("]", i + 1);
+			if (end > i) {
+				flushLiteral();
+				let cls = pattern.slice(i + 1, end);
+				if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
+				let re;
+				try {
+					re = new RegExp(`^[${cls}]$`);
+				} catch {
+					return null;
+				}
+				tokens.push({ type: "class", re });
+				i = end;
+			} else {
+				literal += ch;
+			}
+		} else {
+			literal += ch;
+		}
+	}
+	flushLiteral();
+	return tokens;
+}
+
+/**
+ * Whether `pattern` matches all of `input`, with no backtracking: each token
+ * maps the reachable positions to the next ones in one left-to-right pass,
+ * so the cost is O(pattern length * input length) in the worst case (#6279
+ * R3-1). Null when `compileGlob` refuses the pattern.
+ */
+function globMatches(pattern, input) {
+	const tokens = compileGlob(pattern);
+	if (!tokens) return null;
+	const n = input.length;
+	let cur = new Uint8Array(n + 1);
+	cur[0] = 1;
+	for (const token of tokens) {
+		const next = new Uint8Array(n + 1);
+		if (token.type === "literal") {
+			const len = token.value.length;
+			for (let p = 0; p + len <= n; p += 1) {
+				if (cur[p] && input.startsWith(token.value, p)) next[p + len] = 1;
+			}
+		} else if (token.type === "alt") {
+			for (const value of token.values) {
+				const len = value.length;
+				for (let p = 0; p + len <= n; p += 1) {
+					if (cur[p] && input.startsWith(value, p)) next[p + len] = 1;
+				}
+			}
+		} else if (token.type === "qmark") {
+			for (let p = 0; p < n; p += 1) {
+				if (cur[p] && input[p] !== "/") next[p + 1] = 1;
+			}
+		} else if (token.type === "class") {
+			for (let p = 0; p < n; p += 1) {
+				if (cur[p] && token.re.test(input[p])) next[p + 1] = 1;
+			}
+		} else if (token.type === "star") {
+			let reach = false;
+			for (let p = 0; p <= n; p += 1) {
+				if (p > 0 && input[p - 1] === "/") reach = false;
+				if (cur[p]) reach = true;
+				if (reach) next[p] = 1;
+			}
+		} else if (token.type === "globstar") {
+			let reach = false;
+			for (let p = 0; p <= n; p += 1) {
+				if (cur[p]) reach = true;
+				if (reach) next[p] = 1;
+			}
+		} else if (token.type === "globstarSlash") {
+			next.set(cur);
+			let slash = 0;
+			for (let p = 0; p <= n; p += 1) {
+				if (!next[p] || p >= n || input[p] === "/") continue;
+				if (slash < p + 1) slash = p + 1;
+				while (slash < n && input[slash] !== "/") slash += 1;
+				if (slash < n && input[slash] === "/") next[slash + 1] = 1;
+			}
+		}
+		cur = next;
+	}
+	return cur[n] === 1;
+}
+
+/**
+ * Whether one `FileSystemWatcher` covers `uri` for at least one WatchKind bit
+ * in `kindMask` (#6279 CR-2). Default kind when omitted is 7 (Create|Change|Delete).
+ */
+function watcherCovers(watcher, uri, kindMask) {
+	const kind = typeof watcher?.kind === "number" ? watcher.kind : 7;
+	if ((kind & kindMask) === 0) return "no";
+	const gp = watcher?.globPattern;
+	if (typeof gp === "string") {
+		const target = gp.startsWith("/")
+			? uri.replace(/^file:\/\//, "")
+			: uri.replace(/^file:\/\/\/workspace\/?/, "");
+		const matched = globMatches(gp, target);
+		if (matched === null) return "refused";
+		return matched ? "yes" : "no";
+	}
+	if (gp && typeof gp === "object" && typeof gp.pattern === "string") {
+		const base = String(gp.baseUri ?? "").replace(/\/+$/, "");
+		if (!base || !uri.startsWith(`${base}/`)) return "no";
+		const matched = globMatches(gp.pattern, uri.slice(base.length + 1));
+		if (matched === null) return "refused";
+		return matched ? "yes" : "no";
+	}
+	return "no";
+}
+
+/**
  * Whether the server registered for watched-file events
  * (`client/registerCapability` naming `workspace/didChangeWatchedFiles`,
- * not unregistered). The method has no static capability.
+ * not unregistered). When `uri` is given and the registration recorded its
+ * `watchers` (#6279 CR-2), at least one watcher must match `uri` and
+ * `kindMask` (Create=1 | Change=2); legacy logs without `watchers` fall back
+ * to matching any URI.
  */
-function registeredWatcher(rows, until = rows.length) {
-	const live = new Set();
+function registeredWatcher(rows, until = rows.length, uri, kindMask = 1 | 2) {
+	const live = new Map();
 	for (const row of rows.slice(0, until)) {
 		if (row.dir !== "recv" || !row.registrations) continue;
-		for (const { id, method } of row.registrations) {
+		for (const { id, method, watchers } of row.registrations) {
 			if (method !== WATCHED) continue;
-			if (row.method === "client/registerCapability") live.add(id);
+			if (row.method === "client/registerCapability") live.set(id, watchers);
 			else if (row.method === "client/unregisterCapability") live.delete(id);
 		}
 	}
-	return live.size > 0;
+	if (live.size === 0) return { registered: false, refused: false };
+	if (uri === undefined) return { registered: true, refused: false };
+	let refused = false;
+	for (const watchers of live.values()) {
+		if (!Array.isArray(watchers)) return { registered: true, refused: false };
+		for (const watcher of watchers) {
+			const covers = watcherCovers(watcher, uri, kindMask);
+			if (covers === "yes") return { registered: true, refused: false };
+			if (covers === "refused") refused = true;
+		}
+	}
+	return { registered: false, refused };
+}
+
+/**
+ * #6279 R3-2: the fresh-document control must be observed for at least the
+ * watched document's real open-to-close span (which includes the watched
+ * event send), plus a margin for wire-tap timestamp drift.
+ */
+export const WATCHED_CONTROL_MARGIN_MS = 1000;
+
+export function watchedControlWindowMs(watchedSpanMs) {
+	const span =
+		Number.isFinite(watchedSpanMs) && watchedSpanMs > 0 ? watchedSpanMs : 0;
+	return Math.ceil(span) + WATCHED_CONTROL_MARGIN_MS;
 }
 
 /**
@@ -1928,7 +2228,7 @@ function registeredWatcher(rows, until = rows.length) {
  */
 export function classifyWatchedFilesNotice(
 	rows,
-	{ uri, watchedUri, capabilities },
+	{ uri, watchedUri, watchedControlUri, capabilities },
 ) {
 	const event = (type) =>
 		rows.findIndex(
@@ -1940,14 +2240,28 @@ export function classifyWatchedFilesNotice(
 	const created = watchedUri === undefined ? -1 : event(1);
 	// The watcher in force when the Created event went out: a later
 	// withdrawal does not undo what the server had declared for it.
-	const registered = registeredWatcher(
+	const { registered, refused } = registeredWatcher(
 		rows,
 		created < 0 ? rows.length : created,
+		watchedUri,
 	);
 	if (created < 0)
 		return {
 			cell: "n/a",
-			raw: { reason: "no watched-files step in the log", registered },
+			raw: {
+				reason: "no watched-files step in the log",
+				registered,
+				...(refused ? { refusedWatcherGlob: true } : {}),
+			},
+		};
+	if (refused && !registered)
+		return {
+			cell: "inconclusive",
+			raw: {
+				registered: false,
+				refusedWatcherGlob: true,
+				reason: "a watcher glob was refused",
+			},
 		};
 	const sendOn = (method, from) =>
 		rows.findIndex(
@@ -1993,11 +2307,57 @@ export function classifyWatchedFilesNotice(
 		: null;
 	// A pull server answers an open through the pull, which the step does not
 	// send (rust-analyzer pushes only cargo check), so its silence is no
-	// measurement.
+	// measurement (#6279 CR-3: judge by the mode in force during the watched
+	// interval, not after didClose).
+	const pullDuringWatch =
+		isPullServer(capabilities, rows, open) ||
+		isPullServer(capabilities, rows, end);
+	// #6279 slice 4: fresh-document control (terraform, gleam). When the log
+	// opened a second fresh post-start document without a Created watched-files
+	// notice, check whether it was answered before didClose. If it stayed
+	// silent too, silence on watchedUri cannot be attributed to Created.
+	let freshControlAnswered = null;
+	if (watchedControlUri !== undefined) {
+		const ctrlOpen = rows.findIndex(
+			(r) =>
+				clientSend(r) &&
+				r.uri === watchedControlUri &&
+				r.method === "textDocument/didOpen",
+		);
+		if (ctrlOpen >= 0) {
+			const ctrlClose = rows.findIndex(
+				(r, i) =>
+					i > ctrlOpen &&
+					clientSend(r) &&
+					r.uri === watchedControlUri &&
+					r.method === "textDocument/didClose",
+			);
+			const ctrlEnd = ctrlClose < 0 ? rows.length : ctrlClose;
+			const ctrlSpan =
+				(ctrlClose < 0 ? (rows.at(-1)?.t ?? 0) : rows[ctrlClose].t) -
+				rows[ctrlOpen].t;
+			// #6279 F4: only a control observed for at least the watched span can
+			// downgrade watched silence; a shorter observation proves nothing.
+			if (ctrlSpan >= span)
+				freshControlAnswered = rows.some(
+					(r, i) =>
+						i > ctrlOpen &&
+						i < ctrlEnd &&
+						r.dir === "recv" &&
+						r.method === PUBLISH &&
+						r.uri === watchedControlUri,
+				);
+		}
+	}
+	// #6279 R3-2: when a fresh control was sent, only a full-span answer clears
+	// watched silence; a shorter or missing observation proves nothing.
+	const controlSatisfied =
+		watchedControlUri === undefined || freshControlAnswered === true;
 	const confirmed =
 		controlMs !== null &&
 		controlMs <= span &&
-		!isPullServer(capabilities, rows);
+		!pullDuringWatch &&
+		controlSatisfied;
 	const createdOpen =
 		before.length > 0
 			? "answered"
@@ -2015,6 +2375,7 @@ export function classifyWatchedFilesNotice(
 		before: before.length,
 		after: after.length,
 		controlMs,
+		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
 	return { cell: createdOpen === "answered" ? "yes" : "inconclusive", raw };
@@ -2045,7 +2406,14 @@ export function artifactRows(rows, uri, also = []) {
 	const read = (r) =>
 		uris.has(r.uri) ||
 		(r.dir === "send" && r.kind !== "response") ||
+		(r.dir === "send" && r.kind === "response") ||
 		(r.dir === "recv" && r.method === "workspace/diagnostic/refresh") ||
+		(r.dir === "recv" && r.method === "experimental/serverStatus") ||
+		(r.dir === "recv" && r.method === "window/showMessage") ||
+		(r.dir === "recv" && r.method === "telemetry/event") ||
+		(r.dir === "recv" && r.method === "workspace/configuration") ||
+		(r.dir === "recv" && r.method === "workspace/workspaceFolders") ||
+		(r.dir === "recv" && r.method === "window/workDoneProgress/create") ||
 		r.registrations !== undefined ||
 		r.edit !== undefined ||
 		r.answer !== undefined ||
@@ -2064,6 +2432,554 @@ export function artifactRows(rows, uri, also = []) {
 		} else omitted += 1;
 	}
 	return { rows: kept, omitted };
+}
+
+/**
+ * MIDWRITE_RECOVERY (#6279 slice 4): newly pushed diagnostics replace every
+ * earlier push for the document (nothing merges). On a push server with a
+ * clean step (`cleanVersion`), check whether the seed document had findings
+ * (`count > 0`) and the settled publish for `cleanVersion` cleared them
+ * (`count === 0`).
+ */
+export function classifyMidwriteRecovery(
+	rows,
+	{ uri, cleanVersion, capabilities },
+) {
+	if (isPullServer(capabilities, rows))
+		return { cell: "n/a", raw: { reason: "pull server" } };
+	if (cleanVersion === undefined)
+		return { cell: "n/a", raw: { reason: "no clean step in sequence" } };
+	const windows = sendWindows(rows, uri);
+	const publishes = windows.flatMap((w) => w.publishes);
+	const openW = windows.find((w) => w.method === "textDocument/didOpen");
+	const cleanW = windows.find(
+		(w) => w.method === "textDocument/didChange" && w.version === cleanVersion,
+	);
+	// #6279 F9: cut each settled answer at the next change, so a lagging
+	// publish stamped with the clean version cannot overwrite it.
+	const openAnswers = openW ? stepAnswers(openW, windows, publishes) : [];
+	const cleanAnswers = cleanW ? stepAnswers(cleanW, windows, publishes) : [];
+	const seedCount = openAnswers.at(-1)?.count ?? null;
+	const cleanCount = cleanAnswers.at(-1)?.count ?? null;
+	const raw = { seedCount, cleanCount };
+	if (seedCount === null || seedCount === 0 || cleanCount === null)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					seedCount === null || seedCount === 0
+						? "seed did not publish findings to clear"
+						: "clean change was not answered",
+			},
+		};
+	return { cell: cleanCount === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * SERVER_STATUS_READY (#6279 slice 4): a server reporting
+ * `experimental/serverStatus` signals readiness with `quiescent: true`; an
+ * empty publish before it followed by a non-empty publish after it means the
+ * early empty answer was not clean (`policy-unmet`).
+ */
+export function classifyServerStatusReady(rows, { uri }) {
+	const notices = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "experimental/serverStatus",
+	);
+	if (notices.length === 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "no experimental/serverStatus in the log" },
+		};
+	if (!notices.some(([, r]) => r.serverStatus?.quiescent === true))
+		return {
+			cell: "inconclusive",
+			raw: {
+				notices: notices.length,
+				quiescent: false,
+				reason: "no quiescent serverStatus recorded",
+			},
+		};
+	// Ready intervals: each quiescent:true notice until the next quiescent:false
+	// (or the end of the log), so later readiness transitions are accounted for.
+	const intervals = [];
+	let open = null;
+	for (const [i, r] of notices) {
+		const q = r.serverStatus?.quiescent === true;
+		if (q && open === null) open = i;
+		else if (!q && open !== null) {
+			intervals.push({ start: open, end: i });
+			open = null;
+		}
+	}
+	if (open !== null) intervals.push({ start: open, end: rows.length });
+	const publishes = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === PUBLISH && r.uri === uri,
+	);
+	if (publishes.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: {
+				notices: notices.length,
+				quiescent: true,
+				emptyBefore: 0,
+				nonEmptyAfter: 0,
+				reason: "no document publish in the log",
+			},
+		};
+	const sendVersionBefore = (index) => {
+		for (let j = index - 1; j >= 0; j -= 1) {
+			const r = rows[j];
+			if (
+				r.dir === "send" &&
+				r.uri === uri &&
+				DOC_SENDS.has(r.method) &&
+				r.method !== DID_SAVE &&
+				Number.isInteger(r.version)
+			)
+				return r.version;
+		}
+		return null;
+	};
+	const states = publishes.map(([i, r]) => ({
+		index: i,
+		count: r.count ?? 0,
+		state: Number.isInteger(r.version) ? r.version : sendVersionBefore(i),
+	}));
+	const firstStart = intervals[0].start;
+	const emptyBefore = states.filter(
+		(s) => s.index < firstStart && s.count === 0,
+	).length;
+	const nonEmptyAfter = states.filter(
+		(s) => s.index > firstStart && s.count > 0,
+	).length;
+	const raw = {
+		notices: notices.length,
+		quiescent: true,
+		emptyBefore,
+		nonEmptyAfter,
+	};
+	// #6279 F2/C3.1: pair an empty publish before quiescence with a non-empty
+	// publish after it only when both describe the same document state.
+	let unmetSameState = false;
+	for (const { start } of intervals) {
+		const emptyStates = new Set(
+			states
+				.filter((s) => s.index < start && s.count === 0)
+				.map((s) => s.state),
+		);
+		const nonEmptyStates = new Set(
+			states.filter((s) => s.index > start && s.count > 0).map((s) => s.state),
+		);
+		if ([...emptyStates].some((state) => nonEmptyStates.has(state)))
+			unmetSameState = true;
+	}
+	if (unmetSameState) return { cell: "no", raw };
+	// #6279 C4.1: yes needs a publish inside a ready interval, never a
+	// loading-time answer alone.
+	const readyPublish = states.some((s) =>
+		intervals.some(({ start, end }) => s.index > start && s.index < end),
+	);
+	if (!readyPublish)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no publish in the ready interval" },
+		};
+	return { cell: "yes", raw };
+}
+
+/**
+ * CONTENT_MODIFIED_RETRY (#6279 slice 4): record every ContentModified
+ * (-32801) error response from the server. Like SERVER_CANCELLED_RETRIGGER,
+ * the raw driver does not exercise client retries, so any observed -32801
+ * reads inconclusive and zero reads n/a.
+ */
+const CONTENT_MODIFIED = -32801;
+export function classifyContentModifiedRetry(rows) {
+	const hits = rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "response" &&
+			r.errorCode === CONTENT_MODIFIED,
+	);
+	if (hits.length === 0) return { cell: "n/a", raw: { contentModified: 0 } };
+	return {
+		cell: "inconclusive",
+		raw: {
+			contentModified: hits.length,
+			reason: "ContentModified observed; raw driver does not exercise retry",
+		},
+	};
+}
+
+/** Client's response to a server-to-client request `id` sent at index `at`. */
+function clientResponseTo(rows, id, at) {
+	if (id === undefined) return undefined;
+	return rows.find(
+		(r, i) =>
+			i > at && r.dir === "send" && r.kind === "response" && r.id === id,
+	);
+}
+
+/**
+ * CONFIGURATION_ANSWER (#6279 slice 4, client row): every server
+ * `workspace/configuration` request must get a client array response with one
+ * entry per requested item.
+ */
+export function classifyConfigurationAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/configuration",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let checked = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) {
+			bad += 1;
+			continue;
+		}
+		answered += 1;
+		if (
+			typeof req.configItems === "number" &&
+			typeof res.resultLength === "number"
+		) {
+			checked += 1;
+			if (res.resultLength !== req.configItems) bad += 1;
+		} else if (res.resultNull === true || res.resultType !== undefined) {
+			checked += 1;
+			bad += 1;
+		}
+	}
+	const raw = { requests: requests.length, answered, checked, bad };
+	if (bad > 0) return { cell: "no", raw };
+	if (checked === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "legacy log without item/result lengths" },
+		};
+	if (checked < answered)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "an answered request had no shape to check" },
+		};
+	return { cell: "yes", raw };
+}
+
+/**
+ * CONFIGURATION_PUSH (#6279 slice 4): `workspace/didChangeConfiguration`
+ * notifications pushed by the client arrive after `initialized` and leave the
+ * server responsive.
+ */
+export function classifyConfigurationPush(rows) {
+	const pushes = [...rows.entries()].filter(
+		([, r]) => clientSend(r) && r.method === "workspace/didChangeConfiguration",
+	);
+	if (pushes.length === 0) return { cell: "n/a", raw: { pushes: 0 } };
+	const initializedAt = rows.findIndex(
+		(r) => clientSend(r) && r.method === "initialized",
+	);
+	const beforeInit =
+		initializedAt < 0
+			? pushes.length
+			: pushes.filter(([i]) => i < initializedAt).length;
+	const lastPush = pushes.at(-1)[0];
+	const recvAfter = rows.some((r, i) => i > lastPush && r.dir === "recv");
+	const raw = { pushes: pushes.length, beforeInit, recvAfter };
+	if (beforeInit > 0) return { cell: "no", raw };
+	return { cell: recvAfter ? "yes" : "inconclusive", raw };
+}
+
+/**
+ * WORKSPACE_FOLDERS_ANSWER (#6279 slice 4, client row): every server
+ * `workspace/workspaceFolders` request gets an array (or null) response from
+ * the client.
+ */
+export function classifyWorkspaceFoldersAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/workspaceFolders",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let checked = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) {
+			bad += 1;
+			continue;
+		}
+		answered += 1;
+		if (typeof res.resultLength === "number" || res.resultNull === true) {
+			checked += 1;
+		} else if (res.resultType !== undefined) {
+			checked += 1;
+			bad += 1;
+		}
+	}
+	const raw = { requests: requests.length, answered, checked, bad };
+	if (bad > 0) return { cell: "no", raw };
+	if (checked === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "legacy log without response shape" },
+		};
+	if (checked < answered)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "an answered request had no shape to check" },
+		};
+	return { cell: "yes", raw };
+}
+
+/** Static capability check for a capability-gated client request method. */
+const STATIC_CAPABILITY_FOR = {
+	"textDocument/documentSymbol": (c) => Boolean(c?.documentSymbolProvider),
+	"textDocument/hover": (c) => Boolean(c?.hoverProvider),
+	"textDocument/definition": (c) => Boolean(c?.definitionProvider),
+	"textDocument/declaration": (c) => Boolean(c?.declarationProvider),
+	"textDocument/typeDefinition": (c) => Boolean(c?.typeDefinitionProvider),
+	"textDocument/implementation": (c) => Boolean(c?.implementationProvider),
+	"textDocument/references": (c) => Boolean(c?.referencesProvider),
+	"textDocument/signatureHelp": (c) => Boolean(c?.signatureHelpProvider),
+	"workspace/symbol": (c) => Boolean(c?.workspaceSymbolProvider),
+	"textDocument/prepareCallHierarchy": (c) => Boolean(c?.callHierarchyProvider),
+	"textDocument/diagnostic": (c) => Boolean(c?.diagnosticProvider),
+	"workspace/executeCommand": (c) => Boolean(c?.executeCommandProvider),
+	"textDocument/rename": (c) => Boolean(c?.renameProvider),
+	"textDocument/codeAction": (c) => Boolean(c?.codeActionProvider),
+	"codeAction/resolve": (c) => Boolean(c?.codeActionProvider?.resolveProvider),
+	"workspace/willRenameFiles": (c) =>
+		Boolean(c?.workspace?.fileOperations?.willRename),
+};
+
+/**
+ * CAPABILITY_GATED_REQUEST (#6279 slice 4, client row): every capability-gated
+ * request the client sends must be advertised statically in `initialize` or
+ * dynamically registered (and not unregistered) at the time it is sent.
+ */
+export function classifyCapabilityGatedRequest(rows) {
+	const reply = initializeReply(rows);
+	const capabilities = reply?.result?.capabilities;
+	if (!capabilities || typeof capabilities !== "object")
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no initialize capabilities in the log" },
+		};
+	const dynamic = new Map();
+	let checked = 0;
+	const ungated = [];
+	for (const row of rows) {
+		if (row.dir === "recv" && Array.isArray(row.registrations)) {
+			for (const { id, method } of row.registrations) {
+				if (!method) continue;
+				if (row.method === "client/registerCapability") {
+					if (!dynamic.has(method)) dynamic.set(method, new Set());
+					dynamic.get(method).add(id);
+				} else if (row.method === "client/unregisterCapability") {
+					dynamic.get(method)?.delete(id);
+				}
+			}
+			continue;
+		}
+		if (
+			clientSend(row) &&
+			row.kind === "request" &&
+			row.method &&
+			Object.hasOwn(STATIC_CAPABILITY_FOR, row.method)
+		) {
+			checked += 1;
+			const staticOk = STATIC_CAPABILITY_FOR[row.method](capabilities);
+			const dynamicOk = (dynamic.get(row.method)?.size ?? 0) > 0;
+			if (!staticOk && !dynamicOk) ungated.push(row.method);
+		}
+	}
+	if (checked === 0) return { cell: "n/a", raw: { checked: 0, ungated: [] } };
+	return {
+		cell: ungated.length === 0 ? "yes" : "no",
+		raw: { checked, ungated },
+	};
+}
+
+/**
+ * DYNAMIC_REGISTRATION (#6279 slice 4): every `client/registerCapability`
+ * request carries well-formed `{ id, method }` entries and receives a
+ * non-error client response.
+ */
+export function classifyDynamicRegistration(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "client/registerCapability",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let entries = 0;
+	let malformed = 0;
+	let unanswered = 0;
+	for (const [i, req] of requests) {
+		const list = req.registrations;
+		if (!Array.isArray(list)) {
+			malformed += 1;
+		} else {
+			for (const reg of list) {
+				entries += 1;
+				if (
+					typeof reg?.id !== "string" ||
+					reg.id.length === 0 ||
+					typeof reg?.method !== "string" ||
+					reg.method.length === 0
+				)
+					malformed += 1;
+			}
+		}
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) unanswered += 1;
+	}
+	const raw = { requests: requests.length, entries, malformed, unanswered };
+	return { cell: malformed === 0 && unanswered === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * DYNAMIC_UNREGISTRATION (#6279 slice 4): every `client/unregisterCapability`
+ * request withdraws a previously registered `(id, method)` and receives a
+ * non-error client response.
+ */
+export function classifyDynamicUnregistration(rows) {
+	const live = new Map();
+	let requests = 0;
+	let entries = 0;
+	let malformed = 0;
+	let unknown = 0;
+	let unanswered = 0;
+	for (let i = 0; i < rows.length; i += 1) {
+		const row = rows[i];
+		if (row.dir !== "recv" || row.kind !== "request") continue;
+		if (row.method === "client/registerCapability") {
+			for (const reg of row.registrations ?? []) {
+				if (typeof reg?.id === "string" && typeof reg?.method === "string")
+					live.set(reg.id, reg.method);
+			}
+		} else if (row.method === "client/unregisterCapability") {
+			requests += 1;
+			const list = row.registrations;
+			if (!Array.isArray(list)) {
+				malformed += 1;
+			} else {
+				for (const reg of list) {
+					entries += 1;
+					if (
+						typeof reg?.id !== "string" ||
+						reg.id.length === 0 ||
+						typeof reg?.method !== "string" ||
+						reg.method.length === 0
+					)
+						malformed += 1;
+					else if (live.get(reg.id) !== reg.method) unknown += 1;
+					else live.delete(reg.id);
+				}
+			}
+			const res = clientResponseTo(rows, row.id, i);
+			if (!res || res.errorCode !== undefined) unanswered += 1;
+		}
+	}
+	if (requests === 0) return { cell: "n/a", raw: { requests: 0 } };
+	const raw = { requests, entries, malformed, unknown, unanswered };
+	return {
+		cell: malformed === 0 && unknown === 0 && unanswered === 0 ? "yes" : "no",
+		raw,
+	};
+}
+
+/**
+ * PROGRESS_CREATE_ANSWER (#6279 slice 4, client row): every server
+ * `window/workDoneProgress/create` request receives a non-error client answer.
+ */
+export function classifyProgressCreateAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "window/workDoneProgress/create",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) bad += 1;
+		else answered += 1;
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { requests: requests.length, answered, bad },
+	};
+}
+
+/**
+ * SHOW_MESSAGE (#6279 slice 4, client row): `window/showMessage` is a
+ * notification (no client response) with valid MessageType (1..4) and string
+ * message when recorded.
+ */
+export function classifyShowMessage(rows) {
+	const notices = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "window/showMessage",
+	);
+	if (notices.length === 0) return { cell: "n/a", raw: { notices: 0 } };
+	let bad = 0;
+	for (const [i, row] of notices) {
+		if (row.kind !== "notification") {
+			bad += 1;
+			continue;
+		}
+		if (row.id !== undefined && clientResponseTo(rows, row.id, i)) {
+			bad += 1;
+			continue;
+		}
+		if (row.showMessage) {
+			const { type, hasMessage } = row.showMessage;
+			if (
+				typeof type !== "number" ||
+				!Number.isInteger(type) ||
+				type < 1 ||
+				type > 5 ||
+				hasMessage !== true
+			)
+				bad += 1;
+		}
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { notices: notices.length, bad },
+	};
+}
+
+/**
+ * TELEMETRY_EVENT (#6279 slice 4, client row): `telemetry/event` is a
+ * notification; the client accepts any payload and sends no response.
+ */
+export function classifyTelemetryEvent(rows) {
+	const events = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "telemetry/event",
+	);
+	if (events.length === 0) return { cell: "n/a", raw: { events: 0 } };
+	let bad = 0;
+	for (const [i, row] of events) {
+		if (row.kind !== "notification") bad += 1;
+		else if (row.id !== undefined && clientResponseTo(rows, row.id, i))
+			bad += 1;
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { events: events.length, bad },
+	};
 }
 
 /**
@@ -2104,6 +3020,19 @@ export const PROBES = {
 	"server-cancelled-retrigger": (rows, ctx) =>
 		classifyServerCancelledRetrigger(rows, ctx),
 	"position-encoding": (rows) => classifyPositionEncoding(rows),
+	// #6279 slice 4.
+	"midwrite-recovery": (rows, ctx) => classifyMidwriteRecovery(rows, ctx),
+	"server-status-ready": (rows, ctx) => classifyServerStatusReady(rows, ctx),
+	"content-modified-retry": (rows) => classifyContentModifiedRetry(rows),
+	"configuration-answer": (rows) => classifyConfigurationAnswer(rows),
+	"configuration-push": (rows) => classifyConfigurationPush(rows),
+	"workspace-folders-answer": (rows) => classifyWorkspaceFoldersAnswer(rows),
+	"capability-gated-request": (rows) => classifyCapabilityGatedRequest(rows),
+	"dynamic-registration": (rows) => classifyDynamicRegistration(rows),
+	"dynamic-unregistration": (rows) => classifyDynamicUnregistration(rows),
+	"progress-create-answer": (rows) => classifyProgressCreateAnswer(rows),
+	"show-message": (rows) => classifyShowMessage(rows),
+	"telemetry-event": (rows) => classifyTelemetryEvent(rows),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -2324,6 +3253,92 @@ export const DECLARED = {
 		actor: "client",
 		measures:
 			"a document the client itself opens, changes and closes on every measured server: each didChange version above the last",
+		observe: (raw) => clientAggregate(raw),
+	},
+	// #6279 slice 4.
+	MIDWRITE_RECOVERY: {
+		...TAKES_CHANGES,
+		measures:
+			"whether the settled publish for the clean change replaces and clears the seed document's findings (count 0)",
+		observe: (raw) => ({
+			seedCount: raw.seedCount ?? null,
+			cleanCount: raw.cleanCount ?? null,
+		}),
+	},
+	SERVER_STATUS_READY: {
+		measures:
+			"whether an empty publish before experimental/serverStatus quiescent:true is followed by a non-empty publish after it",
+		observe: (raw) => ({
+			quiescent: raw.quiescent ?? null,
+			emptyBefore: raw.emptyBefore ?? null,
+			nonEmptyAfter: raw.nonEmptyAfter ?? null,
+		}),
+	},
+	CONTENT_MODIFIED_RETRY: {
+		measures:
+			"whether any server response carried ContentModified (-32801); client retry is not exercised by the raw driver",
+		observe: (raw) => ({ contentModified: raw.contentModified ?? null }),
+	},
+	CONFIGURATION_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether each workspace/configuration request got a client array response matching the requested item count",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CONFIGURATION_PUSH: {
+		measures:
+			"whether workspace/didChangeConfiguration notifications went after initialized and left the server responsive",
+		observe: (raw) => ({
+			pushes: raw.pushes ?? null,
+			beforeInit: raw.beforeInit ?? null,
+		}),
+	},
+	WORKSPACE_FOLDERS_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether each workspace/workspaceFolders request got an array or null response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CAPABILITY_GATED_REQUEST: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether every capability-gated client request was advertised statically or dynamically registered",
+		observe: (raw) => clientAggregate(raw),
+	},
+	DYNAMIC_REGISTRATION: {
+		measures:
+			"whether each client/registerCapability request carried well-formed registrations and got a non-error client answer",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			malformed: raw.malformed ?? null,
+			unanswered: raw.unanswered ?? null,
+		}),
+	},
+	DYNAMIC_UNREGISTRATION: {
+		measures:
+			"whether each client/unregisterCapability withdrew a previously registered id/method and got a non-error client answer",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			unknown: raw.unknown ?? null,
+			unanswered: raw.unanswered ?? null,
+		}),
+	},
+	PROGRESS_CREATE_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether every window/workDoneProgress/create request got a non-error client response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	SHOW_MESSAGE: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether window/showMessage arrived as a valid notification with no client response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	TELEMETRY_EVENT: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether telemetry/event arrived as a notification with no client response",
 		observe: (raw) => clientAggregate(raw),
 	},
 };
@@ -2658,7 +3673,14 @@ export function serverFlags(info, strategy) {
  */
 function probeContext(input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, resendVersion } = input;
-	const { burst, saveOrderVersion, editProbe, watchedUri, clientUri } = input;
+	const {
+		burst,
+		saveOrderVersion,
+		editProbe,
+		watchedUri,
+		watchedControlUri,
+		clientUri,
+	} = input;
 	return {
 		uri,
 		capabilities: rows ? classifyInitializeRaw(rows).capabilities : undefined,
@@ -2669,6 +3691,7 @@ function probeContext(input) {
 		saveOrderVersion,
 		editProbe,
 		watchedUri,
+		watchedControlUri,
 		clientUri,
 	};
 }
@@ -3276,4 +4299,75 @@ export function renderSummary(matrix) {
 	const caveats = (matrix.flags ?? []).filter((f) => f.measures);
 	if (caveats.length > 0) lines.push("", ...caveats.map(caveatLine));
 	return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Resolve with `"done"` when `promise` settles within `ms`, or `"timeout"`.
+ * Always clears its timer so no open handle leaks.
+ *
+ * @param {Promise<unknown>} promise
+ * @param {number} ms
+ */
+export function settleWithin(promise, ms) {
+	let timer;
+	const guard = new Promise((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), ms);
+	});
+	return Promise.race([
+		Promise.resolve(promise).then(
+			() => "done",
+			() => "rejected",
+		),
+		guard,
+	]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * #6279 CR-5: run graceful `client.shutdown({})` bounded by `waitMs`, then
+ * invoke `afterGraceful` (which snapshots the wire tap before any fast
+ * teardown), and if graceful shutdown timed out, run `client.shutdown({ fast: true })`
+ * so a slow server (e.g. `PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS > waitMs`) is still
+ * torn down fast instead of being skipped.
+ *
+ * @param {{ shutdown: (opts: { fast?: boolean }) => Promise<unknown> }} client
+ * @param {number} waitMs
+ * @param {() => void | Promise<void>} [afterGraceful]
+ */
+export async function runGracefulShutdown(client, waitMs, afterGraceful) {
+	let rejection;
+	const closing = client.shutdown({}).catch((error) => {
+		rejection = error;
+		throw error;
+	});
+	const outcome = await settleWithin(closing, waitMs);
+	try {
+		if (afterGraceful) await afterGraceful();
+	} finally {
+		if (outcome !== "done") {
+			try {
+				await settleWithin(client.shutdown({ fast: true }), waitMs);
+			} catch {
+				// Reaped by resetLSPService if fast teardown also fails.
+			}
+		}
+	}
+	// #6279 F5: a rejected graceful shutdown is not done: fast teardown ran
+	// above, and the rejection reaches the caller instead of reading as success.
+	if (outcome === "rejected")
+		throw rejection ?? new Error("graceful shutdown rejected");
+	return outcome;
+}
+
+/**
+ * #6279 slice 4: exit 1 when no server was measured (#4514) or when the
+ * budget cut the run short (`complete === false` / `budgetExhausted`), so a
+ * partial matrix is never reported as a green step.
+ *
+ * @param {{ complete?: boolean, evaluated?: { measured?: number, budgetExhausted?: boolean } }} matrix
+ */
+export function conformanceExitCode(matrix) {
+	if ((matrix?.evaluated?.measured ?? 0) === 0) return 1;
+	if (matrix?.complete === false || matrix?.evaluated?.budgetExhausted === true)
+		return 1;
+	return 0;
 }

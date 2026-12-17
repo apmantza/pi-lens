@@ -1,0 +1,6 @@
+export let q53: unknown;
+export function q53read(): boolean {
+	return ((q53 as { serverId?: string })?.serverId ?? "").startsWith(
+		"o" + "pengrep",
+	);
+}

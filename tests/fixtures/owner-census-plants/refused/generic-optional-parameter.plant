@@ -1,0 +1,3 @@
+export function q60<T>(x?: T): boolean {
+	return ((x as { serverId?: string })?.serverId ?? "").startsWith("o" + "pengrep");
+}

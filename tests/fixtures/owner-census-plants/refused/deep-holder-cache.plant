@@ -1,0 +1,21 @@
+interface Q38A {
+	b: Q38B;
+}
+interface Q38B {
+	c: Q38C;
+}
+interface Q38C {
+	d: Q38D;
+}
+interface Q38D {
+	v: Q38V;
+}
+interface Q38V {
+	s: LSPClientState;
+}
+export function q38a(a: Q38A): boolean {
+	return a !== undefined;
+}
+export function q38b(v: Q38V): string {
+	return JSON.stringify(v);
+}

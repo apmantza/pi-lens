@@ -1,0 +1,5 @@
+export function p5(state: LSPClientState): unknown {
+	return [1].map(function (this: unknown) {
+		return JSON.stringify(this);
+	}, state);
+}

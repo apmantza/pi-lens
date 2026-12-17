@@ -1,0 +1,4 @@
+export function q24(): string {
+	// @ts-expect-error a planted implicit-any this
+	return JSON.stringify(this);
+}

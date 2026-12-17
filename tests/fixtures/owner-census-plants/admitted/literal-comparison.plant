@@ -1,0 +1,9 @@
+export function a11(params: unknown): boolean {
+	const { message, stack } = (params ?? {}) as {
+		message?: unknown;
+		stack?: unknown;
+	};
+	return (
+		message === "x" && typeof stack === "string" && stack.includes("y")
+	);
+}

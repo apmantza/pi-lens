@@ -1,0 +1,3 @@
+export function q67<T>(x: T & Pick<T, keyof T>): boolean {
+	return /opengrep/.test(JSON.stringify(x));
+}

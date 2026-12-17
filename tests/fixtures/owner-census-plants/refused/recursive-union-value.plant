@@ -1,0 +1,5 @@
+type Q90Json = string | number | boolean | null | Q90Json[] | { [k: string]: Q90Json };
+export function q90(v: Q90Json[]): string {
+	const first = v[0];
+	return typeof first === "string" ? first : "";
+}

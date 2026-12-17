@@ -1,0 +1,4 @@
+import { q91 } from "./.owner-plant-refused.js";
+export function q91caller(state: LSPClientState): boolean {
+	return q91(new Map([["k", state]]));
+}

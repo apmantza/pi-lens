@@ -1,0 +1,6 @@
+export function a13(
+	ks: ReadonlyArray<`kind:${string}`>,
+	us: ReadonlyArray<Uppercase<string>>,
+): number {
+	return ks.map((k) => k.length).length + us.map((u) => u.length).length;
+}

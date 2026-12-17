@@ -109,6 +109,14 @@ function open(
 	});
 }
 
+/**
+ * Every real pi session in this file shares one block budget. The six-prompt
+ * case measured 1.9 to 2.6 s alone and 5.0 to 6.2 s under shard-like load;
+ * the sibling cases measured 2.6 to 4.8 s loaded. Sibling real-session files
+ * budget 60 s.
+ */
+const SESSION_TIMEOUT_MS = 60_000;
+
 const COMMIT = [step(commitAttempt(), "committing"), endTurn("committed")];
 
 function lastCommit(handle: PiSession): Received | undefined {
@@ -127,6 +135,7 @@ function expectRan(commit: Received | undefined): void {
 
 describe.skipIf(process.platform === "win32")(
 	"#5998: the deferred format keeps the blocker it did not check",
+	{ timeout: SESSION_TIMEOUT_MS },
 	() => {
 		beforeAll(() => warmGuardedSession(fixture.root));
 

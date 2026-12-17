@@ -1,0 +1,9 @@
+class A10Box {
+	readonly count: number;
+	constructor(n: number) {
+		this.count = n;
+	}
+}
+export function a10(): number {
+	return new A10Box(1).count;
+}

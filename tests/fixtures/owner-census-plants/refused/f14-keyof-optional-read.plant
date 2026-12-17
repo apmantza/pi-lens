@@ -1,0 +1,6 @@
+export function sneakKeyofOptionalRead<T>() {
+	type View<X> = { [K in keyof T]?: T[K] | X };
+	return function inner(x: View<string>): string {
+		return JSON.stringify(x);
+	};
+}

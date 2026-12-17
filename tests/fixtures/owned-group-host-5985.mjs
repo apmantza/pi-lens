@@ -35,6 +35,15 @@
 //   one more command (any spawn retires the held groups that are gone),
 //   settles, writes `done` with the row's state again, and exits.
 // - `sweep`: the next host's start: run `sweepOrphans` once, then exit.
+// - `quit-live` (#6308 F5): registers the host, runs command A whose leader
+//   waits for `exit-leader` while its member holds the group, and spawns a
+//   child `hold-lock` process holding the registry lock. Command B's row write
+//   is then pending when the quit join starts. The test ends the leader and
+//   releases the lock; the host records the rows at settle, exits with an
+//   unconfirmed exit kill (a failing `/proc` walk), and a `sweep` host reaps
+//   the group from the kept row.
+// - `hold-lock`: child mode of `quit-live`; holds the registry lock until
+//   `lock-release` is written or 20 s pass.
 // - `walk-fails-leader`, `walk-fails-exit`, `walk-fails-sigterm` (#5985 r3):
 //   register the host and run the `success-exit` runner while
 //   `fs.readdirSync("/proc")` fails with EMFILE, as under descriptor
@@ -46,6 +55,7 @@
 //
 // Every member exits by itself after 60 s (120 s for the LSP one), so a
 // failed case cannot leave it running for longer.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -77,7 +87,11 @@ function ready(extra = {}) {
 	);
 }
 
-if (mode.startsWith("walk-fails-")) {
+if (mode === "hold-lock") {
+	await runLockHolder();
+} else if (mode === "quit-live") {
+	await runQuitLive();
+} else if (mode.startsWith("walk-fails-")) {
 	await runWithFailingWalk(mode.slice("walk-fails-".length));
 } else if (mode === "sweep") {
 	// A real host outlives its start-time sweep; the reaper's own timers and
@@ -134,18 +148,147 @@ async function runLanguageServer() {
 	process.exit(0);
 }
 
-async function runWithFailingWalk(at) {
+function failProcWalk() {
 	const listProc = fs.readdirSync;
-	const failWalk = () => {
-		fs.readdirSync = (target, ...rest) => {
-			if (target !== "/proc") return listProc.call(fs, target, ...rest);
-			const error = new Error("EMFILE: too many open files, scandir '/proc'");
-			error.code = "EMFILE";
-			throw error;
-		};
+	fs.readdirSync = (target, ...rest) => {
+		if (target !== "/proc") return listProc.call(fs, target, ...rest);
+		const error = new Error("EMFILE: too many open files, scandir '/proc'");
+		error.code = "EMFILE";
+		throw error;
 	};
+}
+
+function registryRows() {
+	const file = path.join(process.env.PI_LENS_HOME, "instances.json");
+	if (!fs.existsSync(file)) return [];
+	const { instances } = JSON.parse(fs.readFileSync(file, "utf8"));
+	return instances.map((entry) => ({
+		pid: entry.pid,
+		children: (entry.lspChildren ?? []).map((child) => ({
+			pid: child.pid,
+			serverId: child.serverId,
+			command: child.command,
+		})),
+	}));
+}
+
+async function runLockHolder() {
+	const { withInstanceRegistryLock } = await import(
+		new URL("instance-registry-lock.js", clients).href
+	);
+	const registryFile = path.join(process.env.PI_LENS_HOME, "instances.json");
+	const until = Date.now() + 20_000;
+	await withInstanceRegistryLock(
+		registryFile,
+		async () => {
+			fs.writeFileSync(path.join(dir, "lock-held"), String(process.pid));
+			while (
+				!fs.existsSync(path.join(dir, "lock-release")) &&
+				Date.now() < until
+			)
+				await new Promise((resolve) => setTimeout(resolve, 10));
+		},
+		5_000,
+	);
+	fs.writeFileSync(path.join(dir, "lock-released"), "1");
+	process.exit(0);
+}
+
+async function runQuitLive() {
+	setInterval(() => {}, 1000);
+	const [hookBudgets, held, degradation] = await Promise.all([
+		import(new URL("hook-budgets.js", clients).href),
+		import(new URL("held-children.js", clients).href),
+		import(new URL("degradation-ledger.js", clients).href),
+	]);
 	await registry.registerInstance(root);
-	if (at === "leader") failWalk();
+	const scriptA = `echo $$ > "$1/leader.pid"; ${member}; while [ ! -f "$1/exit-leader" ]; do sleep 0.01; done; exit 0`;
+	void safeSpawnAsync("/bin/sh", ["-c", scriptA, "sh", dir], {
+		timeout: 60_000,
+		resourceLabel: "owned-group-5985",
+		cooldown: false,
+	});
+	const leaderPid = Number(await waitForFile(path.join(dir, "leader.pid")));
+	await waitForRow(leaderPid);
+	const memberPid = Number(await waitForFile(path.join(dir, "member.pid")));
+	const holder = spawn(
+		process.execPath,
+		[fileURLToPath(import.meta.url), "hold-lock", dir, root],
+		{ stdio: "ignore", env: process.env },
+	);
+	fs.writeFileSync(path.join(dir, "helper.pid"), String(holder.pid));
+	await waitForFile(path.join(dir, "lock-held"));
+	// Command B's row write is pending behind the external lock while the quit
+	// join starts. Same turn: spawn, deregister, settle, so on the pre-fix head
+	// the removal is queued before this row's write.
+	const scriptB = `echo $$ > "$1/b-leader.pid"; exec sleep 60`;
+	void safeSpawnAsync("/bin/sh", ["-c", scriptB, "sh", dir], {
+		timeout: 60_000,
+		resourceLabel: "owned-group-5985",
+		cooldown: false,
+	});
+	ready({ leaderPid, memberPid });
+	const quitStartedAt = Date.now();
+	const budgetMs = hookBudgets.HOOK_WALL_BUDGET_MS.session_shutdown_quit;
+	registry.deregisterInstance({
+		processExiting: true,
+		deadlineAt: quitStartedAt + budgetMs,
+	});
+	const settlePromise = registry.settleRegistryWritesBeforeExit();
+	fs.writeFileSync(path.join(dir, "quitting"), String(quitStartedAt));
+	const settled = await settlePromise;
+	const settledAt = Date.now();
+	const holdDeadline = Date.now() + 2_000;
+	while (Date.now() < holdDeadline && !held.holdsChildren())
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	const records = () =>
+		degradation
+			.getDegradationSummary()
+			.filter((row) =>
+				[
+					"held-group-outlived-leader",
+					"process-group-walk-failed",
+					"instance-registry-exit-settle-timeout",
+					"instance-registry-quit-removal-deferred",
+					"instance-registry-registration-missing",
+				].includes(row.kind),
+			)
+			.map((row) => ({ kind: row.kind, count: row.count }));
+	fs.writeFileSync(
+		path.join(dir, "result.json"),
+		JSON.stringify({
+			host: process.pid,
+			leaderPid,
+			memberPid,
+			settled,
+			elapsedMs: settledAt - quitStartedAt,
+			budgetMs,
+			holdsChildren: held.holdsChildren(),
+			rows: registryRows(),
+			records: records(),
+		}),
+	);
+	process.on("exit", () => {
+		try {
+			fs.writeFileSync(
+				path.join(dir, "exit-capture.json"),
+				JSON.stringify({
+					holdsChildren: held.holdsChildren(),
+					rows: registryRows(),
+					records: records(),
+				}),
+			);
+		} catch {
+			// best effort capture
+		}
+	});
+	failProcWalk();
+	process.exit(0);
+}
+
+async function runWithFailingWalk(at) {
+	await registry.registerInstance(root);
+	if (at === "leader") failProcWalk();
 	const result = await safeSpawnAsync(
 		"/bin/sh",
 		["-c", `echo $$ > "$1/leader.pid"; ${member}; echo ok`, "sh", dir],
@@ -175,7 +318,7 @@ async function runWithFailingWalk(at) {
 		cwd: root,
 	});
 	fs.writeFileSync(path.join(dir, "server.pid"), String(server.pid));
-	failWalk();
+	failProcWalk();
 	if (at === "sigterm") {
 		process.kill(process.pid, "SIGTERM");
 		setInterval(() => {}, 1000);

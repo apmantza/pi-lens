@@ -199,12 +199,13 @@ const VALUE_PRESERVING = new Set([
  */
 const EVERYDAY_NAMES = new Set(["trace", "onProgress"]);
 
-const normal = (file: string): string => {
+/** A path in the checker's spelling: posix, lowercased on Windows. */
+export const normal = (file: string): string => {
 	const posix = file.replace(/\\/g, "/");
 	return process.platform === "win32" ? posix.toLowerCase() : posix;
 };
 
-const sameNode = (a: Node | undefined, b: Node | undefined): boolean =>
+export const sameNode = (a: Node | undefined, b: Node | undefined): boolean =>
 	a !== undefined &&
 	b !== undefined &&
 	a.pos === b.pos &&
@@ -238,8 +239,8 @@ function literalMembers(type: Type | undefined): string[] | undefined {
  * side, a `++`/`--` operand, a for-in/of head, or an element of a
  * destructuring pattern in one of those.
  */
-function isWriteTarget(node: N): boolean {
-	let current = node;
+export function isWriteTarget(node: Node): boolean {
+	let current = node as N;
 	for (;;) {
 		const parent = current.parent;
 		if (!parent) return false;
@@ -288,23 +289,24 @@ function isWriteTarget(node: N): boolean {
 }
 
 /** The call whose callee is `ref` (`f(...)`, `x.f(...)`, `x?.f(...)`), if any. */
-function callOf(ref: N): N | undefined {
-	const parent = ref.parent;
+export function callOf<T extends Node>(ref: T): T | undefined {
+	const r = ref as unknown as N;
+	const parent = r.parent;
 	const callee =
 		parent?.kind === SyntaxKind.PropertyAccessExpression &&
-		sameNode(parent.name, ref)
+		sameNode(parent.name, r)
 			? parent
-			: ref;
+			: r;
 	const call = callee.parent;
 	return call?.kind === SyntaxKind.CallExpression &&
 		sameNode(call.expression, callee)
-		? call
+		? (call as unknown as T)
 		: undefined;
 }
 
 /** True inside a type (`typeof f`, `C["trace"]`), which never runs. */
-function inType(ref: N): boolean {
-	for (let n: N | undefined = ref.parent; n; n = n.parent)
+export function inType(ref: Node): boolean {
+	for (let n: N | undefined = (ref as N).parent; n; n = n.parent)
 		if (n.kind >= SyntaxKind.FirstTypeNode && n.kind <= SyntaxKind.LastTypeNode)
 			return true;
 	return false;
@@ -356,7 +358,10 @@ function callableNames(fn: N): N[] | undefined {
 }
 
 /** The disk, with `overlay` files (and their directories) laid over it. */
-function overlayFs(overlay: ReadonlyMap<string, string>): FileSystem {
+export function overlayFs(files: ReadonlyMap<string, string>): FileSystem {
+	const overlay = new Map(
+		[...files].map(([file, text]) => [normal(file), text]),
+	);
 	if (overlay.size === 0) return {};
 	const dirs = new Map<string, Set<string>>();
 	for (const file of overlay.keys()) {

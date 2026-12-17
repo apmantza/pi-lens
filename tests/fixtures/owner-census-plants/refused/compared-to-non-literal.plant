@@ -1,0 +1,4 @@
+export const q51 = new Map<string, unknown>();
+export function q51is(id: string): boolean {
+	return q51.get("k") === id;
+}

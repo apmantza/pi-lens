@@ -1,0 +1,4 @@
+import { sneakKeyofHomomorphicJson } from "./.owner-plant-refused.js";
+export function sneakKeyofHomomorphicJsonCaller(state: LSPClientState): string {
+	return sneakKeyofHomomorphicJson<LSPClientState>()(state);
+}

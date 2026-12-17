@@ -1,0 +1,7 @@
+import { admitBounded } from "../bounded-telemetry.js";
+export function q34(state: LSPClientState): boolean {
+	return admitBounded(
+		"lsp_publish_dropped_server_config_failed",
+		`${state.serverId}`,
+	);
+}

@@ -913,6 +913,10 @@ export const wallClockBudgetInclude = [
 	// child, so dot-files and every extension are in it (flake-shape admission).
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
+	// #6291: the #6230 I4 owner census starts the real TypeScript checker
+	// process twice: once for the tree, once for all plants (flake-shape
+	// admission).
+	"tests/config/diagnostic-evidence-write-census.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",
@@ -1115,6 +1119,9 @@ export const wallClockBudgetInclude = [
 	// fixture repos and real bash/node exit statuses (flake-shape admission).
 	"tests/scripts/lint-prose-files.test.ts",
 	"tests/scripts/lockfile-completeness.test.ts",
+	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
+	// backtracking) is wall-clock only; a fake clock measures nothing.
+	"tests/scripts/lsp-conformance-glob-budget.test.ts",
 	"tests/scripts/lsp-idle-eviction-promote.test.ts",
 	// #4717: the lexer-seam entry points run in a fresh node over a scripts
 	// copy with no node_modules (real child process, flake-shape admission).

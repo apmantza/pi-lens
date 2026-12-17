@@ -1,0 +1,4 @@
+import { sneakMappedArray } from "./.owner-plant-refused.js";
+export function sneakMappedArrayCaller(state: LSPClientState): string {
+	return sneakMappedArray<LSPClientState>()([state]);
+}

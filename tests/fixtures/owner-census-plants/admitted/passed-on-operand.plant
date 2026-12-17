@@ -1,0 +1,3 @@
+export function a7(state: LSPClientState, other?: LSPClientState): unknown {
+	return answerRulesOf(other ?? state);
+}

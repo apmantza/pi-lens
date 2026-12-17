@@ -1,0 +1,4 @@
+import { sneakMappedCondRead } from "./.owner-plant-refused.js";
+export function sneakMappedCondReadCaller(state: LSPClientState): string {
+	return sneakMappedCondRead<LSPClientState>()(state);
+}

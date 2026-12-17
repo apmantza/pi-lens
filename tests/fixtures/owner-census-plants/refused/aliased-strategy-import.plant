@@ -1,0 +1,2 @@
+import { getStrategy as rulesOf } from "./wait-policy/index.js";
+export const m13 = rulesOf;
