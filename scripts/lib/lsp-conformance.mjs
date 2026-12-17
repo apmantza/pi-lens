@@ -261,9 +261,25 @@ export function wireRow(record, { t0, workspaceUri }) {
 function editShape(edit) {
 	const changes = edit?.changes !== undefined;
 	const documentChanges = edit?.documentChanges !== undefined;
-	if (changes && documentChanges) return { shape: "both" };
-	if (documentChanges) return { shape: "documentChanges" };
+	if (changes && documentChanges)
+		return { shape: "both", ...documentChangeCounts(edit) };
+	if (documentChanges)
+		return { shape: "documentChanges", ...documentChangeCounts(edit) };
 	return { shape: changes ? "changes" : "none" };
+}
+
+/**
+ * #6247 RESOURCE_OPERATION_ORDER: how many entries a `documentChanges` list
+ * holds and how many of them are resource operations (they carry `kind`).
+ */
+function documentChangeCounts(edit) {
+	if (!Array.isArray(edit.documentChanges)) return {};
+	return {
+		entries: edit.documentChanges.length,
+		resourceOps: edit.documentChanges.filter(
+			(change) => typeof change?.kind === "string",
+		).length,
+	};
 }
 
 /** The `initialize` reply among the rows, or undefined. */
@@ -1272,6 +1288,17 @@ function noApplyEdit(editProbe) {
 	};
 }
 
+/** The client's answer to one `workspace/applyEdit` request, if logged. */
+function answerTo(rows, request) {
+	return rows.find(
+		(r) =>
+			r.dir === "send" &&
+			r.kind === "response" &&
+			r.id === request.id &&
+			r.answer !== undefined,
+	)?.answer;
+}
+
 /** Every `workspace/applyEdit` request the server sent. */
 function applyEditRequests(rows) {
 	return rows.filter(
@@ -1326,16 +1353,7 @@ export function classifyApplyEditAnswer(rows, ctx = {}) {
 			cell: "no",
 			raw: { reason: "the client did not declare workspace.applyEdit" },
 		};
-	const answers = requests.map(
-		(req) =>
-			rows.find(
-				(r) =>
-					r.dir === "send" &&
-					r.kind === "response" &&
-					r.id === req.id &&
-					r.answer !== undefined,
-			)?.answer,
-	);
+	const answers = requests.map((req) => answerTo(rows, req));
 	const malformed = answers.filter(
 		(a) =>
 			a !== undefined &&
@@ -1345,6 +1363,47 @@ export function classifyApplyEditAnswer(rows, ctx = {}) {
 	const applied = answers.filter((a) => a?.applied === true).length;
 	const raw = { requests: requests.length, applied, unanswered, malformed };
 	if (malformed > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * RESOURCE_OPERATION_ORDER, the client's act read off one server's wire:
+ * every `workspace/applyEdit` whose `documentChanges` carry a create, rename
+ * or delete got an answer, and a refusal that names a change names one the
+ * edit holds. Under the declared `abort`, that index is where the ordered
+ * apply stopped. The order itself is on disk, not on the wire: the
+ * real-handler tests in `tests/clients/lsp/integration.test.ts` pin it.
+ * `n/a` when no edit carried a resource operation (no server the nightly
+ * drives sends one today), `inconclusive` when an answer is missing, `no`
+ * when a `failedChange` falls outside its edit.
+ */
+export function classifyResourceOperationOrder(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const ordered = requests.filter((r) => (r.edit?.resourceOps ?? 0) > 0);
+	if (ordered.length === 0)
+		return {
+			cell: "n/a",
+			raw: {
+				reason: "no workspace/applyEdit carried a resource operation",
+			},
+		};
+	let applied = 0;
+	let unanswered = 0;
+	let misplaced = 0;
+	for (const request of ordered) {
+		const answer = answerTo(rows, request);
+		if (answer === undefined) unanswered += 1;
+		else if (answer.applied === true) applied += 1;
+		else if (
+			answer.failedChange !== undefined &&
+			!(answer.failedChange >= 0 && answer.failedChange < request.edit.entries)
+		)
+			misplaced += 1;
+	}
+	const raw = { requests: ordered.length, applied, unanswered, misplaced };
+	if (misplaced > 0) return { cell: "no", raw };
 	if (unanswered > 0) return { cell: "inconclusive", raw };
 	return { cell: "yes", raw };
 }
@@ -1414,6 +1473,8 @@ export const PROBES = {
 	"rules-refreshed": (rows, ctx) => classifyRulesRefreshed(rows, ctx),
 	"document-analyzed": (rows, ctx) => classifyDocumentAnalyzed(rows, ctx),
 	"workdone-progress": (rows, ctx) => classifyWorkDoneProgress(rows, ctx),
+	"resource-operation-order": (rows, ctx) =>
+		classifyResourceOperationOrder(rows, ctx),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -1539,6 +1600,21 @@ export const DECLARED = {
 		measures:
 			"whether a publish arrives after every $/progress token begun since its send has ended",
 		observe: (raw) => ({ late: raw.late ?? null, early: raw.early ?? null }),
+	},
+	// The client's act too: the server lists the operations, the client runs
+	// them in order and answers where it stopped.
+	RESOURCE_OPERATION_ORDER: {
+		actor: "client",
+		measures:
+			"whether every workspace/applyEdit carrying a create, rename or delete got an answer, and a refusal names a change the edit holds",
+		observe: (raw) =>
+			raw.reason !== undefined
+				? { reason: raw.reason }
+				: {
+						requests: raw.requests ?? null,
+						applied: raw.applied ?? null,
+						misplaced: raw.misplaced ?? null,
+					},
 	},
 };
 

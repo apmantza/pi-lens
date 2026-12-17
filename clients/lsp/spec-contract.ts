@@ -54,7 +54,8 @@ export type ProbeKey =
 	| "save-after-change-order"
 	| "workdone-progress"
 	| "rules-refreshed"
-	| "document-analyzed";
+	| "document-analyzed"
+	| "resource-operation-order";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -308,9 +309,9 @@ export const SPEC_RULES = [
 			"If resource operations are present, clients need to execute the operations in the order in which they are provided.",
 		kind: "spec",
 		expected:
-			"create, rename and delete operations and the text edits around them apply in the order the edit lists them; an invalid sequence fails the edit",
+			"create, rename and delete operations and the text edits around them apply in the order the edit lists them; an invalid sequence fails the edit, and a failure at change i leaves exactly the changes before i applied (the nightly reads the answer to each edit carrying a resource operation; the real-handler tests pin the bytes)",
 		defaultHandler: "APPLY_OPERATIONS_IN_ORDER",
-		probe: "pending",
+		probe: "resource-operation-order",
 	},
 	{
 		id: "VERSIONED_EDIT_STALE",

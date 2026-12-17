@@ -26,6 +26,7 @@ import {
 import { getProcessSingleton } from "../../process-singletons.js";
 import { findCommandAsync } from "../../safe-spawn.js";
 import { logSessionStart } from "../../sessionstart-logger.js";
+import { lspRootRule, type RootMarkerGroups } from "../../tool-cwd.js";
 import {
 	admitProjectSuppliedTsserver,
 	launchLSP,
@@ -46,6 +47,7 @@ import {
 	markerExists,
 	markerHits,
 	piAgentExtensionsRootKey,
+	serverRoot,
 	withRootMarkers,
 	type LspRootVerdict,
 	type RootFunction,
@@ -672,7 +674,9 @@ export function DenoExcludeRoot(
 	primary: RootFunction,
 	serverId: string,
 ): ServerRootFunction {
-	const denoDetector = createRootDetector(["deno.json", "deno.jsonc"]);
+	// The Deno server's own rule (`lsp:deno`), so the two rows cannot disagree
+	// on what a Deno project is.
+	const denoDetector = serverRoot("deno");
 	return async (file: string): Promise<LspRootVerdict> => {
 		const denoRoot = await denoDetector(file);
 		if (denoRoot) {
@@ -698,16 +702,14 @@ export const JS_TS_LSP_EXTENSIONS = KIND_EXTENSIONS["jsts"].filter(
 // enlarges the population of directories that can independently coalesce or
 // diverge under #1373's open-order sensitivity — the same pre-existing
 // blast-radius, just triggered by more roots than before.
-const TS_CONFIG_MARKERS = ["tsconfig.json", "jsconfig.json"] as const;
-
-const TS_TOOLING_MARKERS = [
-	"package-lock.json",
-	"bun.lockb",
-	"bun.lock",
-	"pnpm-lock.yaml",
-	"yarn.lock",
-	"package.json",
-] as const;
+//
+// The two families are the `lsp:typescript` row's groups (clients/tool-cwd.ts):
+// the configs first, the tooling markers second.
+const [TS_CONFIG_MARKERS = [], TS_TOOLING_MARKERS = []] =
+	lspRootRule("typescript")?.markers ?? [];
+const TS_ONLY_CONFIG_MARKERS = TS_CONFIG_MARKERS.filter(
+	(name) => name !== "jsconfig.json",
+);
 
 // #1412 M3: tsserver associates jsconfig.json with JS files only (its identity
 // probe reports a jsconfig-governed .ts file as unassociated) — so a TS-family
@@ -716,9 +718,7 @@ const TS_TOOLING_MARKERS = [
 // governs plain JS via `allowJs`, so accepting tsconfig for a .js file is
 // correct, and jsconfig obviously is too.
 function tsConfigMarkersForFile(file: string): readonly string[] {
-	return isTypeScriptFile(file)
-		? (["tsconfig.json"] as const)
-		: TS_CONFIG_MARKERS;
+	return isTypeScriptFile(file) ? TS_ONLY_CONFIG_MARKERS : TS_CONFIG_MARKERS;
 }
 
 // Two detector instances (not one parameterized by file) so each keeps its own
@@ -726,7 +726,7 @@ function tsConfigMarkersForFile(file: string): readonly string[] {
 // cache keyed only by directory would conflate the TS-only and either-config
 // answers for the same directory.
 const TypeScriptConfigRootTsOnly = IgnoreHomeRoot(
-	createRootDetector(["tsconfig.json"]),
+	createRootDetector([...TS_ONLY_CONFIG_MARKERS]),
 );
 
 const TypeScriptConfigRootEither = IgnoreHomeRoot(
@@ -825,54 +825,60 @@ async function classifyAgentLevelMarker(
 	return configMarkers.includes(first.value) ? "config" : "other";
 }
 
-const TypeScriptRoot: ServerRootFunction = withRootMarkers(
-	DenoExcludeRoot(async (file) => {
-		// #4689: a file spelled outside the boundary whose identity is inside it
-		// (`checkout/packages/myext -> ~/.pi/agent/extensions/myext`) takes the
-		// boundary from its identity; the walks below climb that identity, and
-		// without the boundary they adopt `~/.pi/agent` (#123). `FileDirRoot`
-		// keeps its spelled boundary: it bounds a climb of the spelling.
-		const extensionRootKey =
-			piAgentExtensionsRootKey(file) ??
-			piAgentExtensionsRootKey(realpathOrResolve(file));
-		if (extensionRootKey) {
-			// Bounded walk so we never adopt a parent (e.g. ~/.pi/agent/) as the
-			// LSP root.
-			const extensionRoot = await findExtensionBoundedRoot(
-				file,
-				extensionRootKey,
-			);
-			if (extensionRoot) return extensionRoot;
-			// No marker inside the extension boundary. An explicit agent-level
-			// tsconfig is the user opting the extensions into one project
-			// (#5335): it roots them, as the path identity the bounded walk
-			// returns. The decision rides the spelled extensions segment, so a
-			// linked extension takes it too. The file's membership stays
-			// tsserver's call, so presence alone is enough here.
-			const agentMarker = await classifyAgentLevelMarker(
-				extensionRootKey,
-				file,
-			);
-			if (agentMarker === "config") {
-				return realpathOrResolve(path.dirname(extensionRootKey));
+/** The `tsconfig` hoist of the `lsp:typescript` row. */
+const typeScriptWorkspaceRoot = (
+	markers: RootMarkerGroups,
+): ServerRootFunction =>
+	withRootMarkers(
+		DenoExcludeRoot(async (file) => {
+			// #4689: a file spelled outside the boundary whose identity is inside it
+			// (`checkout/packages/myext -> ~/.pi/agent/extensions/myext`) takes the
+			// boundary from its identity; the walks below climb that identity, and
+			// without the boundary they adopt `~/.pi/agent` (#123). `FileDirRoot`
+			// keeps its spelled boundary: it bounds a climb of the spelling.
+			const extensionRootKey =
+				piAgentExtensionsRootKey(file) ??
+				piAgentExtensionsRootKey(realpathOrResolve(file));
+			if (extensionRootKey) {
+				// Bounded walk so we never adopt a parent (e.g. ~/.pi/agent/) as the
+				// LSP root.
+				const extensionRoot = await findExtensionBoundedRoot(
+					file,
+					extensionRootKey,
+				);
+				if (extensionRoot) return extensionRoot;
+				// No marker inside the extension boundary. An explicit agent-level
+				// tsconfig is the user opting the extensions into one project
+				// (#5335): it roots them, as the path identity the bounded walk
+				// returns. The decision rides the spelled extensions segment, so a
+				// linked extension takes it too. The file's membership stays
+				// tsserver's call, so presence alone is enough here.
+				const agentMarker = await classifyAgentLevelMarker(
+					extensionRootKey,
+					file,
+				);
+				if (agentMarker === "config") {
+					return realpathOrResolve(path.dirname(extensionRootKey));
+				}
+				// If pi itself has a package.json at ~/.pi/agent/ (the #123 setup),
+				// the previous code returned undefined and the LSP silently failed to
+				// start. Fall back to a per-file scope so the LSP at least runs.
+				if (agentMarker === "other") {
+					return FileDirRoot(file);
+				}
+				// Truly loose extension file with no project context anywhere
+				// relevant — preserve the existing skip behavior (LSP shouldn't
+				// analyze a lone .ts file with no package.json above or below).
+				return undefined;
 			}
-			// If pi itself has a package.json at ~/.pi/agent/ (the #123 setup),
-			// the previous code returned undefined and the LSP silently failed to
-			// start. Fall back to a per-file scope so the LSP at least runs.
-			if (agentMarker === "other") {
-				return FileDirRoot(file);
-			}
-			// Truly loose extension file with no project context anywhere
-			// relevant — preserve the existing skip behavior (LSP shouldn't
-			// analyze a lone .ts file with no package.json above or below).
-			return undefined;
-		}
-		const projectRoot = await findTypeScriptProjectRoot(file);
-		if (projectRoot) return projectRoot;
-		return FileDirRoot(file);
-	}, "typescript"),
-	[...TS_CONFIG_MARKERS, ...TS_TOOLING_MARKERS],
-);
+			const projectRoot = await findTypeScriptProjectRoot(file);
+			if (projectRoot) return projectRoot;
+			return FileDirRoot(file);
+		}, "typescript"),
+		markers.flat(),
+	);
+
+const TypeScriptRoot = serverRoot("typescript", typeScriptWorkspaceRoot);
 
 /**
  * The classic launch: `typescript-language-server` over the admitted
@@ -1124,7 +1130,7 @@ export const DenoServer: LSPServerInfo = launchedServer({
 	fallbackFor: "typescript",
 	extensions: JS_TS_LSP_EXTENSIONS,
 	autoPropagateDiagnostics: true,
-	root: createRootDetector(["deno.json", "deno.jsonc"]),
+	root: serverRoot("deno"),
 	launch: {
 		candidates: ["deno"],
 		args: ["lsp"],

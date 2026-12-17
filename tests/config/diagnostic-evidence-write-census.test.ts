@@ -50,6 +50,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it } from "vitest";
+import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import {
 	type EvidenceFields,
 	evidenceFields,
@@ -576,6 +577,331 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
 				].join("\n"),
 				FIELDS,
 				true,
+			),
+		).toEqual([]);
+	});
+});
+
+/**
+ * #6230 I4: the evidence owner reads no server identity. A server's departure
+ * from an LSP rule reaches the reading only as `LSPClientState.answerRules`,
+ * resolved outside the owner from declared deviations (`answerRulesFor`).
+ *
+ * Recurrence guarded: before #6230 the owner called `getStrategy(serverId)`
+ * (`expectSaveRescan`), and the readers beside it each picked a subset of the
+ * per-server flags (AGENTS.md shapes 71 and 83). A `serverId === "x"` branch
+ * in the owner is the next spelling of that.
+ *
+ * Fails closed (shape 69): the owner's imports are a fixed list, and every
+ * token whose text is an `LSPClientState` field (read from its declaration in
+ * client.ts, so a new field is covered the day it is declared) must be an
+ * admitted non-identity field. `serverId` is admitted in one position: the
+ * value of a `subject:` or `serverId:` pair, or a substitution in a template
+ * argument, directly inside an `emitBounded`, `incrementDegradationCount` or
+ * `logLatency` call, and the `serverId:` key of such a pair. A dynamic
+ * `import()` or `require()`, a `Reflect` or `Object` token, and a subscript
+ * whose index is not a number literal are refused outright, since each can
+ * reach a field by a computed name. So is any string or template text holding
+ * a registered server id as a word (#6283 F5): the decision literal is the id
+ * itself, so a read the field tokens miss (`JSON.stringify(state)`, a value
+ * handed in from elsewhere) still has to spell it.
+ *
+ * Does not prove: a field read through a value another module hands the owner
+ * (an argument computed from the server id by a caller), or a server id the
+ * telemetry value is later parsed back out of.
+ */
+const OWNER_IMPORTS: ReadonlyArray<{ from: string; typeOnly: boolean }> = [
+	{ from: "../bounded-telemetry.js", typeOnly: false },
+	{ from: "../degradation-ledger.js", typeOnly: false },
+	{ from: "../latency-logger.js", typeOnly: false },
+	{ from: "./pending-aux-coverage.js", typeOnly: false },
+	{ from: "./client.js", typeOnly: true },
+	{ from: "./diagnostic-binding.js", typeOnly: true },
+	{ from: "./spec-contract.js", typeOnly: true },
+];
+
+/** The client-state fields the owner may read: document state, readiness,
+ * registrations, the resolved rules and its own record. None names the server. */
+const OWNER_STATE_READS: ReadonlySet<string> = new Set([
+	"answerRules",
+	"configLoadFailure",
+	"diagnosticEmitter",
+	"documentContentHashes",
+	"documentVersions",
+	"dynamicRegistrations",
+	"evidence",
+	"heldEmptyPublishes",
+	"openDocuments",
+	"root",
+	"serverStatus",
+	"workspaceDiagnosticsSupport",
+]);
+
+/** The registry's server ids: a string in the owner that holds one as a word
+ * is a decision on server identity, whatever produced the value it meets. */
+const SERVER_IDS: ReadonlySet<string> = new Set(
+	LSP_SERVERS.map((server) => server.id),
+);
+
+const TELEMETRY_CALLS: ReadonlySet<string> = new Set([
+	"emitBounded",
+	"incrementDegradationCount",
+	"logLatency",
+]);
+
+/** The fields `LSPClientState` declares, read from client.ts. */
+function clientStateFields(clientSource: string): Set<string> {
+	const iface = parse(Lang.TypeScript, clientSource)
+		.root()
+		.find({
+			rule: {
+				kind: "interface_declaration",
+				has: { field: "name", regex: "^LSPClientState$" },
+			},
+		});
+	const names = new Set<string>();
+	for (const member of iface?.field("body")?.children() ?? []) {
+		if (kindOf(member) === "property_signature")
+			names.add(member.field("name")?.text() ?? "");
+	}
+	return names;
+}
+
+/** Does `node` sit, through object literals and pairs only, directly in the
+ * argument list of a telemetry call? */
+function inTelemetryArgument(node: SgNode): boolean {
+	let parent = node.parent();
+	while (parent && ["object", "pair"].includes(kindOf(parent)))
+		parent = parent.parent();
+	if (kindOf(parent) !== "arguments") return false;
+	const call = parent?.parent();
+	return (
+		kindOf(call) === "call_expression" &&
+		TELEMETRY_CALLS.has(call?.field("function")?.text() ?? "")
+	);
+}
+
+/** Is this `serverId` token a telemetry label (see the block comment)? */
+function isTelemetryServerId(token: SgNode): boolean {
+	const parent = token.parent();
+	if (kindOf(parent) === "pair" && sameNode(parent?.field("key"), token))
+		return !!parent && inTelemetryArgument(parent);
+	if (
+		kindOf(parent) !== "member_expression" ||
+		!sameNode(parent?.field("property"), token)
+	)
+		return false;
+	const holder = parent?.parent();
+	if (kindOf(holder) === "pair") {
+		const key = holder?.field("key")?.text() ?? "";
+		return (
+			sameNode(holder?.field("value"), parent as SgNode) &&
+			(key === "subject" || key === "serverId") &&
+			!!holder &&
+			inTelemetryArgument(holder)
+		);
+	}
+	if (kindOf(holder) !== "template_substitution") return false;
+	const template = holder?.parent();
+	return (
+		kindOf(template) === "template_string" &&
+		kindOf(template?.parent()) === "arguments" &&
+		!!template &&
+		inTelemetryArgument(template)
+	);
+}
+
+/** Every server-identity read in the owner's source, as `<line> <what>`. */
+function ownerIdentityHits(
+	source: string,
+	stateFields: ReadonlySet<string>,
+): string[] {
+	const hits: string[] = [];
+	const program = parse(Lang.TypeScript, source).root();
+	const at = (node: SgNode, what: string) =>
+		hits.push(`${node.range().start.line + 1} ${what}`);
+	for (const statement of program.findAll({
+		rule: {
+			any: [
+				{ kind: "import_statement" },
+				{ kind: "export_statement", has: { field: "source", kind: "string" } },
+			],
+		},
+	})) {
+		const from = statement.field("source")?.text().slice(1, -1) ?? "";
+		const typeOnly = /^import\s+type\s/.test(statement.text());
+		const admitted =
+			kindOf(statement) === "import_statement" &&
+			OWNER_IMPORTS.some(
+				(entry) => entry.from === from && (typeOnly || !entry.typeOnly),
+			);
+		if (!admitted) at(statement, `import from ${from} outside the list`);
+	}
+	for (const call of program.findAll({ rule: { kind: "call_expression" } })) {
+		const callee = call.field("function");
+		if (kindOf(callee) === "import" || callee?.text() === "require")
+			at(call, "a dynamic import");
+	}
+	for (const subscript of program.findAll({
+		rule: { kind: "subscript_expression" },
+	})) {
+		if (kindOf(subscript.field("index")) !== "number")
+			at(subscript, "a computed subscript");
+	}
+	for (const fragment of program.findAll({
+		rule: { kind: "string_fragment" },
+	})) {
+		for (const word of fragment.text().split(/[^A-Za-z0-9_+-]+/))
+			if (SERVER_IDS.has(word)) at(fragment, `server id ${word}`);
+	}
+	for (const token of program.findAll({
+		rule: { any: NAME_KINDS.map((kind) => ({ kind })) },
+	})) {
+		const name = token.text();
+		if (name === "Reflect" || name === "Object") {
+			at(token, `${name} (a computed field read)`);
+			continue;
+		}
+		if (!stateFields.has(name) || OWNER_STATE_READS.has(name)) continue;
+		if (name === "serverId" && isTelemetryServerId(token)) continue;
+		at(token, `client-state field ${name} (${kindOf(token)})`);
+	}
+	return hits;
+}
+
+const STATE_FIELDS = clientStateFields(
+	readWalkedFile(path.join(root, "clients/lsp/client.ts")) ?? "",
+);
+
+describe("the evidence owner reads no server identity (#6230 I4)", () => {
+	it("reads the server ids from the registry", () => {
+		// An empty registry read would admit every literal.
+		assertNonEmptyScan("registered server ids", SERVER_IDS.size, 40);
+		expect(SERVER_IDS.has("opengrep")).toBe(true);
+	});
+
+	it("reads the client-state fields from LSPClientState", () => {
+		// A parse that found none would admit every token.
+		assertNonEmptyScan("LSPClientState fields", STATE_FIELDS.size, 60);
+		for (const name of ["serverId", "launchVariant", "serverRole"])
+			expect(STATE_FIELDS.has(name)).toBe(true);
+	});
+
+	it("finds none in the owner", () => {
+		expect(ownerIdentityHits(ownerSource, STATE_FIELDS)).toEqual([]);
+	});
+
+	// The plants a reviewer would try: an aliased or dynamic strategy import,
+	// a destructure, a computed key, a comparison, a template comparison, an
+	// alias, a label outside a telemetry call, the launch variant, a role read.
+	it.each([
+		[
+			"an aliased strategy import",
+			'import { getStrategy as rulesOf } from "./wait-policy/index.js";',
+			"import from ./wait-policy/index.js",
+		],
+		[
+			"a value import of the client",
+			'import { getStrategy } from "./client.js";',
+			"import from ./client.js",
+		],
+		[
+			"a re-export",
+			'export { getStrategy } from "./wait-policy/index.js";',
+			"import from ./wait-policy/index.js",
+		],
+		[
+			"a dynamic import",
+			'const m = await import("./wait-policy/index.js");',
+			"a dynamic import",
+		],
+		[
+			"a destructure",
+			'const { serverId } = state;\nif (serverId === "opengrep") {}',
+			"client-state field serverId",
+		],
+		[
+			"a string subscript",
+			'if (state["serverId"] === "opengrep") {}',
+			"a computed subscript",
+		],
+		[
+			"a concatenated subscript",
+			'if (state["server" + "Id"] === "opengrep") {}',
+			"a computed subscript",
+		],
+		["a Reflect read", 'Reflect.get(state, "server" + "Id");', "Reflect"],
+		[
+			"a comparison",
+			'if (state.serverId === "opengrep") {}',
+			"client-state field serverId",
+		],
+		[
+			"a template comparison",
+			'if (`${state.serverId}` === "opengrep") {}',
+			"client-state field serverId",
+		],
+		["an alias", "const id = state.serverId;", "client-state field serverId"],
+		[
+			"a label outside a telemetry call",
+			"record({ subject: state.serverId });",
+			"client-state field serverId",
+		],
+		[
+			"a computed label inside a telemetry call",
+			'emitBounded("k", "x", { metadata: { serverId: state.serverId === "a" } });',
+			"client-state field serverId",
+		],
+		[
+			"a template inside a telemetry call's expression",
+			'emitBounded("k", `${state.serverId}` + "x");',
+			"client-state field serverId",
+		],
+		[
+			"the launch variant",
+			"const v = state.launchVariant;",
+			"client-state field launchVariant",
+		],
+		[
+			"the declared role",
+			'if (state.serverRole === "auxiliary") {}',
+			"client-state field serverRole",
+		],
+		// #6283 F5: identity reached through a value no field token names. The
+		// decision literal is the server id itself, whatever reads it.
+		[
+			"a serialized read",
+			"if (JSON.stringify(state).includes('\"opengrep\"')) return rules;",
+			"server id opengrep",
+		],
+		[
+			"an id compared with a value from elsewhere",
+			'if (label === "typescript") {}',
+			"server id typescript",
+		],
+		[
+			"an id inside a template",
+			"if (key === `yaml:${path}`) {}",
+			"server id yaml",
+		],
+	])("refuses %s", (_label, source, what) => {
+		expect(ownerIdentityHits(source, STATE_FIELDS).join("\n")).toContain(what);
+	});
+
+	it("admits the telemetry labels and the listed reads", () => {
+		expect(
+			ownerIdentityHits(
+				[
+					'import { emitBounded } from "../bounded-telemetry.js";',
+					'import type { LSPClientState } from "./client.js";',
+					'incrementDegradationCount({ kind: "k", subject: state.serverId, reason: "r" });',
+					'logLatency({ type: "phase", metadata: { serverId: state.serverId } });',
+					'emitBounded("k", `${state.serverId}:dropped:${p}`, { metadata: { serverId: state.serverId } });',
+					"const first = changes[0];",
+					"const rules = state.answerRules;",
+					"const sent = state.documentVersions.get(p);",
+				].join("\n"),
+				STATE_FIELDS,
 			),
 		).toEqual([]);
 	});

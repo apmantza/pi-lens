@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
-import { rootMarkersForFile } from "../../clients/language-profile.js";
+import { rootMarkersForFile } from "../../clients/tool-cwd.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
 const BASELINE_PATH = path.join(

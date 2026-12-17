@@ -35,7 +35,12 @@ import {
 } from "../path-utils.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { readDirEntriesSafeAsync } from "../source-walker.js";
-import { resolveToolCwd } from "../tool-cwd.js";
+import {
+	lspRootRule,
+	PYTHON_CHECKER_CONFIG_FILES,
+	resolveToolCwd,
+	type RootMarkerGroups,
+} from "../tool-cwd.js";
 import {
 	dirMtimeIsRacy,
 	dirMtimeRecordsAsync,
@@ -285,19 +290,6 @@ const PROJECT_BOUNDARY_MARKERS = [
 	"pubspec.yaml",
 	"Package.swift",
 	"buildServer.json",
-] as const;
-
-/**
- * The config files the Python checkers read for themselves: pyright and
- * basedpyright share `pyrightconfig.json`, ty reads `ty.toml`. A directory that
- * holds one is the project the checker was configured for, so it outranks the
- * generic markers below it, and a nested one keeps its own client (#5978,
- * #4547). The same three checkers read a table of `pyproject.toml`, which
- * needs a content check (`pyprojectDeclaresChecker`).
- */
-export const PYTHON_CHECKER_CONFIG_FILES = [
-	"pyrightconfig.json",
-	"ty.toml",
 ] as const;
 
 /**
@@ -604,14 +596,20 @@ export function piAgentExtensionsRootKey(file: string): string | undefined {
 	return dirKey.slice(0, index + marker.length);
 }
 
-export function IgnoreHomeRoot(primary: RootFunction): RootFunction {
+export function IgnoreHomeRoot(primary: RootFunction): RootFunction;
+export function IgnoreHomeRoot(primary: ServerRootFunction): ServerRootFunction;
+export function IgnoreHomeRoot(
+	primary: ServerRootFunction,
+): ServerRootFunction {
 	// #4689/#5728: fold onto the shared `isAtOrAboveHomeDir` ceiling over path
 	// identities on both sides so HOME (including a link-spelled home such as
 	// `/home -> var/home`) and every ancestor of HOME are refused; read
 	// `os.homedir()` per call so an environment change takes effect without a
 	// module reload.
-	return withRootMarkers(async (file: string): Promise<string | undefined> => {
+	return withRootMarkers(async (file: string): Promise<LspRootVerdict> => {
 		const root = await primary(file);
+		// #5720: a decline is a verdict, not a path to compare with the home.
+		if (root === LSP_ROOT_DECLINED) return root;
 		if (!root) return undefined;
 		return isAtOrAboveHomeDir(
 			realpathOrResolve(root),
@@ -710,9 +708,18 @@ export async function declinesProjectlessRoot(
 
 export function RootWithFallback(
 	primary: RootFunction,
+	fallback?: RootFunction,
+): RootFunction;
+export function RootWithFallback(
+	primary: ServerRootFunction,
+	fallback?: RootFunction,
+): ServerRootFunction;
+export function RootWithFallback(
+	primary: ServerRootFunction,
 	fallback: RootFunction = FileDirRoot,
-): RootFunction {
-	return withRootMarkers(async (file: string): Promise<string | undefined> => {
+): ServerRootFunction {
+	return withRootMarkers(async (file: string): Promise<LspRootVerdict> => {
+		// A decline (#5720) is an answer, so it never reaches the fallback.
 		const primaryRoot = await primary(file);
 		if (primaryRoot) return primaryRoot;
 		return fallback(file);
@@ -727,6 +734,52 @@ export function WorkspacePriorityRoot(
 		async (file: string) =>
 			PriorityRoot(markerGroups, excludePatterns, process.cwd())(file),
 		markerGroups.flat(),
+	);
+}
+
+/**
+ * A language server's root, built from its row in `ROOT_RULES`
+ * (clients/tool-cwd.ts, #6086): the marker groups (one group is a plain
+ * nearest-marker climb, more are tried strongest first), bounded by the
+ * session's cwd when the row says so, refused at or above `$HOME` when it says
+ * so, and falling back to the nearest `fallback.nearest` marker, else the file's own
+ * directory. A row whose root a workspace manifest hoists passes the hoist,
+ * which receives the row's markers and climbs from them; a row without a
+ * hoist takes none, so the data and the code cannot disagree on which kind a
+ * server is. Throws at module load on either mismatch.
+ */
+export function serverRoot(
+	id: string,
+	hoist?: (markers: RootMarkerGroups) => RootFunction,
+): RootFunction;
+export function serverRoot(
+	id: string,
+	hoist: (markers: RootMarkerGroups) => ServerRootFunction,
+): ServerRootFunction;
+export function serverRoot(
+	id: string,
+	hoist?: (markers: RootMarkerGroups) => ServerRootFunction,
+): ServerRootFunction {
+	const rule = lspRootRule(id);
+	if (!rule) throw new Error(`no root rule for LSP server ${id}`);
+	if ((rule.anchor === "workspace") !== (hoist !== undefined))
+		throw new Error(
+			`LSP server ${id}: a workspace row takes a hoist, and only it does`,
+		);
+	const groups = rule.markers.map((group) => [...group]);
+	const climb: ServerRootFunction = hoist
+		? hoist(rule.markers)
+		: rule.bound === "session"
+			? WorkspacePriorityRoot(groups)
+			: groups.length === 1
+				? NearestRoot(groups[0] as string[])
+				: PriorityRoot(groups);
+	const home = rule.home === "refuse" ? IgnoreHomeRoot(climb) : climb;
+	if (!rule.fallback) return home;
+	const nearest = rule.fallback.nearest;
+	return RootWithFallback(
+		home,
+		nearest ? RootWithFallback(NearestRoot([...nearest])) : undefined,
 	);
 }
 

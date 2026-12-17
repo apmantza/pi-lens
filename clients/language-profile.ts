@@ -23,6 +23,7 @@ import {
 } from "./language-policy.js";
 import { getSourceFiles } from "./scan-utils.js";
 import { readDirEntriesSafe, shouldRecurseIntoDir } from "./source-walker.js";
+import { rootMarkersForFile } from "./tool-cwd.js";
 import {
 	findNearestDirWithAnyBasename,
 	registerWorkspaceTopologyReset,
@@ -55,8 +56,8 @@ const PROJECT_MARKERS_BY_KIND: Partial<Record<FileKind, readonly string[]>> = {
 	php: ["composer.json", "composer.lock"],
 	prisma: ["schema.prisma", "prisma/schema.prisma"],
 	// #2870: `build.gradle.kts` is the Kotlin-DSL spelling of `build.gradle`
-	// and marks a Java module just as well — its absence here (and in
-	// ROOT_MARKERS_BY_KIND below) is what left a `.java` file in a
+	// and marks a Java module just as well — its absence here (and in the
+	// `language:java` root rule, clients/tool-cwd.ts) left a `.java` file in a
 	// Kotlin-DSL Gradle module resolving to the workspace root, where a
 	// polyglot repo's go.mod then claimed it. `kotlin` already lists both
 	// spellings; java listed only the Groovy one.
@@ -75,85 +76,6 @@ const PROJECT_MARKERS_BY_KIND: Partial<Record<FileKind, readonly string[]>> = {
 	csharp: DOTNET_CSHARP_ROOT_MARKERS,
 	fsharp: DOTNET_FSHARP_ROOT_MARKERS,
 };
-
-const ROOT_MARKERS_BY_KIND: Partial<Record<FileKind, readonly string[]>> = {
-	jsts: [
-		"biome.json",
-		"biome.jsonc",
-		"package.json",
-		"tsconfig.json",
-		"jsconfig.json",
-		"pnpm-workspace.yaml",
-	],
-	python: [
-		"pyproject.toml",
-		"requirements.txt",
-		"setup.py",
-		"setup.cfg",
-		"Pipfile",
-	],
-	go: ["go.work", "go.mod", "go.sum"],
-	rust: ["Cargo.toml"],
-	cxx: [
-		"compile_commands.json",
-		"compile_flags.txt",
-		".clangd",
-		"CMakeLists.txt",
-		"Makefile",
-		"makefile",
-		"meson.build",
-		"build.ninja",
-		".git",
-	],
-	ruby: ["Gemfile", "Rakefile"],
-	yaml: [".yamllint", ".yamllint.yml", ".yamllint.yaml"],
-	sql: [".sqlfluff", "pyproject.toml", "setup.cfg", "tox.ini"],
-	php: ["composer.json", "composer.lock"],
-	prisma: ["prisma/schema.prisma", "schema.prisma"],
-	// #2870: see PROJECT_MARKERS_BY_KIND.java above — this is the table
-	// `resolveLanguageRootForFile` walks, so the missing Kotlin-DSL spelling
-	// is what anchored a nested Gradle module's `.java` file at the
-	// workspace root.
-	java: ["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
-	kotlin: ["build.gradle.kts", "build.gradle", "pom.xml"],
-	lean: LEAN_ROOT_MARKERS,
-	swift: ["Package.swift"],
-	dart: ["pubspec.yaml"],
-	elixir: ["mix.exs"],
-	cue: ["cue.mod", ".git"],
-	gleam: ["gleam.toml"],
-	terraform: [".terraform.lock.hcl"],
-	terragrunt: TERRAGRUNT_FILENAMES,
-	nix: ["flake.nix"],
-	toml: ["pyproject.toml", "Cargo.toml", "taplo.toml"],
-	csharp: DOTNET_CSHARP_ROOT_MARKERS,
-	fsharp: DOTNET_FSHARP_ROOT_MARKERS,
-};
-
-// Tool-owned configuration belongs beside the shared language vocabulary, but
-// not in ROOT_MARKERS_BY_KIND: these files are discovered by the tool, not by
-// the language root detector. Keeping them here lets runner cwd resolution
-// consume one canonical vocabulary without restoring a second seam-local map.
-const TOOL_MARKERS_BY_RUNNER: Readonly<Record<string, readonly string[]>> = {
-	ruff: ["ruff.toml", ".ruff.toml"],
-	oxlint: [".oxlintrc.json", "oxlint.config.js"],
-	"spellcheck/typos": ["_typos.toml", "typos.toml"],
-	yamllint: ["yamllint.yaml", "yamllint.yml"],
-	prettier: [".prettierignore"],
-};
-
-/** Return the one shared marker vocabulary used to anchor this file kind. */
-export function rootMarkersForFile(
-	filePath: string,
-	runner?: string,
-): readonly string[] {
-	const kind = detectFileKind(path.resolve(filePath));
-	const languageMarkers = kind ? (ROOT_MARKERS_BY_KIND[kind] ?? []) : [];
-	const toolMarkers = runner ? (TOOL_MARKERS_BY_RUNNER[runner] ?? []) : [];
-	return toolMarkers.length
-		? [...new Set([...languageMarkers, ...toolMarkers])]
-		: languageMarkers;
-}
 
 function hasProjectMarker(projectRoot: string, marker: string): boolean {
 	if (!marker.includes("*"))
