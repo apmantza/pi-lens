@@ -255,8 +255,9 @@ export interface DriftSweepDeps {
 		/** #3481: `performance.now()` taken before the sweep read `content`. */
 		readStamp?: number,
 		/**
-		 * #3828 r3: the target was queued as a save (see `enqueueResync`). Unset
-		 * for every resync the stat backstop finds on its own.
+		 * #3828 r3: the target was queued as a save (see `enqueueResync`). #4535:
+		 * set for every changed file the stat backstop heals, whose bytes are the
+		 * saved state; unset for a queued target nobody queued as a save.
 		 */
 		saved?: boolean,
 	): Promise<boolean>;
@@ -754,7 +755,11 @@ export class DocumentDriftTracker {
 			const diskSize = Buffer.byteLength(content, "utf8");
 			let landed = false;
 			try {
-				landed = await deps.resync(key, content, driftAgeMs, readStamp);
+				// #4535: these bytes are the file's saved state, changed outside
+				// pi-lens, so the push is a save. clangd and Pyrefly re-check a
+				// dependent on didSave and never on a bare didChange; a server that
+				// declared no `save` gets none (the client's gate).
+				landed = await deps.resync(key, content, driftAgeMs, readStamp, true);
 			} catch {
 				landed = false;
 			}

@@ -89,7 +89,7 @@ function diagnosticsCacheSubscriber(change: DiskChange): void {
 		change.root,
 		change.paths,
 		change.at,
-		change.origin === "drift-heartbeat" ? true : undefined,
+		change.origin === "drift-heartbeat" ? "holders" : undefined,
 	);
 }
 

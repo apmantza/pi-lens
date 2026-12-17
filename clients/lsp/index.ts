@@ -799,17 +799,20 @@ export interface LSPTouchFileOptions {
 	 * #3405: this touch's content IS the file's saved on-disk state and the
 	 * caller wants that file diagnosed now, so each server whose
 	 * `textDocumentSync.save` asked for it gets a `textDocument/didSave` after
-	 * its content notification lands. Four callers set it, each one-file and
-	 * caller-initiated: the post-write sync (`clients/pipeline.ts`
+	 * its content notification lands. Five callers set it, each for a file
+	 * whose bytes changed: the post-write sync (`clients/pipeline.ts`
 	 * `resyncLspFile`), the held-only resync of a file the deferred drain wrote
 	 * (`resyncHeldLspDocument`, #3828 r3: through the drift queue, for that one
 	 * path only), the explicit `lsp_diagnostics` query
-	 * (`tools/lsp-diagnostics.ts`) and the MCP analysis's first touch
+	 * (`tools/lsp-diagnostics.ts`), the MCP analysis's first touch
 	 * (`clients/mcp/analyze.ts` `warmLspForFile`, the route of the MCP hosts'
-	 * post-write hooks and `pilens_analyze`). When a recent unsaved push of the
+	 * post-write hooks and `pilens_analyze`) and the drift backstop's heal of a
+	 * held file changed outside pi-lens (#4535: clangd and Pyrefly re-check a
+	 * dependent on the save, never on the bare didChange; the pass sends only
+	 * bytes whose fingerprint moved). When a recent unsaved push of the
 	 * same bytes debounces a saved touch, the save goes alone
-	 * (`saveDebouncedPush`). Sweep warm-ups, cascade neighbour reads, the drift
-	 * backstop's own resyncs, the importers a Git-change resync adds and the
+	 * (`saveDebouncedPush`). Sweep warm-ups, cascade neighbour reads, the
+	 * importers a Git-change resync adds and the
 	 * workspace sweep deliberately leave it unset — a save is a
 	 * recompile trigger on a save-triggered server (Expert schedules a whole
 	 * project compile), so one per background read would be a storm, and none of
@@ -1940,14 +1943,22 @@ export class LSPService {
 		// #4320: a Created this client sent since that push can change the answer
 		// for the same bytes (an import that failed now resolves), and the stored
 		// diagnostics predate it. Push again so the server re-checks the file.
-		// A drift heal's record is not such a change (#4535 r3 F1): the heal
-		// already sent its bytes to the server, and counting it re-sent every
-		// held file in the root and cleared each client's answer.
+		// A record whose sender already told this client is not such a change
+		// (`FileCreation.sentTo`): a drift heal's (#4535 r3 F1: counting it
+		// re-sent every held file in the root and cleared each client's answer),
+		// and a gap-13 record for a path this client holds (#4535: clangd had
+		// already published the dependent's answer, and the identical re-send
+		// cleared it for a publish that never came).
 		if (
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
 				(root) => root === client.root,
-				(creation) => !creation.sentByHeal,
+				(creation) =>
+					creation.sentTo !== "holders" &&
+					!(
+						creation.sentTo === "readers" &&
+						documentIsOpenOn(client, creation.path)
+					),
 			) >= previous.touchedAt
 		) {
 			return false;
@@ -4010,7 +4021,8 @@ export class LSPService {
 	 * is also noted as changed on disk under the root of every live client of
 	 * its servers, the record #4476 writes for a change seen on disk: a cached
 	 * answer whose dependency scope holds the path is refused, and a touch
-	 * debounced before the change pushes again.
+	 * debounced before the change pushes again on a client that reads the path
+	 * closed (#4535: never on one that holds it, see `FileCreation.sentTo`).
 	 */
 	private sendUnheldChanges(filePaths: readonly string[]): void {
 		const changed: Array<{ filePath: string; type: number }> = [];
@@ -4032,6 +4044,7 @@ export class LSPService {
 					client.root,
 					[normalizeMapKey(filePath)],
 					at,
+					"readers",
 				);
 		}
 		if (changed.length === 0) return;
@@ -4408,7 +4421,8 @@ export class LSPService {
 						clientScope: "all",
 						excludeServerIds: await this.serverIdsNotHoldingDocument(filePath),
 						readStamp,
-						// #3828 r3: only a target its caller queued as a save.
+						// #3828 r3: a target its caller queued as a save; #4535: every
+						// changed file the stat backstop heals.
 						saved: saved === true,
 					});
 					// touchFile swallows a rejected or timed-out notify write so the

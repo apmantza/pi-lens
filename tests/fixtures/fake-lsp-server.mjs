@@ -738,14 +738,39 @@ function checkerDiagnostics(uri) {
 // debounced timer, measured +360..400 ms). A watched-files event names no open
 // document, so it defers them all. A drain reply can then come before the
 // dependents' answers.
-function checkEveryOpenDocument(changedUri) {
+//
+// #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
+// and Pyrefly 1.3.2 (raw-server controls in #4535): a didOpen or didChange
+// re-checks only that document, a didSave or a watched-files event re-checks
+// the other open documents (its dependents), and a document is published only
+// when its answer differs from the last one published for it, so an identical
+// re-send after the answer already went out is silent.
+const DEPENDENTS_ON_SAVE = process.env.FAKE_LSP_DEPENDENTS_ON_SAVE === "1";
+const lastPublished = new Map();
+function checkEveryOpenDocument(changedUri, saved = false) {
 	if (process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER !== "1") return;
-	const publish = (uri) =>
+	const publish = (uri) => {
+		const diagnostics = checkerDiagnostics(uri);
+		if (DEPENDENTS_ON_SAVE) {
+			const answer = JSON.stringify(diagnostics);
+			if (lastPublished.get(uri) === answer) return;
+			lastPublished.set(uri, answer);
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri, diagnostics: checkerDiagnostics(uri) },
+			params: { uri, diagnostics },
 		});
+	};
+	if (DEPENDENTS_ON_SAVE) {
+		if (changedUri !== undefined && !saved) {
+			if (openDocuments.has(changedUri)) publish(changedUri);
+			return;
+		}
+		for (const uri of openDocuments.keys())
+			if (uri !== changedUri) publish(uri);
+		return;
+	}
 	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
 	if (!(Number.isFinite(deferMs) && deferMs > 0)) {
 		for (const uri of openDocuments.keys()) publish(uri);
@@ -2138,6 +2163,8 @@ function handle(raw) {
 	// capability gate is proved over the wire and not only in the negotiation
 	// unit. Off by default.
 	if (data.method === "textDocument/didSave") {
+		if (CLOSED_FILE_CACHE && DEPENDENTS_ON_SAVE)
+			checkEveryOpenDocument(data.params?.textDocument?.uri, true);
 		// #3405: a save-triggered server's WHOLE diagnose pass runs here and
 		// nowhere else (Expert recompiles the Mix project on didSave and on
 		// nothing else). `FAKE_LSP_PUBLISH_ON_SAVE=1` reproduces that shape: the

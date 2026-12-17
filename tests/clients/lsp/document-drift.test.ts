@@ -917,9 +917,11 @@ describe("DocumentDriftTracker (#1783)", () => {
  * server such as Expert recompiles on didSave and on nothing else), so the
  * queued target carries its save to whichever pass sends it. Recurrences: the
  * r2 late resync synced F without the save (VERIFY r2 F6); the r2 late row
- * could not tell a sync from a no-op (F7). The saved flag must stay on the
- * queued target alone: the stat backstop's own resyncs are background reads
- * and a save there is the recompile storm the `saved` docblock forbids.
+ * could not tell a sync from a no-op (F7). A target queued without a save
+ * stays unsaved. #4535: the stat backstop's heal is a save: it sends only
+ * bytes whose fingerprint moved on disk (a touch with the same bytes is
+ * re-stamped and sends nothing), and clangd and Pyrefly re-check a dependent
+ * on that save and never on the bare didChange.
  */
 describe("DocumentDriftTracker queued saves and dispositions (#3828 r3)", () => {
 	const clock = SYNCED_AT + 1_000;
@@ -946,22 +948,29 @@ describe("DocumentDriftTracker queued saves and dispositions (#3828 r3)", () => 
 		};
 	}
 
-	it("pushes a target queued as a save as a save, and the stat backstop's own resync as none", async () => {
+	// Recurrence: #4535 acceptance 1 (`dd-drift python`, `dd-clangd
+	// header-drift`): the heal of an outside rewrite went out as a bare
+	// didChange, and the dependent answered a stale clean.
+	it("pushes a target queued as a save as a save, one queued without as none, and the stat backstop's heal as a save (#4535)", async () => {
 		const files = new Map<string, FakeFile>([
 			[k("/repo/drain.ts"), { content: "v1\n", mtimeMs: SYNCED_AT - 5 }],
+			[k("/repo/git.ts"), { content: "v1\n", mtimeMs: SYNCED_AT - 5 }],
 			[k("/repo/bash.ts"), { content: "v1\n", mtimeMs: SYNCED_AT + 5 }],
 		]);
 		const tracker = new DocumentDriftTracker();
 		tracker.recordSynced(k("/repo/drain.ts"), "v0\n", SYNCED_AT);
+		tracker.recordSynced(k("/repo/git.ts"), "v0\n", SYNCED_AT);
 		tracker.recordSynced(k("/repo/bash.ts"), "v0\n", SYNCED_AT);
 		tracker.enqueueResync([k("/repo/drain.ts")], { saved: true });
+		tracker.enqueueResync([k("/repo/git.ts")]);
 		const { deps, pushes } = savesOf(files);
 
 		await tracker.sweep(deps, { force: true });
 
 		expect(pushes).toEqual([
 			{ filePath: k("/repo/drain.ts"), saved: true },
-			{ filePath: k("/repo/bash.ts"), saved: undefined },
+			{ filePath: k("/repo/git.ts"), saved: false },
+			{ filePath: k("/repo/bash.ts"), saved: true },
 		]);
 	});
 
