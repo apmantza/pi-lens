@@ -1070,7 +1070,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :182, :247
 	"clients/runtime-agent-end.ts": {
 		silent: 3,
-		sites: "12fad60a702d2963",
+		sites: "c2d6a8a29885a403",
 		reason: PRE_RULE,
 	}, // :677, :965, :981
 	"clients/runtime-coordinator.ts": {

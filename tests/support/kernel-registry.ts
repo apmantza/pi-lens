@@ -436,7 +436,7 @@ const PATH_IDENTITY: Kernel = {
 			reason: LOCAL_DEDUPE,
 		}, // :93, :94, :134, :135, :243, :244
 		"clients/runtime-agent-end.ts#path-resolve-keyed": {
-			sites: ["handleAgentEnd:1ade65b2", "handleAgentEnd:bcfa813a"],
+			sites: ["drainAgentEnd:1ade65b2", "drainAgentEnd:bcfa813a"],
 			reason: RUN_LOCAL_ITERATED,
 		}, // :562, :812
 		"clients/runtime-turn.ts#path-resolve-keyed": {
