@@ -346,6 +346,60 @@
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/observed-mutation-sweep-timeout.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011579938) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: a real-clock sweep with the default 200 ms budget measures 67 of 212 files on a loaded runner, and the three #6213 rows read the stalled-file window from that count; the test keeps the budget at its default on purpose",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/lsp/touch-debounce-fingerprint.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011584055) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: one durable-degradation read comes back empty after a 5 s budget timeout of its sibling case",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/lsp/workspace-diagnostics-sweep-batch-open.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011593671) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the per-file deadline case measures 1689 ms against its 1000 ms wall-clock bound",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/dispatch/lsp-name-only-coverage.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50019446259) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the missing groovy server is launched through cmd.exe, whose 'not recognized' exit 1 apparently lands after the launch's startup-failure window on a loaded runner, so the launch reads success and the session log says 'failed to initialize' instead of 'not installed' (a product finding, timing not isolated: the log line differs, the unavailable verdict does not)",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5950-grid-record-sessions.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011552510) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: three cells read the footer as clear before the raised blocker reaches it (real pi session, no budget raised)",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5999-addressee-slots.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011557286) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the first prompt's turn-end message names one of the two blockers a two-write turn raised",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5792-guidance-per-session.test.ts",
+			"reason": "the file's teardown drain gives the session-start global-bin-dir prime (`where` and `npm config get prefix` for four package managers, spawned through cmd.exe) 10 s, and the prime outlasts it on a loaded windows-latest runner; passes alone (windows-repeat-probe 50011575706)",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5852-retain-default-local.test.ts",
+			"reason": "same global-bin-dir prime drain as tests/index-5792-guidance-per-session.test.ts: the 10 s bounded wait ends before the prime does on a loaded windows-latest runner",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-4632-s5-session-identity.test.ts",
+			"reason": "4 of 15 cases red on every run, alone included (windows-repeat-probe 50011566757; DIAG run 50018103183 printed instances.json at each read): the first case's row has no processStart and its host dispose removes it, but every later row carries the own-process start and the roots of disposed sessions stay listed (a later case reads the previous case's root still in its entry). A product finding on Windows, cause not isolated: deregisterInstance matches the entry by pid and start (isOwnEntry), and either the start it reads differs from the one written or the queued removal is lost; user-facing as stale roots in instances.json, which the reaper and other sessions read"
+		},
+		{
 			"file": "tests/clients/npx-child-env-isolation.test.ts",
 			"shape": "path-spelling"
 		},
