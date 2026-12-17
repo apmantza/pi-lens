@@ -215,7 +215,7 @@ describe("tool-smoke.yml: a layer runs whatever an earlier layer did (#6136)", (
 	// Recurrence: #6136, a red Tool-layer row skipped 15 later layers for days
 	// (the nightly was blind on the handshake, clean gate, matrix, save verdict,
 	// format, resolution, cascade and the rest) while the tracker said "skipped".
-	it("gives every step after the tool-tree restore an `if:` that survives an earlier failure", () => {
+	it("gives every step after the tool-tree restore an if: that survives an earlier failure", () => {
 		assertNonEmptyScan("tool-smoke layer region", region.length, 25);
 		expect(skippableLayerSteps(workflow)).toEqual([]);
 	});
@@ -321,7 +321,7 @@ describe("tool-smoke.yml: a layer runs whatever an earlier layer did (#6136)", (
 			change(step);
 			return skippableLayerSteps(copy);
 		};
-		it("names a layer whose `if:` is dropped", () => {
+		it("names a layer whose if: is dropped", () => {
 			const found = mutate("lsp_handshake", (s) => {
 				s.if = undefined;
 			});
