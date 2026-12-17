@@ -33,8 +33,11 @@ export function answerRulesFor(
 		// gives it: measured, yaml-language-server 2.0.0 and intelephense
 		// publish once for a burst of two sends, and typescript-language-server
 		// 5.3.0 publishes nothing for a clean-to-clean change, so the count of
-		// owed sends never returns to zero by itself. An auxiliary keeps the
-		// late-aux TTL (#6041): its late answer may land minutes after its wait.
+		// owed sends never returns to zero by itself. The latest owed send stays
+		// owed while the server's last publish held a finding (#6230 slice 2:
+		// tinymist answers a 2.3 s compile after a 1.5 s wait). An auxiliary
+		// keeps the late-aux TTL (#6041): its late answer may land minutes after
+		// its wait.
 		...(lapses && { owedLapsesAfterMs: strategy.aggregateWaitMs }),
 	};
 }

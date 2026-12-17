@@ -292,6 +292,14 @@ stand disarms the quiet window (the code's timer re-checks `answerStored`).
   answer to a burst from a server with no fence as unconfirmed"). The
   in-order lapse (`owedLapsesAfterMs`) is a timing rule and is not
   modelled.
+- Not modelled either (#6230 slice 2), since each needs a second touch and
+  the model has one: a receipt counts against no send made after it arrived
+  (`countPublication`'s `sentWhenReceived`; tinymist's third didOpen publish
+  bound to the next send), the lapse keeps the latest send owed while the
+  last publish held a finding, and an unattributed finding settles a wait
+  only at its deadline. `FreshClean` here is unaffected: a one-touch run
+  cannot hold a duplicate receipt across a second send. The two-touch cells
+  are in `tests/clients/lsp/server-status-readiness-5487.test.ts` (#6230).
 
 
 Not modelled:

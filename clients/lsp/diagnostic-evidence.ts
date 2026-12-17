@@ -1523,6 +1523,9 @@ export function carryExpectedPublicationsAcrossClose(
 // rules (shapes 71 and 83). Invariants (docs: the PR body's state table):
 //
 // I1. Findings stand: no rule turns a non-empty answer into unconfirmed or none.
+//     A finding the send backlog does not attribute (`pushBinding`
+//     "unattributed") is still listed, but settles a wait only at its
+//     deadline: the latest send's own answer may yet replace it (slice 2).
 // I2. Clean names its basis: an empty answer reads clean only when it is
 //     versioned to the current bytes, attributed by the send backlog, or every
 //     pull source is current; anything else is unconfirmed with the rule id.
