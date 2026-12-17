@@ -728,13 +728,16 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 describe("LSP Client Integration — the pull capability (#6014)", () => {
 	// One spawned fake per case, with the shape's env; the client under test
 	// is the real one, over the real wire.
-	async function startClient(env: Record<string, string>) {
+	async function startClient(
+		env: Record<string, string>,
+		serverId = "fake-pull-capability",
+	) {
 		const proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
 			env: { ...process.env, ...env },
 		});
 		const client = await createLSPClient({
-			serverId: "fake-pull-capability",
+			serverId,
 			process: proc,
 			root: process.cwd(),
 		});
@@ -925,6 +928,145 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 			mode: "pull",
 			pullOutcome: "failed",
 		});
+	});
+
+	// #6232: a ServerCancelled pull that asks to be retriggered was folded into
+	// "empty response", recorded as a pull failure, and never re-asked.
+	async function startServerCancelled(
+		pulls: string[],
+		serverId = "typescript",
+	) {
+		resetDegradationLedger();
+		const client = await startClient(
+			{
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ pulls }),
+				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+			},
+			serverId,
+		);
+		const sent: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "textDocument/diagnostic")
+					sent.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-retrigger.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+		return { client, sent, filePath };
+	}
+
+	it("re-asks a pull cancelled with retriggerRequest true and stores the report", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("answered");
+		expect(sent).toHaveLength(2);
+		expect(client.getDiagnostics(filePath).map((d) => d.message)).toEqual([
+			"scripted finding",
+		]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	it("ends unavailable with no re-ask or pull-failure record when retriggerRequest is false", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel-false",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(sent).toHaveLength(1);
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	it("a second cancel does not loop", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel",
+			"cancel",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count,
+		).toBe(1);
+	});
+
+	it("defaults retriggerRequest to true when ServerCancelled carries no data", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel-no-data",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("answered");
+		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	// #6232 F3: LSP 3.18 DiagnosticServerCancellationData applies to
+	// workspace/diagnostic too; one retrigger rule serves both pull sites.
+	async function startWorkspaceCancelled(workspacePulls: string[]) {
+		resetDegradationLedger();
+		const target = path.join(process.cwd(), "workspace-retrigger.ts");
+		const client = await startClient(
+			{
+				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI: pathToFileURL(target).href,
+				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ workspacePulls }),
+			},
+			"typescript",
+		);
+		const sent: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "workspace/diagnostic") sent.push(params.method);
+			},
+		);
+		return { client, sent, target };
+	}
+
+	it("re-asks a workspace pull cancelled with retriggerRequest true and stores the report", async () => {
+		const { client, sent, target } = await startWorkspaceCancelled([
+			"cancel",
+			"finding",
+		]);
+
+		const result = await client.requestWorkspaceDiagnostics(3_000);
+
+		expect(sent).toHaveLength(2);
+		expect(result?.map((entry) => entry.filePath)).toEqual([target]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
 	});
 });
 
