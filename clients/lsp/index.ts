@@ -5112,8 +5112,10 @@ export class LSPService {
 			// publish them after the save. A skipped server's stored answer may
 			// predate that re-check (replayed at once, it kept the finding a
 			// header's restore had removed), so it waits for its next answer until
-			// its budget, counted from the last save that landed on it (a `holders`
-			// record: `noteSavedChange` or the drift heal), runs out.
+			// its budget, counted from the last save of another file that landed on
+			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
+			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
+			// file does not wait out its own earlier save (#6299).
 			const lastSaveAt = new Map(
 				spawned.map((entry) => [
 					entry.info.id,
@@ -5121,7 +5123,9 @@ export class LSPService {
 						? workspaceFileCreatedAtFor(
 								(id) => id === entry.info.id,
 								(root) => root === entry.client.root,
-								(creation) => creation.sentTo === "holders",
+								(creation) =>
+									creation.sentTo === "holders" &&
+									creation.path !== normalizedPath,
 							)
 						: 0,
 				]),

@@ -37,12 +37,13 @@ const trace = path.join(workspace, "server.trace");
 
 async function diagnose(
 	args: { paths: string[] } | { path: string },
+	waitMs = 3000,
 ): Promise<string> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
 	const result = (await createLspDiagnosticsTool().execute(
 		"probe-4535-dependents",
-		{ ...args, serverScope: "primary", waitMs: 3000, concurrency: 1 },
+		{ ...args, serverScope: "primary", waitMs, concurrency: 1 },
 		undefined,
 		null,
 		{ cwd: workspace },
@@ -436,8 +437,7 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 			// The next read may come from the cache, which must not keep a replay.
 			expect(await diagnose({ paths: [user] })).not.toContain(MISSING);
 
-			// Changed again: judged against the restore just sent, not the first
-			// break (shape 98).
+			// Changed again: change, revert, change-again (shape 98).
 			fs.writeFileSync(dep, "export const NEW = 2;\n");
 			expect(await diagnose({ paths: [user] })).toContain(MISSING);
 		} finally {
@@ -472,5 +472,33 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		} finally {
 			restore();
 		}
+	}, 30_000);
+
+	// Recurrence: #6299 r1 (CodeRabbit PRRT_kwDORt8rec7FgcMM). Querying one
+	// file twice unchanged on a push-only server must not treat the file's
+	// own first-query save as another file's save and wait out `waitMs` for a
+	// publication that will never arrive.
+	it("reuses a single file's stored finding on an unchanged re-query without waiting out its own save", async () => {
+		// Its own root so saves from earlier cases in this suite do not count.
+		const soloRoot = path.join(workspace, "solo-requery");
+		fs.mkdirSync(soloRoot, { recursive: true });
+		fs.writeFileSync(
+			path.join(soloRoot, "package.json"),
+			'{"name":"solo-requery","version":"0.0.0"}\n',
+		);
+		const solo = path.join(soloRoot, "solo.ts");
+		fs.writeFileSync(solo, 'import { X } from "./solo_nowhere";\nexport {};\n');
+		const nowhere = "Cannot find module './solo_nowhere'";
+
+		const first = await diagnose({ path: solo }, 6000);
+		expect(first).toContain(nowhere);
+
+		const startedAt = Date.now();
+		const second = await diagnose({ path: solo }, 6000);
+		const elapsedMs = Date.now() - startedAt;
+
+		expect(second).toContain(nowhere);
+		expect(second).not.toContain("inconclusive");
+		expect(elapsedMs).toBeLessThan(2000);
 	}, 30_000);
 });

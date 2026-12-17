@@ -1,6 +1,6 @@
 # HISTORY
 
-## 2026-12-17 — freshness judged against the first state seen (shape 98)
+## 2026-12-17 — skipped touch skips the diagnostic wait (shape 98)
 
 Source: the read-only dogfood of the 4.6.3 candidate (#6294). After #6289,
 a header broken and then restored left its dependent reading the error past
