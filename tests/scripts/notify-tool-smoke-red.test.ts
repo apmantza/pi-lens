@@ -380,6 +380,21 @@ describe("notify-tool-smoke-red.mjs --dry-run (#2723)", () => {
 		expect(out).toContain("action=close-if-open");
 	});
 
+	// #6298 review F3 / CodeRabbit O1: with layer independence, all 11 tracked
+	// layers can succeed after an untracked gating step (e.g. docs_diff or the
+	// census twin build) failed, leaving JOB_STATUS=failure. A failed job must
+	// file/refresh under "(outside the tracked layers)", never close.
+	it("files under (outside the tracked layers) when all tracked layers succeeded but JOB_STATUS is failure (#6298 F3)", () => {
+		const dir = mkTempDir("pi-lens-tool-smoke-untracked-red-");
+		const out = runDryRun({
+			...GREEN_ENV(dir),
+			JOB_STATUS: "failure",
+		});
+		expect(out).toContain("action=file-or-refresh");
+		expect(out).toContain("Failing layer: **(outside the tracked layers)**");
+		expect(out).not.toContain("action=close-if-open");
+	});
+
 	it("tracks a gate-only red with its outcome and log", () => {
 		const dir = mkTempDir("pi-lens-tool-smoke-gate-red-");
 		const out = runDryRun({
@@ -846,6 +861,34 @@ describe("notify-tool-smoke-red.mjs against a real (stubbed) gh (#2723)", () => 
 		expect(out).toContain("closed tracking issue #4343");
 		const calls = readGhCalls(logFile);
 		expect(calls.some((c) => c[0] === "issue" && c[1] === "close")).toBe(true);
+	});
+
+	// #6298 review F3 / CodeRabbit O1: a failed job with all tracked layers green
+	// must refresh the existing tracker, never close it.
+	it("a failed job with all tracked layers green refreshes an existing open tracker instead of closing it (#6298 F3)", () => {
+		const root = mkTempDir("pi-lens-tool-smoke-gh-untracked-");
+		const logDir = mkTempDir("pi-lens-tool-smoke-logs-");
+		const existing = {
+			number: 4343,
+			title: "tool-smoke: nightly Live tool + LSP smoke job is red",
+		};
+		const { binDir, logFile } = stubGh(
+			root,
+			existing,
+			"Consecutive red nights: **1**",
+		);
+		const out = runReal(binDir, {
+			...GREEN_ENV(logDir),
+			JOB_STATUS: "failure",
+		});
+		expect(out).toContain("updated tracking issue #4343");
+		expect(out).not.toContain("closed tracking issue");
+		const calls = readGhCalls(logFile);
+		expect(calls.some((c) => c[0] === "issue" && c[1] === "close")).toBe(false);
+		expect(calls.some((c) => c[0] === "issue" && c[1] === "edit")).toBe(true);
+		expect(calls.some((c) => c[0] === "issue" && c[1] === "comment")).toBe(
+			true,
+		);
 	});
 
 	it("a green run with no existing tracker is a no-op (never files anything)", () => {
