@@ -1042,9 +1042,7 @@ function templateEnd(
 		const char = stripped[at];
 		if (char === "`") return at;
 		if (char === "$" && stripped[at + 1] === "{") {
-			const end = closes[at + 1] - 1;
-			if (end < 0) return -1;
-			at = end;
+			at = closes[at + 1] - 1;
 		}
 	}
 	return -1;

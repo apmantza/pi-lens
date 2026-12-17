@@ -4805,6 +4805,20 @@ describe("head-tree citations and test references", () => {
 		]);
 	});
 
+	it("blanks words inside a template interpolation", () => {
+		const template = "`a ${word} b`";
+		expect(blankCommentsAndStrings(`const t = ${template};`).text).toBe(
+			`const t = ${" ".repeat(template.length)};`,
+		);
+	});
+
+	it("blanks increment and decrement operators inside a template interpolation", () => {
+		const template = "`a ${count++ + --other} b`";
+		expect(blankCommentsAndStrings(`const t = ${template};`).text).toBe(
+			`const t = ${" ".repeat(template.length)};`,
+		);
+	});
+
 	// Pins what `prefix` means (the up-to-256 blanked characters before the
 	// opening quote, trailing blanks trimmed) so the lexer's single-pass
 	// rewrite for #4088 cannot drift: `testCorpus` classifies `it(`/`.each(`
@@ -5297,6 +5311,83 @@ describe("head-tree citations and test references", () => {
 			expect(result.errors).not.toContain(
 				"PR body test reference is missing under tests/: genuine declaration",
 			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("does not harvest a title from a nested template after a nested brace in an interpolation", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-depth-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				[
+					'const nested = `${({a:1}).a ? `it("template fixture")` : ""}`;',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			const result = lintPrBody(
+				`${body}\nThe tests are it("template fixture") and it("genuine declaration").`,
+				{ cwd: fixtureCwd, git },
+			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: template fixture",
+			);
+			expect(result.errors).not.toContain(
+				"PR body test reference is missing under tests/: genuine declaration",
+			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("does not harvest a string inside a template interpolation as a title", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-interp-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				[
+					'it(`outer ${"inner"} tail`, () => {});',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			const result = lintPrBody(
+				`${body}\nThe tests are it("inner") and it("genuine declaration").`,
+				{ cwd: fixtureCwd, git },
+			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: inner",
+			);
+			expect(result.errors).not.toContain(
+				"PR body test reference is missing under tests/: genuine declaration",
+			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("harvests a title whose quote follows whitespace", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-space-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				'it( "spaced title", () => {});\n',
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			expect(
+				lintPrBody(`${body}\n| Test |\n| --- |\n| \`spaced title\` |`, {
+					cwd: fixtureCwd,
+					git,
+				}),
+			).toEqual({ valid: true, errors: [] });
 		} finally {
 			rmSync(fixtureCwd, { recursive: true, force: true });
 		}
