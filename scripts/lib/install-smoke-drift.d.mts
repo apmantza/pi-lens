@@ -40,6 +40,10 @@ export function buildInstallSmokeDriftComment(
 // #6238: the scheduled-run job table.
 export function scheduledRedTitle(workflow: string): string;
 
+// #6293: how a scheduled-run tracker is found, and what a new one is filed with.
+export const SCHEDULED_RED_LOOKUP_LABEL: string;
+export const SCHEDULED_RED_CREATE_LABELS: string;
+
 export interface RunJob {
 	name: string;
 	conclusion: string | null | undefined;

@@ -72,6 +72,8 @@ import {
 	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
 	redSetMarker,
+	SCHEDULED_RED_CREATE_LABELS,
+	SCHEDULED_RED_LOOKUP_LABEL,
 	scheduledRedTitle,
 } from "./lib/install-smoke-drift.mjs";
 
@@ -232,12 +234,12 @@ function readRunJobs(repo, runId, attempt) {
 
 /**
  * `--run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>]`
- * (#6238): judge a finished SCHEDULED run of the named workflow (install-smoke,
- * grammar-health) from its job conclusions, the
- * mode `.github/workflows/install-smoke-notify.yml` calls. Returns the exit
- * code. Unlike the step-outcome mode, failing to read or write is the verdict
- * here (nothing else reports a run this notifier could not judge), so it
- * exits 1 and the notify run itself goes red.
+ * (#6238, #6293): judge a finished SCHEDULED run of the named workflow (any
+ * workflow `.github/workflows/install-smoke-notify.yml` lists) from its job
+ * conclusions, the mode that file calls. Returns the exit code. Unlike the
+ * step-outcome mode, failing to read or write is the verdict here (nothing
+ * else reports a run this notifier could not judge), so it exits 1 and the
+ * notify run itself goes red.
  */
 function mainRun(env) {
 	const runId = flagValue("--run");
@@ -308,7 +310,8 @@ function mainRun(env) {
 		fs.writeFileSync(bodyFile, body);
 		const result = upsertTrackingIssue({
 			title,
-			label: "area:installer,area:tests",
+			label: SCHEDULED_RED_LOOKUP_LABEL,
+			createLabel: SCHEDULED_RED_CREATE_LABELS,
 			body,
 			bodyFile,
 			comment: buildInstallSmokeRedComment(red, opts),
@@ -324,7 +327,7 @@ function mainRun(env) {
 
 	const result = upsertTrackingIssue({
 		title,
-		label: "area:installer,area:tests",
+		label: SCHEDULED_RED_LOOKUP_LABEL,
 		clean: true,
 		closeWhenClean: true,
 		closeComment: `Scheduled ${workflow} run ${runUrl} finished with every job \`success\` or \`skipped\` — closing (#6238).`,
