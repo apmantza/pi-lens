@@ -12,6 +12,7 @@
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { toPosix } from "../../clients/path-utils.js";
 import { FAKE_LSP_SERVER_PATH } from "./fake-lsp-server.js";
 import { execFileSync } from "./git-fixture-env.js";
 import { endTurn, step, toolResults } from "./pi-session-commit-gate.js";
@@ -70,10 +71,13 @@ function worktrees(name: string): { session: string; sibling: string } {
 	return { session: repo, sibling };
 }
 
+// The command runs under bash, where a Windows path's backslashes are escapes:
+// `D:\a\sibling\first.json` writes one mangled name into the cwd, inside the
+// session's own root, where the language server then checks it (#6122).
 const shellWrite = (file: string, body: string) =>
 	step(
 		fauxToolCall("bash", {
-			command: `cat > ${file} <<'END'\n${body}\nEND`,
+			command: `cat > ${toPosix(file)} <<'END'\n${body}\nEND`,
 		}),
 	);
 
