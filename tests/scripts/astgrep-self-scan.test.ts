@@ -17,6 +17,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { pathToFileURL } from "node:url";
 import { safeSpawn } from "../../clients/safe-spawn.js";
 import { envFor, gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import { copyFixtureGitHelper } from "../support/fixture-git-copy.js";
@@ -514,6 +515,9 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		'  fs.writeSync(1, "[]");',
 		'  fs.writeSync(2, "scannedFileCount=1\\neffectiveRuleCount=1\\n");',
 		"}",
+		"if (process.env.STUB_ASTGREP_EXIT_CODE) {",
+		"  process.exit(Number(process.env.STUB_ASTGREP_EXIT_CODE));",
+		"}",
 		"if (process.env.STUB_ASTGREP_KILL_SIGNAL) {",
 		"  process.kill(process.pid, process.env.STUB_ASTGREP_KILL_SIGNAL);",
 		"  setInterval(() => {}, 1000);",
@@ -556,7 +560,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		// it imports is linked too; Node resolves each link to its real path, so
 		// the wrapper and the spawn seam share one trust state.
 		for (const rel of [
-			"clients/env-utils.js",
 			"clients/project-trust.js",
 			"clients/safe-spawn.js",
 			"clients/string-utils.js",
@@ -598,31 +601,66 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		return { root, argvFile: path.join(root, "argv.json") };
 	}
 
+	function spawnStub(
+		root: string,
+		nodeArgs: string[],
+		findings: Array<{ file: string; line?: number }> = [],
+		extraEnv: Record<string, string> = {},
+	) {
+		return spawnSync(process.execPath, nodeArgs, {
+			cwd: root,
+			encoding: "utf8",
+			env: {
+				...envFor(root),
+				PATH: `${path.join(root, "bin")}:${process.env.PATH ?? ""}`,
+				STUB_ASTGREP_ARGV_FILE: path.join(root, "argv.json"),
+				STUB_ASTGREP_FINDINGS: JSON.stringify(findings),
+				PI_LENS_SELF_SCAN_SGCONFIG: path.join(
+					root,
+					"rules/ast-grep-rules/.sgconfig.yml",
+				),
+				...extraEnv,
+			},
+		});
+	}
+
 	function runStubWrapper(
 		root: string,
 		findings: Array<{ file: string; line?: number }>,
 		args: string[] = [],
 		extraEnv: Record<string, string> = {},
 	) {
-		return spawnSync(
-			process.execPath,
+		return spawnStub(
+			root,
 			[path.join(root, "scripts/run-astgrep-pi-lens.mjs"), ...args],
-			{
-				cwd: root,
-				encoding: "utf8",
-				env: {
-					...envFor(root),
-					PATH: `${path.join(root, "bin")}:${process.env.PATH ?? ""}`,
-					STUB_ASTGREP_ARGV_FILE: path.join(root, "argv.json"),
-					STUB_ASTGREP_FINDINGS: JSON.stringify(findings),
-					PI_LENS_SELF_SCAN_SGCONFIG: path.join(
-						root,
-						"rules/ast-grep-rules/.sgconfig.yml",
-					),
-					...extraEnv,
-				},
-			},
+			findings,
+			extraEnv,
 		);
+	}
+
+	function runStubLib(
+		root: string,
+		timeoutMs: number,
+		extraEnv: Record<string, string> = {},
+	) {
+		const libUrl = pathToFileURL(
+			path.join(root, "scripts/lib/astgrep-self-scan.mjs"),
+		).href;
+		const trustUrl = pathToFileURL(
+			path.join(root, "clients/project-trust.js"),
+		).href;
+		const script = [
+			`import { runSelfScan } from ${JSON.stringify(libUrl)};`,
+			`import { setProjectTrustState } from ${JSON.stringify(trustUrl)};`,
+			'setProjectTrustState("trusted");',
+			"try {",
+			`  await runSelfScan({ root: ${JSON.stringify(root)}, timeoutMs: ${timeoutMs} });`,
+			"} catch (e) {",
+			'  console.error("[astgrep-self-scan] scan failed to run: " + (e?.message ?? e));',
+			"  process.exit(1);",
+			"}",
+		].join("\n");
+		return spawnStub(root, ["--input-type=module", "-e", script], [], extraEnv);
 	}
 
 	it("passes directory roots to ast-grep, never a file list", () => {
@@ -674,10 +712,7 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 
 	it("fails a stalled scan with a timeout naming the timeout and elapsed time", () => {
 		const fx = makeFixture();
-		const run = runStubWrapper(fx.root, [], [], {
-			STUB_ASTGREP_HANG_MS: "3000",
-			PI_LENS_SELF_SCAN_TIMEOUT_MS: "500",
-		});
+		const run = runStubLib(fx.root, 500, { STUB_ASTGREP_HANG_MS: "3000" });
 		expect(run.status, run.stdout + run.stderr).not.toBe(0);
 		expect(run.stderr).toMatch(
 			/ast-grep scan timed out after 500ms \(elapsed \d+ms\)/,
@@ -686,15 +721,34 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 
 	it("does not read a stalled scan's clean-looking partial output as clean", () => {
 		const fx = makeFixture();
-		const run = runStubWrapper(fx.root, [], [], {
+		const run = runStubLib(fx.root, 500, {
 			STUB_ASTGREP_HANG_MS: "3000",
 			STUB_ASTGREP_PARTIAL_CLEAN: "1",
-			PI_LENS_SELF_SCAN_TIMEOUT_MS: "500",
 		});
 		expect(run.status, run.stdout + run.stderr).not.toBe(0);
 		expect(run.stderr).toMatch(
 			/ast-grep scan timed out after 500ms \(elapsed \d+ms\)/,
 		);
+	});
+
+	it("does not read a nonzero scan exit's clean-looking partial output as clean", () => {
+		const fx = makeFixture();
+		const run = runStubWrapper(fx.root, [], [], {
+			STUB_ASTGREP_PARTIAL_CLEAN: "1",
+			STUB_ASTGREP_EXIT_CODE: "6",
+		});
+		expect(run.status, run.stdout + run.stderr).not.toBe(0);
+		expect(run.stderr).toMatch(/exited with status 6/);
+	});
+
+	it("does not read an exit 1 scan without an error finding as clean", () => {
+		const fx = makeFixture();
+		const run = runStubWrapper(fx.root, [], [], {
+			STUB_ASTGREP_PARTIAL_CLEAN: "1",
+			STUB_ASTGREP_EXIT_CODE: "1",
+		});
+		expect(run.status, run.stdout + run.stderr).not.toBe(0);
+		expect(run.stderr).toMatch(/status 1 but reported no error-severity/);
 	});
 
 	it("does not read a killed scan's clean-looking partial output as clean", () => {
