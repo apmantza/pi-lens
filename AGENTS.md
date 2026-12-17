@@ -531,7 +531,7 @@ Sources: checked against `docs/fable.md`, `docs/audit1.md`,
 
 One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
 
-- Project-root rule per LSP server: competing owners; runners and formatters resolve in `resolveToolCwd`, while each server's root rule stays in `clients/lsp` and `resolveToolCwd` forwards it (audit-seams).
+- Project-root engine per LSP server: `ROOT_RULES` in `clients/tool-cwd.ts` owns every rule, but servers read their rows through the async `serverRoot` engine, and the workspace hoists stay code in `clients/lsp/servers` (audit-seams).
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).

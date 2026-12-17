@@ -1080,7 +1080,8 @@ describe("resolveToolCwd (#2777)", () => {
 
 	it("covers shared language marker fallback and fresh marker creation (#2965)", () => {
 		// Recurrence: deleting RUNNER_MARKERS left most runner keys on the git
-		// fallback. The fallback must use ROOT_MARKERS_BY_KIND and re-walk next pass.
+		// fallback. The fallback must use the language:<kind> rows of ROOT_RULES
+		// and re-walk next pass.
 		const project = path.join(home, "repo");
 		const nested = path.join(project, "packages", "app");
 		const file = path.join(nested, "main.rs");

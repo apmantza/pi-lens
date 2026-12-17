@@ -941,7 +941,7 @@ const FORMATTERS_ON_LANGUAGE_TABLE: readonly string[] = [
 ];
 
 /**
- * The language table (`ROOT_MARKERS_BY_KIND` in `clients/language-profile.ts`)
+ * The language table (the `language:<kind>` rows of `ROOT_RULES` in `clients/tool-cwd.ts`)
  * as `rootMarkersForFile` answers it, one row per file kind. `[]` is a kind the
  * table does not name: its dispatch root is the workspace.
  */
@@ -1013,7 +1013,7 @@ const LANGUAGE_TABLE: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * The tool-owned rows that extend the language table for one tool
- * (`TOOL_MARKERS_BY_RUNNER`): the files that tool reads its config from.
+ * (its `runner:<tool>` row of `ROOT_RULES`): the files that tool reads its config from.
  */
 const TOOL_MARKER_ROWS: Readonly<Record<string, readonly string[]>> = {
 	oxlint: [".oxlintrc.json", "oxlint.config.js"],
