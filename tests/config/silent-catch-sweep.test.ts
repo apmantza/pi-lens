@@ -685,10 +685,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// edits.ts's `answerWorkspaceEdit`; client.ts's row dropped it and
 	// edits.ts's gained it, so the total is unchanged.
 	"clients/lsp/client.ts": {
-		silent: 30,
-		sites: "8fc93ac6baf36679",
+		silent: 29,
+		sites: "fbd9e905c76124e3",
 		reason: PRE_RULE,
-	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
+	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
 		silent: 1,
 		sites: "051064a1fb42cbcc",

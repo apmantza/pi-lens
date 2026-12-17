@@ -1266,6 +1266,114 @@ describe("LSP Client Integration — inbound diagnostic position encoding (#6233
 		expect(hover?.range?.start.character).toBe(13);
 		expect(hover?.range?.end.character).toBe(14);
 	});
+
+	it("clamps an outbound CRLF past-EOL request against the line without its terminator", async () => {
+		const crlf = "abc\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// The line text is 'abc' (3 bytes), not 'abc\r' (4).
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("sends the bare-CR line's UTF-8 offset on outbound requests", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+
+		const locations = await c.definition(filePath, 1, 2);
+		expect(locations[0].range.start.character).toBe(2);
+	});
+
+	it("clamps an outbound utf-32 past-EOL request against the line without its terminator", async () => {
+		const utf32 = "a\u{1F600}b\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-32",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, utf32);
+		await c.notify.open(filePath, utf32, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// 'a😀b' is three Unicode code points; the CR must not count as a fourth.
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("converts an outbound navigation request against the sent snapshot, not disk", async () => {
+		const sent = "const cafe = value;\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// A later disk write with a multibyte glyph would shift UTF-16 13 to
+		// UTF-8 14; the server analysed the sent ASCII bytes, so the wire offset
+		// stays 13.
+		fs.writeFileSync(filePath, "const café = value;\n");
+
+		const locations = await c.definition(filePath, 0, 13);
+		expect(locations[0].range.start.character).toBe(13);
+	});
+
+	it("keeps the raw outbound offset and records when the sent snapshot was evicted", async () => {
+		resetDegradationLedger();
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+		const stored = c.getDiagnostics(filePath)[0];
+		expect(stored.range.start.character).toBe(13);
+
+		// Push filePath's snapshot out of the retained-text cap with 128 other
+		// open documents; the stored row must not retain the text on its own.
+		for (let index = 0; index < 128; index++) {
+			const other = path.join(tmpDir, `other-${index}.ts`);
+			fs.writeFileSync(other, SRC);
+			await c.notify.open(other, SRC, "typescript");
+		}
+
+		const actions = await c.codeAction(
+			filePath,
+			stored.range.start.line,
+			stored.range.start.character,
+			stored.range.end.line,
+			stored.range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		// The evicted snapshot keeps the raw stored offsets (13), not the
+		// UTF-8 wire offset (14).
+		expect(data?.echoRange?.start.character).toBe(13);
+		expect(data?.echoContextChars).toEqual([13]);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-position-content-missing",
+			)?.count,
+		).toBeGreaterThanOrEqual(1);
+		resetDegradationLedger();
+	});
 });
 
 describe("LSP Client Integration — stale navigation drop (#276)", () => {
