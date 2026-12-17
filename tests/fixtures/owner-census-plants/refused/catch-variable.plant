@@ -1,0 +1,8 @@
+export function q50(run: () => void): string {
+	try {
+		run();
+		return "";
+	} catch (thrown) {
+		return JSON.stringify(thrown);
+	}
+}

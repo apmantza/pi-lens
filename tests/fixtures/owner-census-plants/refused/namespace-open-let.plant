@@ -1,0 +1,6 @@
+export namespace Q48 {
+	export let held: unknown;
+	export function dump(): string {
+		return JSON.stringify(held);
+	}
+}

@@ -1,0 +1,6 @@
+import { q43 } from "./.owner-plant-refused.js";
+export function q43caller(state: LSPClientState): boolean {
+	const channel = q43();
+	channel.box.v = state;
+	return channel.read();
+}

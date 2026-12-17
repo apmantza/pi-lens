@@ -7,12 +7,28 @@
  * not let the state reach code that could read the rest (the server identity).
  * The census finds the state by type and symbol, so an alias, an import alias,
  * a type alias or a shadowing local is the checker's to resolve, and a comment
- * is not a node at all. A *carrier* is an owner expression the checker types
- * as state-bearing (the state, a view or copy of it, or a value holding one),
- * a reference whose symbol is declared so (a type guard cannot narrow it
- * away), or a reference to a local the owner initialised from a carrier. Each
- * carrier is judged where it stands, stepped out through parentheses, `!`,
- * `as`, `<T>` and `satisfies`. These flows are admitted:
+ * is not a node at all. A *carrier* is an owner value that is, or may be, the
+ * state:
+ *
+ * - one the checker types as state-bearing (the state, a view or copy of it,
+ *   or a value holding one, a local object type with a property the state fits
+ *   included), or a reference whose symbol is declared so (a type guard cannot
+ *   narrow it away);
+ * - a read of storage typed *open* (`any`, or a type the state is assignable
+ *   to): a property or element read, a call, `new` or tagged-template result,
+ *   an `await`, a `this`, or a reference. Wherever that storage is declared,
+ *   code out of sight can write the state into it. Two inlets are admitted,
+ *   because every writer of each is judged: an owner parameter (its writers
+ *   are the calls, judged below) and a variable an owner function or the
+ *   owner's top level declares with a plain name (only owner code assigns it,
+ *   and each assignment is a flow judged here);
+ * - an implicit `this` (no explicit `this` parameter), whatever its type:
+ *   `Function.prototype.call` does not check it;
+ * - a reference to a local the owner initialised from a carrier.
+ *
+ * Each carrier is judged where it stands, stepped out through parentheses,
+ * `!`, `as`, `<T>` and `satisfies`; one that is not state-bearing is judged as
+ * a cast. These flows are admitted:
  *
  * - F1 a field read `C.f` (or `C?.f`) where `f` resolves to a declared state
  *   member on the policy's read list;
@@ -32,23 +48,23 @@
  *   as `this`), where `f` resolves to a property the owner itself declares
  *   and is not a state field off the read list;
  * - F6 an operand of `??`, `||`, `&&`, a comma's right side, a conditional's
- *   branch or `await`, whose result is itself a carrier.
+ *   branch or `await`, whose result is itself a carrier;
+ * - F7 the operand of `typeof`, or a side of `===`, `!==`, `==` or `!=`
+ *   whose other side is a literal (these read no field; the server-id
+ *   tripwire below still reads the literal).
  *
- * Parameters and inputs: a state-bearing parameter bound by a pattern is a
- * hit; a parameter or a `this` typed `any`, or an implicit `this` (no explicit
- * `this` parameter on its enclosing non-arrow function), is a hit. An *open*
- * parameter (not state-bearing, but the state is assignable to it) is a hit
- * when it is `this`, or when its function has no name a call can reach (a
- * callback: its caller is out of sight); otherwise it is a hit at every
- * production call that hands it a state-bearing or `any` argument, and at
- * every reference that is not a direct call. Module-level variable
- * declarations, default exports and class properties that hold an open slot
- * (accepting the state or `any`, directly or via a type argument, index
- * signature or local property) are hits, and reassigning an owner function
- * declaration is a hit. Everything else a carrier meets is a hit:
+ * Everything else a carrier meets is a hit, wherever its target is declared:
  * JSON.stringify, Reflect, Object.*, `.call`, a member that is not an admitted
  * field, an element access, a spread, a template, a return, an assignment, a
- * pattern, a comparison.
+ * pattern, any other comparison.
+ *
+ * The parameter inlet: a state-bearing parameter bound by a pattern is a hit,
+ * and a parameter typed `any` is a hit. An *open* parameter (not
+ * state-bearing, but the state is assignable to it) is a hit when its function
+ * has no name a call can reach (a callback: its caller is out of sight);
+ * otherwise it is a hit at every production call that hands it a
+ * state-bearing or `any` argument, and at every reference that is not a
+ * direct call. Reassigning an owner function declaration is a hit.
  *
  * Kept from the spelling census, as syntax: the owner's imports are a fixed
  * list; a dynamic `import()`, a `require` or `eval` reference and `arguments`
@@ -89,7 +105,6 @@ export type OwnerHitForm =
 	| "any-parameter"
 	| "open-parameter"
 	| "open-reference"
-	| "open-slot"
 	| "rebound-function"
 	| "arguments"
 	| "import"
@@ -176,8 +191,10 @@ const CASTS = new Set([
 	SyntaxKind.TypeAssertionExpression,
 ]);
 
-/** Expressions that can produce the state value. */
-const VALUE_KINDS = new Set([
+/** Expressions that read storage: typed open, each may hand in the state. A
+ *  spread reads its iterable's elements and is typed as one. */
+const STORAGE_READS = new Set([
+	SyntaxKind.SpreadElement,
 	SyntaxKind.Identifier,
 	SyntaxKind.ThisKeyword,
 	SyntaxKind.CallExpression,
@@ -186,8 +203,31 @@ const VALUE_KINDS = new Set([
 	SyntaxKind.ElementAccessExpression,
 	SyntaxKind.AwaitExpression,
 	SyntaxKind.TaggedTemplateExpression,
+]);
+
+/** Expressions that can produce the state value. */
+const VALUE_KINDS = new Set([
+	...STORAGE_READS,
 	SyntaxKind.BinaryExpression,
 	SyntaxKind.ConditionalExpression,
+]);
+
+/** F7: equality operators, and the literals a carrier may be compared to. */
+const EQUALITIES = new Set([
+	SyntaxKind.EqualsEqualsEqualsToken,
+	SyntaxKind.ExclamationEqualsEqualsToken,
+	SyntaxKind.EqualsEqualsToken,
+	SyntaxKind.ExclamationEqualsToken,
+]);
+
+const LITERALS = new Set([
+	SyntaxKind.StringLiteral,
+	SyntaxKind.NumericLiteral,
+	SyntaxKind.BigIntLiteral,
+	SyntaxKind.NoSubstitutionTemplateLiteral,
+	SyntaxKind.NullKeyword,
+	SyntaxKind.TrueKeyword,
+	SyntaxKind.FalseKeyword,
 ]);
 
 /** Operators whose result can be one of their operands (F6). */
@@ -208,6 +248,16 @@ const FUNCTION_LIKE = new Set([
 	SyntaxKind.SetAccessor,
 ]);
 
+/** The scopes a variable can be declared in. Only a function and the source
+ *  file keep its assignments in the owner: a namespace exports a writable
+ *  binding, and a class static block is admitted by none of them. */
+const SCOPES = new Set([
+	...FUNCTION_LIKE,
+	SyntaxKind.SourceFile,
+	SyntaxKind.ModuleDeclaration,
+	SyntaxKind.ClassStaticBlockDeclaration,
+]);
+
 /** Nodes whose `name` declares a binding or member: the name reads nothing. */
 const NAMING = new Set([
 	...FUNCTION_LIKE,
@@ -223,6 +273,7 @@ const NAMING = new Set([
 	SyntaxKind.ClassDeclaration,
 	SyntaxKind.EnumDeclaration,
 	SyntaxKind.EnumMember,
+	SyntaxKind.ModuleDeclaration,
 	SyntaxKind.TypeParameter,
 	SyntaxKind.ImportClause,
 	SyntaxKind.ImportSpecifier,
@@ -336,7 +387,8 @@ class OwnerCensusRun {
 	private readonly checker: Checker;
 	private readonly hits: OwnerHit[] = [];
 	private readonly bearing = new Map<number, boolean>();
-	private readonly openSlotCache = new Map<number, boolean>();
+	private readonly openness = new Map<number, boolean>();
+	private readonly inlets = new Map<number, boolean>();
 	private stateType!: Type;
 	/** Handle keys of every declaration of a state member. */
 	private readonly memberKeys = new Set<string>();
@@ -482,7 +534,7 @@ class OwnerCensusRun {
 				if (check(arg)) return { result: true, dependedOnCycle: false };
 		}
 		for (const info of this.checker.getIndexInfosOfType(type))
-			if (check(info.valueType))
+			if (this.open(info.valueType) || check(info.valueType))
 				return { result: true, dependedOnCycle: false };
 		const properties = this.checker.getPropertiesOfType(type);
 		if (
@@ -492,76 +544,30 @@ class OwnerCensusRun {
 		)
 			return { result: true, dependedOnCycle: false };
 		// A holder declared in this tree (or anonymous) bears the state through
-		// a property; a library type's members are its own.
+		// a property, or through a property the state fits (code out of sight
+		// can put it there); a library type's members are its own.
 		if (!this.isLocalObjectType(type) || properties.length === 0)
 			return { result: false, dependedOnCycle };
 		for (const t of this.checker.getTypeOfSymbol(properties))
-			if (check(t)) return { result: true, dependedOnCycle: false };
-		return { result: false, dependedOnCycle };
-	}
-
-	/** Can `type` hold a slot (directly, via a type arg, index signature, or
-	 *  local property) that accepts the state or `any`? */
-	private holdsOpenSlot(type: Type | undefined): boolean {
-		return this.holdsOpenSlotImpl(type, new Set()).result;
-	}
-
-	private holdsOpenSlotImpl(
-		type: Type | undefined,
-		inProgress: Set<number>,
-	): { result: boolean; dependedOnCycle: boolean } {
-		if (!type) return { result: true, dependedOnCycle: false };
-		if (this.isAny(type) || this.accepts(type))
-			return { result: true, dependedOnCycle: false };
-		const known = this.openSlotCache.get(type.id);
-		if (known !== undefined) return { result: known, dependedOnCycle: false };
-		if (inProgress.has(type.id))
-			return { result: false, dependedOnCycle: true };
-		inProgress.add(type.id);
-		const answer = this.computeHoldsOpenSlot(type, inProgress);
-		inProgress.delete(type.id);
-		if (answer.result || !answer.dependedOnCycle)
-			this.openSlotCache.set(type.id, answer.result);
-		return answer;
-	}
-
-	private computeHoldsOpenSlot(
-		type: Type,
-		inProgress: Set<number>,
-	): { result: boolean; dependedOnCycle: boolean } {
-		if (type.isTypeParameter())
-			return this.holdsOpenSlotImpl(
-				this.checker.getBaseConstraintOfType(type as TypeParameter) ??
-					this.checker.getUnknownType(),
-				inProgress,
-			);
-		let dependedOnCycle = false;
-		const check = (member: Type | undefined): boolean => {
-			const sub = this.holdsOpenSlotImpl(member, inProgress);
-			if (sub.result) return true;
-			dependedOnCycle ||= sub.dependedOnCycle;
-			return false;
-		};
-		if (type.isUnionType() || type.isIntersectionType()) {
-			for (const member of type.getTypes())
-				if (check(member)) return { result: true, dependedOnCycle: false };
-			return { result: false, dependedOnCycle };
-		}
-		if (!type.isObjectType()) return { result: false, dependedOnCycle: false };
-		if (type.isTypeReference()) {
-			for (const arg of this.checker.getTypeArguments(type as TypeReference))
-				if (check(arg)) return { result: true, dependedOnCycle: false };
-		}
-		for (const info of this.checker.getIndexInfosOfType(type))
-			if (check(info.valueType))
+			if (this.open(t) || check(t))
 				return { result: true, dependedOnCycle: false };
-		if (!this.isLocalObjectType(type))
-			return { result: false, dependedOnCycle };
-		const properties = this.checker.getPropertiesOfType(type);
-		if (properties.length === 0) return { result: false, dependedOnCycle };
-		for (const t of this.checker.getTypeOfSymbol(properties))
-			if (check(t)) return { result: true, dependedOnCycle: false };
 		return { result: false, dependedOnCycle };
+	}
+
+	/** Can a value of `type` be the state with no cast: `any`, or a type the
+	 *  state is assignable to (a union through any member, a type parameter
+	 *  through its constraint)? A type the checker did not give is open. */
+	private open(type: Type | undefined): boolean {
+		if (!type) return true;
+		let answer = this.openness.get(type.id);
+		if (answer === undefined) {
+			answer =
+				this.isAny(type) ||
+				this.accepts(type) ||
+				(type.isUnionType() && type.getTypes().some((t) => this.open(t)));
+			this.openness.set(type.id, answer);
+		}
+		return answer;
 	}
 
 	private isAny(type: Type | undefined): boolean {
@@ -614,24 +620,12 @@ class OwnerCensusRun {
 		const identifiers: N[] = [];
 		const parameters: N[] = [];
 		const memberNames: N[] = [];
-		const slots: N[] = [];
 		const visit = (node: Node): void => {
 			const n = node as N;
 			this.judgeSyntax(n);
 			if (n.kind === SyntaxKind.Parameter && n.name) parameters.push(n);
 			if (n.kind === SyntaxKind.PropertyAccessExpression && n.name)
 				memberNames.push(n.name);
-			if (
-				n.kind === SyntaxKind.VariableDeclaration &&
-				n.name &&
-				n.parent?.parent?.kind === SyntaxKind.VariableStatement &&
-				n.parent.parent.parent?.kind === SyntaxKind.SourceFile
-			)
-				slots.push(n.name);
-			else if (n.kind === SyntaxKind.ExportAssignment && n.expression)
-				slots.push(n.expression);
-			else if (n.kind === SyntaxKind.PropertyDeclaration && n.name)
-				slots.push(n.name);
 			if (VALUE_KINDS.has(n.kind)) {
 				if (n.kind === SyntaxKind.Identifier) {
 					if (!namesOnly(n)) {
@@ -659,9 +653,11 @@ class OwnerCensusRun {
 			this.parameterTypeAt.set(nodeKey(name), parameterTypes[i]),
 		);
 
-		const carriers = new Set<N>();
+		// Each carrier, and whether it is judged as a cast (its type does not
+		// show the state).
+		const carriers = new Map<N, boolean>();
 		values.forEach((node, i) => {
-			if (this.bears(types[i])) carriers.add(node);
+			if (this.bears(types[i])) carriers.set(node, false);
 		});
 		// A reference is a carrier by its declared type too: a type guard can
 		// narrow the state to `never`, which bears nothing at that location.
@@ -676,7 +672,26 @@ class OwnerCensusRun {
 			});
 		identifiers.forEach((id, i) => {
 			const symbol = symbols[i];
-			if (symbol && declaredBears.has(symbol.id)) carriers.add(id);
+			if (symbol && declaredBears.has(symbol.id)) carriers.set(id, false);
+		});
+		// A read of open storage may hand in the state, unless the storage is
+		// an admitted inlet; an implicit `this` is open whatever its type.
+		values.forEach((node, i) => {
+			if (
+				carriers.has(node) ||
+				!STORAGE_READS.has(node.kind) ||
+				isWriteTarget(node)
+			)
+				return;
+			const implicit =
+				node.kind === SyntaxKind.ThisKeyword && hasImplicitThis(node);
+			if (!implicit && !this.open(types[i])) return;
+			if (
+				node.kind === SyntaxKind.Identifier &&
+				this.admittedInlet(this.symbolOf(node))
+			)
+				return;
+			carriers.set(node, true);
 		});
 		for (const [i, id] of identifiers.entries()) {
 			const symbol = symbols[i];
@@ -702,35 +717,18 @@ class OwnerCensusRun {
 					`owner function ${id.text ?? "?"} reassigned`,
 				);
 		}
-		values.forEach((node, i) => {
-			if (node.kind !== SyntaxKind.ThisKeyword) return;
-			if (this.isAny(types[i]))
-				this.hit(node, "any-parameter", "this typed any");
-			else if (hasImplicitThis(node))
-				this.hit(node, "open-parameter", "implicit this");
-		});
-		if (slots.length > 0) {
-			const slotTypes = this.checker.getTypeAtLocation(slots);
-			slots.forEach((slot, i) => {
-				if (this.holdsOpenSlot(slotTypes[i]))
-					this.hit(
-						slot,
-						"open-slot",
-						`${slot.getText?.() ?? "?"} holds an open slot`,
-					);
-			});
-		}
 
 		// Aliases (F4) whose type no longer bears the state carry it under
 		// another type: their references are judged as cast carriers, to a
-		// fixed point.
+		// fixed point. A result an operand passes on (F6) is judged in turn.
 		const laundered = new Set<number>();
 		const judged = new Set<string>();
-		const pending = [...carriers].map((node) => ({ node, cast: false }));
+		const pending = [...carriers].map(([node, cast]) => ({ node, cast }));
+		const passOn = (node: N, cast: boolean) => pending.push({ node, cast });
 		while (pending.length > 0) {
 			const next = pending.shift();
 			if (!next) break;
-			const alias = this.judgeCarrier(next.node, next.cast, carriers, judged);
+			const alias = this.judgeCarrier(next.node, next.cast, judged, passOn);
 			if (!alias) continue;
 			const aliasSymbol = this.checker.getSymbolAtLocation(alias);
 			if (!aliasSymbol || laundered.has(aliasSymbol.id)) continue;
@@ -751,6 +749,41 @@ class OwnerCensusRun {
 		return this.symbolAt.has(key)
 			? this.symbolAt.get(key)
 			: this.checker.getSymbolAtLocation(node);
+	}
+
+	/**
+	 * An open reference whose every writer is judged: an owner parameter
+	 * (the calls, judged by P3) or a variable declared with a plain name in a
+	 * statement whose scope is an owner function or the owner's top level
+	 * (only owner code assigns it; an importer's binding is read-only). A
+	 * binding element, a loop or catch variable, a namespace member and
+	 * anything else are not.
+	 */
+	private admittedInlet(symbol: TsSymbol | undefined): boolean {
+		if (!symbol?.valueDeclaration || !this.declaredInOwner(symbol))
+			return false;
+		const known = this.inlets.get(symbol.id);
+		if (known !== undefined) return known;
+		const declaration = symbol.valueDeclaration.resolve(this.project) as
+			| N
+			| undefined;
+		let answer = false;
+		if (declaration?.name?.kind === SyntaxKind.Identifier) {
+			if (declaration.kind === SyntaxKind.Parameter)
+				answer = declaration.name.text !== "this";
+			else if (
+				declaration.kind === SyntaxKind.VariableDeclaration &&
+				declaration.parent?.parent?.kind === SyntaxKind.VariableStatement
+			) {
+				let scope: N | undefined = declaration.parent.parent.parent;
+				while (scope && !SCOPES.has(scope.kind)) scope = scope.parent;
+				answer =
+					scope?.kind === SyntaxKind.SourceFile ||
+					(!!scope && FUNCTION_LIKE.has(scope.kind));
+			}
+		}
+		this.inlets.set(symbol.id, answer);
+		return answer;
 	}
 
 	private declaredInOwner(symbol: TsSymbol | undefined): boolean {
@@ -807,8 +840,8 @@ class OwnerCensusRun {
 	private judgeCarrier(
 		node: N,
 		cast: boolean,
-		carriers: ReadonlySet<N>,
 		judged: Set<string>,
+		passOn: (result: N, cast: boolean) => void,
 	): N | undefined {
 		let value = node;
 		let parent = node.parent;
@@ -855,7 +888,11 @@ class OwnerCensusRun {
 			parent.name?.kind === SyntaxKind.Identifier
 		)
 			return parent.name;
-		if (this.passes(parent, value) && carriers.has(parent)) return undefined;
+		if (this.passes(parent, value)) {
+			passOn(parent, hidden);
+			return undefined;
+		}
+		if (this.readsNoField(parent, value)) return undefined;
 		this.hit(
 			value,
 			"escape",
@@ -873,6 +910,18 @@ class OwnerCensusRun {
 		const op = parent.operatorToken?.kind ?? SyntaxKind.Unknown;
 		if (!PASSING_OPERATORS.has(op)) return false;
 		return op !== SyntaxKind.CommaToken || same(parent.right, value);
+	}
+
+	/** F7: `typeof value`, or `value` compared to a literal. */
+	private readsNoField(parent: N, value: N): boolean {
+		if (parent.kind === SyntaxKind.TypeOfExpression) return true;
+		if (
+			parent.kind !== SyntaxKind.BinaryExpression ||
+			!EQUALITIES.has(parent.operatorToken?.kind ?? SyntaxKind.Unknown)
+		)
+			return false;
+		const other = same(parent.left, value) ? parent.right : parent.left;
+		return !!other && LITERALS.has(other.kind);
 	}
 
 	/** F1, F2 and F5: a member read on a carrier. */
@@ -1011,9 +1060,10 @@ class OwnerCensusRun {
 	private judgeParameters(parameters: readonly N[]): void {
 		for (const param of parameters) {
 			const name = param.name as N;
+			// A `this` slot is filled by the receiver, which no argument list
+			// shows: its references are carriers when open (judgeOwner).
+			if (name.kind === SyntaxKind.Identifier && name.text === "this") continue;
 			const type = this.parameterTypeAt.get(nodeKey(name));
-			const isThis =
-				name.kind === SyntaxKind.Identifier && name.text === "this";
 			if (this.bears(type)) {
 				if (name.kind !== SyntaxKind.Identifier)
 					this.hit(param, "pattern", "a state parameter bound by a pattern");
@@ -1027,16 +1077,7 @@ class OwnerCensusRun {
 				);
 				continue;
 			}
-			if (!this.accepts(type)) continue;
-			// A `this` slot is filled by the receiver, which no argument list
-			// shows: open is a hit.
-			if (isThis)
-				this.hit(
-					param,
-					"open-parameter",
-					"a this parameter that takes the state",
-				);
-			else this.judgeOpenParameter(param);
+			if (this.accepts(type)) this.judgeOpenParameter(param);
 		}
 	}
 

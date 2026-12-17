@@ -1,0 +1,16 @@
+class A9Counter {
+	private count = 0;
+	inc(): number {
+		this.count += 1;
+		return this.count;
+	}
+}
+const a9Obj = {
+	n: 1,
+	getN(): number {
+		return this.n;
+	},
+};
+export function a9(): number {
+	return new A9Counter().inc() + a9Obj.getN();
+}

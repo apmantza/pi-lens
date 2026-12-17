@@ -1,0 +1,4 @@
+export function q47<T>() {
+	const box: { v?: T } = {};
+	return { box, dump: (): string => JSON.stringify(box.v) };
+}

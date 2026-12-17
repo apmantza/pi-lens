@@ -790,34 +790,54 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["tagged-cast-call", "cast-read valueOf read through a cast of the state"],
 	["eval-reference", "dynamic-import a reference to eval"],
 	["emitter-listener", "in a function no call names"],
-	["this-parameter", "open-parameter a this parameter that takes the state"],
-	["this-any", "any-parameter this typed any"],
+	["this-parameter", "escape this passed to JSON.stringify"],
+	["this-any", "escape this passed to JSON.stringify"],
 	["never-guard", "escape state passed to JSON.stringify"],
 	["any-cast-read", "cast-read serverName read through a cast of the state"],
 	[
 		"cast-through-operand",
-		"escape (state as unknown as object) in BinaryExpression",
+		"escape (state as unknown as object) ?? {} passed to JSON.stringify",
 	],
 	["array-of-state", "escape states passed to JSON.stringify"],
 	["constrained-generic", "escape s passed to JSON.stringify"],
-	["any-rest", "any-parameter parameter args typed any"],
+	["any-rest", "escape args passed to JSON.stringify"],
 	["let-function-callee", "escape state passed to run"],
 	["declared-function", "escape state passed to q33g"],
 	["other-telemetry-export", "field client-state field serverId"],
-	["implicit-this", "open-parameter implicit this"],
-	["exported-open-slot", "open-slot q36 holds an open slot"],
+	["implicit-this", "cast-read serverId read through a cast of the state"],
+	["exported-open-slot", "cast-read serverId read through a cast of the state"],
 	["rebound-owner-function", "rebound-function owner function q37g reassigned"],
 	["deep-holder-cache", "escape v passed to JSON.stringify"],
 	["cycle-holder-cache", "escape y passed to JSON.stringify"],
 	["index-signature-holder", "escape states passed to Object.values"],
 	["record-holder", "escape states passed to JSON.stringify"],
 	["rest-state-parameter", "escape state passed to q42g"],
+	["factory-open-slot", "cast-read serverId read through a cast of the state"],
+	[
+		"namespace-open-slot",
+		"cast-read serverId read through a cast of the state",
+	],
+	["holder-of-open-slot", "escape box passed to JSON.stringify"],
+	["spread-of-open-values", "escape ...q46.values() in ArrayLiteralExpression"],
+	["generic-slot", "escape box.v passed to JSON.stringify"],
+	["namespace-open-let", "escape held passed to JSON.stringify"],
+	["for-of-open-element", "escape x passed to JSON.stringify"],
+	["catch-variable", "escape thrown passed to JSON.stringify"],
+	["compared-to-non-literal", 'escape q51.get("k") in BinaryExpression'],
+	["record-of-open-values", "escape q52 passed to JSON.stringify"],
 ];
 
-/** Plants whose hit stands in a caller outside the owner, which they overlay. */
-const CALLER_PLANTS: ReadonlyMap<string, string> = new Map([
-	["open-parameter-from-client", "clients/lsp/client.ts"],
-]);
+/** The file the caller plants are appended to. */
+const CALLER_FILE = "clients/lsp/client.ts";
+
+/** Plants with a caller outside the owner (`<name>.caller.plant`), which
+ * hands the plant the state as production code would. */
+const CALLER_PLANTS: readonly string[] = [
+	"open-parameter-from-client",
+	"factory-open-slot",
+	"namespace-open-slot",
+	"namespace-open-let",
+];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */
 interface Section {
@@ -857,6 +877,13 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 		ownerSource,
 		listPlants("admitted").map((name) => [name, readPlant("admitted", name)]),
 	);
+	const callers = plantAll(
+		readWalkedFile(path.join(root, CALLER_FILE)) ?? "",
+		CALLER_PLANTS.map((name) => [
+			name,
+			readPlantFile(path.join(PLANTS_DIR, `${name}.caller.plant`)),
+		]),
+	);
 	let real: OwnerCensus;
 	let planted: OwnerCensus;
 
@@ -876,33 +903,31 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 			[plantPath("admitted.commented")]: commentEveryArgument(admitted.text),
 			[plantPath("owner.commented")]: commentEveryArgument(ownerSource),
 		};
-		const overlay: Record<string, string> = { ...copies };
-		for (const [name, caller] of CALLER_PLANTS)
-			overlay[caller] = [
-				readWalkedFile(path.join(root, caller)) ?? "",
-				readPlantFile(path.join(PLANTS_DIR, `${name}.caller.plant`)),
-			].join("\n");
 		planted = runOwnerCensus({
 			root,
 			include: PRODUCTION,
 			owners: Object.keys(copies),
 			policy: OWNER_POLICY,
-			overlay,
+			overlay: { ...copies, [CALLER_FILE]: callers.text },
 		});
 	}, TREE_WALK_TIMEOUT_MS);
 
 	const hitsOf = (census: OwnerCensus, owner: string): OwnerHit[] =>
 		census.hits.filter((hit) => hit.owner === owner);
 
-	/** The hits standing on one plant's lines, or in the caller it overlays. */
-	const plantHits = (copy: string, section: Section): string[] =>
-		show(
+	/** The hits standing on one plant's lines, or on its caller's. */
+	const plantHits = (copy: string, section: Section): string[] => {
+		const caller = callers.sections.find((s) => s.name === section.name);
+		const on = (s: Section | undefined, line: number) =>
+			!!s && line >= s.from && line <= s.to;
+		return show(
 			hitsOf(planted, copy).filter((hit) =>
 				hit.file === copy
-					? hit.line >= section.from && hit.line <= section.to
-					: hit.file === CALLER_PLANTS.get(section.name),
+					? on(section, hit.line)
+					: hit.file === CALLER_FILE && on(caller, hit.line),
 			),
 		);
+	};
 
 	it("reads the server ids from the registry", () => {
 		// An empty registry read would admit every literal.
