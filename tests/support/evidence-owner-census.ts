@@ -14,12 +14,14 @@
  *   or a value holding one, a local object type with a property the state fits
  *   included), or a reference whose symbol is declared so (a type guard cannot
  *   narrow it away);
- * - a read of storage typed *open* (`any`, or a type the state is assignable
- *   to): a property or element read, a call, `new` or tagged-template result,
- *   a spread element, an `await`, a `this`, or a reference. Wherever that
- *   storage is declared, code out of sight can write the state into it. One
- *   inlet is admitted, because its every writer is judged: a plain-named
- *   owner parameter (its writers are the calls, judged below);
+ * - any value typed *open*, whatever its syntax (a read, a call, a `yield`,
+ *   an `await`, a spread): `any`, a type the state is assignable to, a type
+ *   parameter that admits it, a union with an open member or an intersection
+ *   of open members. Code out of sight can hand the state in through it. A
+ *   literal is new and a wrapper is its operand, so neither is a value; an
+ *   operator's or a conditional's result is judged through its operands (F6).
+ *   One inlet is admitted, because its every writer is judged: an owner
+ *   parameter (its writers are the calls, judged below);
  * - an implicit `this` (no explicit `this` parameter), whatever its type:
  *   `Function.prototype.call` does not check it;
  * - a reference to a local the owner initialised from a carrier.
@@ -58,7 +60,7 @@
  *
  * The parameter inlet: a state-bearing parameter bound by a pattern is a hit,
  * and a parameter typed `any` is a hit. An *open* parameter (not
- * state-bearing, but the state is assignable to it) is a hit when its function
+ * state-bearing, but open as above) is a hit when its function
  * has no name a call can reach (a callback: its caller is out of sight);
  * otherwise it is a hit at every production call that hands it a
  * state-bearing or `any` argument, and at every reference that is not a
@@ -72,7 +74,7 @@
 
 import * as path from "node:path";
 import type { Node, SourceFile } from "typescript/unstable/ast";
-import { NodeFlags, SyntaxKind } from "typescript/unstable/ast";
+import { isExpression, NodeFlags, SyntaxKind } from "typescript/unstable/ast";
 import {
 	API,
 	type Checker,
@@ -189,27 +191,6 @@ const CASTS = new Set([
 	SyntaxKind.TypeAssertionExpression,
 ]);
 
-/** Expressions that read storage: typed open, each may hand in the state. A
- *  spread reads its iterable's elements and is typed as one. */
-const STORAGE_READS = new Set([
-	SyntaxKind.SpreadElement,
-	SyntaxKind.Identifier,
-	SyntaxKind.ThisKeyword,
-	SyntaxKind.CallExpression,
-	SyntaxKind.NewExpression,
-	SyntaxKind.PropertyAccessExpression,
-	SyntaxKind.ElementAccessExpression,
-	SyntaxKind.AwaitExpression,
-	SyntaxKind.TaggedTemplateExpression,
-]);
-
-/** Expressions that can produce the state value. */
-const VALUE_KINDS = new Set([
-	...STORAGE_READS,
-	SyntaxKind.BinaryExpression,
-	SyntaxKind.ConditionalExpression,
-]);
-
 /** F7: equality operators, and the literals a carrier may be compared to. */
 const EQUALITIES = new Set([
 	SyntaxKind.EqualsEqualsEqualsToken,
@@ -226,6 +207,16 @@ const LITERALS = new Set([
 	SyntaxKind.NullKeyword,
 	SyntaxKind.TrueKeyword,
 	SyntaxKind.FalseKeyword,
+]);
+
+/** Expressions whose value is new, never one read from anywhere: a literal,
+ *  an object or an array literal (an element or property that is the state is
+ *  judged where it stands). With the wrappers, whose value is their operand's,
+ *  these are the expressions that are not values; every other one is. */
+const FRESH = new Set([
+	...LITERALS,
+	SyntaxKind.ObjectLiteralExpression,
+	SyntaxKind.ArrayLiteralExpression,
 ]);
 
 /** Operators whose result can be one of their operands (F6). */
@@ -542,8 +533,9 @@ class OwnerCensusRun {
 	}
 
 	/** Can a value of `type` be the state with no cast: `any`, or a type the
-	 *  state is assignable to (a union through any member, a type parameter
-	 *  through its constraint)? A type the checker did not give is open. */
+	 *  state is assignable to (a type parameter through its constraint, a union
+	 *  through any member, an intersection through every member)? A type the
+	 *  checker did not give is open. */
 	private open(type: Type | undefined): boolean {
 		if (!type) return true;
 		let answer = this.openness.get(type.id);
@@ -551,7 +543,9 @@ class OwnerCensusRun {
 			answer =
 				this.isAny(type) ||
 				this.accepts(type) ||
-				(type.isUnionType() && type.getTypes().some((t) => this.open(t)));
+				(type.isUnionType() && type.getTypes().some((t) => this.open(t))) ||
+				(type.isIntersectionType() &&
+					type.getTypes().every((t) => this.open(t)));
 			this.openness.set(type.id, answer);
 		}
 		return answer;
@@ -613,13 +607,14 @@ class OwnerCensusRun {
 			if (n.kind === SyntaxKind.Parameter && n.name) parameters.push(n);
 			if (n.kind === SyntaxKind.PropertyAccessExpression && n.name)
 				memberNames.push(n.name);
-			if (VALUE_KINDS.has(n.kind)) {
-				if (n.kind === SyntaxKind.Identifier) {
-					if (!namesOnly(n)) {
-						values.push(n);
-						identifiers.push(n);
-					}
-				} else if (!inType(n)) values.push(n);
+			if (
+				isExpression(n) &&
+				!FRESH.has(n.kind) &&
+				!WRAPPERS.has(n.kind) &&
+				!namesOnly(n)
+			) {
+				values.push(n);
+				if (n.kind === SyntaxKind.Identifier) identifiers.push(n);
 			}
 			node.forEachChild(visit);
 		};
@@ -661,10 +656,17 @@ class OwnerCensusRun {
 			const symbol = symbols[i];
 			if (symbol && declaredBears.has(symbol.id)) carriers.set(id, false);
 		});
-		// A read of open storage may hand in the state, unless the storage is
-		// an admitted inlet; an implicit `this` is open whatever its type.
+		// Any value typed open may be the state, whatever its syntax, unless it
+		// reads an admitted inlet; an implicit `this` is open whatever its type.
+		// An operator or a conditional yields an operand's value or a new one:
+		// its operands are judged, and F6 passes one on.
 		values.forEach((node, i) => {
-			if (carriers.has(node) || !STORAGE_READS.has(node.kind)) return;
+			if (
+				carriers.has(node) ||
+				node.kind === SyntaxKind.BinaryExpression ||
+				node.kind === SyntaxKind.ConditionalExpression
+			)
+				return;
 			const implicit =
 				node.kind === SyntaxKind.ThisKeyword && hasImplicitThis(node);
 			if (!implicit && !this.open(types[i])) return;
@@ -1041,7 +1043,7 @@ class OwnerCensusRun {
 				);
 				continue;
 			}
-			if (this.accepts(type)) this.judgeOpenParameter(param);
+			if (this.open(type)) this.judgeOpenParameter(param);
 		}
 	}
 

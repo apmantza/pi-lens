@@ -826,6 +826,18 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["compared-to-non-literal", 'escape q51.get("k") in BinaryExpression'],
 	["record-of-open-values", "escape q52 passed to JSON.stringify"],
 	["module-open-let", "cast-read serverId read through a cast of the state"],
+	["yield-received-state", "field client-state field serverId"],
+	[
+		"yield-received-unknown",
+		"cast-read serverId read through a cast of the state",
+	],
+	["yield-destructured", "escape yield in VariableDeclaration"],
+	["yield-serialized", "escape yield passed to JSON.stringify"],
+	["async-yield-received", "field client-state field serverId"],
+	["generic-union-parameter", "open-parameter q59(x) handed the state"],
+	["generic-optional-parameter", "open-parameter q60(x) handed the state"],
+	["generic-nullable-parameter", "open-parameter q61(x) handed the state"],
+	["generic-intersection-parameter", "open-parameter q62(x) handed the state"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -838,6 +850,10 @@ const CALLER_PLANTS: readonly string[] = [
 	"factory-open-slot",
 	"namespace-open-slot",
 	"namespace-open-let",
+	"generic-union-parameter",
+	"generic-optional-parameter",
+	"generic-nullable-parameter",
+	"generic-intersection-parameter",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */

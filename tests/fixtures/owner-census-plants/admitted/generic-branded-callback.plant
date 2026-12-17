@@ -1,0 +1,6 @@
+function a12len<T>(id: T & string): number {
+	return id.length;
+}
+export function a12(ids: readonly string[]): number[] {
+	return ids.map(a12len);
+}
