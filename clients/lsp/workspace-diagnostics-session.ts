@@ -74,21 +74,14 @@ export interface FileCreation {
 	path: string;
 	at: number;
 	/**
-	 * Which live clients the sender already told, for the #4320 touch-skip
-	 * clock; the cache counts every record alike. Absent: none.
-	 *
-	 * - `holders` (#4535): the drift heartbeat healed the file and sent its new
-	 *   bytes to every server holding it, so the clock counts it for no client.
-	 * - `readers` (#4535, #4532 gap 13): a watched-files event went to the live
-	 *   clients that read the file closed. A client holding it open learned its
-	 *   bytes from the open-document sync, so the clock counts it only for a
-	 *   client that does not hold the file. A re-send of a dependent's
-	 *   identical bytes to a holder only cleared its answer (clangd publishes
-	 *   nothing for identical bytes).
+	 * `holders`: the sender already told every live client holding the file,
+	 * so the #4320 touch-skip clock counts the record for no client; the
+	 * cache counts every record alike. Written by the drift heartbeat's heal
+	 * (#4535) and by a landed save of new bytes of a held file (#6289 r2 F1).
+	 * Absent: the clock decides per client (`shouldSkipNotify`).
 	 */
-	sentTo?: FileChangeSentTo;
+	sentTo?: "holders";
 }
-export type FileChangeSentTo = "holders" | "readers";
 /** Created paths kept per session before the oldest fold. */
 export const MAX_FILE_CREATIONS = 1024;
 const _fileCreations = new BoundedFifoMap<string, FileCreation>(
@@ -102,7 +95,7 @@ export function noteWorkspaceFileCreated(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentTo?: FileChangeSentTo,
+	sentTo?: "holders",
 ): void {
 	// A record a sender already delivered keys apart, so it never absorbs
 	// another origin's record for the same path and hides that one from the
@@ -131,7 +124,7 @@ export function noteWorkspaceFilesChangedOnDisk(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentTo?: FileChangeSentTo,
+	sentTo?: "holders",
 ): void {
 	noteWorkspaceFileCreated("", root, paths, at, sentTo);
 }

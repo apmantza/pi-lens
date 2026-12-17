@@ -438,6 +438,18 @@ async function runRenameNotify(
  * answering "no" — the drift backstop then drops the record rather than
  * resyncing a view it cannot confirm exists.
  */
+/**
+ * #4535 CR1/CR2: whether the last push of `filePath` that landed on `client`
+ * carried a save of those bytes. clangd and Pyrefly re-check a file's
+ * dependents on a save and never on a bare change, so only then did the
+ * client learn the change from its open-document sync. A closed document has
+ * no record, so this is false for it.
+ */
+function lastPushSavedOn(client: LSPClientInfo, filePath: string): boolean {
+	const sent = client.getSentContent?.(filePath);
+	return sent !== undefined && sent.savedHash === sent.hash;
+}
+
 function documentIsOpenOn(client: LSPClientInfo, filePath: string): boolean {
 	const probe = (client as { isDocumentOpen?: (path: string) => boolean })
 		.isDocumentOpen;
@@ -799,7 +811,7 @@ export interface LSPTouchFileOptions {
 	 * #3405: this touch's content IS the file's saved on-disk state and the
 	 * caller wants that file diagnosed now, so each server whose
 	 * `textDocumentSync.save` asked for it gets a `textDocument/didSave` after
-	 * its content notification lands. Five callers set it, each for a file
+	 * its content notification lands. Six callers set it, each for a file
 	 * whose bytes changed: the post-write sync (`clients/pipeline.ts`
 	 * `resyncLspFile`), the held-only resync of a file the deferred drain wrote
 	 * (`resyncHeldLspDocument`, #3828 r3: through the drift queue, for that one
@@ -809,7 +821,12 @@ export interface LSPTouchFileOptions {
 	 * post-write hooks and `pilens_analyze`) and the drift backstop's heal of a
 	 * held file changed outside pi-lens (#4535: clangd and Pyrefly re-check a
 	 * dependent on the save, never on the bare didChange; the pass sends only
-	 * bytes whose fingerprint moved). When a recent unsaved push of the
+	 * bytes whose fingerprint moved), with the disk-change resyncs of the
+	 * same kind of change (#4535 F2: the HEAD move's primary push and the
+	 * changed paths of the head-move, settled-sweep and recovered-drift
+	 * resyncs). A landed save of bytes a holding client had not saved notes a
+	 * `holders` record (`noteSavedChange`, #4535 F1), so the cache refuses
+	 * the file's dependents' entries. When a recent unsaved push of the
 	 * same bytes debounces a saved touch, the save goes alone
 	 * (`saveDebouncedPush`). Sweep warm-ups, cascade neighbour reads, the
 	 * importers a Git-change resync adds and the
@@ -1943,22 +1960,23 @@ export class LSPService {
 		// #4320: a Created this client sent since that push can change the answer
 		// for the same bytes (an import that failed now resolves), and the stored
 		// diagnostics predate it. Push again so the server re-checks the file.
-		// A record whose sender already told this client is not such a change
-		// (`FileCreation.sentTo`): a drift heal's (#4535 r3 F1: counting it
-		// re-sent every held file in the root and cleared each client's answer),
-		// and a gap-13 record for a path this client holds (#4535: clangd had
-		// already published the dependent's answer, and the identical re-send
-		// cleared it for a publish that never came).
+		// Two records are not such a change. A holders record (`FileCreation.
+		// sentTo`): its sender told this client (a drift heal's, #4535 r3 F1:
+		// counting it re-sent every held file in the root and cleared each
+		// client's answer; or a landed save's). And a change seen on disk
+		// (serverId "") of a path whose last push to this client carried a
+		// save: clangd and Pyrefly re-check the dependents on that save, so the
+		// identical re-send only cleared the answer, and clangd never publishes
+		// for it (#4535, a gap-13 record after an announced edit; #6289 r2, a
+		// HEAD move's record after its saved push). An unsaved push re-checks
+		// no dependent, so the record counts for it (CR1/CR2).
 		if (
 			workspaceFileCreatedAtFor(
 				(id) => id === client.serverId,
 				(root) => root === client.root,
 				(creation) =>
 					creation.sentTo !== "holders" &&
-					!(
-						creation.sentTo === "readers" &&
-						documentIsOpenOn(client, creation.path)
-					),
+					!(creation.serverId === "" && lastPushSavedOn(client, creation.path)),
 			) >= previous.touchedAt
 		) {
 			return false;
@@ -2032,8 +2050,26 @@ export class LSPService {
 		};
 		void save.call(entry.client.notify, filePath, true).then((sent) => {
 			if (sent === false) recover();
+			else this.noteSavedChange(filePath, entry.client);
 		}, recover);
 		return entry.info.id;
+	}
+
+	/**
+	 * #4535 F1: a save of new bytes landed on a client that holds `filePath`,
+	 * and clangd and Pyrefly re-check the file's dependents on it. Note it
+	 * under the client's root so the cache refuses the dependents' entries,
+	 * which pi-lens never re-touched. It is a `holders` record: the client was
+	 * told, so the touch-skip clock does not re-send a dependent's identical
+	 * bytes, which would clear the answer it is about to publish.
+	 */
+	private noteSavedChange(filePath: string, client: LSPClientInfo): void {
+		noteWorkspaceFilesChangedOnDisk(
+			client.root,
+			[normalizeMapKey(filePath)],
+			Date.now(),
+			"holders",
+		);
 	}
 
 	private recentTouchKey(filePath: string, serverId: string): string {
@@ -4021,8 +4057,8 @@ export class LSPService {
 	 * is also noted as changed on disk under the root of every live client of
 	 * its servers, the record #4476 writes for a change seen on disk: a cached
 	 * answer whose dependency scope holds the path is refused, and a touch
-	 * debounced before the change pushes again on a client that reads the path
-	 * closed (#4535: never on one that holds it, see `FileCreation.sentTo`).
+	 * debounced before the change pushes again, except on a client whose last
+	 * push of the path carried a save (#4535, see `shouldSkipNotify`).
 	 */
 	private sendUnheldChanges(filePaths: readonly string[]): void {
 		const changed: Array<{ filePath: string; type: number }> = [];
@@ -4044,7 +4080,6 @@ export class LSPService {
 					client.root,
 					[normalizeMapKey(filePath)],
 					at,
-					"readers",
 				);
 		}
 		if (changed.length === 0) return;
@@ -4215,6 +4250,9 @@ export class LSPService {
 			await this.touchFile(filePath, content, {
 				diagnostics: "none",
 				source: "head_move_primary",
+				// #4535 F2: disk bytes that changed outside pi-lens are a save;
+				// clangd and Pyrefly re-check a dependent only on didSave.
+				saved: true,
 				clientScope: "all",
 				excludeServerIds: exclude,
 				readStamp,
@@ -5356,7 +5394,13 @@ export class LSPService {
 						}
 						let wrote: boolean | undefined;
 						let rejected = false;
+						// #4535 F1: what this client held of the file before the push,
+						// read before the push replaces it.
+						let heldBefore: ReturnType<
+							NonNullable<LSPClientInfo["getSentContent"]>
+						>;
 						try {
+							heldBefore = entry.client.getSentContent?.(filePath);
 							const writeStartedAt = Date.now();
 							// Constructed inside the try so a client double without `notify`
 							// (or any synchronous throw) still reads as a rejected write rather
@@ -5443,6 +5487,13 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
+							// A saved push of bytes this held client had not saved.
+							if (
+								options.saved === true &&
+								heldBefore !== undefined &&
+								heldBefore.savedHash !== contentHash
+							)
+								this.noteSavedChange(filePath, entry.client);
 						} else if (wrote === false) {
 							// #3481: the server does not hold `content` (a later read, a
 							// closing/closed path, or a dead client, #3543), so no debounce

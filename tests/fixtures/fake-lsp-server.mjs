@@ -677,6 +677,28 @@ function walkAmbient(dir) {
 	}
 }
 
+/** Each named import in `text`, with the files its source can resolve to. */
+function importsOf(text, dir) {
+	return [
+		...text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g),
+	].map((match) => {
+		const spec = match[2];
+		const candidates = spec.startsWith(".")
+			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
+			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
+		return { match, candidates };
+	});
+}
+
+/** Whether the open document `uri` imports the file `savedUri` names. */
+function importsFile(uri, savedUri) {
+	const saved = fileURLToPath(savedUri);
+	const text = openDocuments.get(uri) ?? "";
+	return importsOf(text, path.dirname(fileURLToPath(uri))).some(
+		({ candidates }) => candidates.includes(saved),
+	);
+}
+
 function checkerDiagnostics(uri) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
@@ -687,13 +709,8 @@ function checkerDiagnostics(uri) {
 	};
 	const report = (code, message) =>
 		diagnostics.push({ severity: 1, source: "fake-checker", code, message, range });
-	for (const match of text.matchAll(
-		/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g,
-	)) {
+	for (const { match, candidates } of importsOf(text, dir)) {
 		const spec = match[2];
-		const candidates = spec.startsWith(".")
-			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
-			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
 		const view = candidates
 			.map((candidate) => viewOf(candidate))
 			.find((candidate) => candidate !== undefined);
@@ -741,7 +758,8 @@ function checkerDiagnostics(uri) {
 //
 // #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
 // (raw-server controls in #4535): a didOpen or didChange re-checks only that
-// document, a didSave re-checks the other open documents (its dependents), a
+// document, a didSave re-checks the open documents that import the saved
+// file (its dependents; #6289 r2 narrowed it from every open document), a
 // watched-files event only drops the closed view it names (no re-check: the
 // next re-send of a dependent reads the new bytes), and a document is
 // published only when its answer differs from the last one published for it,
@@ -769,8 +787,13 @@ function checkEveryOpenDocument(changedUri, saved = false) {
 			if (openDocuments.has(changedUri)) publish(changedUri);
 			return;
 		}
+		// A save re-checks the saved file's dependents only, as clangd does.
 		for (const uri of openDocuments.keys())
-			if (uri !== changedUri) publish(uri);
+			if (
+				uri !== changedUri &&
+				(changedUri === undefined || importsFile(uri, changedUri))
+			)
+				publish(uri);
 		return;
 	}
 	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");

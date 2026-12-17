@@ -3,8 +3,8 @@
  * clangd 22.1 and Pyrefly 1.3.2 re-check a dependent only when the dependency
  * is saved (or a watched-files event names it), never on a bare didChange, and
  * clangd publishes nothing for a re-send of identical bytes (raw-server
- * controls and the `dd-drift python`, `dd-clangd header-edit` and
- * `dd-clangd header-drift` drives in the PR body).
+ * controls and the `dd-drift python`, `dd-clangd header-edit`,
+ * `header-edit-solo` and `header-drift` drives in the PR body).
  *
  * These cases drive the REAL `lsp_diagnostics` handler, LSPService and client
  * over a stdio JSON-RPC wire. The server is the shared fake in its
@@ -69,8 +69,50 @@ let service:
 	| {
 			shutdown: () => Promise<void>;
 			sweepDocumentDrift: (options: { force: boolean }) => Promise<unknown>;
+			openFile: (filePath: string, content: string) => Promise<void>;
+			announceCreatedFiles: (
+				filePaths: readonly string[],
+				importTargets?: readonly string[],
+			) => void;
 	  }
 	| undefined;
+
+/** The trace lines from `mark` on that are `method` for `filePath`. */
+function received(mark: number, method: string, filePath: string): string[] {
+	const line = `recv ${method} ${pathToFileURL(filePath).href}`;
+	return traceLines()
+		.slice(mark)
+		.filter((entry) => entry === line);
+}
+
+/**
+ * Publish a change of `paths` through the real disk-change publisher and wait
+ * for the LSP consumer's resync, drift pass included.
+ */
+async function publishChange(
+	origin: "head-move" | "settled-sweep" | "bash-recovery",
+	paths: string[],
+	sources?: string[],
+): Promise<void> {
+	const { publishDiskChangeChunked } =
+		await import("../../clients/disk-changes.js");
+	const subscribers = await import("../../clients/disk-change-subscribers.js");
+	subscribers.ensureDiskChangeSubscribers();
+	for (const { results, failedSubscribers } of await publishDiskChangeChunked({
+		root: workspace,
+		origin,
+		kind: "inferred",
+		paths,
+		...(sources ? { sources } : {}),
+	})) {
+		const answer = subscribers.readHeldDocumentsAnswer(
+			results,
+			workspace,
+			failedSubscribers,
+		);
+		await answer.drift;
+	}
+}
 
 beforeAll(async () => {
 	// Host-boundary stub: a project-configured server needs pi's trust (#4248).
@@ -145,6 +187,105 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		expect(answer).toContain(MISSING);
 	}, 30_000);
 
+	// Recurrence: #6289 review F1, `dd-clangd header-edit-solo`. With every
+	// live client holding the dependency no gap-13 record is written, and
+	// nothing else told the cache: clangd published the dependent's error
+	// while `lsp_diagnostics` served its cached clean for 36 s. Runs before
+	// any second client exists, so no client reads the dependency closed.
+	it("answers the dependent's finding after an announced edit when every client holds the dependency", async () => {
+		const { user, dep } = pair("held");
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+
+		const before = fs.statSync(dep);
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		// The dependency keeps its mtime, so the cache's import check cannot
+		// see the change, as it cannot for a C header (it reads no includes).
+		fs.utimesSync(dep, before.atime, before.mtime);
+		await diagnose({ path: dep });
+		const mark = traceLines().length;
+		// The batch form, which a fresh cache entry answers (the drive's poll).
+		const answer = await diagnose({ paths: [user] });
+
+		expect(answer).toContain(MISSING);
+		// The server answered on the save; a re-send would clear that answer.
+		expect(received(mark, "textDocument/didChange", user)).toEqual([]);
+	}, 30_000);
+
+	// Recurrence: #6289 review CR2. The dependency was read closed when the
+	// gap-13 event went out, and its next push to the client was an unsaved
+	// open, which re-checks no dependent. Round 1 counted the record for no
+	// client holding the file, so the dependent kept its stale clean.
+	it("re-sends the dependent when the dependency reached its holder unsaved after the event", async () => {
+		const { user, dep } = pair("unsaved");
+		fs.writeFileSync(dep, "export const OLD = 1;\n");
+		expect(await diagnose({ path: user })).not.toContain(MISSING);
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		service?.announceCreatedFiles([], [dep]);
+		await service?.openFile(dep, "export const NEW = 1;\n");
+
+		expect(await diagnose({ path: user })).toContain(MISSING);
+	}, 30_000);
+
+	// Recurrence: #6289 review F2. A HEAD move pushed the held dependency's new
+	// bytes as a bare didChange, which Pyrefly and clangd never re-check a
+	// dependent on: Pyrefly kept the dependent's stale clean for 30 s.
+	it("pushes a dependency a HEAD move rewrote as a save", async () => {
+		const { user, dep } = pair("moved");
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const mark = traceLines().length;
+		await publishChange("head-move", [dep]);
+
+		// The query is a request, so the server read every earlier notification.
+		const answer = await diagnose({ path: user });
+		expect(received(mark, "textDocument/didSave", dep)).toHaveLength(1);
+		expect(answer).toContain(MISSING);
+	}, 30_000);
+
+	// Recurrence: #6289 review F2, the recovered-drift resync of a bash
+	// rewrite, which runs no primary phase before its drift pass.
+	it("pushes a dependency a recovered bash rewrite changed as a save", async () => {
+		const { user, dep } = pair("recovered");
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const mark = traceLines().length;
+		const { BASH_RECOVERY_DRIFT_SOURCE } =
+			await import("../../clients/disk-change-subscribers.js");
+		await publishChange("bash-recovery", [dep], [BASH_RECOVERY_DRIFT_SOURCE]);
+
+		// The query is a request, so the server read every earlier notification.
+		const answer = await diagnose({ path: user });
+		expect(received(mark, "textDocument/didSave", dep)).toHaveLength(1);
+		expect(answer).toContain(MISSING);
+	}, 30_000);
+
+	// Recurrence: #6289 review F2, a settled sweep past the primary phase's
+	// cap: the drift pass, not the primary phase, pushes the 65th changed file.
+	it("pushes a changed file past the primary phase's cap as a save", async () => {
+		const fillers = Array.from({ length: 64 }, (_, i) =>
+			path.join(workspace, `swept_${i}.ts`),
+		);
+		for (const filler of fillers)
+			fs.writeFileSync(filler, "export const A = 1;\n");
+		const { user, dep } = pair("swept");
+		expect(await diagnose({ paths: [...fillers, dep, user] })).not.toContain(
+			MISSING,
+		);
+
+		for (const filler of fillers)
+			fs.writeFileSync(filler, "export const B = 1;\n");
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		const mark = traceLines().length;
+		await publishChange("settled-sweep", [...fillers, dep]);
+
+		const answer = await diagnose({ path: user });
+		expect(received(mark, "textDocument/didSave", dep)).toHaveLength(1);
+		expect(answer).toContain(MISSING);
+	}, 60_000);
+
 	// Recurrence: #4535 acceptance 2, `dd-clangd header-edit`. The server
 	// published the dependent's finding after the announced save; pi-lens then
 	// re-sent the dependent's identical bytes (a gap-13 record written under the
@@ -218,5 +359,30 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 						`recv textDocument/didChange ${pathToFileURL(readerUser).href}`,
 				),
 		).toHaveLength(1);
+	}, 30_000);
+
+	// Recurrence: #6289 review CR1. The holder got the changed dependency
+	// through an unsaved push, which re-checks no dependent, and a closed
+	// reader's look then wrote the gap-13 record. Round 1 skipped that record
+	// for every client holding the file, so the holder's dependent stayed
+	// clean.
+	it("re-sends the holder's dependent when its push of the dependency was unsaved", async () => {
+		const reader = path.join(workspace, "reader");
+		const { user, dep } = pair("pushed");
+		const readerUser = path.join(reader, "pushed_reader.ts");
+		fs.writeFileSync(
+			readerUser,
+			'import { OLD } from "../pushed_dep";\nexport {};\n',
+		);
+		// The reader first: its file's Created, a record the holder counts,
+		// then predates the holder's touch of the dependent.
+		expect(await diagnose({ path: readerUser })).not.toContain(MISSING);
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		await service?.openFile(dep, "export const NEW = 1;\n");
+		expect(await diagnose({ path: readerUser })).toContain(MISSING);
+
+		expect(await diagnose({ path: user })).toContain(MISSING);
 	}, 30_000);
 });
