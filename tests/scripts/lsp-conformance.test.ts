@@ -884,6 +884,43 @@ describe("the artifact's wire log (#6247)", () => {
 		});
 		expect(row(kept.rows).INITIALIZE_RAW.cell).toBe("yes");
 	});
+
+	it("keeps every progress report and the rules notice past the bound (#6279 slice 2 review r1 F7)", () => {
+		// Recurrence: neither carries a document URI, so the bound would drop
+		// them once 200 other rows came first, and WORKDONE and RULES_REFRESHED
+		// would re-classify from a log without them. The padding is
+		// rust-analyzer 1.100.0's real `$/progress` rows, which predate the
+		// `progress` field and so count against the bound.
+		const padding = wire("rust-analyzer-1.100.0").filter(
+			(r) => r.method === "$/progress",
+		);
+		for (const [name, rule, kept] of [
+			[
+				"rust-analyzer-ci-49952482867",
+				"WORKDONE_PROGRESS_READY",
+				(r: WireRow) => r.progress !== undefined,
+			],
+			[
+				"opengrep-ci-49952482867",
+				"RULES_REFRESHED",
+				(r: WireRow) => r.method === "semgrep/rulesRefreshed",
+			],
+		] as const) {
+			const rows = wire(name);
+			const padded = [rows[0], ...padding, ...padding, ...rows.slice(1)];
+			const bounded = artifactRows(padded, opened(rows));
+			expect(bounded.omitted, name).toBeGreaterThan(0);
+			expect(bounded.rows.filter(kept), name).toEqual(rows.filter(kept));
+			expect(bounded.rows.filter(kept).length, name).toBeGreaterThan(0);
+			const cell = (log: WireRow[]) =>
+				serverRuleRows(rules, {
+					rows: log,
+					uri: opened(rows),
+					...withCleanSequence(),
+				})[rule];
+			expect(cell(bounded.rows), name).toEqual(cell(padded));
+		}
+	});
 });
 
 describe("the matrix row covers the rule list (#6247)", () => {
@@ -1984,6 +2021,22 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		).toMatchObject({
 			cell: "no",
 			raw: { answers: 2, first: 0, settled: 2, firstIsAnswer: false },
+		});
+	});
+
+	it("reads an empty first publish alone against the seed-again answer: php's log without its t747 findings (review r1 F8)", () => {
+		// Recurrence: the clause that measures `emptyFirstPublish` had no red.
+		// php's real log with its second answer to didOpen removed leaves the
+		// empty [] alone; the seed-again change was answered with findings,
+		// so the empty first was not the answer.
+		const rows = wire("php-ci-49894678963").filter(
+			(r) => !(r.method === PUBLISH_METHOD && r.t === 747),
+		);
+		expect(
+			classifyFirstPublish(rows, { uri: opened(rows), resendVersion: 5 }),
+		).toMatchObject({
+			cell: "no",
+			raw: { answers: 1, first: 0, firstIsAnswer: false },
 		});
 	});
 
