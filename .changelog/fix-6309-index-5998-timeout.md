@@ -3,4 +3,4 @@ section: Fixed
 audience: internal
 ---
 
-- The six-prompt #5998 formatter case now carries a 60 s per-test budget sized from its measured loaded runtime, and the six sibling cases in the same file that measured over half the default cap under load carry the same budget. (refs #6309)
+- Every real-session case in the #5998 formatter test file now shares one 60 s block budget sized from the six-prompt case's measured loaded runtime, replacing its default 5 s cap and per-case arguments. (refs #6309)
