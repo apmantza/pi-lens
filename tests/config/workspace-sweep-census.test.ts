@@ -30,6 +30,8 @@ const SWEEP_FILE = "clients/lsp/workspace-sweep.ts";
 const SERVICE_FILE = "clients/lsp/index.ts";
 const SWEEP_CLASS = "WorkspaceSweep";
 const SWEEP_FIELD = "workspaceSweep";
+const SWEEP_DIR = path.posix.dirname(SWEEP_FILE);
+const INDEX_BASENAME = /^index(?:\.[cm]?[jt]s)?$/;
 
 /** The entries `LSPService` may call on its `WorkspaceSweep`. */
 const SWEEP_ENTRIES: ReadonlySet<string> = new Set([
@@ -73,61 +75,386 @@ function sameNode(a: SgNode | null | undefined, b: SgNode): boolean {
 	return ra.start.index === rb.start.index && ra.end.index === rb.end.index;
 }
 
-function isIndexSpecifier(specifier: string): boolean {
-	const cleaned = specifier.replace(/^["'`]|["'`]$/g, "");
-	return /(?:^|\/)index(?:\.[cm]?[jt]s)?$/.test(cleaned);
+function decodeStringLiteral(text: string): string | null {
+	if (text.length < 2) return null;
+	const quote = text[0];
+	if ((quote !== '"' && quote !== "'") || text[text.length - 1] !== quote)
+		return null;
+	const body = text.slice(1, -1);
+	let out = "";
+	for (let i = 0; i < body.length; i += 1) {
+		const ch = body[i]!;
+		if (ch !== "\\") {
+			out += ch;
+			continue;
+		}
+		i += 1;
+		if (i >= body.length) return null;
+		const esc = body[i]!;
+		switch (esc) {
+			case "n":
+				out += "\n";
+				break;
+			case "r":
+				out += "\r";
+				break;
+			case "t":
+				out += "\t";
+				break;
+			case "b":
+				out += "\b";
+				break;
+			case "f":
+				out += "\f";
+				break;
+			case "v":
+				out += "\v";
+				break;
+			case "0":
+				if (/\d/.test(body[i + 1] ?? "")) return null;
+				out += "\0";
+				break;
+			case "'":
+				out += "'";
+				break;
+			case '"':
+				out += '"';
+				break;
+			case "`":
+				out += "`";
+				break;
+			case "\\":
+				out += "\\";
+				break;
+			case "\n":
+				break;
+			case "\r":
+				if (body[i + 1] === "\n") i += 1;
+				break;
+			case "x": {
+				const hex = body.slice(i + 1, i + 3);
+				if (!/^[0-9a-fA-F]{2}$/.test(hex)) return null;
+				out += String.fromCharCode(parseInt(hex, 16));
+				i += 2;
+				break;
+			}
+			case "u": {
+				if (body[i + 1] === "{") {
+					const close = body.indexOf("}", i + 2);
+					if (close < 0) return null;
+					const hex = body.slice(i + 2, close);
+					if (!/^[0-9a-fA-F]{1,6}$/.test(hex)) return null;
+					const cp = parseInt(hex, 16);
+					if (cp > 0x10ffff) return null;
+					out += String.fromCodePoint(cp);
+					i = close;
+				} else {
+					const hex = body.slice(i + 1, i + 5);
+					if (!/^[0-9a-fA-F]{4}$/.test(hex)) return null;
+					out += String.fromCharCode(parseInt(hex, 16));
+					i += 4;
+				}
+				break;
+			}
+			default:
+				return null;
+		}
+	}
+	return out;
+}
+
+function resolvesToIndexModule(specifier: string): boolean {
+	if (!specifier.startsWith(".") && !specifier.startsWith("/")) return false;
+	let bare = specifier.replace(/[?#].*$/, "");
+	if (bare.includes("%")) {
+		try {
+			bare = decodeURIComponent(bare);
+		} catch {
+			return true;
+		}
+	}
+	bare = bare.replace(/\\/g, "/");
+	const normalized = path.posix.normalize(
+		bare.startsWith("/") ? bare : path.posix.join(SWEEP_DIR, bare),
+	);
+	const dir = path.posix.dirname(normalized);
+	const base = path.posix.basename(normalized);
+	if (!INDEX_BASENAME.test(base)) return false;
+	if (bare.startsWith("/")) return dir.endsWith(`/${SWEEP_DIR}`);
+	return dir === SWEEP_DIR;
+}
+
+function pushSpecifierVerdict(
+	hits: string[],
+	specNode: SgNode | null | undefined,
+	form: string,
+	line: number,
+): void {
+	if (!specNode) {
+		hits.push(`${line}: ${form} without specifier`);
+		return;
+	}
+	if (kindOf(specNode) !== "string") {
+		hits.push(`${line}: non-literal ${form} ${specNode.text()}`);
+		return;
+	}
+	const decoded = decodeStringLiteral(specNode.text());
+	if (decoded === null) {
+		hits.push(`${line}: undecodable ${form} ${specNode.text()}`);
+		return;
+	}
+	if (resolvesToIndexModule(decoded)) {
+		hits.push(`${line}: ${form} resolves to index (${specNode.text()})`);
+	}
+}
+
+function classifyModuleCall(
+	fn: SgNode | null | undefined,
+): "import" | "require" | null {
+	if (!fn) return null;
+	const kind = kindOf(fn);
+	if (kind === "import") return "import";
+	if (
+		kind === "parenthesized_expression" ||
+		kind === "as_expression" ||
+		kind === "satisfies_expression" ||
+		kind === "non_null_expression"
+	) {
+		const named = fn.children().filter((child) => child.isNamed());
+		return named.length >= 1 ? classifyModuleCall(named[0]) : null;
+	}
+	if (kind === "identifier") return fn.text() === "require" ? "require" : null;
+	if (kind === "member_expression") {
+		const property = fn.field("property")?.text() ?? "";
+		const object = fn.field("object")?.text() ?? "";
+		if (property === "require") return "require";
+		if (
+			object === "require" &&
+			(property === "resolve" || property === "call" || property === "apply")
+		) {
+			return "require";
+		}
+	}
+	return null;
 }
 
 /**
- * Scan a TypeScript module for any import, export-from, dynamic import,
- * `import("...").T` type reference, or `require(...)` targeting `index`
- * (failing closed on non-literal specifiers per shape 69).
+ * Scan a TypeScript module for any import, export-from, import-equals require,
+ * dynamic import, `import("...").T` type reference, or `require(...)` targeting
+ * `index`. Every specifier that is not a plain decoded string literal is a hit
+ * (fail closed on non-literal forms per shape 69).
  */
 export function indexImportHits(source: string): string[] {
 	const program = parse(Lang.TypeScript, source).root();
 	const hits: string[] = [];
 
+	// Fail closed on syntax the parser could not classify: a malformed import
+	// form (for example a non-literal import-equals require) must not slip
+	// through as an unparsed ERROR node.
+	for (const node of program.findAll({ rule: { kind: "ERROR" } })) {
+		hits.push(`${node.range().start.line + 1}: unparsed syntax ${node.text()}`);
+	}
+
 	for (const node of program.findAll({ rule: { kind: "import_statement" } })) {
-		const src = node.field("source")?.text() ?? "";
-		if (isIndexSpecifier(src)) {
-			hits.push(`${node.range().start.line + 1}: static import ${src}`);
+		const src = node.field("source");
+		if (src) {
+			pushSpecifierVerdict(
+				hits,
+				src,
+				"static import",
+				node.range().start.line + 1,
+			);
+		} else if (
+			!node
+				.children()
+				.some((child) => kindOf(child) === "import_require_clause")
+		) {
+			hits.push(
+				`${node.range().start.line + 1}: unrecognized import ${node.text()}`,
+			);
 		}
 	}
 
 	for (const node of program.findAll({ rule: { kind: "export_statement" } })) {
-		const src = node.field("source")?.text();
-		if (src && isIndexSpecifier(src)) {
-			hits.push(`${node.range().start.line + 1}: re-export ${src}`);
+		const src = node.field("source");
+		if (src) {
+			pushSpecifierVerdict(hits, src, "re-export", node.range().start.line + 1);
+		} else if (node.children().some((child) => kindOf(child) === "from")) {
+			hits.push(
+				`${node.range().start.line + 1}: re-export without specifier ${node.text()}`,
+			);
 		}
+	}
+
+	for (const node of program.findAll({
+		rule: { kind: "import_require_clause" },
+	})) {
+		const children = node.children();
+		const open = children.findIndex((child) => child.text() === "(");
+		const arg =
+			open >= 0
+				? children.slice(open + 1).find((child) => child.isNamed())
+				: undefined;
+		pushSpecifierVerdict(
+			hits,
+			arg,
+			"import-equals require",
+			node.range().start.line + 1,
+		);
 	}
 
 	for (const node of program.findAll({ rule: { kind: "call_expression" } })) {
 		const fn = node.field("function");
-		const fnKind = kindOf(fn);
-		const fnText = fn?.text() ?? "";
-		if (fnKind !== "import" && fnText !== "require") continue;
+		const callKind = classifyModuleCall(fn);
+		if (callKind === null) continue;
 		const args = node.field("arguments");
 		const firstArg = args?.children().find((c) => c.isNamed());
-		if (!firstArg) {
-			hits.push(
-				`${node.range().start.line + 1}: ${fnText}() without specifier`,
-			);
-			continue;
-		}
-		if (kindOf(firstArg) !== "string") {
-			hits.push(
-				`${node.range().start.line + 1}: non-literal ${fnText}(${firstArg.text()})`,
-			);
-			continue;
-		}
-		if (isIndexSpecifier(firstArg.text())) {
-			hits.push(
-				`${node.range().start.line + 1}: dynamic ${fnText}(${firstArg.text()})`,
-			);
-		}
+		pushSpecifierVerdict(
+			hits,
+			firstArg,
+			`${callKind === "import" ? "dynamic import" : (fn?.text() ?? "require")} call`,
+			node.range().start.line + 1,
+		);
 	}
 
 	return hits.sort();
+}
+
+function resolveConstantString(node: SgNode | null | undefined): string | null {
+	if (!node) return null;
+	const kind = kindOf(node);
+	if (kind === "string") return decodeStringLiteral(node.text());
+	if (
+		kind === "parenthesized_expression" ||
+		kind === "as_expression" ||
+		kind === "satisfies_expression" ||
+		kind === "non_null_expression"
+	) {
+		const named = node.children().filter((child) => child.isNamed());
+		return named.length >= 1 ? resolveConstantString(named[0]) : null;
+	}
+	if (kind === "binary_expression") {
+		const named = node.children().filter((child) => child.isNamed());
+		if (named.length !== 2) return null;
+		if (!node.children().some((child) => child.text() === "+")) return null;
+		const left = resolveConstantString(named[0]);
+		if (left === null) return null;
+		const right = resolveConstantString(named[1]);
+		if (right === null) return null;
+		return left + right;
+	}
+	return null;
+}
+
+function collectServiceTypedNames(program: SgNode): Set<string> {
+	const names = new Set<string>();
+	const candidates: Array<{
+		name: string;
+		typeText: string;
+		value: SgNode | null | undefined;
+	}> = [];
+	for (const decl of program.findAll({
+		rule: { kind: "variable_declarator" },
+	})) {
+		const name = decl.field("name");
+		if (!name || kindOf(name) !== "identifier") continue;
+		candidates.push({
+			name: name.text(),
+			typeText: decl.field("type")?.text() ?? "",
+			value: decl.field("value"),
+		});
+	}
+	for (const kind of ["required_parameter", "optional_parameter"] as const) {
+		for (const param of program.findAll({ rule: { kind } })) {
+			const typeText = param.field("type")?.text() ?? "";
+			if (!/\bLSPService\b/.test(typeText)) continue;
+			const id = param
+				.children()
+				.find((child) => kindOf(child) === "identifier");
+			if (id) names.add(id.text());
+		}
+	}
+	let changed = true;
+	while (changed) {
+		changed = false;
+		for (const candidate of candidates) {
+			if (names.has(candidate.name)) continue;
+			if (
+				/\bLSPService\b/.test(candidate.typeText) ||
+				isThisOrServiceExpression(candidate.value, names)
+			) {
+				names.add(candidate.name);
+				changed = true;
+			}
+		}
+	}
+	return names;
+}
+
+function isThisOrServiceExpression(
+	node: SgNode | null | undefined,
+	serviceNames: ReadonlySet<string>,
+): boolean {
+	if (!node) return false;
+	const kind = kindOf(node);
+	if (kind === "this") return true;
+	if (kind === "identifier") {
+		return serviceNames.has(node.text()) || node.text() === "LSPService";
+	}
+	if (
+		kind === "parenthesized_expression" ||
+		kind === "as_expression" ||
+		kind === "satisfies_expression" ||
+		kind === "non_null_expression"
+	) {
+		const named = node.children().filter((child) => child.isNamed());
+		return named.length >= 1
+			? isThisOrServiceExpression(named[0], serviceNames)
+			: false;
+	}
+	if (kind === "call_expression") {
+		const fn = node.field("function")?.text() ?? "";
+		return fn === "getLSPService" || fn === "peekLSPService";
+	}
+	if (kind === "new_expression") {
+		return node.field("constructor")?.text() === "LSPService";
+	}
+	if (kind === "member_expression" || kind === "subscript_expression") {
+		return isThisOrServiceExpression(node.field("object"), serviceNames);
+	}
+	return false;
+}
+
+function serviceComputedAccessHits(
+	program: SgNode,
+	serviceNames: ReadonlySet<string>,
+): string[] {
+	const hits: string[] = [];
+	for (const node of program.findAll({
+		rule: { kind: "subscript_expression" },
+	})) {
+		const object = node.field("object");
+		if (!isThisOrServiceExpression(object, serviceNames)) continue;
+		const line = node.range().start.line + 1;
+		const index = node.field("index");
+		if (!index) {
+			hits.push(`${line}: computed access without an index`);
+			continue;
+		}
+		if (kindOf(index) === "template_string") {
+			hits.push(`${line}: template-literal computed access ${node.text()}`);
+			continue;
+		}
+		const key = resolveConstantString(index);
+		if (key === null) {
+			hits.push(`${line}: unresolvable computed access ${node.text()}`);
+		} else if (key === SWEEP_FIELD) {
+			hits.push(`${line}: computed access to \`${SWEEP_FIELD}\``);
+		} else if (FORMER_SWEEP_MEMBERS.has(key)) {
+			hits.push(`${line}: computed access to former sweep member \`${key}\``);
+		}
+	}
+	return hits;
 }
 
 function isThisSweep(
@@ -209,6 +536,9 @@ export function serviceSweepCensusHits(source: string): string[] {
 			}
 		}
 	}
+	hits.push(
+		...serviceComputedAccessHits(program, collectServiceTypedNames(program)),
+	);
 	return hits.sort();
 }
 
@@ -267,6 +597,41 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 		["require literal", 'const m = require("./index.js");'],
 		["require via binding", 'const p = "./index.js"; const m = require(p);'],
 		["import() type", 'type T = import("./index.js").LSPService;'],
+		["import-equals require literal", 'import x = require("./index.js");'],
+		[
+			"import-equals via binding",
+			'const p = "./index.js"; import x = require(p);',
+		],
+		["side-effect import", 'import "./index.js";'],
+		[
+			"escaped static import specifier",
+			'import { X } from "./\\u0069ndex.js";',
+		],
+		["escaped re-export specifier", 'export { X } from "./\\u0069ndex.js";'],
+		[
+			"escaped dynamic import specifier",
+			'async function f() { return import("./\\u0069ndex.js"); }',
+		],
+		["escaped require specifier", 'const m = require("./\\u0069ndex.js");'],
+		[
+			"template-literal dynamic import",
+			"async function f() { return import(`./index.js`); }",
+		],
+		["template-literal require", "const m = require(`./index.js`);"],
+		["normalized import path", 'import { X } from "./sub/../index.js";'],
+		["parent-relative index import", 'import { X } from "../lsp/index.js";'],
+		[
+			"template-literal import-equals require",
+			"import x = require(`./index.js`);",
+		],
+		[
+			"non-literal dynamic import of a sibling",
+			"async function f() { return import(`./client.js`); }",
+		],
+		["non-literal require of a sibling", "const m = require(`./client.js`);"],
+		["parenthesized require", '(require)("./index.js");'],
+		["module.require call", 'module.require("./index.js");'],
+		["require.resolve call", 'require.resolve("./index.js");'],
 	])("refuses %s in workspace-sweep.ts", (_label, src) => {
 		expect(indexImportHits(src)).not.toEqual([]);
 	});
@@ -275,6 +640,8 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 		const src = [
 			'import type { LSPClientInfo } from "./client.js";',
 			'import { isAuxiliary } from "./server-traits.js";',
+			'import { X } from "./\\u0063lient.js";',
+			'import y = require("./server-traits.js");',
 		].join("\n");
 		expect(indexImportHits(src)).toEqual([]);
 	});
@@ -303,7 +670,76 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 			"a string naming a former sweep member",
 			'f() { (this as any)["tryWorkspacePull"](); }',
 		],
+		[
+			"a concatenated workspaceSweep key",
+			'f() { use(this["work" + "spaceSweep"]); }',
+		],
+		[
+			"a concatenated sweep field and admitted entry",
+			'f() { this["workspace" + "Sweep"]["runWorkspaceDiagnostics"](x); }',
+		],
+		[
+			"a concatenated sweep field and former member",
+			'f() { this["workspace" + "Sweep"]["try" + "WorkspacePull"](x); }',
+		],
+		[
+			"a template-literal workspaceSweep key",
+			"f() { use(this[`workspaceSweep`]); }",
+		],
+		[
+			"a template-literal key with a substitution",
+			'f() { const part = "Sweep"; use(this[`workspace${part}`]); }',
+		],
+		[
+			"a template-literal former member key",
+			"f() { (this as any)[`tryWorkspacePull`](); }",
+		],
+		[
+			"a dynamic identifier key",
+			'f() { const key = "workspaceSweep"; use(this[key]); }',
+		],
+		[
+			"a parenthesized as-any concatenated key",
+			'f() { use((this as any)["work" + "spaceSweep"]); }',
+		],
+		[
+			"a concatenated former member on an LSPService-typed local",
+			'f() { const s: LSPService = this; s["try" + "WorkspacePull"](); }',
+		],
+		[
+			"a concatenated key on getLSPService()",
+			'f() { use(getLSPService()["work" + "spaceSweep"]); }',
+		],
+		[
+			"a dynamic identifier key with no literal name",
+			"f() { use(this[key]); }",
+		],
+		[
+			"a template-literal key for an unrelated member",
+			"f() { use(this[`notSweep`]); }",
+		],
+		[
+			"a parenthesized constant key naming a former member",
+			'f() { use(this[("try" + "WorkspacePull")]); }',
+		],
+		[
+			"a concatenated former member on an alias of this",
+			'f() { const s = this; s["try" + "WorkspacePull"](); }',
+		],
+		[
+			"a non-null assertion key with a substitution",
+			'f() { const part = "Sweep"; use((this!)[`workspace${part}`]); }',
+		],
 	])("refuses %s in clients/lsp/index.ts", (_label, body) => {
 		expect(serviceSweepCensusHits(wrap(body))).not.toEqual([]);
+	});
+
+	it("admits plain constant computed accesses outside the sweep members", () => {
+		expect(
+			serviceSweepCensusHits(wrap('f() { use(this["notSweep"]); }')),
+		).toEqual([]);
+		expect(
+			serviceSweepCensusHits(wrap('f() { use(this["not" + "Sweep"]); }')),
+		).toEqual([]);
 	});
 });
