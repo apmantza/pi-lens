@@ -354,6 +354,7 @@ entry's screen, or its first sentence when it has none.
 86. **Turn-count wait for real I/O:** Screen: does the wait end on the event it waits for or on a real-clock deadline, never on a count?
 92. **Test double with a result shape the real producer never returns:** Screen: was the double's result shape copied from a real run of the producer, or driven through `tests/support/fake-child.ts`, or written by hand?
 96. **Gate that passes an outcome it never named:** Screen: list the outcomes this gate can see, including empty, missing, skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip though nobody named them?
+97. **A flag subject reads a cell that could not judge:** Screen: for each subject, what does the cell read when it judged nothing, and what does the subject read then?
 
 </important>
 

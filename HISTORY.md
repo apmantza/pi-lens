@@ -1,5 +1,21 @@
 # HISTORY
 
+## 2026-12-17 — a flag subject reads a cell that could not judge (shape 97)
+
+Source: three review rounds on one shape in PR #6288 (#6279 slice 2, the
+nightly LSP conformance matrix). Round 1 (F4, CodeRabbit FV0Hj): the
+diagnosticsFence subject read a fence off a STALE cell with no seed
+reference, so expert read conforms. Round 2 (F3, F6): expert's same-start
+duplicate made SAVE_AFTER_CHANGE_ORDER inconclusive while
+didSaveOvertakesChange still listed it under contradicts (`sameSet:
+false`), and emptyUntilAnalyzed read conforms with no notice judged
+(CodeRabbit FXY6o, FXY6q). Round 3 (V1): the census over the committed
+logs found the expert read and killed the boolSubject mutant that turned
+an absent field into `no` on FIRST_PUBLISH's `{reason}` rows (expert,
+cmake). Allowlisted: silentQuietWindowMs and changeAnsweredOnSave, which
+read a narrower field than their cell gates. The census test in
+`tests/scripts/lsp-conformance.test.ts` is the guard.
+
 ## 2026-12-15 — a gate that passes an outcome it never named (shape 96)
 
 Source: three gates in one day that each listed the bad cases and passed the
