@@ -32,16 +32,13 @@ export interface SelfScanResult {
 	stderr: string;
 }
 
-export const SELF_SCAN_TIMEOUT_MS: number;
-
 export function runSelfScan(options?: {
 	root?: string;
 	suite?: ScanSuite;
 	scanPaths?: string[];
 	ruleIds?: string[];
-	timeoutMs?: number;
 	sgConfigPath?: string;
-}): Promise<SelfScanResult>;
+}): SelfScanResult;
 
 export function findingSignature(finding: SelfScanFinding): string;
 
@@ -53,12 +50,7 @@ export function findingSignatures(
 export function runRuleTests(
 	root?: string,
 	suite?: ScanSuite,
-): Promise<{
-	status: number | null;
-	stdout?: string;
-	stderr?: string;
-	error?: Error;
-}>;
+): { status: number | null; stdout?: string; stderr?: string; error?: Error };
 
 export function loadBaseline(root?: string, suite?: ScanSuite): Set<string>;
 
@@ -74,7 +66,7 @@ export const REASONED_IGNORE: RegExp;
 export function findUnreasonedIgnores(
 	files: string[],
 	root?: string,
-): Promise<{ file: string; line: number; text: string }[]>;
+): { file: string; line: number; text: string }[];
 
 export function filesMentioningIgnore(
 	root?: string,

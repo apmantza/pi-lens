@@ -119,13 +119,11 @@ const FIXTURE = [
 	"",
 ].join("\n");
 
-async function scanFixtureTree(): Promise<
-	Array<{
-		ruleId: string;
-		file: string;
-		line: number;
-	}>
-> {
+function scanFixtureTree(): Array<{
+	ruleId: string;
+	file: string;
+	line: number;
+}> {
 	const dir = fs.mkdtempSync(
 		path.join(os.tmpdir(), "pi-lens-pilens-errorfloor-"),
 	);
@@ -135,7 +133,7 @@ async function scanFixtureTree(): Promise<
 		fs.writeFileSync(path.join(dir, "src", "prod.ts"), FIXTURE, "utf8");
 		fs.writeFileSync(path.join(dir, "src", "prod.test.ts"), FIXTURE, "utf8");
 		fs.writeFileSync(path.join(dir, "tests", "support.ts"), FIXTURE, "utf8");
-		const result = await runSelfScan({
+		const result = runSelfScan({
 			ruleIds: [
 				"require-safety-comment-for-as-unknown-as",
 				"no-chained-type-assertions",
@@ -159,8 +157,8 @@ async function scanFixtureTree(): Promise<
 }
 
 d("the as-unknown-as pair, on a synthetic tree outside pi-lens (#1727)", () => {
-	it("flags the laundering cast in production source", async () => {
-		const hits = (await scanFixtureTree()).filter(
+	it("flags the laundering cast in production source", () => {
+		const hits = scanFixtureTree().filter(
 			(h) => h.ruleId === "require-safety-comment-for-as-unknown-as",
 		);
 		// Mutation-proof for the scoping: this asserts the rule still FIRES.
@@ -168,25 +166,25 @@ d("the as-unknown-as pair, on a synthetic tree outside pi-lens (#1727)", () => {
 		expect(hits.map((h) => h.file)).toEqual(["src/prod.ts"]);
 	});
 
-	it("does not flag it in a *.test.ts file or under tests/", async () => {
+	it("does not flag it in a *.test.ts file or under tests/", () => {
 		// Mutation-proof for the scoping the other way: DELETE the `ignores:`
 		// block from require-safety-comment-for-as-unknown-as.yml and this reds
 		// with src/prod.test.ts and tests/support.ts. That block is what turns
 		// a 304-hit rule into a 16-hit one on pi-lens's own tree, which is what
 		// made the error promotion possible.
-		const files = (await scanFixtureTree())
+		const files = scanFixtureTree()
 			.filter((h) => h.ruleId === "require-safety-comment-for-as-unknown-as")
 			.map((h) => h.file);
 		expect(files).not.toContain("src/prod.test.ts");
 		expect(files).not.toContain("tests/support.ts");
 	});
 
-	it("reports each defect once: the two rules partition, never overlap", async () => {
+	it("reports each defect once: the two rules partition, never overlap", () => {
 		// Before 2026-08-20 both rules matched every `as unknown as` site, so a
 		// single cast raised two diagnostics. Re-add the `as unknown as` arm to
 		// no-chained-type-assertions.yml and this reds: src/prod.ts:5 comes
 		// back under both rule IDs.
-		const hits = await scanFixtureTree();
+		const hits = scanFixtureTree();
 		const byLine = new Map<string, string[]>();
 		for (const hit of hits) {
 			const key = `${hit.file}:${hit.line}`;

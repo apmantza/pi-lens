@@ -123,8 +123,8 @@ d("pi-lens self-scan (#1718)", () => {
 		expect(selfScanRuleIds().length).toBeGreaterThan(0);
 	});
 
-	it("clients/ + tests/ scan has no untriaged finding", async () => {
-		const result = await runSelfScan();
+	it("clients/ + tests/ scan has no untriaged finding", () => {
+		const result = runSelfScan();
 		const baseline = loadBaseline();
 		const untriaged = result.findings.filter(
 			(f) => !baseline.has(findingSignature(f)),
@@ -132,15 +132,15 @@ d("pi-lens self-scan (#1718)", () => {
 		expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
 	});
 
-	it("scans a nonzero file count (a dead scan must not read as clean)", async () => {
-		const result = await runSelfScan();
+	it("scans a nonzero file count (a dead scan must not read as clean)", () => {
+		const result = runSelfScan();
 		expect(result.scannedFileCount).toBeGreaterThan(0);
 	});
 
 	// ── Mutation-proof probe: the scan itself must actually CATCH the shape
 	// it claims to, on synthetic source outside pi-lens's own tree, so this
 	// keeps failing even on a day pi-lens's own code happens to be clean. ──
-	it("flags a synthetic no-raw-json-store-write violation outside the repo tree", async () => {
+	it("flags a synthetic no-raw-json-store-write violation outside the repo tree", () => {
 		const dir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-pilens-selfscan-"),
 		);
@@ -156,7 +156,7 @@ d("pi-lens self-scan (#1718)", () => {
 				].join("\n"),
 				"utf-8",
 			);
-			const result = await runSelfScan({
+			const result = runSelfScan({
 				root: repoRoot(),
 				scanPaths: [dir],
 				ruleIds: ["no-raw-json-store-write"],
@@ -169,7 +169,7 @@ d("pi-lens self-scan (#1718)", () => {
 		}
 	});
 
-	it("does not flag the atomic-write seam itself on the same synthetic snippet, negative control", async () => {
+	it("does not flag the atomic-write seam itself on the same synthetic snippet, negative control", () => {
 		const dir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-pilens-selfscan-"),
 		);
@@ -185,7 +185,7 @@ d("pi-lens self-scan (#1718)", () => {
 				].join("\n"),
 				"utf-8",
 			);
-			const result = await runSelfScan({
+			const result = runSelfScan({
 				root: repoRoot(),
 				scanPaths: [dir],
 				ruleIds: ["no-raw-json-store-write"],
@@ -200,7 +200,7 @@ d("pi-lens self-scan (#1718)", () => {
 	// spec says it must never gate. Recurrence guarded: a self-scan-tagged
 	// advisory rule silently becoming a CI gate (r1: any unbaselined hit
 	// exited 1 because the wrapper never consulted severity).
-	it("reports an info-severity rule hit as advisory, not as a gating finding", async () => {
+	it("reports an info-severity rule hit as advisory, not as a gating finding", () => {
 		const dir = fs.mkdtempSync(
 			path.join(os.tmpdir(), "pi-lens-pilens-selfscan-advisory-"),
 		);
@@ -221,7 +221,7 @@ d("pi-lens self-scan (#1718)", () => {
 				].join("\n"),
 				"utf-8",
 			);
-			const result = await runSelfScan({
+			const result = runSelfScan({
 				root: repoRoot(),
 				scanPaths: [dir],
 				ruleIds: ["advisory-registry-subset", "no-raw-json-store-write"],
@@ -237,10 +237,8 @@ d("pi-lens self-scan (#1718)", () => {
 		}
 	});
 
-	it("throws (never reads as a clean 0-finding scan) when ruleIds resolves empty", async () => {
-		await expect(runSelfScan({ ruleIds: [] })).rejects.toThrow(
-			/nothing to run/,
-		);
+	it("throws (never reads as a clean 0-finding scan) when ruleIds resolves empty", () => {
+		expect(() => runSelfScan({ ruleIds: [] })).toThrow(/nothing to run/);
 	});
 
 	// ── Wrapper-process coverage (#1729 review round): exercises the actual
@@ -450,8 +448,8 @@ d("pi-lens self-scan (#1718)", () => {
 	// admitted, so a new hit with the same signature would pass silently. Only
 	// the governance suite asserted this (planted row: the wrapper printed
 	// "46 finding(s) ... (47 allowed entries)" and exited 0).
-	it("every self-scan baseline row has a live finding", async () => {
-		const result = await runSelfScan({});
+	it("every self-scan baseline row has a live finding", () => {
+		const result = runSelfScan({});
 		const tracked = trackedSelfScanFileSet(
 			repoRoot(),
 			suiteByName("self-scan").scanPaths,
@@ -510,16 +508,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		'import fs from "node:fs";',
 		"const args = process.argv.slice(2);",
 		"fs.writeFileSync(process.env.STUB_ASTGREP_ARGV_FILE, JSON.stringify(args));",
-		'if (process.env.STUB_ASTGREP_PARTIAL_CLEAN === "1") {',
-		'  fs.writeSync(1, "[]");',
-		'  fs.writeSync(2, "scannedFileCount=1\\neffectiveRuleCount=1\\n");',
-		"}",
-		"if (process.env.STUB_ASTGREP_KILL_SIGNAL) {",
-		"  process.kill(process.pid, process.env.STUB_ASTGREP_KILL_SIGNAL);",
-		"  setInterval(() => {}, 1000);",
-		"} else if (Number(process.env.STUB_ASTGREP_HANG_MS || 0) > 0) {",
-		"  setTimeout(() => process.exit(6), Number(process.env.STUB_ASTGREP_HANG_MS));",
-		"} else {",
 		'const filterIdx = args.indexOf("--filter");',
 		'const jsonIdx = args.indexOf("--json=compact");',
 		"const paths = args.slice(filterIdx + 2, jsonIdx);",
@@ -536,7 +524,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		"}",
 		'process.stderr.write("scannedFileCount=" + Math.max(paths.length, 1) + "\\neffectiveRuleCount=1\\n");',
 		"process.stdout.write(JSON.stringify(out));",
-		"}",
 	].join("\n");
 
 	function makeFixture() {
@@ -556,7 +543,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		// it imports is linked too; Node resolves each link to its real path, so
 		// the wrapper and the spawn seam share one trust state.
 		for (const rel of [
-			"clients/env-utils.js",
 			"clients/project-trust.js",
 			"clients/safe-spawn.js",
 			"clients/string-utils.js",
@@ -602,7 +588,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		root: string,
 		findings: Array<{ file: string; line?: number }>,
 		args: string[] = [],
-		extraEnv: Record<string, string> = {},
 	) {
 		return spawnSync(
 			process.execPath,
@@ -619,7 +604,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 						root,
 						"rules/ast-grep-rules/.sgconfig.yml",
 					),
-					...extraEnv,
 				},
 			},
 		);
@@ -672,41 +656,6 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 		]);
 	});
 
-	it("fails a stalled scan with a timeout naming the timeout and elapsed time", () => {
-		const fx = makeFixture();
-		const run = runStubWrapper(fx.root, [], [], {
-			STUB_ASTGREP_HANG_MS: "3000",
-			PI_LENS_SELF_SCAN_TIMEOUT_MS: "500",
-		});
-		expect(run.status, run.stdout + run.stderr).not.toBe(0);
-		expect(run.stderr).toMatch(
-			/ast-grep scan timed out after 500ms \(elapsed \d+ms\)/,
-		);
-	});
-
-	it("does not read a stalled scan's clean-looking partial output as clean", () => {
-		const fx = makeFixture();
-		const run = runStubWrapper(fx.root, [], [], {
-			STUB_ASTGREP_HANG_MS: "3000",
-			STUB_ASTGREP_PARTIAL_CLEAN: "1",
-			PI_LENS_SELF_SCAN_TIMEOUT_MS: "500",
-		});
-		expect(run.status, run.stdout + run.stderr).not.toBe(0);
-		expect(run.stderr).toMatch(
-			/ast-grep scan timed out after 500ms \(elapsed \d+ms\)/,
-		);
-	});
-
-	it("does not read a killed scan's clean-looking partial output as clean", () => {
-		const fx = makeFixture();
-		const run = runStubWrapper(fx.root, [], [], {
-			STUB_ASTGREP_PARTIAL_CLEAN: "1",
-			STUB_ASTGREP_KILL_SIGNAL: "SIGKILL",
-		});
-		expect(run.status, run.stdout + run.stderr).not.toBe(0);
-		expect(run.stderr).toMatch(/killed by signal: SIGKILL/);
-	});
-
 	it("--update-baseline includes untracked findings from the whole-tree scan", () => {
 		const findings = [{ file: "clients/untracked.ts", line: 2 }];
 		const fx = makeFixture();
@@ -741,12 +690,12 @@ d("governance suite: turn-count-wait (#4865)", () => {
 	/** A scratch root holding `tests/<name>` with `source`, scanned the way the
 	 * wrapper scans the tree: cwd at the root, a relative `tests` path, so the
 	 * rule's `files: tests/**` population applies. */
-	async function scanScratch(name: string, source: string) {
+	function scanScratch(name: string, source: string) {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-scan-"));
 		try {
 			fs.mkdirSync(path.join(root, "tests"));
 			fs.writeFileSync(path.join(root, "tests", name), source, "utf-8");
-			const result = await runSelfScan({
+			const result = runSelfScan({
 				root,
 				suite: governance,
 				scanPaths: ["tests"],
@@ -758,15 +707,15 @@ d("governance suite: turn-count-wait (#4865)", () => {
 					(f) => `${f.ruleId}:${(f.range?.start?.line ?? -1) + 1}`,
 				),
 				scanned: result.scannedFileCount,
-				offenders: await findUnreasonedIgnores([`tests/${name}`], root),
+				offenders: findUnreasonedIgnores([`tests/${name}`], root),
 			};
 		} finally {
 			removeTempDirSync(root);
 		}
 	}
 
-	it("the rule tests pass: every planted member reds and every admitted form stays clean", async () => {
-		const run = await runRuleTests(repoRoot(), governance);
+	it("the rule tests pass: every planted member reds and every admitted form stays clean", () => {
+		const run = runRuleTests(repoRoot(), governance);
 		const out = `${run.stdout ?? ""}${run.stderr ?? ""}`;
 		expect(run.status, out).toBe(0);
 		expect(out).toMatch(/PASS turn-count-wait /);
@@ -776,8 +725,8 @@ d("governance suite: turn-count-wait (#4865)", () => {
 	// The awaited-loop rule ships disabled (rules-disabled/; 17 real-I/O waits
 	// among 669 members). Its rule tests still run, so the #5618 review's 35
 	// plants stay judged and the rule is correct on the day it is switched on.
-	it("the disabled awaited-loop-wait rule tests pass", async () => {
-		const run = await runRuleTests(repoRoot(), {
+	it("the disabled awaited-loop-wait rule tests pass", () => {
+		const run = runRuleTests(repoRoot(), {
 			...governance,
 			sgConfig: "sgconfig-disabled.yml",
 		});
@@ -786,8 +735,8 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(out).toMatch(/PASS awaited-loop-wait /);
 	});
 
-	it("the tree has no untriaged member, and every baseline row has a reason and a live member", async () => {
-		const result = await runSelfScan({ suite: governance });
+	it("the tree has no untriaged member, and every baseline row has a reason and a live member", () => {
+		const result = runSelfScan({ suite: governance });
 		const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
 		const findings = findingsInTrackedFiles(result.findings, tracked);
 		const signatures = findingSignatures(findings, governance);
@@ -800,8 +749,8 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(result.scannedFileCount).toBeGreaterThan(1000);
 	});
 
-	it("flags the pre-#4852 cells and an aliased pump through the real scan", async () => {
-		const { lines, scanned } = await scanScratch(
+	it("flags the pre-#4852 cells and an aliased pump through the real scan", () => {
+		const { lines, scanned } = scanScratch(
 			"cells.test.ts",
 			[
 				"async function cells(file: string) {",
@@ -830,8 +779,8 @@ d("governance suite: turn-count-wait (#4865)", () => {
 
 	// #5885: the pre-#5889 flushAsyncWork loop planted back gave 0 findings
 	// while a control polled loop reds; the pure count flush now reports.
-	it("flags a pure count flush (the pre-#5889 flushAsyncWork shape) through the real scan", async () => {
-		const { lines, scanned } = await scanScratch(
+	it("flags a pure count flush (the pre-#5889 flushAsyncWork shape) through the real scan", () => {
+		const { lines, scanned } = scanScratch(
 			"pure-flush.test.ts",
 			[
 				"async function flushAsyncWork(ticks = 25): Promise<void> {",
@@ -849,8 +798,8 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(lines).toEqual(["turn-count-wait:2"]);
 	});
 
-	it("a reasoned ignore exempts its loop; a bare one is refused on its own line and trailing", async () => {
-		const { lines, offenders } = await scanScratch(
+	it("a reasoned ignore exempts its loop; a bare one is refused on its own line and trailing", () => {
+		const { lines, offenders } = scanScratch(
 			"ignores.test.ts",
 			[
 				"async function ignores() {",
@@ -978,37 +927,4 @@ describe("baseline regenerate commands (#4983)", () => {
 			}
 		});
 	}
-});
-
-// #6318 measured-constant pin (#3648): the scan timeout is derived from the CI
-// history of the `Ast-grep self-scan` step, kept raw in the fixture. The test
-// derives the summary from the rows and requires the shipped bound to clear
-// 3x the slowest green step.
-it("keeps the scan timeout above a generous multiple of the measured CI step", async () => {
-	const artifact = JSON.parse(
-		fs.readFileSync(
-			path.join(
-				repoRoot(),
-				"tests/fixtures/astgrep-self-scan-ci-durations.json",
-			),
-			"utf8",
-		),
-	) as {
-		steps: Array<{ durationSeconds: number; step: string }>;
-		summary: { count: number; minSeconds: number; maxSeconds: number };
-	};
-	const durations = artifact.steps.map((step) => step.durationSeconds);
-	expect(durations.length).toBeGreaterThanOrEqual(50);
-	expect(
-		artifact.steps.every((step) => step.step === "Ast-grep self-scan"),
-	).toBe(true);
-	expect(artifact.summary.count).toBe(durations.length);
-	expect(artifact.summary.minSeconds).toBe(Math.min(...durations));
-	expect(artifact.summary.maxSeconds).toBe(Math.max(...durations));
-	const mod = (await import("../../scripts/lib/astgrep-self-scan.mjs")) as {
-		SELF_SCAN_TIMEOUT_MS?: number;
-	};
-	expect(mod.SELF_SCAN_TIMEOUT_MS).toBeGreaterThanOrEqual(
-		3 * Math.max(...durations) * 1000,
-	);
 });
