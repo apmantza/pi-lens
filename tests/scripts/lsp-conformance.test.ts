@@ -42,9 +42,9 @@
  *     except lua's one scratch-directory glob, rewritten to `/workspace`.
  *     `typos-lsp-0.1.59-6279s2-unconfirmed.jsonl` is a run before the driver
  *     sent the confirm change after the save.
- *     `dockerfile-ci-49940379817.jsonl` and `expert-ci-49940379817.jsonl`
- *     are the `docker` and `expert` logs of run 49940379817 (this slice's
- *     sequence on CI), byte for byte.
+ *     `dockerfile-ci-49940379817.jsonl`, `expert-ci-49940379817.jsonl` and
+ *     `zls-ci-49940379817.jsonl` are the `docker`, `expert` and `zig` logs
+ *     of run 49940379817 (this slice's sequence on CI), byte for byte.
  *     `fsautocomplete-ci-49848293687.jsonl` is the fsharp log of the CI
  *     artifact of run 49848293687, byte for byte (no dotnet on the host).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
@@ -2026,6 +2026,33 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		).find((e) => e.flag === "diagnosticsFence")?.rules.STALE_AFTER_BURST;
 		if (fence === undefined || fence === "pending") throw new Error("probed");
 		expect(fence.contradicts.map((e) => e.server)).toEqual(["docker"]);
+		expect(row.STALE_AFTER_BURST.raw?.fence).toMatchObject({ holds: false });
+	});
+
+	it("reads the fence by what it would drop: zls's stale answer before the reply, its fresh one after (run 49940379817)", () => {
+		// Recurrence: review r1 (CodeRabbit) on the first fence reading, which
+		// counted stale publishes. zls publishes [2,10] (the seed's), then the
+		// documentSymbol reply, then [] (the clean text's): a reply-first fence
+		// drops only the stale one, though the first publish came before the
+		// reply. docker's fresh [] came before its reply, so the fence would
+		// drop its only fresh answer.
+		const rows = wire("zls-ci-49940379817");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+		expect(row.STALE_AFTER_BURST.raw?.fence).toEqual({
+			stale: 1,
+			replyOrder: "publish-first",
+			holds: true,
+		});
+		const fence = flagEvidence(
+			{ zig: { status: "measured", rows: row } },
+			matrixRules,
+		).find((e) => e.flag === "diagnosticsFence")?.rules.STALE_AFTER_BURST;
+		if (fence === undefined || fence === "pending") throw new Error("probed");
+		expect(fence.conforms.map((e) => e.server)).toEqual(["zig"]);
 	});
 
 	it("reads expert's change-and-save answer, another set than its bare save got for the same text (run 49940379817)", () => {

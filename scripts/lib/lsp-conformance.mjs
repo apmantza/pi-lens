@@ -175,6 +175,9 @@ export function wireRow(record, { t0, workspaceUri }) {
 	};
 	if (typeof message.method === "string") row.method = message.method;
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
+	// #6279 slice 2: a response that carried an error (a failed documentSymbol
+	// reply orders nothing for the fence).
+	if (message.error !== undefined && message.error !== null) row.failed = true;
 	const params = message.params ?? {};
 	const uri = params.textDocument?.uri ?? params.uri;
 	if (typeof uri === "string") row.uri = relativizeUri(uri, workspaceUri);
@@ -727,8 +730,38 @@ function replyOrder(rows, w, uri) {
 			r.id === rows[request].id,
 	);
 	const publish = w.publishes[0]?.index;
-	if (reply < 0 || publish === undefined) return null;
+	if (reply < 0 || publish === undefined || rows[reply].failed) return null;
 	return reply < publish ? "reply-first" : "publish-first";
+}
+
+/**
+ * What the reply-first fence would do with the window (#6279 slice 2): it
+ * drops every version-less publish before the documentSymbol reply. `no`
+ * when a fresh publish (not stale) came before the reply, the answer the
+ * fence would drop (docker-langserver's shape); `yes` when only stale ones
+ * did and a publish followed the reply; null without a successful reply.
+ */
+function fenceHolds(rows, w, uri, isStale) {
+	const request = rows.findIndex(
+		(r, i) =>
+			i > w.index &&
+			r.dir === "send" &&
+			r.kind === "request" &&
+			r.method === "textDocument/documentSymbol" &&
+			r.uri === uri,
+	);
+	if (request < 0) return null;
+	const reply = rows.findIndex(
+		(r, i) =>
+			i > request &&
+			r.dir === "recv" &&
+			r.kind === "response" &&
+			r.id === rows[request].id,
+	);
+	if (reply < 0 || rows[reply].failed) return null;
+	const before = w.publishes.filter((p) => p.index < reply);
+	if (before.some((p) => !isStale(p))) return false;
+	return w.publishes.some((p) => p.index > reply) ? true : null;
 }
 
 /**
@@ -806,7 +839,11 @@ export function classifyStaleAfterBurst(
 		answers: answers.length,
 		stale,
 		clean: clean?.count ?? null,
-		fence: { stale: inWindow, replyOrder: replyOrder(rows, newer, uri) },
+		fence: {
+			stale: inWindow,
+			replyOrder: replyOrder(rows, newer, uri),
+			holds: stamped ? null : fenceHolds(rows, newer, uri, isStale),
+		},
 	};
 	if (!clean || seedStarts.size === 0)
 		return {
@@ -1805,17 +1842,15 @@ export const FLAG_RULES = [
 		flag: "diagnosticsFence",
 		rules: ["STALE_AFTER_BURST"],
 		measures:
-			"whether a server that stamps no version publishes the first of two changes' findings after the second (`fence`: the stale count, and the order of a documentSymbol reply against the first publish); a server that stamps versions is not exercised",
+			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, and a publish after it); a server that stamps versions, or a failed reply, is not exercised",
 		subject: {
 			field: "fence",
 			read: (raw) =>
-				raw.stamped !== false || raw.reason !== undefined || !raw.fence
+				raw.stamped !== false || typeof raw.fence?.holds !== "boolean"
 					? null
-					: raw.fence.stale > 0
-						? "no"
-						: raw.answers > 0
-							? "yes"
-							: null,
+					: raw.fence.holds
+						? "yes"
+						: "no",
 		},
 	},
 	{

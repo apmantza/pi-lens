@@ -116,10 +116,10 @@ if (!outDirFlag) {
 	process.exit(2);
 }
 const outDir = path.resolve(outDirFlag);
-// The budget: 2000 s for the step (#6279: tool-smoke.yml states the
+// The budget: 2400 s for the step (#6279: tool-smoke.yml states the
 // arithmetic), 90 s per server, and a 6 s window per send (the
 // save-verdict probe's window).
-const budgetMs = Number(flagValue("--budget-seconds", "2000")) * 1000;
+const budgetMs = Number(flagValue("--budget-seconds", "2400")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // After the last send the capture stays open this long before didClose, so
 // an answer still in flight lands in the last window instead of past its
