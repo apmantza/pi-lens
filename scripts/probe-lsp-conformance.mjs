@@ -91,6 +91,7 @@ import {
 	syncKind,
 	tallyCells,
 	visitFixtures,
+	watchedControlWindowMs,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
 import {
@@ -624,6 +625,7 @@ async function probeFixture(fx, entry, bound) {
 				});
 			fs.writeFileSync(watchedFile, seedText);
 			await event(1);
+			const watchedStartedAt = Date.now();
 			await connection.sendNotification("textDocument/didOpen", {
 				textDocument: {
 					uri: watchedUri,
@@ -638,6 +640,7 @@ async function probeFixture(fx, entry, bound) {
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: watchedUri },
 			});
+			const watchedSpanMs = Date.now() - watchedStartedAt;
 			bound.checkpoint();
 			// #6279 slice 4: fresh-document control (terraform, gleam). Open a
 			// second fresh post-start document with no Created watched-files
@@ -654,9 +657,10 @@ async function probeFixture(fx, entry, bound) {
 					text: seedText,
 				},
 			});
-			// #6279 F4: the control runs over the same observation span as the
-			// watched document, so a slow server answering it is not cut off.
-			await bound.sleep(WATCH_SETTLE_MS + waitMs);
+			// #6279 R3-2: the control runs at least the watched document's real
+			// open-to-close span (including the Changed event send), plus a
+			// margin, so the classifier's same-span guard sees a full window.
+			await bound.sleep(watchedControlWindowMs(watchedSpanMs));
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: controlUri },
 			});

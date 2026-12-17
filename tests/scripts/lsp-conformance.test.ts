@@ -128,6 +128,7 @@ import {
 	serverRuleRows,
 	splitRules,
 	visitFixtures,
+	watchedControlWindowMs,
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
@@ -4335,7 +4336,7 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 		});
 	});
 
-	it("fresh-document control: ignores a control observed for a shorter span than the watched document (F4)", () => {
+	it("fresh-document control: keeps a silent watched document inconclusive when the control was observed for a shorter span than the watched document (F4, R3-2)", () => {
 		const baseRows = wire("terraform-ci-50003647855");
 		const uri = opened(baseRows);
 		const watchedUri = "file:///workspace/watched-probe-bad.tf";
@@ -4373,9 +4374,108 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 			watchedUri,
 			watchedControlUri,
 		});
-		expect(res.cell).toBe("no");
-		expect(res.raw).toMatchObject({ createdOpen: "silent" });
+		expect(res.cell).toBe("inconclusive");
+		expect(res.raw).toMatchObject({ createdOpen: null });
 		expect(res.raw?.freshControlAnswered ?? null).toBeNull();
+	});
+
+	it("fresh-document control: a silent control measured for the old fixed 8000 ms window cannot clear the 8009 ms terraform watched span (R3-2)", () => {
+		const baseRows = wire("terraform-ci-50003647855");
+		const uri = opened(baseRows);
+		const watchedUri = "file:///workspace/watched-probe-bad.tf";
+		const watchedControlUri = "file:///workspace/watched-control-bad.tf";
+		const lastT = baseRows.at(-1)?.t ?? 70_000;
+		const watchedOpen = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didOpen" &&
+				r.uri === watchedUri,
+		);
+		const watchedClose = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didClose" &&
+				r.uri === watchedUri,
+		);
+		expect(watchedOpen).toBeDefined();
+		expect(watchedClose).toBeDefined();
+		const watchedSpan = (watchedClose?.t ?? 0) - (watchedOpen?.t ?? 0);
+		expect(watchedSpan).toBe(8009);
+		const rows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 8010,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+		];
+		const res = classifyWatchedFilesNotice(rows, {
+			uri,
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(res.cell).toBe("inconclusive");
+		expect(res.raw?.freshControlAnswered ?? null).toBeNull();
+	});
+
+	it("fresh-document control: the driver's control window covers the terraform fixture's real watched span (R3-2)", () => {
+		const baseRows = wire("terraform-ci-50003647855");
+		const watchedUri = "file:///workspace/watched-probe-bad.tf";
+		const watchedOpen = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didOpen" &&
+				r.uri === watchedUri,
+		);
+		const watchedClose = baseRows.find(
+			(r) =>
+				r.dir === "send" &&
+				r.method === "textDocument/didClose" &&
+				r.uri === watchedUri,
+		);
+		expect(watchedOpen).toBeDefined();
+		expect(watchedClose).toBeDefined();
+		const watchedSpan = (watchedClose?.t ?? 0) - (watchedOpen?.t ?? 0);
+		expect(watchedSpan).toBe(8009);
+		const controlWindow = watchedControlWindowMs(watchedSpan);
+		expect(controlWindow).toBeGreaterThan(watchedSpan);
+		const lastT = baseRows.at(-1)?.t ?? 70_000;
+		const watchedControlUri = "file:///workspace/watched-control-bad.tf";
+		const rows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 10 + controlWindow,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+		];
+		const res = classifyWatchedFilesNotice(rows, {
+			uri: opened(baseRows),
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(res.cell).toBe("inconclusive");
+		expect(res.raw?.freshControlAnswered).toBe(false);
 	});
 });
 
