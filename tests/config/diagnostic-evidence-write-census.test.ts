@@ -857,6 +857,7 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["awaited-parameter", "open-parameter q74(x) handed the state"],
 	["readonly-holder-parameter", "escape box.v passed to JSON.stringify"],
 	["recursive-union-value", "escape v in ElementAccessExpression"],
+	["inline-mapped-parameter", "open-parameter q80(x) handed the state"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -884,6 +885,7 @@ const CALLER_PLANTS: readonly string[] = [
 	"omit-parameter",
 	"conditional-parameter",
 	"awaited-parameter",
+	"inline-mapped-parameter",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */
