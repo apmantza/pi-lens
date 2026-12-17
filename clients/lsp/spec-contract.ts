@@ -68,7 +68,20 @@ export type ProbeKey =
 	| "pull-related-documents"
 	| "diagnostic-refresh"
 	| "server-cancelled-retrigger"
-	| "position-encoding";
+	| "position-encoding"
+	// #6279 slice 4.
+	| "midwrite-recovery"
+	| "server-status-ready"
+	| "content-modified-retry"
+	| "configuration-answer"
+	| "configuration-push"
+	| "workspace-folders-answer"
+	| "capability-gated-request"
+	| "dynamic-registration"
+	| "dynamic-unregistration"
+	| "progress-create-answer"
+	| "show-message"
+	| "telemetry-event";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -283,7 +296,7 @@ export const SPEC_RULES = [
 		expected:
 			"newly pushed diagnostics replace every earlier push for the document; nothing merges",
 		defaultHandler: "REPLACE_ON_PUBLISH",
-		probe: "pending",
+		probe: "midwrite-recovery",
 	},
 	{
 		id: "WORKDONE_PROGRESS_READY",
@@ -524,7 +537,7 @@ export const SPEC_RULES = [
 		expected:
 			"a request that errors with ContentModified (-32801) may be resent",
 		defaultHandler: "RETRY_ONCE_ON_CONTENT_MODIFIED",
-		probe: "pending",
+		probe: "content-modified-retry",
 	},
 	{
 		id: "CONFIGURATION_ANSWER",
@@ -537,7 +550,7 @@ export const SPEC_RULES = [
 		expected:
 			"one answer per requested item, in item order, and null for a setting the client cannot provide",
 		defaultHandler: "ANSWER_PER_ITEM",
-		probe: "pending",
+		probe: "configuration-answer",
 		decidedBy: "client",
 	},
 	{
@@ -551,7 +564,7 @@ export const SPEC_RULES = [
 		expected:
 			"the client tells the server its settings with didChangeConfiguration",
 		defaultHandler: "PUSH_SETTINGS_AFTER_INITIALIZED",
-		probe: "pending",
+		probe: "configuration-push",
 	},
 	{
 		id: "WATCHED_FILES_NOTICE",
@@ -576,7 +589,7 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "the answer lists the client's open workspace folders",
 		defaultHandler: "ANSWER_ONE_ROOT",
-		probe: "pending",
+		probe: "workspace-folders-answer",
 		decidedBy: "client",
 	},
 	// Capability gating.
@@ -590,7 +603,7 @@ export const SPEC_RULES = [
 		expected:
 			"a request goes only to a server that advertised its capability, statically or by registration",
 		defaultHandler: "UNSUPPORTED_NOT_EMPTY",
-		probe: "pending",
+		probe: "capability-gated-request",
 		decidedBy: "client",
 	},
 	{
@@ -604,7 +617,7 @@ export const SPEC_RULES = [
 		expected:
 			"a registration adds its method's capability after initialize, so the initialize result alone is not the capability set",
 		defaultHandler: "TRACK_REGISTRATIONS",
-		probe: "pending",
+		probe: "dynamic-registration",
 	},
 	{
 		id: "DYNAMIC_UNREGISTRATION",
@@ -617,7 +630,7 @@ export const SPEC_RULES = [
 		expected:
 			"an unregistration withdraws the capability its registration added; a request it gated then reads unsupported",
 		defaultHandler: "WITHDRAW_ON_UNREGISTER",
-		probe: "pending",
+		probe: "dynamic-unregistration",
 	},
 	{
 		id: "PROGRESS_CREATE_ANSWER",
@@ -630,7 +643,7 @@ export const SPEC_RULES = [
 		expected:
 			"the client answers the request, after which the server reports against the token",
 		defaultHandler: "ACCEPT_PROGRESS_TOKEN",
-		probe: "pending",
+		probe: "progress-create-answer",
 		decidedBy: "client",
 	},
 	{
@@ -644,7 +657,7 @@ export const SPEC_RULES = [
 		expected:
 			"a notification the client may display; it answers nothing and changes no document state",
 		defaultHandler: "OBSERVE_SHOW_MESSAGE",
-		probe: "pending",
+		probe: "show-message",
 		decidedBy: "client",
 	},
 	{
@@ -658,7 +671,7 @@ export const SPEC_RULES = [
 		expected:
 			"the payload is the server's own; the protocol gives it no meaning",
 		defaultHandler: "READ_TELEMETRY_AS_VENDOR_DATA",
-		probe: "pending",
+		probe: "telemetry-event",
 		decidedBy: "client",
 	},
 	{
@@ -671,7 +684,7 @@ export const SPEC_RULES = [
 		expected:
 			"a server the client offered `experimental.serverStatusNotification` (rust-analyzer) reports `quiescent`; an empty answer before it is not clean",
 		defaultHandler: "HOLD_UNTIL_QUIESCENT",
-		probe: "pending",
+		probe: "server-status-ready",
 	},
 	{
 		id: "RULES_REFRESHED",

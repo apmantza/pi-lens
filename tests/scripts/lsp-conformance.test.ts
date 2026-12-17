@@ -86,17 +86,29 @@ import {
 	type Cell,
 	carryNights,
 	classifyApplyEditAnswer,
+	classifyCapabilityGatedRequest,
+	classifyConfigurationAnswer,
+	classifyConfigurationPush,
+	classifyContentModifiedRetry,
 	classifyDocumentAnalyzed,
+	classifyDynamicRegistration,
+	classifyDynamicUnregistration,
 	classifyFirstPublish,
 	classifyInitializeRaw,
+	classifyMidwriteRecovery,
+	classifyProgressCreateAnswer,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
+	classifyServerStatusReady,
+	classifyShowMessage,
 	classifyShutdownThenExit,
+	classifyTelemetryEvent,
 	classifyWatchedFilesNotice,
 	classifyWorkDoneProgress,
 	classifyWorkspaceEditShape,
+	classifyWorkspaceFoldersAnswer,
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
@@ -838,6 +850,7 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			positionEncodings: null,
 			relatedDocuments: false,
 			refreshSupport: false,
+			serverStatusNotification: false,
 		});
 		// The pre-#6247 client: it declared neither.
 		const silent = wireRow(
@@ -855,6 +868,7 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			positionEncodings: null,
 			relatedDocuments: false,
 			refreshSupport: false,
+			serverStatusNotification: false,
 		});
 	});
 
@@ -1600,19 +1614,38 @@ describe("the client row (#6279)", () => {
 			splitRules(SPEC_RULES as readonly SpecRule[]).server,
 			input,
 		);
+		const alwaysExercised = new Set([
+			"INITIALIZED_ONCE",
+			"SHUTDOWN_THEN_EXIT",
+			"OPEN_CLOSE_BALANCED",
+			"CLOSE_AFTER_OPEN",
+			"CHANGE_VERSION_INCREASES",
+			"CAPABILITY_GATED_REQUEST",
+		]);
 		for (const rule of probed) {
 			expect(serverRow[rule.id], rule.id).toBeUndefined();
-			expect(cells[rule.id].cell, rule.id).toBe("yes");
+			if (alwaysExercised.has(rule.id))
+				expect(cells[rule.id].cell, rule.id).toBe("yes");
+			else
+				expect(["yes", "n/a", "inconclusive"], rule.id).toContain(
+					cells[rule.id].cell,
+				);
 		}
 		const folded = clientRuleRows(clientRules, {
 			typescript: { clientCells: cells },
 		});
 		for (const rule of probed)
-			expect(folded[rule.id], rule.id).toMatchObject({
-				cell: "yes",
-				raw: { judged: 1, conforms: ["typescript"], departs: [] },
-				verdict: { agreement: "conforms" },
-			});
+			if (alwaysExercised.has(rule.id))
+				expect(folded[rule.id], rule.id).toMatchObject({
+					cell: "yes",
+					raw: { judged: 1, conforms: ["typescript"], departs: [] },
+					verdict: { agreement: "conforms" },
+				});
+			else
+				expect(folded[rule.id], rule.id).toMatchObject({
+					cell: "inconclusive",
+					verdict: { agreement: "not-exercised" },
+				});
 	});
 });
 
@@ -3161,12 +3194,12 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			expect(summary).toContain(
 				`0 of 0 servers measured; ${pending} rule(s) pending a probe.`,
 			);
-			const probedClient = clientSide.filter(
-				(r) => r.probe !== "pending",
+			const judgedClient = Object.values(row).filter(
+				(r) => r.cell !== "pending" && Number(r.raw?.judged ?? 0) > 0,
 			).length;
-			expect(probedClient).toBeGreaterThan(0);
+			expect(judgedClient).toBeGreaterThanOrEqual(5);
 			expect(summary).toContain(
-				`${clientSide.length} rule(s) decided by the client, ${probedClient} judged on the servers' traces.`,
+				`${clientSide.length} rule(s) decided by the client, ${judgedClient} judged on the servers' traces.`,
 			);
 			const unjudged = renderSummary({
 				schema: MATRIX_SCHEMA,
@@ -4091,5 +4124,383 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 			createdOpen: "silent",
 			freshControlAnswered: true,
 		});
+	});
+});
+
+describe("the slice-4 probes over real wire logs (#6279 slice 4)", () => {
+	it("MIDWRITE_RECOVERY: reads clean replacement as yes, stale leftover as no, and pull server as n/a", () => {
+		const tsRows = wire("typescript-language-server-5.3.0-6279s3");
+		const tsUri = opened(tsRows);
+		expect(
+			classifyMidwriteRecovery(tsRows, { uri: tsUri, cleanVersion: 2 }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { seedCount: expect.any(Number), cleanCount: 0 },
+		});
+		// Mutate the clean publish to keep a stale diagnostic -> no.
+		const unreplaced = tsRows.map((r) =>
+			r.method === PUBLISH_METHOD && r.uri === tsUri && r.count === 0
+				? { ...r, count: 1, ranges: [[0, 0]] as Array<[number, number]> }
+				: r,
+		);
+		expect(
+			classifyMidwriteRecovery(unreplaced, { uri: tsUri, cleanVersion: 2 }),
+		).toMatchObject({ cell: "no", raw: { cleanCount: 1 } });
+		// Pull server -> n/a.
+		const pyRows = wire("pyright-1.1.414-6279s3");
+		expect(
+			classifyMidwriteRecovery(pyRows, {
+				uri: opened(pyRows),
+				cleanVersion: 2,
+			}).cell,
+		).toBe("n/a");
+	});
+
+	it("SERVER_STATUS_READY: reads quiescent readiness, flags empty-before-quiescent followed by non-empty, and keeps legacy logs inconclusive", () => {
+		const raRows = wire("rust-analyzer-1.100.0-6279s3");
+		const raUri = opened(raRows);
+		// Legacy slice-3 log has experimental/serverStatus without serverStatus payload -> inconclusive.
+		expect(classifyServerStatusReady(raRows, { uri: raUri })).toMatchObject({
+			cell: "inconclusive",
+			raw: { quiescent: false },
+		});
+		// With quiescent:true after an empty publish and before a non-empty publish -> no (policy-unmet).
+		const earlyEmpty: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: raUri,
+				count: 0,
+				ranges: [],
+			},
+			{
+				t: 2,
+				dir: "recv",
+				kind: "notification",
+				method: "experimental/serverStatus",
+				serverStatus: { health: "ok", quiescent: true },
+			},
+			{
+				t: 3,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: raUri,
+				count: 1,
+				ranges: [[1, 0]],
+			},
+		];
+		expect(classifyServerStatusReady(earlyEmpty, { uri: raUri })).toMatchObject(
+			{
+				cell: "no",
+				raw: { quiescent: true, emptyBefore: 1, nonEmptyAfter: 1 },
+			},
+		);
+		// Quiescent before any non-empty publish with no empty before -> yes.
+		expect(
+			classifyServerStatusReady(earlyEmpty.slice(1), { uri: raUri }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { quiescent: true, emptyBefore: 0, nonEmptyAfter: 1 },
+		});
+		// No experimental/serverStatus -> n/a.
+		expect(
+			classifyServerStatusReady(
+				wire("typescript-language-server-5.3.0-6279s3"),
+				{ uri: raUri },
+			).cell,
+		).toBe("n/a");
+	});
+
+	it("CONTENT_MODIFIED_RETRY: reads n/a when absent and inconclusive when -32801 arrives", () => {
+		const tsRows = wire("typescript-language-server-5.3.0-6279s3");
+		expect(classifyContentModifiedRetry(tsRows)).toMatchObject({
+			cell: "n/a",
+			raw: { contentModified: 0 },
+		});
+		const withCm: WireRow[] = [
+			...tsRows,
+			{ t: 99, dir: "recv", kind: "response", id: 5, errorCode: -32801 },
+		];
+		expect(classifyContentModifiedRetry(withCm)).toMatchObject({
+			cell: "inconclusive",
+			raw: { contentModified: 1 },
+		});
+	});
+
+	it("CONFIGURATION_ANSWER: verifies response array length matches requested items", () => {
+		const good: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/configuration",
+				id: 1,
+				configItems: 2,
+			},
+			{ t: 2, dir: "send", kind: "response", id: 1, resultLength: 2 },
+		];
+		expect(classifyConfigurationAnswer(good)).toMatchObject({
+			cell: "yes",
+			raw: { requests: 1, answered: 1, checked: 1, bad: 0 },
+		});
+		const mismatch: WireRow[] = [
+			good[0],
+			{ t: 2, dir: "send", kind: "response", id: 1, resultLength: 1 },
+		];
+		expect(classifyConfigurationAnswer(mismatch)).toMatchObject({
+			cell: "no",
+			raw: { bad: 1 },
+		});
+		// Legacy pyright log without configItems/resultLength -> inconclusive, not yes.
+		expect(
+			classifyConfigurationAnswer(wire("pyright-1.1.414-6279s3")).cell,
+		).toBe("inconclusive");
+	});
+
+	it("CONFIGURATION_PUSH: reads post-initialized push on pyright as yes and pre-initialized push as no", () => {
+		const pyRows = wire("pyright-1.1.414-6279s3");
+		expect(classifyConfigurationPush(pyRows).cell).toBe("yes");
+		const beforeInit: WireRow[] = [
+			{
+				t: 1,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeConfiguration",
+			},
+			{ t: 2, dir: "send", kind: "notification", method: "initialized" },
+		];
+		expect(classifyConfigurationPush(beforeInit)).toMatchObject({
+			cell: "no",
+			raw: { beforeInit: 1 },
+		});
+		expect(classifyConfigurationPush(wire("clangd-22.1.0-6279s3")).cell).toBe(
+			"n/a",
+		);
+	});
+
+	it("WORKSPACE_FOLDERS_ANSWER: accepts array or null response and rejects invalid or missing response", () => {
+		const good: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/workspaceFolders",
+				id: 1,
+			},
+			{ t: 2, dir: "send", kind: "response", id: 1, resultLength: 1 },
+		];
+		expect(classifyWorkspaceFoldersAnswer(good).cell).toBe("yes");
+		expect(
+			classifyWorkspaceFoldersAnswer([
+				good[0],
+				{ t: 2, dir: "send", kind: "response", id: 1, resultNull: true },
+			]).cell,
+		).toBe("yes");
+		expect(
+			classifyWorkspaceFoldersAnswer([
+				good[0],
+				{ t: 2, dir: "send", kind: "response", id: 1, resultType: "string" },
+			]).cell,
+		).toBe("no");
+		expect(classifyWorkspaceFoldersAnswer([good[0]]).cell).toBe("no");
+		// Legacy ast-grep log without resultLength -> inconclusive.
+		expect(classifyWorkspaceFoldersAnswer(wire("ast-grep-6279s3")).cell).toBe(
+			"inconclusive",
+		);
+	});
+
+	it("CAPABILITY_GATED_REQUEST: reads typescript and pyright as yes and flags an ungated request as no", () => {
+		const tsRows = wire("typescript-language-server-5.3.0-6279s3");
+		expect(classifyCapabilityGatedRequest(tsRows).cell).toBe("yes");
+		const pyRows = wire("pyright-1.1.414-6279s3");
+		expect(classifyCapabilityGatedRequest(pyRows).cell).toBe("yes");
+		const withUngated: WireRow[] = [
+			...tsRows,
+			{
+				t: 99_999,
+				dir: "send",
+				kind: "request",
+				method: "textDocument/declaration",
+				id: 999,
+			},
+		];
+		expect(classifyCapabilityGatedRequest(withUngated)).toMatchObject({
+			cell: "no",
+			raw: { ungated: ["textDocument/declaration"] },
+		});
+	});
+
+	it("DYNAMIC_REGISTRATION and DYNAMIC_UNREGISTRATION: reads pyright as yes and flags malformed or unknown ids", () => {
+		const pyRows = wire("pyright-1.1.414-6279s3");
+		expect(classifyDynamicRegistration(pyRows).cell).toBe("yes");
+		expect(classifyDynamicUnregistration(pyRows).cell).toBe("yes");
+
+		const malformedReg: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "client/registerCapability",
+				id: 1,
+				registrations: [{ id: "", method: "textDocument/diagnostic" }],
+			},
+			{ t: 2, dir: "send", kind: "response", id: 1 },
+		];
+		expect(classifyDynamicRegistration(malformedReg)).toMatchObject({
+			cell: "no",
+			raw: { malformed: 1 },
+		});
+
+		const unknownUnreg: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "client/unregisterCapability",
+				id: 2,
+				registrations: [
+					{ id: "never-registered", method: "textDocument/diagnostic" },
+				],
+			},
+			{ t: 2, dir: "send", kind: "response", id: 2 },
+		];
+		expect(classifyDynamicUnregistration(unknownUnreg)).toMatchObject({
+			cell: "no",
+			raw: { unknown: 1 },
+		});
+	});
+
+	it("PROGRESS_CREATE_ANSWER: reads rust-analyzer and gleam as yes and flags unanswered create requests", () => {
+		expect(
+			classifyProgressCreateAnswer(wire("rust-analyzer-1.100.0-6279s3")).cell,
+		).toBe("yes");
+		expect(
+			classifyProgressCreateAnswer(wire("gleam-ci-49952482867")).cell,
+		).toBe("yes");
+		const unanswered: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "request",
+				method: "window/workDoneProgress/create",
+				id: "tok-1",
+			},
+		];
+		expect(classifyProgressCreateAnswer(unanswered)).toMatchObject({
+			cell: "no",
+			raw: { bad: 1 },
+		});
+	});
+
+	it("SHOW_MESSAGE and TELEMETRY_EVENT: validate notification shape and reject client responses", () => {
+		const validMsg: WireRow[] = [
+			{
+				t: 1,
+				dir: "recv",
+				kind: "notification",
+				method: "window/showMessage",
+				showMessage: { type: 3, hasMessage: true },
+			},
+		];
+		expect(classifyShowMessage(validMsg).cell).toBe("yes");
+		expect(
+			classifyShowMessage([
+				{
+					t: 1,
+					dir: "recv",
+					kind: "notification",
+					method: "window/showMessage",
+					showMessage: { type: 99, hasMessage: true },
+				},
+			]).cell,
+		).toBe("no");
+		expect(
+			classifyTelemetryEvent([
+				{
+					t: 1,
+					dir: "recv",
+					kind: "notification",
+					method: "telemetry/event",
+				},
+			]).cell,
+		).toBe("yes");
+		expect(
+			classifyTelemetryEvent([
+				{
+					t: 1,
+					dir: "recv",
+					kind: "request",
+					method: "telemetry/event",
+					id: 7,
+				},
+			]).cell,
+		).toBe("no");
+	});
+
+	it("wireRow records slice-4 fields (serverStatus, configItems, showMessage, resultLength, resultNull)", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		expect(
+			wireRow(
+				{
+					type: "recv-notification",
+					timestamp: 5,
+					message: {
+						method: "experimental/serverStatus",
+						params: { health: "ok", quiescent: true },
+					},
+				},
+				opts,
+			).serverStatus,
+		).toEqual({ health: "ok", quiescent: true });
+		expect(
+			wireRow(
+				{
+					type: "recv-request",
+					timestamp: 6,
+					message: {
+						id: 1,
+						method: "workspace/configuration",
+						params: { items: [{ section: "a" }, { section: "b" }] },
+					},
+				},
+				opts,
+			).configItems,
+		).toBe(2);
+		expect(
+			wireRow(
+				{
+					type: "send-response",
+					timestamp: 7,
+					message: { id: 1, result: [null, {}] },
+				},
+				opts,
+			).resultLength,
+		).toBe(2);
+		expect(
+			wireRow(
+				{
+					type: "send-response",
+					timestamp: 8,
+					message: { id: 2, result: null },
+				},
+				opts,
+			).resultNull,
+		).toBe(true);
+		expect(
+			wireRow(
+				{
+					type: "recv-notification",
+					timestamp: 9,
+					message: {
+						method: "window/showMessage",
+						params: { type: 2, message: "hello" },
+					},
+				},
+				opts,
+			).showMessage,
+		).toEqual({ type: 2, hasMessage: true });
 	});
 });

@@ -261,6 +261,9 @@ export function wireRow(record, { t0, workspaceUri }) {
 				params.capabilities?.textDocument?.diagnostic
 					?.relatedDocumentSupport === true,
 			refreshSupport: workspace?.diagnostics?.refreshSupport === true,
+			// #6279 slice 4: experimental.serverStatusNotification (SERVER_STATUS_READY).
+			serverStatusNotification:
+				params.capabilities?.experimental?.serverStatusNotification === true,
 		};
 	}
 	// #6279 slice 3: the request a `$/cancelRequest` names (CANCEL_REQUEST),
@@ -285,7 +288,29 @@ export function wireRow(record, { t0, workspaceUri }) {
 				: null;
 	if (message.method === "workspace/applyEdit")
 		row.edit = editShape(params.edit);
+	// #6279 slice 4: workspace, registration and server-status wire fields.
+	if (message.method === "experimental/serverStatus")
+		row.serverStatus = {
+			health: typeof params.health === "string" ? params.health : null,
+			quiescent: params.quiescent === true,
+		};
+	if (message.method === "workspace/configuration")
+		row.configItems = Array.isArray(params.items) ? params.items.length : null;
+	if (message.method === "window/showMessage")
+		row.showMessage = {
+			type: typeof params.type === "number" ? params.type : null,
+			hasMessage: typeof params.message === "string",
+		};
 	const result = message.result;
+	if (direction === "send" && kind === "response") {
+		if (Array.isArray(result)) row.resultLength = result.length;
+		else if (result === null) row.resultNull = true;
+		else if (
+			result !== undefined &&
+			!(typeof result === "object" && "applied" in result)
+		)
+			row.resultType = typeof result;
+	}
 	if (
 		direction === "send" &&
 		kind === "response" &&
@@ -2208,7 +2233,14 @@ export function artifactRows(rows, uri, also = []) {
 	const read = (r) =>
 		uris.has(r.uri) ||
 		(r.dir === "send" && r.kind !== "response") ||
+		(r.dir === "send" && r.kind === "response") ||
 		(r.dir === "recv" && r.method === "workspace/diagnostic/refresh") ||
+		(r.dir === "recv" && r.method === "experimental/serverStatus") ||
+		(r.dir === "recv" && r.method === "window/showMessage") ||
+		(r.dir === "recv" && r.method === "telemetry/event") ||
+		(r.dir === "recv" && r.method === "workspace/configuration") ||
+		(r.dir === "recv" && r.method === "workspace/workspaceFolders") ||
+		(r.dir === "recv" && r.method === "window/workDoneProgress/create") ||
 		r.registrations !== undefined ||
 		r.edit !== undefined ||
 		r.answer !== undefined ||
@@ -2227,6 +2259,461 @@ export function artifactRows(rows, uri, also = []) {
 		} else omitted += 1;
 	}
 	return { rows: kept, omitted };
+}
+
+/**
+ * MIDWRITE_RECOVERY (#6279 slice 4): newly pushed diagnostics replace every
+ * earlier push for the document (nothing merges). On a push server with a
+ * clean step (`cleanVersion`), check whether the seed document had findings
+ * (`count > 0`) and the settled publish for `cleanVersion` cleared them
+ * (`count === 0`).
+ */
+export function classifyMidwriteRecovery(
+	rows,
+	{ uri, cleanVersion, capabilities },
+) {
+	if (isPullServer(capabilities, rows))
+		return { cell: "n/a", raw: { reason: "pull server" } };
+	if (cleanVersion === undefined)
+		return { cell: "n/a", raw: { reason: "no clean step in sequence" } };
+	const windows = sendWindows(rows, uri);
+	const publishes = windows.flatMap((w) => w.publishes);
+	const openW = windows.find((w) => w.method === "textDocument/didOpen");
+	const cleanW = windows.find(
+		(w) => w.method === "textDocument/didChange" && w.version === cleanVersion,
+	);
+	const openAnswers = openW ? answersTo(openW, publishes) : [];
+	const cleanAnswers = cleanW ? answersTo(cleanW, publishes) : [];
+	const seedCount = openAnswers.at(-1)?.count ?? null;
+	const cleanCount = cleanAnswers.at(-1)?.count ?? null;
+	const raw = { seedCount, cleanCount };
+	if (seedCount === null || seedCount === 0 || cleanCount === null)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					seedCount === null || seedCount === 0
+						? "seed did not publish findings to clear"
+						: "clean change was not answered",
+			},
+		};
+	return { cell: cleanCount === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * SERVER_STATUS_READY (#6279 slice 4): a server reporting
+ * `experimental/serverStatus` signals readiness with `quiescent: true`; an
+ * empty publish before it followed by a non-empty publish after it means the
+ * early empty answer was not clean (`policy-unmet`).
+ */
+export function classifyServerStatusReady(rows, { uri }) {
+	const notices = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "experimental/serverStatus",
+	);
+	if (notices.length === 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "no experimental/serverStatus in the log" },
+		};
+	const quiescentEntry = notices.find(([, r]) => r.serverStatus?.quiescent);
+	if (!quiescentEntry)
+		return {
+			cell: "inconclusive",
+			raw: {
+				notices: notices.length,
+				quiescent: false,
+				reason: "no quiescent serverStatus recorded",
+			},
+		};
+	const [quiescentIndex] = quiescentEntry;
+	const publishes = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === PUBLISH && r.uri === uri,
+	);
+	const before = publishes.filter(([i]) => i < quiescentIndex);
+	const after = publishes.filter(([i]) => i > quiescentIndex);
+	const emptyBefore = before.filter(([, r]) => (r.count ?? 0) === 0).length;
+	const nonEmptyAfter = after.filter(([, r]) => (r.count ?? 0) > 0).length;
+	const raw = {
+		notices: notices.length,
+		quiescent: true,
+		emptyBefore,
+		nonEmptyAfter,
+	};
+	if (publishes.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no document publish in the log" },
+		};
+	return { cell: emptyBefore > 0 && nonEmptyAfter > 0 ? "no" : "yes", raw };
+}
+
+/**
+ * CONTENT_MODIFIED_RETRY (#6279 slice 4): record every ContentModified
+ * (-32801) error response from the server. Like SERVER_CANCELLED_RETRIGGER,
+ * the raw driver does not exercise client retries, so any observed -32801
+ * reads inconclusive and zero reads n/a.
+ */
+const CONTENT_MODIFIED = -32801;
+export function classifyContentModifiedRetry(rows) {
+	const hits = rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "response" &&
+			r.errorCode === CONTENT_MODIFIED,
+	);
+	if (hits.length === 0) return { cell: "n/a", raw: { contentModified: 0 } };
+	return {
+		cell: "inconclusive",
+		raw: {
+			contentModified: hits.length,
+			reason: "ContentModified observed; raw driver does not exercise retry",
+		},
+	};
+}
+
+/** Client's response to a server-to-client request `id` sent at index `at`. */
+function clientResponseTo(rows, id, at) {
+	if (id === undefined) return undefined;
+	return rows.find(
+		(r, i) =>
+			i > at && r.dir === "send" && r.kind === "response" && r.id === id,
+	);
+}
+
+/**
+ * CONFIGURATION_ANSWER (#6279 slice 4, client row): every server
+ * `workspace/configuration` request must get a client array response with one
+ * entry per requested item.
+ */
+export function classifyConfigurationAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/configuration",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let checked = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) {
+			bad += 1;
+			continue;
+		}
+		answered += 1;
+		if (
+			typeof req.configItems === "number" &&
+			typeof res.resultLength === "number"
+		) {
+			checked += 1;
+			if (res.resultLength !== req.configItems) bad += 1;
+		} else if (res.resultNull === true || res.resultType !== undefined) {
+			checked += 1;
+			bad += 1;
+		}
+	}
+	const raw = { requests: requests.length, answered, checked, bad };
+	if (bad > 0) return { cell: "no", raw };
+	if (checked === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "legacy log without item/result lengths" },
+		};
+	return { cell: "yes", raw };
+}
+
+/**
+ * CONFIGURATION_PUSH (#6279 slice 4): `workspace/didChangeConfiguration`
+ * notifications pushed by the client arrive after `initialized` and leave the
+ * server responsive.
+ */
+export function classifyConfigurationPush(rows) {
+	const pushes = [...rows.entries()].filter(
+		([, r]) => clientSend(r) && r.method === "workspace/didChangeConfiguration",
+	);
+	if (pushes.length === 0) return { cell: "n/a", raw: { pushes: 0 } };
+	const initializedAt = rows.findIndex(
+		(r) => clientSend(r) && r.method === "initialized",
+	);
+	const beforeInit =
+		initializedAt < 0
+			? pushes.length
+			: pushes.filter(([i]) => i < initializedAt).length;
+	const lastPush = pushes.at(-1)[0];
+	const recvAfter = rows.some((r, i) => i > lastPush && r.dir === "recv");
+	const raw = { pushes: pushes.length, beforeInit, recvAfter };
+	if (beforeInit > 0) return { cell: "no", raw };
+	return { cell: recvAfter ? "yes" : "inconclusive", raw };
+}
+
+/**
+ * WORKSPACE_FOLDERS_ANSWER (#6279 slice 4, client row): every server
+ * `workspace/workspaceFolders` request gets an array (or null) response from
+ * the client.
+ */
+export function classifyWorkspaceFoldersAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/workspaceFolders",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let checked = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) {
+			bad += 1;
+			continue;
+		}
+		answered += 1;
+		if (typeof res.resultLength === "number" || res.resultNull === true) {
+			checked += 1;
+		} else if (res.resultType !== undefined) {
+			checked += 1;
+			bad += 1;
+		}
+	}
+	const raw = { requests: requests.length, answered, checked, bad };
+	if (bad > 0) return { cell: "no", raw };
+	if (checked === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "legacy log without response shape" },
+		};
+	return { cell: "yes", raw };
+}
+
+/** Static capability check for a capability-gated client request method. */
+const STATIC_CAPABILITY_FOR = {
+	"textDocument/documentSymbol": (c) => Boolean(c?.documentSymbolProvider),
+	"textDocument/hover": (c) => Boolean(c?.hoverProvider),
+	"textDocument/definition": (c) => Boolean(c?.definitionProvider),
+	"textDocument/declaration": (c) => Boolean(c?.declarationProvider),
+	"textDocument/typeDefinition": (c) => Boolean(c?.typeDefinitionProvider),
+	"textDocument/implementation": (c) => Boolean(c?.implementationProvider),
+	"textDocument/references": (c) => Boolean(c?.referencesProvider),
+	"textDocument/signatureHelp": (c) => Boolean(c?.signatureHelpProvider),
+	"workspace/symbol": (c) => Boolean(c?.workspaceSymbolProvider),
+	"textDocument/prepareCallHierarchy": (c) => Boolean(c?.callHierarchyProvider),
+	"textDocument/diagnostic": (c) => Boolean(c?.diagnosticProvider),
+	"workspace/executeCommand": (c) => Boolean(c?.executeCommandProvider),
+	"textDocument/rename": (c) => Boolean(c?.renameProvider),
+	"textDocument/codeAction": (c) => Boolean(c?.codeActionProvider),
+	"codeAction/resolve": (c) => Boolean(c?.codeActionProvider?.resolveProvider),
+	"workspace/willRenameFiles": (c) =>
+		Boolean(c?.workspace?.fileOperations?.willRename),
+};
+
+/**
+ * CAPABILITY_GATED_REQUEST (#6279 slice 4, client row): every capability-gated
+ * request the client sends must be advertised statically in `initialize` or
+ * dynamically registered (and not unregistered) at the time it is sent.
+ */
+export function classifyCapabilityGatedRequest(rows) {
+	const reply = initializeReply(rows);
+	const capabilities = reply?.result?.capabilities;
+	if (!capabilities || typeof capabilities !== "object")
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no initialize capabilities in the log" },
+		};
+	const dynamic = new Map();
+	let checked = 0;
+	const ungated = [];
+	for (const row of rows) {
+		if (row.dir === "recv" && Array.isArray(row.registrations)) {
+			for (const { id, method } of row.registrations) {
+				if (!method) continue;
+				if (row.method === "client/registerCapability") {
+					if (!dynamic.has(method)) dynamic.set(method, new Set());
+					dynamic.get(method).add(id);
+				} else if (row.method === "client/unregisterCapability") {
+					dynamic.get(method)?.delete(id);
+				}
+			}
+			continue;
+		}
+		if (
+			clientSend(row) &&
+			row.kind === "request" &&
+			row.method &&
+			Object.hasOwn(STATIC_CAPABILITY_FOR, row.method)
+		) {
+			checked += 1;
+			const staticOk = STATIC_CAPABILITY_FOR[row.method](capabilities);
+			const dynamicOk = (dynamic.get(row.method)?.size ?? 0) > 0;
+			if (!staticOk && !dynamicOk) ungated.push(row.method);
+		}
+	}
+	if (checked === 0) return { cell: "n/a", raw: { checked: 0, ungated: [] } };
+	return {
+		cell: ungated.length === 0 ? "yes" : "no",
+		raw: { checked, ungated },
+	};
+}
+
+/**
+ * DYNAMIC_REGISTRATION (#6279 slice 4): every `client/registerCapability`
+ * request carries well-formed `{ id, method }` entries and receives a
+ * non-error client response.
+ */
+export function classifyDynamicRegistration(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "client/registerCapability",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let entries = 0;
+	let malformed = 0;
+	let unanswered = 0;
+	for (const [i, req] of requests) {
+		const list = req.registrations;
+		if (!Array.isArray(list)) {
+			malformed += 1;
+		} else {
+			for (const reg of list) {
+				entries += 1;
+				if (
+					typeof reg?.id !== "string" ||
+					reg.id.length === 0 ||
+					typeof reg?.method !== "string" ||
+					reg.method.length === 0
+				)
+					malformed += 1;
+			}
+		}
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) unanswered += 1;
+	}
+	const raw = { requests: requests.length, entries, malformed, unanswered };
+	return { cell: malformed === 0 && unanswered === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * DYNAMIC_UNREGISTRATION (#6279 slice 4): every `client/unregisterCapability`
+ * request withdraws a previously registered `(id, method)` and receives a
+ * non-error client response.
+ */
+export function classifyDynamicUnregistration(rows) {
+	const live = new Map();
+	let requests = 0;
+	let entries = 0;
+	let unknown = 0;
+	let unanswered = 0;
+	for (let i = 0; i < rows.length; i += 1) {
+		const row = rows[i];
+		if (row.dir !== "recv" || row.kind !== "request") continue;
+		if (row.method === "client/registerCapability") {
+			for (const reg of row.registrations ?? []) {
+				if (typeof reg?.id === "string" && typeof reg?.method === "string")
+					live.set(reg.id, reg.method);
+			}
+		} else if (row.method === "client/unregisterCapability") {
+			requests += 1;
+			for (const reg of row.registrations ?? []) {
+				entries += 1;
+				if (!reg?.id || live.get(reg.id) !== reg.method) unknown += 1;
+				else live.delete(reg.id);
+			}
+			const res = clientResponseTo(rows, row.id, i);
+			if (!res || res.errorCode !== undefined) unanswered += 1;
+		}
+	}
+	if (requests === 0) return { cell: "n/a", raw: { requests: 0 } };
+	const raw = { requests, entries, unknown, unanswered };
+	return { cell: unknown === 0 && unanswered === 0 ? "yes" : "no", raw };
+}
+
+/**
+ * PROGRESS_CREATE_ANSWER (#6279 slice 4, client row): every server
+ * `window/workDoneProgress/create` request receives a non-error client answer.
+ */
+export function classifyProgressCreateAnswer(rows) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "window/workDoneProgress/create",
+	);
+	if (requests.length === 0) return { cell: "n/a", raw: { requests: 0 } };
+	let answered = 0;
+	let bad = 0;
+	for (const [i, req] of requests) {
+		const res = clientResponseTo(rows, req.id, i);
+		if (!res || res.errorCode !== undefined) bad += 1;
+		else answered += 1;
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { requests: requests.length, answered, bad },
+	};
+}
+
+/**
+ * SHOW_MESSAGE (#6279 slice 4, client row): `window/showMessage` is a
+ * notification (no client response) with valid MessageType (1..4) and string
+ * message when recorded.
+ */
+export function classifyShowMessage(rows) {
+	const notices = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "window/showMessage",
+	);
+	if (notices.length === 0) return { cell: "n/a", raw: { notices: 0 } };
+	let bad = 0;
+	for (const [i, row] of notices) {
+		if (row.kind !== "notification") {
+			bad += 1;
+			continue;
+		}
+		if (row.id !== undefined && clientResponseTo(rows, row.id, i)) {
+			bad += 1;
+			continue;
+		}
+		if (row.showMessage) {
+			const { type, hasMessage } = row.showMessage;
+			if (
+				typeof type !== "number" ||
+				!Number.isInteger(type) ||
+				type < 1 ||
+				type > 4 ||
+				hasMessage !== true
+			)
+				bad += 1;
+		}
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { notices: notices.length, bad },
+	};
+}
+
+/**
+ * TELEMETRY_EVENT (#6279 slice 4, client row): `telemetry/event` is a
+ * notification; the client accepts any payload and sends no response.
+ */
+export function classifyTelemetryEvent(rows) {
+	const events = [...rows.entries()].filter(
+		([, r]) => r.dir === "recv" && r.method === "telemetry/event",
+	);
+	if (events.length === 0) return { cell: "n/a", raw: { events: 0 } };
+	let bad = 0;
+	for (const [i, row] of events) {
+		if (row.kind !== "notification") bad += 1;
+		else if (row.id !== undefined && clientResponseTo(rows, row.id, i))
+			bad += 1;
+	}
+	return {
+		cell: bad === 0 ? "yes" : "no",
+		raw: { events: events.length, bad },
+	};
 }
 
 /**
@@ -2267,6 +2754,19 @@ export const PROBES = {
 	"server-cancelled-retrigger": (rows, ctx) =>
 		classifyServerCancelledRetrigger(rows, ctx),
 	"position-encoding": (rows) => classifyPositionEncoding(rows),
+	// #6279 slice 4.
+	"midwrite-recovery": (rows, ctx) => classifyMidwriteRecovery(rows, ctx),
+	"server-status-ready": (rows, ctx) => classifyServerStatusReady(rows, ctx),
+	"content-modified-retry": (rows) => classifyContentModifiedRetry(rows),
+	"configuration-answer": (rows) => classifyConfigurationAnswer(rows),
+	"configuration-push": (rows) => classifyConfigurationPush(rows),
+	"workspace-folders-answer": (rows) => classifyWorkspaceFoldersAnswer(rows),
+	"capability-gated-request": (rows) => classifyCapabilityGatedRequest(rows),
+	"dynamic-registration": (rows) => classifyDynamicRegistration(rows),
+	"dynamic-unregistration": (rows) => classifyDynamicUnregistration(rows),
+	"progress-create-answer": (rows) => classifyProgressCreateAnswer(rows),
+	"show-message": (rows) => classifyShowMessage(rows),
+	"telemetry-event": (rows) => classifyTelemetryEvent(rows),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -2487,6 +2987,92 @@ export const DECLARED = {
 		actor: "client",
 		measures:
 			"a document the client itself opens, changes and closes on every measured server: each didChange version above the last",
+		observe: (raw) => clientAggregate(raw),
+	},
+	// #6279 slice 4.
+	MIDWRITE_RECOVERY: {
+		...TAKES_CHANGES,
+		measures:
+			"whether the settled publish for the clean change replaces and clears the seed document's findings (count 0)",
+		observe: (raw) => ({
+			seedCount: raw.seedCount ?? null,
+			cleanCount: raw.cleanCount ?? null,
+		}),
+	},
+	SERVER_STATUS_READY: {
+		measures:
+			"whether an empty publish before experimental/serverStatus quiescent:true is followed by a non-empty publish after it",
+		observe: (raw) => ({
+			quiescent: raw.quiescent ?? null,
+			emptyBefore: raw.emptyBefore ?? null,
+			nonEmptyAfter: raw.nonEmptyAfter ?? null,
+		}),
+	},
+	CONTENT_MODIFIED_RETRY: {
+		measures:
+			"whether any server response carried ContentModified (-32801); client retry is not exercised by the raw driver",
+		observe: (raw) => ({ contentModified: raw.contentModified ?? null }),
+	},
+	CONFIGURATION_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether each workspace/configuration request got a client array response matching the requested item count",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CONFIGURATION_PUSH: {
+		measures:
+			"whether workspace/didChangeConfiguration notifications went after initialized and left the server responsive",
+		observe: (raw) => ({
+			pushes: raw.pushes ?? null,
+			beforeInit: raw.beforeInit ?? null,
+		}),
+	},
+	WORKSPACE_FOLDERS_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether each workspace/workspaceFolders request got an array or null response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	CAPABILITY_GATED_REQUEST: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether every capability-gated client request was advertised statically or dynamically registered",
+		observe: (raw) => clientAggregate(raw),
+	},
+	DYNAMIC_REGISTRATION: {
+		measures:
+			"whether each client/registerCapability request carried well-formed registrations and got a non-error client answer",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			malformed: raw.malformed ?? null,
+			unanswered: raw.unanswered ?? null,
+		}),
+	},
+	DYNAMIC_UNREGISTRATION: {
+		measures:
+			"whether each client/unregisterCapability withdrew a previously registered id/method and got a non-error client answer",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			unknown: raw.unknown ?? null,
+			unanswered: raw.unanswered ?? null,
+		}),
+	},
+	PROGRESS_CREATE_ANSWER: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether every window/workDoneProgress/create request got a non-error client response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	SHOW_MESSAGE: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether window/showMessage arrived as a valid notification with no client response",
+		observe: (raw) => clientAggregate(raw),
+	},
+	TELEMETRY_EVENT: {
+		actor: "client",
+		measures:
+			"on every measured server's trace, whether telemetry/event arrived as a notification with no client response",
 		observe: (raw) => clientAggregate(raw),
 	},
 };

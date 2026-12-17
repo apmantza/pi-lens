@@ -70,7 +70,21 @@ export interface WireRow {
 		relatedDocuments?: boolean;
 		/** #6279 slice 3: `workspace.diagnostics.refreshSupport`. */
 		refreshSupport?: boolean;
+		/** #6279 slice 4: `experimental.serverStatusNotification`. */
+		serverStatusNotification?: boolean;
 	};
+	/** #6279 slice 4: on `experimental/serverStatus`. */
+	serverStatus?: { health: string | null; quiescent: boolean };
+	/** #6279 slice 4: requested item count on `workspace/configuration`. */
+	configItems?: number | null;
+	/** #6279 slice 4: payload metadata on `window/showMessage`. */
+	showMessage?: { type: number | null; hasMessage: boolean };
+	/** #6279 slice 4: array length on a client response. */
+	resultLength?: number;
+	/** #6279 slice 4: true when a client response returned null. */
+	resultNull?: boolean;
+	/** #6279 slice 4: typeof non-array, non-null client response result. */
+	resultType?: string;
 	/** #6279 slice 3: on a `$/cancelRequest`, the id it cancels. */
 	cancels?: number | string;
 	/** #6279 slice 3: on a pull, whether it carried a previous result id. */
@@ -256,6 +270,25 @@ export function classifyServerCancelledRetrigger(
 	ctx: ProbeContext,
 ): CellResult;
 export function classifyPositionEncoding(rows: WireRow[]): CellResult;
+// #6279 slice 4.
+export function classifyMidwriteRecovery(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyServerStatusReady(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyContentModifiedRetry(rows: WireRow[]): CellResult;
+export function classifyConfigurationAnswer(rows: WireRow[]): CellResult;
+export function classifyConfigurationPush(rows: WireRow[]): CellResult;
+export function classifyWorkspaceFoldersAnswer(rows: WireRow[]): CellResult;
+export function classifyCapabilityGatedRequest(rows: WireRow[]): CellResult;
+export function classifyDynamicRegistration(rows: WireRow[]): CellResult;
+export function classifyDynamicUnregistration(rows: WireRow[]): CellResult;
+export function classifyProgressCreateAnswer(rows: WireRow[]): CellResult;
+export function classifyShowMessage(rows: WireRow[]): CellResult;
+export function classifyTelemetryEvent(rows: WireRow[]): CellResult;
 
 export type Agreement =
 	| "conforms"
