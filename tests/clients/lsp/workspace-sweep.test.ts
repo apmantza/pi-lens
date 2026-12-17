@@ -27,7 +27,7 @@ function makeFakeHost(overrides: Partial<WorkspaceSweepHost> = {}): {
 	host: WorkspaceSweepHost;
 	ready: Set<string>;
 	cold: Set<string>;
-	clients: Map<string, object>;
+	clients: Map<string, LSPClientInfo>;
 	touchCalls: Array<{
 		filePath: string;
 		content: string;
@@ -42,7 +42,7 @@ function makeFakeHost(overrides: Partial<WorkspaceSweepHost> = {}): {
 } {
 	const ready = new Set<string>();
 	const cold = new Set<string>();
-	const clients = new Map<string, object>();
+	const clients = new Map<string, LSPClientInfo>();
 	const touchCalls: Array<{
 		filePath: string;
 		content: string;

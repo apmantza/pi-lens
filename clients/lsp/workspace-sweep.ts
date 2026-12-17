@@ -511,7 +511,7 @@ export interface WorkspaceSweepHost {
 	isDemonstratedReady(key: string): boolean;
 	isDemonstratedCold(key: string): boolean;
 	markDemonstratedCold(key: string): void;
-	getRegisteredClient(key: string): unknown;
+	getRegisteredClient(key: string): LSPClientInfo | undefined;
 	touchFile(
 		filePath: string,
 		content: string,
@@ -536,7 +536,7 @@ export interface WorkspaceSweepHost {
 		entry: SpawnedServer,
 		send: () => Promise<boolean | void>,
 	): Promise<void>;
-	sweepDocumentDrift(): Promise<unknown>;
+	sweepDocumentDrift(): Promise<void>;
 	hasLiveClientHoldingDocument(filePath: string): boolean;
 	serverIdsNotHoldingDocument(filePath: string): Promise<ReadonlySet<string>>;
 	announceCreatedFiles(

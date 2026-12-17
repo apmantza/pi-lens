@@ -1089,7 +1089,9 @@ export class LSPService {
 				this.shouldSkipNotify(filePath, contentHash, serverId, client),
 			preOpenNotify: (key, entry, send) =>
 				this.notifyPacer.preOpen(key, entry, send),
-			sweepDocumentDrift: () => this.sweepDocumentDrift(),
+			sweepDocumentDrift: async () => {
+				await this.sweepDocumentDrift();
+			},
 			hasLiveClientHoldingDocument: (filePath) =>
 				this.hasLiveClientHoldingDocument(filePath),
 			serverIdsNotHoldingDocument: (filePath) =>
