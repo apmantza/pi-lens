@@ -1,0 +1,3 @@
+export function q71<T>(x: Partial<T>): boolean {
+	return /opengrep/.test(JSON.stringify(x));
+}

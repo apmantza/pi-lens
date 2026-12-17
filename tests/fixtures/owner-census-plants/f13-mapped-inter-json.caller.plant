@@ -1,0 +1,4 @@
+import { sneakMappedInterJson } from "./.owner-plant-refused.js";
+export function sneakMappedInterJsonCaller(state: LSPClientState): string {
+	return sneakMappedInterJson<LSPClientState>()(state);
+}

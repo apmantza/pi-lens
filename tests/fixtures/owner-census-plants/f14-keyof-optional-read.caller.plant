@@ -1,0 +1,4 @@
+import { sneakKeyofOptionalRead } from "./.owner-plant-refused.js";
+export function sneakKeyofOptionalReadCaller(state: LSPClientState): string {
+	return sneakKeyofOptionalRead<LSPClientState>()(state);
+}

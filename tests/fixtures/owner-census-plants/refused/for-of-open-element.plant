@@ -1,0 +1,6 @@
+export const q49: unknown[] = [];
+export function q49dump(): number {
+	let n = 0;
+	for (const x of q49) n += JSON.stringify(x).length;
+	return n;
+}

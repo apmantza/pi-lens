@@ -1,0 +1,4 @@
+export function p4(state: LSPClientState): boolean {
+	const get = () => state;
+	return /opengrep/.test(JSON.stringify(get()));
+}

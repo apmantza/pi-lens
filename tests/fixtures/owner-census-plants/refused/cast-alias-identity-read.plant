@@ -1,0 +1,4 @@
+export function q13(state: LSPClientState): unknown {
+	const view = state as unknown as { serverId: string };
+	return view.serverId;
+}

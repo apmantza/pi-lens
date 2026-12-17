@@ -1,0 +1,5 @@
+export function p10(state: LSPClientState): number {
+	let n = 0;
+	for (const k in state) if (k.length) n++;
+	return n;
+}

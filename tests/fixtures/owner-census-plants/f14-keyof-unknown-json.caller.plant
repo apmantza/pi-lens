@@ -1,0 +1,4 @@
+import { sneakKeyofUnknownJson } from "./.owner-plant-refused.js";
+export function sneakKeyofUnknownJsonCaller(state: LSPClientState): string {
+	return sneakKeyofUnknownJson<LSPClientState>()(state);
+}

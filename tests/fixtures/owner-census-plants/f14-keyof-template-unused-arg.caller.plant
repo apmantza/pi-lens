@@ -1,0 +1,4 @@
+import { sneakKeyofTemplateUnusedArg } from "./.owner-plant-refused.js";
+export function sneakKeyofTemplateUnusedArgCaller(state: LSPClientState): string {
+	return sneakKeyofTemplateUnusedArg<LSPClientState>()(state);
+}

@@ -1,0 +1,4 @@
+import { q102 } from "./.owner-plant-refused.js";
+export function q102caller(state: LSPClientState): boolean {
+	return q102<LSPClientState, string>(state);
+}

@@ -1,0 +1,8 @@
+export namespace Q44 {
+	export const box: { v: unknown } = { v: undefined };
+	export function read(): boolean {
+		return ((box.v as { serverId?: string })?.serverId ?? "").startsWith(
+			"o" + "pengrep",
+		);
+	}
+}

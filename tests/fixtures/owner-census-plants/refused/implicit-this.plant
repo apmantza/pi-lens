@@ -1,0 +1,8 @@
+export const q35 = {
+	m(): boolean {
+		return (
+			(this as { serverId?: string }).serverId?.startsWith("o" + "pengrep") ??
+			false
+		);
+	},
+};

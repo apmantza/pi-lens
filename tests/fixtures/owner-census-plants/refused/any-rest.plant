@@ -1,0 +1,3 @@
+export function q31(...args: any[]): string {
+	return JSON.stringify(args);
+}

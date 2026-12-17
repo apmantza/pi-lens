@@ -1,0 +1,6 @@
+type Q99Box<T> = {
+	serverId: (T extends { serverId: infer S } ? S : never) & string;
+};
+export function q99<T>(x: T & Q99Box<T>): string {
+	return x.serverId;
+}

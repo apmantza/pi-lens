@@ -1,0 +1,4 @@
+export function q9(state: LSPClientState): string {
+	const box = { s: state };
+	return JSON.stringify(box);
+}

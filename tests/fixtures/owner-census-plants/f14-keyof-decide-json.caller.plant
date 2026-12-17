@@ -1,0 +1,4 @@
+import { sneakKeyofDecideJson } from "./.owner-plant-refused.js";
+export function sneakKeyofDecideJsonCaller(state: LSPClientState): boolean {
+	return sneakKeyofDecideJson<LSPClientState>()(state);
+}

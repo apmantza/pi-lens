@@ -1,0 +1,4 @@
+export function q45() {
+	const box: { v: unknown } = { v: undefined };
+	return { box, dump: (): string => JSON.stringify(box) };
+}

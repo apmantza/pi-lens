@@ -1,0 +1,3 @@
+export function q93<T>(x: Map<string, T | undefined>): boolean {
+	return /opengrep/.test(JSON.stringify([...x]));
+}
