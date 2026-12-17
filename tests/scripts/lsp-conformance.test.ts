@@ -47,6 +47,10 @@
  *     of run 49940379817 (this slice's sequence on CI), byte for byte.
  *     `fsautocomplete-ci-49848293687.jsonl` is the fsharp log of the CI
  *     artifact of run 49848293687, byte for byte (no dotnet on the host).
+ *     The `*-ci-49952482867.jsonl` logs (fsautocomplete, sumneko-lua,
+ *     expert, gleam, prisma, tinymist, rust-analyzer, opengrep) are the
+ *     artifact of run 49952482867 (afa87960d9, the review r1 night), byte
+ *     for byte.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -2053,6 +2057,32 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		).find((e) => e.flag === "diagnosticsFence")?.rules.STALE_AFTER_BURST;
 		if (fence === undefined || fence === "pending") throw new Error("probed");
 		expect(fence.conforms.map((e) => e.server)).toEqual(["zig"]);
+	});
+
+	/** A CI log of this slice's sequence, read as the driver reads it. */
+	const ciRows = (name: string) => {
+		const rows = wire(name);
+		return serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+	};
+
+	it("cuts the burst's answers and each notice's stamps at the next change: FSAC stamps v8's answer as v7 (run 49952482867)", () => {
+		// Recurrence: review r1 F1. The burst window is clean ([] stamped v7);
+		// FSAC then stamps the save-order change's answer [4,21] as v7 four
+		// times after v8 is sent. Read uncut, STALE read those as stale answers
+		// to the burst and DOCUMENT_ANALYZED as late after v7's notice.
+		const row = ciRows("fsautocomplete-ci-49952482867");
+		expect.soft(row.STALE_AFTER_BURST).toMatchObject({
+			cell: "yes",
+			raw: { stamped: true, answers: 2, stale: 0 },
+		});
+		expect.soft(row.DOCUMENT_ANALYZED).toMatchObject({
+			cell: "yes",
+			raw: { analyzed: { lateAfterNotice: [] } },
+		});
 	});
 
 	it("reads expert's change-and-save answer, another set than its bare save got for the same text (run 49940379817)", () => {

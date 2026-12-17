@@ -409,6 +409,21 @@ function answersTo(w, publishes) {
 	return publishes.filter((p) => p.index > w.index && p.version === w.version);
 }
 
+/**
+ * The step's own answers: `answersTo(w)` that arrived before the next change
+ * or open on the document. A didSave saves the same version, so it does not
+ * cut. A publish stamped with w's version after the next change is a lagging
+ * stamp, PUBLISH_VERSION's question: FSAC stamps its answer to v8 as v7
+ * (tool-smoke run 49952482867, #6279 slice 2 review r1 F1), and v1 after v2
+ * (the #6222 E log).
+ */
+function stepAnswers(w, windows, publishes) {
+	const next = windows.find((x) => x.index > w.index && x.method !== DID_SAVE);
+	return answersTo(w, publishes).filter(
+		(p) => next === undefined || p.index < next.index,
+	);
+}
+
 /** Push rules are `n/a` for a server that pulls and published nothing. */
 function pushPrerequisite(windows, rows, capabilities) {
 	const publishes = windows.reduce((n, w) => n + w.publishes.length, 0);
@@ -667,14 +682,7 @@ export function classifyFirstPublish(
 	const open = windows.find((w) => w.method === "textDocument/didOpen");
 	const publishes = windows.flatMap((w) => w.publishes);
 	// A save saves v1 itself (the #6222 logs send one with didOpen).
-	const next = windows.find(
-		(w) => open && w.index > open.index && w.method !== DID_SAVE,
-	);
-	const answers = open
-		? answersTo(open, publishes).filter(
-				(p) => next === undefined || p.index < next.index,
-			)
-		: [];
+	const answers = open ? stepAnswers(open, windows, publishes) : [];
 	if (answers.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no answer to didOpen" } };
 	const first = answers[0];
@@ -765,9 +773,10 @@ function fenceHolds(rows, w, uri, isStale) {
  * STALE_AFTER_BURST (#6279 slice 2): after the seed (`burst.older`) and the
  * clean text (`burst.newer`) are sent in one tick, no publish the client
  * reads as the newer version carries the seed's findings. The publishes read
- * as the newer version are its answers (`answersTo`): stamped with it, or,
- * from a server that stamps none, every publish in its window, which the
- * client cannot tell from the newer answer.
+ * as the newer version are its answers (`stepAnswers`, cut at the
+ * save-order change): stamped with it, or, from a server that stamps none,
+ * every publish in its window, which the client cannot tell from the newer
+ * answer.
  *
  * The references are where each text left the document: the last publish in
  * the window of v1 and of the seed-again change (the seed's findings), and in
@@ -822,7 +831,7 @@ export function classifyStaleAfterBurst(
 			.filter((s) => !cleanStarts.has(s)),
 	);
 	const stamped = publishes.some((p) => p.version !== null);
-	const answers = answersTo(newer, publishes);
+	const answers = stepAnswers(newer, windows, publishes);
 	const isStale = (p) =>
 		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
 	const inWindow = answers.filter(isStale).length;
@@ -1006,8 +1015,8 @@ export function classifyRulesRefreshed(rows, { uri }) {
  * DOCUMENT_ANALYZED (#6279 slice 2), pi-lens policy for fsautocomplete's
  * `fsharp/documentAnalyzed` ({ textDocument: { uri, version } }): the
  * notice says the server finished with that version, so an empty publish for
- * it before the notice is not an answer. Per notice, the publishes stamped
- * with its version before and after it.
+ * it before the notice is not an answer. Per notice, the answers to its
+ * version (`stepAnswers`, cut at the next change) before and after it.
  *
  * `no`: a publish stamped with a noticed version arrived after the notice
  * with a set other than the last one before it (`lateAfterNotice`): the
@@ -1027,11 +1036,16 @@ export function classifyDocumentAnalyzed(rows, { uri }) {
 			cell: "n/a",
 			raw: { reason: "the server sent no fsharp/documentAnalyzed" },
 		};
-	const publishes = sendWindows(rows, uri).flatMap((w) => w.publishes);
+	const windows = sendWindows(rows, uri);
+	const publishes = windows.flatMap((w) => w.publishes);
 	const lateAfterNotice = [];
 	let held = 0;
 	for (const [index, notice] of notices) {
-		const stamped = publishes.filter((p) => p.version === notice.version);
+		// The noticed version's own answers, cut at the next change (F1).
+		const sent = windows.find(
+			(w) => w.method !== DID_SAVE && w.version === notice.version,
+		);
+		const stamped = sent ? stepAnswers(sent, windows, publishes) : [];
 		const before = stamped.filter((p) => p.index < index);
 		const last = before.at(-1);
 		if (before.some((p) => p.count === 0) && last && last.count > 0) held += 1;
