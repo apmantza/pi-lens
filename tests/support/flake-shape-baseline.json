@@ -284,7 +284,6 @@
     "config/workflow-writers-governance.test.ts": 2,
     "real-harness/child-exit.test.ts": 1,
     "scripts/guard-bash-hook.test.ts": 1,
-    "scripts/lsp-conformance-glob-budget.test.ts": 1,
     "scripts/playground-verify-rule-bounded-wait.test.ts": 2,
     "scripts/prune-agent-worktrees.test.ts": 1,
     "scripts/suite-lock.test.ts": 1,

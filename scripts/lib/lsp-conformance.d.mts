@@ -237,8 +237,6 @@ export function classifyWorkDoneProgress(
 	ctx: ProbeContext,
 ): CellResult;
 // #6279 slice 3.
-export const WATCHED_CONTROL_MARGIN_MS: number;
-export function watchedControlWindowMs(watchedSpanMs: number): number;
 export function classifyWatchedFilesNotice(
 	rows: WireRow[],
 	ctx: ProbeContext,

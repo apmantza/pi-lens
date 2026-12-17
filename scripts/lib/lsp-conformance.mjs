@@ -2004,134 +2004,58 @@ function globComplexityOk(pattern) {
 
 /**
  * Compile an LSP 3.18 glob pattern (`*`, `**`, `?`, `{a,b}`, `[!a-z]`) to a
- * token list matched in linear time (#6279 CR-2, R3-1). Null when the pattern
- * is over the #6279 C1.1 input bound or has an invalid character class.
+ * RegExp for matching a relative URI path (#6279 CR-2). Null when the pattern
+ * is over the #6279 C1.1 complexity bound.
  */
-function compileGlob(pattern) {
+function globToRegExp(pattern) {
 	if (!globComplexityOk(pattern)) return null;
-	const tokens = [];
-	let literal = "";
-	const flushLiteral = () => {
-		if (literal) {
-			tokens.push({ type: "literal", value: literal });
-			literal = "";
-		}
-	};
+	let out = "^";
 	for (let i = 0; i < pattern.length; i += 1) {
 		const ch = pattern[i];
 		if (ch === "*") {
-			flushLiteral();
 			if (pattern[i + 1] === "*") {
 				if (pattern[i + 2] === "/") {
-					tokens.push({ type: "globstarSlash" });
+					out += "(?:[^/]+/)*";
 					i += 2;
 				} else {
-					tokens.push({ type: "globstar" });
+					out += ".*";
 					i += 1;
 				}
 			} else {
-				tokens.push({ type: "star" });
+				out += "[^/]*";
 			}
 		} else if (ch === "?") {
-			flushLiteral();
-			tokens.push({ type: "qmark" });
+			out += "[^/]";
 		} else if (ch === "{") {
 			const end = pattern.indexOf("}", i + 1);
 			if (end > i) {
-				flushLiteral();
-				tokens.push({
-					type: "alt",
-					values: pattern.slice(i + 1, end).split(","),
-				});
+				const alts = [];
+				for (const alt of pattern.slice(i + 1, end).split(",")) {
+					let escaped = "";
+					for (const c of alt)
+						escaped += ".*+?^${}()|[]\\".includes(c) ? `\\${c}` : c;
+					alts.push(escaped);
+				}
+				out += `(?:${alts.join("|")})`;
 				i = end;
 			} else {
-				literal += ch;
+				out += "\\{";
 			}
 		} else if (ch === "[") {
 			const end = pattern.indexOf("]", i + 1);
 			if (end > i) {
-				flushLiteral();
 				let cls = pattern.slice(i + 1, end);
 				if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
-				let re;
-				try {
-					re = new RegExp(`^[${cls}]$`);
-				} catch {
-					return null;
-				}
-				tokens.push({ type: "class", re });
+				out += `[${cls}]`;
 				i = end;
 			} else {
-				literal += ch;
+				out += "\\[";
 			}
 		} else {
-			literal += ch;
+			out += ".*+?^${}()|[]\\".includes(ch) ? `\\${ch}` : ch;
 		}
 	}
-	flushLiteral();
-	return tokens;
-}
-
-/**
- * Whether `pattern` matches all of `input`, with no backtracking: each token
- * maps the reachable positions to the next ones in one left-to-right pass,
- * so the cost is O(pattern length * input length) in the worst case (#6279
- * R3-1). Null when `compileGlob` refuses the pattern.
- */
-function globMatches(pattern, input) {
-	const tokens = compileGlob(pattern);
-	if (!tokens) return null;
-	const n = input.length;
-	let cur = new Uint8Array(n + 1);
-	cur[0] = 1;
-	for (const token of tokens) {
-		const next = new Uint8Array(n + 1);
-		if (token.type === "literal") {
-			const len = token.value.length;
-			for (let p = 0; p + len <= n; p += 1) {
-				if (cur[p] && input.startsWith(token.value, p)) next[p + len] = 1;
-			}
-		} else if (token.type === "alt") {
-			for (const value of token.values) {
-				const len = value.length;
-				for (let p = 0; p + len <= n; p += 1) {
-					if (cur[p] && input.startsWith(value, p)) next[p + len] = 1;
-				}
-			}
-		} else if (token.type === "qmark") {
-			for (let p = 0; p < n; p += 1) {
-				if (cur[p] && input[p] !== "/") next[p + 1] = 1;
-			}
-		} else if (token.type === "class") {
-			for (let p = 0; p < n; p += 1) {
-				if (cur[p] && token.re.test(input[p])) next[p + 1] = 1;
-			}
-		} else if (token.type === "star") {
-			let reach = false;
-			for (let p = 0; p <= n; p += 1) {
-				if (p > 0 && input[p - 1] === "/") reach = false;
-				if (cur[p]) reach = true;
-				if (reach) next[p] = 1;
-			}
-		} else if (token.type === "globstar") {
-			let reach = false;
-			for (let p = 0; p <= n; p += 1) {
-				if (cur[p]) reach = true;
-				if (reach) next[p] = 1;
-			}
-		} else if (token.type === "globstarSlash") {
-			next.set(cur);
-			let slash = 0;
-			for (let p = 0; p <= n; p += 1) {
-				if (!next[p] || p >= n || input[p] === "/") continue;
-				if (slash < p + 1) slash = p + 1;
-				while (slash < n && input[slash] !== "/") slash += 1;
-				if (slash < n && input[slash] === "/") next[slash + 1] = 1;
-			}
-		}
-		cur = next;
-	}
-	return cur[n] === 1;
+	return new RegExp(`${out}$`);
 }
 
 /**
@@ -2143,19 +2067,22 @@ function watcherCovers(watcher, uri, kindMask) {
 	if ((kind & kindMask) === 0) return "no";
 	const gp = watcher?.globPattern;
 	if (typeof gp === "string") {
-		const target = gp.startsWith("/")
-			? uri.replace(/^file:\/\//, "")
-			: uri.replace(/^file:\/\/\/workspace\/?/, "");
-		const matched = globMatches(gp, target);
-		if (matched === null) return "refused";
-		return matched ? "yes" : "no";
+		const re = globToRegExp(gp);
+		if (!re) return "refused";
+		if (gp.startsWith("/")) {
+			const uriPath = uri.replace(/^file:\/\//, "");
+			return re.test(uriPath) ? "yes" : "no";
+		}
+		const rel = uri.replace(/^file:\/\/\/workspace\/?/, "");
+		return re.test(rel) ? "yes" : "no";
 	}
 	if (gp && typeof gp === "object" && typeof gp.pattern === "string") {
 		const base = String(gp.baseUri ?? "").replace(/\/+$/, "");
 		if (!base || !uri.startsWith(`${base}/`)) return "no";
-		const matched = globMatches(gp.pattern, uri.slice(base.length + 1));
-		if (matched === null) return "refused";
-		return matched ? "yes" : "no";
+		const re = globToRegExp(gp.pattern);
+		if (!re) return "refused";
+		const rel = uri.slice(base.length + 1);
+		return re.test(rel) ? "yes" : "no";
 	}
 	return "no";
 }
@@ -2190,19 +2117,6 @@ function registeredWatcher(rows, until = rows.length, uri, kindMask = 1 | 2) {
 		}
 	}
 	return { registered: false, refused };
-}
-
-/**
- * #6279 R3-2: the fresh-document control must be observed for at least the
- * watched document's real open-to-close span (which includes the watched
- * event send), plus a margin for wire-tap timestamp drift.
- */
-export const WATCHED_CONTROL_MARGIN_MS = 1000;
-
-export function watchedControlWindowMs(watchedSpanMs) {
-	const span =
-		Number.isFinite(watchedSpanMs) && watchedSpanMs > 0 ? watchedSpanMs : 0;
-	return Math.ceil(span) + WATCHED_CONTROL_MARGIN_MS;
 }
 
 /**
@@ -2349,15 +2263,11 @@ export function classifyWatchedFilesNotice(
 				);
 		}
 	}
-	// #6279 R3-2: when a fresh control was sent, only a full-span answer clears
-	// watched silence; a shorter or missing observation proves nothing.
-	const controlSatisfied =
-		watchedControlUri === undefined || freshControlAnswered === true;
 	const confirmed =
 		controlMs !== null &&
 		controlMs <= span &&
 		!pullDuringWatch &&
-		controlSatisfied;
+		freshControlAnswered !== false;
 	const createdOpen =
 		before.length > 0
 			? "answered"

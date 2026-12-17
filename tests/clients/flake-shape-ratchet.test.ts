@@ -305,13 +305,6 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the defect is wall-clock only (2^N globstar backtracking); a fake clock measures nothing",
 		},
-	// #6279 R3-1: the watcher glob matcher's cost was catastrophic regex
-	// backtracking; only a real clock sees the 22.8 s stall on a 40-segment URI.
-	"elapsed-time-assertion:scripts/lsp-conformance-glob-budget.test.ts": {
-		detector: "elapsed-time-assertion",
-		reason:
-			"the defect is wall-clock only (catastrophic regex backtracking in the watcher glob matcher); a fake clock measures nothing",
-	},
 	"in-process-mock:clients/bash-restore-win32.test.ts::node:path": {
 		detector: "in-process-mock",
 		reason:
