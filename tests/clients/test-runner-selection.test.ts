@@ -232,7 +232,8 @@ describe("#2870 runner selection is per file kind", () => {
 		expect(client.getTestRunTarget(outsideAnyModule, root)).toBeNull();
 	});
 
-	// Review round 2, F1. `ROOT_MARKERS_BY_KIND` is deliberately BROADER than
+	// Review round 2, F1. The `language:<kind>` rows of ROOT_RULES
+	// (clients/tool-cwd.ts) are deliberately BROADER than
 	// any runner's `configFiles`: it answers "where does this language live",
 	// not "where is this language's test runner configured". Round 1 probed
 	// the anchored directory ALONE, so any intermediate directory carrying one

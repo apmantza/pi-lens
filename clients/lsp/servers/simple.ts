@@ -3,7 +3,7 @@
  * (#277 step 1, split from server.ts).
  */
 
-import { KIND_EXTENSIONS, LEAN_ROOT_MARKERS } from "../../file-kinds.js";
+import { KIND_EXTENSIONS } from "../../file-kinds.js";
 import { getGlobalPiLensDir } from "../../file-utils.js";
 import { ensureTool } from "../../installer/index.js";
 import { extensionsForLanguage } from "../../language-registry.js";
@@ -21,14 +21,7 @@ import {
 	tryGemInstall,
 	tryGoInstallGopls,
 } from "../server-launch.js";
-import {
-	FileDirRoot,
-	IgnoreHomeRoot,
-	PriorityRoot,
-	RootWithFallback,
-	WorkspacePriorityRoot,
-	createRootDetector,
-} from "../server-roots.js";
+import { serverRoot } from "../server-roots.js";
 import type { LSPServerInfo } from "../server.js";
 import { findTsserverPath } from "./typescript.js";
 import { existsSync, mkdirSync } from "node:fs";
@@ -41,9 +34,7 @@ export const GoServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "gopls",
 	extensions: KIND_EXTENSIONS["go"],
-	root: RootWithFallback(
-		WorkspacePriorityRoot([["go.work"], ["go.mod", "go.sum"], [".git"]]),
-	),
+	root: serverRoot("go"),
 	// Canonical-bin discovery (#241): include $GOPATH/bin so a gopls that
 	// `go install` dropped there resolves even when it isn't on PATH —
 	// which is also the retry target after the runtimeInstall below.
@@ -66,9 +57,7 @@ export const RubyServer: LSPServerInfo = {
 	name: "Ruby LSP",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["ruby"],
-	root: RootWithFallback(
-		PriorityRoot([["Gemfile", ".ruby-version"], [".git"]]),
-	),
+	root: serverRoot("ruby"),
 	// Ruby LSP may need extra time to finish composed-bundle setup before it can
 	// answer initialize/documentSymbol on cold start.
 	initializeTimeoutMs: 30_000,
@@ -130,9 +119,7 @@ export const PHPServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Intelephense",
 	extensions: KIND_EXTENSIONS["php"],
-	root: RootWithFallback(
-		createRootDetector(["composer.json", "composer.lock"]),
-	),
+	root: serverRoot("php"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "intelephense"),
 		args: ["--stdio"],
@@ -210,7 +197,7 @@ export const PowerShellServer: LSPServerInfo = {
 	extensions: KIND_EXTENSIONS["powershell"],
 	// Index at the workspace (script modules reference siblings); fall back to the
 	// file dir.
-	root: RootWithFallback(createRootDetector([".git"])),
+	root: serverRoot("powershell"),
 	spawn(root, options) {
 		// PSES is a module bundle launched via pwsh, not a binary on PATH. Resolve
 		// pwsh/powershell + the managed bundle, then launch the bootstrap over
@@ -233,7 +220,7 @@ export const LeanServer = createInteractiveServer({
 	id: "lean",
 	name: "Lean 4 Language Server",
 	extensions: KIND_EXTENSIONS.lean,
-	root: RootWithFallback(createRootDetector([...LEAN_ROOT_MARKERS])),
+	root: serverRoot("lean"),
 	language: "lean",
 	// Documented (#3750): `lake serve` analyses a file only when a Lake project
 	// roots it; a root-fallback empty answer is unconfirmed, not clean.
@@ -254,7 +241,7 @@ export const SwiftServer = createInteractiveServer({
 	extensions: KIND_EXTENSIONS["swift"],
 	// buildServer.json: the BSP config sourcekit-lsp reads for Xcode projects
 	// (xcode-build-server); without it as a root each file is checked alone (#4854).
-	root: createRootDetector(["Package.swift", "buildServer.json"]),
+	root: serverRoot("swift"),
 	language: "swift",
 	command: "sourcekit-lsp",
 });
@@ -265,7 +252,7 @@ export const DartServer = createInteractiveServer({
 	executesProjectCode: true,
 	name: "Dart Analysis Server",
 	extensions: KIND_EXTENSIONS["dart"],
-	root: RootWithFallback(createRootDetector(["pubspec.yaml"])),
+	root: serverRoot("dart"),
 	language: "dart",
 	command: "dart",
 	args: ["language-server", "--protocol=lsp"],
@@ -280,7 +267,7 @@ export const LuaServer: LSPServerInfo = createTreeBinaryServer({
 	id: "lua",
 	name: "Lua Language Server",
 	extensions: KIND_EXTENSIONS["lua"],
-	root: createRootDetector([".luarc.json", ".luarc.jsonc", ".luacheckrc"]),
+	root: serverRoot("lua"),
 	binaryName: "lua-language-server",
 	binRelPath: "bin/lua-language-server",
 });
@@ -294,14 +281,7 @@ export const CppServer: LSPServerInfo = createTreeBinaryServer({
 	idleEviction: "transparent",
 	name: "clangd",
 	extensions: KIND_EXTENSIONS["cxx"],
-	root: RootWithFallback(
-		createRootDetector([
-			"compile_commands.json",
-			".clangd",
-			"CMakeLists.txt",
-			"Makefile",
-		]),
-	),
+	root: serverRoot("cpp"),
 	binaryName: "clangd",
 	binRelPath: "bin/clangd",
 	args: ["--background-index"],
@@ -315,7 +295,7 @@ export const ZigServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "ZLS",
 	extensions: KIND_EXTENSIONS["zig"],
-	root: RootWithFallback(createRootDetector(["build.zig"])),
+	root: serverRoot("zig"),
 	launch: {
 		candidates: ["zls"],
 		args: [],
@@ -335,7 +315,7 @@ export const HaskellServer = createInteractiveServer({
 	name: "Haskell Language Server",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["haskell"],
-	root: createRootDetector(["stack.yaml", "cabal.project", "*.cabal"]),
+	root: serverRoot("haskell"),
 	language: "haskell",
 	command: "haskell-language-server-wrapper",
 	args: ["--lsp"],
@@ -350,7 +330,7 @@ export const ElixirServer = createInteractiveServer({
 	name: "ElixirLS",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["elixir"],
-	root: RootWithFallback(createRootDetector(["mix.exs"])),
+	root: serverRoot("elixir"),
 	language: "elixir",
 	command: "elixir-ls",
 });
@@ -364,7 +344,7 @@ export const ElixirExpertServer: LSPServerInfo = launchedServer({
 	executesProjectCode: true,
 	fallbackFor: "elixir",
 	extensions: KIND_EXTENSIONS["elixir"],
-	root: RootWithFallback(createRootDetector(["mix.exs"])),
+	root: serverRoot("expert"),
 	availabilityKey: "expert",
 	launch: {
 		candidates: ["expert"],
@@ -381,7 +361,7 @@ export const GleamServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Gleam LSP",
 	extensions: KIND_EXTENSIONS["gleam"],
-	root: RootWithFallback(createRootDetector(["gleam.toml"])),
+	root: serverRoot("gleam"),
 	// Prefer a PATH `gleam` (full toolchain); fall back to the managed
 	// GitHub-release binary. `gleam lsp` is the server entrypoint either way.
 	launch: {
@@ -399,7 +379,7 @@ export const TinymistServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Tinymist",
 	extensions: extensionsForLanguage("typst"),
-	root: RootWithFallback(createRootDetector(["typst.toml", ".git"])),
+	root: serverRoot("tinymist"),
 	availabilityKey: "tinymist",
 	launch: {
 		candidates: ["tinymist"],
@@ -418,7 +398,7 @@ export const MarksmanServer: LSPServerInfo = launchedServer({
 	// Index at the workspace root so cross-file checks (broken intra-repo links,
 	// missing/renamed anchors, heading refs) see the whole tree; fall back to the
 	// file's directory when there's no project marker.
-	root: RootWithFallback(createRootDetector([".marksman.toml", ".git"])),
+	root: serverRoot("marksman"),
 	// Prefer a PATH `marksman`; fall back to the managed GitHub-release binary.
 	// `marksman server` is the stdio LSP entrypoint either way.
 	launch: {
@@ -434,7 +414,7 @@ export const OCamlServer = createInteractiveServer({
 	executesProjectCode: true,
 	name: "ocamllsp",
 	extensions: KIND_EXTENSIONS["ocaml"],
-	root: createRootDetector(["dune-project", "opam"]),
+	root: serverRoot("ocaml"),
 	language: "ocaml",
 	command: "ocamllsp",
 });
@@ -447,7 +427,7 @@ export const ClojureServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Clojure LSP",
 	extensions: KIND_EXTENSIONS["clojure"],
-	root: createRootDetector(["deps.edn", "project.clj"]),
+	root: serverRoot("clojure"),
 	// Prefer a PATH `clojure-lsp`; fall back to the managed self-contained
 	// native (GraalVM) GitHub-release binary — no JVM needed either way.
 	launch: {
@@ -464,7 +444,7 @@ export const CueServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "CUE Language Server",
 	extensions: KIND_EXTENSIONS["cue"],
-	root: RootWithFallback(createRootDetector(["cue.mod", ".git"])),
+	root: serverRoot("cue"),
 	launch: {
 		candidates: ["cue"],
 		args: ["lsp", "serve"],
@@ -480,9 +460,7 @@ export const TerraformServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Terraform LSP",
 	extensions: KIND_EXTENSIONS["terraform"],
-	root: RootWithFallback(
-		createRootDetector([".terraform.lock.hcl", ".terraform"]),
-	),
+	root: serverRoot("terraform"),
 	launch: {
 		candidates: ["terraform-ls"],
 		args: ["serve"],
@@ -496,7 +474,7 @@ export const NixServer = createInteractiveServer({
 	executesProjectCode: true,
 	name: "nixd",
 	extensions: KIND_EXTENSIONS["nix"],
-	root: createRootDetector(["flake.nix"]),
+	root: serverRoot("nix"),
 	language: "nix",
 	command: "nixd",
 });
@@ -520,7 +498,7 @@ export const BashServer: LSPServerInfo = launchedServer({
 	pathFilter(filePath) {
 		return !isZshDialect(resolveShellFileDialect(filePath).dialect);
 	},
-	root: FileDirRoot,
+	root: serverRoot("bash"),
 	// #2194 bounded the installer's own verification at 20s; the dispatch
 	// touch's client-wait floor stayed at the shared 5s default, so a cold
 	// spawn could still race that budget and read as unavailable even after
@@ -570,7 +548,7 @@ export const ShuckServer: LSPServerInfo = createInteractiveServer({
 	id: "shuck",
 	name: "Shuck",
 	extensions: [".zsh"],
-	root: FileDirRoot,
+	root: serverRoot("shuck"),
 	language: "shell",
 	command: "shuck",
 	args: ["server"],
@@ -583,7 +561,7 @@ export const FishServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Fish Language Server",
 	extensions: KIND_EXTENSIONS["fish"],
-	root: RootWithFallback(createRootDetector([".git"])),
+	root: serverRoot("fish"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "fish-lsp"),
 		args: ["start", "--stdio"],
@@ -604,7 +582,7 @@ export const CMakeServer: LSPServerInfo = launchedServer({
 	// CMake's canonical project file has no .cmake suffix. The configured-server
 	// matcher supports exact basenames as well as extensions.
 	extensions: [...KIND_EXTENSIONS["cmake"], "CMakeLists.txt"],
-	root: RootWithFallback(createRootDetector(["CMakeLists.txt", ".git"])),
+	root: serverRoot("cmake"),
 	launch: {
 		candidates: ["cmake-language-server"],
 		args: [],
@@ -619,17 +597,7 @@ export const DockerServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Dockerfile Language Server",
 	extensions: [".dockerfile", "Dockerfile"],
-	root: RootWithFallback(
-		PriorityRoot([
-			[
-				"docker-compose.yml",
-				"docker-compose.yaml",
-				"compose.yml",
-				"compose.yaml",
-			],
-			[".git"],
-		]),
-	),
+	root: serverRoot("docker"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "docker-langserver"),
 		args: ["--stdio"],
@@ -666,17 +634,7 @@ export const DockerOfficialServer: LSPServerInfo = launchedServer({
 	name: "Docker Language Server (official)",
 	fallbackFor: "docker",
 	extensions: [".dockerfile", "Dockerfile"],
-	root: RootWithFallback(
-		PriorityRoot([
-			[
-				"docker-compose.yml",
-				"docker-compose.yaml",
-				"compose.yml",
-				"compose.yaml",
-			],
-			[".git"],
-		]),
-	),
+	root: serverRoot("docker-official"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "docker-language-server"),
 		args: ["start", "--stdio"],
@@ -690,12 +648,7 @@ export const YamlServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "YAML Language Server",
 	extensions: KIND_EXTENSIONS["yaml"],
-	root: RootWithFallback(
-		PriorityRoot([
-			[".yamllint", "yamllint.yml", "yamllint.yaml", "pyproject.toml"],
-			[".git"],
-		]),
-	),
+	root: serverRoot("yaml"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "yaml-language-server"),
 		args: ["--stdio"],
@@ -713,12 +666,7 @@ export const JsonServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "VSCode JSON Language Server",
 	extensions: KIND_EXTENSIONS["json"],
-	root: RootWithFallback(
-		WorkspacePriorityRoot([
-			["package.json", "tsconfig.json", "jsconfig.json"],
-			[".git"],
-		]),
-	),
+	root: serverRoot("json"),
 	// See BashServer above: the installer's 20s verification bound (#2194)
 	// does not, on its own, raise the dispatch touch's cold-spawn wait floor.
 	// Mirror it here so a cold spawn cannot lose that race either (#2169).
@@ -743,11 +691,7 @@ export const HtmlServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "VSCode HTML Language Server",
 	extensions: KIND_EXTENSIONS["html"],
-	root: RootWithFallback(
-		IgnoreHomeRoot(
-			PriorityRoot([["package.json", "index.html", "vite.config.ts"]]),
-		),
-	),
+	root: serverRoot("html"),
 	launch: {
 		candidates: (root) =>
 			nodeBinCandidates(root, "vscode-html-language-server"),
@@ -763,9 +707,7 @@ export const TomlServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Taplo",
 	extensions: KIND_EXTENSIONS["toml"],
-	root: RootWithFallback(
-		PriorityRoot([["pyproject.toml", "Cargo.toml", "taplo.toml"], [".git"]]),
-	),
+	root: serverRoot("toml"),
 	launch: {
 		// #5410 CR4: never the project's `node_modules/.bin/taplo`. That is npm
 		// `@taplo/cli`, a build without the LSP (`taplo lsp` exits 1): the taplo
@@ -783,9 +725,7 @@ export const PrismaServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "Prisma Language Server",
 	extensions: KIND_EXTENSIONS["prisma"],
-	root: RootWithFallback(
-		createRootDetector(["prisma/schema.prisma", "schema.prisma"]),
-	),
+	root: serverRoot("prisma"),
 	// Matches the installer's 40s verification bound above (#2169): the
 	// dispatch touch's cold-spawn wait floor defaults to 5s and would
 	// otherwise time the client out well before the binary answers.
@@ -815,18 +755,7 @@ export const VueServer: LSPServerInfo = {
 	role: "language",
 	name: "Vue Language Server",
 	extensions: [".vue"],
-	root: RootWithFallback(
-		IgnoreHomeRoot(
-			createRootDetector([
-				"package.json",
-				"package-lock.json",
-				"bun.lockb",
-				"bun.lock",
-				"pnpm-lock.yaml",
-				"yarn.lock",
-			]),
-		),
-	),
+	root: serverRoot("vue"),
 	// Vue's launcher loads the full language-service bundle before answering,
 	// matching the installer's 30s verification bound (#2176). The dispatch
 	// touch's cold-spawn wait floor defaults to 5s and needs the same raise so
@@ -885,18 +814,7 @@ export const SvelteServer: LSPServerInfo = {
 	role: "language",
 	name: "Svelte Language Server",
 	extensions: [".svelte"],
-	root: RootWithFallback(
-		IgnoreHomeRoot(
-			createRootDetector([
-				"package.json",
-				"package-lock.json",
-				"bun.lockb",
-				"bun.lock",
-				"pnpm-lock.yaml",
-				"yarn.lock",
-			]),
-		),
-	),
+	root: serverRoot("svelte"),
 	// Matches the installer's 20s verification bound above (#2169): the
 	// dispatch touch's cold-spawn wait floor defaults to 5s and would
 	// otherwise time the client out well before the binary answers.
@@ -943,18 +861,7 @@ export const CssServer: LSPServerInfo = launchedServer({
 	role: "language",
 	name: "CSS Language Server",
 	extensions: KIND_EXTENSIONS["css"],
-	root: RootWithFallback(
-		IgnoreHomeRoot(
-			PriorityRoot([
-				[
-					"package.json",
-					"postcss.config.js",
-					"tailwind.config.js",
-					"vite.config.ts",
-				],
-			]),
-		),
-	),
+	root: serverRoot("css"),
 	launch: {
 		candidates: (root) => nodeBinCandidates(root, "vscode-css-language-server"),
 		args: ["--stdio"],

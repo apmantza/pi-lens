@@ -20,11 +20,11 @@ import {
 } from "../server-launch.js";
 import {
 	NearestRoot,
-	PYTHON_CHECKER_CONFIG_FILES,
 	PYTHON_CHECKER_PYPROJECT_TABLE,
-	RootWithFallback,
+	serverRoot,
 	type RootFunction,
 } from "../server-roots.js";
+import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import path from "node:path";
 
@@ -53,16 +53,6 @@ export function pyrightInitialization(
 		},
 	};
 }
-
-const PYTHON_GENERIC_ROOT_MARKERS = [
-	".git",
-	"pyproject.toml",
-	"setup.py",
-	"setup.cfg",
-	"requirements.txt",
-	"Pipfile",
-	"poetry.lock",
-];
 
 /** Does `dir/pyproject.toml` carry a table one of the Python checkers reads? */
 async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
@@ -95,21 +85,23 @@ async function pyprojectDeclaresChecker(dir: string): Promise<boolean> {
  * unknown or refused no directory counts as holding a venv, so the config's
  * directory is the root.
  */
-const PythonProjectRoot: RootFunction = RootWithFallback(
-	NearestRoot(
-		[...PYTHON_CHECKER_CONFIG_FILES, ...PYTHON_GENERIC_ROOT_MARKERS],
-		undefined,
-		undefined,
-		{
-			outranks: async (dir, marker) =>
-				(PYTHON_CHECKER_CONFIG_FILES as readonly string[]).includes(marker) ||
-				// `pyproject.toml` is a generic marker, and a checker's config only
-				// when it carries one of the tables.
-				(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))),
-			keepsOwnRoot: hasProjectVenv,
-		},
-	),
-);
+function pythonCheckerRoot(markers: RootMarkerGroups): RootFunction {
+	// The row's first group is the checkers' own config files, the second the
+	// generic project markers (`lsp:python` in clients/tool-cwd.ts).
+	const [checkerConfigs = [], generic = []] = markers;
+	return NearestRoot([...checkerConfigs, ...generic], undefined, undefined, {
+		outranks: async (dir, marker) =>
+			checkerConfigs.includes(marker) ||
+			// `pyproject.toml` is a generic marker, and a checker's config only
+			// when it carries one of the tables.
+			(marker === "pyproject.toml" && (await pyprojectDeclaresChecker(dir))),
+		keepsOwnRoot: hasProjectVenv,
+	});
+}
+
+// One instance for both rows (`lsp:python-jedi` is the same rule), so the
+// Jedi fallback reads the memo the primary server filled.
+const PythonProjectRoot = serverRoot("python", pythonCheckerRoot);
 
 export const PythonServer: LSPServerInfo = {
 	orphanProcess: {
