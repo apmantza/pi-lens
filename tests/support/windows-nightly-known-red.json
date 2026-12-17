@@ -346,6 +346,16 @@
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
+			"file": "tests/index-1892-scanner-freshness-witness.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50037200930) and failed once in the full-suite run 50021718199: the golden's degradation ledger section gained one `resource-sampler-tick-overlapped` record, which the resource sampler writes when a tick outlasts its interval on a loaded runner; the witness pins the whole ledger, so a real record on a slow host is a diff",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5950-grid-marks.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50037214170) and failed one cell (X3) in the full-suite run 50021718199: the footer reads clear before the raised blocker reaches it, the same load-only read as tests/index-5950-grid-record-sessions.test.ts; real pi session, no budget raised",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/instance-registry.test.ts",
 			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
 			"intermittent": true
