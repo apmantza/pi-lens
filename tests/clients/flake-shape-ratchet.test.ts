@@ -798,11 +798,12 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 	},
 	// #6014 r2 (review r1 F1, F7): the probe's own settle sleeps and its poll for
 	// the pull outcome run on the real clock against a fixture server whose
-	// loading window is wall-clock.
+	// loading window is wall-clock. #6230 slice 2: the #6230 touch helper
+	// sleeps until its first send lands inside a fixture receipt's quiet window.
 	"raw-timer-wait:clients/lsp/server-status-readiness-5487.test.ts": {
 		detector: "raw-timer-wait",
 		reason:
-			"the clean-signal probe's settle sleeps and its poll for a pull that lands after the touch run on the real clock against a fixture server whose loading window is wall-clock; the assertion is on the mode the probe wrote, never on elapsed time, and a fake clock cannot advance a child process's loading phase",
+			"the clean-signal probe's settle sleeps and its poll for a pull that lands after the touch run on the real clock against a fixture server whose loading window is wall-clock; the #6230 touch helper sleeps so its first send leaves inside the fixture's last open receipt's real 150 ms quiet window (tinymist's third didOpen publish); the assertions are on the mode and the stored answer, never on elapsed time, and a fake clock cannot advance a child process's replies",
 	},
 	// 2026-09-08 (#2765 round 3): the hook remainder is the subject; fake timers
 	// drive the delayed pre-snapshot work and the bounded lookup.
