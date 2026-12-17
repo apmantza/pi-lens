@@ -1190,13 +1190,6 @@ export type DegradationKind =
 	 * fingerprints were kept so no consumer is told the file went away.
 	 */
 	| "lsp-declaration-walk-unreadable"
-	/**
-	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
-	 * no sent-content snapshot for the answered version (or a related/hover
-	 * document), so the result keeps the raw server offsets instead of
-	 * converting. Subject is the file. Once per file.
-	 */
-	| "lsp-position-content-missing"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
@@ -1415,6 +1408,13 @@ export type DegradationKind =
 	| "lsp-open-document-cap"
 	/** `lsp-open-document-cap-close-failed`: #5737: a cap eviction's `didClose` failed, leaving the document open. */
 	| "lsp-open-document-cap-close-failed"
+	/**
+	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
+	 * no sent-content snapshot for the answered version (or a related/hover
+	 * document), so the result keeps the raw server offsets instead of
+	 * converting. Subject is the file. Once per file.
+	 */
+	| "lsp-position-content-missing"
 	/**
 	 * `lsp-probe-finding-policy`: #3071: `tools/lsp-diagnostics.ts`'s probe-disposition filter threw while
 	 * applying policy to a batch of findings; the batch is returned unfiltered
