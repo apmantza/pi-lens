@@ -2384,6 +2384,10 @@ describe("pre-push ast-grep self-scan (#3886)", () => {
 		// own relative imports resolve in the real tree. Only clients/clean.ts is
 		// tracked, so tracked-file enumeration stays legible.
 		fs.symlinkSync(
+			path.join(repoRoot, "clients/env-utils.js"),
+			path.join(root, "clients/env-utils.js"),
+		);
+		fs.symlinkSync(
 			path.join(repoRoot, "clients/safe-spawn.js"),
 			path.join(root, "clients/safe-spawn.js"),
 		);
