@@ -433,7 +433,10 @@ file-scoped worklist and receives no project-wide scanner output.
 
 40. **Tool root drift:** all runner, formatter, and LSP child spawns use
     `resolveToolCwd`; mutation of the seam, log, or fallback must turn a test red.
-    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep.
+    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep. The
+    root each spawn reads is one row of `ROOT_RULES` (`clients/tool-cwd.ts`,
+    #6086); a climb or a marker list outside it is refused by the
+    `project-root` row of `tests/support/kernel-registry.ts`.
 
 42. **Language-specific rule:** use `LANGUAGES` and registry facts; add a
     non-TypeScript row whenever the rule is language-neutral. Enforced by
