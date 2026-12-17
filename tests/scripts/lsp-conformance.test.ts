@@ -57,7 +57,11 @@
  *     pinned under the lane TMPDIR), byte for byte except lua's one
  *     scratch-directory glob, rewritten to `/workspace`. Versions are the
  *     ones the server reported or its installed package's; ast-grep and
- *     fallow report none.
+ *     fallow report none. `kotlin-ci-50003647855.jsonl` (Kotlin Language
+ *     Server 1.3.13, no Java on the host) and
+ *     `terraform-ci-50003647855.jsonl` (terraform-ls 0.39.1) are the logs
+ *     of the slice's tool-smoke dispatch, run 50003647855 (c8f0a29c46),
+ *     byte for byte.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -2859,6 +2863,28 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				after: 0,
 			});
 			expect(row.verdict?.agreement).toBe("not-exercised");
+		});
+
+		it("reads kotlin, skipUnopenedCreatedWatch's carrier, as silencing an open after a Created event, with no watcher registered (run 50003647855)", () => {
+			const row = serverRow(wire("kotlin-ci-50003647855")).WATCHED_FILES_NOTICE;
+			expect(row).toMatchObject({
+				cell: "no",
+				raw: { registered: false, createdOpen: "silent", before: 0, after: 0 },
+				verdict: { declared: { value: false }, agreement: "not-declared" },
+			});
+			// The control: kotlin answered the probed document's open in the span.
+			expect(row.raw?.controlMs).toBeGreaterThan(0);
+		});
+
+		it("reads terraform-ls, which registered a watcher, as silencing an open after a Created event (run 50003647855)", () => {
+			const rows = wire("terraform-ci-50003647855");
+			// The step ran, and the server answered the probed open in 11 ms.
+			expect(rows.some(event(1)) && rows.some(event(2))).toBe(true);
+			expect(serverRow(rows).WATCHED_FILES_NOTICE).toMatchObject({
+				cell: "no",
+				raw: { registered: true, createdOpen: "silent", controlMs: 11 },
+				verdict: { agreement: "contradicts" },
+			});
 		});
 
 		it("reads a server that got no watched step as n/a, and records that it registered no watcher", () => {
