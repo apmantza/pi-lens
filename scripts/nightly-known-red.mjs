@@ -20,17 +20,21 @@
  * count is what a hang moves). The report says which. Exit 2: usage error, an
  * unreadable results dir, or a refused baseline.
  */
-import { spawnSync } from "node:child_process";
 import {
 	existsSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execVitest, runPlan } from "./ci-shuffle-changed-tests.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import {
+	aloneReportProvesPass,
 	applyAloneReruns,
 	baselinePath,
 	compareToBaseline,
@@ -118,26 +122,82 @@ function readShards(dir, populationName) {
 		});
 }
 
-/** Run one test file alone, through the same vitest CLI the shards use (#6305). */
-function runFileAlone(file) {
-	const run = spawnSync(
-		process.execPath,
-		["node_modules/vitest/vitest.mjs", "run", file, "--configLoader", "runner"],
-		{
-			cwd: process.cwd(),
-			encoding: "utf8",
-			maxBuffer: 64 * 1024 * 1024,
-			env: process.env,
-		},
-	);
-	return { passed: run.status === 0 && !run.error, exitCode: run.status };
+/** Per-rerun bound and total rerun budget stay well below the job's 45 min. */
+const RERUN_TIMEOUT_MS = 3 * 60_000;
+const RERUN_BUDGET_MS = 25 * 60_000;
+
+/**
+ * Run the new-failure files once each through the one Vitest process boundary
+ * (`execVitest` via `runPlan`), each with a JSON report and a bounded timeout
+ * (#6305, #6307 F2/F4/CR1). A timed-out, killed, unparseable or zero-executed
+ * run stays new; the plan's total budget stops starting more runs while the
+ * report still publishes from the original findings.
+ */
+function runAloneFiles(files, { platform, log }) {
+	if (files.length === 0) return [];
+	const entries = files.map((file) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lens-nightly-alone-"));
+		const reportPath = join(dir, "vitest-results.json");
+		return {
+			dir,
+			run: {
+				label: `alone ${file}`,
+				files: [file],
+				flags: [
+					"--configLoader",
+					"runner",
+					"--reporter=json",
+					`--outputFile=${reportPath}`,
+				],
+			},
+		};
+	});
+	const byFile = new Map(files.map((file, i) => [file, entries[i]]));
+	try {
+		const { results, notRun } = runPlan(
+			entries.map((entry) => entry.run),
+			{
+				cwd: process.cwd(),
+				budgetMs: RERUN_BUDGET_MS,
+				startTimeoutMs: RERUN_TIMEOUT_MS,
+				exec: execVitest,
+				log: () => {},
+			},
+		);
+		const passed = [];
+		for (const result of results) {
+			const file = result.run.files[0];
+			const entry = byFile.get(file);
+			if (result.verdict === "timeout") {
+				log(`[nightly-known-red] rerun ${file} alone timed out`);
+				continue;
+			}
+			if (result.verdict !== "ok") {
+				log(`[nightly-known-red] rerun ${file} alone: ${result.verdict}`);
+				continue;
+			}
+			const report = readJsonOrNull(join(entry.dir, "vitest-results.json"));
+			if (aloneReportProvesPass(report, file, { platform })) {
+				passed.push(file);
+				log(`[nightly-known-red] rerun ${file} alone: passed`);
+			} else {
+				log(
+					`[nightly-known-red] rerun ${file} alone: no passing test evidence`,
+				);
+			}
+		}
+		for (const run of notRun)
+			log(
+				`[nightly-known-red] rerun ${run.files[0]} alone: not run (rerun budget spent)`,
+			);
+		return passed;
+	} finally {
+		for (const entry of entries)
+			rmSync(entry.dir, { recursive: true, force: true });
+	}
 }
 
-export function main(
-	argv = process.argv.slice(2),
-	io = console,
-	{ runAlone = runFileAlone } = {},
-) {
+export function main(argv = process.argv.slice(2), io = console, deps = {}) {
 	let args;
 	let baselineFile;
 	try {
@@ -185,15 +245,35 @@ export function main(
 			maxTimedOut,
 		});
 		if (rerunCap !== undefined && verdict.status !== "refused") {
-			const { files } = rerunFilesFor(verdict.newFailures, rerunCap);
-			const passed = [];
-			for (const [index, file] of files.entries()) {
-				io.log(
-					`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
-				);
-				if (runAlone(file)?.passed === true) passed.push(file);
+			const { files } = rerunFilesFor(verdict.newFailures, rerunCap, {
+				platform: args.platform,
+			});
+			let passed = [];
+			if (deps.runAlone) {
+				for (const [index, file] of files.entries()) {
+					io.log(
+						`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
+					);
+					const outcome = deps.runAlone(file);
+					if (outcome?.timedOut === true)
+						io.log(`[nightly-known-red] rerun ${file} alone timed out`);
+					if (outcome?.passed === true) passed.push(file);
+				}
+			} else {
+				for (const [index, file] of files.entries())
+					io.log(
+						`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
+					);
+				passed = runAloneFiles(files, {
+					platform: args.platform,
+					log: (line) => io.log(line),
+				});
 			}
-			verdict = applyAloneReruns(verdict, { cap: rerunCap, passed });
+			verdict = applyAloneReruns(verdict, {
+				cap: rerunCap,
+				passed,
+				platform: args.platform,
+			});
 		}
 		const text = renderReport(verdict, { runUrl: args["run-url"] });
 		if (args.report) writeFileSync(args.report, text);

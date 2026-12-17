@@ -501,22 +501,21 @@ export function compareToBaseline({
 /**
  * The unique new-failure files to rerun alone, deterministic by name, cut to
  * `cap`: only a valid repo-relative test path can be rerun, and everything
- * past the cap is returned in `cut` so its failures stay new (#6305).
+ * past the cap is returned in `cut` so its failures stay new (#6305). On
+ * Windows a case-only spelling is one physical file (#6307 F3): keys fold
+ * case-insensitively, keeping the first display spelling.
  */
-export function rerunFilesFor(newFailures, cap) {
+export function rerunFilesFor(newFailures, cap, { platform } = {}) {
 	if (!Number.isInteger(cap) || cap < 0)
 		throw new Error("rerun cap must be a non-negative integer");
-	const files = [
-		...new Set(
-			newFailures
-				.map((failure) =>
-					typeof failure?.file === "string" && validFile(failure.file)
-						? failure.file
-						: null,
-				)
-				.filter((file) => file !== null),
-		),
-	].sort();
+	const keyOf = (file) => (platform === "windows" ? file.toLowerCase() : file);
+	const byKey = new Map();
+	for (const failure of newFailures) {
+		if (typeof failure?.file !== "string" || !validFile(failure.file)) continue;
+		const key = keyOf(failure.file);
+		if (!byKey.has(key)) byKey.set(key, failure.file);
+	}
+	const files = [...byKey.values()].sort();
 	return { files: files.slice(0, cap), cut: files.slice(cap) };
 }
 
@@ -527,17 +526,22 @@ export function rerunFilesFor(newFailures, cap) {
  * `newFailures`. Only an exact `true` pass moves a file; everything else fails
  * closed and stays new.
  */
-export function applyAloneReruns(verdict, { cap, passed = [] }) {
-	const passedSet = new Set(Array.isArray(passed) ? passed : []);
-	const { files, cut } = rerunFilesFor(verdict.newFailures, cap);
-	const attempted = new Set(files);
+export function applyAloneReruns(verdict, { cap, passed = [], platform } = {}) {
+	const keyOf = (file) => (platform === "windows" ? file.toLowerCase() : file);
+	const passedSet = new Set(
+		(Array.isArray(passed) ? passed : [])
+			.filter((file) => typeof file === "string")
+			.map(keyOf),
+	);
+	const { files, cut } = rerunFilesFor(verdict.newFailures, cap, { platform });
+	const attempted = new Set(files.map(keyOf));
 	const loadOnly = [];
 	const newFailures = [];
 	for (const failure of verdict.newFailures) {
 		if (
 			typeof failure.file === "string" &&
-			attempted.has(failure.file) &&
-			passedSet.has(failure.file)
+			attempted.has(keyOf(failure.file)) &&
+			passedSet.has(keyOf(failure.file))
 		)
 			loadOnly.push(failure);
 		else newFailures.push(failure);
@@ -549,8 +553,8 @@ export function applyAloneReruns(verdict, { cap, passed = [] }) {
 		rerun: {
 			cap,
 			attempted: files,
-			passed: files.filter((file) => passedSet.has(file)),
-			failed: files.filter((file) => !passedSet.has(file)),
+			passed: files.filter((file) => passedSet.has(keyOf(file))),
+			failed: files.filter((file) => !passedSet.has(keyOf(file))),
 			cut,
 		},
 	};
@@ -563,6 +567,37 @@ export function applyAloneReruns(verdict, { cap, passed = [] }) {
 	)
 		next.status = "clean";
 	return next;
+}
+
+/**
+ * Does one alone Vitest report prove the reran file ran at least one passing
+ * test and no failure (#6307 F1/CR3)? Exit 0 alone is not enough: an
+ * all-skipped, todo-only or zero-executed run exits 0. The intended file must
+ * also appear in the report, case-insensitively on Windows (#6307 F3).
+ */
+export function aloneReportProvesPass(report, file, { platform } = {}) {
+	if (!report || typeof report !== "object" || Array.isArray(report))
+		return false;
+	if (report.success !== true) return false;
+	if (report.numFailedTests !== 0 || report.numFailedTestSuites !== 0)
+		return false;
+	if (!Number.isInteger(report.numPassedTests) || report.numPassedTests < 1)
+		return false;
+	if (!Array.isArray(report.testResults)) return false;
+	const same = (name) =>
+		platform === "windows"
+			? name.toLowerCase() === file.toLowerCase()
+			: name === file;
+	return report.testResults.some(
+		(result) =>
+			result &&
+			typeof result.name === "string" &&
+			same(normalizeTestFile(result.name)) &&
+			Array.isArray(result.assertionResults) &&
+			result.assertionResults.some(
+				(assertion) => assertion?.status === "passed",
+			),
+	);
 }
 
 /** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). Only a complete night asks. */

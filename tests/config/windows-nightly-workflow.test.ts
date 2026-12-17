@@ -351,6 +351,19 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 	// anything but a successful comparison (`else`, or `!= failure`) closes it
 	// on a cancelled or skipped night. Close is reachable from one branch only,
 	// under `= success`.
+	it("records the run id in the tracker body and closes only a tracker from an older run", () => {
+		const jobDef = job("windows-nightly-notify");
+		const step = jobDef.steps?.find((s) =>
+			String(s.run).includes("upsert-tracking-issue"),
+		);
+		expect(step?.env?.RUN_ID).toBe("${{ github.run_id }}");
+		const script = commands(String(step?.run ?? ""));
+		expect(script.match(/--run-id "\$RUN_ID"/g)).toHaveLength(2);
+		expect(script).toMatch(
+			/^if \[ "\$COMPARE_RESULT" = failure \]; then\n[\s\S]*--run-id "\$RUN_ID"/m,
+		);
+	});
+
 	it("closes the tracking issue only when the comparison succeeded", () => {
 		const script = commands(
 			String(

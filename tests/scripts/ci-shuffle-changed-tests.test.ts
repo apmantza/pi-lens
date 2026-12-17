@@ -188,6 +188,29 @@ describe("runPlan", () => {
 		]);
 	});
 
+	// #6307: a caller (the nightly alone rerun) needs each start bounded below
+	// the total budget so one hang cannot spend every file's time.
+	it("caps each start by startTimeoutMs while the total budget still bounds the plan", () => {
+		let clock = 0;
+		const timeouts: number[] = [];
+		const exec: ExecVitest = (_run, { timeoutMs }) => {
+			timeouts.push(timeoutMs);
+			clock += 100;
+			return OK;
+		};
+		const { results, notRun } = runPlan(planRuns(["tests/a.test.ts"]), {
+			cwd: ".",
+			budgetMs: 250,
+			startTimeoutMs: 80,
+			exec,
+			now: () => clock,
+			log: quiet,
+		});
+		expect(timeouts).toEqual([80, 80, 50]);
+		expect(results).toHaveLength(3);
+		expect(notRun).toEqual([]);
+	});
+
 	// Recurrence: vitest answering "No test files found" for a path no project
 	// collects reading as an order-dependent file.
 	it("does not read an uncollected path as a red", () => {

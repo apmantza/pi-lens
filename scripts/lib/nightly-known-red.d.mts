@@ -88,11 +88,17 @@ export declare function compareToBaseline(input: {
 export declare function rerunFilesFor(
 	newFailures: NightlyFailure[],
 	cap: number,
+	options?: { platform?: string },
 ): { files: string[]; cut: string[] };
 export declare function applyAloneReruns(
 	verdict: NightlyVerdict,
-	options: { cap: number; passed?: string[] },
+	options: { cap: number; passed?: string[]; platform?: string },
 ): NightlyVerdict;
+export declare function aloneReportProvesPass(
+	report: unknown,
+	file: string,
+	options?: { platform?: string },
+): boolean;
 export declare function renderReport(
 	verdict: NightlyVerdict,
 	options?: { runUrl?: string; limit?: number },

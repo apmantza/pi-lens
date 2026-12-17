@@ -263,6 +263,7 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           COMPARE_RESULT: ${{ needs.windows-compare.result }}
+          RUN_ID: ${{ github.run_id }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
@@ -275,7 +276,7 @@ jobs:
               printf 'The weekly Windows full-suite comparison failed before it wrote a report: %s\n' "$RUN_URL" > "$body"
             fi
             gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
-            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
+            node scripts/upsert-tracking-issue.mjs --run-id "$RUN_ID" --title "$TITLE" --label nightly-drift --body-file "$body"
           elif [ "$COMPARE_RESULT" = success ]; then
-            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+            node scripts/upsert-tracking-issue.mjs --run-id "$RUN_ID" --title "$TITLE" --label nightly-drift --clean --close-when-clean
           fi

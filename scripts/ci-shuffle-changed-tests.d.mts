@@ -44,6 +44,7 @@ export declare function runPlan(
 	options: {
 		cwd: string;
 		budgetMs?: number;
+		startTimeoutMs?: number;
 		exec?: ExecVitest;
 		now?: () => number;
 		log?: (line: string) => void;

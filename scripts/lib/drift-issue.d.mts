@@ -30,6 +30,7 @@ export function upsertTrackingIssue(options: {
 	comment?: string;
 	closeComment?: string;
 	unchangedMarker?: string;
+	runId?: string;
 	gh: (args: string[]) => string;
 }): {
 	action: "created" | "updated" | "unchanged" | "closed" | "no-action";

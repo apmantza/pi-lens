@@ -182,6 +182,7 @@ export function runPlan(plan, options) {
 	const {
 		cwd,
 		budgetMs = BUDGET_MS,
+		startTimeoutMs,
 		exec = execVitest,
 		now = () => performance.now(),
 		log = console.log,
@@ -197,7 +198,11 @@ export function runPlan(plan, options) {
 			continue;
 		}
 		const runStarted = now();
-		const outcome = exec(run, { cwd, timeoutMs: Math.ceil(remaining) });
+		const timeoutMs = Math.min(
+			Math.ceil(remaining),
+			startTimeoutMs ?? Number.POSITIVE_INFINITY,
+		);
+		const outcome = exec(run, { cwd, timeoutMs });
 		const ms = now() - runStarted;
 		let verdict;
 		if (outcome.timedOut) verdict = "timeout";
