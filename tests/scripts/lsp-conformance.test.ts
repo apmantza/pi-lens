@@ -33,7 +33,9 @@
  *     `typos-lsp-0.1.59.jsonl` and `docker-language-server-0.20.1.jsonl`: the
  *     CI artifact of tool-smoke run 49848293687, byte for byte (#6279 F14),
  *     and so is `rust-analyzer-0.3.3154-standalone.jsonl`; `expert-0.2.6.jsonl`
- *     is the artifact of run 49894678963 (the #6279 sequence, re-send v5).
+ *     is the artifact of run 49894678963 (the #6279 sequence, re-send v5),
+ *     and so is `php-ci-49894678963.jsonl`; `dockerfile-ci-49848293687.jsonl`
+ *     is the `docker` log of run 49848293687, byte for byte.
  *   - `*-6279s2.jsonl`: #6279 slice 2 runs of the driver on 2026-12-17
  *     against the servers on the maintainer host (save, burst, save-order
  *     and confirm steps; homes pinned under the lane TMPDIR), byte for byte
@@ -63,6 +65,7 @@ import {
 	type Cell,
 	carryNights,
 	classifyApplyEditAnswer,
+	classifyFirstPublish,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
@@ -842,6 +845,33 @@ describe("the artifact's wire log (#6247)", () => {
 		const kept = artifactRows(padded, opened(rows));
 		expect(kept.omitted).toBeGreaterThan(0);
 		expect(cells(kept.rows, 3)).toEqual(cells(padded, 3));
+	});
+
+	it("keeps the initialize reply and the documentSymbol reply past the bound (#6279 slice 2)", () => {
+		// clangd's slice-2 log: the burst's documentSymbol reply (id 1) decides
+		// the fence's reply order, and the initialize reply (id 0) every gated
+		// verdict. rust-analyzer's real progress rows push both past the bound.
+		const rows = wire("clangd-22.1.0-6279s2");
+		const progress = wire("rust-analyzer-1.100.0").filter(
+			(r) => r.method === "$/progress",
+		);
+		const padded = [
+			rows[0],
+			...progress,
+			...progress,
+			...progress,
+			...rows.slice(1),
+		];
+		const uri = opened(rows);
+		const kept = artifactRows(padded, uri);
+		expect(kept.omitted).toBeGreaterThan(0);
+		const row = (log: WireRow[]) =>
+			serverRuleRows(rules, { rows: log, uri, ...withCleanSequence() });
+		expect(row(kept.rows)).toEqual(row(padded));
+		expect(row(kept.rows).STALE_AFTER_BURST.raw).toMatchObject({
+			fence: { replyOrder: "publish-first" },
+		});
+		expect(row(kept.rows).INITIALIZE_RAW.cell).toBe("yes");
 	});
 });
 
@@ -1901,6 +1931,45 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		});
 	});
 
+	it("never compares a non-empty first with the seed-again count: the edit's comment is a finding on docker", () => {
+		// Recurrence: the first draft read docker as departing. Its seed
+		// answer is [5,5]; the seed plus a comment answers [5,5],[7,0], the
+		// comment line itself flagged (tool-smoke run 49848293687, v4).
+		const rows = wire("dockerfile-ci-49848293687");
+		const row = classifyFirstPublish(rows, {
+			uri: opened(rows),
+			resendVersion: 5,
+		});
+		expect(row).toMatchObject({
+			cell: "yes",
+			raw: { first: 1, seedAgain: 2, firstIsAnswer: true },
+		});
+	});
+
+	it("reads php's empty first publish, followed 500 ms later by its findings, as provisional", () => {
+		// tool-smoke run 49894678963: [] at t244, then [5,22],[3,15] at t747,
+		// both before the first change.
+		const rows = wire("php-ci-49894678963");
+		expect(
+			classifyFirstPublish(rows, { uri: opened(rows), resendVersion: 5 }),
+		).toMatchObject({
+			cell: "no",
+			raw: { answers: 2, first: 0, settled: 2, firstIsAnswer: false },
+		});
+	});
+
+	it("counts only the answers before the next change: FSAC's v0 stamp after the change is PUBLISH_VERSION's", () => {
+		// #6222 E: four [247,10] answers to didOpen v0, then an empty set
+		// stamped v0 in the millisecond after didChange v1.
+		const rows = wire("fsautocomplete-0.87.0-E");
+		expect(
+			classifyFirstPublish(rows, { uri: opened(rows), resendVersion: 5 }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { answers: 4, first: 1, settled: 1, firstIsAnswer: true },
+		});
+	});
+
 	it("reads lua's v7 answer carrying the seed's finding as stale, and a server that stamps none by its own window", () => {
 		expect(row("lua", "STALE_AFTER_BURST")).toMatchObject({
 			cell: "no",
@@ -2000,7 +2069,13 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 	it("judges marksman's latest answer against its own quiet window, and no server without one", () => {
 		const latency = servers.marksman.rows.REPUBLISH_ON_CHANGE.raw
 			?.answerLatencyMs as number;
-		expect(latency).toBeLessThanOrEqual(1300);
+		// The wire: v2 sent t6656, answered t6868; v3 silent; v4 sent t18667,
+		// answered t18875. The latest answer is v2's, 212 ms.
+		expect(latency).toBe(212);
+		// opengrep answers no change before a save: nothing to time.
+		expect(
+			servers.opengrep.rows.REPUBLISH_ON_CHANGE.raw?.answerLatencyMs,
+		).toBeNull();
 		const quiet = lists("silentQuietWindowMs", "REPUBLISH_ON_CHANGE");
 		expect(quiet.conforms).toEqual(["marksman"]);
 		// With a window under the measured latency the same row departs.

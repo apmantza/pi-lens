@@ -645,13 +645,17 @@ const seedAgainVersion = (resendVersion) =>
  * didOpen v1 (`answersTo`) and the settled answer to the last text, the seed
  * plus a comment (`seedAgain`), whose count is the seed's.
  *
+ * Only the answers before the next change count: a publish stamped v1 after
+ * a change is a lagging stamp, PUBLISH_VERSION's question (the #6222 E log).
+ *
  * `no`: a later answer to v1 carries another set (the first was partial or
- * provisional), or the first's count is not the seed-again count (an
- * indexing server's empty first publish, #3310). `yes`: neither, with the
- * seed-again answer to compare against or a non-empty first.
+ * provisional), or the first is empty and the seed-again answer is not (an
+ * indexing server's empty first publish, #3310). `yes`: neither, with a
+ * non-empty first or an empty seed-again answer to compare against.
  * `inconclusive`: no answer to v1, or an empty first with nothing to judge it
- * by. A comment that a server flags would change the seed-again count; no
- * fixture's comment does on the servers measured here.
+ * by. A non-empty first is never compared with the seed-again count: the
+ * comment the edit adds is itself a finding on some servers (docker's
+ * `[7,0]` in tool-smoke run 49848293687).
  */
 export function classifyFirstPublish(
 	rows,
@@ -662,7 +666,15 @@ export function classifyFirstPublish(
 	if (missing) return missing;
 	const open = windows.find((w) => w.method === "textDocument/didOpen");
 	const publishes = windows.flatMap((w) => w.publishes);
-	const answers = open ? answersTo(open, publishes) : [];
+	// A save saves v1 itself (the #6222 logs send one with didOpen).
+	const next = windows.find(
+		(w) => open && w.index > open.index && w.method !== DID_SAVE,
+	);
+	const answers = open
+		? answersTo(open, publishes).filter(
+				(p) => next === undefined || p.index < next.index,
+			)
+		: [];
 	if (answers.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no answer to didOpen" } };
 	const first = answers[0];
@@ -679,10 +691,10 @@ export function classifyFirstPublish(
 	};
 	const firstIsAnswer = answers.some((p) => setKey(p) !== setKey(first))
 		? false
-		: again
-			? again.count === first.count
-			: first.count > 0
-				? true
+		: first.count > 0
+			? true
+			: again
+				? again.count === 0
 				: null;
 	return {
 		cell:

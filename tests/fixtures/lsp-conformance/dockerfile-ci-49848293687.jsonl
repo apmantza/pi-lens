@@ -1,0 +1,16 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":48,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"textDocumentSync":2,"codeActionProvider":false,"completionProvider":{"resolveProvider":true,"triggerCharacters":["="," ","$","-"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"documentOnTypeFormattingProvider":{"firstTriggerCharacter":"\\","moreTriggerCharacter":["`"]},"hoverProvider":true,"documentSymbolProvider":true,"documentHighlightProvider":true,"renameProvider":true,"definitionProvider":true,"signatureHelpProvider":{"triggerCharacters":["-","[",","," ","="]},"documentLinkProvider":{"resolveProvider":true},"foldingRangeProvider":true}}}
+{"t":48,"dir":"send","kind":"notification","method":"initialized"}
+{"t":49,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/Dockerfile","version":1}
+{"t":50,"dir":"recv","kind":"request","method":"client/registerCapability","id":0,"registrations":[{"id":"1a1f9396-f1e4-4dae-a8f0-2e5bf7d65c23","method":"workspace/didChangeConfiguration"}]}
+{"t":50,"dir":"send","kind":"response","id":0}
+{"t":50,"dir":"recv","kind":"request","method":"workspace/configuration","id":1}
+{"t":50,"dir":"send","kind":"response","id":1}
+{"t":57,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[5,5]]}
+{"t":6053,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":2}
+{"t":6055,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":0,"ranges":[]}
+{"t":12055,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":3}
+{"t":12057,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[3,0]]}
+{"t":18055,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":4}
+{"t":18058,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":2,"ranges":[[5,5],[7,0]]}
+{"t":32068,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/Dockerfile"}
