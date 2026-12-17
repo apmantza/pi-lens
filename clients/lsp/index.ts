@@ -180,8 +180,8 @@ import {
 	readEnvAuxGraceMs,
 	DEFAULT_AUX_GRACE_CEILING_MS,
 } from "./auxiliary-lifecycle.js";
+import { classifyCascadeWaitTier } from "./wait-policy/classification.js";
 import {
-	classifyCascadeWaitTier,
 	classifyServerWaitTier,
 	getStrategy,
 	judgeSilence,

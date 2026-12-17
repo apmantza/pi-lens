@@ -303,14 +303,13 @@ const WRAPPER_KINDS = new Set([
 	"non_null_expression",
 ]);
 
-/** Named narrow receivers table B admits; keyed by declaration, not alias. */
+/** Named narrow receivers table B admits; direct declaring modules only. */
 const NAMED_RECEIVER_CALLS = new Map([
 	[
 		"classifyCascadeWaitTier",
 		{
 			modules: new Set([
 				"clients/lsp/cascade-tier",
-				"clients/lsp/wait-policy/index",
 				"clients/lsp/wait-policy/classification",
 			]),
 			argumentIndex: 0,
@@ -857,5 +856,21 @@ describe("#6236 census detectors (shape 69 fail-closed)", () => {
 				),
 			),
 		).toEqual([]);
+	});
+
+	it("refuses a widened barrel wrapper imported under a listed receiver name", () => {
+		const widenedBarrel = [
+			'import type { LSPService } from "../index.js";',
+			"export function classifyCascadeWaitTier(lspService: LSPService, filePath: string, snapshots: unknown): string { return filePath; }",
+		].join("\n");
+		expect(cascadeReceiverTypeHits(widenedBarrel)).not.toEqual([]);
+		const throughBarrel =
+			'import { classifyCascadeWaitTier } from "./wait-policy/index.js";\n' +
+			wrap("f() { classifyCascadeWaitTier(this, filePath, snapshots); }");
+		expect(serviceSweepCensusHits(throughBarrel)).not.toEqual([]);
+		const direct =
+			'import { classifyCascadeWaitTier } from "./wait-policy/classification.js";\n' +
+			wrap("f() { classifyCascadeWaitTier(this, filePath, snapshots); }");
+		expect(serviceSweepCensusHits(direct)).toEqual([]);
 	});
 });
