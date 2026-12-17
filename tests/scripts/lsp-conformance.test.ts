@@ -93,6 +93,8 @@ import {
 	classifyRepublishOnChange,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
+	classifyShutdownThenExit,
+	classifyWatchedFilesNotice,
 	classifyWorkDoneProgress,
 	classifyWorkspaceEditShape,
 	clientRuleCells,
@@ -107,6 +109,7 @@ import {
 	PROBES,
 	probeSequence,
 	renderSummary,
+	runGracefulShutdown,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
@@ -3689,5 +3692,308 @@ describe("the night's progress on disk (#6279 F19)", () => {
 			complete: false,
 			evaluated: { fixtures: { reached: 1, total: 3 } },
 		});
+	});
+});
+
+describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
+	it("CR-1: reads a post-shutdown send as no even when exit is missing", () => {
+		const rows = [
+			{ t: 0, dir: "send", kind: "request", method: "shutdown", id: 10 },
+			{
+				t: 5,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didChange",
+				uri: "file:///workspace/a.ts",
+				version: 2,
+			},
+		] as WireRow[];
+		const res = classifyShutdownThenExit(rows);
+		expect(res.cell).toBe("no");
+		expect(res.raw).toMatchObject({
+			exits: 0,
+			sendsAfter: ["textDocument/didChange"],
+		});
+	});
+
+	it("CR-2: keeps registerOptions.watchers on workspace/didChangeWatchedFiles registrations", () => {
+		const row = wireRow(
+			{
+				type: "recv-request",
+				timestamp: 10,
+				message: {
+					id: 1,
+					method: "client/registerCapability",
+					params: {
+						registrations: [
+							{
+								id: "w1",
+								method: "workspace/didChangeWatchedFiles",
+								registerOptions: {
+									watchers: [
+										{ globPattern: "**/*.py", kind: 2 },
+										{
+											globPattern: {
+												baseUri: "file:///tmp/ws",
+												pattern: "*.tf",
+											},
+											kind: 1,
+										},
+									],
+								},
+							},
+						],
+					},
+				},
+			},
+			{ t0: 0, workspaceUri: "file:///tmp/ws" },
+		);
+		expect(row.registrations?.[0]).toMatchObject({
+			id: "w1",
+			method: "workspace/didChangeWatchedFiles",
+			watchers: [
+				{ globPattern: "**/*.py", kind: 2 },
+				{
+					globPattern: { baseUri: "file:///workspace", pattern: "*.tf" },
+					kind: 1,
+				},
+			],
+		});
+	});
+
+	it("CR-2: judges watched-files registration by its globs and WatchKind bitmask", () => {
+		const baseRows = wire("ast-grep-6279s3");
+		const uri = opened(baseRows);
+		const watchedUri = baseRows.find(
+			(r) =>
+				r.method === "textDocument/didOpen" &&
+				r.uri?.includes("watched-probe-"),
+		)?.uri;
+		expect(watchedUri).toBeDefined();
+		const withWatchers = (
+			watchers: NonNullable<
+				NonNullable<WireRow["registrations"]>[number]["watchers"]
+			>,
+		): WireRow[] =>
+			baseRows.map((r) =>
+				r.method === "client/registerCapability" && r.registrations
+					? {
+							...r,
+							registrations: r.registrations.map((reg) =>
+								reg.method === "workspace/didChangeWatchedFiles"
+									? { ...reg, watchers }
+									: reg,
+							),
+						}
+					: r,
+			);
+		// Wrong glob (*.py for danger.js) -> not registered for this URI.
+		expect(
+			classifyWatchedFilesNotice(withWatchers([{ globPattern: "**/*.py" }]), {
+				uri,
+				watchedUri,
+			}).raw?.registered,
+		).toBe(false);
+		// Delete-only kind (4) does not cover Create (1) or Change (2).
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([{ globPattern: "**/*.js", kind: 4 }]),
+				{ uri, watchedUri },
+			).raw?.registered,
+		).toBe(false);
+		// Create kind (1) matching *.js -> registered.
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([{ globPattern: "**/*.js", kind: 1 }]),
+				{ uri, watchedUri },
+			).raw?.registered,
+		).toBe(true);
+		// RelativePattern in workspace root matching *.js -> registered.
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([
+					{
+						globPattern: { baseUri: "file:///workspace", pattern: "*.js" },
+						kind: 1,
+					},
+				]),
+				{ uri, watchedUri },
+			).raw?.registered,
+		).toBe(true);
+		// RelativePattern in a different subdir -> not registered.
+		expect(
+			classifyWatchedFilesNotice(
+				withWatchers([
+					{
+						globPattern: {
+							baseUri: "file:///workspace/other",
+							pattern: "*.js",
+						},
+						kind: 1,
+					},
+				]),
+				{ uri, watchedUri },
+			).raw?.registered,
+		).toBe(false);
+	});
+
+	it("CR-3: uses the pull mode in force during the watched interval, not after didClose", () => {
+		const baseRows = wire("ast-grep-6279s3");
+		const uri = opened(baseRows);
+		const watchedUri = baseRows.find(
+			(r) =>
+				r.method === "textDocument/didOpen" &&
+				r.uri?.includes("watched-probe-"),
+		)?.uri;
+		expect(watchedUri).toBeDefined();
+		// Drop watched publishes so watchedUri is silent.
+		const silent = baseRows.filter(
+			(r) =>
+				!(
+					r.method === "textDocument/publishDiagnostics" && r.uri === watchedUri
+				),
+		);
+		const watchedOpen = silent.findIndex(
+			(r) => r.method === "textDocument/didOpen" && r.uri === watchedUri,
+		);
+		const watchedClose = silent.findIndex(
+			(r) => r.method === "textDocument/didClose" && r.uri === watchedUri,
+		);
+		const rows = [
+			...silent.slice(0, watchedOpen),
+			{
+				t: silent[watchedOpen].t - 1,
+				dir: "recv",
+				kind: "request",
+				method: "client/registerCapability",
+				id: 901,
+				registrations: [{ id: "diag-pull", method: "textDocument/diagnostic" }],
+			},
+			...silent.slice(watchedOpen, watchedClose + 1),
+			{
+				t: silent[watchedClose].t + 1,
+				dir: "recv",
+				kind: "request",
+				method: "client/unregisterCapability",
+				id: 902,
+				registrations: [{ id: "diag-pull", method: "textDocument/diagnostic" }],
+			},
+			...silent.slice(watchedClose + 1),
+		] as WireRow[];
+		const res = classifyWatchedFilesNotice(rows, { uri, watchedUri });
+		expect(res.cell).toBe("inconclusive");
+		expect(res.raw?.createdOpen).toBeNull();
+	});
+
+	it("CR-4: compares diagnostic ranges as a set so reordered diagnostics do not read as an echo", () => {
+		const uri = "file:///workspace/bad.ts";
+		const watchedUri = "file:///workspace/watched-probe-bad.ts";
+		const rows: WireRow[] = [
+			{
+				t: 0,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri,
+				version: 1,
+			},
+			{
+				t: 10,
+				dir: "recv",
+				kind: "notification",
+				method: "textDocument/publishDiagnostics",
+				uri,
+				count: 2,
+				ranges: [
+					[1, 0],
+					[3, 4],
+				],
+			},
+			{
+				t: 20,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 1 }],
+			},
+			{
+				t: 21,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedUri,
+				version: 1,
+			},
+			{
+				t: 30,
+				dir: "recv",
+				kind: "notification",
+				method: "textDocument/publishDiagnostics",
+				uri: watchedUri,
+				count: 2,
+				ranges: [
+					[1, 0],
+					[3, 4],
+				],
+			},
+			{
+				t: 50,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 2 }],
+			},
+			{
+				t: 60,
+				dir: "recv",
+				kind: "notification",
+				method: "textDocument/publishDiagnostics",
+				uri: watchedUri,
+				count: 2,
+				ranges: [
+					[3, 4],
+					[1, 0],
+				],
+			},
+			{
+				t: 100,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedUri,
+			},
+		];
+		const res = classifyWatchedFilesNotice(rows, { uri, watchedUri });
+		expect(res.cell).toBe("yes");
+		expect(res.raw?.echo).toBe(false);
+	});
+
+	it("CR-5: runs fast teardown after graceful shutdown times out, and skips it when graceful finishes", async () => {
+		const calls: Array<string> = [];
+		const slowClient = {
+			shutdown: (opts: { fast?: boolean }) => {
+				calls.push(opts.fast ? "fast" : "graceful");
+				if (opts.fast) return Promise.resolve();
+				return new Promise(() => {}); // hangs past waitMs
+			},
+		};
+		const outcomeTimeout = await runGracefulShutdown(slowClient, 20, () => {
+			calls.push("snapshot");
+		});
+		expect(outcomeTimeout).toBe("timeout");
+		expect(calls).toEqual(["graceful", "snapshot", "fast"]);
+
+		const fastCalls: Array<string> = [];
+		const responsiveClient = {
+			shutdown: (opts: { fast?: boolean }) => {
+				fastCalls.push(opts.fast ? "fast" : "graceful");
+				return Promise.resolve();
+			},
+		};
+		const outcomeDone = await runGracefulShutdown(responsiveClient, 200, () => {
+			fastCalls.push("snapshot");
+		});
+		expect(outcomeDone).toBe("done");
+		expect(fastCalls).toEqual(["graceful", "snapshot"]);
 	});
 });

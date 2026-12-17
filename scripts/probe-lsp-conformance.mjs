@@ -81,10 +81,12 @@ import {
 	MATRIX_SCHEMA,
 	probeSequence,
 	renderSummary,
+	runGracefulShutdown,
 	saveKind,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
+	settleWithin,
 	splitRules,
 	syncKind,
 	tallyCells,
@@ -254,17 +256,6 @@ function serverBound() {
 		for (const wake of bound.wake) wake();
 	};
 	return bound;
-}
-
-/** Resolve with `promise`, or with "timeout" after `ms`. */
-function settleWithin(promise, ms) {
-	let timer;
-	const guard = new Promise((resolve) => {
-		timer = setTimeout(() => resolve("timeout"), ms);
-	});
-	return Promise.race([promise.then(() => "done"), guard]).finally(() =>
-		clearTimeout(timer),
-	);
 }
 
 /** The server the matrix measures for a fixture: its auxiliary, else its primary. */
@@ -673,17 +664,27 @@ async function probeFixture(fx, entry, bound) {
 			? await runEditCommandProbe(client, editCommand, workspace, bound)
 			: undefined;
 		if (editProbe) entry.editProbe = editProbe;
-		// #6279 slice 3, SHUTDOWN_THEN_EXIT: the client's graceful shutdown,
-		// on the wire before the rows are read.
+		// #6279 slice 3, SHUTDOWN_THEN_EXIT, and slice 4 CR-5: run graceful
+		// shutdown, snapshot the wire before any fast teardown, and fall back
+		// to fast teardown when graceful shutdown times out.
+		let own = [];
+		const shutdownOutcome = await runGracefulShutdown(
+			client,
+			SHUTDOWN_WAIT_MS,
+			() => {
+				bound.checkpoint();
+				own = tapped.filter(
+					({ client: c }) =>
+						c.serverId === entry.serverId && c.root === client.root,
+				);
+			},
+		);
 		entry.shutDown = true;
-		await settleWithin(client.shutdown({}), SHUTDOWN_WAIT_MS);
-		bound.checkpoint();
+		if (shutdownOutcome === "timeout") {
+			// Already torn down fast inside runGracefulShutdown's finally.
+		}
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
-		const own = tapped.filter(
-			({ client: c }) =>
-				c.serverId === entry.serverId && c.root === client.root,
-		);
 		if (own.length === 0) {
 			// The tap saw nothing: a cell built from no wire is no measurement,
 			// so the server is not counted as measured.

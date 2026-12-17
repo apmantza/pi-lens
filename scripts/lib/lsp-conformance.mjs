@@ -193,13 +193,37 @@ export function wireRow(record, { t0, workspaceUri }) {
 			.map((d) => [d?.range?.start?.line, d?.range?.start?.character]);
 	}
 	// Dynamic registration (`client/registerCapability`) is how pyright
-	// announces pull diagnostics, so the methods it names are kept.
+	// announces pull diagnostics and how servers register file watchers, so the
+	// methods — and for watched files, their watcher globs and kinds (#6279
+	// CR-2) — are kept.
 	const registrations = params.registrations ?? params.unregisterations;
 	if (Array.isArray(registrations))
-		row.registrations = registrations.map((r) => ({
-			id: r?.id,
-			method: r?.method,
-		}));
+		row.registrations = registrations.map((r) => {
+			const entry = { id: r?.id, method: r?.method };
+			if (
+				r?.method === WATCHED &&
+				Array.isArray(r?.registerOptions?.watchers)
+			) {
+				entry.watchers = r.registerOptions.watchers.map((w) => {
+					const gp = w?.globPattern;
+					let globPattern;
+					if (typeof gp === "string") globPattern = gp;
+					else if (gp && typeof gp === "object") {
+						const base =
+							typeof gp.baseUri === "string" ? gp.baseUri : gp.baseUri?.uri;
+						globPattern = {
+							baseUri: relativizeUri(base, workspaceUri),
+							pattern: typeof gp.pattern === "string" ? gp.pattern : "",
+						};
+					}
+					return {
+						...(globPattern !== undefined ? { globPattern } : {}),
+						...(typeof w?.kind === "number" ? { kind: w.kind } : {}),
+					};
+				});
+			}
+			return entry;
+		});
 	if (message.error && typeof message.error.code === "number")
 		row.errorCode = message.error.code;
 	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
@@ -345,13 +369,14 @@ function initializeReply(rows) {
 
 /**
  * Whether the server announced pull diagnostics (3.17): a static
- * `diagnosticProvider`, or a `textDocument/diagnostic` registration that was
- * not unregistered.
+ * `diagnosticProvider`, or a `textDocument/diagnostic` registration in force
+ * at row `until` (#6279 CR-3: a post-close unregistration does not rewrite
+ * the mode in force during an earlier interval).
  */
-function isPullServer(capabilities, rows) {
+function isPullServer(capabilities, rows, until = rows.length) {
 	if (capabilities?.diagnosticProvider) return true;
 	const live = new Set();
-	for (const row of rows) {
+	for (const row of rows.slice(0, until)) {
 		if (row.dir !== "recv" || !row.registrations) continue;
 		for (const { id, method } of row.registrations) {
 			if (method !== "textDocument/diagnostic") continue;
@@ -453,8 +478,18 @@ export function sendWindows(rows, uri) {
 	return windows;
 }
 
-/** A publish's diagnostic set, as far as a row keeps it: count and starts. */
-const setKey = (p) => `${p.count}:${JSON.stringify(p.ranges ?? [])}`;
+/**
+ * A publish's diagnostic set, as far as a row keeps it: count and sorted
+ * starts (#6279 CR-4: order-independent, so reordered diagnostics do not
+ * read as a different set).
+ */
+const setKey = (p) => {
+	const ranges = [...(p.ranges ?? [])].sort(
+		(a, b) =>
+			(a?.[0] ?? -1) - (b?.[0] ?? -1) || (a?.[1] ?? -1) - (b?.[1] ?? -1),
+	);
+	return `${p.count}:${JSON.stringify(ranges)}`;
+};
 
 /**
  * The publishes that answer the send which opened window `w`, out of every
@@ -1544,19 +1579,24 @@ export function classifyShutdownThenExit(rows) {
 	const exits = [...rows.entries()]
 		.filter(([i, r]) => i > at && clientSend(r) && r.method === "exit")
 		.map(([i]) => i);
-	if (exits.length === 0)
-		return { cell: "inconclusive", raw: { reason: "no exit in the log" } };
 	const reply = rows.indexOf(responseTo(rows, rows[at].id, at));
 	const sendsAfter = rows
 		.filter((r, i) => i > at && clientSend(r) && r.method !== "exit")
 		.map((r) => r.method);
 	const raw = {
 		answered: reply >= 0,
-		exitAfterAnswer: reply >= 0 && reply < exits[0],
+		exitAfterAnswer: exits.length > 0 && reply >= 0 && reply < exits[0],
 		exits: exits.length,
 		sendsAfter,
 	};
-	if (exits.length !== 1 || sendsAfter.length > 0) return { cell: "no", raw };
+	// #6279 CR-1: a post-shutdown send violates 3.18 even when `exit` is absent.
+	if (sendsAfter.length > 0) return { cell: "no", raw };
+	if (exits.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no exit in the log" },
+		};
+	if (exits.length !== 1) return { cell: "no", raw };
 	if (reply < 0)
 		return {
 			cell: "inconclusive",
@@ -1888,21 +1928,106 @@ export function classifyPositionEncoding(rows) {
 }
 
 /**
+ * Compile an LSP 3.18 glob pattern (`*`, `**`, `?`, `{a,b}`, `[!a-z]`) to a
+ * RegExp for matching a relative URI path (#6279 CR-2).
+ */
+function globToRegExp(pattern) {
+	let out = "^";
+	for (let i = 0; i < pattern.length; i += 1) {
+		const ch = pattern[i];
+		if (ch === "*") {
+			if (pattern[i + 1] === "*") {
+				if (pattern[i + 2] === "/") {
+					out += "(?:[^/]+/)*";
+					i += 2;
+				} else {
+					out += ".*";
+					i += 1;
+				}
+			} else {
+				out += "[^/]*";
+			}
+		} else if (ch === "?") {
+			out += "[^/]";
+		} else if (ch === "{") {
+			const end = pattern.indexOf("}", i + 1);
+			if (end > i) {
+				const alts = pattern
+					.slice(i + 1, end)
+					.split(",")
+					.map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"));
+				out += `(?:${alts.join("|")})`;
+				i = end;
+			} else {
+				out += "\\{";
+			}
+		} else if (ch === "[") {
+			const end = pattern.indexOf("]", i + 1);
+			if (end > i) {
+				let cls = pattern.slice(i + 1, end);
+				if (cls.startsWith("!")) cls = `^${cls.slice(1)}`;
+				out += `[${cls}]`;
+				i = end;
+			} else {
+				out += "\\[";
+			}
+		} else {
+			out += ch.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+		}
+	}
+	return new RegExp(`${out}$`);
+}
+
+/**
+ * Whether one `FileSystemWatcher` covers `uri` for at least one WatchKind bit
+ * in `kindMask` (#6279 CR-2). Default kind when omitted is 7 (Create|Change|Delete).
+ */
+function watcherCovers(watcher, uri, kindMask) {
+	const kind = typeof watcher?.kind === "number" ? watcher.kind : 7;
+	if ((kind & kindMask) === 0) return false;
+	const gp = watcher?.globPattern;
+	if (typeof gp === "string") {
+		if (gp.startsWith("/")) {
+			const uriPath = uri.replace(/^file:\/\//, "");
+			return globToRegExp(gp).test(uriPath);
+		}
+		const rel = uri.replace(/^file:\/\/\/workspace\/?/, "");
+		return globToRegExp(gp).test(rel);
+	}
+	if (gp && typeof gp === "object" && typeof gp.pattern === "string") {
+		const base = String(gp.baseUri ?? "").replace(/\/+$/, "");
+		if (!base || !uri.startsWith(`${base}/`)) return false;
+		const rel = uri.slice(base.length + 1);
+		return globToRegExp(gp.pattern).test(rel);
+	}
+	return false;
+}
+
+/**
  * Whether the server registered for watched-file events
  * (`client/registerCapability` naming `workspace/didChangeWatchedFiles`,
- * not unregistered). The method has no static capability.
+ * not unregistered). When `uri` is given and the registration recorded its
+ * `watchers` (#6279 CR-2), at least one watcher must match `uri` and
+ * `kindMask` (Create=1 | Change=2); legacy logs without `watchers` fall back
+ * to matching any URI.
  */
-function registeredWatcher(rows, until = rows.length) {
-	const live = new Set();
+function registeredWatcher(rows, until = rows.length, uri, kindMask = 1 | 2) {
+	const live = new Map();
 	for (const row of rows.slice(0, until)) {
 		if (row.dir !== "recv" || !row.registrations) continue;
-		for (const { id, method } of row.registrations) {
+		for (const { id, method, watchers } of row.registrations) {
 			if (method !== WATCHED) continue;
-			if (row.method === "client/registerCapability") live.add(id);
+			if (row.method === "client/registerCapability") live.set(id, watchers);
 			else if (row.method === "client/unregisterCapability") live.delete(id);
 		}
 	}
-	return live.size > 0;
+	if (live.size === 0) return false;
+	if (uri === undefined) return true;
+	for (const watchers of live.values()) {
+		if (!Array.isArray(watchers)) return true;
+		if (watchers.some((w) => watcherCovers(w, uri, kindMask))) return true;
+	}
+	return false;
 }
 
 /**
@@ -1943,6 +2068,7 @@ export function classifyWatchedFilesNotice(
 	const registered = registeredWatcher(
 		rows,
 		created < 0 ? rows.length : created,
+		watchedUri,
 	);
 	if (created < 0)
 		return {
@@ -1993,11 +2119,12 @@ export function classifyWatchedFilesNotice(
 		: null;
 	// A pull server answers an open through the pull, which the step does not
 	// send (rust-analyzer pushes only cargo check), so its silence is no
-	// measurement.
-	const confirmed =
-		controlMs !== null &&
-		controlMs <= span &&
-		!isPullServer(capabilities, rows);
+	// measurement (#6279 CR-3: judge by the mode in force during the watched
+	// interval, not after didClose).
+	const pullDuringWatch =
+		isPullServer(capabilities, rows, open) ||
+		isPullServer(capabilities, rows, end);
+	const confirmed = controlMs !== null && controlMs <= span && !pullDuringWatch;
 	const createdOpen =
 		before.length > 0
 			? "answered"
@@ -3276,4 +3403,52 @@ export function renderSummary(matrix) {
 	const caveats = (matrix.flags ?? []).filter((f) => f.measures);
 	if (caveats.length > 0) lines.push("", ...caveats.map(caveatLine));
 	return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Resolve with `"done"` when `promise` settles within `ms`, or `"timeout"`.
+ * Always clears its timer so no open handle leaks.
+ *
+ * @param {Promise<unknown>} promise
+ * @param {number} ms
+ */
+export function settleWithin(promise, ms) {
+	let timer;
+	const guard = new Promise((resolve) => {
+		timer = setTimeout(() => resolve("timeout"), ms);
+	});
+	return Promise.race([
+		Promise.resolve(promise).then(
+			() => "done",
+			() => "done",
+		),
+		guard,
+	]).finally(() => clearTimeout(timer));
+}
+
+/**
+ * #6279 CR-5: run graceful `client.shutdown({})` bounded by `waitMs`, then
+ * invoke `afterGraceful` (which snapshots the wire tap before any fast
+ * teardown), and if graceful shutdown timed out, run `client.shutdown({ fast: true })`
+ * so a slow server (e.g. `PI_LENS_LSP_SHUTDOWN_TIMEOUT_MS > waitMs`) is still
+ * torn down fast instead of being skipped.
+ *
+ * @param {{ shutdown: (opts: { fast?: boolean }) => Promise<unknown> }} client
+ * @param {number} waitMs
+ * @param {() => void | Promise<void>} [afterGraceful]
+ */
+export async function runGracefulShutdown(client, waitMs, afterGraceful) {
+	const outcome = await settleWithin(client.shutdown({}), waitMs);
+	try {
+		if (afterGraceful) await afterGraceful();
+	} finally {
+		if (outcome !== "done") {
+			try {
+				await settleWithin(client.shutdown({ fast: true }), waitMs);
+			} catch {
+				// Reaped by resetLSPService if fast teardown also fails.
+			}
+		}
+	}
+	return outcome;
 }

@@ -49,7 +49,14 @@ export interface WireRow {
 	version?: number;
 	count?: number;
 	ranges?: Array<[number, number]>;
-	registrations?: Array<{ id?: string; method?: string }>;
+	registrations?: Array<{
+		id?: string;
+		method?: string;
+		watchers?: Array<{
+			globPattern?: string | { baseUri?: string; pattern?: string };
+			kind?: number;
+		}>;
+	}>;
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
@@ -468,3 +475,12 @@ export function tallyCells(
 	servers: Record<string, MatrixServer>,
 ): Record<Cell, number>;
 export function renderSummary(matrix: Matrix): string;
+export function settleWithin(
+	promise: Promise<unknown>,
+	ms: number,
+): Promise<"done" | "timeout">;
+export function runGracefulShutdown(
+	client: { shutdown: (opts: { fast?: boolean }) => Promise<unknown> },
+	waitMs: number,
+	afterGraceful?: () => void | Promise<void>,
+): Promise<"done" | "timeout">;
