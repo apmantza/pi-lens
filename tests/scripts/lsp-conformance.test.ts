@@ -2090,20 +2090,21 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		});
 	});
 
-	it("reads expert's change-and-save answer, another set than its bare save got for the same text (run 49940379817)", () => {
-		// expert answers only on save: the bare save of seed+comment got
-		// [3,4]; the ranged change to the same text with a save in one tick
-		// got [3,4],[3,4].
-		const rows = wire("expert-ci-49940379817");
-		const row = serverRuleRows(rules, {
-			rows,
-			uri: opened(rows),
-			...withCleanSequence(),
-		});
-		expect(row.SAVE_AFTER_CHANGE_ORDER).toMatchObject({
-			cell: "no",
-			raw: { expected: 1, settled: 2, sameSet: false },
-		});
+	it("reads expert's same-start duplicate after the change-and-save as inconclusive, not an order departure (runs 49940379817, 49952482867)", () => {
+		// Recurrence: review r1 F3. The bare save of seed+comment got [3,4];
+		// the ranged change to the same text with a save in one tick got [3,4]
+		// then [3,4],[3,4] 12 ms later. A save handled first would apply the
+		// range to the wrong text, giving other starts, not one start twice.
+		for (const name of ["expert-ci-49940379817", "expert-ci-49952482867"])
+			expect(ciRows(name).SAVE_AFTER_CHANGE_ORDER, name).toMatchObject({
+				cell: "inconclusive",
+				raw: {
+					expected: 1,
+					settled: 2,
+					sameSet: false,
+					sameStarts: true,
+				},
+			});
 	});
 
 	it("reads a save rescan as a publish the save added, and a change answered only on save as departing", () => {

@@ -939,9 +939,10 @@ export function classifySaveChangesAnswer(
  *
  * The answers are the publishes stamped with the change's version or, from a
  * server that stamps none, the save's window. `yes`: the settled answer
- * carries the seed-again set. `no`: another set. `n/a`: a server without
+ * carries the seed-again set. `no`: other starts. `n/a`: a server without
  * incremental sync, which takes no ranged change. `inconclusive`: no clean
- * text, no answer, or no seed-again answer to compare with.
+ * text, no answer, no seed-again answer to compare with, or the same starts
+ * counted another number of times (`sameStarts`, a duplicate report).
  */
 export function classifySaveAfterChangeOrder(
 	rows,
@@ -995,7 +996,18 @@ export function classifySaveAfterChangeOrder(
 	};
 	if (!expected || !settled) return { cell: "inconclusive", raw };
 	const sameSet = setKey(settled) === setKey(expected);
-	return { cell: sameSet ? "yes" : "no", raw: { ...raw, sameSet } };
+	if (sameSet) return { cell: "yes", raw: { ...raw, sameSet } };
+	// Review r1 F3: the same starts, only counted another number of times
+	// (expert's [3,4] then [3,4],[3,4]), is a duplicate report. A save
+	// handled before the change applies the range to the wrong text, which
+	// gives other starts.
+	const distinct = (p) =>
+		JSON.stringify([...new Set(p.ranges.map(String))].sort());
+	const sameStarts = distinct(settled) === distinct(expected);
+	return {
+		cell: sameStarts ? "inconclusive" : "no",
+		raw: { ...raw, sameSet, sameStarts },
+	};
 }
 
 /**
