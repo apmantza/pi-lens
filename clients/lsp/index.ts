@@ -5483,7 +5483,11 @@ export class LSPService {
 							// touch that looks fully delivered (which the silent-clean gates
 							// would then read as a confirmed clean).
 							this.markTouched(filePath, entry.info.id, entry.client);
-							if (options.saved === true)
+							// A save rode the push only where the server declared one.
+							if (
+								options.saved === true &&
+								entry.client.getSaveOptions?.() !== undefined
+							)
 								this.noteSavedChange(filePath, entry.client);
 						} else if (wrote === false) {
 							// #3481: the server does not hold `content` (a later read, a
