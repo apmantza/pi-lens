@@ -2935,10 +2935,16 @@ describe("stryker diff selection", () => {
 			"+b",
 			"@@ -761 +761,5 @@ function extract(value) {",
 			"-c",
-			...["+d", "+e", "+f", "+g", "+h"],
+			"+d",
+			"+e",
+			"+f",
+			"+g",
+			"+h",
 			"+++ b/scripts/two.mjs",
 			"@@ -40,3 +39,0 @@ function gone() {",
-			...["-i", "-j", "-k"],
+			"-i",
+			"-j",
+			"-k",
 			"",
 		].join("\n");
 		expect(changedLineWeights(parseChangedLineRanges(diff))).toEqual(
