@@ -541,6 +541,12 @@ export function classifyRepublishOnChange(
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
 	const publishes = windows.flatMap((w) => w.publishes);
 	const stamps = publishes.some((p) => p.version !== null);
+	// Uncut on purpose, unlike `stepAnswers`: on a stamped server a publish
+	// stamped v2 after the v3 send is a slow genuine v2 answer or a lagging
+	// stamp, and the version cannot tell which. Cutting would read a slow
+	// server's change as a confirmed silence (#6279 slice 2 review r2 Q1);
+	// STALE and DOCUMENT_ANALYZED cut because the next step's text tells
+	// the lagging set apart.
 	const answersOf = (w) => answersTo(w, publishes);
 	const unanswered = changes.filter((w) => answersOf(w).length === 0);
 	const versionless = unanswered.filter(
@@ -1166,10 +1172,8 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 		if (r.dir !== "recv" || !r.progress) continue;
 		const { token, kind } = r.progress;
 		if (kind === "begin") open.set(token, i);
-		else if (kind === "end" && open.has(token)) {
+		else if (kind === "end" && open.has(token))
 			endedBegins.add(open.get(token));
-			open.delete(token);
-		}
 	}
 	const beginsPerWindow = [];
 	for (const [k, w] of windows.entries()) {

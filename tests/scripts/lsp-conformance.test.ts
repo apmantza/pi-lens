@@ -1999,6 +1999,20 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		});
 	});
 
+	it("reads a stale burst answer as departing when the clean change sent alone was answered cleanly: lua's log without row 11 (r3 V3)", () => {
+		// Recurrence: review r2 V3. STALE's only departure had no test once
+		// lua read inconclusive. Without row 11 (v2's stamped [4,0], t6273),
+		// lua's clean change sent alone is answered only by the version-less
+		// [], so the burst's stamped [4,0] at v7 is the burst's doing.
+		const rows = wire("sumneko-lua-3.18.2-dev-6279s2");
+		expect(rows[11]).toMatchObject({ t: 6273, version: 2, ranges: [[4, 0]] });
+		const without = rows.filter((_, i) => i !== 11);
+		expect(ruleRows(without).STALE_AFTER_BURST).toMatchObject({
+			cell: "no",
+			raw: { stamped: true, stale: 1, cleanAlone: 0 },
+		});
+	});
+
 	it("never compares a non-empty first with the seed-again count: the edit's comment is a finding on docker", () => {
 		// Recurrence: the first draft read docker as departing. Its seed
 		// answer is [5,5]; the seed plus a comment answers [5,5],[7,0], the
