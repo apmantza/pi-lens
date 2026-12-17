@@ -740,11 +740,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 30 (#6235): the pacer's four handlers and touchFile's write-rejection
 	// catch moved, unchanged, to clients/lsp/aux-notify-pacer.ts (its row
 	// below).
+	// 20 (#6236): the workspace sweep's ten pre-existing silent catches moved,
+	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
 	"clients/lsp/index.ts": {
-		silent: 30,
-		sites: "e6b73613f4a439a3",
+		silent: 20,
+		sites: "e2a9d299911ff19c",
 		reason: SHARP_DID_SAVE,
-	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
+	},
 	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
 	// barrier's floating-rejection guard and its ping catch, the wedge
 	// timer's failed-decision fallback, the demoted client's shutdown, and
@@ -831,6 +833,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d22f4547ada55858",
 		reason: PRE_RULE,
 	}, // :79
+	// #6236: moved unchanged from clients/lsp/index.ts with WorkspaceSweep
+	// (30 -> 20 in index.ts, 10 here; net total unchanged).
+	"clients/lsp/workspace-sweep.ts": {
+		silent: 10,
+		sites: "c3988905ad9a806f",
+		reason: PRE_RULE,
+	},
 	"clients/mcp/analyze.ts": {
 		silent: 5,
 		sites: "242992710fcbf1d4",

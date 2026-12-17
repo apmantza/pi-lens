@@ -318,6 +318,10 @@
     "clients/lsp/aux-notify-pacer.ts": [
       "lsp-crash"
     ],
+    "clients/lsp/workspace-sweep.ts": [
+      "lsp-idle-reset",
+      "store-freshness"
+    ],
     "clients/lsp/pending-aux-coverage.ts": [
       "late-aux-drain"
     ],
@@ -518,6 +522,7 @@
     "clients/lsp/client-registry.ts": "ClientRegistry (#2372 slice 3) holds what moved out of index.ts: per-client retirement (retireClient, #3672), capacity and idle eviction (#3622) map to lsp-crash `Evict`, the dead-client respawn and breaker to lsp-crash `Crash`/`Acquire`, and `markDestroyed` plus the client half of shutdown to lsp-idle-reset's reset. The per-generation derived state it drops through hooks stays in index.ts.",
     "clients/lsp/index.ts": "Per-client retirement (retireClient, #3672), capacity and idle eviction (#3622) live in clients/lsp/client-registry.ts since #2372 slice 3 and map to lsp-crash `Evict`; the per-generation derived state (EWMA, aux inflight, write-timeout streak) lives in clients/lsp/aux-notify-pacer.ts since #6235. applyWorkspaceEdit callers are unmodelled (clients/lsp/edits.ts).",
     "clients/lsp/aux-notify-pacer.ts": "AuxNotifyPacer (#6235) holds the per-generation derived state lsp-crash abstracts as `Derive`: the aux inflight count (noteAuxNotifyIssued), the drained-barrier latency EWMA (noteAuxNotifyDrainLatency) and the write-timeout streak (recordNotifyWriteBackpressure), plus `StallDemote` (demoteForNotifyStall). Its drops (forgetBacklog, forgetStreak, reset) are the registry hooks and the service shutdown the model's retirement paths name. The drain barrier, the resync slot and the wedge timer's CPU discriminator are not modelled.",
+    "clients/lsp/workspace-sweep.ts": "WorkspaceSweep (#6236) holds the workspace diagnostics sweep moved out of clients/lsp/index.ts: lsp-idle-reset's hold acquisition (`acquireWorkspaceSweepHold`) and `checkDestroyed()` boundaries between chunks/files, and store-freshness' `noteScanStat` pre-read stamp and cache write-back.",
     "clients/agent-nudge.ts": "The agent-advisories store (#3757, carried on /reload by #3777) belongs to session-lifecycle, which does not model it yet. The `_touched` accumulator is unscoped (#3758 class).",
     "clients/widget-state.ts": "The widget's per-verb write guards and rows (`diagnosticsWriteGuard`, `runnerWriteGuard`, `widgetStore`): session-lifecycle's WG policy row (carry on /reload, /fork, /clone, /tree; reset on the other starts, #3589) and, in SessionLifecycleF1, the two-verb pipeline write, the tie the guards must admit (`>=`), the rows' carry across a fork and the late verb's fence (F1 of #3803). What `reconcileStaleWidgetFiles` leaves of a record whose findings it shed is store-freshness' StoreRetire `Retire`: kept as unfinished evidence (`retain`, #4625), not deleted (`drop`, `dropOnce`: violated). Idle eviction and the fresh snapshot that ends the mark are not modelled.",
     "clients/write-ordering-guard.ts": "`WriteOrderingGuard.shouldWrite` drops a token below the last seen and admits a tie. SessionLifecycleF1's `MutWidgetTieDrop` (`>`) and `Pre555WidgetNoGuard` pin both directions (F1 of #3803).",

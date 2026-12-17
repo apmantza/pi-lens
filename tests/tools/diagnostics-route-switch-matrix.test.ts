@@ -294,6 +294,19 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"an LSPClient's own getAllDiagnostics on a warm client (spawned.client), not the service: it starts nothing",
 		},
+	// #6236: moved out of clients/lsp/index.ts with WorkspaceSweep; exercised
+	// through the existing lens_diagnostics mode=full and lsp_diagnostics routes.
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "primary", diagnostics: "document"}':
+		{
+			routes: ["lens_diagnostics mode=full", ...LSP_DIAGNOSTICS_TOOL_ROUTES],
+		},
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "all", diagnostics: "none"}':
+		{ routes: ["lens_diagnostics mode=full"] },
+	"clients/lsp/workspace-sweep.ts#WorkspaceSweep:getClientsForFile": {
+		routes: ["lens_diagnostics mode=full"],
+	},
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "all", diagnostics: "document"}':
+		{ routes: ["lens_diagnostics mode=full"] },
 	'clients/mcp/analyze.ts#warmLspForFile:touchFile{clientScope: "primary", diagnostics: "document"}':
 		{
 			exempt:

@@ -2403,6 +2403,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the double must model sent-content, publication stamps and the cache clear jointly, and no shared factory models a no-republish server (#6162)",
 		},
+	// 2026-12-17 (#6236): WorkspaceSweepHost's fake-host cell drives
+	// WorkspaceSweep with no real server (explicit #6236 acceptance criterion).
+	"service-double:clients/lsp/workspace-sweep.test.ts::LSPService": {
+		detector: "service-double",
+		reason:
+			"#6236: acceptance requires a fake WorkspaceSweepHost driving WorkspaceSweep with no real server; the host interface shares method names with LSPService by design",
+	},
 	// 2026-10-15 (#4485): see the cascade entries above.
 	"service-double:clients/quiet-window-session-straddle.test.ts::LSPClientInfo":
 		{

@@ -559,6 +559,8 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// glossary's retired noun is intentional in this record-owning module.
 		"clients/lsp/resolved-config.ts": 4,
 		"clients/lsp/workspace-diagnostics-cache.ts": 2,
+		// #6236: moved with the workspace sweep from index.ts (`workspaceDiagnosticsCacheCtx.record`).
+		"clients/lsp/workspace-sweep.ts": 1,
 		"clients/mcp/analyze.ts": 2,
 		"clients/observed-mutation.ts": 4,
 		"clients/opaque-mutation-scan.ts": 1,
