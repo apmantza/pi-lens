@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { main } from "../../scripts/upsert-tracking-issue.mjs";
@@ -90,5 +90,68 @@ describe("upsert-tracking-issue.mjs", () => {
 				},
 			),
 		).toThrow("gh unavailable");
+	});
+});
+
+describe("upsert-tracking-issue.mjs --run-id (#6307 CR2)", () => {
+	it("records the run id marker in the body written for a failing run", () => {
+		const dir = setupTestEnvironment("pi-lens-upsert-run-id-").tmpDir;
+		const body = join(dir, "body.md");
+		writeFileSync(body, "failure report");
+		let written = "";
+		main(
+			[
+				"--title",
+				"tracker",
+				"--label",
+				"area:tests",
+				"--body-file",
+				body,
+				"--run-id",
+				"12345",
+			],
+			(args) => {
+				if (args[1] === "create") {
+					const file = flagValue(args, "--body-file");
+					if (file) written = readFileSync(file, "utf8");
+				}
+				return args[1] === "list" ? "[]" : "ok";
+			},
+		);
+		expect(written).toContain("<!-- tracking-run id=12345 -->");
+	});
+
+	it("passes --run-id to the clean close check and refuses an older run", () => {
+		const dir = setupTestEnvironment("pi-lens-upsert-run-id-clean-").tmpDir;
+		const body = join(dir, "body.md");
+		writeFileSync(body, "body");
+		const calls: string[][] = [];
+		main(
+			[
+				"--title",
+				"tracker",
+				"--label",
+				"area:tests",
+				"--body-file",
+				body,
+				"--clean",
+				"--close-when-clean",
+				"--run-id",
+				"100",
+			],
+			(args) => {
+				calls.push(args);
+				return args[1] === "list"
+					? JSON.stringify([
+							{
+								number: 7,
+								title: "tracker",
+								body: "<!-- tracking-run id=200 -->",
+							},
+						])
+					: "ok";
+			},
+		);
+		expect(calls.some((args) => args[1] === "close")).toBe(false);
 	});
 });

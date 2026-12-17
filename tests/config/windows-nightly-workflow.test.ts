@@ -21,6 +21,7 @@ type Step = {
 	run?: string;
 	"continue-on-error"?: boolean;
 	with?: Record<string, unknown>;
+	env?: Record<string, string>;
 };
 type Job = {
 	name?: string;
@@ -239,6 +240,31 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 		expect(download?.with?.["merge-multiple"]).toBeUndefined();
 	});
 
+	// #6305: the baseline rows name whole files, so four weekly runs left 13
+	// different files as new and 11 of them passed alone. The compare job runs on
+	// windows-latest so it can rerun each new-failure file once, alone, bounded by
+	// a stated total cap; a file cut by the cap stays new.
+	it("reruns each new-failure file alone on a Windows runner, bounded by a stated cap", () => {
+		const compare = job("windows-compare");
+		expect(compare["runs-on"]).toBe("windows-latest");
+		const steps = compare.steps ?? [];
+		expect(
+			steps.some((s) => String(s.uses).startsWith("actions/checkout@")),
+		).toBe(true);
+		const runs = steps.map((s) => commands(String(s.run ?? ""))).join("\n");
+		expect(runs).toMatch(/npm ci/);
+		expect(runs).toContain("npm run build");
+		expect(runs).toContain("PI_LENS_HOME=$RUNNER_TEMP/pi-lens-home");
+		const compareRun = commands(runOf(compare, "compare"));
+		const cap = Number(/--rerun-cap (\d+)/.exec(compareRun)?.[1]);
+		expect(Number.isInteger(cap)).toBe(true);
+		expect(cap).toBeGreaterThanOrEqual(10);
+		expect(cap).toBeLessThanOrEqual(50);
+		const compareStep = compare.steps?.find((s) => s.id === "compare");
+		expect(compareStep?.env?.PI_LENS_TEST_TIMEOUT_SCALE).toBe("3");
+		expect(compareStep?.env?.PI_LENS_TEST_NO_LOCK).toBe("1");
+	});
+
 	// Recurrence prevented (#4077): the job that runs branch code holds no
 	// write scope. A branch dispatch is how the baseline is seeded, and it must
 	// not file or close issues on the shared tracker.
@@ -317,7 +343,7 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 			).toBeUndefined();
 		expect(job("windows-suite")["continue-on-error"]).toBeUndefined();
 		expect(job("windows-suite")["timeout-minutes"]).toBe(120);
-		expect(compare["timeout-minutes"]).toBe(10);
+		expect(compare["timeout-minutes"]).toBe(45);
 		expect(job("windows-nightly-notify")["timeout-minutes"]).toBe(5);
 	});
 
@@ -325,6 +351,19 @@ describe("unit-windows-nightly.yml (#5981)", () => {
 	// anything but a successful comparison (`else`, or `!= failure`) closes it
 	// on a cancelled or skipped night. Close is reachable from one branch only,
 	// under `= success`.
+	it("records the run id in the tracker body and closes only a tracker from an older run", () => {
+		const jobDef = job("windows-nightly-notify");
+		const step = jobDef.steps?.find((s) =>
+			String(s.run).includes("upsert-tracking-issue"),
+		);
+		expect(step?.env?.RUN_ID).toBe("${{ github.run_id }}");
+		const script = commands(String(step?.run ?? ""));
+		expect(script.match(/--run-id "\$RUN_ID"/g)).toHaveLength(2);
+		expect(script).toMatch(
+			/^if \[ "\$COMPARE_RESULT" = failure \]; then\n[\s\S]*--run-id "\$RUN_ID"/m,
+		);
+	});
+
 	it("closes the tracking issue only when the comparison succeeded", () => {
 		const script = commands(
 			String(

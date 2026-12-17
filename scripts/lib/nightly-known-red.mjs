@@ -344,6 +344,7 @@ export function compareToBaseline({
 		refused: [...baselineErrors],
 		incomplete: [],
 		newFailures: [],
+		loadOnly: [],
 		timedOut: [],
 		timeoutBudget: [],
 		removable: [],
@@ -497,6 +498,108 @@ export function compareToBaseline({
 	return verdict;
 }
 
+/**
+ * The unique new-failure files to rerun alone, deterministic by name, cut to
+ * `cap`: only a valid repo-relative test path can be rerun, and everything
+ * past the cap is returned in `cut` so its failures stay new (#6305). On
+ * Windows a case-only spelling is one physical file (#6307 F3): keys fold
+ * case-insensitively, keeping the first display spelling.
+ */
+export function rerunFilesFor(newFailures, cap, { platform } = {}) {
+	if (!Number.isInteger(cap) || cap < 0)
+		throw new Error("rerun cap must be a non-negative integer");
+	const keyOf = (file) => (platform === "windows" ? file.toLowerCase() : file);
+	const byKey = new Map();
+	for (const failure of newFailures) {
+		if (typeof failure?.file !== "string" || !validFile(failure.file)) continue;
+		const key = keyOf(failure.file);
+		if (!byKey.has(key)) byKey.set(key, failure.file);
+	}
+	const files = [...byKey.values()].sort();
+	return { files: files.slice(0, cap), cut: files.slice(cap) };
+}
+
+/**
+ * Apply the alone-rerun outcomes to a verdict (#6305): a new failure whose
+ * file passed alone moves to `loadOnly`, while a failing file, a failure with
+ * no rerunnable file name, and every file cut by the cap stay in
+ * `newFailures`. Only an exact `true` pass moves a file; everything else fails
+ * closed and stays new.
+ */
+export function applyAloneReruns(verdict, { cap, passed = [], platform } = {}) {
+	const keyOf = (file) => (platform === "windows" ? file.toLowerCase() : file);
+	const passedSet = new Set(
+		(Array.isArray(passed) ? passed : [])
+			.filter((file) => typeof file === "string")
+			.map(keyOf),
+	);
+	const { files, cut } = rerunFilesFor(verdict.newFailures, cap, { platform });
+	const attempted = new Set(files.map(keyOf));
+	const loadOnly = [];
+	const newFailures = [];
+	for (const failure of verdict.newFailures) {
+		if (
+			typeof failure.file === "string" &&
+			attempted.has(keyOf(failure.file)) &&
+			passedSet.has(keyOf(failure.file))
+		)
+			loadOnly.push(failure);
+		else newFailures.push(failure);
+	}
+	const next = {
+		...verdict,
+		newFailures,
+		loadOnly,
+		rerun: {
+			cap,
+			attempted: files,
+			passed: files.filter((file) => passedSet.has(keyOf(file))),
+			failed: files.filter((file) => !passedSet.has(keyOf(file))),
+			cut,
+		},
+	};
+	if (
+		next.status === "attention" &&
+		next.newFailures.length === 0 &&
+		next.incomplete.length === 0 &&
+		next.removable.length === 0 &&
+		next.timeoutBudget.length === 0
+	)
+		next.status = "clean";
+	return next;
+}
+
+/**
+ * Does one alone Vitest report prove the reran file ran at least one passing
+ * test and no failure (#6307 F1/CR3)? Exit 0 alone is not enough: an
+ * all-skipped, todo-only or zero-executed run exits 0. The intended file must
+ * also appear in the report, case-insensitively on Windows (#6307 F3).
+ */
+export function aloneReportProvesPass(report, file, { platform } = {}) {
+	if (!report || typeof report !== "object" || Array.isArray(report))
+		return false;
+	if (report.success !== true) return false;
+	if (report.numFailedTests !== 0 || report.numFailedTestSuites !== 0)
+		return false;
+	if (!Number.isInteger(report.numPassedTests) || report.numPassedTests < 1)
+		return false;
+	if (!Array.isArray(report.testResults)) return false;
+	const same = (name) =>
+		platform === "windows"
+			? name.toLowerCase() === file.toLowerCase()
+			: name === file;
+	return report.testResults.some(
+		(result) =>
+			result &&
+			typeof result.name === "string" &&
+			same(normalizeTestFile(result.name)) &&
+			Array.isArray(result.assertionResults) &&
+			result.assertionResults.some(
+				(assertion) => assertion?.status === "passed",
+			),
+	);
+}
+
 /** Why a row no longer excuses anything, or undefined while it still does (or cannot be judged). Only a complete night asks. */
 function removalReason(row, entry) {
 	if (!entry) return "not-found";
@@ -551,6 +654,22 @@ export function renderReport(verdict, { runUrl, limit = 100 } = {}) {
 		verdict.newFailures,
 		(f) => `- ${where(f)}${f.message ? `: ${f.message}` : ""}`,
 	);
+	section(
+		"Load-only (passed alone)",
+		verdict.loadOnly ?? [],
+		(f) => `- ${where(f)}${f.message ? `: ${f.message}` : ""}`,
+	);
+	const cut = verdict.rerun?.cut ?? [];
+	if (cut.length > 0)
+		lines.push(
+			"",
+			`Rerun cap (${verdict.rerun.cap}) reached: ${cut.length} file(s) kept as new: ${cut
+				.slice(0, limit)
+				.map((file) => `\`${file}\``)
+				.join(
+					", ",
+				)}${cut.length > limit ? `, ... ${cut.length - limit} more` : ""}`,
+		);
 	section(
 		"Timed out (not counted as new)",
 		verdict.timedOut,

@@ -8,7 +8,7 @@
  * Usage:
  *   node scripts/nightly-known-red.mjs --platform windows|macos \
  *     --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] \
- *     [--report FILE] [--json FILE] [--run-url URL]
+ *     [--rerun-cap N] [--report FILE] [--json FILE] [--run-url URL]
  *
  * DIR holds one folder per shard (what `actions/download-artifact` makes of
  * one artifact per shard), each with `vitest-results.json`,
@@ -22,23 +22,30 @@
  */
 import {
 	existsSync,
+	mkdtempSync,
 	readdirSync,
 	readFileSync,
+	rmSync,
 	statSync,
 	writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { execVitest, runPlan } from "./ci-shuffle-changed-tests.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import {
+	aloneReportProvesPass,
+	applyAloneReruns,
 	baselinePath,
 	compareToBaseline,
 	parseBaseline,
 	renderReport,
+	rerunFilesFor,
 } from "./lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "./lib/vitest-summary.mjs";
 
 const USAGE =
-	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] [--report FILE] [--json FILE] [--run-url URL]";
+	"usage: nightly-known-red.mjs --platform windows|macos --results-dir DIR --expect-shards N [--min-files N] [--max-timeouts N] [--population NAME] [--baseline FILE] [--rerun-cap N] [--report FILE] [--json FILE] [--run-url URL]";
 
 const VALUE_FLAGS = new Set([
 	"--platform",
@@ -48,6 +55,7 @@ const VALUE_FLAGS = new Set([
 	"--max-timeouts",
 	"--population",
 	"--baseline",
+	"--rerun-cap",
 	"--report",
 	"--json",
 	"--run-url",
@@ -114,7 +122,82 @@ function readShards(dir, populationName) {
 		});
 }
 
-export function main(argv = process.argv.slice(2), io = console) {
+/** Per-rerun bound and total rerun budget stay well below the job's 45 min. */
+const RERUN_TIMEOUT_MS = 3 * 60_000;
+const RERUN_BUDGET_MS = 25 * 60_000;
+
+/**
+ * Run the new-failure files once each through the one Vitest process boundary
+ * (`execVitest` via `runPlan`), each with a JSON report and a bounded timeout
+ * (#6305, #6307 F2/F4/CR1). A timed-out, killed, unparseable or zero-executed
+ * run stays new; the plan's total budget stops starting more runs while the
+ * report still publishes from the original findings.
+ */
+function runAloneFiles(files, { platform, log }) {
+	if (files.length === 0) return [];
+	const entries = files.map((file) => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lens-nightly-alone-"));
+		const reportPath = join(dir, "vitest-results.json");
+		return {
+			dir,
+			run: {
+				label: `alone ${file}`,
+				files: [file],
+				flags: [
+					"--configLoader",
+					"runner",
+					"--reporter=json",
+					`--outputFile=${reportPath}`,
+				],
+			},
+		};
+	});
+	const byFile = new Map(files.map((file, i) => [file, entries[i]]));
+	try {
+		const { results, notRun } = runPlan(
+			entries.map((entry) => entry.run),
+			{
+				cwd: process.cwd(),
+				budgetMs: RERUN_BUDGET_MS,
+				startTimeoutMs: RERUN_TIMEOUT_MS,
+				exec: execVitest,
+				log: () => {},
+			},
+		);
+		const passed = [];
+		for (const result of results) {
+			const file = result.run.files[0];
+			const entry = byFile.get(file);
+			if (result.verdict === "timeout") {
+				log(`[nightly-known-red] rerun ${file} alone timed out`);
+				continue;
+			}
+			if (result.verdict !== "ok") {
+				log(`[nightly-known-red] rerun ${file} alone: ${result.verdict}`);
+				continue;
+			}
+			const report = readJsonOrNull(join(entry.dir, "vitest-results.json"));
+			if (aloneReportProvesPass(report, file, { platform })) {
+				passed.push(file);
+				log(`[nightly-known-red] rerun ${file} alone: passed`);
+			} else {
+				log(
+					`[nightly-known-red] rerun ${file} alone: no passing test evidence`,
+				);
+			}
+		}
+		for (const run of notRun)
+			log(
+				`[nightly-known-red] rerun ${run.files[0]} alone: not run (rerun budget spent)`,
+			);
+		return passed;
+	} finally {
+		for (const entry of entries)
+			rmSync(entry.dir, { recursive: true, force: true });
+	}
+}
+
+export function main(argv = process.argv.slice(2), io = console, deps = {}) {
 	let args;
 	let baselineFile;
 	try {
@@ -140,11 +223,15 @@ export function main(argv = process.argv.slice(2), io = console) {
 			args["max-timeouts"] === undefined
 				? 0
 				: integerAtLeast("max-timeouts", args["max-timeouts"], 0);
+		const rerunCap =
+			args["rerun-cap"] === undefined
+				? undefined
+				: integerAtLeast("rerun-cap", args["rerun-cap"], 0);
 		const parsed = parseBaseline(
 			JSON.parse(readFileSync(baselineFile, "utf8")),
 			{ platform: args.platform },
 		);
-		const verdict = compareToBaseline({
+		let verdict = compareToBaseline({
 			platform: args.platform,
 			baseline: parsed.rows,
 			baselineErrors: parsed.errors,
@@ -157,6 +244,37 @@ export function main(argv = process.argv.slice(2), io = console) {
 			minFiles,
 			maxTimedOut,
 		});
+		if (rerunCap !== undefined && verdict.status !== "refused") {
+			const { files } = rerunFilesFor(verdict.newFailures, rerunCap, {
+				platform: args.platform,
+			});
+			let passed = [];
+			if (deps.runAlone) {
+				for (const [index, file] of files.entries()) {
+					io.log(
+						`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
+					);
+					const outcome = deps.runAlone(file);
+					if (outcome?.timedOut === true)
+						io.log(`[nightly-known-red] rerun ${file} alone timed out`);
+					if (outcome?.passed === true) passed.push(file);
+				}
+			} else {
+				for (const [index, file] of files.entries())
+					io.log(
+						`[nightly-known-red] rerunning ${file} alone (${index + 1}/${files.length})`,
+					);
+				passed = runAloneFiles(files, {
+					platform: args.platform,
+					log: (line) => io.log(line),
+				});
+			}
+			verdict = applyAloneReruns(verdict, {
+				cap: rerunCap,
+				passed,
+				platform: args.platform,
+			});
+		}
 		const text = renderReport(verdict, { runUrl: args["run-url"] });
 		if (args.report) writeFileSync(args.report, text);
 		if (args.json)
