@@ -523,6 +523,10 @@ describe("replacement pull evidence (#6114)", () => {
 		["deadline", { pullOnly: true }, 300, "deadline-expired", undefined],
 		["stored at deadline", {}, 450, "answered", [finding("late")]],
 		["withdrawn pull", {}, 5_000, "answered", [finding("late")]],
+		// #6290 CR3 (V2): the two pull-only rows below store only a push
+		// finding while the pull answer is deferred. At the deadline the
+		// stored-answer check must still refuse push evidence for a pull-only
+		// wait; skipping that refusal at the deadline reads both "answered".
 		[
 			"loading",
 			{ pullOnly: true },
