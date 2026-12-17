@@ -1332,6 +1332,7 @@ function cancelPullAfterLoading() {
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
+let wireWorkspacePulls = 0;
 let firstPulledUri;
 const WIRE_FINDING = {
 	severity: 1,
@@ -1387,26 +1388,32 @@ function answerScriptedPull(id, uri) {
 	else setTimeout(() => replyToScriptedPull(id, uri, answer, first), Number(holdMs)).unref?.();
 	return true;
 }
-function replyToScriptedPull(id, uri, answer, first) {
-	const words = answer.split("+").filter((word) => !sendWireSignal(word));
-	if (
+function isServerCancelledAnswer(words) {
+	return (
 		words.includes("cancel") ||
 		words.includes("cancel-false") ||
 		words.includes("cancel-no-data")
-	) {
-		send({
-			jsonrpc: "2.0",
-			id,
-			error: {
-				code: -32802,
-				message: "server cancelled the request (retriggerRequest)",
-				...(words.includes("cancel-no-data")
-					? {}
-					: {
-							data: { retriggerRequest: words.includes("cancel") },
-						}),
-			},
-		});
+	);
+}
+function sendServerCancelledAnswer(id, words) {
+	send({
+		jsonrpc: "2.0",
+		id,
+		error: {
+			code: -32802,
+			message: "server cancelled the request (retriggerRequest)",
+			...(words.includes("cancel-no-data")
+				? {}
+				: {
+						data: { retriggerRequest: words.includes("cancel") },
+					}),
+		},
+	});
+}
+function replyToScriptedPull(id, uri, answer, first) {
+	const words = answer.split("+").filter((word) => !sendWireSignal(word));
+	if (isServerCancelledAnswer(words)) {
+		sendServerCancelledAnswer(id, words);
 	} else if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
@@ -2543,6 +2550,33 @@ function handle(raw) {
 
 	// Programmable project-wide pull for real-wire workspace sweep tests.
 	if (data.method === "workspace/diagnostic") {
+		if (Array.isArray(WIRE_SCRIPT.workspacePulls)) {
+			const answer =
+				WIRE_SCRIPT.workspacePulls[
+					Math.min(wireWorkspacePulls, WIRE_SCRIPT.workspacePulls.length - 1)
+				];
+			wireWorkspacePulls += 1;
+			const words = answer.split("+").filter((word) => !sendWireSignal(word));
+			if (isServerCancelledAnswer(words)) {
+				sendServerCancelledAnswer(data.id, words);
+				return;
+			}
+			if (words.includes("finding")) {
+				const uri = process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI;
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					result: {
+						items: uri
+							? [{ uri, kind: "full", items: [WIRE_FINDING] }]
+							: [],
+					},
+				});
+				return;
+			}
+			send({ jsonrpc: "2.0", id: data.id, result: { items: [] } });
+			return;
+		}
 		const reply = () => {
 			if (process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_ERROR === "1") {
 				send({

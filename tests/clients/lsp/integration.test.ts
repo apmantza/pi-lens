@@ -1008,6 +1008,9 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count,
+		).toBe(1);
 	});
 
 	it("defaults retriggerRequest to true when ServerCancelled carries no data", async () => {
@@ -1022,6 +1025,45 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 
 		expect(outcome).toBe("answered");
 		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	// #6232 F3: LSP 3.18 DiagnosticServerCancellationData applies to
+	// workspace/diagnostic too; one retrigger rule serves both pull sites.
+	async function startWorkspaceCancelled(workspacePulls: string[]) {
+		resetDegradationLedger();
+		const target = path.join(process.cwd(), "workspace-retrigger.ts");
+		const client = await startClient(
+			{
+				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI: pathToFileURL(target).href,
+				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ workspacePulls }),
+			},
+			"typescript",
+		);
+		const sent: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "workspace/diagnostic") sent.push(params.method);
+			},
+		);
+		return { client, sent, target };
+	}
+
+	it("re-asks a workspace pull cancelled with retriggerRequest true and stores the report", async () => {
+		const { client, sent, target } = await startWorkspaceCancelled([
+			"cancel",
+			"finding",
+		]);
+
+		const result = await client.requestWorkspaceDiagnostics(3_000);
+
+		expect(sent).toHaveLength(2);
+		expect(result?.map((entry) => entry.filePath)).toEqual([target]);
 		expect(
 			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
 		).toBeUndefined();

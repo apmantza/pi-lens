@@ -8,6 +8,7 @@ import {
 	resetDegradationLedger,
 } from "../../../clients/degradation-ledger.js";
 import {
+	clientRequestWorkspaceDiagnostics,
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
@@ -42,13 +43,28 @@ function pullState(overrides?: Partial<LSPClientState>): LSPClientState {
 	});
 }
 
+function workspacePullState(
+	overrides?: Partial<LSPClientState>,
+): LSPClientState {
+	return pullState({
+		workspaceDiagnosticsSupport: {
+			advertised: true,
+			mode: "pull",
+			workspaceDiagnostics: true,
+			diagnosticProviderKind: "static",
+		},
+		...overrides,
+	});
+}
+
 function installSendRequest(
 	state: LSPClientState,
 	handler: (n: number) => Promise<unknown>,
+	method = "textDocument/diagnostic",
 ) {
 	const pulls: number[] = [];
-	const mock = vi.fn((method: string) => {
-		if (method !== "textDocument/diagnostic") return Promise.resolve(undefined);
+	const mock = vi.fn((requestMethod: string) => {
+		if (requestMethod !== method) return Promise.resolve(undefined);
 		const n = pulls.length + 1;
 		pulls.push(n);
 		return handler(n);
@@ -136,6 +152,76 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 		expect(outcome).toBe("deadline-expired");
 		expect(pulls).toHaveLength(2);
+		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(failedPullCount()).toBe(1);
+	});
+
+	it("does not re-ask a RequestCancelled (-32800) error", async () => {
+		const state = pullState();
+		const requestCancelled = Object.assign(new Error("request cancelled"), {
+			code: -32800,
+		});
+		const pulls = installSendRequest(state, () =>
+			Promise.reject(requestCancelled),
+		);
+
+		const outcome = await clientWaitForDiagnostics(state, FILE, BUDGET, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(pulls).toHaveLength(1);
+		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(failedPullCount()).toBe(1);
+	});
+
+	it("does not re-ask when the cancellation leaves less than the usable budget", async () => {
+		vi.useFakeTimers();
+		const state = pullState();
+		const pulls = installSendRequest(state, (n) =>
+			n === 1
+				? new Promise((_resolve, reject) =>
+						setTimeout(() => reject(CANCELLED({ retriggerRequest: true })), 97),
+					)
+				: Promise.resolve({ kind: "full", items: [FINDING] }),
+		);
+		const wait = clientWaitForDiagnostics(state, FILE, 100, {
+			pullOnly: true,
+		});
+
+		await vi.advanceTimersByTimeAsync(100);
+
+		expect(await wait).toBe("deadline-expired");
+		expect(pulls).toHaveLength(1);
+		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(failedPullCount()).toBe(0);
+	});
+
+	it("re-asks a cancelled workspace/diagnostic pull once and stores the report", async () => {
+		const state = workspacePullState();
+		const pulls = installSendRequest(
+			state,
+			(n) =>
+				n === 1
+					? Promise.reject(CANCELLED({ retriggerRequest: true }))
+					: Promise.resolve({
+							items: [
+								{
+									uri: "file:///project/app.ts",
+									kind: "full",
+									items: [FINDING],
+								},
+							],
+						}),
+			"workspace/diagnostic",
+		);
+
+		const result = await clientRequestWorkspaceDiagnostics(state, BUDGET);
+
+		expect(pulls).toHaveLength(2);
+		expect(result?.map((entry) => entry.diagnostics)).toEqual([[FINDING]]);
+		expect(state.pullFailureHistory).toHaveLength(0);
+		expect(failedPullCount()).toBe(0);
 	});
 
 	it("spends only the caller's remaining budget on the re-ask", async () => {
