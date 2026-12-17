@@ -25,6 +25,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 			"#3278 (+#3285, gleam-check): the eleven members' case-variant cells assert the host filesystem's own case-folding answer, and for the nine members whose tool echoes our argv that arm is the only lane where the case direction reds; every boundary mocked is a process boundary, so no toolchain is required.",
 	}),
 	Object.freeze({
+		file: "tests/clients/lsp/edits-rename-alias.test.ts",
+		reason:
+			"#6285 r1 B2: a case-only overwriting rename is one directory entry only on a case-insensitive filesystem, so only a real Windows host runs the alias branch that keeps the file's bytes; the edit runs in-process, so no language server is required.",
+	}),
+	Object.freeze({
 		file: "tests/clients/lsp/get-all-diagnostics-prune.test.ts",
 		reason:
 			"#6104: the client listed its stored files with a backslash and keyed them with a slash, so each read emptied the store; only a real Windows host spells the two apart without a stub, and the server is the repo's fake one.",

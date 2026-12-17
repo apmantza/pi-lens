@@ -222,6 +222,9 @@ const DECLARED_EXCEPTIONS: Readonly<Record<string, string>> = {
 		"degradation ledger, not a production population sweep",
 	"tests/clients/instance-registry.test.ts":
 		"registry behavior cases, not a production population sweep",
+	"tests/clients/lsp/edits-rename-alias.test.ts":
+		"rename behavior cases: it lists one fixture directory to read the " +
+		"names a rename left, not a production population sweep",
 	"tests/clients/lsp/edits.test.ts":
 		"edit behavior cases, not a production population sweep",
 	"tests/clients/lsp/ruby-drive-dirs.test.ts":
