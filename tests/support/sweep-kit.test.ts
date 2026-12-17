@@ -1780,6 +1780,13 @@ describe("testDeclarations (#4393)", () => {
 		]);
 	});
 
+	it("reads the whole title of a template that holds a nested template", () => {
+		const source = "it(`outer ${`inner`}`, () => {});";
+		expect(
+			testDeclarations(source).map(({ title, live }) => [title, live]),
+		).toEqual([["outer ${`inner`}", true]]);
+	});
+
 	it("keeps only the .only declarations of a file that has one", () => {
 		const source = [
 			'it("sibling", () => {});',

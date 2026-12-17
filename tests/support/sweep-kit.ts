@@ -1013,9 +1013,34 @@ function titleAt(raw: string, stripped: string, callParen: number): string {
 	const start = nextNonSpace(stripped, callParen + 1);
 	const quote = stripped[start];
 	if (quote !== '"' && quote !== "'" && quote !== "`") return "";
-	const close = stripped.indexOf(quote, start + 1);
+	const close =
+		quote === "`"
+			? templateEnd(raw, start)
+			: stripped.indexOf(quote, start + 1);
 	if (close < 0) return "";
 	return raw.slice(start + 1, close);
+}
+
+/** Index of the backtick closing the template at `open`, past nested `${}` templates; -1 if unterminated. */
+function templateEnd(raw: string, open: number): number {
+	for (let at = open + 1; at < raw.length; at += 1) {
+		const char = raw[at];
+		if (char === "\\") at += 1;
+		else if (char === "`") return at;
+		else if (char === "$" && raw[at + 1] === "{") {
+			let depth = 1;
+			for (at += 2; at < raw.length && depth > 0; at += 1) {
+				if (raw[at] === "`") {
+					const inner = templateEnd(raw, at);
+					if (inner < 0) return -1;
+					at = inner;
+				} else if (raw[at] === "{") depth += 1;
+				else if (raw[at] === "}") depth -= 1;
+			}
+			at -= 1;
+		}
+	}
+	return -1;
 }
 
 /**
