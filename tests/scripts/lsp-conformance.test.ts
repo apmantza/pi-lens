@@ -2615,11 +2615,19 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 	// and documentAnalyzed with nothing judged, r3 the boolSubject mutant on
 	// FIRST_PUBLISH's `{reason}` rows (expert, cmake).
 	const fixtures = path.join(__dirname, "../fixtures/lsp-conformance");
-	/** The subjects that read a narrower field than their cell gates. */
+	/**
+	 * The known reads of a narrower field than their cell gates, keyed to the
+	 * exact hit (flag, rule, cell->value, log): any other read by the same
+	 * subjects on a cell that judged nothing is a hit (verify r3 W1).
+	 */
+	const LATENCY =
+		"reads the latency of the changes that were answered; another change left unconfirmed makes the cell inconclusive, not the latency";
 	const ALLOWLIST: Record<string, string> = {
-		silentQuietWindowMs:
-			"reads the latency of the changes that were answered; another change left unconfirmed makes the cell inconclusive, not the latency",
-		changeAnsweredOnSave:
+		"silentQuietWindowMs REPUBLISH_ON_CHANGE inconclusive->yes fsautocomplete-0.87.0-A.jsonl":
+			LATENCY,
+		"silentQuietWindowMs REPUBLISH_ON_CHANGE inconclusive->yes fsautocomplete-0.87.0-H.jsonl":
+			LATENCY,
+		"changeAnsweredOnSave SAVE_CHANGES_ANSWER inconclusive->yes typos-lsp-0.1.59-6279s2-unconfirmed.jsonl":
 			"reads whether the change was answered before the save; that holds whether or not a later send confirms the save",
 	};
 	/** Every subject that reads yes or no on a cell that judged nothing. */
@@ -2647,7 +2655,7 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 					: probeSequence({ seed: "seed", edit: "+" })),
 			});
 			for (const { flag, rules: ids, subject } of flagRules) {
-				if (!subject || ALLOWLIST[flag] !== undefined) continue;
+				if (!subject) continue;
 				for (const id of ids) {
 					const row = ruleRows[id];
 					if (!row?.raw || ["yes", "no", "n/a"].includes(row.cell)) continue;
@@ -2662,13 +2670,12 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 	}
 
 	it("finds no subject reading a cell that judged nothing, over every committed log", () => {
-		expect(census(FLAG_RULES)).toEqual([]);
-		for (const [flag, reason] of Object.entries(ALLOWLIST)) {
-			expect(reason.length, flag).toBeGreaterThan(40);
-			expect(
-				FLAG_RULES.find((f) => f.flag === flag)?.subject,
-				flag,
-			).toBeDefined();
+		const hits = census(FLAG_RULES);
+		expect(hits.filter((hit) => ALLOWLIST[hit] === undefined)).toEqual([]);
+		// Every entry is still a real hit: a stale entry goes.
+		for (const [hit, reason] of Object.entries(ALLOWLIST)) {
+			expect(hits, hit).toContain(hit);
+			expect(reason.length, hit).toBeGreaterThan(40);
 		}
 	});
 
