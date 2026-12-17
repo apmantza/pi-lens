@@ -740,11 +740,13 @@ function checkerDiagnostics(uri) {
 // dependents' answers.
 //
 // #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
-// and Pyrefly 1.3.2 (raw-server controls in #4535): a didOpen or didChange
-// re-checks only that document, a didSave or a watched-files event re-checks
-// the other open documents (its dependents), and a document is published only
-// when its answer differs from the last one published for it, so an identical
-// re-send after the answer already went out is silent.
+// (raw-server controls in #4535): a didOpen or didChange re-checks only that
+// document, a didSave re-checks the other open documents (its dependents), a
+// watched-files event only drops the closed view it names (no re-check: the
+// next re-send of a dependent reads the new bytes), and a document is
+// published only when its answer differs from the last one published for it,
+// so an identical re-send after the answer already went out is silent.
+// Pyrefly 1.3.2 also re-checks dependents on the watched-files event.
 const DEPENDENTS_ON_SAVE = process.env.FAKE_LSP_DEPENDENTS_ON_SAVE === "1";
 const lastPublished = new Map();
 function checkEveryOpenDocument(changedUri, saved = false) {
@@ -2237,7 +2239,7 @@ function handle(raw) {
 				if (change.type === 3) ambientFiles.delete(changed);
 				else ambientFiles.add(changed);
 			}
-			checkEveryOpenDocument();
+			if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])

@@ -181,4 +181,42 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 				.filter((line) => line === `recv textDocument/didChange ${userUri}`),
 		).toEqual([]);
 	}, 30_000);
+
+	// Recurrence: the other half of the same rule. A client that reads the
+	// dependency closed is the one the gap-13 event is for (#4532 gap 13), and
+	// on clangd its dependent refreshes only when re-sent (a watched-files
+	// event alone re-checks nothing, raw control in #4535). Counting the record
+	// for no client would leave that dependent's stale clean.
+	it("still re-sends the dependent on a client that reads the dependency closed", async () => {
+		const reader = path.join(workspace, "reader");
+		fs.mkdirSync(reader, { recursive: true });
+		fs.writeFileSync(
+			path.join(reader, "package.json"),
+			'{"name":"reader","version":"0.0.0"}\n',
+		);
+		const { user, dep } = pair("closed");
+		const readerUser = path.join(reader, "reader_user.ts");
+		fs.writeFileSync(
+			readerUser,
+			'import { OLD } from "../closed_dep";\nexport {};\n',
+		);
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+		expect(await diagnose({ path: readerUser })).not.toContain(MISSING);
+
+		fs.writeFileSync(dep, "export const NEW = 1;\n");
+		await diagnose({ path: dep });
+		const mark = traceLines().length;
+		const answer = await diagnose({ path: readerUser });
+
+		expect(answer).toContain(MISSING);
+		expect(
+			traceLines()
+				.slice(mark)
+				.filter(
+					(line) =>
+						line ===
+						`recv textDocument/didChange ${pathToFileURL(readerUser).href}`,
+				),
+		).toHaveLength(1);
+	}, 30_000);
 });
