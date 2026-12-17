@@ -13,6 +13,7 @@
  * (#1660).
  */
 
+import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 
@@ -51,13 +52,16 @@ import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
-const TEST_FILE = "/project/app.cs";
+// A host path (#6122): the literal is driveless on Windows, so the URI round
+// trip through `fileURLToPath` yields a different key than the literal does.
+const PROJECT = path.resolve("/project");
+const TEST_FILE = path.join(PROJECT, "app.cs");
 const TEST_KEY = normalizeMapKey(TEST_FILE);
 
 function pullState(): LSPClientState {
 	return createMockState({
 		serverId: "csharp",
-		root: "/project",
+		root: PROJECT,
 		workspaceDiagnosticsSupport: {
 			advertised: true,
 			mode: "pull",
@@ -879,9 +883,12 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 					});
 			});
 		});
-		const other = clientWaitForDiagnostics(state, "/project/other.cs", 2000, {
-			pullOnly: true,
-		});
+		const other = clientWaitForDiagnostics(
+			state,
+			path.join(PROJECT, "other.cs"),
+			2000,
+			{ pullOnly: true },
+		);
 		return {
 			state,
 			answer: async () => {

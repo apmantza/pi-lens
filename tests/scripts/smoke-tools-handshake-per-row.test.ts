@@ -265,6 +265,14 @@ console.log(JSON.stringify(await LSP_FIXTURES.find(f => f.lang === "python-expli
 				`#!${process.execPath}\nconsole.log("pyright 1.1.407");\n`,
 				{ mode: 0o755 },
 			);
+			// Windows finds a managed bin by its shim, never the bare name, so
+			// without `pyright.cmd` the store lookup missed and the fixture read
+			// "pyright was not found on PATH" (#6122, weekly run 50021718199).
+			if (process.platform === "win32")
+				fs.writeFileSync(
+					path.join(bin, "pyright.cmd"),
+					"@echo pyright 1.1.407\r\n",
+				);
 			fs.writeFileSync(path.join(bin, "pyright-langserver"), "", {
 				mode: 0o755,
 			});

@@ -516,11 +516,22 @@ export async function allAvailableGlobalBinDirs(
 	const env = Object.fromEntries(
 		Object.keys(process.env).map((key) => [key, scopedEnv[key]]),
 	);
+	// One lookup per manager, side by side (#6122): each is a spawned child
+	// (`where`, then `npm config get prefix` or `yarn global bin`), measured at
+	// 0.2 to 5 s apiece on windows-latest through cmd.exe, so run in turn the
+	// prime cost 3.7 to 9.8 s alone and outran the harness's 10 s drain under
+	// load. The answer keeps PREFERENCE order, and so does `dirs`.
+	const perManager = await Promise.all(
+		PREFERENCE.map(async (pm) =>
+			(await isAvailable(pm, onTransient, env))
+				? await globalBinDirsFor(pm, env)
+				: [],
+		),
+	);
 	const dirs: string[] = [];
 	const seen = new Set<string>();
-	for (const pm of PREFERENCE) {
-		if (!(await isAvailable(pm, onTransient, env))) continue;
-		for (const dir of await globalBinDirsFor(pm, env)) {
+	for (const found of perManager) {
+		for (const dir of found) {
 			// #5632 F1: a relative answer resolves against HOME, the cwd the query
 			// ran from, not against the session cwd.
 			const normalized = path.resolve(os.homedir(), dir);

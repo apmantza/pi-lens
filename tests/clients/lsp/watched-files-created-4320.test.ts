@@ -615,7 +615,9 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			expect(
 				workspaceFileCreatedAtFor(
 					(id) => id === "kotlin",
-					(r) => r === rootKey,
+					// The record holds the root as the client spells it (a backslash path on
+					// Windows); the key is the map spelling (#6122).
+					(r) => normalizeMapKey(r) === rootKey,
 					(c) => c.path === normalizeMapKey(announced),
 				),
 			).toBe(0);
@@ -625,7 +627,7 @@ describe("didChangeWatchedFiles type for an opened file (#4320)", () => {
 			expect(
 				workspaceFileCreatedAtFor(
 					(id) => id === "kotlin",
-					(r) => r === rootKey,
+					(r) => normalizeMapKey(r) === rootKey,
 					(c) => c.path === normalizeMapKey(announced),
 				),
 			).toBeGreaterThan(0);
