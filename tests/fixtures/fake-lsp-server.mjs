@@ -1211,7 +1211,6 @@ const LOADING_REFRESH_ID = "fake-loading-refresh";
 const OPEN_REFRESH_ID = "fake-open-refresh";
 let loadingUntil = 0;
 let clientAsksServerStatus = false;
-let clientRefreshSupport = false;
 let loadingFlipSpent = false;
 let loadingCancelSpent = false;
 let loadingAnnounceSpent = false;
@@ -1621,8 +1620,6 @@ function handle(raw) {
 		};
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
-		clientRefreshSupport =
-			clientCapabilities?.workspace?.diagnostics?.refreshSupport === true;
 		clientWorkDoneProgress =
 			clientCapabilities?.window?.workDoneProgress === true;
 		clientDeclaresPull =
@@ -1988,11 +1985,7 @@ function handle(raw) {
 		// #5097: "FAKE_LSP_REFRESH_ON_OPEN=1" sends a server-initiated
 		// `workspace/diagnostic/refresh` shortly after each didOpen, so a client
 		// holding an open document answers it with a re-pull of that document.
-		if (
-			process.env.FAKE_LSP_REFRESH_ON_OPEN === "1" &&
-			(process.env.FAKE_LSP_REFRESH_REQUIRES_SUPPORT !== "1" ||
-				clientRefreshSupport)
-		) {
+		if (process.env.FAKE_LSP_REFRESH_ON_OPEN === "1") {
 			setTimeout(
 				() =>
 					send({

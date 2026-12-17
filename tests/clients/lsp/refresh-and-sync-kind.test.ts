@@ -11,6 +11,7 @@ import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+	CLIENT_CAPABILITIES,
 	killProcessTree,
 	clientRequestWorkspaceDiagnostics,
 	closeDocument,
@@ -1259,6 +1260,55 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		expect(
 			pullCall,
 			"textDocument/diagnostic was requested for the open doc",
+		).toBeDefined();
+	});
+
+	// #6231: rust-analyzer 1.99.1 sends workspace/diagnostic/refresh after a
+	// didChange only when the client declares workspace.diagnostics.refreshSupport
+	// (4 refreshes with it, 1 without, measured 2026-12-17). A server gated on
+	// that declaration withholds the request otherwise, so the handler never runs
+	// and no re-pull goes out.
+	it("declares workspace.diagnostics.refreshSupport so a gated server's refresh reaches the handler and re-pulls", async () => {
+		const state = createMockState({
+			workspaceDiagnosticsSupport: {
+				advertised: true,
+				mode: "pull",
+				workspaceDiagnostics: false,
+				diagnosticProviderKind: "documentDiagnosticProvider",
+			},
+		});
+		state.openDocuments.add(TEST_KEY);
+		state.openDocumentUris!.set(TEST_KEY, pathToFileURL(TEST_FILE).href);
+		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
+		vi.mocked(state.connection.sendRequest).mockResolvedValue({
+			kind: "full",
+			resultId: "fresh-result-id",
+			items: [],
+		});
+		setupIncomingHandlers(state, {});
+		const calls = vi.mocked(state.connection.onRequest).mock
+			.calls as unknown as Array<[string, (...args: unknown[]) => unknown]>;
+		const handler = calls.find(
+			(c) => c[0] === "workspace/diagnostic/refresh",
+		)?.[1];
+		expect(handler).toBeDefined();
+
+		const serverSendsRefresh =
+			CLIENT_CAPABILITIES.workspace.diagnostics?.refreshSupport === true;
+		expect(
+			serverSendsRefresh,
+			"the client declares workspace.diagnostics.refreshSupport",
+		).toBe(true);
+		if (serverSendsRefresh) await handler!();
+		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
+		await new Promise((resolve) => setImmediate(resolve));
+
+		const pullCall = vi
+			.mocked(state.connection.sendRequest)
+			.mock.calls.find((c) => c[0] === "textDocument/diagnostic");
+		expect(
+			pullCall,
+			"textDocument/diagnostic was requested for the open doc after refresh",
 		).toBeDefined();
 	});
 
