@@ -1065,6 +1065,8 @@ export function classifyRulesRefreshed(rows, { uri }) {
  * notice did not mean finished. `yes`: notices, and none of that. `held`
  * counts the versions whose empty publish before the notice was followed by
  * findings, the case the hold exists for. `n/a`: no notice.
+ * `inconclusive`: no notice with an integer version and a publish stamped
+ * with it (`judged`, review r1 F6).
  */
 export function classifyDocumentAnalyzed(rows, { uri }) {
 	const notices = [...rows.entries()].filter(
@@ -1082,12 +1084,18 @@ export function classifyDocumentAnalyzed(rows, { uri }) {
 	const publishes = windows.flatMap((w) => w.publishes);
 	const lateAfterNotice = [];
 	let held = 0;
+	let judged = 0;
 	for (const [index, notice] of notices) {
 		// The noticed version's own answers, cut at the next change (F1).
 		const sent = windows.find(
 			(w) => w.method !== DID_SAVE && w.version === notice.version,
 		);
-		const stamped = sent ? stepAnswers(sent, windows, publishes) : [];
+		const stamped = (sent ? stepAnswers(sent, windows, publishes) : []).filter(
+			(p) => p.version === notice.version,
+		);
+		// Review r1 F6: a notice judges something only with an integer
+		// version and a publish stamped with it.
+		if (Number.isInteger(notice.version) && stamped.length > 0) judged += 1;
 		const before = stamped.filter((p) => p.index < index);
 		const last = before.at(-1);
 		if (before.some((p) => p.count === 0) && last && last.count > 0) held += 1;
@@ -1097,10 +1105,12 @@ export function classifyDocumentAnalyzed(rows, { uri }) {
 		if (late) lateAfterNotice.push(notice.version);
 	}
 	return {
-		cell: lateAfterNotice.length > 0 ? "no" : "yes",
+		cell:
+			lateAfterNotice.length > 0 ? "no" : judged > 0 ? "yes" : "inconclusive",
 		raw: {
 			analyzed: {
 				notices: notices.length,
+				judged,
 				held,
 				lateAfterNotice,
 			},
@@ -1116,8 +1126,8 @@ export function classifyDocumentAnalyzed(rows, { uri }) {
  *
  * `no`: a publish arrived after every token begun since the send had ended,
  * with a set other than the last publish before (`late`): the end did not
- * mean finished. `yes`: a cycle bracketed at least one send, and nothing was
- * late. `n/a`: the client did not advertise `window.workDoneProgress` (it
+ * mean finished. `yes`: a cycle bracketed at least one send, every token
+ * it began ended, and nothing was late. `n/a`: the client did not advertise `window.workDoneProgress` (it
  * does only for a server whose strategy sets `workDoneProgress`), or the
  * server sent no progress. `early` counts the windows whose first publish
  * came before the first begin and was followed by another set, the case
@@ -1143,11 +1153,19 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 	);
 	const late = [];
 	let early = 0;
-	let cycles = 0;
 	let beginDelayMs = null;
+	// Review r1 F6: a cycle counts only once every token it began has an
+	// `end` (a begin never ended, or ended under another kind, is no cycle).
+	const endedTokens = new Set(
+		rows
+			.filter((r) => r.dir === "recv" && r.progress?.kind === "end")
+			.map((r) => r.progress.token),
+	);
+	const begunSets = [];
 	for (const [k, w] of windows.entries()) {
 		const bound = windows[k + 1]?.index ?? (close < 0 ? rows.length : close);
 		const begun = new Set();
+		begunSets.push(begun);
 		const active = new Set();
 		let ended = false;
 		let previous;
@@ -1180,8 +1198,11 @@ export function classifyWorkDoneProgress(rows, { uri }) {
 				late.push(w.version ?? w.method);
 			previous = p;
 		}
-		if (begun.size > 0) cycles += 1;
 	}
+	const cycles = begunSets.filter(
+		(begun) =>
+			begun.size > 0 && [...begun].every((token) => endedTokens.has(token)),
+	).length;
 	const raw = { cycles, late, early, beginDelayMs };
 	if (late.length > 0) return { cell: "no", raw };
 	return { cell: cycles > 0 ? "yes" : "inconclusive", raw };
@@ -2021,7 +2042,7 @@ export const FLAG_RULES = [
 					? null
 					: raw.notice.findingsBefore > 0
 						? "no"
-						: raw.notice.emptyBefore > 0 && raw.notice.after === 0
+						: raw.notice.after === 0
 							? null
 							: "yes",
 		},

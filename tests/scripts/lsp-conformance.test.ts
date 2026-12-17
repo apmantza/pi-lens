@@ -74,11 +74,13 @@ import {
 	type Cell,
 	carryNights,
 	classifyApplyEditAnswer,
+	classifyDocumentAnalyzed,
 	classifyFirstPublish,
 	classifyInitializeRaw,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
 	classifyResendIdentical,
+	classifyWorkDoneProgress,
 	classifyWorkspaceEditShape,
 	clientRuleRows,
 	DECLARED,
@@ -1932,6 +1934,14 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		});
 	};
 
+	/** Rows read as the driver reads them, with this slice's sequence. */
+	const ruleRows = (rows: WireRow[]) =>
+		serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+
 	it("reads lua's first answer as provisional: [2,0] then [2,0],[4,0] two ms later", () => {
 		expect(row("lua", "FIRST_PUBLISH")).toMatchObject({
 			cell: "no",
@@ -2244,6 +2254,58 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			"fsharp",
 		]);
 		expect(row("cpp", "RULES_REFRESHED").cell).toBe("n/a");
+	});
+
+	it("reads a vendor notice with nothing judged as inconclusive, never yes (real logs, one field or row class removed)", () => {
+		// Recurrence: review r1 F6 and C4 (CodeRabbit FUdyG, FUdyT). Each case
+		// is a committed real log with one thing taken away, the shapes no
+		// night has shown yet: a notice without a version, notices with no
+		// publish, progress that never ends or ends under another kind, and
+		// opengrep's notice with no publish. Each read yes (or conforms).
+		const fsharp = wire("fsautocomplete-ci-49848293687");
+		const noVersion = fsharp.map((r) => {
+			if (r.method !== "fsharp/documentAnalyzed") return r;
+			const { version: _dropped, ...rest } = r;
+			return rest;
+		});
+		const noPublish = fsharp.filter((r) => r.method !== PUBLISH_METHOD);
+		for (const [label, rows] of [
+			["no version", noVersion],
+			["no publish", noPublish],
+		] as const)
+			expect
+				.soft(classifyDocumentAnalyzed(rows, { uri: opened(rows) }).cell, label)
+				.toBe("inconclusive");
+		const rust = wire("rust-analyzer-ci-49952482867");
+		const noEnd = rust.filter((r) => r.progress?.kind !== "end");
+		const otherKind = rust.map((r) =>
+			r.progress?.kind === "end"
+				? { ...r, progress: { ...r.progress, kind: "done" } }
+				: r,
+		);
+		for (const [label, rows] of [
+			["no end", noEnd],
+			["end renamed", otherKind],
+		] as const)
+			expect
+				.soft(classifyWorkDoneProgress(rows, { uri: opened(rows) }).cell, label)
+				.toBe("inconclusive");
+		const opengrep = wire("opengrep-ci-49952482867").filter(
+			(r) => r.method !== PUBLISH_METHOD,
+		);
+		const silent = ruleRows(opengrep);
+		expect.soft(silent.RULES_REFRESHED.cell).toBe("inconclusive");
+		const notice = flagEvidence(
+			{ opengrep: { status: "measured", rows: silent } },
+			matrixRules,
+		).find((e) => e.flag === "emptyUntilRulesRefreshed")?.rules.RULES_REFRESHED;
+		if (notice === undefined || notice === "pending") throw new Error("probed");
+		expect.soft(notice.conforms).toEqual([]);
+		// The same logs whole still read yes.
+		expect(ruleRows(rust).WORKDONE_PROGRESS_READY.cell).toBe("yes");
+		expect(ruleRows(wire("opengrep-ci-49952482867")).RULES_REFRESHED.cell).toBe(
+			"yes",
+		);
 	});
 
 	it("reads rust-analyzer's flycheck progress bracketing its publishes", () => {
