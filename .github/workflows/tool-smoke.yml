@@ -250,7 +250,14 @@ jobs:
     # adds at most its own 30-minute bound after a night that ran 48 min
     # (run 49696084753), so the job bound moves to 85. #6279: that step's
     # bound moves to 40, so the job bound moves to 95 (48 + 40, plus margin).
-    timeout-minutes: 95
+    # #6279 slice 2: that step's bound moves to 45. On a full night the
+    # conformance step starts at 51m19s: the gated layers ran to 47m43s on
+    # run 49696084753 with budgets at 12m28s, and budgets took up to 16m04s
+    # (run 49848293687). 51m19s + 45 min = 96m19s, past 95, and a job
+    # timeout skips the matrix upload, the tool-tree save and the notifier
+    # inputs. 105 leaves 8m41s for those and the post steps (the notifier
+    # inputs took 2 s on 49696084753; the save has not run on a recent night).
+    timeout-minutes: 105
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
