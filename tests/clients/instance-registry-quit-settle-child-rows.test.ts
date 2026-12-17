@@ -50,6 +50,7 @@ describe("quit settle with pending owned-child row work (#6306)", () => {
 		});
 		provideHeldChildrenLedger({
 			holds: () => false,
+			mayHold: () => false,
 			end: () => true,
 			settleOwnedRows: () => pending,
 			releaseWhenGroupGone: (_pid, release) => release(),

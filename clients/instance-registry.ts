@@ -69,6 +69,7 @@ import { getProcessSingleton } from "./process-singletons.js";
 import {
 	endHeldChildren,
 	holdsChildren,
+	mayHoldChildren,
 	provideOwnedChildLedger,
 	settleOwnedChildRows,
 } from "./held-children.js";
@@ -1322,18 +1323,27 @@ const EXIT_SETTLE_MS = 2_000;
  */
 export async function settleRegistryWritesBeforeExit(): Promise<boolean> {
 	const deadlineAt = exitRemovalState().quitDeadline;
-	// #6306: queue the quit removal now, not after the owned-child row work
-	// settles. On Windows that child start-time query can outlast the 500 ms
-	// quit budget, so gating the removal on it left the host row behind and
-	// let the abandoned work remove a successor session's row later. A late
-	// child record after this removal drops instead of re-creating the entry.
-	const removal = queueRegistryMutation(async () => {
-		// #6081: preserve the handler-return contract when no child is held.
-		// A held child keeps its recovery row until physical exit.
-		if (deadlineAt !== undefined && !holdsChildren())
-			removeOwnEntryAtExit(registryPath(), 0, deadlineAt);
-	});
-	const work = Promise.all([settleOwnedChildRows(), removal]).then(() => true);
+	const queueRemoval = (): Promise<void> =>
+		queueRegistryMutation(async () => {
+			// #6081: preserve the handler-return contract when no child is held.
+			// A held child keeps its recovery row until physical exit.
+			if (deadlineAt !== undefined && !holdsChildren())
+				removeOwnEntryAtExit(registryPath(), 0, deadlineAt);
+		});
+	// #6306: queue the quit removal now when no owned command can still leave
+	// a held group. On Windows that child start-time query can outlast the
+	// 500 ms quit budget, so gating the removal on it left the host row behind
+	// and let the abandoned work remove a successor session's row later. A
+	// late child record after this removal drops instead of re-creating the
+	// entry.
+	// #6308 F5: while an owned leader is live its group can become held when it
+	// exits during the join, so drain first and re-check `holdsChildren()` (the
+	// base ordering); the row stays the recovery record until the exit listener.
+	const work = mayHoldChildren()
+		? settleOwnedChildRows()
+				.then(queueRemoval)
+				.then(() => true)
+		: Promise.all([settleOwnedChildRows(), queueRemoval()]).then(() => true);
 	const settled =
 		deadlineAt === undefined
 			? await withDeadline(work, { ms: EXIT_SETTLE_MS, onTimeout: "undefined" })

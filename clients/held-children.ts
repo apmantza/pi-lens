@@ -21,6 +21,10 @@ import { getProcessSingleton } from "./process-singletons.js";
 export interface HeldChildrenLedger {
 	/** Whether any child is still held. */
 	holds(): boolean;
+	/** Whether any owned group is held, or a live owned command leader can
+	 *  still leave one held when it exits. Synchronous and spawn-free: the
+	 *  quit removal asks it before queueing early (#6308 F5). */
+	mayHold(): boolean;
 	/** SIGKILL every held child's process group now; true when each death
 	 *  is confirmed. Synchronous and spawn-free: it runs in `exit` handlers. */
 	end(): boolean;
@@ -47,7 +51,7 @@ export interface OwnedChildLedger {
 
 const FAMILY = "held-children.ledger";
 /** Bump when the cell's shape changes. */
-const VERSION = 2; // 2: releaseWhenGroupGone (#5985 B4)
+const VERSION = 3; // 3: mayHold (#6308 F5)
 
 function cell(): {
 	ledger: HeldChildrenLedger | undefined;
@@ -83,6 +87,13 @@ export function removeOwnedChild(pid: number): Promise<void> {
 
 export function holdsChildren(): boolean {
 	return cell().ledger?.holds() ?? false;
+}
+
+/** Whether any owned group is held or an owned leader is still live and can
+ *  leave one held on exit: the question the quit removal asks before queueing
+ *  it early (#6308 F5). With no provider nothing can become held. */
+export function mayHoldChildren(): boolean {
+	return cell().ledger?.mayHold() ?? false;
 }
 
 export function endHeldChildren(): boolean {

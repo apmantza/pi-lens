@@ -847,6 +847,10 @@ function endHeldGroup(pid: number, child: HeldChild, site: string): boolean {
 provideHeldChildrenLedger({
 	holds: () =>
 		heldChildren().size > 0 || [...evictedGroups()].some(groupLingers),
+	mayHold: () =>
+		lifetimeState().pids.size > 0 ||
+		heldChildren().size > 0 ||
+		[...evictedGroups()].some(groupLingers),
 	end: endHeldChildren,
 	settleOwnedRows: settleOwnedChildLedger,
 	releaseWhenGroupGone,
