@@ -5099,26 +5099,21 @@ export async function clientWaitForDiagnostics(
 	// version settles the wait only when the send backlog attributes it to the
 	// latest send, so an earlier send's late answer cannot settle it: an
 	// empty one is refused outright, and a finding (I1: it is still listed)
-	// settles only at the deadline (`unattributedFindingStands`).
-	const versionsMatch = (): boolean => {
-		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
-		return (
-			reading.kind === "clean" ||
-			(reading.kind === "finding" && reading.pushBinding === "current")
-		);
-	};
+	// settles only at the deadline (`atDeadline`).
+	//
 	// #6230: a version-less finding stored while an older send was owed is
 	// that send's answer from a server that answers each send (tinymist,
 	// docker-langserver: the next publication answers this one), or this
 	// send's from one that publishes once for a burst (marksman). The wait
 	// takes a publication the backlog attributes when one comes; at the
 	// deadline the finding stands as the answer.
-	const unattributedFindingStands = (): boolean => {
+	const versionsMatch = (atDeadline = false): boolean => {
 		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
 		return (
-			reading.kind === "finding" &&
-			reading.pushBinding === "unattributed" &&
-			!laterReceiptPending()
+			reading.kind === "clean" ||
+			(reading.kind === "finding" &&
+				(reading.pushBinding === "current" ||
+					(atDeadline && reading.pushBinding === "unattributed")))
 		);
 	};
 
@@ -5297,25 +5292,25 @@ export async function clientWaitForDiagnostics(
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
-	const answerStored = (): boolean => {
+	const answerStored = (atDeadline = false): boolean => {
 		// A stored push can answer an ordinary wait, never a pull-only one.
 		if (deferredPull && options.pullOnly)
 			return freshPullAnswer() !== undefined;
 		return (
-			versionsMatch() &&
+			versionsMatch(atDeadline) &&
 			(state.evidence.pushDiagnostics.has(normalizedPath) ||
 				!!state.evidence.documentPullDiagnostics.get(normalizedPath)?.length ||
 				freshPullAnswer() !== undefined)
 		);
 	};
-	const answerCanSettle = (): boolean => {
+	const answerCanSettle = (atDeadline = false): boolean => {
 		// A replacement can arrive after arm, even in the last quiet window.
 		if (
 			laterReceiptPending() &&
 			(deferredPull || freshPullAnswer()?.length === 0)
 		)
 			return false;
-		return answerStored();
+		return answerStored(atDeadline);
 	};
 
 	const deadlineAt = deferredPull?.deadlineAt ?? options.pushDeadlineAt;
@@ -5445,7 +5440,7 @@ export async function clientWaitForDiagnostics(
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
 		const timeout = setTimeout(() => {
-			const answered = answerCanSettle() || unattributedFindingStands();
+			const answered = answerCanSettle(true);
 			const unanswered = answered
 				? undefined
 				: readStoredAnswer(state, normalizedPath);

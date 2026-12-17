@@ -38,6 +38,7 @@ import {
 	type LSPDiagnostic,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
+import { countPublication } from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import {
 	gatedPromise,
@@ -573,6 +574,22 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 		await replay(h, { versionedStale: false, baseline: true });
 
 		expect(publicationCountsForPath(h.state, KEY)).toEqual({
+			sent: 2,
+			published: 2,
+		});
+	});
+
+	// #6230 CR4 (probe: a count of 2 read 1 after a receipt counted with an
+	// arrival count of 1). The arrival cap bounds a receipt's own increment;
+	// it never takes back publications already credited, or a credited send
+	// would read owed again.
+	it("never lowers a credited count for a receipt that arrived earlier", () => {
+		const state = createMockState({ serverId: "yaml" });
+		state.documentVersions.set(KEY, 1);
+		countPublication(state, KEY);
+		countPublication(state, KEY);
+		countPublication(state, KEY, 1);
+		expect(publicationCountsForPath(state, KEY)).toEqual({
 			sent: 2,
 			published: 2,
 		});

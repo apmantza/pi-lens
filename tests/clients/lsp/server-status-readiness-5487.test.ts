@@ -1826,6 +1826,56 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
+		// #6230 slice 2 round 2, F1 (real: marksman, the review's mdchain
+		// "same" drive). marksman publishes nothing for an edit that keeps its
+		// finding; LSP does not oblige a republish. The next send lapses it,
+		// and once a send finds nothing owed the touch's clean answer binds
+		// again (round 1 kept the skipped send owed while the last publish held
+		// a finding, so the clean answer was refused until a clean publish).
+		it("confirms clean after a skipped unchanged finding", async () => {
+			expect(
+				await touch(
+					[[], [[200, "finding"]], [[200, "empty"]]],
+					[{ waitMs: 1_700 }, { waitMs: 2_000 }],
+				),
+			).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 slice 2 round 2, F1 (real: marksman, the mdchain "chain"
+		// drive). One publication for a burst of two sends, then single
+		// sends: the first one after the lapse takes its finding at the
+		// deadline, and the touch's own finding settles on arrival again. The
+		// server republishes clean 900 ms after the touch's finding: a wait
+		// that settles on arrival lists the finding, one that waits for its
+		// deadline lists the clean republish (round 1: every later finding
+		// waited out its deadline).
+		it("settles on arrival again after a coalesced burst lapses", async () => {
+			expect(
+				await touch(
+					[
+						[],
+						[[300, "finding"]],
+						[[200, "finding"]],
+						[
+							[200, "finding"],
+							[900, "empty"],
+						],
+					],
+					[{ waitMs: 0 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+				),
+			).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
 		// #6230 slice 2, the phantom blocker (real: tinymist, the
 		// burst-finding drive listed A's finding for the clean B). B1's finding
 		// lands while B2 is owed; B2's own answer follows inside the wait.

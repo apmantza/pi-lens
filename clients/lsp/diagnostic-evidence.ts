@@ -501,12 +501,12 @@ export function countPublication(
 	if (!counts) return;
 	const { sent } = publicationCountsForPath(state, normalizedPath);
 	if (sent === 0) return;
+	// The cap bounds this receipt's increment, never a count already credited:
+	// a late receipt with a low arrival count leaves the total as it was.
+	const counted = counts.get(normalizedPath) ?? 0;
 	counts.set(
 		normalizedPath,
-		Math.min(
-			(counts.get(normalizedPath) ?? 0) + 1,
-			Math.min(sent, sentWhenReceived ?? sent),
-		),
+		Math.max(counted, Math.min(counted + 1, sent, sentWhenReceived ?? sent)),
 	);
 }
 
@@ -588,6 +588,14 @@ export interface AnswerableSends {
 	 *  diagnostics fence), so it has read every send, and a server that
 	 *  answers in order publishes next for the latest bytes. */
 	readThrough: boolean;
+	/** #6230: a send found owed answers after the server's lapse, for a server
+	 *  that answers in send order. Each version-less publication stored while
+	 *  it is set is unattributed: it may be a presumed-lost send's late answer
+	 *  (a slow compile), and the wire cannot tell that from the answer to a
+	 *  later send (a skipped unchanged answer, a coalesced burst). Cleared by
+	 *  a send that finds nothing owed (a fence reply credits what was owed, so
+	 *  the send after it does). */
+	lapsed: boolean;
 	/** The last publication stored was version-less while `hashes` held more
 	 *  than one hash. Kept across a cache clear: it then guards nothing a push
 	 *  store does not reset first. */
@@ -623,9 +631,12 @@ function owedSendsForPath(
  * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
  * reports would keep the hashes for good; as a fallback, a send after a quiet
  * gap longer than the server's lapse presumes what is owed lost: for a server
- * that answers in send order, its whole wait budget, and only the sends it may
- * never answer on their own ({@link sendsLapsedInOrder}); for an out-of-order
- * one, the late-auxiliary re-arm TTL, and every owed send.
+ * that answers in send order, after its whole wait budget, and the path is
+ * marked {@link AnswerableSends.lapsed}; for an out-of-order one, after the
+ * late-auxiliary re-arm TTL. Presuming every owed send lost keeps a send the
+ * server never answers (an unchanged answer it skips, a burst it coalesces;
+ * LSP obliges neither) from staying owed; the mark keeps a slow answer from
+ * binding to a later send.
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
@@ -641,6 +652,7 @@ export function noteAnswerableSend(
 			hashes: new Set(),
 			lastSentAt: now,
 			presumedLost: 0,
+			lapsed: false,
 			unattributed: false,
 			readThrough: false,
 		};
@@ -657,39 +669,15 @@ export function noteAnswerableSend(
 	const lapse = answerRulesOf(state).owedLapsesAfterMs;
 	const quietGap =
 		now - answerable.lastSentAt > (lapse ?? readLateAuxRearmTtlMs());
-	if (owedBefore > 0 && quietGap)
-		answerable.presumedLost +=
-			lapse === undefined
-				? owedBefore
-				: sendsLapsedInOrder(state, normalizedPath, owedBefore);
+	if (owedBefore === 0) answerable.lapsed = false;
+	else if (quietGap) {
+		answerable.presumedLost += owedBefore;
+		if (lapse !== undefined) answerable.lapsed = true;
+	}
 	if (owedSendsForPath(state, normalizedPath, 1) === 0)
 		answerable.hashes.clear();
 	answerable.hashes.add(hash);
 	answerable.lastSentAt = now;
-}
-
-/**
- * #6230: of `owed` sends a quiet gap finds still owed by a server that answers
- * in send order, the ones it may never answer on their own. Measured
- * (CI run 49940379817, and raw sessions on this host, 2026-12-17): such a
- * server publishes once for a burst of sends (yaml-language-server 2.0.0,
- * marksman, typescript-language-server 5.3.0), so a burst's older sends get no
- * publication of their own; and it skips a change whose answer equals its last
- * publish when that publish was empty (typescript-language-server, marksman,
- * tinymist 0.15.14: a clean repeat). The latest owed send is neither while the
- * server's last publish held a finding ({@link noteUnwithdrawnPushFinding}; a
- * send clears the stored answer itself): its answer differs from that
- * publish, so it is still coming, and an answer slower than the wait budget
- * (tinymist, a 2.3 s compile) must not bind to the next send.
- */
-function sendsLapsedInOrder(
-	state: LSPClientState,
-	normalizedPath: string,
-	owed: number,
-): number {
-	return state.evidence.unwithdrawnPushFindings?.has(normalizedPath)
-		? owed - 1
-		: owed;
 }
 
 /**
@@ -735,11 +723,12 @@ function noteStoredPublication(
 	}
 	answerable.unattributed =
 		versionless &&
-		answerable.hashes.size > 1 &&
-		!(
-			answerRulesOf(state).publishOrder === "in-order" &&
-			owedSendsForPath(state, normalizedPath) === 0
-		);
+		(answerable.lapsed ||
+			(answerable.hashes.size > 1 &&
+				!(
+					answerRulesOf(state).publishOrder === "in-order" &&
+					owedSendsForPath(state, normalizedPath) === 0
+				)));
 }
 
 /** #6230: the server answered a request sent after the path's latest send

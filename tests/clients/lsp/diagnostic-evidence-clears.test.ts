@@ -202,6 +202,7 @@ function seed(options: { openQ: boolean }): Seeded {
 			hashes: new Set(["h"]),
 			lastSentAt: 0,
 			presumedLost: 0,
+			lapsed: false,
 			unattributed: false,
 			readThrough: false,
 		});
