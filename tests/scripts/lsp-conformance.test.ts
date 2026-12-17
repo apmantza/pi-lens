@@ -2900,6 +2900,21 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			expect(row.cell).toBe("inconclusive");
 		});
 
+		it("keeps an open answered only after the Changed event unjudged: a slow answer and a silenced one look alike (ast-grep's log without its publishes before the event)", () => {
+			const rows = wire("ast-grep-6279s3");
+			const watched = docOf(rows, "watched-probe-");
+			const at = rows.findIndex(event(2));
+			const late = rows.filter((r, i) => !(i < at && PUBLISH_ON(watched)(r)));
+			const row = serverRow(late).WATCHED_FILES_NOTICE;
+			expect(row.raw).toMatchObject({
+				before: 0,
+				createdOpen: null,
+				echo: null,
+			});
+			expect(row.raw?.after).toBeGreaterThan(0);
+			expect(row.cell).toBe("inconclusive");
+		});
+
 		it("reads a Changed event answered with another set as an echo (fallow's log with a cleared publish after the event)", () => {
 			const rows = wire("fallow-6279s3");
 			const watched = docOf(rows, "watched-probe-");
