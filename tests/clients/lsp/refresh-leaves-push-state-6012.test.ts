@@ -10,6 +10,7 @@
  * state. The cases read the per-path state the handler leaves, through the real
  * publish handler.
  */
+import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -24,7 +25,10 @@ import { installBusSinkReader } from "../../support/bus-sink-reader.js";
 import { gatedPromise } from "../../support/fault-injection.js";
 import { createMockState } from "./mock-client-state.js";
 
-const TEST_FILE = "/project/app.ts";
+// A host path: `/project/app.ts` is rooted but driveless on Windows, where the
+// publish handler's URI round trip yields `D:\project\app.ts` and the key built
+// from the literal never matches it (#6122).
+const TEST_FILE = path.resolve("/project/app.ts");
 const TEST_KEY = normalizeMapKey(TEST_FILE);
 const URI = pathToFileURL(TEST_FILE).href;
 
@@ -284,7 +288,7 @@ describe("replacement pull evidence (#6114)", () => {
 				...clean,
 				resultId: "invalid",
 				relatedDocuments: {
-					"file:///project/other.ts": {
+					[pathToFileURL(path.resolve("/project/other.ts")).href]: {
 						kind: "full",
 						items: [{ ...finding("bad"), message: 7 }],
 					},

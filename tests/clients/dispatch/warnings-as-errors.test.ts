@@ -484,10 +484,14 @@ describe("warnings as errors and a stored false-positive mark", () => {
 	it("honours a STOP-row mark on a warning whose baseline copy is another lane's", async () => {
 		const fileAbs = path.join(projectRoot, "t.ts");
 		fs.writeFileSync(fileAbs, MARKED_CONTENT);
+		// A stored baseline holds the path the runner executor resolved, which is
+		// `normalizeMapKey`'s spelling (`C:/...` on Windows), not the raw join; the
+		// delta pairs on that spelling (#6122).
 		const before = {
 			...sameMessageAt(fileAbs, 41),
 			id: "lsp-41",
 			tool: "lsp",
+			filePath: normalizeMapKey(fileAbs),
 		};
 		const now = sameMessageAt(fileAbs, 41);
 		await markFromStopRow(fileAbs, now);

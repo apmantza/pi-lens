@@ -354,14 +354,6 @@
 			"shape": "path-spelling"
 		},
 		{
-			"file": "tests/real-harness/bridge-reload-ts.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/bridge-reload.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
 			"file": "tests/real-harness/child-exit.test.ts",
 			"shape": "real-pi-spawn"
 		},
@@ -371,34 +363,6 @@
 		},
 		{
 			"file": "tests/real-harness/diagnostic-provenance.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/fixture-shape.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/negative.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/outside-root.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/read-guard-moves.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/scenario-1.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/scenario-3.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/unchecked-report.test.ts",
 			"shape": "real-pi-spawn"
 		},
 		{
@@ -582,10 +546,6 @@
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
-			"file": "tests/clients/lsp/open-document-budget-5700.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
 			"file": "tests/clients/lsp/opengrep-pre-rules-publish-4763.test.ts",
 			"shape": "undiagnosed-lsp-flow"
 		},
@@ -677,10 +637,6 @@
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
-			"file": "tests/tools/lsp-diagnostics-opengrep-disabled-4323.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
 			"file": "tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
 			"shape": "undiagnosed-lsp-flow"
 		},
@@ -699,10 +655,6 @@
 		},
 		{
 			"file": "tests/clients/cascade-pre-edit-answer-5040.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
-			"file": "tests/clients/cascade-retouch-push-only-5675.test.ts",
 			"shape": "undiagnosed-other"
 		},
 		{
@@ -831,10 +783,6 @@
 		},
 		{
 			"file": "tests/clients/path-key-finding-properties.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
-			"file": "tests/clients/pi-lens-home-hermeticity.test.ts",
 			"shape": "undiagnosed-other"
 		},
 		{

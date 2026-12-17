@@ -20,6 +20,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { getProjectDataDir } from "../clients/file-utils.js";
+import { normalizeLoggedPath } from "../clients/path-utils.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -100,7 +101,7 @@ describe("#5987: pi's turn end beside a live worklist holder", () => {
 					"utf8",
 				),
 			) as { files: Record<string, unknown>; owner?: { id: string } };
-			expect(Object.keys(state.files)).toEqual(["src/held.ts"]);
+			expect(Object.keys(state.files)).toEqual([path.relative(proj, held)]);
 			expect(state.owner?.id).toBe(`mcp-${process.ppid}`);
 			expect(pi.errors).toEqual([]);
 		},
@@ -159,7 +160,8 @@ describe("#5987: a primary's pending partition passes to its newSession successo
 			const { rows } = await second.latencyRows();
 			const claims = rows.filter(
 				(row) =>
-					row.phase === "session_handoff_turn_state" && row.filePath === proj,
+					row.phase === "session_handoff_turn_state" &&
+					row.filePath === normalizeLoggedPath(proj),
 			);
 			expect(claims).toContainEqual(
 				expect.objectContaining({
@@ -176,7 +178,7 @@ describe("#5987: a primary's pending partition passes to its newSession successo
 				sessions?: Record<string, unknown>;
 			};
 			expect(after.sessions?.[firstId]).toBeUndefined();
-			expect(Object.keys(after.files)).toEqual(["src/held.ts"]);
+			expect(Object.keys(after.files)).toEqual([path.relative(proj, held)]);
 			expect(second.errors).toEqual([]);
 		},
 		SESSION_TIMEOUT_MS,

@@ -828,6 +828,9 @@ describe("python root: a checker's own config outranks a generic marker (#5978)"
 				"pyrightconfig.json": '{"venvPath": ".", "venv": ".venv"}\n',
 				".venv/pyvenv.cfg": "home = /usr/bin\n",
 				".venv/bin/python": "",
+				// The interpreter a Windows venv holds (#6122): the lookup reads
+				// `Scripts/python.exe` there and finds no `bin/python`.
+				".venv/Scripts/python.exe": "",
 				"tests/testflows/requirements.txt": "\n",
 			});
 

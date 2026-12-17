@@ -22,6 +22,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { CacheManager } from "../clients/cache-manager.js";
 import { getProjectDataDir } from "../clients/file-utils.js";
+import { normalizeLoggedPath } from "../clients/path-utils.js";
 import {
 	BLOCKING_FILE,
 	CLEAN_FILE,
@@ -102,7 +103,8 @@ async function retiredRows(
 			filePath?: string;
 			metadata?: { by?: unknown; basis?: unknown };
 		};
-		return typed.phase === "record_retired" && typed.filePath === proj
+		return typed.phase === "record_retired" &&
+			typed.filePath === normalizeLoggedPath(proj)
 			? [{ by: typed.metadata?.by, basis: typed.metadata?.basis }]
 			: [];
 	});

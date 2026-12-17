@@ -9,6 +9,7 @@
  * Each row: a blank value beside a real finding keeps both; the same record with
  * an EMPTY value stays unreadable (the #6216 rule, which these tests keep).
  */
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { hasEntries } from "../../../../clients/dispatch/types.js";
 import { parseActionlintJson } from "../../../../clients/dispatch/runners/actionlint.js";
@@ -21,6 +22,11 @@ import { parseSqlfluffOutput } from "../../../../clients/dispatch/runners/sqlflu
 import { parseSwiftLintOutput } from "../../../../clients/dispatch/runners/swiftlint.js";
 import { parseTrivyConfigOutput } from "../../../../clients/dispatch/runners/trivy-config.js";
 import { readEntries } from "../../../support/runner-double.js";
+
+// A host path: a `/repo/...` literal is driveless on Windows, where the parser
+// resolves the diagnostic's filename against the unit dir and compares with the
+// drive-lettered form (#6122).
+const TERRAGRUNT_UNIT = path.resolve("/repo/unit/terragrunt.hcl");
 
 const trivyReport = (id: string) =>
 	JSON.stringify({
@@ -175,13 +181,7 @@ describe("a blank-but-not-empty field keeps its finding (#6250 r4 F2 sweep)", ()
 					range: { filename: "terragrunt.hcl", start: { line: 2, column: 1 } },
 				},
 			]),
-			(o, s) =>
-				parseTerragruntOutput(
-					o,
-					"terragrunt.hcl",
-					"/repo/unit/terragrunt.hcl",
-					s,
-				),
+			(o, s) => parseTerragruntOutput(o, "terragrunt.hcl", TERRAGRUNT_UNIT, s),
 		);
 		expect(diags?.map((d) => d.line)).toEqual([1, 2]);
 	});
@@ -279,12 +279,7 @@ describe("a blank-but-not-empty field keeps its finding (#6250 r4 F2 sweep)", ()
 
 	const terragrunt = (records: unknown[]) =>
 		readEntries(JSON.stringify(records), (o, s) =>
-			parseTerragruntOutput(
-				o,
-				"terragrunt.hcl",
-				"/repo/unit/terragrunt.hcl",
-				s,
-			),
+			parseTerragruntOutput(o, "terragrunt.hcl", TERRAGRUNT_UNIT, s),
 		);
 
 	it("terragrunt: a blank detail with no summary is a finding", () => {
