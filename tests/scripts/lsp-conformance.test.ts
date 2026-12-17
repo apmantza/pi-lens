@@ -61,6 +61,7 @@ import {
 	classifyPublishVersion,
 	classifyRepublishOnChange,
 	classifyResendIdentical,
+	classifyResourceOperationOrder,
 	classifyWorkspaceEditShape,
 	clientRuleRows,
 	DECLARED,
@@ -736,7 +737,11 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			},
 			opts,
 		);
-		expect(request.edit).toEqual({ shape: "both" });
+		expect(request.edit).toEqual({
+			shape: "both",
+			entries: 0,
+			resourceOps: 0,
+		});
 		const answer = wireRow(
 			{
 				type: "send-response",
@@ -803,6 +808,105 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 		expect(classifyWorkspaceEditShape(kept.rows)).toEqual(
 			classifyWorkspaceEditShape(padded),
 		);
+	});
+
+	// #6247 RESOURCE_OPERATION_ORDER: the row was `pending`, so no night
+	// measured the client's answer to an edit that creates, renames or
+	// deletes. Recurrence: a client that answered such an edit with a
+	// `failedChange` outside it (or not at all) read the same as no probe.
+	describe("RESOURCE_OPERATION_ORDER", () => {
+		const ordered = (answer?: WireRow["answer"]) =>
+			withRow(
+				withRow(edit(), isRequest, {
+					edit: { shape: "documentChanges", entries: 3, resourceOps: 2 },
+				}),
+				isAnswer,
+				answer === undefined ? {} : { answer },
+			).filter((r) => answer !== undefined || !isAnswer(r));
+
+		it("counts the resource operations of a documentChanges edit on the wire row", () => {
+			const row = wireRow(
+				{
+					type: "receive-request",
+					timestamp: 1,
+					message: {
+						id: 7,
+						method: "workspace/applyEdit",
+						params: {
+							edit: {
+								documentChanges: [
+									{ kind: "create", uri: "file:///ws/a" },
+									{ textDocument: { uri: "file:///ws/a" }, edits: [] },
+									{ kind: "delete", uri: "file:///ws/b" },
+								],
+							},
+						},
+					},
+				},
+				{ t0: 0, workspaceUri: "file:///ws" },
+			);
+			expect(row.edit).toEqual({
+				shape: "documentChanges",
+				entries: 3,
+				resourceOps: 2,
+			});
+		});
+
+		it("reads n/a, with the reason, when no edit carried a resource operation", () => {
+			expect(cells(edit()).RESOURCE_OPERATION_ORDER).toMatchObject({
+				probe: "resource-operation-order",
+				cell: "n/a",
+				raw: {
+					reason: "no workspace/applyEdit carried a resource operation",
+				},
+			});
+		});
+
+		it("reads an applied edit, or a refusal naming a change inside it, as yes", () => {
+			expect(
+				classifyResourceOperationOrder(
+					ordered({ applied: true, reason: false }),
+				),
+			).toEqual({
+				cell: "yes",
+				raw: { requests: 1, applied: 1, unanswered: 0, misplaced: 0 },
+			});
+			for (const answer of [
+				{ applied: false, reason: true, failedChange: 2 },
+				{ applied: false, reason: true },
+			])
+				expect(classifyResourceOperationOrder(ordered(answer)).cell).toBe(
+					"yes",
+				);
+		});
+
+		it("reads a failedChange outside the edit as no, and a missing answer as inconclusive", () => {
+			for (const failedChange of [3, -1])
+				expect(
+					classifyResourceOperationOrder(
+						ordered({ applied: false, reason: true, failedChange }),
+					),
+				).toMatchObject({ cell: "no", raw: { misplaced: 1 } });
+			expect(classifyResourceOperationOrder(ordered())).toMatchObject({
+				cell: "inconclusive",
+				raw: { unanswered: 1 },
+			});
+		});
+
+		it("judges the row as the client's act, never the server's", () => {
+			const misplaced = cells(
+				ordered({ applied: false, reason: true, failedChange: 3 }),
+			).RESOURCE_OPERATION_ORDER.verdict;
+			expect(misplaced).toMatchObject({
+				declared: { path: null, value: "the client's answer" },
+				observed: { requests: 1, applied: 0, misplaced: 1 },
+				agreement: "client-fault",
+			});
+			expect(
+				cells(ordered({ applied: true, reason: false }))
+					.RESOURCE_OPERATION_ORDER.verdict?.agreement,
+			).toBe("conforms");
+		});
 	});
 });
 

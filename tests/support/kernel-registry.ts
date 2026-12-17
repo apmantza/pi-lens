@@ -156,6 +156,9 @@ const INSTALL_ANCHOR_WALK =
 const URI_KEY_INDEX_WALK =
 	"clients/lsp/edits.ts addIndex climbs the segments of a normalized URI index KEY (the descendants index of a workspace edit), not a directory on disk: the key's own separator and root semantics decide the ancestors, and walkUpDirs would resolve each one through the host filesystem and change the keys the index is read back by";
 
+const LINK_CHAIN_HOPS =
+	"clients/lsp/edits.ts isLinkToDestination follows a symlink's own text one hop at a time (readlink, each hop resolved against the link's directory) to list the entries its chain passes through (#6285 r2 N1), not a climb toward a root: walkUpDirs would resolve the very links the check inspects";
+
 const PYTHON_RELATIVE_LEVELS =
 	"a Python relative import climbs a COUNTED number of package levels (the leading dots), not to a marker: `from ..x import y` is `dots - 1` parents of the importing file's directory by package nesting, which the language defines on the spelled module path, so there is no ceiling or root to compare and no identity to take";
 
@@ -325,8 +328,8 @@ const PATH_IDENTITY: Kernel = {
 			reason: LOCAL_DEDUPE,
 		}, // :254
 		"clients/lsp/edits.ts#hand-rolled-upward-walk": {
-			sites: ["planWorkspaceEdit:e897a1aa"],
-			reason: URI_KEY_INDEX_WALK,
+			sites: ["isLinkToDestination:47798997", "planWorkspaceEdit:e897a1aa"],
+			reason: URI_KEY_INDEX_WALK + "; " + LINK_CHAIN_HOPS,
 		},
 		"clients/lsp/edits.ts#raw-realpath": {
 			sites: [
