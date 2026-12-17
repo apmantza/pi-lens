@@ -3039,6 +3039,10 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				},
 				verdict: {
 					declared: { value: "the client's answer" },
+					observed: {
+						judged: logs.length,
+						departs: ["opengrep-1.30.0-6279s3"],
+					},
 					agreement: "client-fault",
 				},
 			});
@@ -3286,28 +3290,59 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 	});
 
 	it("keeps the watched, client and lifecycle rows when it bounds the rest of the log", () => {
-		const rows = wire("ast-grep-6279s3");
+		for (const name of [
+			"ast-grep-6279s3",
+			"typescript-language-server-5.3.0-6279s3",
+		])
+			keepsWhatTheProbesRead(name);
+		// The bound still drops what no probe reads: typescript's replies to the
+		// edit probe's executeCommand requests, but not the shutdown's or the
+		// cancelled documentSymbol's.
+		const rows = pad(wire("typescript-language-server-5.3.0-6279s3"));
+		const input = inputOf(rows);
+		const kept = artifactRows(rows, input.uri, [
+			input.watchedUri,
+			input.clientUri,
+		]).rows;
+		const replyTo = (method: string) =>
+			rows
+				.filter((r) => r.dir === "send" && r.method === method)
+				.map((q) =>
+					kept.some(
+						(r) => r.dir === "recv" && r.kind === "response" && r.id === q.id,
+					),
+				);
+		expect(replyTo("workspace/executeCommand")).toEqual([false, false]);
+		expect(replyTo("shutdown")).toEqual([true]);
+		expect(replyTo("textDocument/documentSymbol")).toEqual([true, true]);
+	});
+
+	function pad(rows: WireRow[]): WireRow[] {
 		const filler: WireRow[] = Array.from({ length: 300 }, (_, i) => ({
 			t: i,
 			dir: "recv",
 			kind: "notification",
 			method: "window/logMessage",
 		}));
-		const padded = [rows[0], rows[1], ...filler, ...rows.slice(2)];
+		return [rows[0], rows[1], ...filler, ...rows.slice(2)];
+	}
+
+	function keepsWhatTheProbesRead(name: string) {
+		const padded = pad(wire(name));
 		const input = inputOf(padded);
 		const kept = artifactRows(padded, input.uri, [
 			input.watchedUri,
 			input.clientUri,
 		]);
-		expect(kept.omitted).toBeGreaterThan(0);
+		expect(kept.omitted, name).toBeGreaterThan(0);
 		const keptInput = { ...input, rows: kept.rows };
-		expect(serverRuleRows(serverSide, keptInput)).toEqual(
+		expect(serverRuleRows(serverSide, keptInput), name).toEqual(
 			serverRuleRows(serverSide, input),
 		);
-		expect(clientRuleCells(clientSide, keptInput)).toEqual(
+		expect(clientRuleCells(clientSide, keptInput), name).toEqual(
 			clientRuleCells(clientSide, input),
 		);
-	});
+	}
 
 	it("writes the slice-3 wire fields from trace records", () => {
 		const opts = { t0: 0, workspaceUri: "file:///home/u/ws" };
