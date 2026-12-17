@@ -1,5 +1,16 @@
 # HISTORY
 
+## 2026-12-17 — an answer counted against a request made after it arrived (shape 97)
+
+Source: the third instance in #6230's seam. #6041: a cut auxiliary's late
+publication confirmed the next touch with the previous edit's findings. #6283
+F2: a version-less answer slower than the wait bound to the next send. #6290:
+tinymist publishes a didOpen up to three times, and the last receipt, still in
+its quiet window when the next send left, was counted as that send's answer.
+#6290 caps each count at the sends made when the receipt arrived
+(`countPublication`'s `sentWhenReceived`), with cells in
+`tests/clients/lsp/server-status-readiness-5487.test.ts`.
+
 ## 2026-12-15 — a gate that passes an outcome it never named (shape 96)
 
 Source: three gates in one day that each listed the bad cases and passed the

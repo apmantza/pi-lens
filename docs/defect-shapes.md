@@ -193,6 +193,20 @@ fixes its members says so instead of quoting a before and after.
     write's value come from a read of the same target with an await between, and
     is any ordering field assigned outside the lock?
 
+97. **Answer counted against a request made after it arrived:** a reply that
+    carries no request id is bound by counting replies against requests sent.
+    When the count runs later than the arrival (after a quiet window, or when
+    a clear drops a pending reply), it counts against requests sent after
+    the reply arrived. A late or duplicate reply then reads as the newer
+    request's answer, so stale bytes confirm as clean or a stale finding
+    blocks. Cap each count at the requests sent when the reply arrived: the
+    guard lives in `countPublication`'s `sentWhenReceived` cap
+    (`clients/lsp/diagnostic-evidence.ts`). Census: not countable as one
+    command. Enforcer: none: judgment-only, a scan would have to tell a
+    receipt-time count from a deferred one. Members: `HISTORY.md`. Screen:
+    for each deferred count, is it capped at the requests sent when the reply
+    arrived, or at the time the count runs?
+
 </important>
 
 <important if="a delivery surface or lane">
