@@ -97,11 +97,7 @@ import {
 	probeTsserverProjectIdentity,
 	TSSERVER_REQUEST_COMMAND,
 } from "./tsserver-sync.js";
-import {
-	deviationFor,
-	type RuleId,
-	type ServerDeviations,
-} from "./spec-contract.js";
+import type { RuleId, ServerDeviations } from "./spec-contract.js";
 import { getStrategy } from "./wait-policy/index.js";
 import {
 	isAuxiliary,
@@ -129,6 +125,7 @@ import {
 	allPullSourcesCurrent,
 	type AnswerBacklog,
 	answerBacklogForPath,
+	answerRulesOf,
 	type AnswerRules,
 	armPendingReceipt,
 	cancelAllPendingReceipts,
@@ -1645,9 +1642,6 @@ export interface LSPClientState {
 	 *  once from its strategy row and declared deviations (`answerRulesFor`).
 	 *  Absent reads the conformant rules. */
 	answerRules?: AnswerRules;
-	/** #6232: the server's declared, measured departures from LSP rules
-	 *  (`clients/lsp/spec-contract.ts`). Absent reads the conformant rules. */
-	deviations?: ServerDeviations;
 	/** #4763: empty publishes held since the last `lsp_rules_refreshed` row,
 	 *  which reports it and resets it. */
 	heldEmptyPublishes?: number;
@@ -3983,12 +3977,12 @@ async function requestPullWithRetrigger<T>(args: {
 	state: LSPClientState;
 	method: "textDocument/diagnostic" | "workspace/diagnostic";
 	params: unknown;
+	budgetMs: number;
 	deadlineAt: number;
 	maxRequestTimeoutMs: number | undefined;
 	abortSignal: AbortSignal | undefined;
 }): Promise<PullRequestOutcome<T>> {
-	const retriggerAllowed =
-		deviationFor(args.state, "SERVER_CANCELLED_RETRIGGER") === undefined;
+	const retriggerAllowed = answerRulesOf(args.state).serverCancelledRetrigger;
 	let retriggered = 0;
 	for (;;) {
 		// #1889: give the request a cancellation token. `withDeadline` only abandons
@@ -3997,11 +3991,14 @@ async function requestPullWithRetrigger<T>(args: {
 		const requestStartedAt = Date.now();
 		// #5487: the readiness the server had announced when this request left.
 		const statusAtSend = args.state.serverStatus;
-		const remainingMs = args.deadlineAt - Date.now();
+		// #6232: the first attempt keeps the caller's exact budget; only a re-ask
+		// spends what is left before the deadline.
+		const attemptBudgetMs =
+			retriggered === 0 ? args.budgetMs : args.deadlineAt - Date.now();
 		const effectiveTimeoutMs =
 			args.maxRequestTimeoutMs === undefined
-				? Math.max(1, remainingMs)
-				: Math.max(1, Math.min(args.maxRequestTimeoutMs, remainingMs));
+				? Math.max(1, attemptBudgetMs)
+				: Math.max(1, Math.min(args.maxRequestTimeoutMs, attemptBudgetMs));
 		const abort = new AbortController();
 		const settlement: RequestSettlement = { cancelled: false };
 		const requestPromise = safeSendRequest<T>(
@@ -4154,6 +4151,7 @@ async function pullDiagnosticSource(
 			...(identifier !== undefined && { identifier }),
 			...(previousResultId !== undefined && { previousResultId }),
 		},
+		budgetMs,
 		deadlineAt: pullDeadlineAt,
 		maxRequestTimeoutMs: PULL_REQUEST_TIMEOUT_MS,
 		abortSignal,
@@ -4658,6 +4656,7 @@ export async function clientRequestWorkspaceDiagnostics(
 		state,
 		method: "workspace/diagnostic",
 		params: { previousResultIds },
+		budgetMs,
 		deadlineAt: workspacePullDeadlineAt,
 		maxRequestTimeoutMs: undefined,
 		abortSignal,
@@ -8262,9 +8261,6 @@ export async function createLSPClient(options: {
 			options.deviations,
 			role,
 		),
-		...(options.deviations !== undefined && {
-			deviations: options.deviations,
-		}),
 		// #3310: one-shot, per client session.
 		emptyFirstPublishHoldSpent: false,
 		rulesGeneration: 0,

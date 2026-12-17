@@ -12,6 +12,7 @@ import {
 	clientWaitForDiagnostics,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
+import { answerRulesFor } from "../../../clients/lsp/answer-rules.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -224,6 +225,22 @@ describe("#6232 ServerCancelled retrigger", () => {
 		expect(failedPullCount()).toBe(0);
 	});
 
+	it("records one failure when a workspace pull is cancelled a second time", async () => {
+		const state = workspacePullState();
+		const pulls = installSendRequest(
+			state,
+			() => Promise.reject(CANCELLED({ retriggerRequest: true })),
+			"workspace/diagnostic",
+		);
+
+		const result = await clientRequestWorkspaceDiagnostics(state, BUDGET);
+
+		expect(result).toBeUndefined();
+		expect(pulls).toHaveLength(2);
+		expect(state.pullFailureHistory).toHaveLength(1);
+		expect(failedPullCount()).toBe(1);
+	});
+
 	it("spends only the caller's remaining budget on the re-ask", async () => {
 		vi.useFakeTimers();
 		const state = pullState();
@@ -251,18 +268,24 @@ describe("#6232 ServerCancelled retrigger", () => {
 
 	it("does not re-ask a server that declares a deviation from the retrigger rule", async () => {
 		const state = pullState({
-			deviations: {
-				SERVER_CANCELLED_RETRIGGER: {
-					rule: "SERVER_CANCELLED_RETRIGGER",
-					observed: "test server ignores retriggerRequest and keeps cancelling",
-					measuredIn: {
-						probe: "server-cancelled-retrigger",
-						server: "test",
-						asOf: "2026-12-17",
-						evidence: "test fixture",
+			answerRules: answerRulesFor(
+				"typescript",
+				undefined,
+				{
+					SERVER_CANCELLED_RETRIGGER: {
+						rule: "SERVER_CANCELLED_RETRIGGER",
+						observed:
+							"test server ignores retriggerRequest and keeps cancelling",
+						measuredIn: {
+							probe: "server-cancelled-retrigger",
+							server: "test",
+							asOf: "2026-12-17",
+							evidence: "test fixture",
+						},
 					},
 				},
-			},
+				undefined,
+			),
 		});
 		const pulls = installSendRequest(state, (n) =>
 			n === 1

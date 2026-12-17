@@ -27,6 +27,8 @@ export function answerRulesFor(
 	const lapses = inOrder && !isAuxiliary({ role });
 	return {
 		publishOrder: inOrder ? "in-order" : "out-of-order",
+		serverCancelledRetrigger:
+			deviationFor({ deviations }, "SERVER_CANCELLED_RETRIGGER") === undefined,
 		firstPushComplete: strategy.seedFirstPush,
 		emptyUntilAnalyzed: strategy.emptyUntilAnalyzed !== undefined,
 		// An in-order primary's owed send lapses after the wait budget a touch

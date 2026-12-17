@@ -1488,6 +1488,10 @@ export interface AnswerRules {
 	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
 	 *  (`readLateAuxRearmTtlMs`). */
 	readonly owedLapsesAfterMs?: number | undefined;
+	/** SERVER_CANCELLED_RETRIGGER: a pull cancelled with ServerCancelled
+	 *  (-32802) whose data asks for a retrigger (true or absent) is asked
+	 *  again once. `false` (a declared deviation): the cancellation stands. */
+	readonly serverCancelledRetrigger: boolean;
 }
 
 /** The rules of a server that follows the specification and declares no
@@ -1496,9 +1500,10 @@ export const CONFORMANT_ANSWER_RULES: AnswerRules = {
 	publishOrder: "in-order",
 	firstPushComplete: false,
 	emptyUntilAnalyzed: false,
+	serverCancelledRetrigger: true,
 };
 
-function answerRulesOf(state: LSPClientState): AnswerRules {
+export function answerRulesOf(state: LSPClientState): AnswerRules {
 	return state.answerRules ?? CONFORMANT_ANSWER_RULES;
 }
 
