@@ -175,9 +175,6 @@ export function wireRow(record, { t0, workspaceUri }) {
 	};
 	if (typeof message.method === "string") row.method = message.method;
 	if (message.id !== undefined && message.id !== null) row.id = message.id;
-	// #6279 slice 2: a response that carried an error (a failed documentSymbol
-	// reply orders nothing for the fence).
-	if (message.error !== undefined && message.error !== null) row.failed = true;
 	const params = message.params ?? {};
 	const uri = params.textDocument?.uri ?? params.uri;
 	if (typeof uri === "string") row.uri = relativizeUri(uri, workspaceUri);
@@ -730,7 +727,7 @@ function replyOrder(rows, w, uri) {
 			r.id === rows[request].id,
 	);
 	const publish = w.publishes[0]?.index;
-	if (reply < 0 || publish === undefined || rows[reply].failed) return null;
+	if (reply < 0 || publish === undefined) return null;
 	return reply < publish ? "reply-first" : "publish-first";
 }
 
@@ -739,7 +736,7 @@ function replyOrder(rows, w, uri) {
  * drops every version-less publish before the documentSymbol reply. `no`
  * when a fresh publish (not stale) came before the reply, the answer the
  * fence would drop (docker-langserver's shape); `yes` when only stale ones
- * did and a publish followed the reply; null without a successful reply.
+ * did and a publish followed the reply; null without a reply.
  */
 function fenceHolds(rows, w, uri, isStale) {
 	const request = rows.findIndex(
@@ -758,7 +755,7 @@ function fenceHolds(rows, w, uri, isStale) {
 			r.kind === "response" &&
 			r.id === rows[request].id,
 	);
-	if (reply < 0 || rows[reply].failed) return null;
+	if (reply < 0) return null;
 	const before = w.publishes.filter((p) => p.index < reply);
 	if (before.some((p) => !isStale(p))) return false;
 	return w.publishes.some((p) => p.index > reply) ? true : null;
@@ -1842,7 +1839,7 @@ export const FLAG_RULES = [
 		flag: "diagnosticsFence",
 		rules: ["STALE_AFTER_BURST"],
 		measures:
-			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, and a publish after it); a server that stamps versions, or a failed reply, is not exercised",
+			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, and a publish after it); a server that stamps versions is not exercised",
 		subject: {
 			field: "fence",
 			read: (raw) =>

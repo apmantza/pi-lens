@@ -60,8 +60,6 @@ export interface WireRow {
 	};
 	/** #6279 slice 2: a didChange whose content change carries a range. */
 	ranged?: boolean;
-	/** #6279 slice 2: a response that carried an error. */
-	failed?: boolean;
 	/** #6279 slice 2: on a didSave, whether it carried the text. */
 	saveText?: boolean;
 	/** #6279 slice 2: a `$/progress` report's token and kind. */
