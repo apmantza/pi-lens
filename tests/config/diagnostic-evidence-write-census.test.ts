@@ -825,6 +825,7 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["catch-variable", "escape thrown passed to JSON.stringify"],
 	["compared-to-non-literal", 'escape q51.get("k") in BinaryExpression'],
 	["record-of-open-values", "escape q52 passed to JSON.stringify"],
+	["module-open-let", "cast-read serverId read through a cast of the state"],
 ];
 
 /** The file the caller plants are appended to. */

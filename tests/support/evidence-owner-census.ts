@@ -16,12 +16,10 @@
  *   narrow it away);
  * - a read of storage typed *open* (`any`, or a type the state is assignable
  *   to): a property or element read, a call, `new` or tagged-template result,
- *   an `await`, a `this`, or a reference. Wherever that storage is declared,
- *   code out of sight can write the state into it. Two inlets are admitted,
- *   because every writer of each is judged: an owner parameter (its writers
- *   are the calls, judged below) and a variable an owner function or the
- *   owner's top level declares with a plain name (only owner code assigns it,
- *   and each assignment is a flow judged here);
+ *   a spread element, an `await`, a `this`, or a reference. Wherever that
+ *   storage is declared, code out of sight can write the state into it. One
+ *   inlet is admitted, because its every writer is judged: a plain-named
+ *   owner parameter (its writers are the calls, judged below);
  * - an implicit `this` (no explicit `this` parameter), whatever its type:
  *   `Function.prototype.call` does not check it;
  * - a reference to a local the owner initialised from a carrier.
@@ -248,16 +246,6 @@ const FUNCTION_LIKE = new Set([
 	SyntaxKind.SetAccessor,
 ]);
 
-/** The scopes a variable can be declared in. Only a function and the source
- *  file keep its assignments in the owner: a namespace exports a writable
- *  binding, and a class static block is admitted by none of them. */
-const SCOPES = new Set([
-	...FUNCTION_LIKE,
-	SyntaxKind.SourceFile,
-	SyntaxKind.ModuleDeclaration,
-	SyntaxKind.ClassStaticBlockDeclaration,
-]);
-
 /** Nodes whose `name` declares a binding or member: the name reads nothing. */
 const NAMING = new Set([
 	...FUNCTION_LIKE,
@@ -273,7 +261,6 @@ const NAMING = new Set([
 	SyntaxKind.ClassDeclaration,
 	SyntaxKind.EnumDeclaration,
 	SyntaxKind.EnumMember,
-	SyntaxKind.ModuleDeclaration,
 	SyntaxKind.TypeParameter,
 	SyntaxKind.ImportClause,
 	SyntaxKind.ImportSpecifier,
@@ -677,12 +664,7 @@ class OwnerCensusRun {
 		// A read of open storage may hand in the state, unless the storage is
 		// an admitted inlet; an implicit `this` is open whatever its type.
 		values.forEach((node, i) => {
-			if (
-				carriers.has(node) ||
-				!STORAGE_READS.has(node.kind) ||
-				isWriteTarget(node)
-			)
-				return;
+			if (carriers.has(node) || !STORAGE_READS.has(node.kind)) return;
 			const implicit =
 				node.kind === SyntaxKind.ThisKeyword && hasImplicitThis(node);
 			if (!implicit && !this.open(types[i])) return;
@@ -752,37 +734,22 @@ class OwnerCensusRun {
 	}
 
 	/**
-	 * An open reference whose every writer is judged: an owner parameter
-	 * (the calls, judged by P3) or a variable declared with a plain name in a
-	 * statement whose scope is an owner function or the owner's top level
-	 * (only owner code assigns it; an importer's binding is read-only). A
-	 * binding element, a loop or catch variable, a namespace member and
-	 * anything else are not.
+	 * The one admitted inlet: a reference to an owner parameter, whose
+	 * writers are the calls P3 judges (a name a pattern binds resolves to its
+	 * binding element, not the parameter). Anything else open (a variable at
+	 * any scope, a binding element, a loop or catch variable, a namespace
+	 * member, an import) is a carrier.
 	 */
 	private admittedInlet(symbol: TsSymbol | undefined): boolean {
 		if (!symbol?.valueDeclaration || !this.declaredInOwner(symbol))
 			return false;
-		const known = this.inlets.get(symbol.id);
-		if (known !== undefined) return known;
-		const declaration = symbol.valueDeclaration.resolve(this.project) as
-			| N
-			| undefined;
-		let answer = false;
-		if (declaration?.name?.kind === SyntaxKind.Identifier) {
-			if (declaration.kind === SyntaxKind.Parameter)
-				answer = declaration.name.text !== "this";
-			else if (
-				declaration.kind === SyntaxKind.VariableDeclaration &&
-				declaration.parent?.parent?.kind === SyntaxKind.VariableStatement
-			) {
-				let scope: N | undefined = declaration.parent.parent.parent;
-				while (scope && !SCOPES.has(scope.kind)) scope = scope.parent;
-				answer =
-					scope?.kind === SyntaxKind.SourceFile ||
-					(!!scope && FUNCTION_LIKE.has(scope.kind));
-			}
+		let answer = this.inlets.get(symbol.id);
+		if (answer === undefined) {
+			answer =
+				symbol.valueDeclaration.resolve(this.project)?.kind ===
+				SyntaxKind.Parameter;
+			this.inlets.set(symbol.id, answer);
 		}
-		this.inlets.set(symbol.id, answer);
 		return answer;
 	}
 
@@ -1060,9 +1027,6 @@ class OwnerCensusRun {
 	private judgeParameters(parameters: readonly N[]): void {
 		for (const param of parameters) {
 			const name = param.name as N;
-			// A `this` slot is filled by the receiver, which no argument list
-			// shows: its references are carriers when open (judgeOwner).
-			if (name.kind === SyntaxKind.Identifier && name.text === "this") continue;
 			const type = this.parameterTypeAt.get(nodeKey(name));
 			if (this.bears(type)) {
 				if (name.kind !== SyntaxKind.Identifier)
