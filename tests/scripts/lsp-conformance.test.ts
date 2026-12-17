@@ -2504,7 +2504,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 });
 
 describe("flag subjects read nothing from a cell that judged nothing (#6279 slice 2 r3)", () => {
-	// Recurrence: three review rounds on one shape (defect shape 98). A flag
+	// Recurrence: three review rounds on one shape (defect shape 97). A flag
 	// subject read yes or no from a rule cell that could not judge: r1 the
 	// fence and the rules notice, r2 expert's same-start duplicate
 	// (didSaveOvertakesChange contradicts on an inconclusive SAVE_ORDER cell)

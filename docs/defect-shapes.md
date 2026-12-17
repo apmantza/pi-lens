@@ -852,6 +852,21 @@ file-scoped worklist and receives no project-wide scanner output.
     skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip
     though nobody named them?
 
+97. **A flag subject reads a cell that could not judge:** a per-flag reader
+    takes yes or no from a raw field of a rule cell that came out
+    inconclusive, so the flag table lists a server under conforms or
+    contradicts on evidence its own rule refused. Seen so far: a field set
+    to `false` on a case the cell could not decide (a duplicate report), a
+    count read as clean when nothing was judged, an absent field read as
+    `no`, and a fence read off a cell with no reference to tell old from
+    new. Null the field, or gate the read, wherever the cell judged
+    nothing; a subject that reads a narrower field its cell does not gate
+    is listed by name with that field. Census and enforcer:
+    `tests/scripts/lsp-conformance.test.ts` "flag subjects read nothing
+    from a cell that judged nothing", over every committed wire log, with
+    its two-entry allowlist. Screen: for each subject, what does the cell
+    read when it judged nothing, and what does the subject read then?
+
 </important>
 
 <important if="session, turn or generation lifecycle">
