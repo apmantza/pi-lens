@@ -55,6 +55,7 @@
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
  */
+import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
@@ -86,6 +87,7 @@ import {
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
+	type FlagRules,
 	flagEvidence,
 	MATRIX_SCHEMA,
 	type MatrixServer,
@@ -2224,7 +2226,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 				raw: {
 					expected: 1,
 					settled: 2,
-					sameSet: false,
+					sameSet: null,
 					sameStarts: true,
 				},
 			});
@@ -2329,6 +2331,16 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			expect
 				.soft(classifyDocumentAnalyzed(rows, { uri: opened(rows) }).cell, label)
 				.toBe("inconclusive");
+		// r3 V1: and the emptyUntilAnalyzed subject reads nothing from them.
+		for (const rows of [noVersion, noPublish]) {
+			const analyzed = flagEvidence(
+				{ fsharp: { status: "measured", rows: ruleRows(rows) } },
+				matrixRules,
+			).find((e) => e.flag === "emptyUntilAnalyzed")?.rules.DOCUMENT_ANALYZED;
+			if (analyzed === undefined || analyzed === "pending")
+				throw new Error("probed");
+			expect.soft(analyzed.conforms).toEqual([]);
+		}
 		const rust = wire("rust-analyzer-ci-49952482867");
 		const noEnd = rust.filter((r) => r.progress?.kind !== "end");
 		const otherKind = rust.map((r) =>
@@ -2449,6 +2461,112 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 				id,
 			).toBeTypeOf("function");
 			expect(DECLARED[id as keyof typeof DECLARED], id).toBeDefined();
+		}
+	});
+});
+
+describe("flag subjects read nothing from a cell that judged nothing (#6279 slice 2 r3)", () => {
+	// Recurrence: three review rounds on one shape (defect shape 98). A flag
+	// subject read yes or no from a rule cell that could not judge: r1 the
+	// fence and the rules notice, r2 expert's same-start duplicate
+	// (didSaveOvertakesChange contradicts on an inconclusive SAVE_ORDER cell)
+	// and documentAnalyzed with nothing judged, r3 the boolSubject mutant on
+	// FIRST_PUBLISH's `{reason}` rows (expert, cmake).
+	const fixtures = path.join(__dirname, "../fixtures/lsp-conformance");
+	/** The subjects that read a narrower field than their cell gates. */
+	const ALLOWLIST: Record<string, string> = {
+		silentQuietWindowMs:
+			"reads the latency of the changes that were answered; another change left unconfirmed makes the cell inconclusive, not the latency",
+		changeAnsweredOnSave:
+			"reads whether the change was answered before the save; that holds whether or not a later send confirms the save",
+	};
+	/** Every subject that reads yes or no on a cell that judged nothing. */
+	function census(flagRules: FlagRules[]): string[] {
+		const hits = new Set<string>();
+		const logs = fs.readdirSync(fixtures).filter((f) => f.endsWith(".jsonl"));
+		expect(logs.length).toBeGreaterThan(40);
+		for (const name of logs) {
+			const rows = wire(name.replace(/\.jsonl$/, ""));
+			const uri = rows.find(
+				(r) => r.dir === "send" && r.method === "textDocument/didOpen",
+			)?.uri;
+			if (uri === undefined) continue;
+			const burst = rows.some(
+				(r) =>
+					r.uri === uri &&
+					r.method === "textDocument/didChange" &&
+					r.version === 7,
+			);
+			const ruleRows = serverRuleRows(rules, {
+				rows,
+				uri,
+				...(burst
+					? withCleanSequence()
+					: probeSequence({ seed: "seed", edit: "+" })),
+			});
+			for (const { flag, rules: ids, subject } of flagRules) {
+				if (!subject || ALLOWLIST[flag] !== undefined) continue;
+				for (const id of ids) {
+					const row = ruleRows[id];
+					if (!row?.raw || ["yes", "no", "n/a"].includes(row.cell)) continue;
+					// The widest window a carrier could hold, so a latency read is reached.
+					const value = subject.read(row.raw, Number.MAX_SAFE_INTEGER);
+					if (value === "yes" || value === "no")
+						hits.add([flag, id, `${row.cell}->${value}`, name].join(" "));
+				}
+			}
+		}
+		return [...hits];
+	}
+
+	it("finds no subject reading a cell that judged nothing, over every committed log", () => {
+		expect(census(FLAG_RULES)).toEqual([]);
+		for (const [flag, reason] of Object.entries(ALLOWLIST)) {
+			expect(reason.length, flag).toBeGreaterThan(40);
+			expect(
+				FLAG_RULES.find((f) => f.flag === flag)?.subject,
+				flag,
+			).toBeDefined();
+		}
+	});
+
+	it("reds on a planted subject that reads an inconclusive cell", () => {
+		const planted: FlagRules = {
+			flag: "plantedReadsAnything",
+			rules: ["SAVE_AFTER_CHANGE_ORDER"],
+			subject: {
+				field: "answers",
+				read: (raw) => (typeof raw.answers === "number" ? "yes" : null),
+			},
+		};
+		expect(
+			census([planted]).some((hit) =>
+				hit.startsWith(
+					"plantedReadsAnything SAVE_AFTER_CHANGE_ORDER inconclusive->yes",
+				),
+			),
+		).toBe(true);
+	});
+
+	it("keeps expert out of didSaveOvertakesChange's departures (runs 49940379817, 49952482867)", () => {
+		const matrixRules = Object.fromEntries(
+			SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
+		);
+		for (const name of ["expert-ci-49940379817", "expert-ci-49952482867"]) {
+			const rows = wire(name);
+			const row = serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				...withCleanSequence(),
+			});
+			const lists = flagEvidence(
+				{ expert: { status: "measured", rows: row } },
+				matrixRules,
+			).find((e) => e.flag === "didSaveOvertakesChange")?.rules
+				.SAVE_AFTER_CHANGE_ORDER;
+			if (lists === undefined || lists === "pending") throw new Error("probed");
+			expect(lists.contradicts, name).toEqual([]);
+			expect(lists.notExercised, name).toEqual(["expert"]);
 		}
 	});
 });

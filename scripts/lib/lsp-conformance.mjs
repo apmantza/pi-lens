@@ -1013,9 +1013,11 @@ export function classifySaveAfterChangeOrder(
 	const distinct = (p) =>
 		JSON.stringify([...new Set(p.ranges.map(String))].sort());
 	const sameStarts = distinct(settled) === distinct(expected);
+	// r3 V1: a duplicate judges no set, so `sameSet` carries nothing for the
+	// didSaveOvertakesChange subject to read.
 	return {
 		cell: sameStarts ? "inconclusive" : "no",
-		raw: { ...raw, sameSet, sameStarts },
+		raw: { ...raw, sameSet: sameStarts ? null : sameSet, sameStarts },
 	};
 }
 
@@ -2055,7 +2057,7 @@ export const FLAG_RULES = [
 		subject: {
 			field: "analyzed",
 			read: (raw) =>
-				!raw.analyzed
+				!raw.analyzed || !(raw.analyzed.judged > 0)
 					? null
 					: raw.analyzed.lateAfterNotice.length > 0
 						? "no"
@@ -2087,7 +2089,7 @@ export const FLAG_RULES = [
 		subject: {
 			field: "early",
 			read: (raw) =>
-				typeof raw.early !== "number"
+				typeof raw.early !== "number" || !(raw.cycles > 0)
 					? null
 					: raw.early > 0
 						? "no"
