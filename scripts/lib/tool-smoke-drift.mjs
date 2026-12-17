@@ -312,7 +312,10 @@ export function nextConsecutiveRedCount(existingBody) {
 export function decideToolSmokeAction(report, jobStatus) {
 	const layerAction = decideAction({ steps: report.layers });
 
-	if (layerAction === "no-action" && jobStatus === "failure") {
+	if (
+		(layerAction === "no-action" || layerAction === "close-if-open") &&
+		jobStatus === "failure"
+	) {
 		return { action: "file-or-refresh", outsideTrackedLayers: true };
 	}
 

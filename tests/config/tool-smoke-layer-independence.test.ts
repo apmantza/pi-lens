@@ -74,17 +74,19 @@ const HEADS = ["!cancelled()", "always()"] as const;
 const ATOMS: {
 	re: RegExp;
 	check?: (m: RegExpExecArray, c: Context) => boolean;
+	guardsSetup?: boolean;
 }[] = [
 	{ re: /github\.event_name\s*==\s*'[a-z_]+'/y },
 	{ re: /github\.ref\s*==\s*'refs\/heads\/[A-Za-z0-9._/-]+'/y },
 	{
 		re: /steps\.([a-z_]+)\.outputs\.[A-Za-z0-9_-]+\s*(?:==|!=)\s*'[A-Za-z0-9_-]*'/y,
-		check: (m, c) => c.stepIds.has(m[1]),
+		check: (m, c) => c.outputIds.has(m[1]),
 	},
 	// `!= 'skipped'` is true for a failed step, so it cannot skip on a failure.
 	{
 		re: /steps\.([a-z_]+)\.outcome\s*!=\s*'skipped'/y,
 		check: (m, c) => c.stepIds.has(m[1]),
+		guardsSetup: true,
 	},
 	// `== 'success'` skips on a failure: admitted only for a setup step (a
 	// failed setup should stop the layers) or where the step is the declared
@@ -92,10 +94,16 @@ const ATOMS: {
 	{
 		re: /steps\.([a-z_]+)\.outcome\s*==\s*'success'/y,
 		check: (m, c) => c.successIds.has(m[1]),
+		guardsSetup: true,
 	},
 ];
 
-type Context = { stepIds: Set<string>; successIds: Set<string> };
+type Context = {
+	stepIds: Set<string>;
+	successIds: Set<string>;
+	outputIds: Set<string>;
+	requireSetupGuard?: boolean;
+};
 
 /**
  * `null` when the `if:` runs the step after an earlier failure, else why it may
@@ -114,7 +122,11 @@ export function judgeIf(raw: unknown, context: Context): string | null {
 	const head = HEADS.find((h) => expr.startsWith(h));
 	if (!head) return `\`if: ${raw}\` does not lead with ${HEADS.join(" or ")}`;
 	let rest = expr.slice(head.length).trim();
-	if (rest === "") return null;
+	if (rest === "") {
+		return context.requireSetupGuard
+			? `\`if: ${raw}\` has no setup-success or prior-layer-ran guard`
+			: null;
+	}
 	if (!rest.startsWith("&&"))
 		return `\`if: ${raw}\` continues with something other than \`&&\``;
 	rest = rest.slice(2);
@@ -123,6 +135,7 @@ export function judgeIf(raw: unknown, context: Context): string | null {
 	let position = 0;
 	let expectOperand = true;
 	let sawOperand = false;
+	let sawSetupGuard = false;
 	while (position < rest.length) {
 		const space = /\s*/y;
 		space.lastIndex = position;
@@ -158,6 +171,7 @@ export function judgeIf(raw: unknown, context: Context): string | null {
 			if (atom.check && !atom.check(m, context)) {
 				return `\`if: ${raw}\` names \`${m[0]}\`, which no admitted form allows here`;
 			}
+			if (depth === 0 && atom.guardsSetup) sawSetupGuard = true;
 			position = atom.re.lastIndex;
 			matched = true;
 			break;
@@ -169,6 +183,8 @@ export function judgeIf(raw: unknown, context: Context): string | null {
 	if (depth !== 0) return `\`if: ${raw}\` leaves a parenthesis open`;
 	if (expectOperand || !sawOperand)
 		return `\`if: ${raw}\` ends without a condition after \`&&\``;
+	if (context.requireSetupGuard && !sawSetupGuard)
+		return `\`if: ${raw}\` has no setup-success or prior-layer-ran guard`;
 	return null;
 }
 
@@ -192,12 +208,22 @@ export function skippableLayerSteps(workflow: Workflow): string[] {
 	const stepIds = new Set(
 		steps.map((s) => s.id).filter((id): id is string => typeof id === "string"),
 	);
+	const trackedLayerIds = new Set<string>(TRACKED_LAYERS);
+	const setupGuardedIds = new Set<string>([
+		...TRACKED_LAYERS,
+		"lsp_conformance",
+	]);
 	const problems: string[] = [];
 	steps.slice(start + 1).forEach((step, offset) => {
-		const isSave = step.with?.mode === "save";
+		const isSave =
+			step.uses === "./.github/actions/tool-tree-cache" &&
+			step.with?.mode === "save";
+		const id = typeof step.id === "string" ? step.id : "";
 		const verdict = judgeIf(step.if, {
 			stepIds,
 			successIds: isSave ? stepIds : setupIds,
+			outputIds: trackedLayerIds.has(id) ? setupIds : stepIds,
+			requireSetupGuard: setupGuardedIds.has(id),
 		});
 		if (verdict)
 			problems.push(`${label(step, start + 1 + offset)}: ${verdict}`);
@@ -244,6 +270,7 @@ describe("tool-smoke.yml: a layer runs whatever an earlier layer did (#6136)", (
 		const context: Context = {
 			stepIds: new Set(["tool_tree", "lsp_gate", "lsp_matrix", "docs_diff"]),
 			successIds: new Set(["tool_tree"]),
+			outputIds: new Set(["tool_tree", "lsp_gate", "lsp_matrix", "docs_diff"]),
 		};
 		it.each([
 			"${{ !cancelled() }}",
@@ -330,6 +357,32 @@ describe("tool-smoke.yml: a layer runs whatever an earlier layer did (#6136)", (
 		});
 		it("names a layer that waits on an earlier layer's success", () => {
 			const found = mutate("lsp_gate", (s) => {
+				s.if =
+					"${{ !cancelled() && steps.lsp_handshake.outcome == 'success' }}";
+			});
+			expect(found).toHaveLength(1);
+			expect(found[0]).toContain("LSP diagnostics clean-gate");
+		});
+		it("refuses bare !cancelled() or always() on a tracked layer (#6298 F1)", () => {
+			for (const bare of ["${{ !cancelled() }}", "${{ always() }}"]) {
+				const found = mutate("lsp_budgets", (s) => {
+					s.if = bare;
+				});
+				expect(found).toHaveLength(1);
+				expect(found[0]).toContain("LSP production budgets");
+			}
+		});
+		it("refuses steps.<layer>.outputs.* on a tracked layer (#6298 F2)", () => {
+			const found = mutate("lsp_gate", (s) => {
+				s.if =
+					"${{ !cancelled() && steps.tool_tree.outcome == 'success' && steps.lsp_handshake.outputs.ok == 'true' }}";
+			});
+			expect(found).toHaveLength(1);
+			expect(found[0]).toContain("LSP diagnostics clean-gate");
+		});
+		it("does not grant save-gate privileges to a non-cache step with mode: save (#6298 F2)", () => {
+			const found = mutate("lsp_gate", (s) => {
+				s.with = { mode: "save" };
 				s.if =
 					"${{ !cancelled() && steps.lsp_handshake.outcome == 'success' }}";
 			});

@@ -977,7 +977,7 @@ jobs:
       # above, never moved by this step.
       - name: LSP production budgets (warm clean, path parity, auxiliary)
         id: lsp_budgets
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 20
         env:
           HOME: ${{ runner.temp }}/pi-lens-budgets-home
@@ -1019,7 +1019,7 @@ jobs:
       # every cell `reproduced: null` and measures the same.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 45
         env:
