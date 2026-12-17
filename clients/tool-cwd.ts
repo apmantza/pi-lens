@@ -593,6 +593,13 @@ export function rootRuleFor(subject: RootSubject, file?: string): RootRule {
 	if (subject.startsWith("language:")) return NO_RULE;
 	if (subject.startsWith("runner:")) return languageRule(fileKind) ?? NO_RULE;
 	if (subject.startsWith("formatter:")) {
+		// A formatter with no row of its own reads the marker row of the runner
+		// of the same name (ruff's `ruff.toml`), as the runner does, so the two
+		// agree (#6287 r1 F1). A config-anchored runner row is not a formatter's
+		// rule: the formatter keeps its marker climb.
+		const runnerSubject: RootSubject = `runner:${subject.slice("formatter:".length)}`;
+		if (ROOT_RULES[runnerSubject]?.anchor === "marker")
+			return rootRuleFor(runnerSubject, file);
 		const language = languageRule(fileKind);
 		return language && flatMarkers(language).length
 			? language

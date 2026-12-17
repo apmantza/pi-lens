@@ -127,6 +127,9 @@ const ESLINT_CONFIG_ANCHOR = deliberate(
 const OXLINT_CONFIG_ANCHOR = deliberate(
 	"#5541: oxlint resolves a plugin path in its config from its cwd, so it runs where the config lives",
 );
+const RUFF_MARKER_NOT_PYTHON = deliberate(
+	"clients/tool-cwd.ts language:python: ruff.toml is the ruff tools' marker, not a Python project's, so the dispatch root stays the repository",
+);
 const FORMATTER_OWN_ROW = deliberate(
 	"clients/tool-cwd.ts FORMATTER_MARKERS: the formatter's cwd is the nearest directory with its own config files, else the git root",
 );
@@ -159,6 +162,28 @@ const LAYOUTS: readonly Layout[] = [
 			"config:pyright": { at: ".", why: CONFIG_OWNER },
 			"config:ruff": { at: ".", why: CONFIG_OWNER },
 			"config:mypy": { at: ".", why: CONFIG_OWNER },
+		},
+	},
+	// #6287 r1 F1: the ruff formatter read only the Python row and lost the
+	// ruff runner's `ruff.toml`, so a ruff.toml-only project's formatter ran at
+	// the repository root while the runner ran in the project.
+	{
+		name: "python, ruff.toml is the only marker",
+		files: {
+			"proj/ruff.toml": "line-length = 100\n",
+			"proj/src/pkg/a.py": "import os\n",
+		},
+		file: "proj/src/pkg/a.py",
+		pkg: "proj",
+		servers: [],
+		runners: ["ruff"],
+		formatters: ["ruff"],
+		configs: ["ruff"],
+		grid: {
+			dispatch: { at: ".", why: RUFF_MARKER_NOT_PYTHON },
+			"runner:ruff": { at: "proj" },
+			"formatter:ruff": { at: "proj" },
+			"config:ruff": { at: "proj" },
 		},
 	},
 	{
