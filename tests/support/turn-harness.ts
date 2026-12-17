@@ -374,7 +374,7 @@ function createTurnHarness(options: TurnHarnessOptions = {}): {
 			knipResult = { ...EMPTY_KNIP, ...result } as KnipResult;
 		},
 		blocker(relative, summary, sources = ["lsp"]) {
-			runtime.recordInlineBlockers(
+			runtime.blockers.recordInlineBlockers(
 				pathOf(relative),
 				summary,
 				runtime.nextWriteIndex(),

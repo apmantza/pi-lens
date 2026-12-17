@@ -87,14 +87,15 @@ export type WriterCell =
  * Where a route's post-write record runs. `recordMutationOutcome`
  * (`clients/mutation-bridge.ts`) is the one body; the direct LSP branch, the
  * agent_end drain (its `drain` writer) and the in-band pipeline's side-effect
- * files (its `pipeline` writer) folded onto it in #5551.
- * `tool-result` is the classified chain's own record of the call's write in
- * `handleToolResult`: its pre-await fix-run capture, its own-write stamp,
- * per-hunk turn-state ranges and post-pipeline deferral are inputs only that
- * chain computes, so it stays apart until the maintainer decides #5551's
- * verdict (a bounding-box turn range, a multi-hunk receipt range). The
- * pipeline's row for the dispatched file stays there too: that file already
- * holds the agent's ranges.
+ * files (its `pipeline` writer) folded onto it in #5551, and the classified
+ * chain's turn-state ranges and change-log row for its own call's write (its
+ * `tool-result` writer, one range per hunk) followed.
+ * `tool-result` is what that chain still records itself in
+ * `handleToolResult`, because only it has the timing or the inputs: the
+ * fix-run capture and the handled mark before its first await, its own-write
+ * stamp, and the deferral after its pipeline. The pipeline's row for the
+ * dispatched file stays there too: that file already holds the agent's
+ * ranges.
  */
 export type WriterRecorder = "recordMutationOutcome" | "tool-result" | "none";
 
@@ -189,7 +190,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the named path",
 		authorship: "whole-file",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("write"),
 			"inline-stop": reaches("write"),
@@ -216,7 +217,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the named path",
 		authorship: "range",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("edit"),
 			"inline-stop": reaches("edit"),
@@ -241,13 +242,13 @@ export const WRITERS: readonly WriterRoute[] = [
 		id: "host-edit-partial",
 		anchor: {
 			file: "clients/runtime-tool-result.ts",
-			symbol: "recordProjectChange",
+			symbol: "recordToolResultWrite",
 		},
 		names: "one path",
 		writes: "the applied spans of the named path",
 		authorship: "range",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("partial-edit"),
 			"inline-stop": reaches("partial-edit: PARTIAL APPLY"),
@@ -274,7 +275,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "what the nested write or bash writes",
 		authorship: "whole-file",
 		attribution: "builtin-name",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("codemode-write"),
 			"inline-stop": reaches("codemode-write"),
@@ -301,7 +302,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "the paths the command parser recognises",
 		authorship: "whole-file",
 		attribution: "command-parse",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("bash-redirect, bash-sed, bash-git-checkout-path"),
 			"inline-stop": reaches("bash-sed: STOP in the bash result"),
@@ -329,7 +330,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"the named destination or directory, with its old mtime kept (mv, cp -p, rsync -a, tar x)",
 		authorship: "whole-file",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches(
 				"[recovers a recognized mv overwrite when the destination keeps an old mtime (#5552)]",
@@ -369,7 +370,7 @@ export const WRITERS: readonly WriterRoute[] = [
 			"whatever the script writes over a file that was dirty before the call, that another writer pi-lens recorded touched in its window, or after a failed call or a cut dirty set (#5616)",
 		authorship: "none",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("bash-opaque"),
 			"inline-stop": silent("bash-opaque", UNAUTHORED),
@@ -402,7 +403,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		// pi-lens's format and autofix leave the bytes alone (review F10).
 		authorship: "unknown",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("[credits a node script that creates a new file]"),
 			"inline-stop": reaches("[credits a node script that creates a new file]"),
@@ -437,7 +438,7 @@ export const WRITERS: readonly WriterRoute[] = [
 		writes: "whatever the tool writes",
 		authorship: "none",
 		attribution: "disk-recovery",
-		recorders: ["tool-result"],
+		recorders: ["tool-result", "recordMutationOutcome"],
 		cells: {
 			dispatch: reaches("foreign-blind"),
 			"inline-stop": silent("foreign-blind: result done", UNAUTHORED),

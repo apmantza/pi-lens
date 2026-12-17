@@ -31,6 +31,7 @@ import {
 } from "../../clients/latency-logger.js";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { getProjectChangeLogPath } from "../../clients/project-changes.js";
+import { CacheManager } from "../../clients/cache-manager.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 
 const cleanups: Array<() => void> = [];
@@ -159,6 +160,28 @@ describe("publishDiskChange — the existing sequence, allocated before fan-out"
 		]);
 		expect(change.sessionScopeId).toBe(runtime.sessionGeneration);
 		expect(change.kind).toBe("inferred");
+	});
+
+	it("credits no authorship, turn state, turn summary or format queue for an incoming change (I4)", async () => {
+		// Recurrence: #4131 and #3865. A change pi-lens did not author that
+		// reached authorship let the read guard pass an edit of bytes the agent
+		// never read, and one that moved FileTime hid the change from the next
+		// edit check. The publisher writes the sequence and the change log only.
+		const a = path.join(tmp, "src", "a.ts");
+		fs.writeFileSync(a, "export const a = 1;\n");
+		const { change } = await publishDiskChange(
+			{ root: tmp, origin: "head-move", kind: "observed", paths: [a] },
+			runtime,
+		);
+		expect(change.seq).toBe(1);
+		expect(runtime.readGuard.exportAuthorship()).toEqual({
+			written: [],
+			entries: [],
+		});
+		expect(runtime.readGuard.getEditHistory(a)).toEqual([]);
+		expect(runtime.turnSummary.isEmpty()).toBe(true);
+		expect(runtime.pendingDeferredMutationCount).toBe(0);
+		expect(new CacheManager().readTurnState(tmp).files).toEqual({});
 	});
 
 	it("reports an unenumerable change with no sequence and no log entry", async () => {

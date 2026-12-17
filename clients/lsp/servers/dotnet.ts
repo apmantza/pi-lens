@@ -4,9 +4,7 @@ import { readTextFileOrUndefined } from "../../cargo-manifest.js";
 import { bounded } from "../../deadline-utils.js";
 import {
 	DOTNET_CSHARP_PROJECT_MARKERS,
-	DOTNET_CSHARP_ROOT_MARKERS,
 	DOTNET_CSHARP_SOLUTION_MARKERS,
-	DOTNET_FSHARP_ROOT_MARKERS,
 	KIND_EXTENSIONS,
 } from "../../file-kinds.js";
 import {
@@ -27,11 +25,13 @@ import {
 	isExcludedLspRoot,
 	markerExists,
 	rootMtimeBound,
+	serverRoot,
 	sessionHoistCeiling,
 	stripXmlComments,
 	withRootMarkers,
 	type RootFunction,
 } from "../server-roots.js";
+import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import path from "node:path";
 
@@ -147,10 +147,12 @@ async function csharpSolutionRoot(root: string, file: string): Promise<string> {
  *
  * Without hoisting, each `.csproj` in a multi-project solution spawns its own
  * `csharp-ls` / OmniSharp instance, so edits in a referenced project never
- * reach referencing projects' servers and fixed errors stay stale.
+ * reach referencing projects' servers and fixed errors stay stale. The
+ * `dotnet-solution` hoist of the `lsp:csharp` and `lsp:omnisharp` rows
+ * (clients/tool-cwd.ts).
  */
-function CSharpWorkspaceRoot(): RootFunction {
-	const nearestRoot = createRootDetector([...DOTNET_CSHARP_ROOT_MARKERS]);
+function CSharpWorkspaceRoot(markers: RootMarkerGroups): RootFunction {
+	const nearestRoot = createRootDetector(markers.flat());
 	return withRootMarkers(async (file: string): Promise<string | undefined> => {
 		const root = await bounded(
 			nearestRoot(file),
@@ -188,7 +190,7 @@ export const CSharpServer: LSPServerInfo = launchedServer({
 	// markers match real project filenames such as `App.csproj` / `App.sln`
 	// (shared marker list — see file-kinds.ts, refs #895). Hoist to a containing
 	// ancestor `.sln`/`.slnx` so multi-project solutions share one server (#5937).
-	root: CSharpWorkspaceRoot(),
+	root: serverRoot("csharp", CSharpWorkspaceRoot),
 	launch: {
 		candidates: () => dotnetToolCandidates("csharp-ls"),
 		args: [],
@@ -211,7 +213,7 @@ export const OmniSharpServer = createInteractiveServer({
 	requiresProjectRoot: true,
 	fallbackFor: "csharp",
 	extensions: KIND_EXTENSIONS["csharp"],
-	root: CSharpWorkspaceRoot(),
+	root: serverRoot("omnisharp", CSharpWorkspaceRoot),
 	language: "csharp",
 	command: "OmniSharp",
 	args: ["--languageserver"],
@@ -225,12 +227,25 @@ export const FSharpServer: LSPServerInfo = launchedServer({
 	id: "fsharp",
 	idleEviction: "unmeasured",
 	role: "language",
+	// #6218, #4782: fsautocomplete 0.87.0 (.NET 10.0.100, Linux) answers a
+	// didChange that carries the bytes it already holds: 3/3 with nothing
+	// pending, each publication at the new version (raw JSON-RPC session). It
+	// does not re-check a dependent once its dependency changed: Program.fs
+	// stayed silent after Facts.fs was renamed, and an identical re-send of it
+	// was answered at its new version. Two held documents rewritten in one
+	// burst, dependent first: the dependent's last answer was a stale error 2/15,
+	// and 0/15 when it was sent again after its dependency. See LspResendRecheck.
+	// #6222 F2: read by a touch that asks for a re-send of unchanged bytes
+	// (`resendUnchanged`, the cascade's dependent re-touch) and by
+	// `resyncHeldPrimaries`. The per-edit runner and `lens_diagnostics` re-send
+	// no unchanged bytes, so it does not change their answer.
+	resendRecheck: "rechecks",
 	// Documented (#3750): FSAutocomplete needs a project.
 	requiresProjectRoot: true,
 	name: "FSAutocomplete",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["fsharp"],
-	root: createRootDetector([...DOTNET_FSHARP_ROOT_MARKERS]),
+	root: serverRoot("fsharp"),
 	// fsautocomplete is a `dotnet tool` (#241), exactly like csharp-ls: prefer a
 	// managed/.dotnet-tools copy, else `dotnet tool install` when the .NET SDK
 	// is on PATH. dotnetToolCandidates covers the install target so the retry

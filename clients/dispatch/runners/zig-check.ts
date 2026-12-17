@@ -31,7 +31,7 @@ function parseZigOutput(
 	const absTarget = path.resolve(cwd, filePath);
 	for (const line of raw.split(/\r?\n/)) {
 		const match = line.match(
-			/^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/,
+			/^(.*?):(\d+):(\d+):\s*(error|warning|note):\s*(.+)$/, // NOSONAR S8786: one line of zig output, bounded only by the 32 MiB spawn output cap; no super-linear input found by blank, digit, colon and token-run probes to 16k chars (#6253)
 		);
 		if (!match) continue;
 

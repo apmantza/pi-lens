@@ -368,6 +368,41 @@ export function demotePastEofDiagnostics<
 }
 
 /**
+ * #6218: the findings of `findings` that cite a line `filePath` does not have,
+ * by {@link demotePastEofDiagnostics}: its verdict, its one
+ * `diagnostic_past_eof` record per call, and the resync that sends the server
+ * the file's real bytes. A server that checked other bytes than the file now
+ * holds (a mid-write snapshot) publishes a row past the end; the widget and
+ * `lens_diagnostics` already demoted such a row, while the per-edit LSP runner
+ * reported it as a blocker, so two surfaces disagreed about one row. A finding
+ * `lineOf` gives no line for has no verdict here, and none is dropped for it.
+ */
+export function findingsPastEof<T>(args: {
+	store: string;
+	cwd: string;
+	filePath: string;
+	findings: readonly T[];
+	lineOf: (finding: T) => number | undefined;
+	resync?: (filePath: string) => void;
+}): T[] {
+	const cited = args.findings.flatMap((finding) => {
+		const line = args.lineOf(finding);
+		return line === undefined ? [] : [{ finding, line }];
+	});
+	if (cited.length === 0) return [];
+	const { diagnostics } = demotePastEofDiagnostics<PastEofDiagnosticLike>({
+		store: args.store,
+		cwd: args.cwd,
+		filePath: args.filePath,
+		diagnostics: cited.map(({ line }) => ({ line })),
+		...(args.resync && { resync: args.resync }),
+	});
+	return cited.flatMap(({ finding }, i) =>
+		diagnostics[i]?.stale === true ? [finding] : [],
+	);
+}
+
+/**
  * Default resync trigger (#1641 criterion 2): re-open the file with its
  * CURRENT disk content so the LSP's in-memory document is replaced rather
  * than left to re-publish the same divergent diagnostics next time

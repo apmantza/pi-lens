@@ -35,22 +35,22 @@
  * serialized lane (`MOCK_DETECTORS`).
  *
  * `FLAKE_SHAPE_BASELINE` (`tests/support/flake-shape-baseline.json`) is
- * today's population, content-keyed as `file → count` per detector — the
- * exact floor, kept in lockstep with the live scan, not a one-way ratchet
- * that only ever tightens on its own. The ratchet is TWO-SIDED and fails on:
+ * today's population, content-keyed as `file → count` per detector. Each count
+ * is a CEILING (#6207), and the ratchet fails on:
  *
  * - a NEW file the scan flags that the baseline does not name, in any
  *   detector;
  * - an allowlisted file whose count in a detector RISES above its pinned
  *   value;
- * - an allowlisted file whose count in a detector FALLS below its pinned
- *   value — a stale ceiling. Left unpinned, a pinned-5/live-2 file can
- *   regrow to 4 new instances of the flake shape without ever tripping the
- *   RISES check above (2 < 5, then 4 < 5): the pin silently re-admits
- *   everything the improvement burned down. Every other ratchet in this repo
- *   refuses a stale entry the same way (`single-flight-ratchet.test.ts`,
- *   `sweep-kit.ts`'s `auditRegistry`) — a fall is fixed by editing the
- *   baseline down to the live count, not left to drift.
+ * - a baseline row for a test file that no longer exists.
+ *
+ * A count that FALLS needs no edit. The ratchet used to be two-sided, so a
+ * pinned-5/live-2 file was a failure until its row was lowered, which was
+ * correct against the regrowth it refused (a stale ceiling re-admits up to the
+ * old count, 2 < 5, then 4 < 5) but cost 13 landings in a month an edit made
+ * only because they removed a mock or a timer. The regrowth to the old count is
+ * the accepted residual; a row above the live count tightens when anyone
+ * lowers it, and the frozen mint below keeps the ceilings from rising.
  *
  * Admission of a genuinely NEW entry (a new file, or a risen count in an
  * existing one) is a two-part gate, both required: the file carries a
@@ -477,6 +477,24 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the launcher is the child-process boundary; the loader, registry compile and the server's own spawn are real and the asserted effect is the program and argv handed to it",
 		},
+	// 2026-12-16 (#5410): the store cells ask the real ClientRegistry
+	// whether it launches the stored server; the client it wraps the
+	// launched process in is the language-server boundary.
+	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/client":
+		{
+			detector: "in-process-mock",
+			reason:
+				"createLSPClient wraps the language-server child process (JSON-RPC over stdio); the real registry's spawn admission and launch are the subject, and the doubled launcher has already answered with a process",
+		},
+	// 2026-12-15 (#5410): the direct-command negative cache reads only the
+	// launcher's typed outcome (a process, or tool-not-found); the server row,
+	// the cache, the availability latch and the trust seam are real.
+	"in-process-mock:clients/lsp/direct-lsp-miss-latch-5410.test.ts::clients/lsp/launch":
+		{
+			detector: "in-process-mock",
+			reason:
+				"the launcher is the child-process boundary: the stub answers a process or tool-not-found per root and trust, and the real interactive, toml and bash server rows, the installer's store read, the negative cache and the availability latch read that answer",
+		},
 	// 2026-10-27 (#4914): the effect-tsgo selection cells drive the real
 	// TypeScriptServer.spawn and the real project-trust gate; the installer is
 	// the host boundary and the launcher the child-process boundary, so nothing
@@ -619,6 +637,16 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			detector: "in-process-mock",
 			reason:
 				"the real launchLSP runs and its real process is returned; the wrapper only resets the service once the process is up, which a real session does from another hook in a window no test can hit on time. The reset, the stale-launch kill and the process group are real",
+		},
+	// 2026-12-16 (#5258, #6272 CR3): a wasm trap inside one rule's `Query`
+	// construction cannot be provoked by a real query string, and the per-rule
+	// fallback's fault-versus-incompatible split is decided exactly there. The
+	// swap stands in for the wasm runtime and delegates everything else.
+	"in-process-mock:clients/tree-sitter-run-queries-raw-trap.test.ts::clients/deps/web-tree-sitter":
+		{
+			detector: "in-process-mock",
+			reason:
+				"a wasm trap in one rule's Query construction cannot be provoked by a real query string; the swap stands in for the wasm runtime and every other query, the grammar, the parse and the client are real",
 		},
 	// 2026-10-17 (#4504): the witness runs the real session_start / tool_call /
 	// tool_result handlers and only the per-file dispatch is stood in for, so
@@ -1528,6 +1556,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the subject is the census tracker step's own bash (`bash -c` over the workflow run text) under GitHub's shell flags, and its clean loop's verdict is observable only by running it; the one fakes are gh and the tracker script at the host boundary",
 	},
+	// #6247 (review r1 of #6268): the LSP method census types every method
+	// argument through the TypeScript checker, which runs only as the
+	// typescript 7 native process; the round-1 spelling census failed open.
+	"real-process-spawn:config/lsp-method-census.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the census asks the real TypeScript checker for every method argument's type and every wrapper's references; a hand-built symbol table would re-derive the binder",
+	},
 	"real-process-spawn:config/oxlint-advisory-rule-floor-gate.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2317,6 +2353,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"a language-server client is a spawned process; the registry's lease, capacity and idle paths are driven by its liveness and busy answers",
 	},
+	// 2026-12-16 (#5410 V5-1): the registry cells' client double.
+	"service-double:clients/lsp/direct-lsp-miss-latch-5410.test.ts::LSPClientInfo":
+		{
+			detector: "service-double",
+			reason:
+				"a language-server client is a spawned process; the registry only stores the client its doubled createLSPClient returns and shuts it down, and the cell asserts the launch, not the client",
+		},
 	"service-double:clients/lsp/opt-in-auxiliary-4929.test.ts::LSPClientInfo": {
 		detector: "service-double",
 		reason:
@@ -2604,7 +2647,7 @@ function supportHelperHasLaneProof(
 interface RatchetProblem {
 	file: string;
 	detector: DetectorName;
-	kind: "new-file" | "count-risen" | "stale-ceiling";
+	kind: "new-file" | "count-risen";
 	before?: number;
 	after: number;
 }
@@ -2618,16 +2661,26 @@ function detectorRows(
 	);
 }
 
+/** The rows whose `tests/`-relative file is still on disk (#6207). */
+function rowsOfExistingFiles(rows: readonly string[]): Set<string> {
+	return new Set(
+		rows.filter((row) => {
+			const key = row.slice(row.indexOf(":") + 1);
+			const file = key.split(IDENTITY_SEPARATOR)[0]!;
+			return fs.existsSync(path.join(repoRoot, "tests", file));
+		}),
+	);
+}
+
 /**
  * Compare today's live counts against the pinned baseline for one detector.
- * Three directions are problems: a file the baseline has never seen, an
- * allowlisted file whose count exceeds its pin, and — two-sided — an
- * allowlisted file whose count FALLS below its pin (a stale ceiling: left
- * alone it silently re-admits regrowth up to the old, higher pin without
- * ever tripping the RISES check). A file that drops out of the live scan
- * entirely is handled separately (see "the baseline names no file that has
- * vanished" below); this function only walks `live`, so a file no longer
- * flagged at all is not iterated here.
+ * One-sided (#6207): a file the baseline has never seen, or an allowlisted
+ * file whose count exceeds its pin, is a problem; a count that FALLS needs no
+ * edit. The two-sided check made 13 landings edit the baseline only because
+ * they removed a mock or a timer. The cost is a stale-high ceiling: a file
+ * pinned at 5 that falls to 2 can regrow to 5 unseen. A baseline row for a
+ * file that no longer exists is handled separately (see "the baseline names no
+ * file that has vanished" below); this function only walks `live`.
  */
 function auditAgainstBaseline(
 	detector: DetectorName,
@@ -2645,14 +2698,6 @@ function auditAgainstBaseline(
 				file,
 				detector,
 				kind: "count-risen",
-				before,
-				after: count,
-			});
-		} else if (count < before) {
-			problems.push({
-				file,
-				detector,
-				kind: "stale-ceiling",
 				before,
 				after: count,
 			});
@@ -2675,12 +2720,6 @@ function describeProblem(p: RatchetProblem): string {
 				"remove the real spawn / wall-clock assertion / raw timer wait";
 	if (p.kind === "new-file") {
 		return `${p.detector}: NEW flagged file ${p.file} (${p.after} hit(s))${admittedNote}`;
-	}
-	if (p.kind === "stale-ceiling") {
-		return (
-			`${p.detector}: ${p.file} fell from ${p.before} to ${p.after} hit(s) ` +
-			`— tighten the baseline to ${p.after}`
-		);
 	}
 	return `${p.detector}: ${p.file} rose from ${p.before} to ${p.after} hit(s)${admittedNote}`;
 }
@@ -2734,38 +2773,24 @@ describe("flake-shape ratchet (#2547)", () => {
 		TREE_WALK_TIMEOUT_MS,
 	);
 
-	// Whole-tree scan performs AST parsing and can exceed Vitest's default under
-	// CI contention (run 34195211598, head 5c0aa5a4).
-	it(
-		"the baseline names no file that has vanished from the live scan",
-		async () => {
-			// Stated asymmetrically on purpose (see module doc): a count FALLING is
-			// not a failure above, but a baseline entry for a file the scan no
-			// longer touches AT ALL is dead weight worth flagging here, same as
-			// `auditRegistry`'s stale-exemption check one layer up.
-			const live: Partial<
-				Record<DetectorName, Readonly<Record<string, number>>>
-			> = {};
-			for (const detector of DETECTOR_NAMES)
-				live[detector] = await countsByDetector(detector);
-			expect(
-				rowsWithoutLiveMember(
-					detectorRows(FLAKE_SHAPE_BASELINE),
-					new Set(detectorRows(live)),
-				),
-			).toEqual([]);
-		},
-		TREE_WALK_TIMEOUT_MS,
-	);
+	it("the baseline names no file that no longer exists", () => {
+		// One-sided (#6207): a file whose hits fell to none keeps its row as a
+		// ceiling, so removing the last mock or timer needs no edit. A row for a
+		// test file that is gone is dead weight, and pre-admits the name if a file
+		// returns under it, same as `auditRegistry`'s stale-exemption check one
+		// layer up.
+		expect(
+			rowsWithoutLiveMember(
+				detectorRows(FLAKE_SHAPE_BASELINE),
+				rowsOfExistingFiles(detectorRows(FLAKE_SHAPE_BASELINE)),
+			),
+		).toEqual([]);
+	});
 
-	it("reds a planted baseline row the live scan never touches (#5072)", () => {
-		// The dead-weight direction on a row this cell invents, over an empty live
-		// population: the scan touches nothing, so the row has to report itself.
+	it("reds a planted baseline row for a file that does not exist (#5072)", () => {
+		// The dead-weight direction on a row this cell invents, for a path no test
+		// file has: the row has to report itself.
 		const planted = "tests/clients/5072-gone-shape.test.ts";
-		const noLive: Partial<
-			Record<DetectorName, Readonly<Record<string, number>>>
-		> = {};
-		for (const detector of DETECTOR_NAMES) noLive[detector] = {};
 		const plantedBaseline = Object.fromEntries(
 			DETECTOR_NAMES.map((detector) => [
 				detector,
@@ -2774,7 +2799,7 @@ describe("flake-shape ratchet (#2547)", () => {
 		) as Baseline;
 		const stale = rowsWithoutLiveMember(
 			detectorRows(plantedBaseline),
-			new Set(detectorRows(noLive)),
+			rowsOfExistingFiles(detectorRows(plantedBaseline)),
 		);
 		expect(stale).toEqual([`raw-timer-wait:${planted}`]);
 		expectPlantedStaleRow({
@@ -2896,26 +2921,21 @@ describe("flake-shape ratchet — the compare function", () => {
 		expect(problems[0].kind).toBe("count-risen");
 	});
 
-	it("flags a pinned file whose count fell — a stale ceiling, not a free pass", () => {
-		// Two-sided ratchet (reviewer probe): a fall is NOT silently accepted.
-		// Left unpinned it is a stale ceiling that later re-admits regrowth
-		// without ever tripping the count-risen check.
+	it("takes a pinned file whose count fell without a baseline edit (#6207)", () => {
+		// Recurrence: the two-sided ratchet reddened every change that removed a
+		// mock or a timer until its row was lowered (13 landings in a month).
 		const [firstFile, firstCount] = Object.entries(
 			FLAKE_SHAPE_BASELINE["raw-timer-wait"],
 		).find(([, count]) => count > 1)!;
-		const problems = auditAgainstBaseline("raw-timer-wait", {
-			[firstFile]: firstCount - 1,
-		});
-		expect(problems).toHaveLength(1);
-		expect(problems[0].kind).toBe("stale-ceiling");
-		expect(describeProblem(problems[0])).toContain(
-			`tighten the baseline to ${firstCount - 1}`,
-		);
+		expect(
+			auditAgainstBaseline("raw-timer-wait", { [firstFile]: firstCount - 1 }),
+		).toEqual([]);
 	});
 
-	it("ATTACK (reviewer probe): pinned 5, live drops to 2, regrows to 4 — still flagged, never silently re-admitted", () => {
+	it("ATTACK: pinned 5, live drops to 2, regrows past 5 — the ceiling still holds", () => {
 		// Drives the REAL auditAgainstBaseline via its injectable baseline
-		// param, not a re-derived copy of its logic.
+		// param, not a re-derived copy of its logic. The accepted cost of the
+		// one-sided ceiling is the regrowth to 5, which passes; a sixth hit reds.
 		const file = "clients/probe-fixture.test.ts";
 		const pinned5: Baseline = {
 			"real-process-spawn": {},
@@ -2926,27 +2946,19 @@ describe("flake-shape ratchet — the compare function", () => {
 			"in-process-mock": {},
 			"service-double": {},
 		};
-
-		// Drops to 2 (an improvement — but the ceiling is now stale at 5).
-		const dropped = auditAgainstBaseline(
+		expect(
+			auditAgainstBaseline("raw-timer-wait", { [file]: 2 }, pinned5),
+		).toEqual([]);
+		expect(
+			auditAgainstBaseline("raw-timer-wait", { [file]: 5 }, pinned5),
+		).toEqual([]);
+		const grown = auditAgainstBaseline(
 			"raw-timer-wait",
-			{ [file]: 2 },
+			{ [file]: 6 },
 			pinned5,
 		);
-		expect(dropped).toHaveLength(1);
-		expect(dropped[0].kind).toBe("stale-ceiling");
-
-		// Regrows to 4 — still under the stale pin of 5, so the RISES check
-		// alone (pre-fix) would say nothing; the two-sided check still flags
-		// it because 4 < 5.
-		const regrown = auditAgainstBaseline(
-			"raw-timer-wait",
-			{ [file]: 4 },
-			pinned5,
-		);
-		expect(regrown).toHaveLength(1);
-		expect(regrown[0].kind).toBe("stale-ceiling");
-		expect(regrown[0].after).toBe(4);
+		expect(grown).toHaveLength(1);
+		expect(grown[0].kind).toBe("count-risen");
 	});
 });
 

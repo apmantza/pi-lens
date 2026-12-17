@@ -247,6 +247,39 @@ describe("finding entries: the import scope", () => {
 		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
 	});
 
+	// #4535 r3 F1: the drift heartbeat's record is left out of the touch-skip
+	// clock. Recurrence: dropping it from the cache too would serve this
+	// importer's pre-heal finding, the gap the heartbeat publish closes.
+	it("refuses it when the drift heartbeat healed a file its imports resolve to", async () => {
+		const user = write("user.ts", 'import "./dep";\nexport {};\n');
+		const dep = write("dep.ts", "export {};\n");
+		seed([{ file: user, serverId: "typescript" }]);
+		const scope = {
+			targets: [dep],
+			unresolved: [],
+			complete: true,
+		};
+		const before = createWorkspaceDiagnosticsCacheContext(tmp);
+		before.noteImportScope(user, scope);
+		expect(before.lookup(user, SCOPE)).toBeDefined();
+
+		const { ensureDiskChangeSubscribers } =
+			await import("../../../clients/disk-change-subscribers.js");
+		const { publishDiskChange } =
+			await import("../../../clients/disk-changes.js");
+		ensureDiskChangeSubscribers();
+		await publishDiskChange({
+			root: tmp,
+			origin: "drift-heartbeat",
+			kind: "observed",
+			paths: [dep],
+		});
+
+		const ctx = createWorkspaceDiagnosticsCacheContext(tmp);
+		ctx.noteImportScope(user, scope);
+		expect(ctx.lookup(user, SCOPE)).toBeUndefined();
+	});
+
 	// The resolver cannot answer a JSON module even once it exists; the
 	// unresolved source names it.
 	it("refuses it when an unresolved import names the created file", () => {

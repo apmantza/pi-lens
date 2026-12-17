@@ -183,7 +183,7 @@ function turnEndSweep(runtime: RuntimeCoordinator, cwd: string, dep?: string) {
 }
 
 function inlineRecord(runtime: RuntimeCoordinator) {
-	const [record] = runtime.getInlineBlockersSnapshot();
+	const [record] = runtime.blockers.getInlineBlockersSnapshot();
 	return {
 		recordedAtMs: record?.recordedAtMs,
 		stale: record?.stale ?? false,

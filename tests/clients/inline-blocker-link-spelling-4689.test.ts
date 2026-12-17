@@ -39,14 +39,20 @@ describe("inline-blocker and deferred stores key one file one way (#4689 F1)", (
 
 		// Record through one accessor (write side, absolute spelling).
 		expect(
-			runtime.recordInlineBlockers(spelled, "🔴 STOP L1", 1, ["biome"], [1]),
+			runtime.blockers.recordInlineBlockers(
+				spelled,
+				"🔴 STOP L1",
+				1,
+				["biome"],
+				[1],
+			),
 		).toBeDefined();
 
 		// Read through two other accessors with the same spelling.
-		expect(runtime.markInlineBlockerStale(spelled, "dependency-drift")).toBe(
-			true,
-		);
-		const rows = runtime.getInlineBlockersSnapshot();
+		expect(
+			runtime.blockers.markInlineBlockerStale(spelled, "dependency-drift"),
+		).toBe(true);
+		const rows = runtime.blockers.getInlineBlockersSnapshot();
 		expect(rows).toHaveLength(1);
 		expect(rows[0]?.stale).toBe(true);
 	});

@@ -41,14 +41,16 @@ export function holdBlockersOverOwnWrite(
 		const files = packageWide
 			? [
 					filePath,
-					...runtime.getInlineBlockersSnapshot().map((r) => r.filePath),
+					...runtime.blockers
+						.getInlineBlockersSnapshot()
+						.map((r) => r.filePath),
 				]
 			: [filePath];
 		for (const file of files) {
 			if (held.has(file)) continue;
 			const bytes = readBytesIfPresent(file);
 			held.set(file, {
-				release: runtime.holdOwnWrite(file),
+				release: runtime.blockers.holdOwnWrite(file),
 				// Read with no record too: the dispatch may record one over these
 				// bytes while a formatter that outlived its bound still runs.
 				before: bytes && hashContentBytes(bytes),
@@ -57,7 +59,11 @@ export function holdBlockersOverOwnWrite(
 		return (wrote = true) => {
 			for (const [file, { release, before }] of held) {
 				release();
-				if (!wrote || before === undefined || !runtime.hasInlineBlocker(file))
+				if (
+					!wrote ||
+					before === undefined ||
+					!runtime.blockers.hasInlineBlocker(file)
+				)
 					continue;
 				const bytes = readBytesIfPresent(file);
 				if (bytes) followOwnWrite(runtime, file, before, bytes);
@@ -85,7 +91,7 @@ function followOwnWrite(
 ): void {
 	const root = runtime.projectRoot;
 	const anchoring = anchorToPriorAnalysis(
-		runtime.getAnalysisAnchor(filePath),
+		runtime.blockers.getAnalysisAnchor(filePath),
 		bytes.toString("utf-8"),
 		bytes,
 		filePath,
@@ -101,7 +107,7 @@ function followOwnWrite(
 			? { ...d, line: at }
 			: { ...d, positionStale: true };
 	};
-	const moved = runtime.followOwnWrite(
+	const moved = runtime.blockers.followOwnWrite(
 		filePath,
 		beforeSha256,
 		{ size: bytes.byteLength, sha256: hashContentBytes(bytes) },
@@ -119,7 +125,7 @@ function followOwnWrite(
 	);
 	// Every owed line stays owed, at its place in the new bytes.
 	if (moved)
-		runtime.setAnalysisAnchor(
+		runtime.blockers.setAnalysisAnchor(
 			filePath,
 			anchoring.next(undefined, undefined, false, undefined),
 		);

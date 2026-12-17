@@ -258,9 +258,6 @@ function parseResourceOptions(
 			throw new Error(`invalid ${kind}.options.${key}`);
 		}
 	}
-	if (value.overwrite === true && value.ignoreIfExists === true) {
-		throw new Error(`${kind} cannot set both overwrite and ignoreIfExists`);
-	}
 	if (kind !== "delete" && value.ignoreIfNotExists !== undefined) {
 		throw new Error(`${kind} does not support ignoreIfNotExists`);
 	}
@@ -288,10 +285,29 @@ function parseTextDocumentEdit(
 	};
 }
 
+/**
+ * The parts of a WorkspaceEdit the client applies (#6247
+ * WORKSPACE_EDIT_SHAPE). The client declares `workspaceEdit.documentChanges`,
+ * and LSP 3.18 says "if documentChanges are present, the latter are preferred
+ * over changes": an edit carrying both applies `documentChanges` and ignores
+ * `changes`. A malformed `changes` still refuses the edit: the parser
+ * validates whatever the server sent.
+ */
+interface AppliedWorkspaceEditShape {
+	changes: Record<string, unknown[]>;
+	documentChanges: unknown[];
+}
+
+/**
+ * Validate an edit and return the shape the client applies. Every reader of
+ * an edit's contents goes through here, so the shape rule holds for a
+ * server's `workspace/applyEdit`, rename, code actions and willRenameFiles
+ * alike.
+ */
 function parseWorkspaceEdit(edit: {
 	changes?: Record<string, unknown[]>;
 	documentChanges?: unknown[];
-}): void {
+}): AppliedWorkspaceEditShape {
 	if (!isRecord(edit)) throw new Error("workspace edit must be an object");
 	if (edit.changes !== undefined) {
 		if (!isRecord(edit.changes))
@@ -340,6 +356,9 @@ function parseWorkspaceEdit(edit: {
 				);
 		}
 	}
+	return edit.documentChanges !== undefined
+		? { changes: {}, documentChanges: edit.documentChanges }
+		: { changes: edit.changes ?? {}, documentChanges: [] };
 }
 
 function formatRange(range: LSPRange): string {
@@ -567,7 +586,7 @@ export async function normalizeWorkspaceEditToUtf16(
 	changes?: Record<string, unknown[]>;
 	documentChanges?: unknown[];
 }> {
-	parseWorkspaceEdit(edit);
+	const shape = parseWorkspaceEdit(edit);
 	if (positionEncoding === "utf-16") return edit;
 
 	// Use the same ordered planner and virtual resource/content model as the
@@ -590,14 +609,14 @@ export async function normalizeWorkspaceEditToUtf16(
 	}
 
 	const changes: Record<string, unknown[]> = {};
-	for (const uri of Object.keys(edit.changes ?? {})) {
+	for (const uri of Object.keys(shape.changes)) {
 		changes[uri] =
 			normalizedByOrigin.get(
 				textEditOriginKey({ kind: "changes", uri, edits: [] }),
 			) ?? [];
 	}
 	const documentChanges: unknown[] = [];
-	for (const [index, change] of (edit.documentChanges ?? []).entries()) {
+	for (const [index, change] of shape.documentChanges.entries()) {
 		const text = parseTextDocumentEdit(change, `documentChanges[${index}]`);
 		if (!text) {
 			documentChanges.push(change);
@@ -611,17 +630,15 @@ export async function normalizeWorkspaceEditToUtf16(
 				) ?? [],
 		});
 	}
-	return {
-		...(edit.changes !== undefined ? { changes } : {}),
-		...(edit.documentChanges !== undefined ? { documentChanges } : {}),
-	};
+	if (edit.documentChanges !== undefined) return { documentChanges };
+	return edit.changes !== undefined ? { changes } : {};
 }
 
 function flattenWorkspaceTextEdits(edit: {
 	changes?: Record<string, unknown[]>;
 	documentChanges?: unknown[];
 }): Map<string, LSPTextEdit[]> {
-	parseWorkspaceEdit(edit);
+	const shape = parseWorkspaceEdit(edit);
 	const buckets = new Map<string, { uri: string; edits: LSPTextEdit[] }>();
 	const push = (uri: string, edits: unknown[]) => {
 		const textEdits = parseTextEdits(edits, uri);
@@ -631,9 +648,8 @@ function flattenWorkspaceTextEdits(edit: {
 		if (existing) existing.edits.push(...textEdits);
 		else buckets.set(key, { uri, edits: [...textEdits] });
 	};
-	for (const [uri, edits] of Object.entries(edit.changes ?? {}))
-		push(uri, edits);
-	for (const change of edit.documentChanges ?? []) {
+	for (const [uri, edits] of Object.entries(shape.changes)) push(uri, edits);
+	for (const change of shape.documentChanges) {
 		const text = parseTextDocumentEdit(change, "documentChanges");
 		if (text) push(text.textDocument.uri, text.edits);
 	}
@@ -736,17 +752,40 @@ type TextEditOrigin =
 	| { kind: "changes"; uri: string; edits: LSPTextEdit[] }
 	| { kind: "documentChanges"; index: number; edits: LSPTextEdit[] };
 
-type WorkspaceEditOp =
+/** One change's text edits for a document, as the edit lists it. */
+interface TextEntry {
+	index: number;
+	edits: LSPTextEdit[];
+}
+
+type WorkspaceEditOp = (
 	| {
 			kind: "text";
 			uri: string;
 			edits: LSPTextEdit[];
 			version?: number | null;
+			/** The change `version` came from, once entries for one URI merge (#6276 r1 C4). */
+			versionIndex: number;
 			origins?: TextEditOrigin[];
+			/**
+			 * #6247 RESOURCE_OPERATION_ORDER: each change merged into this op, in
+			 * order, so the apply writes the file once per run of its changes in
+			 * document order (`edits` is these, flattened).
+			 */
+			entries: TextEntry[];
 	  }
 	| CreateFileOp
 	| RenameFileOp
-	| DeleteFileOp;
+	| DeleteFileOp
+) & {
+	/**
+	 * #6247 APPLY_EDIT_ANSWER: the change this op applies, as the answer's
+	 * `failedChange` names it: its `documentChanges` index, or its key's
+	 * position in `changes`. A text op that coalesced several changes on one
+	 * document carries the first.
+	 */
+	index: number;
+};
 
 function pathIndexKey(uri: string): string {
 	// uriToPath already resolves the path through normalizeFilePath, including
@@ -766,7 +805,9 @@ function textEditOriginKey(origin: TextEditOrigin): string {
 		: `documentChanges:${origin.index}`;
 }
 
-function parseResource(change: Record<string, unknown>): WorkspaceEditOp {
+function parseResource(
+	change: Record<string, unknown>,
+): CreateFileOp | RenameFileOp | DeleteFileOp {
 	const kind = change.kind;
 	if (kind === "create")
 		return {
@@ -1017,7 +1058,7 @@ function planWorkspaceEdit(
 	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
 	trackOrigins = false,
 ): WorkspaceEditOp[] {
-	parseWorkspaceEdit(edit);
+	const shape = parseWorkspaceEdit(edit);
 	const ops: WorkspaceEditOp[] = [];
 	const pending = new Map<
 		string,
@@ -1025,7 +1066,10 @@ function planWorkspaceEdit(
 			uri: string;
 			edits: LSPTextEdit[];
 			version?: number | null;
+			versionIndex: number;
 			origins?: TextEditOrigin[];
+			entries: TextEntry[];
+			index: number;
 		}
 	>();
 	const descendants = new Map<string, Set<string>>();
@@ -1065,6 +1109,7 @@ function planWorkspaceEdit(
 		uri: string,
 		edits: LSPTextEdit[],
 		version: number | null | undefined,
+		index: number,
 		origin?: TextEditOrigin,
 	): void => {
 		const key = indexKey(uri);
@@ -1087,15 +1132,33 @@ function planWorkspaceEdit(
 				throw new Error(`conflicting text document versions for ${uri}`);
 			}
 			existing.edits.push(...edits);
+			existing.entries.push({ index, edits });
 			if (origin) (existing.origins ??= []).push(origin);
-			if (existingNumeric === undefined && incomingNumeric !== undefined)
+			if (existingNumeric === undefined && incomingNumeric !== undefined) {
 				existing.version = version;
+				existing.versionIndex = index;
+			}
 			return;
 		}
 		if (origin) {
-			pending.set(key, { uri, edits: [...edits], version, origins: [origin] });
+			pending.set(key, {
+				uri,
+				edits: [...edits],
+				version,
+				versionIndex: index,
+				origins: [origin],
+				entries: [{ index, edits }],
+				index,
+			});
 		} else {
-			pending.set(key, { uri, edits: [...edits], version });
+			pending.set(key, {
+				uri,
+				edits: [...edits],
+				version,
+				versionIndex: index,
+				entries: [{ index, edits }],
+				index,
+			});
 		}
 		addIndex(key);
 	};
@@ -1111,7 +1174,10 @@ function planWorkspaceEdit(
 				uri: item.uri,
 				edits: item.edits,
 				version: item.version,
+				versionIndex: item.versionIndex,
 				origins: item.origins,
+				entries: item.entries,
+				index: item.index,
 			});
 		} else {
 			ops.push({
@@ -1119,6 +1185,9 @@ function planWorkspaceEdit(
 				uri: item.uri,
 				edits: item.edits,
 				version: item.version,
+				versionIndex: item.versionIndex,
+				entries: item.entries,
+				index: item.index,
 			});
 		}
 	};
@@ -1139,22 +1208,24 @@ function planWorkspaceEdit(
 			if (item) flushUri(item.uri);
 		}
 	};
-	for (const [uri, edits] of Object.entries(edit.changes ?? {})) {
+	for (const [index, [uri, edits]] of Object.entries(shape.changes).entries()) {
 		const parsed = parseTextEdits(edits, `changes[${uri}]`);
 		queue(
 			uri,
 			parsed,
 			undefined,
+			index,
 			trackOrigins ? { kind: "changes", uri, edits: parsed } : undefined,
 		);
 	}
-	for (const [index, change] of (edit.documentChanges ?? []).entries()) {
+	for (const [index, change] of shape.documentChanges.entries()) {
 		const text = parseTextDocumentEdit(change, `documentChanges[${index}]`);
 		if (text) {
 			queue(
 				text.textDocument.uri,
 				text.edits as LSPTextEdit[],
 				text.textDocument.version,
+				index,
 				trackOrigins
 					? {
 							kind: "documentChanges",
@@ -1178,13 +1249,43 @@ function planWorkspaceEdit(
 			flushSubtree(resource.oldUri);
 			flushSubtree(resource.newUri);
 		} else flushSubtree(resource.uri);
-		ops.push(resource);
+		ops.push({ ...resource, index });
 	}
 	// flushUri deletes from `pending` — the same Map being iterated here — but
 	// Map iterators reflect deletions safely (see flushSubtree above), so no
 	// defensive copy is needed.
 	for (const item of pending.values()) flushUri(item.uri);
 	return ops;
+}
+
+/**
+ * #6247 RESOURCE_OPERATION_ORDER: the writes of a planned edit in document
+ * order. A resource op is one step at its index. A text op is one step per
+ * run of its changes that no other change interrupts: `index` is the run's
+ * first change, the one a failed write names, and `through` counts the op's
+ * changes written once the step lands. The planner keeps every op that
+ * touches a path ahead of a later op on it, so this order only moves a text
+ * write back past ops on other paths.
+ */
+function applySteps(
+	planned: WorkspaceEditOp[],
+): Array<{ op: WorkspaceEditOp; index: number; through: number }> {
+	type Step = { op: WorkspaceEditOp; index: number; through: number };
+	const changes: Step[] = [];
+	for (const op of planned) {
+		if (op.kind !== "text") changes.push({ op, index: op.index, through: 1 });
+		else
+			for (const [k, entry] of op.entries.entries())
+				changes.push({ op, index: entry.index, through: k + 1 });
+	}
+	changes.sort((a, b) => a.index - b.index);
+	const steps: Step[] = [];
+	for (const change of changes) {
+		const last = steps.at(-1);
+		if (last?.op === change.op) last.through = change.through;
+		else steps.push(change);
+	}
+	return steps;
 }
 
 /** Test-only planning probe used by the scaled occupancy regression. */
@@ -1299,11 +1400,15 @@ export function isSameFsIdentity(
 	return a.dev === b.dev && a.ino !== 0n && b.ino !== 0n && a.ino === b.ino;
 }
 
+/** `follow`: stat through a symlink to its target (#6276 r2 V2). */
 async function bigintLstatOrMissing(
 	filePath: string,
+	follow = false,
 ): Promise<BigIntStats | undefined> {
 	try {
-		return await fs.lstat(filePath, { bigint: true });
+		return follow
+			? await fs.stat(filePath, { bigint: true })
+			: await fs.lstat(filePath, { bigint: true });
 	} catch (err) {
 		if ((err as { code?: string }).code === "ENOENT") return undefined;
 		throw err;
@@ -1324,6 +1429,129 @@ async function isSameFsEntry(a: string, b: string): Promise<boolean> {
 		bigintLstatOrMissing(b),
 	]);
 	return Boolean(statA && statB && isSameFsIdentity(statA, statB));
+}
+
+/**
+ * How many directory entries two names of one file are, decided from the
+ * parent directories and their listing, never from how the names are spelled
+ * (#6276 r1 C3, r2 V1):
+ *
+ * - `one`: the same entry, reached through a directory link (one parent, one
+ *   name). The rename has nothing to move.
+ * - `two`: two entries for one inode (hard links): distinct parents, or one
+ *   parent whose listing holds both exact names. The destination is a real
+ *   destination, so its options apply.
+ * - `alias`: one entry under another spelling (a case or Unicode-normalization
+ *   alias the filesystem folds): one parent whose listing lacks one of the
+ *   names. The rename runs, and clearing the destination would clear the
+ *   source. A parent not on disk yet (created earlier in this edit), or one
+ *   the filesystem gives no inode for, also answers `alias`, the reading that
+ *   never clears the destination. A listing that cannot be read throws, so
+ *   the edit is refused rather than guessed.
+ */
+async function directoryEntries(
+	oldDisk: string,
+	newDisk: string,
+): Promise<"one" | "two" | "alias"> {
+	const [oldParent, newParent] = await Promise.all([
+		bigintLstatOrMissing(path.dirname(oldDisk), true),
+		bigintLstatOrMissing(path.dirname(newDisk), true),
+	]);
+	if (!oldParent || !newParent) return "alias";
+	if (!isSameFsIdentity(oldParent, newParent))
+		return oldParent.ino !== 0n && newParent.ino !== 0n ? "two" : "alias";
+	const oldName = path.basename(oldDisk);
+	const newName = path.basename(newDisk);
+	if (oldName === newName) return "one";
+	const names = await fs.readdir(path.dirname(oldDisk));
+	return names.includes(oldName) && names.includes(newName) ? "two" : "alias";
+}
+
+/** Linux's MAXSYMLINKS: a longer chain fails to resolve anyway. */
+const MAX_LINK_HOPS = 40;
+
+/** A directory entry's path: its parent resolved, its own name not followed. */
+async function entryPath(filePath: string): Promise<string> {
+	return path.join(
+		await realpathOrResolveAsync(path.dirname(filePath)),
+		path.basename(filePath),
+	);
+}
+
+/**
+ * #6276 r2 V2: true when `source` is a symlink whose resolution chain passes
+ * through the entry `destination` names. An overwriting rename would clear
+ * that entry and leave the link pointing at its own name; GNU mv refuses the
+ * pair too. A hop is the destination when its entry path matches, or when it
+ * is one inode the parent listing does not hold under both names (a case or
+ * normalisation alias, #6285 r3 M2); a hard link of the target or another
+ * link to it is a separate entry and applies (#6285 CR-1, r2 N1). Each hop is
+ * handed to the kernel as the link spells it, so a `..` after a directory
+ * link climbs from that link's target (#6285 r3 M1). A chain longer than the
+ * cap is not resolved, so it is refused (#6285 r3 N5).
+ */
+async function isLinkToDestination(
+	source: string,
+	destination: string,
+): Promise<boolean> {
+	const link = await bigintLstatOrMissing(source);
+	if (!link?.isSymbolicLink()) return false;
+	const destinationEntry = await entryPath(destination);
+	let current = source;
+	for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
+		const text = await fs.readlink(current);
+		const next = await entryPath(
+			path.isAbsolute(text) ? text : path.dirname(current) + path.sep + text,
+		);
+		if (await isSameEntry(next, destinationEntry)) return true;
+		if (!(await bigintLstatOrMissing(next))?.isSymbolicLink()) return false;
+		current = next;
+	}
+	return true;
+}
+
+/**
+ * One directory entry under two spellings (#6285 r3 M2), via directoryEntries.
+ * Two existing entries a filesystem gives no inode for cannot be proven
+ * distinct, so they read as one and the guard refuses (#6285 r4).
+ */
+async function isSameEntry(a: string, b: string): Promise<boolean> {
+	if (a === b) return true;
+	const [statA, statB] = await Promise.all([
+		bigintLstatOrMissing(a),
+		bigintLstatOrMissing(b),
+	]);
+	if (!statA || !statB) return false;
+	if (statA.ino === 0n || statB.ino === 0n) return true;
+	return (
+		isSameFsIdentity(statA, statB) && (await directoryEntries(a, b)) !== "two"
+	);
+}
+
+/**
+ * #6285 r1 CR-2: refuse text edits that reach one file through two paths
+ * (hard links, or a symlink and its target). Each path's writes start from
+ * that path's own base, so a later write through one path drops what an
+ * earlier write through the other added. Paths are compared as the disk
+ * addresses they read from now, so a file renamed earlier in the edit is one
+ * path under both names. A path not on disk yet, or on a filesystem with no
+ * inode, has nothing to share.
+ */
+async function claimTextFile(
+	textFiles: Map<string, string>,
+	filePath: string,
+	physicalPath: string | undefined,
+): Promise<void> {
+	if (!physicalPath) return;
+	const file = await bigintLstatOrMissing(physicalPath, true);
+	if (!file || file.ino === 0n) return;
+	const key = `${file.dev}:${file.ino}`;
+	const named = textFiles.get(key);
+	if (named !== undefined && !pathsEqual(named, physicalPath))
+		throw new Error(
+			`text edits name one file under two paths: ${named} and ${filePath}`,
+		);
+	textFiles.set(key, physicalPath);
 }
 
 async function assertParentIsUsable(
@@ -1407,10 +1635,13 @@ async function preflightWorkspaceEdit(
 	planned: WorkspaceEditOp[],
 	cwd: string,
 	options: ApplyWorkspaceEditOptions,
+	cursor?: WorkspaceEditCursor,
 ): Promise<{
 	text: Map<WorkspaceEditOp, LSPTextEdit[]>;
 	textByOrigin: Map<string, LSPTextEdit[]>;
 	ignored: Set<WorkspaceEditOp>;
+	/** Renames whose destination is the source under another name (#6276 r1 C3). */
+	aliased: Set<WorkspaceEditOp>;
 }> {
 	const confine = await createWorkspaceUriConfiner(cwd);
 	const virtual = new Map<string, VirtualFile>();
@@ -1431,6 +1662,9 @@ async function preflightWorkspaceEdit(
 	const text = new Map<WorkspaceEditOp, LSPTextEdit[]>();
 	const textByOrigin = new Map<string, LSPTextEdit[]>();
 	const ignored = new Set<WorkspaceEditOp>();
+	const aliased = new Set<WorkspaceEditOp>();
+	// #6285 r1 CR-2: the file each text path reaches on disk, by dev and inode.
+	const textFiles = new Map<string, string>();
 	const resolveVirtualPath = (filePath: string): string | undefined => {
 		let resolved = filePath;
 		for (let index = virtualMoves.length - 1; index >= 0; index--) {
@@ -1516,6 +1750,7 @@ async function preflightWorkspaceEdit(
 		return content;
 	};
 	for (const op of planned) {
+		if (cursor) cursor.index = op.index;
 		if (op.kind === "text") {
 			const filePath = await confine(op.uri);
 			const state = await stateFor(filePath);
@@ -1523,12 +1758,15 @@ async function preflightWorkspaceEdit(
 				const current = options.documentVersions?.get(
 					normalizeMapKey(filePath),
 				);
-				if (current === undefined || current !== op.version)
+				if (current === undefined || current !== op.version) {
+					if (cursor) cursor.index = op.versionIndex;
 					throw new Error(
 						`stale text document version for ${filePath}: expected ${op.version}, current ${current ?? "unknown"}`,
 					);
+				}
 			}
 			const content = await contentFor(filePath, state);
+			await claimTextFile(textFiles, filePath, resolveVirtualPath(filePath));
 			const encoding = options.positionEncoding ?? "utf-16";
 			const normalized = normalizeTextEditsForContent(
 				content,
@@ -1538,8 +1776,8 @@ async function preflightWorkspaceEdit(
 			text.set(op, normalized);
 
 			// Keep the normalized edits attached to their original LSP containers.
-			// A planner operation can combine `changes` with a documentChanges text
-			// edit for the same URI, so the combined validation above remains the
+			// A planner operation can merge several text document edits of one
+			// shape for the same URI, so the combined validation above remains the
 			// authority while this assignment preserves version/resource ordering.
 			for (const origin of op.origins ?? []) {
 				// Origins are already validated together above, but must retain
@@ -1558,7 +1796,8 @@ async function preflightWorkspaceEdit(
 			const state = await stateFor(filePath);
 			await assertParentIsUsable(filePath, stateFor);
 			if (state.exists) {
-				if (op.options?.ignoreIfExists) {
+				// LSP 3.18 CreateFileOptions: overwrite wins over ignoreIfExists.
+				if (op.options?.ignoreIfExists && !op.options.overwrite) {
 					ignored.add(op);
 					continue;
 				}
@@ -1626,15 +1865,37 @@ async function preflightWorkspaceEdit(
 				// that keying — the same virtual entry (a case-insensitive-FS alias);
 				// checked as a fast, disk-free first branch before falling back to the
 				// physical probe (which remains untouched for genuinely-physical paths).
+				//
+				// #6285 r4: a symlink source shares its target's virtual file (both
+				// paths resolve to the target), so that shortcut would call the link
+				// an alias of a destination spelled as its target and skip the link
+				// guard; a link is judged by its own entry on disk.
+				const sourceIsLink =
+					(await bigintLstatOrMissing(oldDisk))?.isSymbolicLink() ?? false;
 				const aliasesSource =
-					destination === source || (await isSameFsEntry(oldDisk, newDisk));
-				if (!aliasesSource) {
-					if (op.options?.ignoreIfExists) {
+					(destination === source && !sourceIsLink) ||
+					(await isSameFsEntry(oldDisk, newDisk));
+				// #6276 r1 C3, r2 V1: an alias is not a destination to clear.
+				const entries = aliasesSource
+					? await directoryEntries(oldDisk, newDisk)
+					: "two";
+				if (entries === "one") {
+					ignored.add(op);
+					continue;
+				}
+				if (entries === "alias") aliased.add(op);
+				else {
+					// LSP 3.18 RenameFileOptions: overwrite wins over ignoreIfExists.
+					if (op.options?.ignoreIfExists && !op.options.overwrite) {
 						ignored.add(op);
 						continue;
 					}
 					if (!op.options?.overwrite)
 						throw new Error(`rename destination already exists: ${newPath}`);
+					if (await isLinkToDestination(oldDisk, newDisk))
+						throw new Error(
+							`rename source is a link to its destination: ${oldDisk}`,
+						);
 				}
 			}
 			clearTombstonesUnder(newPath);
@@ -1684,7 +1945,8 @@ async function preflightWorkspaceEdit(
 			virtualTombstones.push({ path: filePath, directory: state.directory });
 		}
 	}
-	return { text, textByOrigin, ignored };
+	if (cursor) cursor.index = undefined;
+	return { text, textByOrigin, ignored, aliased };
 }
 
 /**
@@ -1716,12 +1978,61 @@ export async function applyWorkspaceEdit(
 	cwd: string,
 	options: ApplyWorkspaceEditOptions = {},
 ): Promise<AppliedWorkspaceEdit> {
+	return applyPlannedWorkspaceEdit(edit, cwd, options, {});
+}
+
+/** #6247: the change a preflight or apply pass is on, so a failure names it. */
+interface WorkspaceEditCursor {
+	index?: number | undefined;
+}
+
+/** LSP 3.18 `ApplyWorkspaceEditResult`, the answer to `workspace/applyEdit`. */
+export interface ApplyWorkspaceEditAnswer {
+	applied: boolean;
+	failureReason?: string;
+	failedChange?: number;
+}
+
+/**
+ * #6247 APPLY_EDIT_ANSWER: apply a server's `workspace/applyEdit` edit and
+ * answer it. The client declares `failureHandling: "abort"` because it never
+ * rolls back. A failure that belongs to one change names it in
+ * `failedChange`: its `documentChanges` index, or its key's position in
+ * `changes`. A validation failure applied none of the changes; a write
+ * failure after the preflight leaves exactly the changes before the named one
+ * on disk, because the writes follow the edit's order (#6247
+ * RESOURCE_OPERATION_ORDER). A failure that belongs to no single change (a
+ * malformed edit, a path outside the writable roots) carries the reason only.
+ */
+export async function answerWorkspaceEdit(
+	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
+	cwd: string,
+	options: ApplyWorkspaceEditOptions = {},
+): Promise<ApplyWorkspaceEditAnswer> {
+	const cursor: WorkspaceEditCursor = {};
+	try {
+		await applyPlannedWorkspaceEdit(edit, cwd, options, cursor);
+		return { applied: true };
+	} catch (err) {
+		const failureReason = err instanceof Error ? err.message : String(err);
+		const failedChange = cursor.index;
+		return failedChange === undefined
+			? { applied: false, failureReason }
+			: { applied: false, failureReason, failedChange };
+	}
+}
+
+async function applyPlannedWorkspaceEdit(
+	edit: { changes?: Record<string, unknown[]>; documentChanges?: unknown[] },
+	cwd: string,
+	options: ApplyWorkspaceEditOptions,
+	cursor: WorkspaceEditCursor,
+): Promise<AppliedWorkspaceEdit> {
 	const descriptions: string[] = [];
 	const touchedFiles = new Set<string>();
 	const fileDetails: AppliedWorkspaceFileDetail[] = [];
 	const appliedOperationIndexes: number[] = [];
 	let appliedOperationTotal = 0;
-	let operationIndex = 0;
 	const operationCounts = { textEdits: 0, create: 0, rename: 0, delete: 0 };
 	const resourceChanges: Array<{ filePath: string; type: number }> = [];
 	const planned = planWorkspaceEdit(edit);
@@ -1729,8 +2040,9 @@ export async function applyWorkspaceEdit(
 	let prepared: Awaited<ReturnType<typeof preflightWorkspaceEdit>>;
 	const operationSize = (op: WorkspaceEditOp): number =>
 		op.kind === "text" ? (prepared.text.get(op)?.length ?? 0) : 1;
-	const markApplied = (op: WorkspaceEditOp): void => {
-		const count = operationSize(op);
+	// Operations are numbered in the order they are written.
+	let operationIndex = 0;
+	const markApplied = (count: number): void => {
 		for (let index = 0; index < count; index++) {
 			if (appliedOperationIndexes.length < 100) {
 				appliedOperationIndexes.push(operationIndex + index);
@@ -1786,7 +2098,7 @@ export async function applyWorkspaceEdit(
 				durationMs: Date.now() - queueStart,
 				metadata: { paths: queuePaths.length },
 			});
-			prepared = await preflightWorkspaceEdit(planned, cwd, options);
+			prepared = await preflightWorkspaceEdit(planned, cwd, options, cursor);
 			// The paths are judged after the preflight confined them to the
 			// workspace and before the first write, so a workspace-escaping path
 			// keeps its own refusal and nothing is half-applied (#5417).
@@ -1804,7 +2116,20 @@ export async function applyWorkspaceEdit(
 				else operationCounts[op.kind]++;
 				operationTotal += size;
 			}
-			for (const op of planned) {
+			// #6247 RESOURCE_OPERATION_ORDER: the writes run in document order,
+			// so a failure at change i leaves exactly the changes before i on
+			// disk, which is what `failedChange: i` says under the declared
+			// `abort`. The planner merges a document's text changes and may defer
+			// them past an unrelated resource op; the merged edits still apply
+			// against the file as the edit found it, but the file is written once
+			// per run of consecutive changes, each time with every change so far.
+			const textWrites = new Map<
+				WorkspaceEditOp,
+				{ base: string; content: string; applied: number }
+			>();
+			for (const step of applySteps(planned)) {
+				const { op } = step;
+				cursor.index = step.index;
 				if (prepared.ignored.has(op)) {
 					skipOperation(op);
 					continue;
@@ -1815,13 +2140,18 @@ export async function applyWorkspaceEdit(
 					// on win32 (see uriToDiskPath).
 					const filePath = uriToPath(op.uri);
 					const diskPath = uriToDiskPath(op.uri);
-					const edits = prepared.text.get(op) ?? [];
-					if (edits.length === 0) {
-						skipOperation(op);
-						continue;
-					}
-					const content = await fs.readFile(diskPath, "utf-8");
-					const updated = applyTextEditsToString(content, edits, "utf-16");
+					const written = textWrites.get(op);
+					const base = written?.base ?? (await fs.readFile(diskPath, "utf-8"));
+					const all = normalizeTextEditsForContent(
+						base,
+						op.entries.slice(0, step.through).flatMap((e) => e.edits),
+						options.positionEncoding ?? "utf-16",
+					);
+					const before = written?.applied ?? 0;
+					const edits = all.slice(before);
+					if (edits.length === 0) continue;
+					const content = written?.content ?? base;
+					const updated = applyTextEditsToString(base, all, "utf-16");
 					const changesLineCount = edits.some((edit) => {
 						const removedLines = edit.range.end.line - edit.range.start.line;
 						const insertedLines = (edit.newText.match(/\r\n|\r|\n/g) ?? [])
@@ -1829,6 +2159,7 @@ export async function applyWorkspaceEdit(
 						return removedLines !== insertedLines;
 					});
 					await fs.writeFile(diskPath, updated, "utf-8");
+					textWrites.set(op, { base, content: updated, applied: all.length });
 					const start = Math.min(
 						...edits.map((item) => item.range.start.line + 1),
 					);
@@ -1859,7 +2190,7 @@ export async function applyWorkspaceEdit(
 						importsChanged:
 							importsSignature(content) !== importsSignature(updated),
 					});
-					markApplied(op);
+					markApplied(edits.length);
 					descriptions.push(
 						`Applied ${edits.length} edit(s) to ${relativeToCwd(filePath, cwd)}`,
 					);
@@ -1879,7 +2210,7 @@ export async function applyWorkspaceEdit(
 						authorshipUnknown: true,
 						importsChanged: false,
 					});
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(`Created ${relativeToCwd(filePath, cwd)}`);
 				} else if (op.kind === "rename") {
 					// Rename on the decoded paths so the destination casing is honored (and a
@@ -1889,7 +2220,7 @@ export async function applyWorkspaceEdit(
 					const oldDisk = uriToDiskPath(op.oldUri);
 					const newDisk = uriToDiskPath(op.newUri);
 					await fs.mkdir(path.dirname(newDisk), { recursive: true });
-					if (op.options?.overwrite)
+					if (op.options?.overwrite && !prepared.aliased.has(op))
 						await fs.rm(newDisk, { recursive: true, force: true });
 					await fs.rename(oldDisk, newDisk);
 					resourceChanges.push(
@@ -1912,7 +2243,7 @@ export async function applyWorkspaceEdit(
 							importsChanged: true,
 						},
 					);
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(
 						`Renamed ${relativeToCwd(oldPath, cwd)} → ${relativeToCwd(newPath, cwd)}`,
 					);
@@ -1931,7 +2262,7 @@ export async function applyWorkspaceEdit(
 						authorshipUnknown: true,
 						importsChanged: true,
 					});
-					markApplied(op);
+					markApplied(1);
 					descriptions.push(`Deleted ${relativeToCwd(filePath, cwd)}`);
 				}
 			}

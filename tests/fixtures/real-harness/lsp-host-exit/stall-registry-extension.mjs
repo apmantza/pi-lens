@@ -6,11 +6,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { updateHeartbeat } from "../../../../clients/instance-registry.js";
 
-// The margin must outlast pi's quit path after its stdin closes (teardown,
-// then the exit listener's sync removal) so the hold still covers that
-// removal, and stay inside the 500 ms session_shutdown_quit budget the
-// settle join shares. The fallback keeps a missing quit from wedging the
-// hold; the recorded cause then reads "timeout" and the test reds.
+// The default margin must outlast pi's quit path after its stdin closes
+// (teardown, then the exit listener's sync removal) so the hold still covers
+// that removal, and stay inside the 500 ms session_shutdown_quit budget the
+// settle join shares. A numeric command argument replaces it (#6081 r3: a
+// hold past that budget, so pi exits while its own heartbeat holds the lock).
+// The fallback keeps a missing quit from wedging the hold; the recorded cause
+// then reads "timeout" and the test reds.
 const RELEASE_AFTER_QUIT_MS = 150;
 const FALLBACK_RELEASE_MS = 5_000;
 
@@ -35,7 +37,9 @@ export default function stallRegistry(pi) {
 	});
 	pi.registerCommand("real-harness-stall-registry", {
 		description: "Hold a heartbeat across shutdown",
-		handler: async () => {
+		handler: async (args) => {
+			const releaseAfterQuitMs =
+				Number.parseInt(args, 10) || RELEASE_AFTER_QUIT_MS;
 			const original = fs.promises.readFile;
 			let entered;
 			const ready = new Promise((resolve) => {
@@ -76,7 +80,7 @@ export default function stallRegistry(pi) {
 					process.stdin.off("end", onEnd);
 					if (cause === "quit-start")
 						await new Promise((resolve) =>
-							setTimeout(resolve, RELEASE_AFTER_QUIT_MS),
+							setTimeout(resolve, releaseAfterQuitMs),
 						);
 					const released = stamp();
 					record({

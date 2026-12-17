@@ -40,7 +40,7 @@ process.env.JITI_CACHE = "0";
 // raw `mkdtemp(os.tmpdir())` callers and the product agree. Same directory,
 // never a relocation (AGENTS.md: do not move the harness home via TEMP).
 // SonarCloud typescript:S5443 flags the two assignments below; this file is
-// classified as a test file in .sonarcloud.properties for that reason.
+// classified as a test file in sonar-project.properties for that reason.
 if (process.platform === "win32") {
 	try {
 		const longTmp = fs.realpathSync.native(os.tmpdir());
@@ -465,6 +465,10 @@ const lspSpawnHeavyInclude = [
 	// edit applier over a real stdio fake-server child (a project custom
 	// server); waits on a real handshake and diagnostics rounds like #4320's.
 	"tests/tools/lsp-diagnostics-created-outside-4346.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child in its dependents-on-save profile; waits on a real
+	// handshake and a push round per call, like #4532's unheld-import file.
+	"tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics and lsp_navigation handlers and
 	// LSPService over a real stdio fake-server child (a project custom server);
 	// waits on a real handshake and pull rounds like #4320's.
@@ -922,6 +926,9 @@ export const wallClockBudgetInclude = [
 	// workflow step's bash (`bash -c` over its run text) with gh and the tracker
 	// script stubbed at the host boundary (flake-shape admission).
 	"tests/config/lsp-capability-refresh-workflow.test.ts",
+	// #6247: the LSP method census starts the real TypeScript checker process
+	// for the tree and for each in-memory plant (flake-shape admission).
+	"tests/config/lsp-method-census.test.ts",
 	// #3244: the advisory floor must observe the real oxlint --print-config and
 	// counter process; an in-process double would only restate the expected rule map.
 	"tests/config/oxlint-advisory-rule-floor-gate.test.ts",

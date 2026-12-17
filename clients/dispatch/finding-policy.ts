@@ -20,11 +20,13 @@
  */
 
 import {
-	applyDispositions,
 	applyDispositionsMultiFile,
+	addDispositionMatch,
+	matchedDispositions,
 	hasAnyDispositionMarks,
 	trustedCitedOwnerContent,
 	type DispositionCandidate,
+	type DispositionMatch,
 } from "../diagnostic-dispositions.js";
 import type { FileRole } from "../file-role.js";
 import type { LSPDiagnostic } from "../lsp/client.js";
@@ -219,33 +221,54 @@ export function loadProjectRulePolicy(cwd: string): ProjectRulePolicy {
 }
 
 /**
- * Disposition filter over the candidate identities a mark can carry.
- *
- * With no `identities` provider this is `applyDispositions` on the diagnostics
- * themselves — one anchor pair per diagnostic, the behavior every existing
- * caller has. With one, the SAME `applyDispositions` runs over the flattened
- * candidate list — no second strict/weak implementation to drift away from it
- * (#1617's single-source rule) — and a diagnostic drops when ANY of its
- * candidate identities was disposed.
+ * Disposition filter over the candidate identities a mark can carry: the
+ * diagnostics no mark drops ({@link findingDispositions}).
  */
 function filterDisposed<T extends DispositionCandidate>(
 	diagnostics: T[],
 	options: FindingPolicyOptions<T>,
 ): T[] {
+	const matched = findingDispositions(diagnostics, options);
+	return matched.size === 0
+		? diagnostics
+		: diagnostics.filter((diagnostic) => !matched.has(diagnostic));
+}
+
+/**
+ * The mark that drops each diagnostic under any identity a mark can carry
+ * (`options.identities`), or no entry for one no mark drops.
+ *
+ * With no `identities` provider this is `matchedDispositions` on the diagnostics
+ * themselves - one anchor pair per diagnostic, the behavior every existing
+ * caller has. With one, the SAME `matchedDispositions` runs over the flattened
+ * candidate list - no second strict/weak implementation to drift away from it
+ * (#1617's single-source rule) - and a diagnostic drops when ANY of its
+ * candidate identities was disposed. A reader that must agree with this
+ * filter (the widget's mark reconcile and the mark tool's match count,
+ * #5967) reads the marks here instead of re-deriving them.
+ */
+export function findingDispositions<T extends DispositionCandidate>(
+	diagnostics: T[],
+	options: Pick<
+		FindingPolicyOptions<T>,
+		"cwd" | "filePath" | "content" | "identities"
+	>,
+): Map<T, DispositionMatch> {
 	const identities = options.identities;
 	if (!identities) {
-		return applyDispositions(
+		return matchedDispositions(
 			diagnostics,
 			options.cwd,
 			options.filePath,
 			options.content,
 		);
 	}
-	// Same zero-I/O hoist the cache-only modes use (#1625 F2): with no marks at
+	const matched = new Map<T, DispositionMatch>();
+	// Same zero-I/O hoist the cache-only modes use (#1625 F2): with no matched at
 	// all there is nothing a candidate expansion could match, so the probe lane
 	// pays no per-finding allocation for the overwhelmingly common empty store.
 	if (!diagnostics.length || !hasAnyDispositionMarks(options.cwd)) {
-		return diagnostics;
+		return matched;
 	}
 	const expanded = diagnostics.flatMap((diagnostic) =>
 		identities(diagnostic).map(({ asBlocker, ...identity }) => ({
@@ -253,6 +276,9 @@ function filterDisposed<T extends DispositionCandidate>(
 			candidate: {
 				...identity,
 				message: diagnostic.message,
+				...(diagnostic.rawMessage !== undefined && {
+					rawMessage: diagnostic.rawMessage,
+				}),
 				...(diagnostic.line !== undefined && { line: diagnostic.line }),
 				...(asBlocker === true
 					? { semantic: "blocking" }
@@ -263,21 +289,45 @@ function filterDisposed<T extends DispositionCandidate>(
 			} satisfies DispositionCandidate,
 		})),
 	);
-	const survivors = new Set(
-		applyDispositions(
-			expanded.map((entry) => entry.candidate),
-			options.cwd,
-			options.filePath,
-			options.content,
-		),
+	const byCandidate = matchedDispositions(
+		expanded.map((entry) => entry.candidate),
+		options.cwd,
+		options.filePath,
+		options.content,
 	);
-	const disposed = new Set<T>();
-	for (const entry of expanded) {
-		if (!survivors.has(entry.candidate)) disposed.add(entry.diagnostic);
+	for (const { diagnostic, candidate } of expanded) {
+		const match = byCandidate.get(candidate);
+		if (!match) continue;
+		// One finding, several spellings: the decision ranks across them as it
+		// ranks across one spelling's marks, and every anchor is kept.
+		addDispositionMatch(matched, diagnostic, match.anchor, match.disposition);
+		const all = matched.get(diagnostic)?.anchors ?? [];
+		for (const anchor of match.anchors) {
+			if (!all.includes(anchor)) all.push(anchor);
+		}
 	}
-	return disposed.size === 0
-		? diagnostics
-		: diagnostics.filter((diagnostic) => !disposed.has(diagnostic));
+	return matched;
+}
+
+/**
+ * The identities a mark against a row of a session-wide surface (the widget,
+ * the session read) can carry: a blocker also takes the STOP block's spellings
+ * ({@link inlineBlockerIdentities}), any other finding only its own, the rule
+ * the dispatcher applies to a finding it does not promote (#5711 review r1 F1).
+ */
+export function renderedDispositionIdentities(diagnostic: {
+	tool?: string;
+	rule?: string;
+	semantic?: string;
+}): FindingIdentity[] {
+	if (diagnostic.semantic === "blocking")
+		return inlineBlockerIdentities(diagnostic);
+	return [
+		{
+			...(diagnostic.tool !== undefined && { tool: diagnostic.tool }),
+			...(diagnostic.rule !== undefined && { rule: diagnostic.rule }),
+		},
+	];
 }
 
 /**

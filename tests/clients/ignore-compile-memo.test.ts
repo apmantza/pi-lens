@@ -33,7 +33,9 @@ import {
 	createProjectIgnoreMatcher,
 	getProjectIgnoreMatcher,
 	invalidateProjectIgnoreMatcherForPath,
+	isExcludedDirName,
 } from "../../clients/file-utils.js";
+import { parseTrackedFilesOutput } from "../../clients/git-tracked-ignore.js";
 import { collectSourceFilesForWarmup } from "../../clients/language-profile.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 
@@ -55,6 +57,40 @@ function compileCounter() {
 // and redened an unrelated sibling for the wrong reason).
 afterEach(() => {
 	vi.restoreAllMocks();
+});
+
+describe("directory exclusions", () => {
+	it("filters tracked paths without recompiling built-in globs per segment", () => {
+		// Git lists even the subtrees a project excludes from its walk.
+		const listing = [
+			"src/Dist/skip.ts",
+			"tools/app.Dsym/skip.py",
+			"src/distribution/keep.ts",
+			"tools/appXdSYM/keep.py",
+		].join("\n");
+		const compile = vi.spyOn(globalThis, "RegExp");
+		const ids = parseTrackedFilesOutput(listing, process.cwd());
+		const constructions = compile.mock.calls.length;
+		compile.mockRestore();
+		expect([...ids].map((id) => path.basename(id))).toEqual([
+			"keep.ts",
+			"keep.py",
+		]);
+		expect(constructions).toBe(0);
+	});
+
+	it("reads extra patterns on each call without changing the defaults", () => {
+		// Reusing the built-ins must not retain a caller's exclusions.
+		const extra = ["  Temp  ", "run-?", ""];
+		expect(isExcludedDirName(" temp ", extra)).toBe(true);
+		expect(isExcludedDirName("RUN-a", extra)).toBe(true);
+		expect(isExcludedDirName("run-aa", extra)).toBe(false);
+		expect(isExcludedDirName(" ", extra)).toBe(false);
+		extra.length = 0;
+		expect(isExcludedDirName("temp", extra)).toBe(false);
+		expect(isExcludedDirName("run-a")).toBe(false);
+		expect(isExcludedDirName(" app.dSYM ", ["other"])).toBe(true);
+	});
 });
 
 describe("#1976 compiled-glob memo", () => {

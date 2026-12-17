@@ -57,7 +57,12 @@ const SYNTHETIC_WRITE =
 	"the bash recovery dispatches a synthetic write, which runs the pi edit path";
 const NO_SWEEP_SEQUENCE =
 	"the settled sweep replays only the drifted half through the mutation bridge (an unverifiable path is never replayed, and a rejected replay records nothing), so no sequence moves for those paths";
-const NO_HEARTBEAT_PUBLISH = `${REMAINDER}: the drift heartbeat publishes nothing yet`;
+/**
+ * The heartbeat publishes (`LSPService.publishDriftHeartbeat`) but allocates
+ * no sequence, because the LSP service holds no runtime. A consumer that
+ * neither subscribes nor has a sequence to compare never hears it.
+ */
+const NO_HEARTBEAT_PUBLISH = `${REMAINDER}: the drift heartbeat allocates no sequence (the LSP service holds no runtime) and this consumer does not subscribe`;
 const NO_HEAD_SEQUENCE =
 	"a HEAD move allocates no sequence (#4493: it records no mutation)";
 const UNHELD_BY_LSP_CONSUMER =
@@ -200,7 +205,7 @@ export const DISK_CHANGE_CONSUMERS: readonly DiskChangeConsumer[] = [
 		// read's all-clear and the commit gate see them.
 		id: "inline-blocker-own-file-reads",
 		anchor: {
-			file: "clients/runtime-coordinator.ts",
+			file: "clients/blocker-ledger.ts",
 			symbol: "retireInlineBlockersChangedOnDisk",
 		},
 		kind: "marker",

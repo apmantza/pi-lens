@@ -119,7 +119,7 @@ function recordBlockers(
 	diagnostics: Diagnostic[],
 ): void {
 	const bytes = fs.readFileSync(filePath);
-	runtime.recordInlineBlockers(
+	runtime.blockers.recordInlineBlockers(
 		filePath,
 		formatDiagnostics(diagnostics, "blocking").trim(),
 		runtime.nextWriteIndex(),
@@ -356,7 +356,7 @@ describe("#4990 gap 2b — a file-less turn's mark reaches the demoted arm", () 
 			// Turn 1: the rewrite demotes the record through the real sweep.
 			fs.writeFileSync(filePath, "alphaFixed();\n");
 			await driveTurn(runtime, cacheManager, filePath, cwd, 1);
-			const snapshot = runtime.getInlineBlockersSnapshot();
+			const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]?.staleReason).toBe("self-drift");
 			// The demoted record is still a real blocker for the gate.
@@ -372,9 +372,9 @@ describe("#4990 gap 2b — a file-less turn's mark reaches the demoted arm", () 
 			});
 
 			expect(runtime.gitGuardHasBlockers).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()[0]?.policySuppressed).toBe(
-				true,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.policySuppressed,
+			).toBe(true);
 		} finally {
 			env.cleanup();
 		}
@@ -411,7 +411,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 				const text = turnEndText(cacheManager, cwd, runtime);
 				expect(text).toContain("[stale — re-run to confirm]");
 				expect(text).not.toContain("Not shown again after");
-				const snapshot = runtime.getInlineBlockersSnapshot();
+				const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 				expect(snapshot).toHaveLength(1);
 				expect(snapshot[0]?.staleReason).toBe("self-drift");
 				expect(snapshot[0]?.staleDeliveryCount).toBe(delivery);
@@ -433,7 +433,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 			// #1944's "cannot be re-confirmed" would be false here: a fresh
 			// dispatch can still confirm or clear the finding.
 			expect(capped).not.toContain("cannot be re-confirmed");
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 			// A demoted record gates a commit until it is retired (§2982's safety
 			// pin), and the retire itself resyncs the latch.
 			expect(runtime.gitGuardHasBlockers).toBe(false);
@@ -456,7 +456,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 			expect(turnEndText(cacheManager, cwd, runtime)).not.toContain(
 				"[stale — re-run to confirm]",
 			);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -489,9 +489,9 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 					"[stale — re-run to confirm]",
 				);
 			}
-			expect(runtime.getInlineBlockersSnapshot()[0]?.staleDeliveryCount).toBe(
-				SELF_DRIFT_MAX_DELIVERIES - 1,
-			);
+			expect(
+				runtime.blockers.getInlineBlockersSnapshot()[0]?.staleDeliveryCount,
+			).toBe(SELF_DRIFT_MAX_DELIVERIES - 1);
 
 			// Heal: the recorded bytes come back (a checkout, a revert, an editor
 			// undo), which is exactly the re-arm this axis was built for.
@@ -503,7 +503,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 				cwd,
 				SELF_DRIFT_MAX_DELIVERIES,
 			);
-			const healed = runtime.getInlineBlockersSnapshot();
+			const healed = runtime.blockers.getInlineBlockersSnapshot();
 			expect(healed).toHaveLength(1);
 			expect(healed[0]?.stale).toBe(false);
 			expect(healed[0]?.staleReason).toBeUndefined();
@@ -522,7 +522,7 @@ describe("#4990 gap 3 — the self-drift delivery cap", () => {
 			const secondEpisode = turnEndText(cacheManager, cwd, runtime);
 			expect(secondEpisode).toContain("[stale — re-run to confirm]");
 			expect(secondEpisode).not.toContain("Not shown again after");
-			const after = runtime.getInlineBlockersSnapshot();
+			const after = runtime.blockers.getInlineBlockersSnapshot();
 			expect(after).toHaveLength(1);
 			expect(after[0]?.staleReason).toBe("self-drift");
 			expect(after[0]?.staleDeliveryCount).toBe(1);

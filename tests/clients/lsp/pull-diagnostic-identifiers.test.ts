@@ -41,6 +41,7 @@ import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
+	handleNotifyChange,
 	type LSPClientState,
 	type LSPDiagnostic,
 	pullDiagnosticSources,
@@ -267,7 +268,9 @@ describe("#1667 multi-identifier pull fan-out", () => {
 		expect(identifiers).toContain("semantic");
 		expect(identifiers).toContain(undefined);
 
-		const messages = (state.documentPullDiagnostics.get(TEST_KEY) ?? [])
+		const messages = (
+			state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []
+		)
 			.map((d) => d.message)
 			.sort();
 		expect(messages).toEqual([
@@ -322,13 +325,17 @@ describe("#1667 multi-identifier pull fan-out", () => {
 		// no post-match settle delay (the #1112/#1407 latency shape).
 		expect(elapsed).toBeLessThan(SLOW_MS / 2);
 		expect(
-			(state.documentPullDiagnostics.get(TEST_KEY) ?? []).map((d) => d.message),
+			(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).map(
+				(d) => d.message,
+			),
 		).toContain("fast syntax finding");
 
 		// The slow loser is not dropped: it lands in the pull cache in the
 		// background, so the NEXT read for this file sees it.
 		await new Promise((resolve) => setTimeout(resolve, SLOW_MS + 200));
-		const messages = (state.documentPullDiagnostics.get(TEST_KEY) ?? [])
+		const messages = (
+			state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []
+		)
 			.map((d) => d.message)
 			.sort();
 		expect(messages).toEqual(["fast syntax finding", "slow semantic finding"]);
@@ -404,7 +411,9 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 		// The "unchanged" syntax source kept its own finding; the freshly pulled
 		// semantic source replaced only ITS finding. Nothing was wiped by the
 		// other source's report.
-		const messages = (state.documentPullDiagnostics.get(TEST_KEY) ?? [])
+		const messages = (
+			state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []
+		)
 			.map((d) => d.message)
 			.sort();
 		expect(messages).toEqual([
@@ -437,7 +446,7 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 		});
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
 		await new Promise((resolve) => setTimeout(resolve, 50));
-		expect([...state.pullResultIds.values()].sort()).toEqual([
+		expect([...state.evidence.pullResultIds.values()].sort()).toEqual([
 			"bare-1",
 			"semantic-1",
 			"syntax-1",
@@ -445,7 +454,47 @@ describe("#1667 previousResultId inheritance is per identifier", () => {
 
 		clearDiagnosticsForPath(state, TEST_KEY);
 
-		expect([...state.pullResultIds.keys()]).toEqual([]);
+		expect([...state.evidence.pullResultIds.keys()]).toEqual([]);
+	});
+
+	// #6259 review Zi: the caller-side witness for the shared resync clear.
+	// It reads only the wire (no state field), so the same case runs on the
+	// pre-#6234 client: a didChange through `handleNotifyChange` resyncs, and
+	// the next pull of the bare and the named source echoes no basis. A clear
+	// that kept the named id makes the named pull echo "syntax-1".
+	it("after a didChange resync, no source's next pull echoes a previousResultId", async () => {
+		const state = pullState();
+		await register(state, [TWO_SOURCES[0]]);
+		state.openDocuments.add(TEST_KEY);
+		state.documentVersions.set(TEST_KEY, 1);
+
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			return {
+				kind: "full",
+				resultId: `${identifierOf(params) ?? "bare"}-1`,
+				items: [],
+			};
+		});
+		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+
+		await handleNotifyChange(state, TEST_FILE, "changed");
+
+		const echoed = new Map<string, unknown>();
+		installSendRequest(state, async (method, params) => {
+			if (method !== "textDocument/diagnostic") return undefined;
+			echoed.set(
+				identifierOf(params) ?? "bare",
+				(params as { previousResultId?: unknown }).previousResultId,
+			);
+			return { kind: "full", resultId: "fresh", items: [] };
+		});
+		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
+
+		expect(Object.fromEntries(echoed)).toEqual({
+			bare: undefined,
+			syntax: undefined,
+		});
 	});
 });
 
@@ -497,19 +546,25 @@ describe("#1667 stale-write guards", () => {
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
 		expect(
-			(state.documentPullDiagnostics.get(TEST_KEY) ?? []).map((d) => d.message),
+			(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).map(
+				(d) => d.message,
+			),
 		).toContain("NEW semantic");
 
 		// Touch 1's semantic answer lands now. It is the stale loser and must be
 		// dropped, not written over the newer result.
 		await new Promise((resolve) => setTimeout(resolve, SLOW_MS + 200));
-		const messages = (state.documentPullDiagnostics.get(TEST_KEY) ?? [])
+		const messages = (
+			state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []
+		)
 			.map((d) => d.message)
 			.sort();
 		expect(messages).toEqual(["NEW semantic", "syntax finding"]);
 		expect(messages).not.toContain("OLD semantic");
 		// The newer round's resultId basis also survives.
-		expect(state.pullResultIds.get(sourceKey("semantic"))).toBe("sem-new");
+		expect(state.evidence.pullResultIds.get(sourceKey("semantic"))).toBe(
+			"sem-new",
+		);
 	});
 
 	it("a resync mid-flight drops the in-flight source's write instead of resurrecting the path", async () => {
@@ -541,18 +596,24 @@ describe("#1667 stale-write guards", () => {
 
 		// The fast source answers and the wait returns; the slow one is in flight.
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
-		expect(state.documentPullDiagnostics.get(TEST_KEY)?.length).toBe(1);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)?.length).toBe(
+			1,
+		);
 
 		// A resync lands in that window. Everything for the path is cleared.
 		clearDiagnosticsForPath(state, TEST_KEY);
-		expect(state.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual([]);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual(
+			[],
+		);
 
 		// The slow loser now returns. Its findings describe content the resync
 		// replaced, so the generation guard must drop the write. Without the
 		// guard it resurrects the cleared path with a stale finding.
 		await new Promise((resolve) => setTimeout(resolve, SLOW_MS + 200));
-		expect(state.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual([]);
-		expect(state.pullResultIds.has(sourceKey("semantic"))).toBe(false);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual(
+			[],
+		);
+		expect(state.evidence.pullResultIds.has(sourceKey("semantic"))).toBe(false);
 	});
 });
 
@@ -586,7 +647,9 @@ describe("#1667 unregisterCapability retires a source", () => {
 			"client/registerCapability",
 		)({ registrations: [{ ...semantic, id: "semantic-2" }] });
 		expect(await wait()).toBe("answered");
-		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(current);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+			current,
+		);
 		const baseline = diagnosticsVersionForPath(state, TEST_KEY);
 
 		// A skipped wait sends nothing. Only the old clean can renew the union here.
@@ -597,8 +660,10 @@ describe("#1667 unregisterCapability retires a source", () => {
 		expect(await first).toBe("answered");
 		expect(await skipped).toBe("deadline-expired");
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBe(baseline);
-		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(current);
-		expect(state.pullResultIds.get(sourceKey("semantic"))).toBe("new");
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+			current,
+		);
+		expect(state.evidence.pullResultIds.get(sourceKey("semantic"))).toBe("new");
 	});
 
 	it("drops the retired source's cached findings and resultId", async () => {
@@ -620,7 +685,7 @@ describe("#1667 unregisterCapability retires a source", () => {
 		await clientWaitForDiagnostics(state, TEST_FILE, 2000, { pullOnly: true });
 		await new Promise((resolve) => setTimeout(resolve, 50));
 		expect(
-			(state.documentPullDiagnostics.get(TEST_KEY) ?? [])
+			(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? [])
 				.map((d) => d.message)
 				.sort(),
 		).toEqual(["semantic finding", "syntax finding"]);
@@ -630,10 +695,14 @@ describe("#1667 unregisterCapability retires a source", () => {
 		await unregister(state, ["semantic-1"]);
 
 		expect(
-			(state.documentPullDiagnostics.get(TEST_KEY) ?? []).map((d) => d.message),
+			(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).map(
+				(d) => d.message,
+			),
 		).toEqual(["syntax finding"]);
-		expect(state.pullResultIds.has(sourceKey("semantic"))).toBe(false);
-		expect(state.pullResultIds.get(sourceKey("syntax"))).toBe("syntax-1");
+		expect(state.evidence.pullResultIds.has(sourceKey("semantic"))).toBe(false);
+		expect(state.evidence.pullResultIds.get(sourceKey("syntax"))).toBe(
+			"syntax-1",
+		);
 		// The retired source is no longer pulled.
 		expect(pullDiagnosticSources(state)).toEqual([undefined, "syntax"]);
 	});
@@ -689,7 +758,9 @@ describe("#1667 a partially-errored fan-out is not clean", () => {
 		// Nothing may be recorded as settled: the file's semantic findings were
 		// never obtained, so "clean" would be a false clean.
 		expect(pullSettleEvents).toEqual([]);
-		expect(state.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual([]);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY) ?? []).toEqual(
+			[],
+		);
 	});
 });
 
@@ -720,7 +791,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 		const failing = new Set<string>();
 		const { state, pull } = await emptySources(failing);
 		await pull();
-		const baseline = state.diagnosticsVersion;
+		const baseline = state.evidence.diagnosticsVersion;
 		failing.add("semantic");
 		expect(await pull()).toBe("deadline-expired");
 		expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeLessThanOrEqual(
@@ -731,7 +802,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 	it("a last unchanged source completes a new full answer but does not renew it alone (#6114)", async () => {
 		const { state, pull } = await emptySources(new Set());
 		await pull();
-		const baseline = state.diagnosticsVersion;
+		const baseline = state.evidence.diagnosticsVersion;
 		loadingPassed(state);
 		const unchanged = { kind: "unchanged", resultId: "syntax" };
 		installSendRequest(state, async (_, params) =>
@@ -819,7 +890,7 @@ describe("#6073 each source's empty answer keeps its own readiness date", () => 
 				});
 				answerOther();
 				await other;
-				return state.documentPullDiagnostics
+				return state.evidence.documentPullDiagnostics
 					.get(TEST_KEY)
 					?.map((d) => d.message);
 			},

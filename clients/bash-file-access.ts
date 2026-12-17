@@ -1979,13 +1979,19 @@ function parseGrepLineWithoutFile(
  */
 const LINE_DROPPING_TAIL_VERBS = new Set(["head", "tail", "uniq"]);
 
+const SED_QUIT_SEGMENT = /^\s*(?:(?:\d+|\$)\s*)?q\b/;
+
 function isSedQuitCommand(args: string[]): boolean {
 	for (const token of args) {
 		if (token.startsWith("-")) continue;
 		// A `q` command anchored at the start of the script or after a `;`/
 		// newline separator, optionally preceded by a numeric/`$` address
 		// (`q`, `1q`, `$q`, `1,3p;q`). Deliberately not a full sed parser.
-		if (/(^|[;\n])\s*(\d+|\$)?\s*q\b/.test(token)) return true;
+		// One segment per `;`/newline, each tested from its start: a single
+		// regex over the whole token took cubic time on a long run of newlines
+		// (SonarCloud typescript:S8786, #6253).
+		if (token.split(/[;\n]/).some((part) => SED_QUIT_SEGMENT.test(part)))
+			return true;
 	}
 	return false;
 }

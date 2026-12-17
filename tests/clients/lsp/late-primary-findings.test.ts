@@ -58,12 +58,20 @@ import type { LSPProcess } from "../../../clients/lsp/launch.js";
 import {
 	canRearmPendingAuxiliary,
 	clearPendingAuxiliaryPairIfSame,
+	MAX_LATE_AUX_REARMS,
 	markPendingAuxiliaryCoverage,
 	markPendingLatePrimaryCoverage,
 	peekPendingLatePrimaryCoverage,
 	rearmPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
 } from "../../../clients/lsp/pending-aux-coverage.js";
+import {
+	_setRecentPhasesForTest,
+	getRecentLoggedPhases,
+} from "../../../clients/latency-logger.js";
+// #6206: read through the namespace so this file still loads on a tree
+// without the settle peek, where the Y_ cells then fail on their assertions.
+import * as pairStore from "../../../clients/lsp/pending-aux-coverage.js";
 import { RuntimeCoordinator } from "../../../clients/runtime-coordinator.js";
 import { setAmbientAbortSignal } from "../../../clients/safe-spawn.js";
 import { handleToolCall } from "../../../clients/runtime-tool-call.js";
@@ -435,6 +443,42 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 		expect(withWait.result?.inconclusiveReason).toBe("server-progress");
 	}, 30_000);
 
+	// Recurrence (#6257): the begin-window wait resolved on its timer alone, and
+	// a timer can fire a millisecond before `Date.now()` reaches the deadline
+	// (5 of 167 waits under 8 burners). The verdict read right after asks
+	// `Date.now() - changedAtMs < 1500`, so the empty answer of a clean rust
+	// file read unsettled and the tool printed "Primary LSP: check timed out"
+	// (master run 49753512287). The real client's wait runs; only the two clocks
+	// are doubles: the timer fires on the fake queue, `Date.now()` is a value
+	// this cell moves, so "the timer fired a millisecond early" is stated.
+	it("the begin-window wait stays pending when its timer fires a millisecond before the deadline (#6257)", async () => {
+		const filePath = register({});
+		const served = await service.getClientForFile(filePath);
+		expect(served).toBeDefined();
+		const client = served!.client;
+		let now = 1_000_000;
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+		const dateNow = vi.spyOn(Date, "now").mockImplementation(() => now);
+		try {
+			let ended = false;
+			const wait = client.waitForStoredFindings?.(filePath, now + 1_500);
+			void wait?.then(() => {
+				ended = true;
+			});
+
+			now += 1_499;
+			await vi.advanceTimersByTimeAsync(1_500);
+			expect(ended).toBe(false);
+
+			now += 1;
+			await vi.advanceTimersByTimeAsync(1);
+			expect(ended).toBe(true);
+		} finally {
+			dateNow.mockRestore();
+			vi.useRealTimers();
+		}
+	});
+
 	/** The real `lsp_diagnostics` handler on this describe's service. */
 	async function runDiagnosticsTool(filePath: string) {
 		const result = (await createLspDiagnosticsTool(
@@ -587,7 +631,8 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 				Date.now() - started < 8000
 			) {
 				const absorbed = await absorbLatePrimaryBlockers(runtime, tmp);
-				const rows = runtime.getInlineBlockerDiagnostics?.(filePath) ?? [];
+				const rows =
+					runtime.blockers.getInlineBlockerDiagnostics?.(filePath) ?? [];
 				if (
 					peekPendingLatePrimaryCoverage().length === 0 &&
 					absorbed.recorded === 0 &&
@@ -600,7 +645,7 @@ describe("a primary still checking is not a clean file (#6094)", () => {
 			}
 			expect(silentConsumes).toEqual([]);
 			expect(
-				(runtime.getInlineBlockerDiagnostics?.(filePath) ?? []).length,
+				(runtime.blockers.getInlineBlockerDiagnostics?.(filePath) ?? []).length,
 			).toBeGreaterThan(0);
 		} finally {
 			await installLspServiceDouble(null);
@@ -698,7 +743,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(content).toContain("borrow of moved value");
 			// The same record the commit gate reads now holds the blocker.
 			expect(
-				runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
 			).toBeGreaterThan(0);
 		} finally {
 			env.cleanup();
@@ -769,7 +814,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect((result as any).block).toBe(true);
 			expect(
-				runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
 			).toBeGreaterThan(0);
 			// CR Js: the absorb's blocker is persisted in the guard record, so
 			// a fresh process still sees it.
@@ -841,7 +886,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			const first = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
 			expect(first.recorded).toBeGreaterThan(0);
-			const row = runtime.getInlineBlockerDiagnostics?.(file)?.[0] as any;
+			const row = runtime.blockers.getInlineBlockerDiagnostics?.(
+				file,
+			)?.[0] as any;
 			expect(row?.runnerId).toBe("rust");
 			expect(row?.serverId).toBe("rust");
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
@@ -872,7 +919,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					]),
 			);
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(0);
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
@@ -956,7 +1005,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
 			);
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			// The provisional native pull: empty, newer than the mark, but the
 			// deferred check is still running.
 			let progressProbeCalls = 0;
@@ -971,7 +1022,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			});
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir, "prog");
 			expect(progressProbeCalls).toBe(1);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 			// CR R7-T4: record a modified range so handleTurnEnd reaches the drain
 			// instead of taking the #4698 quiet-turn early return.
@@ -987,7 +1040,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			// Call 2 is turn-end absorb, call 3 is turn-end drain.
 			expect(progressProbeCalls).toBe(3);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			const remaining = peekPendingLatePrimaryCoverage();
 			expect(remaining).toHaveLength(1);
 			expect(remaining[0]?.rearmCount).toBe(1);
@@ -1027,7 +1082,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(peekPendingLatePrimaryCoverage()[0].sessionId).toBe("session-a");
 			// CR Ea6XG: B's commit-gate absorb already recorded the blocker under
 			// A, so the snapshot alone passes without A's turn end. Only A's turn
-			// end consumes A's pair and stages delivery to A. The modified range
+			// end delivers A's answer and stages delivery to A; since #6206 it
+			// keeps the delivered blocker's pair for a later clean publish, so
+			// the pair is no longer pending (owed an answer). The modified range
 			// keeps A's turn end past the #4698 quiet-turn return.
 			cacheManager.addModifiedRange(
 				file,
@@ -1044,7 +1101,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					(p) => p.sessionId === "session-a",
 				),
 			).toBe(false);
-			const owned = runtime.getInlineBlockersSnapshot({
+			const owned = runtime.blockers.getInlineBlockersSnapshot({
 				sessionId: "session-a",
 			});
 			expect(owned.length).toBeGreaterThan(0);
@@ -1229,7 +1286,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					new Map([["rust", { diags: lateError(), publishedAt: Date.now() }]]),
 			);
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			// A newer EMPTY answer, outside the begin window — but the send
 			// this pair was marked with has not published yet (EHS3F), so it
 			// cannot be the deferred check's completion.
@@ -1237,12 +1296,16 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
 			);
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(1);
 			// Once the backlog publishes, the same empty answer retires.
 			published = 1;
 			await absorbLatePrimaryBlockers(runtime, env.tmpDir);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(0);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
 		} finally {
 			env.cleanup();
@@ -1280,7 +1343,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					getFlag: (name: string) => name === "lens-guard",
 				}),
 			);
-			const row = runtime.getInlineBlockerDiagnostics?.(file)?.[0];
+			const row = runtime.blockers.getInlineBlockerDiagnostics?.(file)?.[0];
 			expect(row?.runnerId).toBe("rust");
 			expect(row?.serverId).toBe("rust");
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
@@ -1301,7 +1364,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(retired).toBe(true);
 			expect(row?.tool).toBe("lsp");
-			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 
 			// Same primary tool convention when the error arrives between absorb
 			// and the turn-end drain (runtime-turn.ts convertLspDiagnostics).
@@ -1330,7 +1395,8 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 					getFlag: (name: string) => name === "lens-guard",
 				}),
 			);
-			const drainRow = runtime.getInlineBlockerDiagnostics?.(file)?.[0];
+			const drainRow =
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.[0];
 			expect(drainRow?.tool).toBe("lsp");
 			expect(
 				retireInlineBlockerAndResyncGuard({
@@ -1542,7 +1608,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			const result = await absorbPromise;
 			expect(result.recorded).toBe(0);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
@@ -1593,7 +1661,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(probeCalls).toBe(2);
 			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
@@ -1648,7 +1718,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			expect(staged?.content ?? "").toContain("Resolved this turn");
 			expect(staged?.content ?? "").not.toContain("borrow of moved value");
 			expect(
-				runtime.consumeResolvedBlockerFiles(() => false, {
+				runtime.blockers.consumeResolvedBlockerFiles(() => false, {
 					sessionId: "session-a",
 				}).files,
 			).toHaveLength(0);
@@ -1700,7 +1770,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				turnDeps(env, runtime, cacheManager, { sessionId: "session-a" }),
 			);
 			expect(probeCalls).toBe(2);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
@@ -1817,7 +1889,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				}),
 			);
 			expect(probeCalls).toBe(2);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)).toBeUndefined();
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
 				false,
 			);
@@ -1863,7 +1937,9 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 				}),
 			);
 			expect(probeCalls).toBe(2);
-			expect(runtime.getInlineBlockerDiagnostics?.(file)?.length ?? 0).toBe(1);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
 			const staged = cacheManager.readCache<{
 				content?: string;
 				hasBlockers?: boolean;
@@ -1930,7 +2006,7 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			);
 			expect(probeCalls).toBe(2);
 			expect(
-				(runtime.getInlineBlockerDiagnostics?.(file) ?? []).map(
+				(runtime.blockers.getInlineBlockerDiagnostics?.(file) ?? []).map(
 					(d: any) => d.runnerId,
 				),
 			).toEqual(["ruff"]);
@@ -1940,6 +2016,314 @@ describe("turn end and the commit gate read a late primary answer (#6094)", () =
 			)?.data;
 			expect(staged?.content ?? "").toContain("OTHER-RUNNER-BLOCKER");
 			expect(staged?.content ?? "").not.toContain("borrow of moved value");
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206, CodeRabbit Ea6Y_ on #6174): the turn-end drain
+	// consumed the pair of the blocker it delivered, so a later clean
+	// publish from the same primary had no pair to settle and the gate kept
+	// blocking (r14 verifier: pairs=0 rows=1 gateBlock=true after the clean
+	// publish). The delivered pair now stays, watermarked with the answer it
+	// delivered, until a newer answer settles it.
+	it("a clean publish after a delivered late primary blocker releases the commit gate (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-absorb-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			await handleTurnEnd(
+				turnDeps(env, runtime, cacheManager, {
+					sessionId: "session-a",
+					getFlag: (name: string) => name === "lens-guard",
+				}),
+			);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			// Delivered, so no longer pending; kept for its release.
+			expect(peekPendingLatePrimaryCoverage()).toHaveLength(0);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// The production commit path: handleToolCall absorbs, then guards.
+			const commit = () =>
+				runHandlerExpectingNoThrow(() =>
+					handleToolCall({
+						event: {
+							toolName: "bash",
+							input: { command: "git commit -m probe" },
+						},
+						ctx: { signal: new AbortController().signal, cwd: env.tmpDir },
+						lensEnabled: true,
+						getFlag: (name: string) => name === "lens-guard",
+						dbg: () => {},
+						runtime,
+						cacheManager,
+						sessionId: "session-a",
+						ensureLSPConfigInitialized: async () => {},
+						updateLspStatus: () => {},
+					} as any),
+				);
+			// The answer it already delivered settles nothing: still blocked.
+			expect(((await commit()) as any)?.block).toBe(true);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Same bytes; the server checks again and publishes clean.
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () => new Map([["rust", { diags: [], publishedAt: Date.now() }]]),
+			);
+			expect(((await commit()) as any)?.block).not.toBe(true);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence: as above, read by the other consumer. The clean publish
+	// lands between the next turn end's absorb (which still reads the
+	// delivered error) and its drain.
+	it("a clean publish after a delivered late primary blocker releases the gate at the next turn-end drain (#6206 Y_)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-drain-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			let cleanAt: number | undefined;
+			let probeCalls = 0;
+			readCachedDiagnosticsForServers.mockImplementation(async () => {
+				probeCalls += 1;
+				if (cleanAt !== undefined && probeCalls === 4) {
+					return new Map([["rust", { diags: [], publishedAt: cleanAt }]]);
+				}
+				return new Map([
+					["rust", { diags: lateError(), publishedAt: errorAt }],
+				]);
+			});
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(2);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+			cleanAt = Date.now();
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(probeCalls).toBe(4);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				false,
+			);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (#6206): the delivered pair is kept only while it guards a
+	// blocker, and only within the waiting pair's budget. A warning-only
+	// answer has nothing for a later publish to release; a kept pair that
+	// outlives its re-arm ceiling drops and leaves the row latched until the
+	// next edit (fail closed, never a false clean).
+	it("a delivered late primary pair is kept only for a blocker, within its re-arm budget (#6206 Y_ bound)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-bound-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						["rust", { diags: lateWarning(), publishedAt: Date.now() }],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+
+			// A blocker with a warning beside it: the advisory part carries the
+			// warning, and the pair is kept once that part is delivered.
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{
+								diags: [...lateError(), ...lateWarning()],
+								publishedAt: errorAt,
+							},
+						],
+					]),
+			);
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			for (let turn = 0; turn < MAX_LATE_AUX_REARMS + 1; turn += 1) {
+				runtime.beginTurn();
+				await handleTurnEnd(deps);
+			}
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(evaluateGitGuard(runtime, cacheManager, env.tmpDir).block).toBe(
+				true,
+			);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	/** This turn end's row of `phase`, read back from the phase ring. */
+	function phaseRow(phase: string): Record<string, unknown> | undefined {
+		return getRecentLoggedPhases().find((entry) => entry.phase === phase)
+			?.metadata;
+	}
+
+	// Recurrence (6249 F1, F4): a kept pair re-sent its late-primary advisory
+	// on every newer republish of the same answer (rust-analyzer republishes
+	// on every flycheck), up to the re-arm ceiling, and each turn counted it
+	// as a scanner still owing an answer. Base sent the advisory once.
+	it("a delivered late primary answer is not sent again on a republish or a quiet turn (#6206 Y_-dup)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-dup-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			let publishedAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"rust",
+							{ diags: [...lateError(), ...lateWarning()], publishedAt },
+						],
+					]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			const advisories: boolean[] = [];
+			const rows: Array<Record<string, unknown> | undefined> = [];
+			const holdRows: Array<Record<string, unknown> | undefined> = [];
+			// Turn 0 delivers; turns 1 and 2 see a newer republish of the same
+			// answer; turn 3 sees no new publication at all.
+			for (let turn = 0; turn < 4; turn += 1) {
+				if (turn > 0) {
+					if (turn < 3) publishedAt = Date.now() + turn;
+					runtime.beginTurn();
+					cacheManager.addModifiedRange(
+						file,
+						{ start: 1, end: 1 },
+						false,
+						env.tmpDir,
+						"session-a",
+					);
+				}
+				cacheManager.writeCache?.(
+					"turn-end-findings",
+					{ content: "" },
+					env.tmpDir,
+				);
+				_setRecentPhasesForTest([]);
+				await handleTurnEnd(deps);
+				const content =
+					cacheManager.readCache<{ content?: string }>(
+						"turn-end-findings",
+						env.tmpDir,
+					)?.data?.content ?? "";
+				advisories.push(content.includes("unused variable"));
+				rows.push(phaseRow("late_auxiliary_findings"));
+				holdRows.push(phaseRow("late_auxiliary_holds"));
+			}
+			expect(advisories).toEqual([true, false, false, false]);
+			// Turn 0's part carried the warning beside the blocker; its
+			// delivery kept the pair.
+			expect(holdRows[0]).toMatchObject({ kept: 1 });
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			// Kept, never a scanner still scanning.
+			for (const row of rows.slice(1)) {
+				expect(row).toMatchObject({ kept: 1, rearmed: 0, stuckPairs: [] });
+			}
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	// Recurrence (6249 F3, mutations D and E): each consumer reads a kept
+	// pair's watermark, not its mark. An answer already delivered and then
+	// cleared (a fresh clean run cleared the row) must not be recorded again
+	// when the same publication is read once more.
+	it("a delivered answer read again after its row was cleared records nothing (#6206 Y_ watermark)", async () => {
+		const { env, runtime, cacheManager, file } = setupGateEnv(
+			"pi-lens-late-primary-delivered-cleared-",
+		);
+		try {
+			runtime.setTelemetryIdentity({ sessionId: "session-a" });
+			runtime.beginTurn();
+			markOwnPair(env, cacheManager, file);
+			const errorAt = Date.now() - 1000;
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([["rust", { diags: lateError(), publishedAt: errorAt }]]),
+			);
+			const deps = turnDeps(env, runtime, cacheManager, {
+				sessionId: "session-a",
+				getFlag: (name: string) => name === "lens-guard",
+			});
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file)?.length ?? 0,
+			).toBe(1);
+			expect(pairStore.peekLatePrimaryPairsToSettle()).toHaveLength(1);
+			runtime.blockers.clearInlineBlockers(file);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			// The commit gate's absorb reads the same publication.
+			const absorbed = await absorbLatePrimaryBlockers(runtime, env.tmpDir);
+			expect(absorbed.recorded).toBe(0);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
+			// And so does the next turn end's drain.
+			runtime.beginTurn();
+			await handleTurnEnd(deps);
+			expect(
+				runtime.blockers.getInlineBlockerDiagnostics?.(file),
+			).toBeUndefined();
 		} finally {
 			env.cleanup();
 		}

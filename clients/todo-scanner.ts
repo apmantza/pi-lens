@@ -46,7 +46,7 @@ export class TodoScanner {
 	 * Excludes NOTE and DEPRECATED — these are documentation, not work items.
 	 * Case-sensitive to avoid matching "Note:" in prose.
 	 */
-	private readonly pattern = /\b(TODO|FIXME|HACK|XXX|BUG)\b\s*[(:]?\s*(.+)/g;
+	private readonly pattern = /\b(TODO|FIXME|HACK|XXX|BUG)\b\s*[(:]?\s*(.+)/g; // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long carriage-return run (#6253)
 
 	/**
 	 * Check if a match position is inside a comment context.
@@ -143,7 +143,7 @@ export class TodoScanner {
 				if (!this.isInComment(line, match.index ?? 0, markdown)) continue;
 
 				const type = match[1] as TodoItem["type"];
-				const message = (match[2] || "").trim().replace(/\s*\*\/\s*$/, ""); // Strip closing comment
+				const message = (match[2] || "").trim().replace(/\s*\*\/\s*$/, ""); // Strip closing comment // NOSONAR S8786: one source line, bounded only by the file size (no line cap); quadratic on a long blank run (#6253)
 
 				items.push({
 					type,

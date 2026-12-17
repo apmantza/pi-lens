@@ -16,19 +16,28 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+	type ShapedReport,
 } from "./utils/tool-failure.js";
 import { hasEntries } from "../types.js";
 
-type ActionlintIssue = {
-	message?: string;
-	filepath?: string;
-	line?: number;
-	column?: number;
-	kind?: string;
-	snippet?: string;
-	end_line?: number;
-	end_column?: number;
-};
+// Every actionlint issue carries its `message` (fixture
+// runner-output/actionlint/real); a record without one, such as a wrapper's
+// `{filepath, error}`, makes the report unreadable (#6216). The fields the
+// parser defaults stay optional.
+const ACTIONLINT_ISSUE = {
+	fields: {
+		message: "nonempty",
+		filepath: { optional: "string" },
+		line: { optional: "number" },
+		column: { optional: "number" },
+		kind: { optional: "string" },
+		snippet: { optional: "string" },
+	},
+} as const satisfies ReportShape;
+
+type ActionlintIssue = ShapedReport<typeof ACTIONLINT_ISSUE>;
 
 export function isGitHubWorkflowFile(filePath: string): boolean {
 	const normalized = toPosix(filePath);
@@ -39,7 +48,7 @@ function toDiagnostic(issue: ActionlintIssue, filePath: string): Diagnostic {
 	const line = issue.line && issue.line > 0 ? issue.line : 1;
 	const column = issue.column && issue.column > 0 ? issue.column : 1;
 	const rule = issue.kind || "actionlint";
-	const message = issue.message || "GitHub Actions workflow issue";
+	const message = issue.message;
 	const idMessage = message
 		.toLowerCase()
 		.replace(/[^a-z0-9]+/g, "-")
@@ -56,7 +65,7 @@ function toDiagnostic(issue: ActionlintIssue, filePath: string): Diagnostic {
 		tool: "actionlint",
 		rule,
 		defectClass: "correctness",
-		matchedText: issue.snippet,
+		matchedText: issue.snippet ?? undefined,
 	};
 }
 
@@ -68,6 +77,7 @@ export function parseActionlintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
 	const trimmed = raw.trim();
 	if (!trimmed) return null;
@@ -76,39 +86,25 @@ export function parseActionlintJson(
 	const absTarget = path.resolve(cwd, filePath);
 	const isTarget = (issue: ActionlintIssue): boolean =>
 		!issue.filepath || pathsEqual(path.resolve(cwd, issue.filepath), absTarget);
+	const answer = (issues: readonly ActionlintIssue[]) => {
+		const diagnostics = issues.flatMap((issue) =>
+			isTarget(issue) ? [toDiagnostic(issue, filePath)] : [],
+		);
+		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
+	};
 
-	try {
-		const parsed = JSON.parse(trimmed) as ActionlintIssue[] | ActionlintIssue;
-		if (typeof parsed !== "object" || parsed === null) return null;
-		const issues = Array.isArray(parsed) ? parsed : [parsed];
-		const diagnostics = issues.flatMap((issue) => {
-			if (isTarget(issue)) return [toDiagnostic(issue, filePath)];
-			return [];
-		});
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		// Some actionlint versions or wrappers may emit one JSON object per line.
-		const diagnostics: Diagnostic[] = [];
-		let readLines = 0;
-		for (const line of trimmed.split(/\r?\n/)) {
-			if (!line.trim()) continue;
-			try {
-				const parsed = JSON.parse(line) as ActionlintIssue;
-				if (typeof parsed !== "object" || parsed === null) continue;
-				readLines += 1;
-				if (!isTarget(parsed)) {
-					continue;
-				}
-				diagnostics.push(toDiagnostic(parsed, filePath));
-			} catch {
-				// Ignore non-JSON chatter; the caller will synthesize a generic diagnostic
-				// if actionlint failed and no structured diagnostics were parsed.
-			}
-		}
-		// No line was an issue object either: this is no actionlint report.
-		if (readLines === 0) return null;
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	}
+	const list = sink.json(trimmed, { list: ACTIONLINT_ISSUE });
+	if (list) return answer(list);
+	const single = sink.json(trimmed, ACTIONLINT_ISSUE);
+	if (single) return answer([single]);
+	// Some actionlint versions or wrappers may emit one JSON object per line.
+	// Other lines are chatter; the caller will synthesize a generic diagnostic
+	// if actionlint failed and no structured diagnostics were parsed.
+	const lines = trimmed
+		.split(/\r?\n/)
+		.flatMap((line) => sink.json(line, ACTIONLINT_ISSUE) ?? []);
+	// No line was an issue object either: this is no actionlint report.
+	return hasEntries(lines) ? answer(lines) : null;
 }
 
 const actionlintRunner: RunnerDefinition = {
@@ -149,7 +145,7 @@ const actionlintRunner: RunnerDefinition = {
 				// EXIT TABLE (actionlint 1.7.7 measured fixture): 0 clean; 1 findings; 2 error; other nonzero rejected.
 				exitCodes: { ran: [1, 2] },
 			},
-			(raw) => parseActionlintJson(raw, ctx.filePath, cwd),
+			(raw, sink) => parseActionlintJson(raw, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (parsed.skipped) return parsed.skipped;

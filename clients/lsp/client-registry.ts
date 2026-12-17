@@ -1087,7 +1087,7 @@ export class ClientRegistry {
 
 		if (
 			server.availabilityKey &&
-			isDirectLspCommandTemporarilyUnavailable(server.availabilityKey)
+			isDirectLspCommandTemporarilyUnavailable(server.availabilityKey, root)
 		) {
 			// #1743: during an outage this path runs once per file per touch,
 			// so a raw write here is a per-file log storm. The ledger counts
@@ -1686,6 +1686,8 @@ export class ClientRegistry {
 					// built-in row with the same behaviour declares `echoesOwnNotice`.
 					custom: server.custom,
 					echoesOwnNotice: server.echoesOwnNotice,
+					// #6230: the measured departures the evidence reading applies.
+					deviations: server.deviations,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},

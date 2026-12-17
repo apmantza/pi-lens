@@ -151,29 +151,46 @@ function buildApplyEditSpec(commandArguments) {
 		typeof editOpts.endCharacter === "number" ? editOpts.endCharacter : 5;
 	const newText =
 		typeof editOpts.newText === "string" ? editOpts.newText : "EDITED";
-	return { uri, line, startCharacter, endCharacter, newText };
+	// #6247 slice 3: `edit` sends that WorkspaceEdit verbatim, so a test can
+	// drive any edit shape (both `changes` and `documentChanges`, versioned
+	// edits, resource operations) through the client's real handler.
+	const raw = typeof editOpts.edit === "object" ? editOpts.edit : undefined;
+	// `gated` reads the client's declared capabilities the way ruff 0.17.3
+	// does (measured, #6247): the command fails unless the client declared
+	// `workspace.applyEdit`, and the edit is `documentChanges` when the client
+	// declared `workspaceEdit.documentChanges`, else `changes`.
+	const gated = editOpts.gated === true;
+	return { uri, line, startCharacter, endCharacter, newText, raw, gated };
 }
 
+// #6247: what the client declared at initialize about workspace edits, and
+// the shape of the last edit sent (relayed in the executeCommand result).
+let clientWorkspaceEdits = { applyEdit: false, documentChanges: false };
+let lastSentEditShape = null;
+
 function sendApplyEdit(spec) {
+	const textEdit = {
+		range: {
+			start: { line: spec.line, character: spec.startCharacter },
+			end: { line: spec.line, character: spec.endCharacter },
+		},
+		newText: spec.newText,
+	};
+	const edit =
+		spec.raw ??
+		(spec.gated && clientWorkspaceEdits.documentChanges
+			? {
+					documentChanges: [
+						{ textDocument: { uri: spec.uri, version: null }, edits: [textEdit] },
+					],
+				}
+			: { changes: { [spec.uri]: [textEdit] } });
+	lastSentEditShape = Object.keys(edit).sort().join("+");
 	send({
 		jsonrpc: "2.0",
 		id: ++applyEditIdCounter,
 		method: "workspace/applyEdit",
-		params: {
-			edit: {
-				changes: {
-					[spec.uri]: [
-						{
-							range: {
-								start: { line: spec.line, character: spec.startCharacter },
-								end: { line: spec.line, character: spec.endCharacter },
-							},
-							newText: spec.newText,
-						},
-					],
-				},
-			},
-		},
+		params: { edit },
 	});
 }
 
@@ -660,6 +677,28 @@ function walkAmbient(dir) {
 	}
 }
 
+/** Each named import in `text`, with the files its source can resolve to. */
+function importsOf(text, dir) {
+	return [
+		...text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g),
+	].map((match) => {
+		const spec = match[2];
+		const candidates = spec.startsWith(".")
+			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
+			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
+		return { match, candidates };
+	});
+}
+
+/** Whether the open document `uri` imports the file `savedUri` names. */
+function importsFile(uri, savedUri) {
+	const saved = fileURLToPath(savedUri);
+	const text = openDocuments.get(uri) ?? "";
+	return importsOf(text, path.dirname(fileURLToPath(uri))).some(
+		({ candidates }) => candidates.includes(saved),
+	);
+}
+
 function checkerDiagnostics(uri) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
@@ -670,13 +709,8 @@ function checkerDiagnostics(uri) {
 	};
 	const report = (code, message) =>
 		diagnostics.push({ severity: 1, source: "fake-checker", code, message, range });
-	for (const match of text.matchAll(
-		/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g,
-	)) {
+	for (const { match, candidates } of importsOf(text, dir)) {
 		const spec = match[2];
-		const candidates = spec.startsWith(".")
-			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
-			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
 		const view = candidates
 			.map((candidate) => viewOf(candidate))
 			.find((candidate) => candidate !== undefined);
@@ -721,14 +755,47 @@ function checkerDiagnostics(uri) {
 // debounced timer, measured +360..400 ms). A watched-files event names no open
 // document, so it defers them all. A drain reply can then come before the
 // dependents' answers.
-function checkEveryOpenDocument(changedUri) {
+//
+// #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
+// (raw-server controls in #4535): a didOpen or didChange re-checks only that
+// document, a didSave re-checks the open documents that import the saved
+// file (its dependents; #6289 r2 narrowed it from every open document), a
+// watched-files event only drops the closed view it names (no re-check: the
+// next re-send of a dependent reads the new bytes), and a document is
+// published only when its answer differs from the last one published for it,
+// so an identical re-send after the answer already went out is silent.
+// Pyrefly 1.3.2 also re-checks dependents on the watched-files event.
+const DEPENDENTS_ON_SAVE = process.env.FAKE_LSP_DEPENDENTS_ON_SAVE === "1";
+const lastPublished = new Map();
+function checkEveryOpenDocument(changedUri, saved = false) {
 	if (process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER !== "1") return;
-	const publish = (uri) =>
+	const publish = (uri) => {
+		const diagnostics = checkerDiagnostics(uri);
+		if (DEPENDENTS_ON_SAVE) {
+			const answer = JSON.stringify(diagnostics);
+			if (lastPublished.get(uri) === answer) return;
+			lastPublished.set(uri, answer);
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri, diagnostics: checkerDiagnostics(uri) },
+			params: { uri, diagnostics },
 		});
+	};
+	if (DEPENDENTS_ON_SAVE) {
+		if (changedUri !== undefined && !saved) {
+			if (openDocuments.has(changedUri)) publish(changedUri);
+			return;
+		}
+		// A save re-checks the saved file's dependents only, as clangd does.
+		for (const uri of openDocuments.keys())
+			if (
+				uri !== changedUri &&
+				(changedUri === undefined || importsFile(uri, changedUri))
+			)
+				publish(uri);
+		return;
+	}
 	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
 	if (!(Number.isFinite(deferMs) && deferMs > 0)) {
 		for (const uri of openDocuments.keys()) publish(uri);
@@ -1256,7 +1323,9 @@ function cancelPullAfterLoading() {
 // or `refresh` goes out just before the reply. `related` reports the first pulled
 // document as `unchanged` and `related-empty` as a full report with no finding.
 // `after<ms>` holds the reply across a notice. The step `refresh` sends
-// `workspace/diagnostic/refresh`.
+// `workspace/diagnostic/refresh`. #6230: `versionless: true` publishes
+// `{ uri, diagnostics }` alone, the shape typescript-language-server 5.3.0,
+// yaml-language-server 2.0.0 and marksman send (tests/fixtures/lsp-conformance).
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
@@ -1293,9 +1362,10 @@ function playWireSteps(steps, uri, version) {
 				method: "textDocument/publishDiagnostics",
 				params: {
 					uri,
-					...(version !== undefined && {
-						version: event === "superseded" ? version - 1 : version,
-					}),
+					...(version !== undefined &&
+						WIRE_SCRIPT.versionless !== true && {
+							version: event === "superseded" ? version - 1 : version,
+						}),
 					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
 				},
 			});
@@ -1540,6 +1610,11 @@ function handle(raw) {
 			walkAmbient(checkerRoot);
 		}
 		const clientCapabilities = data.params?.capabilities;
+		clientWorkspaceEdits = {
+			applyEdit: clientCapabilities?.workspace?.applyEdit === true,
+			documentChanges:
+				clientCapabilities?.workspace?.workspaceEdit?.documentChanges === true,
+		};
 		clientAsksServerStatus =
 			clientCapabilities?.experimental?.serverStatusNotification === true;
 		clientWorkDoneProgress =
@@ -2113,6 +2188,8 @@ function handle(raw) {
 	// capability gate is proved over the wire and not only in the negotiation
 	// unit. Off by default.
 	if (data.method === "textDocument/didSave") {
+		if (CLOSED_FILE_CACHE && DEPENDENTS_ON_SAVE)
+			checkEveryOpenDocument(data.params?.textDocument?.uri, true);
 		// #3405: a save-triggered server's WHOLE diagnose pass runs here and
 		// nowhere else (Expert recompiles the Mix project on didSave and on
 		// nothing else). `FAKE_LSP_PUBLISH_ON_SAVE=1` reproduces that shape: the
@@ -2185,7 +2262,7 @@ function handle(raw) {
 				if (change.type === 3) ambientFiles.delete(changed);
 				else ambientFiles.add(changed);
 			}
-			checkEveryOpenDocument();
+			if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])
@@ -2772,6 +2849,18 @@ function handle(raw) {
 		}
 		if (cmd === "fake.applyEdit" || cmd === "fake.applyEditDeferred") {
 			const spec = buildApplyEditSpec(data.params?.arguments);
+			if (spec.gated && !clientWorkspaceEdits.applyEdit) {
+				// ruff 0.17.3's refusal, word for word but the command title.
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					error: {
+						code: -32603,
+						message: `Cannot execute the '${cmd}' command: the client does not support \`workspace/applyEdit\``,
+					},
+				});
+				return;
+			}
 			pendingExec = { execId: data.id, command: cmd };
 			// #2479: hold the edit until released, so the client-side
 			// executeCommand window stays open across an unrelated nested call.
@@ -2812,7 +2901,14 @@ function handle(raw) {
 		send({
 			jsonrpc: "2.0",
 			id: pendingExec.execId,
-			result: { ran: pendingExec.command, applied: data.result?.applied === true },
+			result: {
+				ran: pendingExec.command,
+				applied: data.result?.applied === true,
+				// #6247 slice 3: the client's whole ApplyWorkspaceEditResult,
+				// and which shape the edit was sent in.
+				answer: data.result ?? null,
+				sentShape: lastSentEditShape,
+			},
 		});
 		pendingExec = null;
 		return;

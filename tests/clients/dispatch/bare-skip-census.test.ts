@@ -157,8 +157,6 @@ const TRIVY =
 	"trivy-config reads no manifest here (unreadable file, not a Kubernetes/CloudFormation manifest): an applicability verdict decision";
 const TS_LOG =
 	"a tree-sitter phase log row (`logTreeSitter`), not a RunnerResult; the census sees its status literal";
-const TS_RUN =
-	"tree-sitter engine skips (client or grammar unavailable, WASM aborted, query error): an engine reason that is a verdict decision";
 const CTOR =
 	"the constructor itself (`faultSkip`, `skipped`): its reason is a typed parameter, so the literal cannot be checked here";
 const EXEMPT: Record<string, string> = {
@@ -196,21 +194,16 @@ const EXEMPT: Record<string, string> = {
 	"clients/dispatch/runners/lsp.ts#lspRunner:564bfb9e~3": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~2": LSP,
 	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~3": LSP,
-	"clients/dispatch/runners/lsp.ts#lspRunner:9a01c98c~4": LSP,
-	"clients/dispatch/runners/lsp.ts#lspRunner:78dee09f": LSP,
+	"clients/dispatch/runners/lsp.ts#lspRunner:5705caa2": LSP,
 	"clients/dispatch/runners/psscriptanalyzer.ts#psScriptAnalyzerRunner:564bfb9e":
 		PS,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e": CLIPPY,
 	"clients/dispatch/runners/rust-clippy.ts#rustClippyRunner:564bfb9e~2": CLIPPY,
 	"clients/dispatch/runners/spotbugs.ts#spotbugsRunner:564bfb9e": SPOT,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83": TS_LOG,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:564bfb9e": TS_RUN,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83~2": TS_LOG,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:564bfb9e~2": TS_RUN,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83~3": TS_LOG,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:564bfb9e~3": TS_RUN,
 	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:d1c20e83~4": TS_LOG,
-	"clients/dispatch/runners/tree-sitter.ts#treeSitterRunner:9a01c98c": TS_RUN,
 	"clients/dispatch/runners/trivy-config.ts#trivyConfigRunner:564bfb9e": TRIVY,
 	"clients/dispatch/runners/trivy-config.ts#trivyConfigRunner:564bfb9e~2":
 		TRIVY,

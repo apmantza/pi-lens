@@ -84,6 +84,8 @@ const FS_READ_ONLY = new Set([
 	"readdirSync",
 	"readFile",
 	"readFileSync",
+	// #6285 r3: reads a symlink's own text (the link-chain check in edits.ts).
+	"readlink",
 	"readSync",
 	"realpath",
 	"realpathSync",
@@ -804,12 +806,21 @@ describe("the writer table", () => {
 		for (const route of WRITERS)
 			for (const recorder of route.recorders)
 				(byRecorder[recorder] ??= []).push(route.id);
-		// The routes still recorded apart from `recordMutationOutcome`: the
-		// classified chain's own recorder (`tool-result`, #5551's stay verdict)
-		// and the writers that record nothing. A fold that lands moves its
-		// routes into the first list.
+		// The routes each recorder reaches. `tool-result` lists the routes
+		// whose capture, handled mark, own-write stamp or deferral the
+		// classified chain still runs itself; `none`, the writers that record
+		// nothing. A fold that lands moves its routes into the first list.
 		expect(byRecorder).toEqual({
 			recordMutationOutcome: [
+				"host-write",
+				"host-edit",
+				"host-edit-partial",
+				"codemode-nested",
+				"bash-recognised",
+				"bash-mtime-preserving",
+				"bash-opaque",
+				"bash-script-credited",
+				"foreign-path-less",
 				"foreign-named",
 				"foreign-bridge",
 				"mcp-attached-tool",

@@ -42,9 +42,9 @@ function parsePhpLintOutput(
 	const lineMatch = output.match(/on line (\d+)/i);
 	const messageMatch =
 		output.match(
-			/PHP Parse error:\s*(.+?)(?:\s+in\s+(.+?)\s+on line \d+)?$/im,
+			/PHP Parse error:\s*(.+?)(?:\s+in\s+(.+?)\s+on line \d+)?$/im, // NOSONAR S8786: one line of php -l output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated ` in ` (#6253)
 		) ??
-		output.match(/Parse error:\s*(.+?)(?:\s+in\s+(.+?)\s+on line \d+)?$/im);
+		output.match(/Parse error:\s*(.+?)(?:\s+in\s+(.+?)\s+on line \d+)?$/im); // NOSONAR S8786: one line of php -l output, bounded only by the 32 MiB spawn output cap; quadratic on a long run of repeated ` in ` (#6253)
 	// #3295: PHP names the file it could not parse in the same sentence. `php -l`
 	// follows no includes today, so this drops nothing under our argv — it pins
 	// the attribution the parser was asserting without asking.

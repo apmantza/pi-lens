@@ -26,6 +26,8 @@ export declare function buildStubAliases(
 
 export declare const STUB_TARGET: string;
 
+export declare function warmableEntries(entries: string[]): string[];
+
 export declare function warmSkipReason(state: {
 	env: Record<string, string | undefined>;
 	distEntryExists: boolean;

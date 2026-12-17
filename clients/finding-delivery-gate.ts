@@ -113,7 +113,7 @@
  *
  * 1. Past-EOF, unrecoverable (#1944). The file shrank past the cited lines,
  *    so no re-run can ever speak to them. Delivered ONCE, degraded, then the
- *    record is DROPPED (`RuntimeCoordinator.retireDemotedPastEofBlocker`).
+ *    record is DROPPED (`BlockerLedger.retireDemotedPastEofBlocker`).
  *
  * 2. Dependency-drift, inline-blocker channel (#1950). The coordinates are
  *    still in bounds and a re-run COULD confirm them, so this is a delivery
@@ -555,7 +555,16 @@ export function admitBlockerReplay(
 			shown: "deliver",
 			commit: { surface: args.surface, file, key: undefined },
 		};
-	const key = args.blockers.map(replayIdentity).sort().join("\n");
+	// UTF-16 code-unit order, the default sort's: a locale compare ties strings
+	// that differ, and a tie keeps input order, which would split one set into
+	// two keys.
+	const key = args.blockers
+		.map(replayIdentity)
+		.sort((a, b) => {
+			if (a < b) return -1;
+			return a > b ? 1 : 0;
+		})
+		.join("\n");
 	if (deliveredUnconfirmedReplay.get(file)?.[args.surface] === key) {
 		incrementDegradationCount({
 			kind: "blocker-replay-suppressed",

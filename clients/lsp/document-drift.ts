@@ -255,8 +255,9 @@ export interface DriftSweepDeps {
 		/** #3481: `performance.now()` taken before the sweep read `content`. */
 		readStamp?: number,
 		/**
-		 * #3828 r3: the target was queued as a save (see `enqueueResync`). Unset
-		 * for every resync the stat backstop finds on its own.
+		 * #3828 r3: the target was queued as a save (see `enqueueResync`). #4535:
+		 * set for every changed file the stat backstop heals, whose bytes are the
+		 * saved state; unset for a queued target nobody queued as a save.
 		 */
 		saved?: boolean,
 	): Promise<boolean>;
@@ -274,6 +275,19 @@ export interface DriftSweepDeps {
 		syncedSize: number;
 		diskSize: number;
 	}): void;
+	/**
+	 * #4535 D5: called once per pass, inside the single flight, with the
+	 * documents the stat backstop found changed and resynced. A failed resync
+	 * is left out: its old record stays, so the next pass would find it again.
+	 * A target that only the queue resynced is left out too: its writer either
+	 * published the change itself (the HEAD look, the bash path) or is pi's own
+	 * write (the pipeline drain, the late formatter). A queued target whose
+	 * queued resync failed can still be found by the stat check and published.
+	 * Not called when the pass found none. The pass awaits it before it settles, so every
+	 * caller of the pass, joined ones included, sees its effect; it must not
+	 * reject.
+	 */
+	onChangedOnDisk?(filePaths: readonly string[]): Promise<void> | void;
 	now?(): number;
 	stat?(filePath: string): Promise<{ size: number; mtimeMs: number }>;
 	read?(filePath: string): Promise<string>;
@@ -627,6 +641,8 @@ export class DocumentDriftTracker {
 		let unchanged = 0;
 		let deferred = 0;
 		const resyncedKeys = new Set<string>();
+		/** Stat-found documents whose changed bytes this pass resynced. */
+		const changedOnDisk: string[] = [];
 		for (const key of queued) {
 			if (!this.pendingResync.has(key)) continue;
 			if (resynced >= resyncBatch) {
@@ -739,7 +755,11 @@ export class DocumentDriftTracker {
 			const diskSize = Buffer.byteLength(content, "utf8");
 			let landed = false;
 			try {
-				landed = await deps.resync(key, content, driftAgeMs, readStamp);
+				// #4535: these bytes are the file's saved state, changed outside
+				// pi-lens, so the push is a save. clangd and Pyrefly re-check a
+				// dependent on didSave and never on a bare didChange; a server that
+				// declared no `save` gets none (the client's gate).
+				landed = await deps.resync(key, content, driftAgeMs, readStamp, true);
 			} catch {
 				landed = false;
 			}
@@ -756,6 +776,9 @@ export class DocumentDriftTracker {
 				});
 				continue;
 			}
+			// Only a landed heal: a failed one keeps its old record, so every pass
+			// would read and publish it again (review r1 F1).
+			changedOnDisk.push(key);
 			resynced += 1;
 			// Stamp AUTHORITATIVELY, over whatever the sync path recorded. The sync
 			// path anchors on its own start time, which can sit BEHIND the disk mtime
@@ -775,6 +798,7 @@ export class DocumentDriftTracker {
 			});
 		}
 
+		if (changedOnDisk.length > 0) await deps.onChangedOnDisk?.(changedOnDisk);
 		return {
 			checked: batch.length,
 			candidates,

@@ -248,7 +248,6 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/fix-worklog.ts regex x1": CONFIG,
 	"clients/generated-artifacts.ts number x1":
 		"measures mean line length in one pass: a CR adds no length and no position leaves the pass, so a lone CR is not a break there",
-	"clients/git-tracked-ignore.ts regex x2": OUTPUT,
 	"clients/govulncheck-client.ts regex x1": OUTPUT,
 	"clients/hashline-anchor.ts number x2":
 		"a rotate and a shift of 13 in the xxHash32 port, not a carriage return",
@@ -295,7 +294,9 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/safe-spawn.ts regex x1":
 		"refuses CR and LF in a `cmd.exe` argument (#817): a character class for a security refusal, not a fold",
 	"clients/session-repository.ts regex x1": OUTPUT,
-	"clients/test-runner-client.ts regex x2": OUTPUT,
+	// #6253: the two `[^\S\r\n\u2028\u2029]` line-start classes of the FAILED and
+	// Failure: scans (SonarCloud S8786) read runner output, like the two before.
+	"clients/test-runner-client.ts regex x4": OUTPUT,
 	"clients/tool-config-presence.ts regex x2": CONFIG,
 	"clients/tool-policy.ts string x3":
 		"a shell lexer's line-comment end test (LF or CR): a character test over command text, not a fold",

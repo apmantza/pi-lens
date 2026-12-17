@@ -28,17 +28,29 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "target.ts");
 			fs.writeFileSync(target, "export const a = 1;\n");
-			runtime.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
-			runtime.markInlineBlockerStale(target, "dependency-drift");
+			runtime.blockers.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
+			runtime.blockers.markInlineBlockerStale(target, "dependency-drift");
 
-			expect(runtime.peekInlineBlockerStaleDeliveryCount(target)).toBe(0);
+			expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(target)).toBe(
+				0,
+			);
 			// Repeated peeks must not advance the count.
-			expect(runtime.peekInlineBlockerStaleDeliveryCount(target)).toBe(0);
+			expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(target)).toBe(
+				0,
+			);
 
-			expect(runtime.incrementInlineBlockerStaleDelivery(target)).toBe(1);
-			expect(runtime.peekInlineBlockerStaleDeliveryCount(target)).toBe(1);
-			expect(runtime.incrementInlineBlockerStaleDelivery(target)).toBe(2);
-			expect(runtime.peekInlineBlockerStaleDeliveryCount(target)).toBe(2);
+			expect(runtime.blockers.incrementInlineBlockerStaleDelivery(target)).toBe(
+				1,
+			);
+			expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(target)).toBe(
+				1,
+			);
+			expect(runtime.blockers.incrementInlineBlockerStaleDelivery(target)).toBe(
+				2,
+			);
+			expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(target)).toBe(
+				2,
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -49,8 +61,12 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 		try {
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "never-recorded.ts");
-			expect(runtime.peekInlineBlockerStaleDeliveryCount(target)).toBe(0);
-			expect(runtime.incrementInlineBlockerStaleDelivery(target)).toBe(0);
+			expect(runtime.blockers.peekInlineBlockerStaleDeliveryCount(target)).toBe(
+				0,
+			);
+			expect(runtime.blockers.incrementInlineBlockerStaleDelivery(target)).toBe(
+				0,
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -62,13 +78,13 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "target.ts");
 			fs.writeFileSync(target, "export const a = 1;\n");
-			runtime.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
+			runtime.blockers.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
 			// Never demoted — `stale` is falsy.
 
 			expect(
-				runtime.retireDemotedDriftBlocker(target, "dependency-drift"),
+				runtime.blockers.retireDemotedDriftBlocker(target, "dependency-drift"),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
 		} finally {
 			env.cleanup();
 		}
@@ -80,15 +96,15 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "target.ts");
 			fs.writeFileSync(target, "export const a = 1;\n");
-			runtime.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
-			runtime.markInlineBlockerStale(target, "past-eof");
+			runtime.blockers.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
+			runtime.blockers.markInlineBlockerStale(target, "past-eof");
 
 			// Must not retire a demotion that belongs to the OTHER gate — that
 			// gate's own retirement (`retireDemotedPastEofBlocker`) owns it.
 			expect(
-				runtime.retireDemotedDriftBlocker(target, "dependency-drift"),
+				runtime.blockers.retireDemotedDriftBlocker(target, "dependency-drift"),
 			).toBe(false);
-			const snapshot = runtime.getInlineBlockersSnapshot();
+			const snapshot = runtime.blockers.getInlineBlockersSnapshot();
 			expect(snapshot).toHaveLength(1);
 			expect(snapshot[0]?.staleReason).toBe("past-eof");
 		} finally {
@@ -102,18 +118,20 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "target.ts");
 			fs.writeFileSync(target, "export const a = 1;\n");
-			runtime.recordInlineBlockers(target, "🔴 a blocker", 1, ["ast-grep"]);
-			runtime.setInlineBlockerSelfDriftStale(target, true);
+			runtime.blockers.recordInlineBlockers(target, "🔴 a blocker", 1, [
+				"ast-grep",
+			]);
+			runtime.blockers.setInlineBlockerSelfDriftStale(target, true);
 
 			// Only the axis that made the demotion may retire it (#4990).
 			expect(
-				runtime.retireDemotedDriftBlocker(target, "dependency-drift"),
+				runtime.blockers.retireDemotedDriftBlocker(target, "dependency-drift"),
 			).toBe(false);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(1);
-			expect(runtime.retireDemotedDriftBlocker(target, "self-drift")).toBe(
-				true,
-			);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(1);
+			expect(
+				runtime.blockers.retireDemotedDriftBlocker(target, "self-drift"),
+			).toBe(true);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}
@@ -125,13 +143,13 @@ describe("RuntimeCoordinator dependency-drift delivery-cap methods (#1950)", () 
 			const runtime = new RuntimeCoordinator();
 			const target = path.join(env.tmpDir, "target.ts");
 			fs.writeFileSync(target, "export const a = 1;\n");
-			runtime.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
-			runtime.markInlineBlockerStale(target, "dependency-drift");
+			runtime.blockers.recordInlineBlockers(target, "🔴 a blocker", 1, ["lsp"]);
+			runtime.blockers.markInlineBlockerStale(target, "dependency-drift");
 
 			expect(
-				runtime.retireDemotedDriftBlocker(target, "dependency-drift"),
+				runtime.blockers.retireDemotedDriftBlocker(target, "dependency-drift"),
 			).toBe(true);
-			expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+			expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		} finally {
 			env.cleanup();
 		}

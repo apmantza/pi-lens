@@ -1,10 +1,27 @@
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	type BiomeFixKind,
 	biomeRuleNameFromCategory,
 	normalizeBiomeSeverity,
-	parseBiomeJson as parseBiomeJsonImpl,
+	parseBiomeJson as parseBiomeJsonOwned,
 } from "../../../../clients/dispatch/runners/biome-check.js";
+import { parseWithSink } from "../../../support/runner-double.js";
+
+/** The parser through the owner's own sink (#6216); no report reads as []. */
+function parseBiomeJsonImpl(
+	raw: string,
+	filePath: string,
+	cwd: string,
+	fixKindByRule?: ReadonlyMap<string, BiomeFixKind>,
+) {
+	return {
+		diagnostics:
+			parseWithSink(raw, (output, sink) =>
+				parseBiomeJsonOwned(output, filePath, cwd, sink, fixKindByRule),
+			) ?? [],
+	};
+}
 
 /****************************************************************
  * NOTE: This test file tests the Biome JSON parser logic.

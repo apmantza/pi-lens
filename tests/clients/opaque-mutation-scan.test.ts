@@ -47,7 +47,10 @@ import {
 } from "../../clients/runtime-tool-result.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { CacheManager } from "../../clients/cache-manager.js";
-import { getProjectChangeLogPath } from "../../clients/project-changes.js";
+import {
+	getProjectChangeLogPath,
+	readChangesSince,
+} from "../../clients/project-changes.js";
 import { flushLatencyLog } from "../../clients/latency-logger.js";
 import { getGlobalPiLensDir } from "../../clients/file-utils.js";
 import type { ProjectChangeEntry } from "../../clients/project-changes.js";
@@ -2797,13 +2800,13 @@ describe("parallel bash calls (#4137)", () => {
 	}
 
 	const blockerFiles = (runtime: RuntimeCoordinator) =>
-		runtime
+		runtime.blockers
 			.getInlineBlockersSnapshot()
 			.map((record) => path.basename(record.filePath));
 
 	/** The turn-end "Resolved" entries, by file; consuming them is the end state. */
 	const resolvedFiles = (runtime: RuntimeCoordinator) =>
-		runtime
+		runtime.blockers
 			.consumeResolvedBlockerFiles(() => false)
 			.files.map((entry) => path.basename(entry.filePath));
 
@@ -3119,7 +3122,7 @@ describe("parallel bash calls (#4137)", () => {
 		await handleToolResult(resultDeps(runtime, opaqueCommand(), "opaque"));
 		expect(await dispatchLog()).toEqual([["par-a.ts", true]]);
 		expect(
-			runtime
+			runtime.blockers
 				.getInlineBlockersSnapshot()
 				.map((record) => path.basename(record.filePath)),
 		).toEqual(["par-a.ts"]);
@@ -3192,7 +3195,7 @@ describe("parallel bash calls (#4137)", () => {
 		]);
 		expect(JSON.stringify(result)).toContain("STOP");
 		expect(
-			runtime
+			runtime.blockers
 				.getInlineBlockersSnapshot()
 				.map((record) => path.basename(record.filePath)),
 		).toEqual(["par-a.ts"]);
@@ -3347,7 +3350,7 @@ describe("parallel bash calls (#4137)", () => {
 			["par-a.ts", false],
 		]);
 		expect(blockerFiles(runtime)).toEqual([]);
-		expect(runtime.hasResolvedBlockerFiles()).toBe(true);
+		expect(runtime.blockers.hasResolvedBlockerFiles()).toBe(true);
 	});
 
 	// #4484: the same changed bytes, but the opaque run's own observation
@@ -3818,5 +3821,343 @@ describe("opaque recovery for tools other than bash (#4732)", () => {
 			["par-y.ts", false],
 		]);
 		expect(lostBaselines()).toEqual([]);
+	});
+});
+
+/**
+ * #5551 slice 2: what the classified chain records for a call's own write,
+ * route by route, through `handleToolResult` with a real `RuntimeCoordinator`,
+ * `CacheManager` and change log. The nine routes are the writer table's
+ * `tool-result` rows (`clients/writers.ts`); the bash and opaque ones reach
+ * the record through this file's real git recovery.
+ *
+ * Characterisation: every cell is green on master (the chain's own turn-state
+ * loop and `recordProjectChange`) and stays green once the routes record
+ * through `recordMutationOutcome`. Recurrence prevented: a recorder that takes
+ * one range per write widens an edit of lines 2 and 40 to the turn range 2 to
+ * 40, a wider turn-end scope than the edit touched (maintainer decision on
+ * #5551, 2026-12-15), and gives a multi-hunk change-log row a bounding box it
+ * never had.
+ */
+describe("#5551: the classified chain's own-write record, per route", () => {
+	const FIVE_LINES = "a\nb\nc\nd\n";
+
+	interface WriteFixture {
+		runtime: RuntimeCoordinator;
+		cacheManager: CacheManager;
+	}
+
+	function writeFixture(files?: Record<string, string>): WriteFixture {
+		if (files !== undefined) initCommittedRepo(tmpDir, files);
+		const runtime = new RuntimeCoordinator();
+		runtime.projectRoot = tmpDir;
+		runtime.setTelemetryIdentity({ sessionId: "s-5551" });
+		return { runtime, cacheManager: new CacheManager(false) };
+	}
+
+	function writeResultDeps(f: WriteFixture, event: Record<string, unknown>) {
+		return {
+			event: { content: [{ type: "text", text: "ok" }], ...event },
+			getFlag: () => false,
+			dbg: () => {},
+			runtime: f.runtime,
+			cacheManager: f.cacheManager,
+			resetLSPService: () => {},
+			readGuard: f.runtime.readGuard,
+			agentBehaviorRecord: () => [],
+			formatBehaviorWarnings: () => "",
+			sessionId: "s-5551",
+		} as unknown as Parameters<typeof handleToolResult>[0];
+	}
+
+	async function writeToolCall(
+		f: WriteFixture,
+		event: Record<string, unknown>,
+	): Promise<void> {
+		await runHandlerExpectingNoThrow(() =>
+			handleToolCall({
+				event,
+				ctx: { cwd: tmpDir },
+				lensEnabled: true,
+				getFlag: () => false,
+				dbg: () => {},
+				runtime: f.runtime,
+				cacheManager: f.cacheManager,
+				ensureLSPConfigInitialized: async () => {},
+				updateLspStatus: () => {},
+				resetLSPService: () => {},
+			} as unknown as Parameters<typeof handleToolCall>[0]),
+		);
+	}
+
+	/** The call's tool_call, the command's bytes, then its tool_result. */
+	async function runCall(
+		f: WriteFixture,
+		event: Record<string, unknown>,
+		write: () => void,
+	): Promise<void> {
+		await writeToolCall(f, event);
+		write();
+		await handleToolResult(writeResultDeps(f, event));
+	}
+
+	/** What the record left for `file`: its turn ranges and change-log rows. */
+	function recorded(f: WriteFixture, file: string) {
+		const key = normalizeMapKey(path.resolve(file));
+		return {
+			turn: f.cacheManager.getTurnFileState(file, tmpDir)?.modifiedRanges,
+			rows: readChangesSince(tmpDir, 0)
+				.filter((row) => normalizeMapKey(path.resolve(row.filePath)) === key)
+				.map((row) => ({ source: row.source, range: row.changedRange })),
+		};
+	}
+
+	function plant(relative: string, content: string): string {
+		const file = path.join(tmpDir, relative);
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, content);
+		return file;
+	}
+
+	const WHOLE = (end: number, source: string) => ({
+		turn: [{ start: 1, end }],
+		rows: [{ source, range: { start: 1, end } }],
+	});
+
+	it("host-write: one whole-file turn range and an agent-write row with it", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", FIVE_LINES);
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "write",
+				toolCallId: "w1",
+				input: { path: file, content: FIVE_LINES },
+			}),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(5, "agent-write"));
+	});
+
+	it("host-edit, one hunk: that hunk's turn range and an agent-edit row with it", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", FIVE_LINES);
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "edit",
+				toolCallId: "e1",
+				input: { path: file },
+				details: { diff: "- 2 b\n+ 2 B\n+ 3 C" },
+			}),
+		);
+		expect(recorded(f, file)).toEqual({
+			turn: [{ start: 2, end: 3 }],
+			rows: [{ source: "agent-edit", range: { start: 2, end: 3 } }],
+		});
+	});
+
+	it("host-edit, two hunks: one turn range per hunk, never their bounding box, and a rangeless row", async () => {
+		const f = writeFixture();
+		const file = plant(
+			"a.ts",
+			`${Array.from({ length: 45 }, (_, i) => `l${i + 1}`).join("\n")}\n`,
+		);
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "edit",
+				toolCallId: "e2",
+				input: { path: file },
+				details: { diff: "- 2 l2\n+ 2 L2\n- 40 l40\n+ 40 L40\n+ 41 X" },
+			}),
+		);
+		expect(recorded(f, file)).toEqual({
+			turn: [
+				{ start: 2, end: 2 },
+				{ start: 40, end: 41 },
+			],
+			rows: [{ source: "agent-edit", range: undefined }],
+		});
+	});
+
+	it("host-edit with no diff: no turn range and a rangeless agent-edit row", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", FIVE_LINES);
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "edit",
+				toolCallId: "e0",
+				input: { path: file },
+			}),
+		);
+		expect(recorded(f, file)).toEqual({
+			turn: undefined,
+			rows: [{ source: "agent-edit", range: undefined }],
+		});
+	});
+
+	it("host-edit-partial: the applied hunk's turn range and a partial-apply row", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", "a\nB\nc\nd\n");
+		const input = { path: file, edits: [{ oldText: "b", newText: "B" }] };
+		f.runtime.markToolCallPartialApply(input, {
+			applied: [{ oldText: "b", newText: "B", originalIndex: 0 }],
+			preflightError: "edit 2 of 2 did not match",
+			preflightDetails: ["edit 2: oldText not found"],
+		});
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "edit",
+				toolCallId: "p1",
+				input,
+				details: { diff: "- 2 b\n+ 2 B" },
+			}),
+		);
+		expect(recorded(f, file)).toEqual({
+			turn: [{ start: 2, end: 2 }],
+			rows: [{ source: "partial-apply", range: { start: 2, end: 2 } }],
+		});
+	});
+
+	it("codemode-nested: the nested write records as the host write does", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", FIVE_LINES);
+		await handleToolResult(
+			writeResultDeps(f, {
+				toolName: "write",
+				toolCallId: "nested-1",
+				parentToolCallId: "codemode-1",
+				input: { path: file, content: FIVE_LINES },
+			}),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(5, "agent-write"));
+	});
+
+	it("bash-recognised: the redirect's file records whole-file as agent-write", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", "old\n");
+		await runCall(
+			f,
+			{
+				toolName: "bash",
+				toolCallId: "b1",
+				input: { command: `printf 'a\\nb\\nc\\n' > "${file}"` },
+			},
+			() => fs.writeFileSync(file, "a\nb\nc\n"),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(4, "agent-write"));
+	});
+
+	it("bash-opaque: a file a path-less script changed records whole-file as opaque-script", async () => {
+		const f = writeFixture();
+		const file = plant("gen/out.js", "const x = 1;\n");
+		await runCall(
+			f,
+			{
+				toolName: "bash",
+				toolCallId: "b2",
+				input: { command: "node opaque-extractor.js" },
+			},
+			() => fs.writeFileSync(file, "const x = 2;\nconst y = 3;\n"),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(3, "opaque-script"));
+	});
+
+	it("foreign-path-less: a file a path-less foreign tool changed records whole-file as opaque-script", async () => {
+		const f = writeFixture();
+		const file = plant("gen/out.js", "const x = 1;\n");
+		await runCall(
+			f,
+			{
+				toolName: "codegen_5551",
+				toolCallId: "f1",
+				input: { spec: "regenerate" },
+			},
+			() => fs.writeFileSync(file, "const x = 2;\nconst y = 3;\n"),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(3, "opaque-script"));
+	});
+
+	it("bash-mtime-preserving: an mv over a clean tracked file that keeps its old mtime records whole-file", async () => {
+		const f = writeFixture({ "seed.ts": "export const s = 1;\n" });
+		const dest = path.join(tmpDir, "seed.ts");
+		const src = plant("next.ts", "export const s = 2;\nexport const t = 3;\n");
+		const old = new Date(Date.now() - 3_600_000);
+		fs.utimesSync(src, old, old);
+		fs.utimesSync(dest, old, old);
+		await runCall(
+			f,
+			{
+				toolName: "bash",
+				toolCallId: "b3",
+				input: { command: `mv "${src}" "${dest}"` },
+			},
+			() => {
+				fs.renameSync(src, dest);
+				fs.utimesSync(dest, old, old);
+			},
+		);
+		expect(recorded(f, dest)).toEqual(WHOLE(3, "agent-write"));
+	});
+
+	it("bash-script-credited: a file a path-less script created in a clean checkout records whole-file as opaque-script", async () => {
+		const f = writeFixture({ "seed.ts": "export const s = 1;\n" });
+		const file = path.join(tmpDir, "made.ts");
+		await runCall(
+			f,
+			{
+				toolName: "bash",
+				toolCallId: "b4",
+				input: {
+					command: `node -e 'require("node:fs").writeFileSync("made.ts", "x")'`,
+				},
+			},
+			() =>
+				fs.writeFileSync(file, "export const m = 1;\nexport const n = 2;\n"),
+		);
+		expect(recorded(f, file)).toEqual(WHOLE(3, "opaque-script"));
+	});
+
+	it("a replaced session: no turn range, and the row still lands because the bytes did", async () => {
+		const f = writeFixture();
+		const file = plant("a.ts", FIVE_LINES);
+		const writeSession = f.runtime.captureSessionGeneration();
+		f.runtime.resetForSession();
+		await handleToolResult({
+			...writeResultDeps(f, {
+				toolName: "edit",
+				toolCallId: "r1",
+				input: { path: file },
+				details: { diff: "- 2 b\n+ 2 B" },
+			}),
+			_sessionGeneration: writeSession,
+		});
+		expect(recorded(f, file)).toEqual({
+			turn: undefined,
+			rows: [{ source: "agent-edit", range: { start: 2, end: 2 } }],
+		});
+	});
+
+	// #4242: an adopted project is analysed, never written to, so the chain
+	// records neither a turn range nor a row (nor bumps the sequence) for it.
+	it("an adopted root: no turn range, no row and no sequence bump", async () => {
+		const f = writeFixture();
+		// A marked project beside the session root; its first segment must not
+		// start with `pi-`, or it would classify as pi-owned scratch (#4560).
+		const adoptedRoot = path.join(tmpDir, "..", `adopted-5551-${process.pid}`);
+		try {
+			fs.mkdirSync(adoptedRoot, { recursive: true });
+			fs.writeFileSync(path.join(adoptedRoot, "package.json"), "{}\n");
+			const file = path.join(adoptedRoot, "a.ts");
+			fs.writeFileSync(file, FIVE_LINES);
+			await handleToolResult(
+				writeResultDeps(f, {
+					toolName: "write",
+					toolCallId: "ad1",
+					input: { path: file, content: FIVE_LINES },
+				}),
+			);
+			expect(f.runtime.projectSeq).toBe(0);
+			expect(recorded(f, file)).toEqual({ turn: undefined, rows: [] });
+		} finally {
+			fs.rmSync(adoptedRoot, { recursive: true, force: true });
+		}
 	});
 });

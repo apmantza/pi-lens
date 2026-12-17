@@ -1197,14 +1197,25 @@ async function validateOpengrepPack(
 		return `opengrep --validate failed: ${detail}`.slice(0, 240);
 	}
 	// Colour codes can sit between the count and `rule(s)` (AGENTS.md shape 63).
-	const count = /(\d+) rule\(s\)/.exec(
+	const count = parseOpengrepRuleCount(
 		stripAnsi(`${spawned.stdout}\n${spawned.stderr}`),
 	);
-	const rules = count ? Number(count[1]) : 0;
+	const rules = count ?? 0;
 	if (rules < PACK_MIN_RULES) {
-		return `opengrep --validate reported ${count ? rules : "no"} rules (floor ${PACK_MIN_RULES})`;
+		return `opengrep --validate reported ${count === undefined ? "no" : rules} rules (floor ${PACK_MIN_RULES})`;
 	}
 	return undefined;
+}
+
+/**
+ * The rule count in an `opengrep --validate` summary. `(?<!\d)` starts a match
+ * only at the head of a digit run: a suffix of a run matches only if the whole
+ * run does, so the answer is the same and a long digit run is scanned once, not
+ * once per digit (#6253).
+ */
+export function parseOpengrepRuleCount(output: string): number | undefined {
+	const count = /(?<!\d)(\d+) rule\(s\)/.exec(output);
+	return count ? Number(count[1]) : undefined;
 }
 
 /** A candidate this old belongs to a refresh that died; nothing live is that slow. */

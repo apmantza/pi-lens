@@ -15,6 +15,7 @@ import {
 	type StagedTurnEnd,
 } from "./turn-end-deliveries.js";
 import { logLatency } from "./latency-logger.js";
+import { commitTestRunRecord } from "./test-run-record.js";
 import {
 	resolveLensToolName,
 	translateGuidanceToolNames,
@@ -337,7 +338,7 @@ export function consumeTurnEndFindings(
 	// MCP turn end's, lists none.
 	if (Array.isArray(message.blockerDeliveries))
 		for (const delivery of message.blockerDeliveries)
-			runtime?.recordBlockerDelivery(
+			runtime?.blockers.recordBlockerDelivery(
 				delivery.filePath,
 				delivery.shown,
 				delivery.displayPath,
@@ -436,49 +437,6 @@ function testFindingsCurrentPrefix(
 		: "Test failures detected last turn — fix before continuing:";
 }
 
-/**
- * Retire a delivered test-findings record: blank the content, keep everything a
- * delivery does not settle.
- *
- * ONE function, called by both `consumeTestFindings` (the in-process context
- * hook) and `acknowledgeTestFindings` (the MCP Stop-hook commit), because
- * "what survives a retire" is exactly the kind of rule that rots when it is
- * stated twice. It already had: round 2 taught the consume copy to preserve
- * `deferredTargets` and left the acknowledge copy dropping them, and the
- * acknowledge copy is the LIVE Stop-hook path — including the branch where
- * `handleTurnEnd` never runs at all — so on that path the deferral set was
- * wiped before anything could ever dispatch it (#2522 review round 3, F2).
- *
- * What survives, and why:
- *  - `testRunGeneration` — nulling the slot would let a still-in-flight OLDER
- *    batch read `undefined`, pass the strictly-greater suppression check, and
- *    resurrect a consumed one-shot advisory with stale results.
- *  - `deferredTargets` — delivering the advisory says the agent has SEEN the
- *    deferral, not that those targets ran. Dropping the list silently un-defers
- *    them and the cut batch is never finished.
- *  - `retiredTargets` — the session-scoped deferral cap. Dropping it re-arms a
- *    suite already measured as too slow for the batch budget, which puts the
- *    livelock back.
- *
- * An empty-content record peeks as undelivered while keeping all three intact.
- */
-function retireTestFindings(cacheManager: CacheManager, cwd: string): void {
-	const prior = cacheManager.readCache<TestRunnerFindingsCache>(
-		"test-runner-findings",
-		cwd,
-	)?.data;
-	cacheManager.writeCache(
-		"test-runner-findings",
-		{
-			content: "",
-			testRunGeneration: prior?.testRunGeneration,
-			deferredTargets: prior?.deferredTargets,
-			retiredTargets: prior?.retiredTargets,
-		} as TestRunnerFindingsCache,
-		cwd,
-	);
-}
-
 export function consumeTestFindings(
 	cacheManager: CacheManager,
 	cwd: string,
@@ -491,7 +449,7 @@ export function consumeTestFindings(
 	if (!record?.data?.content) return;
 	const findings = peekTestFindings(cacheManager, cwd, runtime, true);
 	if (!findings) return;
-	retireTestFindings(cacheManager, cwd);
+	commitTestRunRecord(cacheManager, cwd, { kind: "retire" });
 	return findings;
 }
 
@@ -520,7 +478,7 @@ export function acknowledgeTestFindings(
 		cwd,
 	);
 	if (!findings?.data?.content) return;
-	retireTestFindings(cacheManager, cwd);
+	commitTestRunRecord(cacheManager, cwd, { kind: "retire" });
 }
 
 /**

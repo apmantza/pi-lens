@@ -479,6 +479,15 @@ export type DegradationKind =
 	 */
 	| "disk-change-append-failed"
 	/**
+	 * `disk-change-heartbeat-publish-failed`: #4535 D5: a drift pass found held
+	 * documents changed on disk and its `drift-heartbeat` publish rejected
+	 * (the subscriber registration failed to load or threw), so the
+	 * diagnostics cache was not told about the change
+	 * (`LSPService.publishDriftHeartbeat`, clients/lsp/index.ts). The resync
+	 * itself is unaffected. Subject: the origin; one row per session.
+	 */
+	| "disk-change-heartbeat-publish-failed"
+	/**
 	 * `disk-change-lsp-consumer-missing`: #4535 slice 2: a publish that a detector needed an LSP answer from reached
 	 * no LSP subscriber, so no held document was checked for stale bytes
 	 * (`readHeldDocumentsAnswer`, `clients/disk-change-subscribers.ts`). The
@@ -958,8 +967,9 @@ export type DegradationKind =
 	 * resolved lock target path.
 	 */
 	| "instance-registry-lock-timeout"
-	/** `instance-registry-quit-removal-deferred`: #6081: the exit listener exhausted the shared quit deadline or could
-	 * not prove row ownership; it kept the row for the next session. Once per host; a degraded cleanup. */
+	/** `instance-registry-quit-removal-deferred`: #6081: the exit removal could not prove row ownership (`cause:
+	 * identity`) or its write failed (`cause: write`, r3); it kept the row for the next session. Once per host; a
+	 * degraded cleanup. */
 	| "instance-registry-quit-removal-deferred"
 	/**
 	 * `instance-registry-registration-missing`: #3071: an LSP child was recorded before `registerInstance` had run for
@@ -1259,6 +1269,15 @@ export type DegradationKind =
 	 * row per server per session.
 	 */
 	| "lsp-empty-publish-not-analyzed"
+	/**
+	 * `lsp-empty-publish-unattributed`: #6230: a check ended at its budget with an empty
+	 * version-less publish that landed while an earlier send of other bytes
+	 * was still owed (PUBLISH_VERSION), so it may answer that send and the
+	 * file reads unconfirmed, not clean. Subject is the server id, the first
+	 * such file rides `metadata`; `recordDegradationOnce` keeps one row per
+	 * server per session.
+	 */
+	| "lsp-empty-publish-unattributed"
 	/**
 	 * `lsp-environment-gap-demoted`: #4532: a TypeScript diagnostic was demoted from blocking to warning
 	 * because the file's root resolves no `node_modules`, so its ambient

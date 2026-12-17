@@ -244,6 +244,17 @@ const REPLAY_EXPECTATIONS: Record<string, ReplayExpectation> = {
 			},
 		],
 	},
+	// sqlfluff 3+ prints `start_line_no` / `start_line_pos`, not the `line_no`
+	// older versions wrote: a parser reading only `line_no` put every real
+	// finding on 1:1 (#6250 r1, F1).
+	"sqlfluff/real": {
+		status: "failed",
+		semantic: "warning",
+		findings: [
+			{ rule: "LT09", semantic: "warning", file: "bad.sql", line: 3 },
+			{ rule: "LT01", semantic: "warning", file: "bad.sql", line: 3 },
+		],
+	},
 	// helm 4.3.0 prefixes the chart name inside the message; the real template
 	// is `templates/bad.yaml` line 5, not the prose around it.
 	"helm-lint/real": {

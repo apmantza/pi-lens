@@ -378,7 +378,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 		const { service, texts, state } = await setup();
 		const touch = { diagnostics: "none" as const, source: "test" };
 		await service.touchFile(FILE, A, touch);
-		state.pushDiagnostics.set(FILE, []);
+		state.evidence.pushDiagnostics.set(FILE, []);
 		vi.stubEnv("PI_LENS_LSP_NOTIFY_BUDGET_MS", "50");
 		let release!: () => void;
 		const gate = new Promise<void>((resolve) => {
@@ -405,7 +405,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 			await queueDrained(state);
 		}
 		expect(texts()).toEqual([`didOpen:${A}`]);
-		expect(state.pushDiagnostics.has(FILE)).toBe(true);
+		expect(state.evidence.pushDiagnostics.has(FILE)).toBe(true);
 	});
 
 	// R4: the kind belongs to the run an entry RETAINS, not to the caller that
@@ -882,7 +882,7 @@ describe("#4532 gap 9 — a skip needs the path's notify queue idle", () => {
 				`${state.serverId}:lsp-did-save-send-failed`,
 			);
 			expect(
-				state.expectedPublicationsBeyondSends?.get(FILE) ?? 0,
+				state.evidence.expectedPublicationsBeyondSends?.get(FILE) ?? 0,
 				"failed save must give back its rescan expectation",
 			).toBe(0);
 			await service.touchFile(FILE, B, { ...touch, saved: true });

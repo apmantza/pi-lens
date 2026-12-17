@@ -13,15 +13,16 @@ import {
 	resolveAndLaunch,
 } from "../server-launch.js";
 import {
-	RootWithFallback,
 	createRootDetector,
 	enforceLspRootCeiling,
 	markerExists,
+	serverRoot,
 	sessionHoistCeiling,
 	stripXmlComments,
 	withRootMarkers,
 	type RootFunction,
 } from "../server-roots.js";
+import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import { statSync } from "node:fs";
 import { readFile } from "node:fs/promises";
@@ -37,14 +38,20 @@ async function declaresMavenModule(
 		const modulesBlock = content.match(/<modules>([\s\S]*?)<\/modules>/);
 		if (!modulesBlock) return false;
 		const resolvedChild = path.resolve(childDir);
+		// `[^<]*` then `trim`, not `\s*([^<]+?)\s*`: the three adjacent whitespace
+		// quantifiers took cubic time on a `<module>` followed by a long blank run
+		// (SonarCloud typescript:S8786, #6253).
 		for (const match of modulesBlock[1].matchAll(
-			/<module>\s*([^<]+?)\s*<\/module>/g,
+			/<module>([^<]*)<\/module>/g,
 		)) {
+			// A blank entry resolves to `parentDir` itself, and `childDir` is always
+			// a strict descendant of it, so a blank entry never matches.
+			const declared = match[1].trim();
 			// Case-insensitive / realpath-aware compare (#1671 F8): a declared
 			// `<module>Foo</module>` must still match a directory actually named
 			// `foo` on a case-insensitive filesystem, the same class of check the
 			// rest of this codebase does via `pathsEqual` (#1139/#1150).
-			if (pathsEqual(path.resolve(parentDir, match[1]), resolvedChild))
+			if (pathsEqual(path.resolve(parentDir, declared), resolvedChild))
 				return true;
 		}
 		return false;
@@ -53,12 +60,9 @@ async function declaresMavenModule(
 	}
 }
 
-function JavaWorkspaceRoot(): RootFunction {
-	const moduleRoot = createRootDetector([
-		"pom.xml",
-		"build.gradle",
-		".classpath",
-	]);
+/** The `maven-modules` hoist of the `lsp:java` row (clients/tool-cwd.ts). */
+function JavaWorkspaceRoot(markers: RootMarkerGroups): RootFunction {
+	const moduleRoot = createRootDetector(markers.flat());
 	return withRootMarkers(async (file: string): Promise<string | undefined> => {
 		const root = await moduleRoot(file);
 		if (!root) return undefined;
@@ -103,7 +107,7 @@ export const JavaServer = createInteractiveServer({
 	name: "JDT Language Server",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["java"],
-	root: RootWithFallback(JavaWorkspaceRoot()),
+	root: serverRoot("java", JavaWorkspaceRoot),
 	language: "java",
 	command: () => process.env.JDTLS_PATH || "jdtls",
 	args: (root) => createLombokJdtlsArgs(root),
@@ -127,9 +131,7 @@ export const KotlinServer: LSPServerInfo = launchedServer({
 	name: "Kotlin Language Server",
 	executesProjectCode: true,
 	extensions: KIND_EXTENSIONS["kotlin"],
-	root: RootWithFallback(
-		createRootDetector(["build.gradle.kts", "build.gradle", "pom.xml"]),
-	),
+	root: serverRoot("kotlin"),
 	// Prefer the newer official Kotlin LSP CLI when available, but keep
 	// compatibility with the older fwcd kotlin-language-server command.
 	// #3400: a managed fwcd install when no PATH candidate launches. The
@@ -171,9 +173,7 @@ export const GroovyServer: LSPServerInfo = {
 	// the error it just published (#5131).
 	echoesOwnNotice: true,
 	extensions: [".groovy", ".gvy", ".gy", ".gsh"],
-	root: RootWithFallback(
-		createRootDetector(["build.gradle", "settings.gradle"]),
-	),
+	root: serverRoot("groovy"),
 	async spawn(root, options) {
 		const env = await resolveJavaRuntimeEnv();
 		const viaLauncher = await resolveAndLaunch(

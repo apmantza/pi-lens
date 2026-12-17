@@ -1,0 +1,2450 @@
+// The pure half of the nightly LSP conformance matrix (#6247): wire rows,
+// the probe classifiers and the matrix assembly behind
+// `scripts/probe-lsp-conformance.mjs`.
+//
+// The driver records every JSON-RPC message a real client exchanges with a
+// real server through the client's wire tap (`setLspWireTap`,
+// clients/lsp/client.ts) and turns each into one wire row. A probe reads only
+// rows, so the tests drive every classifier over committed real-server wire
+// logs, with no server running.
+//
+// A wire row:
+//   { t, dir: "send" | "recv", kind: "request" | "notification" | "response",
+//     method?, id?, uri?, version?, count?, ranges?, errorCode?, result? }
+// `t` is milliseconds since the first row. `ranges` holds the first
+// MAX_RANGES diagnostic starts as [line, character]. `result` is kept only on
+// the `initialize` reply, as { capabilities, serverInfo }.
+//
+// Every cell is one of CELLS. `inconclusive` means the log cannot tell (no
+// publish at all, so a silent server and a dead one look alike); it is never
+// read as `no`. `n/a` means the server lacks the prerequisite, such as a pull
+// server for a push rule.
+//
+// Node builtins only, and no `dist/` import: the rule list arrives as an
+// argument, so a test passes the real `SPEC_RULES` and the driver the built one.
+
+/** The cell vocabulary. */
+export const CELLS = [
+	"yes",
+	"no",
+	"n/a",
+	"inconclusive",
+	"unavailable",
+	"pending",
+];
+
+/**
+ * Bump when a classifier or a sequence changes, so a diff can tell. 5 is
+ * #6276's edit family; 6 (#6279) adds the identical re-send, the verdicts,
+ * the client row and the flag evidence on top of it, so a schema-5 night is
+ * never compared cell by cell with a schema-6 one. 7 (#6279 slice 2) adds the
+ * save, the burst and the save-order sends and their seven probes.
+ */
+export const MATRIX_SCHEMA = 7;
+
+/**
+ * The document texts the driver sends, in order: the first opens the
+ * document as version 1, and each later one is a full-text didChange with
+ * the next version. With clean text (#6255 r4):
+ *
+ *   v1 seed (has the error)   the first publish
+ *   v2 clean                  dirty to clean, read as `emptyOnClean`
+ *   v3 clean + edit           clean to clean, an unchanged result, read as
+ *                             `cleanToClean`
+ *   v4 seed + edit            clean to dirty
+ *
+ * A silent change reads `no` only once a later change is answered, so every
+ * unchanged-result change is followed by a changed one: v4's answer turns
+ * v3's silence into `no`. Without clean text the sequence is v1 seed and v2
+ * seed + edit, and a silence on v2 stays `inconclusive`.
+ *
+ * After the drain the driver sends the last text again, unchanged, as
+ * `resendVersion` (#6279, RESEND_IDENTICAL_ANSWERED): only the version
+ * moves. It follows the drain, so a late answer to the last change lands in
+ * that change's window, not in the re-send's.
+ *
+ * #6279 slice 2 adds three steps after the re-send (`sendPlan` lists them):
+ * a bare didSave (SAVE_CHANGES_ANSWER); with clean text, the `burst`, the
+ * seed as `older` and the clean text as `newer` in one tick
+ * (STALE_AFTER_BURST); and `saveOrderVersion`, the last text again as a
+ * ranged change from the clean text with a didSave in the same tick
+ * (SAVE_AFTER_CHANGE_ORDER). Without clean text no two contents can be told
+ * apart, so the last two are not sent; one more change back to the seed
+ * (`confirmVersion`) follows the save instead, so an answer after it can
+ * confirm a silent save.
+ *
+ * @param {{ seed: string, clean?: string, edit: string }} texts
+ */
+export function probeSequence({ seed, clean, edit }) {
+	if (clean === undefined)
+		return {
+			texts: [seed, `${seed}${edit}`],
+			resendVersion: 3,
+			confirmVersion: 4,
+		};
+	return {
+		texts: [seed, clean, `${clean}${edit}`, `${seed}${edit}`],
+		cleanVersion: 2,
+		cleanAgainVersion: 3,
+		resendVersion: 5,
+		burst: { older: 6, newer: 7 },
+		saveOrderVersion: 8,
+	};
+}
+
+/**
+ * The range a ranged change replaces when it replaces all of `text`: 0:0 to
+ * its last line and that line's length, the form the client sends an
+ * incremental server (#6218 measured fsautocomplete on it). Characters are
+ * UTF-16 code units, the default position encoding.
+ *
+ * @param {string} text
+ */
+export function wholeRange(text) {
+	const lines = text.split("\n");
+	return {
+		start: { line: 0, character: 0 },
+		end: { line: lines.length - 1, character: lines.at(-1).length },
+	};
+}
+
+/** Diagnostic starts kept per publish. */
+const MAX_RANGES = 20;
+
+/** Wire rows no probe reads, kept per server in the artifact. */
+const MAX_OTHER_WIRE_ROWS = 200;
+
+const DID_SAVE = "textDocument/didSave";
+const DOC_SENDS = new Set([
+	"textDocument/didOpen",
+	"textDocument/didChange",
+	DID_SAVE,
+]);
+const PUBLISH = "textDocument/publishDiagnostics";
+const PROGRESS = "$/progress";
+
+/**
+ * Replace an array longer than this with its length, so a server's command
+ * list does not bloat the artifact.
+ */
+const MAX_CAPABILITY_ARRAY = 50;
+
+function pruneCapabilities(value) {
+	if (Array.isArray(value)) {
+		return value.length > MAX_CAPABILITY_ARRAY
+			? { prunedCount: value.length }
+			: value.map(pruneCapabilities);
+	}
+	if (value && typeof value === "object") {
+		return Object.fromEntries(
+			Object.entries(value).map(([k, v]) => [k, pruneCapabilities(v)]),
+		);
+	}
+	return value;
+}
+
+/**
+ * `uri` with the workspace prefix replaced by `file:///workspace`, so an
+ * artifact and a committed fixture carry no host path.
+ *
+ * @param {string | undefined} uri
+ * @param {string} workspaceUri the workspace's `file://` URI, no trailing slash
+ */
+export function relativizeUri(uri, workspaceUri) {
+	if (typeof uri !== "string") return uri;
+	if (uri === workspaceUri) return "file:///workspace";
+	return uri.startsWith(`${workspaceUri}/`)
+		? `file:///workspace${uri.slice(workspaceUri.length)}`
+		: uri;
+}
+
+/**
+ * One wire row from one vscode-jsonrpc JSON trace record
+ * (`{ type: "send-request" | "receive-notification" | ..., message, timestamp }`).
+ *
+ * @param {{ type: string, message: Record<string, any>, timestamp: number }} record
+ * @param {{ t0: number, workspaceUri: string }} opts
+ */
+export function wireRow(record, { t0, workspaceUri }) {
+	const [direction, kind] = String(record.type).split("-");
+	const message = record.message ?? {};
+	const row = {
+		t: record.timestamp - t0,
+		dir: direction === "send" ? "send" : "recv",
+		kind,
+	};
+	if (typeof message.method === "string") row.method = message.method;
+	if (message.id !== undefined && message.id !== null) row.id = message.id;
+	const params = message.params ?? {};
+	const uri = params.textDocument?.uri ?? params.uri;
+	if (typeof uri === "string") row.uri = relativizeUri(uri, workspaceUri);
+	const version = params.textDocument?.version ?? params.version;
+	if (Number.isInteger(version)) row.version = version;
+	if (Array.isArray(params.diagnostics)) {
+		row.count = params.diagnostics.length;
+		row.ranges = params.diagnostics
+			.slice(0, MAX_RANGES)
+			.map((d) => [d?.range?.start?.line, d?.range?.start?.character]);
+	}
+	// Dynamic registration (`client/registerCapability`) is how pyright
+	// announces pull diagnostics, so the methods it names are kept.
+	const registrations = params.registrations ?? params.unregisterations;
+	if (Array.isArray(registrations))
+		row.registrations = registrations.map((r) => ({
+			id: r?.id,
+			method: r?.method,
+		}));
+	if (message.error && typeof message.error.code === "number")
+		row.errorCode = message.error.code;
+	// #6279 slice 2: a ranged change (SAVE_AFTER_CHANGE_ORDER sends one), and
+	// the kind of each work-done progress report (WORKDONE_PROGRESS_READY).
+	if (
+		message.method === "textDocument/didChange" &&
+		params.contentChanges?.[0]?.range !== undefined
+	)
+		row.ranged = true;
+	if (message.method === DID_SAVE)
+		row.saveText = typeof params.text === "string";
+	if (message.method === PROGRESS)
+		row.progress = {
+			token: String(params.token),
+			kind: params.value?.kind ?? null,
+		};
+	// #6247 slice 3, the edit family: what the client declared about edits at
+	// initialize, the shape of each edit a server sent with applyEdit, and the
+	// client's answer to it (a failure reason is counted, never kept: it names
+	// host paths).
+	if (direction === "send" && message.method === "initialize") {
+		const workspace = params.capabilities?.workspace;
+		row.declares = {
+			applyEdit: workspace?.applyEdit === true,
+			documentChanges: workspace?.workspaceEdit?.documentChanges === true,
+			workDoneProgress: params.capabilities?.window?.workDoneProgress === true,
+		};
+	}
+	if (message.method === "workspace/applyEdit")
+		row.edit = editShape(params.edit);
+	const result = message.result;
+	if (
+		direction === "send" &&
+		kind === "response" &&
+		result &&
+		typeof result === "object" &&
+		"applied" in result
+	) {
+		row.answer = {
+			applied: result.applied,
+			reason: typeof result.failureReason === "string",
+			...(Number.isInteger(result.failedChange)
+				? { failedChange: result.failedChange }
+				: {}),
+		};
+	}
+	if (
+		kind === "response" &&
+		result &&
+		typeof result === "object" &&
+		"capabilities" in result
+	) {
+		row.result = {
+			capabilities: pruneCapabilities(result.capabilities),
+			...(result.serverInfo ? { serverInfo: result.serverInfo } : {}),
+		};
+	}
+	return row;
+}
+
+/**
+ * Which of a WorkspaceEdit's two shapes an edit carries: `changes`,
+ * `documentChanges`, `both`, or `none` (no edit object, or neither field).
+ */
+function editShape(edit) {
+	const changes = edit?.changes !== undefined;
+	const documentChanges = edit?.documentChanges !== undefined;
+	if (changes && documentChanges)
+		return { shape: "both", ...documentChangeCounts(edit) };
+	if (documentChanges)
+		return { shape: "documentChanges", ...documentChangeCounts(edit) };
+	return { shape: changes ? "changes" : "none" };
+}
+
+/**
+ * #6247 RESOURCE_OPERATION_ORDER: how many entries a `documentChanges` list
+ * holds and how many of them are resource operations (they carry `kind`).
+ */
+function documentChangeCounts(edit) {
+	if (!Array.isArray(edit.documentChanges)) return {};
+	return {
+		entries: edit.documentChanges.length,
+		resourceOps: edit.documentChanges.filter(
+			(change) => typeof change?.kind === "string",
+		).length,
+	};
+}
+
+/** The `initialize` reply among the rows, or undefined. */
+function initializeReply(rows) {
+	const request = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	if (!request) return undefined;
+	return rows.find(
+		(r) => r.dir === "recv" && r.kind === "response" && r.id === request.id,
+	);
+}
+
+/**
+ * Whether the server announced pull diagnostics (3.17): a static
+ * `diagnosticProvider`, or a `textDocument/diagnostic` registration that was
+ * not unregistered.
+ */
+function isPullServer(capabilities, rows) {
+	if (capabilities?.diagnosticProvider) return true;
+	const live = new Set();
+	for (const row of rows) {
+		if (row.dir !== "recv" || !row.registrations) continue;
+		for (const { id, method } of row.registrations) {
+			if (method !== "textDocument/diagnostic") continue;
+			if (row.method === "client/registerCapability") live.add(id);
+			else if (row.method === "client/unregisterCapability") live.delete(id);
+		}
+	}
+	return live.size > 0;
+}
+
+/** The textDocumentSync kind a server declared: none | full | incremental. */
+export function syncKind(capabilities) {
+	const sync = capabilities?.textDocumentSync;
+	const change = typeof sync === "number" ? sync : sync?.change;
+	return ["none", "full", "incremental"][change] ?? "absent";
+}
+
+/**
+ * The save notices a server declared: none | save | save+text. A bare-number
+ * `textDocumentSync` declares none.
+ */
+export function saveKind(capabilities) {
+	const save = capabilities?.textDocumentSync?.save;
+	if (save === undefined || save === false) return "none";
+	return save?.includeText ? "save+text" : "save";
+}
+
+/**
+ * INITIALIZE_RAW: did the server answer `initialize` with capabilities, and
+ * what did it announce. `yes` with the raw record; `no` when the reply carried
+ * an error or no capabilities object (`InitializeResult.capabilities` is
+ * required; `{}` is a valid empty one); `inconclusive` when no reply is in
+ * the log.
+ */
+export function classifyInitializeRaw(rows) {
+	const reply = initializeReply(rows);
+	if (!reply)
+		return { cell: "inconclusive", raw: { reason: "no initialize reply" } };
+	const announced = reply.result?.capabilities;
+	if (!announced || typeof announced !== "object" || Array.isArray(announced)) {
+		return {
+			cell: "no",
+			raw: { reason: "reply without capabilities", errorCode: reply.errorCode },
+		};
+	}
+	const { capabilities, serverInfo } = reply.result;
+	return {
+		cell: "yes",
+		raw: {
+			serverInfo: serverInfo ?? null,
+			textDocumentSync: syncKind(capabilities),
+			save: saveKind(capabilities),
+			diagnosticProvider: capabilities?.diagnosticProvider ?? null,
+			positionEncoding: capabilities?.positionEncoding ?? null,
+		},
+		capabilities,
+	};
+}
+
+/**
+ * The document sends on `uri` and the publishes on `uri` that arrived after
+ * each one and before the next: one window per send. The last window runs
+ * to the didClose (the driver drains before it); a publish after the close
+ * answers no send, so none is kept. `index` is the row's position in the
+ * log, which is the order the client saw the messages in; `t` is the clock,
+ * whose milliseconds tie (tinymist's v2 answer shares its send's t6011), so
+ * no classifier orders by it.
+ *
+ * A didSave opens a window too (#6279 slice 2). The save itself carries no
+ * version, so its window takes the version of the send before it: the
+ * document it saved. A change and the save the client sends with it in one
+ * tick (the #6222 logs, the save-order step) leave the change's window empty
+ * and the answers in the save's, under the same version.
+ */
+export function sendWindows(rows, uri) {
+	const windows = [];
+	for (const [index, row] of rows.entries()) {
+		if (row.uri !== uri) continue;
+		if (row.dir === "send" && row.method === "textDocument/didClose") break;
+		if (row.dir === "send" && DOC_SENDS.has(row.method)) {
+			windows.push({
+				method: row.method,
+				version:
+					row.method === DID_SAVE ? windows.at(-1)?.version : row.version,
+				index,
+				t: row.t,
+				publishes: [],
+			});
+		} else if (row.dir === "recv" && row.method === PUBLISH && windows.length) {
+			windows.at(-1).publishes.push({
+				index,
+				t: row.t,
+				version: Number.isInteger(row.version) ? row.version : null,
+				count: row.count ?? 0,
+				ranges: row.ranges ?? [],
+			});
+		}
+	}
+	return windows;
+}
+
+/** A publish's diagnostic set, as far as a row keeps it: count and starts. */
+const setKey = (p) => `${p.count}:${JSON.stringify(p.ranges ?? [])}`;
+
+/**
+ * The publishes that answer the send which opened window `w`, out of every
+ * publish on the document (the #6255 r3 state table):
+ *
+ * - On a server that stamps any publish with a version, the publishes after
+ *   the send, in row order, that carry exactly the sent version. A publish
+ *   for an earlier version is a stale re-send, and one for a later version
+ *   answers that later change, never this one (the sequence spaces its sends
+ *   by the wait window, so no two changes are coalesced). A version-less
+ *   publish from such a server answers nothing: nothing ties it to a change.
+ * - On a server that stamps none, the publishes in the send's own window,
+ *   as nothing else ties a publish to a send.
+ */
+function answersTo(w, publishes) {
+	if (!publishes.some((p) => p.version !== null)) return w.publishes;
+	return publishes.filter((p) => p.index > w.index && p.version === w.version);
+}
+
+/**
+ * The step's own answers: `answersTo(w)` that arrived before the next change
+ * or open on the document. A didSave saves the same version, so it does not
+ * cut. A publish stamped with w's version after the next change is a lagging
+ * stamp, PUBLISH_VERSION's question: FSAC stamps its answer to v8 as v7
+ * (tool-smoke run 49952482867, #6279 slice 2 review r1 F1), and v1 after v2
+ * (the #6222 E log).
+ */
+function stepAnswers(w, windows, publishes) {
+	const next = windows.find((x) => x.index > w.index && x.method !== DID_SAVE);
+	return answersTo(w, publishes).filter(
+		(p) => next === undefined || p.index < next.index,
+	);
+}
+
+/** Push rules are `n/a` for a server that pulls and published nothing. */
+function pushPrerequisite(windows, rows, capabilities) {
+	const publishes = windows.reduce((n, w) => n + w.publishes.length, 0);
+	if (publishes > 0) return undefined;
+	if (isPullServer(capabilities, rows))
+		return { cell: "n/a", raw: { reason: "pull server, no publish" } };
+	return {
+		cell: "inconclusive",
+		raw: { reason: "no publish for the document", sends: windows.length },
+	};
+}
+
+/**
+ * PUBLISH_VERSION. The 3.18 text makes the field optional ("Optionally, the
+ * version number of the document the diagnostics are published for"), so a
+ * server that never sends it conforms (`shape: absent`, cell `yes`), and so
+ * does one that stamps some publishes and not others (`mixed`, #6279 F3). A
+ * sent version names the document the set was computed for, so one thing
+ * departs: a `lagging` send, whatever the shape.
+ *
+ * A send is `lagging` when the last publish in its window carries an older
+ * version and no publish stamped with the sent version arrives later in the
+ * capture (the #6222 FSAC `v1 []` after v2 bytes, never followed by a `v2`).
+ * Arrival order alone is not the verdict: a slow server whose v1 answer lands
+ * after the v2 send, and whose v2 answer lands later still, conforms. A send
+ * whose window is empty is FIRST_PUBLISH's or REPUBLISH_ON_CHANGE's question,
+ * not this rule's.
+ */
+export function classifyPublishVersion(rows, { uri, capabilities }) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	const publishes = windows.flatMap((w) => w.publishes);
+	const versioned = publishes.filter((p) => p.version !== null).length;
+	const answered = windows.filter((w) => w.publishes.length > 0);
+	const lagging = answered.filter((w) => {
+		const last = w.publishes.at(-1).version;
+		if (last === null || last >= w.version) return false;
+		return answersTo(w, publishes).length === 0;
+	});
+	const staleInWindow = windows.reduce(
+		(n, w) =>
+			n +
+			w.publishes.filter((p) => p.version !== null && p.version < w.version)
+				.length,
+		0,
+	);
+	const shape =
+		versioned === 0
+			? "absent"
+			: versioned < publishes.length
+				? "mixed"
+				: lagging.length > 0
+					? "lagging"
+					: "versioned";
+	return {
+		// #6279 F3: 3.18 makes `version` optional per publish, so `absent` and
+		// `mixed` hold the rule; only a stamp naming another version departs.
+		cell: lagging.length > 0 ? "no" : "yes",
+		raw: {
+			shape,
+			publishes: publishes.length,
+			versioned,
+			answeredSends: answered.length,
+			laggingSends: lagging.map((w) => ({
+				sent: w.version,
+				answeredAs: w.publishes.at(-1).version,
+			})),
+			staleInWindow,
+		},
+	};
+}
+
+/**
+ * REPUBLISH_ON_CHANGE, as the rule's `expected` text in
+ * `clients/lsp/spec-contract.ts` reads the specification: every change owes
+ * a publish, also one whose result equals the last publish. Per didChange
+ * the question is whether a publish answering it arrived (see `answersTo`).
+ * didOpen windows are FIRST_PUBLISH's question and are only reported.
+ *
+ * A change nothing answered is `no` only when a later change was answered,
+ * which shows the server was live and publishing (marksman: v2 silent, v3
+ * answered). Otherwise the silence may be the capture's edge or a server that
+ * answers through pull, so the change is listed under `unconfirmedSilent`. A
+ * change followed only by version-less publishes from a server that stamps
+ * versions is listed under `versionlessOnly`. Either reads `inconclusive`
+ * unless a confirmed silence reads `no`; only every change answered reads
+ * `yes`.
+ *
+ * The identical re-send (`resendVersion`) is RESEND_IDENTICAL_ANSWERED's
+ * question, so it is left out of the changes here.
+ *
+ * `emptyOnClean` reads the answers to the send whose version is
+ * `cleanVersion` (dirty to clean), and `cleanToClean` those to
+ * `cleanAgainVersion` (clean to clean, the #6175 case; `probeSequence` names
+ * both): `yes` an empty one, `nonempty` only non-empty ones, `silent` none
+ * with the silence confirmed by a later answered change, and `unconfirmed`
+ * none with nothing later answered (a departure is never read from it).
+ */
+export function classifyRepublishOnChange(
+	rows,
+	{ uri, capabilities, cleanVersion, cleanAgainVersion, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	// The re-send and every send after it (#6279 slice 2: the save, the burst
+	// and the save-order change) are other rules' questions.
+	const changes = windows.filter(
+		(w) =>
+			w.method === "textDocument/didChange" &&
+			(resendVersion === undefined || w.version < resendVersion),
+	);
+	if (changes.length === 0)
+		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
+	const publishes = windows.flatMap((w) => w.publishes);
+	const stamps = publishes.some((p) => p.version !== null);
+	// Uncut on purpose, unlike `stepAnswers`: on a stamped server a publish
+	// stamped v2 after the v3 send is a slow genuine v2 answer or a lagging
+	// stamp, and the version cannot tell which. Cutting would read a slow
+	// server's change as a confirmed silence (#6279 slice 2 review r2 Q1);
+	// STALE and DOCUMENT_ANALYZED cut because the next step's text tells
+	// the lagging set apart.
+	const answersOf = (w) => answersTo(w, publishes);
+	const unanswered = changes.filter((w) => answersOf(w).length === 0);
+	const versionless = unanswered.filter(
+		(w) => stamps && w.publishes.some((p) => p.version === null),
+	);
+	const silent = unanswered.filter((w) => !versionless.includes(w));
+	const confirmed = silent.filter((w) =>
+		changes.some(
+			(later) => later.index > w.index && answersOf(later).length > 0,
+		),
+	);
+	const answerKind = (version) => {
+		const w = windows.find(
+			(x) => version !== undefined && x.version === version,
+		);
+		if (!w) return null;
+		const answers = answersOf(w);
+		if (answers.some((p) => p.count === 0)) return "yes";
+		if (answers.length > 0) return "nonempty";
+		// #6279: a silence departs only once a later change is answered.
+		return confirmed.includes(w) ? "silent" : "unconfirmed";
+	};
+	// #6279 slice 2 (silentQuietWindowMs): how long after its send the last
+	// answer to a change arrived, the slowest change's.
+	const latencies = changes
+		.map((w) => answersOf(w).at(-1)?.t - w.t)
+		.filter(Number.isFinite);
+	return {
+		cell:
+			confirmed.length > 0
+				? "no"
+				: unanswered.length > 0
+					? "inconclusive"
+					: "yes",
+		raw: {
+			// A pull server that also publishes may push only part of its
+			// answer (rust-analyzer pushes cargo check, pulls the rest).
+			...(isPullServer(capabilities, rows) ? { alsoPulls: true } : {}),
+			changes: changes.length,
+			publishesPerSend: windows.map((w) => ({
+				method: w.method,
+				version: w.version,
+				publishes: w.publishes.length,
+				answers: answersOf(w).length,
+			})),
+			silentAfter: confirmed.map((w) => w.version),
+			unconfirmedSilent: silent
+				.filter((w) => !confirmed.includes(w))
+				.map((w) => w.version),
+			versionlessOnly: versionless.map((w) => w.version),
+			answerLatencyMs: latencies.length > 0 ? Math.max(...latencies) : null,
+			emptyOnClean: answerKind(cleanVersion),
+			cleanToClean: answerKind(cleanAgainVersion),
+		},
+	};
+}
+
+/**
+ * RESEND_IDENTICAL_ANSWERED (#6279): does a didChange that carries the bytes
+ * the server already holds, with only the version moved, get a publish? The
+ * `resendRecheck` trait decides whether the client re-sends a document and
+ * then waits for that answer, so a wrong `yes` is a false clean.
+ *
+ * The re-send is the change with version `resendVersion`; the change before
+ * it is the last real change, and the drain sits between the two.
+ *
+ * Answers are read as `answersTo` reads them. The cell is `yes` when the
+ * re-send has an answer and `no` when it has none, both only once the last
+ * change had an answer: that shows the server was live and publishing, and
+ * on a server that stamps no version it shows a publish in the re-send's
+ * window is not the last change's late answer. Otherwise it is
+ * `inconclusive`. A server that answers the re-send stamped with an older
+ * version reads `no`: the version it owes never came.
+ */
+export function classifyResendIdentical(
+	rows,
+	{ uri, capabilities, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	// The driver's first send is didOpen v1 and the re-send is v3 or later,
+	// so a re-send always has a change before it.
+	const at = windows.findIndex((w) => w.version === resendVersion);
+	if (at < 0)
+		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
+	const publishes = windows.flatMap((w) => w.publishes);
+	// #6279 slice 2: the bare didSave after the re-send saves the same
+	// version, and a publish after it may be the save's own (a rescan).
+	const save = windows.slice(at + 1).find((w) => w.method === DID_SAVE);
+	const answers = answersTo(windows[at], publishes).filter(
+		(p) => save === undefined || p.index < save.index,
+	);
+	const lastAnswered = answersTo(windows[at - 1], publishes).length > 0;
+	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
+	if (!lastAnswered) return { cell: "inconclusive", raw };
+	return { cell: answers.length > 0 ? "yes" : "no", raw };
+}
+
+/** The last answer to the change or open whose version is `version`. */
+function settledAnswer(windows, publishes, version) {
+	if (version === undefined) return undefined;
+	const w = windows.find((x) => x.method !== DID_SAVE && x.version === version);
+	return w ? answersTo(w, publishes).at(-1) : undefined;
+}
+
+/**
+ * The last text of `probeSequence` is the seed plus a comment, so its answer
+ * is the seed's findings again; it is the text just before the re-send.
+ */
+const seedAgainVersion = (resendVersion) =>
+	resendVersion === undefined ? undefined : resendVersion - 1;
+
+/**
+ * FIRST_PUBLISH (#6279 slice 2), pi-lens policy: the first publish after
+ * didOpen is the answer for the opened content. Read off the answers to
+ * didOpen v1 (`answersTo`) and the settled answer to the last text, the seed
+ * plus a comment (`seedAgain`), whose count is the seed's.
+ *
+ * Only the answers before the next change count: a publish stamped v1 after
+ * a change is a lagging stamp, PUBLISH_VERSION's question (the #6222 E log).
+ *
+ * `no`: a later answer to v1 carries another set (the first was partial or
+ * provisional), or the first is empty and the seed-again answer is not (an
+ * indexing server's empty first publish, #3310). `yes`: neither, with a
+ * non-empty first or an empty seed-again answer to compare against.
+ * `inconclusive`: no answer to v1, or an empty first with nothing to judge it
+ * by. A non-empty first is never compared with the seed-again count: the
+ * comment the edit adds is itself a finding on some servers (docker's
+ * `[7,0]` in tool-smoke run 49848293687).
+ */
+export function classifyFirstPublish(
+	rows,
+	{ uri, capabilities, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	const open = windows.find((w) => w.method === "textDocument/didOpen");
+	const publishes = windows.flatMap((w) => w.publishes);
+	// A save saves v1 itself (the #6222 logs send one with didOpen).
+	const answers = open ? stepAnswers(open, windows, publishes) : [];
+	if (answers.length === 0)
+		return { cell: "inconclusive", raw: { reason: "no answer to didOpen" } };
+	const first = answers[0];
+	const again = settledAnswer(
+		windows,
+		publishes,
+		seedAgainVersion(resendVersion),
+	);
+	const raw = {
+		answers: answers.length,
+		first: first.count,
+		settled: answers.at(-1).count,
+		seedAgain: again?.count ?? null,
+	};
+	const firstIsAnswer = answers.some((p) => setKey(p) !== setKey(first))
+		? false
+		: first.count > 0
+			? true
+			: again
+				? again.count === 0
+				: null;
+	return {
+		cell:
+			firstIsAnswer === null ? "inconclusive" : firstIsAnswer ? "yes" : "no",
+		raw: { ...raw, firstIsAnswer },
+	};
+}
+
+/**
+ * The order of a documentSymbol reply against the first publish after the
+ * send `w`, when the driver asked for symbols right after it (the
+ * `diagnosticsFence` measurement, #3484): `reply-first`, `publish-first`, or
+ * null when either is missing.
+ */
+function replyOrder(rows, w, uri) {
+	const request = rows.findIndex(
+		(r, i) =>
+			i > w.index &&
+			r.dir === "send" &&
+			r.kind === "request" &&
+			r.method === "textDocument/documentSymbol" &&
+			r.uri === uri,
+	);
+	if (request < 0) return null;
+	const reply = rows.findIndex(
+		(r, i) =>
+			i > request &&
+			r.dir === "recv" &&
+			r.kind === "response" &&
+			r.id === rows[request].id,
+	);
+	const publish = w.publishes[0]?.index;
+	if (reply < 0 || publish === undefined) return null;
+	return reply < publish ? "reply-first" : "publish-first";
+}
+
+/**
+ * What the reply-first fence would do with the window (#6279 slice 2): it
+ * drops every version-less publish before the documentSymbol reply. `no`
+ * when a fresh publish (not stale) came before the reply, the answer the
+ * fence would drop (docker-langserver's shape), or a stale one came after
+ * it, the older analysis the released fence lets through (prisma and
+ * tinymist, review r1; client.ts names it the FenceAsyncServer case);
+ * `yes` when only stale ones came before and a fresh one after; null
+ * without a reply.
+ */
+function fenceHolds(rows, w, uri, isStale) {
+	const request = rows.findIndex(
+		(r, i) =>
+			i > w.index &&
+			r.dir === "send" &&
+			r.kind === "request" &&
+			r.method === "textDocument/documentSymbol" &&
+			r.uri === uri,
+	);
+	if (request < 0) return null;
+	const reply = rows.findIndex(
+		(r, i) =>
+			i > request &&
+			r.dir === "recv" &&
+			r.kind === "response" &&
+			r.id === rows[request].id,
+	);
+	if (reply < 0) return null;
+	const before = w.publishes.filter((p) => p.index < reply);
+	const after = w.publishes.filter((p) => p.index > reply);
+	if (before.some((p) => !isStale(p)) || after.some(isStale)) return false;
+	return after.length > 0 ? true : null;
+}
+
+/**
+ * STALE_AFTER_BURST (#6279 slice 2): after the seed (`burst.older`) and the
+ * clean text (`burst.newer`) are sent in one tick, no publish the client
+ * reads as the newer version carries the seed's findings. The publishes read
+ * as the newer version are its answers (`stepAnswers`, cut at the
+ * save-order change): stamped with it, or, from a server that stamps none,
+ * every publish in its window, which the client cannot tell from the newer
+ * answer.
+ *
+ * The references are where each text left the document: the last publish in
+ * the window of v1 and of the seed-again change (the seed's findings), and in
+ * the window of `cleanVersion` (the clean text's), version-less or not. lua
+ * stamps the clean change with a seed finding and clears it with a
+ * version-less empty publish a millisecond later, so its stamped answer is
+ * no reference. A seed start is a diagnostic start in a seed reference and
+ * not in the clean one. An answer is stale when it is not empty and every
+ * start it carries is a seed start: part or all of the older content's
+ * findings, read as the newer version's. `no`: a stale answer. `yes`:
+ * answered, and none is stale. `inconclusive`: no burst (no clean text), no
+ * answer, no seed start to tell the texts apart by, or a stale answer the
+ * clean change sent alone also got stamped with its version (`cleanAlone`,
+ * the control: lua answers the clean text that way at v2 too).
+ *
+ * A server that stamps no version cannot stamp the older content as the
+ * newer version, and its answer to the older change lands in the newer
+ * window in order (docker, toml, zig, fish, prisma and tinymist in tool-smoke
+ * run 49940379817). Its cell reads the settled publish alone: `no` only when
+ * the window ends on the older findings.
+ *
+ * `fence` holds what `diagnosticsFence` reads on such a server: every stale
+ * publish in the window, the ones the fence drops, and the order of the
+ * documentSymbol reply the driver asked for after the newer send.
+ */
+export function classifyStaleAfterBurst(
+	rows,
+	{ uri, capabilities, burst, cleanVersion, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	if (!burst)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no burst sent: the fixture has no clean text" },
+		};
+	const newer = windows.find(
+		(w) => w.method === "textDocument/didChange" && w.version === burst.newer,
+	);
+	if (!newer)
+		return { cell: "inconclusive", raw: { reason: "no burst in the log" } };
+	const publishes = windows.flatMap((w) => w.publishes);
+	const left = (version) =>
+		windows
+			.find((w) => w.method !== DID_SAVE && w.version === version)
+			?.publishes.at(-1);
+	const starts = (p) => (p?.ranges ?? []).map((r) => JSON.stringify(r));
+	const clean = left(cleanVersion);
+	const cleanStarts = new Set(starts(clean));
+	const seedStarts = new Set(
+		[left(1), left(seedAgainVersion(resendVersion))]
+			.flatMap(starts)
+			.filter((s) => !cleanStarts.has(s)),
+	);
+	const stamped = publishes.some((p) => p.version !== null);
+	const answers = stepAnswers(newer, windows, publishes);
+	const isStale = (p) =>
+		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
+	const inWindow = answers.filter(isStale).length;
+	// The control (review r1 F2): the clean change sent alone. A stale-shaped
+	// answer stamped with its own version there too (lua's [4,0] at v2 and
+	// at v7) is how the server answers that text, not the burst's doing.
+	const cleanSent = windows.find(
+		(w) => w.method !== DID_SAVE && w.version === cleanVersion,
+	);
+	const cleanAlone =
+		stamped && cleanSent
+			? stepAnswers(cleanSent, windows, publishes).filter(isStale).length
+			: 0;
+	const stale = stamped
+		? inWindow
+		: answers.length > 0 && isStale(answers.at(-1))
+			? 1
+			: 0;
+	const raw = {
+		stamped,
+		answers: answers.length,
+		stale,
+		clean: clean?.count ?? null,
+		cleanAlone,
+		fence: {
+			stale: inWindow,
+			replyOrder: replyOrder(rows, newer, uri),
+			// Review r1 F4: with no clean answer or no seed start, nothing
+			// tells a stale publish from a fresh one.
+			holds:
+				stamped || !clean || seedStarts.size === 0
+					? null
+					: fenceHolds(rows, newer, uri, isStale),
+		},
+	};
+	if (!clean || seedStarts.size === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no seed start that the clean text lacks" },
+		};
+	if (stale > 0 && cleanAlone > 0)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "the clean change sent alone got the same stale-shaped answer",
+			},
+		};
+	if (stale > 0) return { cell: "no", raw };
+	return { cell: answers.length > 0 ? "yes" : "inconclusive", raw };
+}
+
+/**
+ * SAVE_CHANGES_ANSWER (#6279 slice 2), pi-lens policy: the answer for synced
+ * content does not wait for didSave, and a save adds no new content. Read at
+ * the first didSave, which the driver sends bare after the re-send: was the
+ * seed-again change answered before it (`changeAnswered`), and how many
+ * publishes the save's own window holds (`savePublishes`).
+ *
+ * `no`: the change went unanswered and the save was answered (the answer
+ * waited for the save, fallow's shape), or the change was answered and the
+ * save published again (opengrep's rescan). `yes`: the change answered, the
+ * save window silent, and a later window answered, which shows the server
+ * was live after the save. `inconclusive` otherwise. A late answer to the
+ * re-send lands in the save's window too; the re-send gets a full wait first.
+ *
+ * A pull server answers a change through the pull, which the probe never
+ * sends (rust-analyzer pushes only its cargo check, on save), so a silent
+ * change there is not measured: `changeAnswered` is null.
+ */
+export function classifySaveChangesAnswer(
+	rows,
+	{ uri, capabilities, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	const at = windows.findIndex((w) => w.method === DID_SAVE);
+	if (at < 0)
+		return { cell: "inconclusive", raw: { reason: "no didSave sent" } };
+	const publishes = windows.flatMap((w) => w.publishes);
+	const answered =
+		settledAnswer(windows, publishes, seedAgainVersion(resendVersion)) !==
+		undefined;
+	const changeAnswered =
+		answered || !isPullServer(capabilities, rows) ? answered : null;
+	const savePublishes = windows[at].publishes.length;
+	const confirmed = windows.slice(at + 1).some((w) => w.publishes.length > 0);
+	const raw = {
+		changeAnswered,
+		savePublishes,
+		confirmed,
+		saveText: rows[windows[at].index].saveText ?? null,
+	};
+	if (changeAnswered === null) return { cell: "inconclusive", raw };
+	if (savePublishes > 0) return { cell: "no", raw };
+	return { cell: changeAnswered && confirmed ? "yes" : "inconclusive", raw };
+}
+
+/**
+ * SAVE_AFTER_CHANGE_ORDER (#6279 slice 2): a server handles a didSave after
+ * every didChange sent ahead of it. The driver sends the last text as a
+ * ranged change from the clean text (`wholeRange`) and a didSave in the same
+ * tick (`saveOrderVersion`), only to an incremental server: a server that
+ * handles the save first applies the range to the saved text a second time
+ * (#6218, fsautocomplete 0.87.0), so its answer is not the one the same text
+ * got as the seed-again change.
+ *
+ * The answers are the publishes stamped with the change's version or, from a
+ * server that stamps none, the save's window. `yes`: the settled answer
+ * carries the seed-again set. `no`: other starts. `n/a`: a server without
+ * incremental sync, which takes no ranged change. `inconclusive`: no clean
+ * text, no answer, no seed-again answer to compare with, or the same starts
+ * counted another number of times (`sameStarts`, a duplicate report).
+ */
+export function classifySaveAfterChangeOrder(
+	rows,
+	{ uri, capabilities, saveOrderVersion, resendVersion },
+) {
+	const windows = sendWindows(rows, uri);
+	const missing = pushPrerequisite(windows, rows, capabilities);
+	if (missing) return missing;
+	if (saveOrderVersion === undefined)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no save-order change: the fixture has no clean text" },
+		};
+	const at = windows.findIndex(
+		(w) =>
+			w.method === "textDocument/didChange" && w.version === saveOrderVersion,
+	);
+	const sync = syncKind(capabilities);
+	if (at < 0)
+		return sync === "incremental"
+			? {
+					cell: "inconclusive",
+					raw: { reason: "no save-order change in the log" },
+				}
+			: {
+					cell: "n/a",
+					raw: { reason: `${sync} sync takes no ranged change` },
+				};
+	const save = windows[at + 1];
+	if (save?.method !== DID_SAVE)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no didSave after the save-order change" },
+		};
+	const publishes = windows.flatMap((w) => w.publishes);
+	const answers = publishes.some((p) => p.version !== null)
+		? publishes.filter(
+				(p) => p.index > windows[at].index && p.version === saveOrderVersion,
+			)
+		: save.publishes;
+	// The seed-again change's answer, or, from a server silent on changes
+	// (rust-analyzer pushes on save), the bare save's: the same text.
+	const expected =
+		settledAnswer(windows, publishes, seedAgainVersion(resendVersion)) ??
+		windows.find((w) => w.method === DID_SAVE)?.publishes.at(-1);
+	const settled = answers.at(-1);
+	const raw = {
+		answers: answers.length,
+		expected: expected?.count ?? null,
+		settled: settled?.count ?? null,
+	};
+	if (!expected || !settled) return { cell: "inconclusive", raw };
+	const sameSet = setKey(settled) === setKey(expected);
+	if (sameSet) return { cell: "yes", raw: { ...raw, sameSet } };
+	// Review r1 F3: the same starts, only counted another number of times
+	// (expert's [3,4] then [3,4],[3,4]), is a duplicate report. A save
+	// handled before the change applies the range to the wrong text, which
+	// gives other starts.
+	const distinct = (p) =>
+		JSON.stringify([...new Set(p.ranges.map(String))].sort());
+	const sameStarts = distinct(settled) === distinct(expected);
+	// r3 V1: a duplicate judges no set, so `sameSet` carries nothing for the
+	// didSaveOvertakesChange subject to read.
+	return {
+		cell: sameStarts ? "inconclusive" : "no",
+		raw: { ...raw, sameSet: sameStarts ? null : sameSet, sameStarts },
+	};
+}
+
+/**
+ * RULES_REFRESHED (#6279 slice 2), pi-lens policy for opengrep's
+ * `semgrep/rulesRefreshed`: an empty publish before the notice is not an
+ * answer. `notice` counts the document's publishes before it (`emptyBefore`,
+ * `findingsBefore`) and after it (`after`).
+ *
+ * `no`: a publish with findings came before the notice, so the server scanned
+ * with rules before it said they loaded and an empty set then may be an
+ * answer too. `yes`: none did, and either nothing came before the notice or a
+ * publish followed it. `n/a`: no notice. `inconclusive`: only empty
+ * publishes before it and none after, or no publish at all.
+ */
+export function classifyRulesRefreshed(rows, { uri }) {
+	const at = rows.findIndex(
+		(r) => r.dir === "recv" && r.method === "semgrep/rulesRefreshed",
+	);
+	if (at < 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "the server sent no semgrep/rulesRefreshed" },
+		};
+	const publishes = sendWindows(rows, uri).flatMap((w) => w.publishes);
+	const before = publishes.filter((p) => p.index < at);
+	const notice = {
+		emptyBefore: before.filter((p) => p.count === 0).length,
+		findingsBefore: before.filter((p) => p.count > 0).length,
+		after: publishes.length - before.length,
+	};
+	if (notice.findingsBefore > 0) return { cell: "no", raw: { notice } };
+	const unsettled =
+		publishes.length === 0 || (notice.emptyBefore > 0 && notice.after === 0);
+	return { cell: unsettled ? "inconclusive" : "yes", raw: { notice } };
+}
+
+/**
+ * DOCUMENT_ANALYZED (#6279 slice 2), pi-lens policy for fsautocomplete's
+ * `fsharp/documentAnalyzed` ({ textDocument: { uri, version } }): the
+ * notice says the server finished with that version, so an empty publish for
+ * it before the notice is not an answer. Per notice, the answers to its
+ * version (`stepAnswers`, cut at the next change) before and after it.
+ *
+ * `no`: a publish stamped with a noticed version arrived after the notice
+ * with a set other than the last one before it (`lateAfterNotice`): the
+ * notice did not mean finished. `yes`: notices, and none of that. `held`
+ * counts the versions whose empty publish before the notice was followed by
+ * findings, the case the hold exists for. `n/a`: no notice.
+ * `inconclusive`: no notice with an integer version and a publish stamped
+ * with it (`judged`, review r1 F6).
+ */
+export function classifyDocumentAnalyzed(rows, { uri }) {
+	const notices = [...rows.entries()].filter(
+		([, r]) =>
+			r.dir === "recv" &&
+			r.method === "fsharp/documentAnalyzed" &&
+			r.uri === uri,
+	);
+	if (notices.length === 0)
+		return {
+			cell: "n/a",
+			raw: { reason: "the server sent no fsharp/documentAnalyzed" },
+		};
+	const windows = sendWindows(rows, uri);
+	const publishes = windows.flatMap((w) => w.publishes);
+	const lateAfterNotice = [];
+	let held = 0;
+	let judged = 0;
+	for (const [index, notice] of notices) {
+		// The noticed version's own answers, cut at the next change (F1).
+		const sent = windows.find(
+			(w) => w.method !== DID_SAVE && w.version === notice.version,
+		);
+		const stamped = (sent ? stepAnswers(sent, windows, publishes) : []).filter(
+			(p) => p.version === notice.version,
+		);
+		// Review r1 F6: a notice judges something only with an integer
+		// version and a publish stamped with it.
+		if (Number.isInteger(notice.version) && stamped.length > 0) judged += 1;
+		const before = stamped.filter((p) => p.index < index);
+		const last = before.at(-1);
+		if (before.some((p) => p.count === 0) && last && last.count > 0) held += 1;
+		const late = stamped.some(
+			(p) => p.index > index && (!last || setKey(p) !== setKey(last)),
+		);
+		if (late) lateAfterNotice.push(notice.version);
+	}
+	return {
+		cell:
+			lateAfterNotice.length > 0 ? "no" : judged > 0 ? "yes" : "inconclusive",
+		raw: {
+			analyzed: {
+				notices: notices.length,
+				judged,
+				held,
+				lateAfterNotice,
+			},
+		},
+	};
+}
+
+/**
+ * WORKDONE_PROGRESS_READY (#6279 slice 2), pi-lens policy: analysis reported
+ * through work-done progress is finished when its `end` arrives. Per send on
+ * the document, the `$/progress` tokens begun after it and before the next
+ * send, against the publishes in its window.
+ *
+ * `no`: a publish arrived after every token begun since the send had ended,
+ * with a set other than the last publish before (`late`): the end did not
+ * mean finished. `yes`: a cycle bracketed at least one send, every token
+ * it began ended, and nothing was late. `n/a`: the client did not advertise `window.workDoneProgress` (it
+ * does only for a server whose strategy sets `workDoneProgress`), or the
+ * server sent no progress. `early` counts the windows whose first publish
+ * came before the first begin and was followed by another set, the case
+ * `progressBeginGraceMs` holds an empty answer for; `beginDelayMs` is the
+ * longest wait from a send to its first begin.
+ */
+export function classifyWorkDoneProgress(rows, { uri }) {
+	const init = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	if (init?.declares?.workDoneProgress !== true)
+		return {
+			cell: "n/a",
+			raw: { reason: "the client did not advertise window.workDoneProgress" },
+		};
+	if (!rows.some((r) => r.dir === "recv" && r.progress))
+		return { cell: "n/a", raw: { reason: "the server sent no $/progress" } };
+	const windows = sendWindows(rows, uri);
+	const close = rows.findIndex(
+		(r) =>
+			r.dir === "send" && r.uri === uri && r.method === "textDocument/didClose",
+	);
+	const late = [];
+	let early = 0;
+	let beginDelayMs = null;
+	// Review r1 F6, r2 V2: a cycle counts only once each begin in it has the
+	// `end` that follows it for the same token. rust-analyzer reuses its
+	// flycheck token every cycle, so an end from an earlier cycle answers
+	// nothing; a begin never ended, or ended under another kind, is no cycle.
+	const endedBegins = new Set();
+	const open = new Map();
+	for (const [i, r] of rows.entries()) {
+		if (r.dir !== "recv" || !r.progress) continue;
+		const { token, kind } = r.progress;
+		if (kind === "begin") open.set(token, i);
+		else if (kind === "end" && open.has(token))
+			endedBegins.add(open.get(token));
+	}
+	const beginsPerWindow = [];
+	for (const [k, w] of windows.entries()) {
+		const bound = windows[k + 1]?.index ?? (close < 0 ? rows.length : close);
+		const begun = new Set();
+		const begins = [];
+		beginsPerWindow.push(begins);
+		const active = new Set();
+		let ended = false;
+		let previous;
+		let beforeBegin;
+		for (let i = w.index + 1; i < bound; i += 1) {
+			const r = rows[i];
+			if (r.dir === "recv" && r.progress) {
+				const { token, kind } = r.progress;
+				if (kind === "begin") {
+					if (begun.size === 0)
+						beginDelayMs = Math.max(beginDelayMs ?? 0, r.t - w.t);
+					begun.add(token);
+					begins.push(i);
+					active.add(token);
+				} else if (kind === "end" && active.delete(token) && active.size === 0)
+					ended = true;
+				continue;
+			}
+			const p = w.publishes.find((x) => x.index === i);
+			if (!p) continue;
+			if (begun.size === 0) beforeBegin ??= p;
+			else if (beforeBegin && setKey(p) !== setKey(beforeBegin)) {
+				early += 1;
+				beforeBegin = undefined;
+			}
+			if (
+				ended &&
+				active.size === 0 &&
+				(!previous || setKey(p) !== setKey(previous))
+			)
+				late.push(w.version ?? w.method);
+			previous = p;
+		}
+	}
+	const cycles = beginsPerWindow.filter(
+		(begins) =>
+			begins.length > 0 && begins.every((index) => endedBegins.has(index)),
+	).length;
+	const raw = { cycles, late, early, beginDelayMs };
+	if (late.length > 0) return { cell: "no", raw };
+	return { cell: cycles > 0 ? "yes" : "inconclusive", raw };
+}
+
+/**
+ * #6247 slice 3: the edit commands the driver knows how to run, one per
+ * server, with the document it opens for the command and the arguments it
+ * passes. A command's arguments are the server's own (`ExecuteCommandParams`
+ * leaves them opaque), so each entry is measured, not derived:
+ * typescript-language-server 5.3.0 answers `_typescript.organizeImports` on
+ * a file path with a `workspace/applyEdit` that drops the unused import. A
+ * server that advertises none of these reads `n/a` on the edit rules.
+ */
+export const EDIT_COMMAND_PROBES = [
+	{
+		command: "_typescript.organizeImports",
+		file: "edit-probe.ts",
+		languageId: "typescript",
+		text: 'import { unused } from "./edit-probe-a";\nimport { used } from "./edit-probe-b";\nexport const value = used;\n',
+		args: (filePath) => [filePath],
+	},
+];
+
+/** The first edit command probe whose command the server advertised. */
+export function editCommandProbe(advertised) {
+	return EDIT_COMMAND_PROBES.find((p) => advertised.includes(p.command));
+}
+
+/**
+ * #6276 r1 C5: the cell when the server sent no `workspace/applyEdit`. An
+ * edit command that timed out, was rejected or did not execute measured
+ * nothing, so it reads inconclusive with its outcome; an executed command
+ * that sent no edit, or no command run at all, reads n/a with the reason.
+ */
+function noApplyEdit(editProbe) {
+	if (editProbe && editProbe.outcome !== "executed")
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+			},
+		};
+	return {
+		cell: "n/a",
+		raw: {
+			reason: editProbe
+				? `edit command ${editProbe.command} sent no workspace/applyEdit`
+				: "no edit command probe ran",
+		},
+	};
+}
+
+/** The client's answer to one `workspace/applyEdit` request, if logged. */
+function answerTo(rows, request) {
+	return rows.find(
+		(r) =>
+			r.dir === "send" &&
+			r.kind === "response" &&
+			r.id === request.id &&
+			r.answer !== undefined,
+	)?.answer;
+}
+
+/** Every `workspace/applyEdit` request the server sent. */
+function applyEditRequests(rows) {
+	return rows.filter(
+		(r) =>
+			r.dir === "recv" &&
+			r.kind === "request" &&
+			r.method === "workspace/applyEdit",
+	);
+}
+
+/**
+ * WORKSPACE_EDIT_SHAPE, the server's half: every edit the server sent with
+ * `workspace/applyEdit` carries `changes` or `documentChanges`, not both
+ * ("The edit should either provide changes or documentChanges"). `no` names
+ * the count of edits that carried both; `n/a` means the server sent no edit,
+ * or only edits with neither container, which say nothing about the rule
+ * (#6276 r1 C7). The client's half (it applies
+ * `documentChanges` and ignores `changes`) is tested against the real
+ * handler in `tests/clients/lsp/integration.test.ts`.
+ */
+export function classifyWorkspaceEditShape(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const shapes = {};
+	for (const r of requests) {
+		const shape = r.edit?.shape ?? "none";
+		shapes[shape] = (shapes[shape] ?? 0) + 1;
+	}
+	if (shapes.both) return { cell: "no", raw: { shapes } };
+	return {
+		cell: shapes.none === requests.length ? "n/a" : "yes",
+		raw: { shapes },
+	};
+}
+
+/**
+ * APPLY_EDIT_ANSWER, read off one server's wire: the client declared
+ * `workspace.applyEdit` at initialize, and every `workspace/applyEdit` the
+ * server sent got an answer whose `applied` is a boolean, with a
+ * `failureReason` when it is false. `inconclusive` when a request has no
+ * answer in the log; `n/a` when the server sent none.
+ */
+export function classifyApplyEditAnswer(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const init = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	if (init?.declares?.applyEdit !== true)
+		return {
+			cell: "no",
+			raw: { reason: "the client did not declare workspace.applyEdit" },
+		};
+	const answers = requests.map((req) => answerTo(rows, req));
+	const malformed = answers.filter(
+		(a) =>
+			a !== undefined &&
+			(typeof a.applied !== "boolean" || (!a.applied && !a.reason)),
+	).length;
+	const unanswered = answers.filter((a) => a === undefined).length;
+	const applied = answers.filter((a) => a?.applied === true).length;
+	const raw = { requests: requests.length, applied, unanswered, malformed };
+	if (malformed > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * RESOURCE_OPERATION_ORDER, the client's act read off one server's wire:
+ * every `workspace/applyEdit` whose `documentChanges` carry a create, rename
+ * or delete got an answer, and a refusal that names a change names one the
+ * edit holds. Under the declared `abort`, that index is where the ordered
+ * apply stopped. The order itself is on disk, not on the wire: the
+ * real-handler tests in `tests/clients/lsp/integration.test.ts` pin it.
+ * `n/a` when no edit carried a resource operation (no server the nightly
+ * drives sends one today), `inconclusive` when an answer is missing, `no`
+ * when a `failedChange` falls outside its edit.
+ */
+export function classifyResourceOperationOrder(rows, ctx = {}) {
+	const requests = applyEditRequests(rows);
+	if (requests.length === 0) return noApplyEdit(ctx.editProbe);
+	const ordered = requests.filter((r) => (r.edit?.resourceOps ?? 0) > 0);
+	if (ordered.length === 0)
+		return {
+			cell: "n/a",
+			raw: {
+				reason: "no workspace/applyEdit carried a resource operation",
+			},
+		};
+	let applied = 0;
+	let unanswered = 0;
+	let misplaced = 0;
+	for (const request of ordered) {
+		const answer = answerTo(rows, request);
+		if (answer === undefined) unanswered += 1;
+		else if (answer.applied === true) applied += 1;
+		else if (
+			answer.failedChange !== undefined &&
+			!(answer.failedChange >= 0 && answer.failedChange < request.edit.entries)
+		)
+			misplaced += 1;
+	}
+	const raw = { requests: ordered.length, applied, unanswered, misplaced };
+	if (misplaced > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * The rows the artifact keeps for one server: every row a probe reads (the
+ * `initialize` pair, capability registrations, every row on the probed
+ * document, and the applyEdit requests and their answers), so the committed
+ * log re-classifies to the same cells, plus the first MAX_OTHER_WIRE_ROWS of
+ * the rest (rust-analyzer sends about 160 `$/progress` notifications before
+ * its first publish).
+ */
+export function artifactRows(rows, uri) {
+	const init = rows.find(
+		(r) =>
+			r.dir === "send" && r.kind === "request" && r.method === "initialize",
+	);
+	// #6279 slice 2: the replies to the requests on the document (the
+	// documentSymbol the burst asks for), every progress report and the
+	// rules notice, which carry no document URI.
+	const asked = new Set(
+		rows
+			.filter((r) => r.dir === "send" && r.kind === "request" && r.uri === uri)
+			.map((r) => r.id),
+	);
+	const read = (r) =>
+		r.uri === uri ||
+		r.registrations !== undefined ||
+		r.edit !== undefined ||
+		r.answer !== undefined ||
+		r.progress !== undefined ||
+		r.method === "semgrep/rulesRefreshed" ||
+		r === init ||
+		(r.dir === "recv" &&
+			r.kind === "response" &&
+			(r.id === init?.id || asked.has(r.id)));
+	const kept = [];
+	let others = 0;
+	let omitted = 0;
+	for (const row of rows) {
+		if (read(row)) kept.push(row);
+		else if (others < MAX_OTHER_WIRE_ROWS) {
+			others += 1;
+			kept.push(row);
+		} else omitted += 1;
+	}
+	return { rows: kept, omitted };
+}
+
+/**
+ * The implemented probes, keyed as `SpecRule.probe`. A probe here that no
+ * rule names, or a rule naming a probe not here, fails
+ * `tests/scripts/lsp-conformance.test.ts`.
+ */
+export const PROBES = {
+	"initialize-raw": (rows) => classifyInitializeRaw(rows),
+	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
+	"republish-on-change": (rows, ctx) => classifyRepublishOnChange(rows, ctx),
+	"resend-identical": (rows, ctx) => classifyResendIdentical(rows, ctx),
+	"workspace-edit-shape": (rows, ctx) => classifyWorkspaceEditShape(rows, ctx),
+	"apply-edit-answer": (rows, ctx) => classifyApplyEditAnswer(rows, ctx),
+	"first-publish": (rows, ctx) => classifyFirstPublish(rows, ctx),
+	"stale-after-burst": (rows, ctx) => classifyStaleAfterBurst(rows, ctx),
+	"save-changes-answer": (rows, ctx) => classifySaveChangesAnswer(rows, ctx),
+	"save-after-change-order": (rows, ctx) =>
+		classifySaveAfterChangeOrder(rows, ctx),
+	"rules-refreshed": (rows, ctx) => classifyRulesRefreshed(rows, ctx),
+	"document-analyzed": (rows, ctx) => classifyDocumentAnalyzed(rows, ctx),
+	"workdone-progress": (rows, ctx) => classifyWorkDoneProgress(rows, ctx),
+	"resource-operation-order": (rows, ctx) =>
+		classifyResourceOperationOrder(rows, ctx),
+};
+
+/** A server that takes didChange: a full or incremental sync kind. */
+const TAKES_CHANGES = {
+	path: "textDocumentSync.change",
+	read: (capabilities) => syncKind(capabilities),
+	promises: (kind) => kind === "full" || kind === "incremental",
+};
+
+/**
+ * #6279: per probed rule, the capability in the `initialize` reply that
+ * promises the behaviour (`path`, read by `read`, a promise when `promises`
+ * holds), and the fields of the probe's raw record that state what the server
+ * did. A rule with no `path` binds every server that reaches the probe: a
+ * `spec` rule through the 3.18 text, a `policy` rule through pi-lens's
+ * assumption. A probed rule missing here reads `unjudged`.
+ *
+ * `measures` says what the rule's probe reads off the wire (#6279 slice 2);
+ * the matrix carries it beside each rule, so a reader of a verdict sees what
+ * stood behind it.
+ */
+export const DECLARED = {
+	INITIALIZE_RAW: {
+		measures: "the initialize reply's capabilities and serverInfo",
+		observe: (raw) => raw.textDocumentSync ?? null,
+	},
+	PUBLISH_VERSION: {
+		measures:
+			"whether publishes carry a version, and whether a send's last publish names an older version no later publish corrects",
+		observe: (raw) => ({
+			shape: raw.shape ?? null,
+			lagging: raw.laggingSends?.length ?? null,
+		}),
+	},
+	REPUBLISH_ON_CHANGE: {
+		...TAKES_CHANGES,
+		measures:
+			"whether each didChange before the re-send is answered, a silence counted once a later change is answered",
+		observe: (raw) => ({
+			silentAfter: raw.silentAfter ?? null,
+			cleanToClean: raw.cleanToClean ?? null,
+		}),
+	},
+	// A declared sync promises to take changes, not to publish for unchanged
+	// bytes, so this policy rule is gated on nothing (#6279 F1).
+	RESEND_IDENTICAL_ANSWERED: {
+		measures:
+			"whether the last text sent again, only the version moved, is answered once the change before it was",
+		observe: (raw) => ({ answers: raw.answers ?? null }),
+	},
+	// The server's act: the edit it sends carries one container.
+	WORKSPACE_EDIT_SHAPE: {
+		measures:
+			"the containers of each workspace/applyEdit an advertised edit command sent",
+		observe: (raw) => ({ shapes: raw.shapes ?? null }),
+	},
+	// The client's act (#6279 F7): the server only sends the request; the
+	// declaration and the answer the cell judges are the client's.
+	APPLY_EDIT_ANSWER: {
+		actor: "client",
+		measures:
+			"the client's declaration of workspace.applyEdit and its answer to each request",
+		observe: (raw) =>
+			raw.reason !== undefined
+				? { reason: raw.reason }
+				: {
+						requests: raw.requests ?? null,
+						applied: raw.applied ?? null,
+						malformed: raw.malformed ?? null,
+					},
+	},
+	// #6279 slice 2.
+	FIRST_PUBLISH: {
+		measures:
+			"whether every answer to didOpen carries the first one's set, and the first one's count is the seed-again change's",
+		observe: (raw) => ({
+			first: raw.first ?? null,
+			seedAgain: raw.seedAgain ?? null,
+		}),
+	},
+	// A server that takes no change cannot see a burst of them.
+	STALE_AFTER_BURST: {
+		...TAKES_CHANGES,
+		measures:
+			"whether a publish stamped as the second of two changes sent in one tick carries the first one's findings; on a server that stamps none, whether the window settles on them",
+		observe: (raw) => ({
+			stamped: raw.stamped ?? null,
+			stale: raw.stale ?? null,
+		}),
+	},
+	SAVE_CHANGES_ANSWER: {
+		measures:
+			"whether the last change is answered before any save, and whether a bare didSave after it adds a publish",
+		observe: (raw) => ({
+			changeAnswered: raw.changeAnswered ?? null,
+			savePublishes: raw.savePublishes ?? null,
+		}),
+	},
+	// The client sends didSave only to a server that declared it, so the
+	// order is a promise only there.
+	SAVE_AFTER_CHANGE_ORDER: {
+		path: "textDocumentSync.save",
+		read: (capabilities) => saveKind(capabilities),
+		promises: (kind) => kind !== "none",
+		measures:
+			"whether a ranged change and a didSave in one tick are answered with the set the same text got before",
+		observe: (raw) => ({
+			expected: raw.expected ?? null,
+			settled: raw.settled ?? null,
+		}),
+	},
+	RULES_REFRESHED: {
+		measures:
+			"the document's publishes before and after semgrep/rulesRefreshed",
+		observe: (raw) => raw.notice ?? null,
+	},
+	DOCUMENT_ANALYZED: {
+		measures:
+			"the publishes stamped with a version after fsharp/documentAnalyzed names that version",
+		observe: (raw) => raw.analyzed ?? null,
+	},
+	WORKDONE_PROGRESS_READY: {
+		measures:
+			"whether a publish arrives after every $/progress token begun since its send has ended",
+		observe: (raw) => ({ late: raw.late ?? null, early: raw.early ?? null }),
+	},
+	// The client's act too: the server lists the operations, the client runs
+	// them in order and answers where it stopped.
+	RESOURCE_OPERATION_ORDER: {
+		actor: "client",
+		measures:
+			"whether every workspace/applyEdit carrying a create, rename or delete got an answer, and a refusal names a change the edit holds",
+		observe: (raw) =>
+			raw.reason !== undefined
+				? { reason: raw.reason }
+				: {
+						requests: raw.requests ?? null,
+						applied: raw.applied ?? null,
+						misplaced: raw.misplaced ?? null,
+					},
+	},
+};
+
+/** What binds a rule with no gating capability, by its kind. */
+const UNGATED = { spec: "bound by 3.18", policy: "pi-lens policy" };
+
+/**
+ * #6279: one probed row's declared-versus-observed verdict. The first
+ * matching line decides (the PR #6281 state table):
+ *
+ * - `unjudged`: the rule has no DECLARED entry, or its kind is neither
+ *   `spec` nor `policy`. Fail closed: the census test reds on it.
+ * - `not-exercised`: the cell is not a `yes` or `no` (inconclusive,
+ *   unavailable, n/a), so there is no behaviour to compare.
+ * - `not-declared`: the rule is gated on a capability the server did not
+ *   declare (or the log holds no `initialize` reply to read it from).
+ * - `conforms`: a `yes`. The server did what it declared, what 3.18 binds,
+ *   or what pi-lens's policy assumes.
+ * - `contradicts`: a `no` on a `spec` rule: the server did something other
+ *   than what it declared or the 3.18 text binds.
+ * - `policy-unmet`: a `no` on a `policy` rule, a measured deviation from
+ *   pi-lens policy and never a spec departure.
+ * - `client-fault`: a `no` on a rule whose DECLARED entry names the client
+ *   as the actor (`actor: "client"`): the server row records it, and it never
+ *   counts against the server (#6279 F7).
+ *
+ * @param {{ id: string, kind?: string }} rule
+ * @param {{ cell: string, raw?: Record<string, unknown> }} entry
+ * @param {Record<string, unknown> | undefined} capabilities
+ */
+export function judgeRow(rule, entry, capabilities) {
+	const spec = DECLARED[rule.id];
+	const bound = UNGATED[rule.kind];
+	if (!spec || !bound)
+		return {
+			declared: { path: null, value: null },
+			observed: entry.cell,
+			agreement: "unjudged",
+		};
+	const declared = spec.path
+		? { path: spec.path, value: capabilities ? spec.read(capabilities) : null }
+		: {
+				path: null,
+				value: spec.actor === "client" ? "the client's answer" : bound,
+			};
+	const observed = entry.raw ? spec.observe(entry.raw) : entry.cell;
+	const verdict = (agreement) => ({ declared, observed, agreement });
+	if (entry.cell !== "yes" && entry.cell !== "no")
+		return verdict("not-exercised");
+	if (spec.path && !spec.promises(declared.value))
+		return verdict("not-declared");
+	if (entry.cell === "yes") return verdict("conforms");
+	if (spec.actor === "client") return verdict("client-fault");
+	return verdict(rule.kind === "policy" ? "policy-unmet" : "contradicts");
+}
+
+/**
+ * #6279: the rules the driver measures per server and the rules it reports
+ * once in the client row (`decidedBy: "client"`), from one rule list.
+ *
+ * @template {{ decidedBy?: string }} R
+ * @param {ReadonlyArray<R>} rules
+ */
+export function splitRules(rules) {
+	return {
+		server: rules.filter((rule) => rule.decidedBy !== "client"),
+		client: rules.filter((rule) => rule.decidedBy === "client"),
+	};
+}
+
+/**
+ * #6279: the client row. A rule marked `decidedBy: "client"` has the same
+ * outcome on every server (the client sends or answers it), so it is
+ * reported once here, not once per server. None has a nightly probe; the
+ * client's own tests cover them against the fake server.
+ *
+ * @param {ReadonlyArray<{ id: string, probe: string }>} rules
+ */
+export function clientRuleRows(rules) {
+	return Object.fromEntries(
+		rules.map((rule) => [
+			rule.id,
+			{
+				probe: rule.probe,
+				cell: "pending",
+				raw: { reason: "decided by the client, the same on every server" },
+			},
+		]),
+	);
+}
+
+/**
+ * #6279: every send the driver makes on the probed document, in order, with
+ * the pauses after it: one `wait` after each text of `probeSequence`, the
+ * `drain` after the last, then the last text again, unchanged, as
+ * `resendVersion`, and one more `wait`. The driver sends exactly this list.
+ *
+ * #6279 slice 2 appends, each followed by a `wait`: a bare didSave; with a
+ * `burst`, the seed (`older`) and the clean text (`newer`) with no pause
+ * between, the newer one flagged `symbols` (the driver asks for document
+ * symbols right after it, where the server provides them); and with a
+ * `saveOrderVersion`, the last text as a ranged change over the whole clean
+ * text with a didSave in the same tick (`saveAfter`), flagged `incremental`
+ * (the driver sends it only to a server with incremental sync). Without a
+ * burst, a `confirmVersion` change back to the seed follows the save.
+ *
+ * @param {{ texts: string[], resendVersion: number,
+ *   burst?: { older: number, newer: number }, saveOrderVersion?: number,
+ *   confirmVersion?: number }} sequence
+ */
+export function sendPlan({
+	texts,
+	resendVersion,
+	burst,
+	saveOrderVersion,
+	confirmVersion,
+}) {
+	const last = texts.length - 1;
+	const change = "textDocument/didChange";
+	const plan = [
+		...texts.map((text, i) => ({
+			method: i === 0 ? "textDocument/didOpen" : change,
+			version: i + 1,
+			text,
+			after: i === last ? ["wait", "drain"] : ["wait"],
+		})),
+		{
+			method: change,
+			version: resendVersion,
+			text: texts[last],
+			after: ["wait"],
+		},
+		{ method: DID_SAVE, text: texts[last], after: ["wait"] },
+	];
+	if (confirmVersion !== undefined)
+		plan.push({
+			method: change,
+			version: confirmVersion,
+			text: texts[0],
+			after: ["wait"],
+		});
+	if (burst)
+		plan.push(
+			{ method: change, version: burst.older, text: texts[0], after: [] },
+			{
+				method: change,
+				version: burst.newer,
+				text: texts[1],
+				symbols: true,
+				after: ["wait"],
+			},
+		);
+	if (saveOrderVersion !== undefined)
+		plan.push({
+			method: change,
+			version: saveOrderVersion,
+			text: texts[last],
+			range: wholeRange(texts[1]),
+			incremental: true,
+			saveAfter: true,
+			after: ["wait"],
+		});
+	return plan;
+}
+
+/**
+ * #6279 F4, F15: the matrix's completeness. `measured` of `expected` counts
+ * servers (the ones the night reached; two fixtures can share one server),
+ * and `fixtures` counts fixtures: `total` the night was given, `reached`
+ * those the loop visited (#6279 F19: a checkpoint written mid-run counts the
+ * fixtures visited so far, never `total` minus `notReached`, which reads a
+ * run killed after its first server as having reached them all). A cut
+ * night reads `complete: false`.
+ *
+ * @param {{ servers: Record<string, { status: string }>, notReached: string[],
+ *   budgetExhausted: boolean, total: number, visited: number }} input
+ */
+export function evaluation({
+	servers,
+	notReached,
+	budgetExhausted,
+	total,
+	visited,
+}) {
+	const all = Object.values(servers);
+	return {
+		complete: !budgetExhausted,
+		evaluated: {
+			measured: all.filter((s) => s.status === "measured").length,
+			expected: all.length,
+			fixtures: { reached: visited, total },
+			budgetExhausted,
+			notReached,
+		},
+	};
+}
+
+/**
+ * #6279 F19: the driver's fixture loop. Each fixture is visited (`visit`)
+ * while the budget lasts, and `checkpoint` then gets the progress, so the
+ * matrix on disk always says how far the night got; a fixture met after the
+ * budget passed is listed under `notReached` and not visited. Returns the
+ * final progress: `total` fixtures, `visited`, `notReached`,
+ * `budgetExhausted`.
+ *
+ * @template {{ lang: string }} F
+ * @param {ReadonlyArray<F>} fixtures
+ * @param {{ budgetMs: number, now?: () => number,
+ *   visit: (fixture: F) => Promise<void>,
+ *   checkpoint: (progress: { total: number, visited: number,
+ *     notReached: string[], budgetExhausted: boolean }) => void }} opts
+ */
+export async function visitFixtures(
+	fixtures,
+	{ budgetMs, now = Date.now, visit, checkpoint },
+) {
+	const startedAt = now();
+	const progress = {
+		total: fixtures.length,
+		visited: 0,
+		notReached: [],
+		budgetExhausted: false,
+	};
+	for (const fixture of fixtures) {
+		if (now() - startedAt > budgetMs) {
+			progress.budgetExhausted = true;
+			progress.notReached.push(fixture.lang);
+			continue;
+		}
+		progress.visited += 1;
+		await visit(fixture);
+		checkpoint(progress);
+	}
+	return progress;
+}
+
+/**
+ * #6279 F6: the FLAG_RULES flags a server carries: each one its definition
+ * (`LSPServerInfo`) or its wait-policy strategy row sets to a value other
+ * than its default. Defaults: absent, false, `"unmeasured"`, role
+ * `"language"`, and the budgets every strategy row repeats.
+ *
+ * @param {Record<string, unknown> | undefined} info
+ * @param {Record<string, unknown> | undefined} strategy
+ */
+export function serverFlags(info, strategy) {
+	const isDefault = (flag, value) =>
+		value === undefined ||
+		value === false ||
+		value === "unmeasured" ||
+		(flag === "role" && value === "language");
+	return FLAG_RULES.filter(({ why }) => why !== BUDGET)
+		.map(({ flag }) => flag)
+		.filter((flag) => {
+			const value = info?.[flag] ?? strategy?.[flag];
+			return !isDefault(flag, value);
+		});
+}
+
+/**
+ * One server's matrix row per rule, in `rules` order. A `pending` rule reads
+ * `pending`; a probed rule reads its probe's cell, or `unavailable` when the
+ * server was not measured (`rows` undefined). `declared` is the server's
+ * deviation for the rule, so a reader sees claim and measurement side by side.
+ *
+ * A server that started and whose probe did not finish (`interrupted`: it
+ * ran past its per-server bound, or the probe failed with the server
+ * spawned, such as a server that died mid-sequence) reads `inconclusive` on
+ * every probed rule: it started, so `unavailable` would hide it, and a cut
+ * capture proves nothing either way.
+ *
+ * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
+ * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
+ *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
+ *   deviationFor?: (ruleId: string) => unknown }} input
+ */
+export function serverRuleRows(rules, input) {
+	const { rows, uri, cleanVersion, cleanAgainVersion, interrupted } = input;
+	const { deviationFor, resendVersion, editProbe } = input;
+	const { burst, saveOrderVersion } = input;
+	const init = rows ? classifyInitializeRaw(rows) : undefined;
+	const ctx = {
+		uri,
+		capabilities: init?.capabilities,
+		cleanVersion,
+		cleanAgainVersion,
+		resendVersion,
+		burst,
+		saveOrderVersion,
+		editProbe,
+	};
+	const out = {};
+	for (const rule of rules) {
+		const declared = deviationFor?.(rule.id);
+		let entry;
+		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
+		else if (interrupted)
+			entry = {
+				probe: rule.probe,
+				cell: "inconclusive",
+				raw: {
+					reason:
+						interrupted === "timeout"
+							? "per-server timeout"
+							: "the probe failed after the server started",
+				},
+			};
+		else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
+		else {
+			const probe = PROBES[rule.probe];
+			const { cell, raw } = probe
+				? probe(rows, ctx)
+				: { cell: "inconclusive", raw: { reason: "unknown probe" } };
+			entry = { probe: rule.probe, cell, raw };
+		}
+		if (rule.probe !== "pending")
+			entry.verdict = judgeRow(rule, entry, ctx.capabilities);
+		out[rule.id] = declared ? { ...entry, declared } : entry;
+	}
+	return out;
+}
+
+/**
+ * #6279: every per-server flag the client reads (`server-traits.ts`, the
+ * `LSPServerInfo` fields and the wait-policy strategy rows), with the rule
+ * ids its behaviour rests on. A flag with no rule says why (`why`): pi-lens
+ * policy, a budget, a vendor signal with no rule yet, or dead code. The
+ * evidence table reads it, so a flag can go once its servers conform and
+ * becomes a measured deviation where one contradicts its own declaration.
+ *
+ * A flag on a probed rule says what that probe measures of the flag's own
+ * subject (`measures`), or why it measures none of it (`unprobed`): an
+ * unprobed flag reads `not-exercised` on every server, so no `conforms`
+ * stands for a subject nobody measured (#6279 F2, F6). A measured flag reads
+ * its subject from the field of the raw record its `measures` names
+ * (`subject`): `yes` conforms, `no` departs, null is not exercised
+ * (#6279 F14). The row keeps the whole rule's verdict.
+ */
+const BUDGET = "a budget";
+
+/**
+ * #6279 F14: `silentAfter` read as a subject: a confirmed silence departs; no
+ * silence at all holds; a silence no later answer confirms is not exercised.
+ */
+function silenceSubject(raw) {
+	if (!Array.isArray(raw.silentAfter)) return null;
+	if (raw.silentAfter.length > 0) return "no";
+	const open = [
+		...(raw.unconfirmedSilent ?? []),
+		...(raw.versionlessOnly ?? []),
+	];
+	return open.length > 0 ? null : "yes";
+}
+
+/**
+ * #6279 F14: `cleanToClean` and `emptyOnClean` answers, read as a subject.
+ * `unconfirmed` (a silence nothing later confirmed) is not exercised.
+ */
+const answerSubject = (value) =>
+	value === "yes" || value === "nonempty"
+		? "yes"
+		: value === "silent"
+			? "no"
+			: null;
+
+/** A boolean raw field read as a subject: true holds, false departs. */
+const boolSubject = (value) =>
+	value === true ? "yes" : value === false ? "no" : null;
+export const FLAG_RULES = [
+	{
+		flag: "resendRecheck",
+		rules: ["RESEND_IDENTICAL_ANSWERED"],
+		measures:
+			"whether an identical re-send of the probed document, nothing else pending, is answered (`answers`); not a re-check against other documents' bytes",
+		subject: {
+			field: "answers",
+			// Only once the last change was answered, as the cell reads it.
+			read: (raw) =>
+				raw.lastAnswered !== true || typeof raw.answers !== "number"
+					? null
+					: raw.answers > 0
+						? "yes"
+						: "no",
+		},
+	},
+	{
+		// #6279 slice 2: PUBLISH_VERSION records only whether publishes carry
+		// a version. The fence drops a version-less publish computed before the
+		// server read a change, which is STALE_AFTER_BURST's question on a
+		// server that stamps none.
+		flag: "diagnosticsFence",
+		rules: ["STALE_AFTER_BURST"],
+		measures:
+			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, a fresh one after it, and no stale one after it); a server that stamps versions, or a burst with no seed start or clean answer, is not exercised",
+		subject: {
+			field: "fence",
+			read: (raw) =>
+				typeof raw.fence?.holds !== "boolean"
+					? null
+					: raw.fence.holds
+						? "yes"
+						: "no",
+		},
+	},
+	{
+		flag: "silentOnClean",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		measures: "whether a clean-to-clean change is answered (`cleanToClean`)",
+		subject: {
+			field: "cleanToClean",
+			read: (raw) => answerSubject(raw.cleanToClean),
+		},
+	},
+	{
+		flag: "silentQuietWindowMs",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		measures:
+			"the latest answer to a change from its send (`answerLatencyMs`), against the window the server carries; a server without one is not exercised",
+		subject: {
+			field: "answerLatencyMs",
+			// `window` is the carrier's own value (#6279 slice 2).
+			read: (raw, window) =>
+				typeof window !== "number" || typeof raw.answerLatencyMs !== "number"
+					? null
+					: raw.answerLatencyMs <= window
+						? "yes"
+						: "no",
+		},
+	},
+	{
+		flag: "reopenOnResync",
+		rules: ["REPUBLISH_ON_CHANGE"],
+		measures:
+			"whether each didChange is answered (`silentAfter`); a change no later answer confirms is not exercised",
+		subject: {
+			field: "silentAfter",
+			read: (raw) => silenceSubject(raw),
+		},
+	},
+	// #6279 slice 2: the flags on the seven new probes, each on its own field.
+	{
+		flag: "seedFirstPush",
+		rules: ["FIRST_PUBLISH"],
+		measures:
+			"whether the first answer to didOpen is the answer for the opened text (`firstIsAnswer`)",
+		subject: {
+			field: "firstIsAnswer",
+			read: (raw) => boolSubject(raw.firstIsAnswer),
+		},
+	},
+	{
+		flag: "emptyFirstPublish",
+		rules: ["FIRST_PUBLISH"],
+		measures:
+			"whether an empty first answer to didOpen is provisional (`first`, its count, judged by `firstIsAnswer`); a non-empty first is no empty first publish",
+		subject: {
+			field: "first",
+			read: (raw) =>
+				typeof raw.firstIsAnswer !== "boolean"
+					? null
+					: raw.first > 0 || raw.firstIsAnswer
+						? "yes"
+						: "no",
+		},
+	},
+	{
+		flag: "rescansOnSave",
+		rules: ["SAVE_CHANGES_ANSWER"],
+		measures:
+			"whether a bare didSave after an answered change adds a publish (`savePublishes`); a silent save counts once a later send is answered",
+		subject: {
+			field: "savePublishes",
+			read: (raw) =>
+				raw.changeAnswered !== true || typeof raw.savePublishes !== "number"
+					? null
+					: raw.savePublishes > 0
+						? "no"
+						: raw.confirmed === true
+							? "yes"
+							: null,
+		},
+	},
+	{
+		flag: "changeAnsweredOnSave",
+		rules: ["SAVE_CHANGES_ANSWER"],
+		measures:
+			"whether the last change is answered before any save (`changeAnswered`); a silent one departs once the save is answered",
+		subject: {
+			field: "changeAnswered",
+			read: (raw) =>
+				raw.changeAnswered === true
+					? "yes"
+					: raw.changeAnswered === false && raw.savePublishes > 0
+						? "no"
+						: null,
+		},
+	},
+	{
+		flag: "didSaveOvertakesChange",
+		rules: ["SAVE_AFTER_CHANGE_ORDER"],
+		measures:
+			"whether a ranged change and a didSave in one tick are answered with the set the same text got before (`sameSet`); incremental servers only",
+		subject: {
+			field: "sameSet",
+			read: (raw) => boolSubject(raw.sameSet),
+		},
+	},
+	{
+		flag: "emptyUntilRulesRefreshed",
+		rules: ["RULES_REFRESHED"],
+		measures:
+			"the document's publishes around semgrep/rulesRefreshed (`notice`): findings before it depart, a settled answer after it holds",
+		subject: {
+			field: "notice",
+			read: (raw) =>
+				!raw.notice
+					? null
+					: raw.notice.findingsBefore > 0
+						? "no"
+						: raw.notice.after === 0
+							? null
+							: "yes",
+		},
+	},
+	{
+		flag: "emptyUntilAnalyzed",
+		rules: ["DOCUMENT_ANALYZED"],
+		measures:
+			"whether a publish for a version follows fsharp/documentAnalyzed for it with another set (`analyzed`)",
+		subject: {
+			field: "analyzed",
+			read: (raw) =>
+				!raw.analyzed || !(raw.analyzed.judged > 0)
+					? null
+					: raw.analyzed.lateAfterNotice.length > 0
+						? "no"
+						: "yes",
+		},
+	},
+	{
+		flag: "workDoneProgress",
+		rules: ["WORKDONE_PROGRESS_READY"],
+		measures:
+			"whether a publish with a new set arrives after every $/progress token begun since its send has ended (`late`)",
+		subject: {
+			field: "late",
+			read: (raw) =>
+				!Array.isArray(raw.late)
+					? null
+					: raw.late.length > 0
+						? "no"
+						: raw.cycles > 0
+							? "yes"
+							: null,
+		},
+	},
+	{
+		flag: "progressBeginGraceMs",
+		rules: ["WORKDONE_PROGRESS_READY"],
+		measures:
+			"whether a send's first publish comes before its first $/progress begin and another set follows (`early`), the case the grace holds an empty answer for",
+		subject: {
+			field: "early",
+			read: (raw) =>
+				typeof raw.early !== "number"
+					? null
+					: raw.early > 0
+						? "no"
+						: raw.cycles > 0
+							? "yes"
+							: null,
+		},
+	},
+	{ flag: "skipUnopenedCreatedWatch", rules: ["WATCHED_FILES_NOTICE"] },
+	{ flag: "echoesOwnNotice", rules: ["WATCHED_FILES_NOTICE"] },
+	{
+		flag: "publishesOnClose",
+		rules: [],
+		why: "no rule yet: 3.18 lets a server clear its diagnostics on close",
+	},
+	{
+		flag: "autoPropagateDiagnostics",
+		rules: [],
+		why: "no rule yet: `diagnosticProvider.interFileDependencies` is unread",
+	},
+	{ flag: "role", rules: [], why: "pi-lens policy" },
+	{ flag: "notifyInflightLimit", rules: [], why: "pi-lens pacing policy" },
+	{
+		flag: "replyOrdering",
+		rules: [],
+		why: "a property stronger than #messageOrdering that the barrier relies on",
+	},
+	{ flag: "idleEviction", rules: [], why: "lifecycle policy" },
+	{ flag: "workspaceIndexing", rules: [], why: "a sweep budget" },
+	{ flag: "workspaceIndexingWarmWaitMs", rules: [], why: "a sweep budget" },
+	{ flag: "coldSpawnSyncConfirmMs", rules: [], why: "a cold-start budget" },
+	{ flag: "pullRetryBudgetMs", rules: [], why: BUDGET },
+	{ flag: "debounceMs", rules: [], why: BUDGET },
+	{ flag: "aggregateWaitMs", rules: [], why: BUDGET },
+	{
+		flag: "expectSemanticSecondPush",
+		rules: [],
+		why: "dead: no strategy row sets it",
+	},
+];
+
+/**
+ * #6279: per flag and rule, the servers by agreement: `conforms` (with what
+ * was observed), `contradicts` and `policyUnmet` (each with its row),
+ * `notDeclared`, `unjudged` and `notExercised`. Fixtures the night's budget
+ * left (`notReached`) are listed as not exercised, so a cut night shows its
+ * holes (#6279 F4). A flag with `unprobed` lists every server as not
+ * exercised. `carriers` are the servers that set the flag. A rule whose probe
+ * is pending reads `pending`, with no server lists.
+ *
+ * A subject read gets the server's value of the flag (`flagValues`), so a
+ * measured window is judged against the carrier's own (#6279 slice 2).
+ *
+ * @param {Record<string, { rows: Record<string, any>, flags?: string[],
+ *   flagValues?: Record<string, unknown> }>} servers
+ * @param {Record<string, { probe: string }>} ruleProbes
+ * @param {string[]} [notReached]
+ */
+export function flagEvidence(servers, ruleProbes, notReached = []) {
+	const unreached = notReached.map((fixture) => `${fixture} (not reached)`);
+	return FLAG_RULES.map(
+		({ flag, rules, why, measures, unprobed, subject }) => ({
+			flag,
+			...(why ? { why } : {}),
+			...(measures ? { measures } : {}),
+			...(unprobed ? { unprobed } : {}),
+			carriers: Object.entries(servers)
+				.filter(([, server]) => server.flags?.includes(flag))
+				.map(([id]) => id),
+			rules: Object.fromEntries(
+				rules.map((rule) => {
+					if ((ruleProbes[rule]?.probe ?? "pending") === "pending")
+						return [rule, "pending"];
+					const lists = {
+						conforms: [],
+						contradicts: [],
+						policyUnmet: [],
+						notDeclared: [],
+						unjudged: [],
+						notExercised: [],
+					};
+					for (const [id, server] of Object.entries(servers)) {
+						const row = server.rows?.[rule];
+						const agreement = unprobed
+							? "not-exercised"
+							: subject
+								? subjectAgreement(subject, row, server.flagValues?.[flag])
+								: (row?.verdict?.agreement ?? "not-exercised");
+						if (agreement === "conforms")
+							lists.conforms.push({
+								server: id,
+								observed: subject
+									? { [subject.field]: row.raw[subject.field] }
+									: row.verdict.observed,
+							});
+						else if (agreement === "contradicts")
+							lists.contradicts.push({ server: id, row });
+						else if (agreement === "policy-unmet")
+							lists.policyUnmet.push({ server: id, row });
+						else if (agreement === "not-declared") lists.notDeclared.push(id);
+						else if (agreement === "unjudged") lists.unjudged.push(id);
+						else lists.notExercised.push(id);
+					}
+					lists.notExercised.push(...unreached);
+					return [rule, lists];
+				}),
+			),
+		}),
+	);
+}
+
+/**
+ * #6279 F14: a flag's agreement from its own subject. A row outside any
+ * promise or unjudged keeps that verdict; otherwise the subject decides:
+ * `yes` conforms, null is not exercised, and `no` departs the way the
+ * rule's verdict departs (`policy-unmet` on a policy rule, else
+ * `contradicts`).
+ */
+function subjectAgreement(subject, row, flagValue) {
+	const whole = row?.verdict?.agreement ?? "not-exercised";
+	if (whole === "not-declared" || whole === "unjudged") return whole;
+	const value = row.raw ? subject.read(row.raw, flagValue) : null;
+	if (value === "yes") return "conforms";
+	if (value !== "no") return "not-exercised";
+	return whole === "policy-unmet" ? "policy-unmet" : "contradicts";
+}
+
+/** The cells that are a measurement, so the only ones that can reproduce. */
+const MEASURED_CELLS = new Set(["yes", "no", "n/a"]);
+
+/** A server's identity across nights: its reported name and version. */
+function serverIdentity(server) {
+	const info = server?.serverInfo;
+	return `${info?.name ?? "unnamed"} ${info?.version ?? "unversioned"}`;
+}
+
+/**
+ * Stamp each cell with how many nights in a row it has read the same, so the
+ * design's two-night rule (a cell is trusted once it reproduces) is a count.
+ * `previous` is the last night's matrix, or undefined. A cell is compared
+ * only against last night's cell with the same schema, the same server id
+ * and the same reported server name and version (an upgrade is a new
+ * server), and only when it is a measurement (yes, no, n/a). It then reads
+ * `reproduced: true` with `nights` one more than last night's when the cells
+ * match, and `reproduced: false` with `nights: 1` when they differ or last
+ * night's matrix lacks the server. Every other cell reads `reproduced: null`
+ * with `nights: 1`: no comparable previous matrix (absent, or another
+ * schema), another server version (`serverChanged`), or a non-measurement
+ * (inconclusive, unavailable, pending). Returns the matrix-level status.
+ *
+ * @param {Record<string, { rows: Record<string, { cell: string }> }>} servers
+ * @param {{ schema?: number, servers?: Record<string, any> } | undefined} previous
+ * @returns {"absent" | "schema-mismatch" | "compared"}
+ */
+export function carryNights(servers, previous) {
+	const status = !previous
+		? "absent"
+		: previous.schema !== MATRIX_SCHEMA
+			? "schema-mismatch"
+			: "compared";
+	for (const [id, server] of Object.entries(servers)) {
+		const last = status === "compared" ? previous.servers?.[id] : undefined;
+		const from = last ? serverIdentity(last) : undefined;
+		const to = serverIdentity(server);
+		for (const [rule, row] of Object.entries(server.rows)) {
+			if (status !== "compared" || !MEASURED_CELLS.has(row.cell)) {
+				row.reproduced = null;
+				row.nights = 1;
+				continue;
+			}
+			if (last && from !== to) {
+				row.reproduced = null;
+				row.nights = 1;
+				row.serverChanged = { from, to };
+				continue;
+			}
+			const before = last?.rows?.[rule];
+			const same = before?.cell === row.cell;
+			row.reproduced = same;
+			row.nights =
+				same && Number.isInteger(before.nights) ? before.nights + 1 : 1;
+		}
+	}
+	return status;
+}
+
+/** Cell counts over every server row, for the run summary. */
+export function tallyCells(servers) {
+	const tally = Object.fromEntries(CELLS.map((c) => [c, 0]));
+	for (const server of Object.values(servers)) {
+		for (const row of Object.values(server.rows)) tally[row.cell] += 1;
+	}
+	return tally;
+}
+
+/** #6279 F16: one step-summary line saying what a measured flag's probe measures. */
+const caveatLine = ({ flag, measures }) => `- ${flag} measures ${measures}.`;
+
+/** A Markdown summary: one line per server, one column per probed rule. */
+export function renderSummary(matrix) {
+	const probed = Object.entries(matrix.rules)
+		.filter(([, rule]) => rule.probe !== "pending")
+		.map(([id]) => id);
+	const pending = Object.keys(matrix.rules).length - probed.length;
+	const { measured, expected, fixtures, notReached = [] } = matrix.evaluated;
+	const reached = fixtures
+		? `; ${fixtures.reached} of ${fixtures.total} fixtures reached`
+		: "";
+	const lines = [
+		`## LSP conformance matrix (schema ${matrix.schema})`,
+		"",
+		`${measured} of ${expected} servers measured${reached}; ${pending} rule(s) pending a probe.`,
+	];
+	// #6279 F4: a budget-cut night says so and names what it did not reach.
+	if (matrix.complete === false)
+		lines.push(
+			"",
+			`Incomplete: the budget ran out; not reached: ${notReached.join(", ") || "none"}.`,
+		);
+	lines.push(
+		"",
+		`| server | status | ${probed.join(" | ")} |`,
+		`| --- | --- | ${probed.map(() => "---").join(" | ")} |`,
+	);
+	for (const [id, server] of Object.entries(matrix.servers)) {
+		lines.push(
+			`| ${id} | ${server.status} | ${probed.map((rule) => server.rows[rule].cell).join(" | ")} |`,
+		);
+	}
+	const names = (list) => list.map((e) => e.server ?? e).join(", ") || "none";
+	// #6279 F7: a client fault measured on a server row is named once here.
+	const faults = Object.entries(matrix.servers).flatMap(([id, server]) =>
+		Object.entries(server.rows)
+			.filter(([, row]) => row.verdict?.agreement === "client-fault")
+			.map(([rule]) => `${id} ${rule}`),
+	);
+	if (faults.length > 0)
+		lines.push("", `Client faults on server rows: ${faults.join(", ")}.`);
+	lines.push(
+		"",
+		`Client row: ${Object.keys(matrix.client.rows).length} rule(s) decided by the client.`,
+		"",
+		"| flag | rule | carriers | conforms | contradicts | policy unmet | not declared | unjudged | not exercised |",
+		"| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+	);
+	for (const { flag, why, unprobed, carriers, rules } of matrix.flags ?? []) {
+		const entries = Object.entries(rules);
+		const carry = names(carriers ?? []);
+		if (entries.length === 0)
+			lines.push(`| ${flag} | none: ${why} | ${carry} | | | | | | |`);
+		for (const [rule, lists] of entries) {
+			if (lists === "pending") {
+				lines.push(`| ${flag} | ${rule} | ${carry} | pending | | | | | |`);
+				continue;
+			}
+			const conforms = unprobed
+				? `not exercised: ${unprobed}`
+				: names(lists.conforms);
+			lines.push(
+				`| ${flag} | ${rule} | ${carry} | ${conforms} | ${names(lists.contradicts)} | ${names(lists.policyUnmet)} | ${names(lists.notDeclared)} | ${names(lists.unjudged)} | ${names(lists.notExercised)} |`,
+			);
+		}
+	}
+	// #6279 F16: what each measured flag's probe measures, and what it does not.
+	const caveats = (matrix.flags ?? []).filter((f) => f.measures);
+	if (caveats.length > 0) lines.push("", ...caveats.map(caveatLine));
+	return `${lines.join("\n")}\n`;
+}

@@ -1033,11 +1033,10 @@ export const SESSION_STATE_REGISTRY: SessionStateEntry[] = [
 	{
 		id: "lsp-server:directCommandUnavailable",
 		module: "lsp/server-launch.ts",
-		state:
-			"directLspCommandUnavailableUntil, directLspCommandSkipLoggedUntil, lspLaunchNotFoundByServer",
+		state: "directLspCommandMisses, lspLaunchNotFoundByServer",
 		policy: "session_start",
 		ownerKey:
-			"process-wide: shared LSP pool: a negative launch cooldown keyed by server command",
+			"process-wide: shared LSP pool: a negative launch latch keyed by server command and root (#5410)",
 		resetName: "resetDirectLspCommandAvailability",
 		reason:
 			"A direct-LSP command that appears between sessions must receive a fresh availability probe instead of inheriting the prior negative cooldown.",
@@ -1782,6 +1781,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"per-file memos validated by mtime and size, keyed by file path and project scope role",
 	},
+	"blocker-ledger.ts": {
+		ownerKey:
+			"process-wide: a store instantiated by RuntimeCoordinator (runtime.blockers); the owner is stated on its runtime-coordinator.ts row",
+		reason:
+			"the in-session inline-blocker records the coordinator owns, cleared by blockers.clear() in resetForSession (#5999)",
+	},
 	"bounded-cache.ts": {
 		ownerKey:
 			"process-wide: a generic bounded container; each instance's owner is the module that constructs it and states its own owner",
@@ -2482,6 +2487,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"agent-nudge.ts": 1,
 	"ast-grep-client.ts": 2,
 	"blocker-freshness.ts": 4,
+	// #5999 (S2): the six blocker-store containers moved here from
+	// runtime-coordinator.ts; session-scope-sweep pins how clear() treats each.
+	"blocker-ledger.ts": 6,
 	// #2467: flagged because the file now exports a session_start reset; the
 	// scan counts no module-scope CONTAINER here (the gate is a boolean and the
 	// resident slot a nullable reference).
@@ -2715,8 +2723,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/pending-aux-coverage.ts": 2,
 	"lsp/ruby-drive-dirs.ts": 1,
 	// #277: lsp/server.ts's 4 moved, unchanged, with the code split from it:
-	// 2 to server-launch.ts and 2 to server-roots.ts.
-	"lsp/server-launch.ts": 3,
+	// 2 to server-launch.ts and 2 to server-roots.ts. #5410: 3 -> 2, the
+	// direct-command miss cache's two maps are one latch map
+	// (`directLspCommandMisses`, registered above).
+	"lsp/server-launch.ts": 2,
 	"lsp/server-roots.ts": 2,
 	"lsp/servers/typescript.ts": 0,
 	"lsp/service-singleton.ts": 0,
@@ -2833,7 +2843,8 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// reset clears (session-scope-sweep pins it "reset").
 	// #5998: 33 -> 34 for _ownWritesRunning, a count each running own writer
 	// releases when it ends, so a session reset has nothing to clear.
-	"runtime-coordinator.ts": 34,
+	// #5999 (S2): 34 -> 29, the blocker store moved to blocker-ledger.ts.
+	"runtime-coordinator.ts": 29,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,
@@ -2906,7 +2917,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"tool-agreement.ts": 1,
 	"tool-policy.ts": 2,
 	"tree-sitter-cache.ts": 2,
-	"tree-sitter-client.ts": 26,
+	// #5258: 26 to 27 with no new field: `reportedCompileFailures` (a once-only
+	// report set) was missed by the blanked-source scan until this file changed.
+	"tree-sitter-client.ts": 27,
 	// #277: the WeakMap of parsed-root import sets moved here with the post-filters.
 	"tree-sitter-post-filters.ts": 1,
 	// #2636 review F6: getBundledQueriesRootHealth's memo (a bare module-scope

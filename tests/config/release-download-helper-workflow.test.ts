@@ -161,6 +161,8 @@ const ADMITTED_FETCHES: Record<string, string> = {
 		"https://github.com/... appears only as markdown link text in an issue body; nothing is fetched",
 	".github/workflows/tool-smoke.yml::tool-smoke::Install jdtls 1.63.0 for the cascade layer":
 		"digest-pinned best-effort download from download.eclipse.org; the helper takes github.com release assets only, and this step must stay continue-on-error with its own digest error",
+	".github/workflows/tool-smoke.yml::tool-smoke::LSP conformance matrix (report-only)":
+		"gh run download reads this repository's own previous lsp-conformance artifact, a JSON matrix the probe only compares cells against (#6247); nothing downloaded is executed, and a failed download leaves every cell `reproduced: null`",
 	".github/workflows/ci-infra-kill-rerun.yml::classify::env.PR_NUMBER":
 		"a ${{ }} expression that compares a github.com API url with startsWith; nothing is fetched",
 	".github/workflows/ci-infra-kill-rerun.yml::finalize-rerun::env.PR_NUMBER":
@@ -437,6 +439,9 @@ const ACTION_VERDICTS: Record<string, { registry?: true; why: string }> = {
 	},
 	"github/codeql-action/analyze": {
 		why: "runs the bundle init selected and uploads results; downloads no release asset itself",
+	},
+	"SonarSource/sonarqube-scan-action": {
+		why: "downloads the SonarScanner CLI from binaries.sonarsource.com and does not expose a retry knob; the one step that runs it is in the nightly advisory workflow sonar-coverage.yml (#6266), so a transient 5xx reds that run only, a p3 residual of #5420",
 	},
 	"actions/setup-node": {
 		why: "hosted toolcache covers node 22 (run 42532399145: 'Found in cache @ /opt/hostedtoolcache/node/22.23.4'); a miss reads actions/node-versions on github.com, a p3 residual of #5420",

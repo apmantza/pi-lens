@@ -176,6 +176,7 @@ const SCRIPT_WRITERS: Record<string, string> = {
 	"scripts/lib/drift-issue.mjs": "gh issue create/edit/comment/close",
 	"scripts/notify-clean-signal-drift.mjs": "tracking issue",
 	"scripts/notify-install-smoke-drift.mjs": "tracking issue",
+	"scripts/notify-post-publish.mjs": "tracking issue",
 	"scripts/notify-tool-smoke-red.mjs": "gh issue create/edit/close",
 	"scripts/prune-actions-cache.mjs": "gh cache delete (--apply only)",
 	"scripts/upsert-tracking-issue.mjs": "tracking issue",
@@ -261,6 +262,10 @@ const READER_ACTIONS = [
 	"pnpm/action-setup",
 	"ruby/setup-ruby",
 	"shivammathur/setup-php",
+	// #6266: writes the analysis to SonarCloud; no GitHub state. The scan step of
+	// sonar-coverage.yml runs only on the schedule or on master (#4053), and the
+	// job holds `contents: read` only.
+	"sonarsource/sonarqube-scan-action",
 ];
 
 function actionName(uses: unknown): string | undefined {
@@ -438,7 +443,8 @@ const READ_ONLY_REUSABLE_CALLS: Record<string, string> = {
 // The census as counts: dispatchable workflows, and writer steps per workflow.
 // A new writer (even a guarded one) or a new dispatchable workflow reds here so
 // its author reviews the guard; the failure prints the re-pin.
-const DISPATCHABLE_WORKFLOWS = 21;
+// #6266: +1, sonar-coverage.yml (schedule and dispatch; it holds no write scope).
+const DISPATCHABLE_WORKFLOWS = 22;
 // #4077: the split moved every writer step into its own job without adding one,
 // except codeql.yml, whose SARIF upload moved into the `upload` job as the
 // `github/codeql-action/upload-sarif` writer action (+1).
@@ -461,7 +467,8 @@ const WRITER_STEPS: Record<string, number> = {
 	".github/workflows/compat-smoke.yml": 1,
 	".github/workflows/strict-install.yml": 1,
 	".github/workflows/labels.yml": 1,
-	".github/workflows/release.yml": 4,
+	// #6239: +1, the p1 tracking-issue writer `post-publish-notify`.
+	".github/workflows/release.yml": 5,
 	// #6193: each calls the read-only install-cells.yml (registered above).
 	".github/workflows/install-smoke.yml": 1,
 	".github/workflows/shuffle-census-nightly.yml": 1,
@@ -484,6 +491,7 @@ const WRITE_SCOPED_JOBS: Record<string, string> = {
 	".github/workflows/compat-smoke.yml:compat-smoke-alert": "issues",
 	".github/workflows/strict-install.yml:host-latest-notify": "issues",
 	".github/workflows/labels.yml:sync": "issues",
+	".github/workflows/release.yml:post-publish-notify": "issues",
 	".github/workflows/release.yml:publish-npm": "id-token",
 	".github/workflows/release.yml:release": "contents",
 	".github/workflows/shuffle-census-nightly.yml:publish-issue": "issues",

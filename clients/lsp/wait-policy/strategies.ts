@@ -124,6 +124,20 @@ export interface DiagnosticStrategy {
 	 *  setting both (or the wrong one) makes a pending-aux mark expect two
 	 *  publications a fallow save answers with one. */
 	changeAnsweredOnSave?: boolean;
+	/** #6218: a declared deviation from LSP 3.18. This server handles a
+	 *  `textDocument/didSave` before the `didChange` sent ahead of it, so the
+	 *  ranged change is applied to the saved text a second time. The spec
+	 *  rules it breaks: "Request, Notification and Response Ordering" (a
+	 *  parallel strategy only "as long as this reordering doesn't affect the
+	 *  correctness of the responses") and `didChange`'s "c1 is computed on the
+	 *  state S" / "apply the 'textDocument/didChange' notifications in the
+	 *  order you receive them". The client holds each save until the server
+	 *  publishes for the version it was sent with (`sendDidSave`,
+	 *  `releaseHeldSave` in clients/lsp/client.ts), so the save follows the
+	 *  change it saves. Only a server that stamps its publishes may declare it:
+	 *  an unstamped publish releases nothing. Raw numbers:
+	 *  tests/fixtures/lsp-wait-measurements/fsharp-save-order-6218.json. */
+	didSaveOvertakesChange?: boolean;
 	/** #4763: until this server sends `semgrep/rulesRefreshed`, an EMPTY publish
 	 *  is not an answer. Opengrep with `--config auto` loads its rules after
 	 *  `didOpen`; a scan before that logs "Rules not loaded yet, not scanning
@@ -280,8 +294,8 @@ export interface DiagnosticStrategy {
 	 * #6050: the notification by which this server says it has finished with one
 	 * document version. Its params carry `textDocument: { uri, version }`. Until
 	 * it arrives for the version an EMPTY publish was sent under, that publish is
-	 * not an answer: the client stores it, and `storedAnswerStands` in
-	 * clients/lsp/client.ts refuses it, so it neither ends a wait nor reads as
+	 * not an answer: the client stores it, and `readStoredAnswer` in
+	 * clients/lsp/diagnostic-evidence.ts refuses it (DOCUMENT_ANALYZED), so it neither ends a wait nor reads as
 	 * clean. A finding always stands.
 	 *
 	 * fsautocomplete 0.87.0 resolves a script's project options before it type
@@ -300,8 +314,13 @@ export interface DiagnosticStrategy {
 	 * second script and every edit read the early set, and its release is the
 	 * next publish, which says nothing about the check. A server that stops
 	 * sending the notification reads `inconclusive` at its budget, never clean.
+	 *
+	 * A closed union, not `string`: the client registers a handler for this
+	 * method, and the LSP method census (`tests/config/lsp-method-census.test.ts`,
+	 * #6247) resolves that handler through this type. A new server's notice joins
+	 * the union and its rule row in `clients/lsp/spec-contract.ts`.
 	 */
-	emptyUntilAnalyzed?: string;
+	emptyUntilAnalyzed?: "fsharp/documentAnalyzed";
 	/**
 	 * #3484 — the MEASURED order in which a push server that publishes WITHOUT
 	 * a version answers a `textDocument/documentSymbol` request sent in the
@@ -836,6 +855,19 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			aggregateWaitMs: 5000,
 			expectSemanticSecondPush: false,
 			emptyUntilAnalyzed: "fsharp/documentAnalyzed",
+			// #6218: fsautocomplete 0.87.0 declares Incremental sync and
+			// `save: {includeText: true}`. pi-lens sends it a ranged didChange
+			// and a didSave carrying the same new text in one breath; it handles
+			// the save first, then applies the change (computed on the old text)
+			// to the saved text. The reporter's mid-write snapshot then read as
+			// `#endif has no matching #if` on the empty last line, stamped with
+			// the current version: 3/3 raw runs, and through the write and the
+			// commit gate. With 1500 ms between the two, or with the save sent
+			// on the change's own publish, the same bytes answer clean at the
+			// right version (3/3 and 18/18 sends). The save stays: it is what
+			// makes fsautocomplete re-check a dependent file, whose publish a
+			// later source=lsp read of that file reports.
+			didSaveOvertakesChange: true,
 		},
 		// deno (the typescript alternate) is a PULL server (`mode=pull`,
 		// docs/lsp-capability-matrix.md) that answers every cold touch, but the
@@ -989,6 +1021,10 @@ export const OVERRIDE_STRATEGY_FIELDS: {
 	changeAnsweredOnSave: {
 		keep: "reset",
 		why: "Permission to send a save this binary never advertised, measured on the catalog binary only; the default grants no bare-number exception, and an object-shaped declaration from the override binary is still honored by negotiation itself.",
+	},
+	didSaveOvertakesChange: {
+		keep: "inherit",
+		why: "Holds a save until the server answered the change it saves (#6218); resetting sends both at once, and a server that handles the save first then holds wrong bytes and reports errors they do not have.",
 	},
 	emptyUntilRulesRefreshed: {
 		keep: "inherit",

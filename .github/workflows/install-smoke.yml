@@ -145,6 +145,8 @@ on:
       - "scripts/stamp-package-lock.mjs"
       - "scripts/warm-loader-cache.mjs"
       - "scripts/lib/warm-loader-cache.mjs"
+      - "scripts/lib/install-log.mjs"
+      - "extension-build-guard.mjs"
       - "scripts/strip-dev-deps-for-pack.mjs"
       - "scripts/analyze-pi-lens-logs.mjs"
       - "scripts/lib/is-main-module.mjs"

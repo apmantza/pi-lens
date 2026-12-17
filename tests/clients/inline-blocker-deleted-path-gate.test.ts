@@ -16,7 +16,7 @@
  * The recurrence these cases prevent is precisely that re-delivery: one gate,
  * applied once at the producer, so every surface sees the same set.
  *
- * #1245's existence reconcile (`RuntimeCoordinator.reconcileInlineBlockers`,
+ * #1245's existence reconcile (`BlockerLedger.reconcileInlineBlockers`,
  * pinned by `tests/clients/runtime-coordinator.test.ts`'s "inline blockers
  * reconcile against disk (#1245)") already drops a record whose OWN path is
  * gone, which is why every case here uses the shape it cannot see: a record on
@@ -261,7 +261,7 @@ describe("#3190 the inline-blocker record carries only deliverable blockers", ()
 		// The per-edit surface is already silent (#2028 + #3189)…
 		expect(delivered).not.toContain(DEAD_MARKER);
 		// …so nothing may be stored for the turn-end surface either.
-		expect(runtime.getInlineBlockersSnapshot()).toHaveLength(0);
+		expect(runtime.blockers.getInlineBlockersSnapshot()).toHaveLength(0);
 		expect(runtime.gitGuardHasBlockers).toBe(false);
 		expect(runtime.gitGuardSummary).toBe("");
 	});
@@ -288,7 +288,7 @@ describe("#3190 the inline-blocker record carries only deliverable blockers", ()
 		const { runtime, cacheManager } = newSession();
 		await edit(runtime, cacheManager, edited);
 
-		const [record] = runtime.getInlineBlockersSnapshot();
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toContain(LIVE_MARKER);
 		expect(record?.summary).not.toContain(DEAD_MARKER);
 		expect(record?.summary).toContain("1 issue(s)");
@@ -324,7 +324,7 @@ describe("#3190 the inline-blocker record carries only deliverable blockers", ()
 		const { runtime, cacheManager } = newSession();
 		await edit(runtime, cacheManager, edited);
 
-		const [record] = runtime.getInlineBlockersSnapshot();
+		const [record] = runtime.blockers.getInlineBlockersSnapshot();
 		expect(record?.summary).toBe(dispatch.blockerOutput.trim());
 		expect(record?.sources).toEqual(["lsp"]);
 		expect(record?.lines).toEqual([1]);

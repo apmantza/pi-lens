@@ -51,8 +51,9 @@ import { type Diagnostic, reachedNoVerdict } from "./dispatch/types.js";
 import { convertLspDiagnostics } from "./dispatch/utils/lsp-diagnostics.js";
 import {
 	clearPendingAuxiliaryPairIfSame,
+	hasNewerLatePublication,
 	isAuxBacklogPublished,
-	peekPendingLatePrimaryCoverage,
+	peekLatePrimaryPairsToSettle,
 	type PendingAuxCoverageEntry,
 } from "./lsp/pending-aux-coverage.js";
 import { peekOwnedLspService } from "./lsp/service-singleton.js";
@@ -213,7 +214,7 @@ export function recordDeferredRunnerBlockers(
 	const blocking = stampLineHashes(
 		withoutLaneCopies(
 			pending,
-			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 			survivors,
 		).flatMap((d) =>
 			d.semantic === "blocking"
@@ -224,7 +225,7 @@ export function recordDeferredRunnerBlockers(
 		(d) => !d.filePath || pathsEqual(d.filePath, pending.filePath),
 	);
 	if (blocking.length === 0) return 0;
-	const recorded = runtime.recordDeferredInlineBlockers(
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
 		pending.filePath,
 		blocking,
 		{
@@ -385,22 +386,25 @@ export function retireSettledRunnerBlockers(
 		settledRunnerObservation(
 			pending,
 			verdict,
-			runtime.getInlineBlockerDiagnostics(pending.filePath) ?? [],
+			runtime.blockers.getInlineBlockerDiagnostics(pending.filePath) ?? [],
 		);
 	if (!obs.mayRetire) return 0;
 	const bytes = readBytes(pending.filePath);
-	const retired = runtime.retireUnobservedRunnerBlockers(pending.filePath, {
-		runnerId: pending.runnerId,
-		observed: obs.observed,
-		markedAtMs: pending.markedAtMs,
-		sha256: bytes ? hashContentBytes(bytes) : undefined,
-		...(obs.answeredServerIds !== undefined && {
-			answeredServerIds: obs.answeredServerIds,
-		}),
-		...(obs.unconfirmedServerIds !== undefined && {
-			unconfirmedServerIds: obs.unconfirmedServerIds,
-		}),
-	});
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(
+		pending.filePath,
+		{
+			runnerId: pending.runnerId,
+			observed: obs.observed,
+			markedAtMs: pending.markedAtMs,
+			sha256: bytes ? hashContentBytes(bytes) : undefined,
+			...(obs.answeredServerIds !== undefined && {
+				answeredServerIds: obs.answeredServerIds,
+			}),
+			...(obs.unconfirmedServerIds !== undefined && {
+				unconfirmedServerIds: obs.unconfirmedServerIds,
+			}),
+		},
+	);
 	return retired;
 }
 
@@ -466,7 +470,7 @@ export function recordLatePrimaryBlockers(
 		(d) => !d.filePath || pathsEqual(d.filePath, filePath),
 	);
 	if (blocking.length === 0) return 0;
-	const recorded = runtime.recordDeferredInlineBlockers(
+	const recorded = runtime.blockers.recordDeferredInlineBlockers(
 		filePath,
 		blocking,
 		{
@@ -542,7 +546,7 @@ export function reconcileLatePrimaryAnswer(
 	// CR: a conclusive current answer reconciles every row this server
 	// recorded — a warning-only repair retires errors it no longer reports
 	// instead of leaving them latched forever.
-	const retired = runtime.retireUnobservedRunnerBlockers(filePath, {
+	const retired = runtime.blockers.retireUnobservedRunnerBlockers(filePath, {
 		runnerId: serverId,
 		observed: kept.flatMap((d) =>
 			d.semantic === "blocking"
@@ -582,9 +586,10 @@ interface LatePrimaryProbeService {
 
 /**
  * #6094: the commit gate's absorb for late primary answers. Peeks (never
- * drains — turn end still owns delivery) every pending primary pair,
- * probes its client cache, and records the blocking survivors of a
- * publication newer than the pair's mark, under the same freshness-then-
+ * drains — turn end still owns delivery) every primary pair a newer answer
+ * can settle, including (#6206) a delivered blocker's kept pair, probes its
+ * client cache, and records the blocking survivors of a publication newer
+ * than the pair's mark and its delivered answer, under the same freshness-then-
  * policy verdict the turn-end drain applies (`quiet`: this peek writes no
  * delivery record). A newer EMPTY publication means the error was fixed:
  * the pair retires and its recorded blockers retire with it. A pair with
@@ -601,7 +606,7 @@ export async function absorbLatePrimaryBlockers(
 		retiredFiles: string[];
 	}
 > {
-	const pairs = peekPendingLatePrimaryCoverage();
+	const pairs = peekLatePrimaryPairsToSettle();
 	if (pairs.length === 0) return { recorded: 0, retired: 0, retiredFiles: [] };
 	const service = peekOwnedLspService<LatePrimaryProbeService>();
 	if (!service) return { recorded: 0, retired: 0, retiredFiles: [] };
@@ -649,8 +654,9 @@ export async function absorbLatePrimaryBlockers(
 		if (!runtime.isCurrentSession(sessionGeneration)) break;
 		for (const pair of filePairs) {
 			const entry = cached.get(pair.serverId);
-			if (!entry || entry.publishedAt === undefined) continue;
-			if (entry.publishedAt <= pair.markedAtMs) continue;
+			// #6206: newer than the mark, and than the answer a kept pair
+			// already delivered (Ea6Y_).
+			if (!entry || !hasNewerLatePublication(pair, entry.publishedAt)) continue;
 			// CR Jh / r3 / EHS3F / r13 Db3: an answer that does not settle the
 			// pair yet retires nothing and keeps the pair for the real publish.
 			if (latePrimaryAnswerUnsettled(pair, entry)) continue;

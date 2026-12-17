@@ -1,0 +1,237 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0,"declares":{"applyEdit":true,"documentChanges":true,"workDoneProgress":true}}
+{"t":21,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"positionEncoding":"utf-8","textDocumentSync":{"openClose":true,"change":2,"save":{}},"completionProvider":{"triggerCharacters":[":",".","'","("],"resolveProvider":false,"completionItem":{"labelDetailsSupport":false}},"hoverProvider":true,"signatureHelpProvider":{"triggerCharacters":["(",",","<"]},"declarationProvider":true,"definitionProvider":true,"typeDefinitionProvider":true,"implementationProvider":true,"referencesProvider":true,"documentHighlightProvider":true,"documentSymbolProvider":true,"codeActionProvider":{"codeActionKinds":["","quickfix","refactor","refactor.extract","refactor.inline","refactor.rewrite"],"resolveProvider":true},"codeLensProvider":{"resolveProvider":true},"workspaceSymbolProvider":true,"documentFormattingProvider":true,"documentRangeFormattingProvider":false,"documentOnTypeFormattingProvider":{"firstTriggerCharacter":".","moreTriggerCharacter":["=","<",">","{","(","|","+"]},"renameProvider":{"prepareProvider":true},"foldingRangeProvider":true,"selectionRangeProvider":true,"callHierarchyProvider":true,"semanticTokensProvider":{"legend":{"tokenTypes":{"prunedCount":58},"tokenModifiers":["async","documentation","declaration","static","defaultLibrary","deprecated","associated","attribute","callable","constant","consuming","controlFlow","crateRoot","injected","intraDocLink","library","macro","mutable","procMacro","public","reference","trait","unsafe"]},"range":true,"full":{"delta":true}},"inlayHintProvider":{"resolveProvider":false},"diagnosticProvider":{"identifier":"rust-analyzer","interFileDependencies":true,"workspaceDiagnostics":false},"workspace":{"workspaceFolders":{"supported":true,"changeNotifications":true},"fileOperations":{"willRename":{"filters":[{"scheme":"file","pattern":{"glob":"**/*.rs","matches":"file"}},{"scheme":"file","pattern":{"glob":"**","matches":"folder"}}]}}},"experimental":{"externalDocs":true,"hoverRange":true,"joinLines":true,"matchingBrace":true,"moveItem":true,"onEnter":true,"openCargoToml":true,"parentModule":true,"childModules":true,"runnables":{"kinds":["cargo"]},"ssr":true,"workspaceSymbolScopeKindFiltering":true}},"serverInfo":{"name":"rust-analyzer","version":"1.99.1 (58cf8f9 2026-10-13)"}}}
+{"t":23,"dir":"send","kind":"notification","method":"initialized"}
+{"t":23,"dir":"send","kind":"notification","method":"workspace/didChangeConfiguration"}
+{"t":24,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/src/main.rs","version":1}
+{"t":43,"dir":"recv","kind":"request","method":"workspace/configuration","id":0}
+{"t":44,"dir":"send","kind":"response","id":0}
+{"t":44,"dir":"recv","kind":"notification","method":"experimental/serverStatus"}
+{"t":47,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":1}
+{"t":47,"dir":"send","kind":"response","id":1}
+{"t":47,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"begin"}}
+{"t":48,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":71,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":102,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":117,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":133,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":159,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":159,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"end"}}
+{"t":160,"dir":"recv","kind":"request","method":"client/registerCapability","id":2,"registrations":[{"id":"workspace/didChangeWatchedFiles","method":"workspace/didChangeWatchedFiles"}]}
+{"t":160,"dir":"send","kind":"response","id":2}
+{"t":173,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":3}
+{"t":173,"dir":"send","kind":"response","id":3}
+{"t":173,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"begin"}}
+{"t":180,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"end"}}
+{"t":180,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":4}
+{"t":180,"dir":"send","kind":"response","id":4}
+{"t":180,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"begin"}}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":181,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":5}
+{"t":181,"dir":"send","kind":"response","id":5}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"begin"}}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":181,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":182,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":182,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":191,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":191,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":199,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":227,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":238,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":257,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":266,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":266,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":274,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":274,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"end"}}
+{"t":274,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":6}
+{"t":274,"dir":"send","kind":"response","id":6}
+{"t":274,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building compile-time-deps","kind":"begin"}}
+{"t":298,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":298,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":298,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":298,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":305,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building compile-time-deps","kind":"end"}}
+{"t":329,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":329,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":342,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":342,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":342,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":342,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":425,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":425,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":449,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":449,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":454,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":454,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":455,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":455,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":456,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":456,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":464,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":464,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":590,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":591,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":591,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":592,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":603,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":603,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":606,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":606,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":677,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":677,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":744,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":744,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"end"}}
+{"t":744,"dir":"recv","kind":"request","method":"client/registerCapability","id":7,"registrations":[{"id":"workspace/didChangeWatchedFiles","method":"workspace/didChangeWatchedFiles"}]}
+{"t":744,"dir":"send","kind":"response","id":7}
+{"t":744,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":8}
+{"t":744,"dir":"send","kind":"response","id":8}
+{"t":744,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"begin"}}
+{"t":750,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"end"}}
+{"t":785,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":9}
+{"t":785,"dir":"send","kind":"response","id":9}
+{"t":785,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"begin"}}
+{"t":785,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"report"}}
+{"t":806,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Roots Scanned","kind":"end"}}
+{"t":806,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":10}
+{"t":806,"dir":"send","kind":"response","id":10}
+{"t":806,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Loading proc-macros","kind":"begin"}}
+{"t":807,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Loading proc-macros","kind":"end"}}
+{"t":892,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":11}
+{"t":892,"dir":"send","kind":"response","id":11}
+{"t":892,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"begin"}}
+{"t":892,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":914,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":942,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":954,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":958,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":988,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"report"}}
+{"t":988,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Fetching","kind":"end"}}
+{"t":988,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":12}
+{"t":988,"dir":"send","kind":"response","id":12}
+{"t":988,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"begin"}}
+{"t":992,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Building CrateGraph","kind":"end"}}
+{"t":993,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":13}
+{"t":993,"dir":"send","kind":"response","id":13}
+{"t":993,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Loading proc-macros","kind":"begin"}}
+{"t":1002,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/Loading proc-macros","kind":"end"}}
+{"t":1002,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":14}
+{"t":1002,"dir":"send","kind":"response","id":14}
+{"t":1002,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"begin"}}
+{"t":1002,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"end"}}
+{"t":1003,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":15}
+{"t":1003,"dir":"send","kind":"response","id":15}
+{"t":1003,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"begin"}}
+{"t":1003,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1010,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1010,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1011,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1011,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1011,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1016,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1016,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1016,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1038,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1038,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1041,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1902,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1902,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1903,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1903,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1903,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1903,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1904,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1907,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1907,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":1917,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2002,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2003,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2064,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2066,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2075,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2075,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2075,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2077,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2077,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2077,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2078,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2078,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2078,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2078,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2079,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2079,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2079,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2079,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2081,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2081,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2083,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2084,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2093,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2101,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2101,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2102,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2111,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2178,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2202,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2204,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2204,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2204,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2212,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2213,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2214,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2216,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2216,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2224,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2224,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2225,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2225,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2227,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2227,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"report"}}
+{"t":2236,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rustAnalyzer/cachePriming","kind":"end"}}
+{"t":2237,"dir":"recv","kind":"notification","method":"experimental/serverStatus"}
+{"t":2316,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":16}
+{"t":2316,"dir":"send","kind":"response","id":16}
+{"t":2316,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"begin"}}
+{"t":2599,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/src/main.rs","version":1,"count":2,"ranges":[[2,22],[2,11]]}
+{"t":2631,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"end"}}
+{"t":2631,"dir":"recv","kind":"request","method":"workspace/diagnostic/refresh","id":17}
+{"t":2633,"dir":"send","kind":"response","id":17}
+{"t":6027,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":2}
+{"t":12030,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":3}
+{"t":18038,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":4}
+{"t":32053,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":5}
+{"t":38061,"dir":"send","kind":"notification","method":"textDocument/didSave","uri":"file:///workspace/src/main.rs"}
+{"t":38145,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":18}
+{"t":38145,"dir":"send","kind":"response","id":18}
+{"t":38146,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"begin"}}
+{"t":38185,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/src/main.rs","version":5,"count":2,"ranges":[[2,22],[2,11]]}
+{"t":38193,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"end"}}
+{"t":38193,"dir":"recv","kind":"request","method":"workspace/diagnostic/refresh","id":19}
+{"t":38193,"dir":"send","kind":"response","id":19}
+{"t":44066,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":6}
+{"t":44067,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":7}
+{"t":44067,"dir":"send","kind":"request","method":"textDocument/documentSymbol","id":1,"uri":"file:///workspace/src/main.rs"}
+{"t":44076,"dir":"recv","kind":"response","id":1}
+{"t":50074,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/main.rs","version":8,"ranged":true}
+{"t":50074,"dir":"send","kind":"notification","method":"textDocument/didSave","uri":"file:///workspace/src/main.rs"}
+{"t":50161,"dir":"recv","kind":"request","method":"window/workDoneProgress/create","id":20}
+{"t":50161,"dir":"send","kind":"response","id":20}
+{"t":50161,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"begin"}}
+{"t":50201,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/src/main.rs","version":8,"count":2,"ranges":[[2,22],[2,11]]}
+{"t":50210,"dir":"recv","kind":"notification","method":"$/progress","progress":{"token":"rust-analyzer/flycheck/0","kind":"end"}}
+{"t":50210,"dir":"recv","kind":"request","method":"workspace/diagnostic/refresh","id":21}
+{"t":50211,"dir":"send","kind":"response","id":21}
+{"t":56080,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/src/main.rs"}

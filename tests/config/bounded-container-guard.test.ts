@@ -457,7 +457,7 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		// that call settles and cleared by the test reset. The Set is empty when idle.
 		"clients/installer/index.ts#_probeCacheChangeVersions:119f05be",
 		"clients/installer/index.ts#_probeCacheChanges:509e90ff",
-		"clients/installer/index.ts#extractVersionToken:e8cefebf",
+		"clients/installer/index.ts#parsePinnedVersion:e8cefebf",
 		"clients/installer/index.ts#resolvePlatformPackageBinary:0c6ca0e4",
 		"clients/installer/index.ts#lastResolveTransient:9af2cc3b",
 		"clients/lsp/config.ts#EMPTY_CONFIG:2b5f72b0",
@@ -532,8 +532,6 @@ describe("#2981 long-lived containers are bounded or admitted", () => {
 		"clients/lsp/client.ts#safeSendNotification:63295a96",
 		"clients/lsp/server-roots.ts#LANGUAGE_BOUNDARY_MARKERS:cc0fbaf1",
 		"clients/lsp/server-roots.ts#loggedRootCeilingClamps:3e9d9204",
-		"clients/lsp/server-launch.ts#DIRECT_LSP_NEGATIVE_TTL_MS:6f24c89e",
-		"clients/lsp/server-launch.ts#directLspCommandUnavailableUntil:831316db",
 		"clients/opaque-mutation-scan.ts#getOpaqueBaselineStore:feff1538",
 		"clients/opaque-mutation-scan.ts#isGitWorktree:97337298",
 		"clients/package-manager.ts#PROBE_TIMEOUT_MS:169c8f55",

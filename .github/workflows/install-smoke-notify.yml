@@ -1,0 +1,89 @@
+name: scheduled run notify
+
+# Reports the SCHEDULED runs of install-smoke.yml and grammar-health.yml
+# (#6238), the two scheduled workflows with a macOS matrix leg. Before this
+# file a nightly run with a failed or cancelled job notified nobody: 7 of the
+# 14 install-smoke runs between 2026-11-30 and 2026-12-15 were red, every one
+# of them only because a macOS leg was `cancelled` with no step run, and
+# strict-install.yml's tracker (scripts/notify-install-smoke-drift.mjs,
+# step-outcome mode) reads one job of another workflow.
+#
+# Cause of those cancels, read from the jobs of runs 46479992542, 47351275909,
+# 47887216114, 48119316729, 48390520282, 48655387993 and 49426636794 (19 jobs):
+# every one has zero steps, runner_id 0 and the check-run annotation "The job
+# was not acquired by Runner of type hosted even after multiple attempts" next
+# to "Due to capacity constraints, jobs targeting macOS arm64 runners may
+# experience longer queue times." It is a macOS runner shortage. Hence one
+# retry: the first attempt of a run whose red jobs are ALL such macOS legs is
+# rerun once (`gh run rerun --failed`) before anything is reported; a run red
+# for any other reason, or still red on attempt 2, files or refreshes the one
+# tracking issue, and a run whose every job is success or skipped closes it.
+# Each workflow keeps its own tracker (the title carries the workflow's name).
+# grammar-health.yml has the same shape: 3 of its 30 scheduled runs were red,
+# each only because its macos-latest leg was cancelled with no step run (runs
+# 48395116404, 47354545283, 45860106174), and nothing reported them.
+#
+# Its own workflow, not a job of install-smoke.yml: a rerun can only be issued
+# once the run has completed, and install-smoke.yml is dispatchable, so a
+# writer job there would hold `issues: write` on a branch dispatch (#4053,
+# tests/config/workflow-writers-governance.test.ts). A `workflow_run` workflow
+# always runs the default branch's copy and is not dispatchable. Same shape as
+# ci-infra-kill-rerun.yml.
+on:
+  workflow_run:
+    workflows: [install-smoke, "Grammar health (nightly)"]
+    types: [completed]
+
+# One notifier per triggering workflow AND run, so an attempt-1 clean-up cannot
+# interleave with the attempt-2 notice of the same run (the #6116 review
+# shape: an older clean run closing a tracker a newer red run had just
+# opened), while a pull_request or push completion, or another workflow's
+# run, has its own group and can never replace a pending scheduled notifier.
+concurrency:
+  group: scheduled-run-notify-${{ github.event.workflow_run.name }}-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  notify:
+    name: scheduled run notify (advisory)
+    # Scheduled runs of this repository's default branch only: a pull request,
+    # a dispatch or a fork never writes the tracker.
+    if: >-
+      github.event.workflow_run.event == 'schedule' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.head_branch == 'master'
+    runs-on: ubuntu-latest
+    # Two or three `gh` calls and a node script; the repo's 10 min floor (refs
+    # #3123).
+    timeout-minutes: 10
+    permissions:
+      actions: write # rerun the unacquired macOS legs once
+      contents: read
+      issues: write # file/refresh/close the tracking issue
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            scripts
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          package-manager-cache: false
+          node-version: "22"
+
+      - name: Judge the run (retry unacquired macOS legs once, else file/refresh/close)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          RUN_WORKFLOW: ${{ github.event.workflow_run.name }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
+        run: >-
+          node scripts/notify-install-smoke-drift.mjs
+          --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --workflow "$RUN_WORKFLOW"
+          --conclusion "$RUN_CONCLUSION" --started "$RUN_STARTED_AT"

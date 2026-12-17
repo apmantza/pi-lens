@@ -17,6 +17,8 @@ import {
 	EMPTY_REPORT,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
 } from "./utils/tool-failure.js";
 import { finishParsedRun } from "./utils/tool-failure.js";
 import { hasEntries, semanticFor } from "../types.js";
@@ -61,18 +63,27 @@ export function stylelintReport(
 	return "";
 }
 
-interface StylelintWarning {
-	line: number;
-	column: number;
-	severity: string;
-	rule: string;
-	text: string;
-}
-
-interface StylelintResult {
-	source: string;
-	warnings: StylelintWarning[];
-}
+// A stylelint report is an array of results, each with its `warnings` (fixture
+// runner-output/stylelint/real). A result or warning that misses a field the
+// finding is built from makes the report unreadable (#6216).
+const STYLELINT_REPORT = {
+	list: {
+		fields: {
+			source: { optional: "string" },
+			warnings: {
+				list: {
+					fields: {
+						line: "number",
+						column: "number",
+						severity: "string",
+						rule: "string",
+						text: "string",
+					},
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
 // Stylelint's standard JSON output reports only aggregate fixableErrorCount /
 // fixableWarningCount per file — there is no per-warning fix flag in the CLI
@@ -118,46 +129,43 @@ function parseStylelintJson(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	try {
-		const results: StylelintResult[] = JSON.parse(raw);
-		if (!Array.isArray(results)) return null;
-		const diagnostics: Diagnostic[] = [];
-		const absTarget = path.resolve(cwd, filePath);
-		for (const result of results) {
-			// #3295: stylelint keys each result by its own `source`; a config
-			// `files`/`overrides` entry or an `@import` makes that a DIFFERENT file.
-			if (
-				result.source &&
-				!pathsEqual(path.resolve(cwd, result.source), absTarget)
-			) {
-				continue;
-			}
-			for (const w of result.warnings) {
-				const severity = w.severity === "error" ? "error" : "warning";
-				const fixable = STYLELINT_FIXABLE_RULES.has(w.rule);
-				diagnostics.push({
-					id: `stylelint-${w.line}-${w.rule}`,
-					message: `[${w.rule}] ${w.text.replace(/\s*\(stylelint.*?\)$/, "")}`,
-					filePath,
-					line: w.line,
-					column: w.column,
-					severity,
-					semantic: semanticFor(severity),
-					tool: "stylelint",
-					rule: w.rule,
-					fixable,
-					fixSuggestion: fixable
-						? "Run `stylelint --fix` to apply the deterministic auto-correction for this rule."
-						: undefined,
-				});
-			}
+	const results = sink.json(raw, STYLELINT_REPORT);
+	if (!results) return null;
+	const diagnostics: Diagnostic[] = [];
+	const absTarget = path.resolve(cwd, filePath);
+	for (const result of results) {
+		// #3295: stylelint keys each result by its own `source`; a config
+		// `files`/`overrides` entry or an `@import` makes that a DIFFERENT file.
+		if (
+			result.source &&
+			!pathsEqual(path.resolve(cwd, result.source), absTarget)
+		) {
+			continue;
 		}
-		// A stylelint results array, nothing in it for this file.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
+		for (const w of result.warnings) {
+			const severity = w.severity === "error" ? "error" : "warning";
+			const fixable = STYLELINT_FIXABLE_RULES.has(w.rule);
+			diagnostics.push({
+				id: `stylelint-${w.line}-${w.rule}`,
+				message: `[${w.rule}] ${w.text.replace(/\s*\(stylelint.*?\)$/, "")}`, // NOSONAR S8786: one stylelint warning text from its JSON output, bounded only by the 32 MiB spawn output cap; quadratic on a long blank run (#6253)
+				filePath,
+				line: w.line,
+				column: w.column,
+				severity,
+				semantic: semanticFor(severity),
+				tool: "stylelint",
+				rule: w.rule,
+				fixable,
+				fixSuggestion: fixable
+					? "Run `stylelint --fix` to apply the deterministic auto-correction for this rule."
+					: undefined,
+			});
+		}
 	}
+	// A stylelint results array (the owner read each), nothing for this file.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 const stylelintRunner: RunnerDefinition = {
@@ -202,7 +210,7 @@ const stylelintRunner: RunnerDefinition = {
 			// `stylelintReport` is empty when neither stream opens a JSON array:
 			// stylelint prints a report on every run (fixture stylelint/real, clean
 			// run on stderr), so that is no report (#5258, #6205), never a clean one.
-			(out) => parseStylelintJson(out, ctx.filePath, cwd),
+			(out, sink) => parseStylelintJson(out, ctx.filePath, cwd, sink),
 		);
 		if (run.skipped) return run.skipped;
 

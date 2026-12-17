@@ -44,14 +44,32 @@
  * small for the driver to finish fails safe as `tool_failure` (exit 1), never
  * as a pass.
  *
- * Exit 0: every changed test file is `failed` (or accepted, or none changed);
- * the closing line says `clean` only when every half was conclusive.
- * Exit 2: a file is `still_passes`, `red_at_head` or `compile_only` with no
- * accepted reason.
+ * Who is judged (#6254). Red-first proves a bug fix, so the verdict above
+ * counts only for a PR that is one: the title starts `fix`, or the body closes
+ * an issue labelled `bug` (scripts/lib/prove-diff-pr.mjs reads both from the
+ * CI pull_request event and the API). A PR known to be something else, a
+ * conventional title type other than `fix` that closes no bug, is `not judged`:
+ * the report prints and the exit is 0. Anything the tool cannot read is judged.
+ * A `still_passes` file the PR body lists as `Control: <test file>: <reason>`
+ * (a reason of 8+ characters) is accepted as a control; any other `Control:`
+ * line, and a control with no reason, is not.
+ *
+ * Exit 0: every changed test file is `failed` (or accepted, or none changed),
+ * or the PR is not judged, or the mutation half could not run (`inconclusive`:
+ * a Stryker dry run or tool failure is no evidence about the diff); the closing
+ * line says `clean` only when every half was conclusive.
+ * Exit 2: a judged PR has a file that is `still_passes`, `red_at_head` or
+ * `compile_only` with no accepted reason.
  * Exit 1: a tool failure (bad usage, unknown base, uncommitted tracked edits,
- * a refused `git worktree add`, a build or runner that timed out or never ran
- * to an exit, a vitest exit its rows do not explain, no report); it outranks 2
- * because the report is then incomplete. A signal exits 128 + the signal number.
+ * a refused `git worktree add`, a build or runner of the revert half that timed
+ * out or never ran to an exit, a vitest exit its rows do not explain, no
+ * report); it outranks 2 because the report is then incomplete. A signal exits
+ * 128 + the signal number.
+ *
+ * Every run prints one `prove-diff-verdict: {json}` line, last before the
+ * closing line, with the verdict and its cause, so the fires can be counted
+ * from the job logs (#6254).
+ *
  * Every exit path removes both detached trees; a SIGKILLed run is reaped by the
  * next one (scripts/lib/scratch-worktree.mjs).
  */
@@ -68,6 +86,7 @@ import { join, relative, resolve, sep } from "node:path";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 import { classifyMutationReport } from "./lib/mutation-report-render.mjs";
+import { CONTROL_SYNTAX, readPrContext } from "./lib/prove-diff-pr.mjs";
 import { claimScratchDir, SCRATCH_DIR_ROOT } from "./lib/scratch-dir.mjs";
 import { scratchHomeEnv } from "./lib/scratch-home-env.mjs";
 import {
@@ -412,16 +431,77 @@ export function summarizeMutation(driverStatus, report) {
 	};
 }
 
-/** Fold the halves into the exit code. A tool failure outranks a finding. */
-export function decideExit(report) {
-	const revert = report.revert;
-	const mutate = report.mutate;
-	if (revert?.status === "tool_failure" || mutate?.status === "tool_failure")
-		return EXIT.TOOL;
-	const open = (revert?.tests ?? []).some(
+/**
+ * A PR is judged unless its metadata says it is not a bug fix (#6254); a report
+ * with no `pr` is judged, so a caller that never read the PR fails closed.
+ */
+const isJudged = (report) => report.pr?.judged !== false;
+
+/** Test files with an open finding: no `failed` verdict and no accepted reason. */
+const openTests = (report) =>
+	(report.revert?.tests ?? []).filter(
 		(test) => test.verdict !== "failed" && !test.accepted,
 	);
-	return open ? EXIT.FINDING : EXIT.OK;
+
+/**
+ * Fold the halves into the exit code. A revert-half tool failure outranks a
+ * finding, because the report is then incomplete. A mutate-half tool failure
+ * (a Stryker dry run or the driver failing) is no evidence about the diff, so
+ * it is `inconclusive`, never red: it moves no exit. A PR that is not judged
+ * has no verdict to fail: only a setup failure, which throws before here, is
+ * exit 1 for it.
+ */
+export function decideExit(report) {
+	if (!isJudged(report)) return EXIT.OK;
+	if (report.revert?.status === "tool_failure") return EXIT.TOOL;
+	return openTests(report).length ? EXIT.FINDING : EXIT.OK;
+}
+
+/** The findings a judged run can hold, in the order that names the cause. */
+const FINDING_CAUSES = ["still_passes", "red_at_head", "compile_only"];
+
+/**
+ * The run's one verdict and its cause (#6254), so the fires can be counted:
+ * `tool_failure` (exit 1), `red` (exit 2, caused by the first finding kind the
+ * run holds), `not_judged`, `inconclusive`, `not_clean` and `clean` (exit 0).
+ * `counts` holds every finding kind whatever the cause named.
+ */
+export function proofVerdict(report) {
+	const tests = report.revert?.tests ?? [];
+	const count = (verdict) =>
+		tests.filter((test) => test.verdict === verdict).length;
+	const common = {
+		schema: 1,
+		exit: report.outcome,
+		judged: isJudged(report),
+		via: report.pr?.via ?? "undetermined",
+		source: report.pr?.source ?? "none",
+		revert: report.revert?.status ?? null,
+		mutate: report.mutate?.status ?? null,
+		counts: {
+			failed: count("failed"),
+			still_passes: count("still_passes"),
+			red_at_head: count("red_at_head"),
+			compile_only: count("compile_only"),
+			accepted: tests.filter((test) => test.accepted).length,
+		},
+	};
+	const verdict = (name, cause) => ({ verdict: name, cause, ...common });
+	if (report.outcome === EXIT.TOOL)
+		return verdict("tool_failure", "revert_tool_failure");
+	if (report.outcome === EXIT.FINDING) {
+		const open = new Set(openTests(report).map((test) => test.verdict));
+		return verdict(
+			"red",
+			FINDING_CAUSES.find((cause) => open.has(cause)),
+		);
+	}
+	if (!isJudged(report)) return verdict("not_judged", "not_a_fix");
+	if (report.mutate?.status === "tool_failure")
+		return verdict("inconclusive", "mutate_tool_failure");
+	return caveatsOf(report).length
+		? verdict("not_clean", "caveats")
+		: verdict("clean", "proved");
 }
 
 /**
@@ -491,6 +571,19 @@ export function applyControl(revert, control) {
 			};
 		}),
 	};
+}
+
+const VERDICT_PREFIX = "prove-diff-verdict:";
+
+/** The verdict line of a run that ended before it had a report to judge. */
+function emitFailureVerdict(cause, reason, exit = EXIT.TOOL) {
+	const line = {
+		verdict: "tool_failure",
+		cause,
+		exit,
+		reason: reason.split("\n")[0].slice(0, 300),
+	};
+	console.log(`${VERDICT_PREFIX} ${JSON.stringify(line)}`);
 }
 
 function parseArgs(argv) {
@@ -608,6 +701,7 @@ export async function main(argv = process.argv.slice(2)) {
 	} catch (error) {
 		if (!(error instanceof ToolFailure)) throw error;
 		console.error(`prove-diff: ${error.message}\n${USAGE}`);
+		emitFailureVerdict("usage", error.message);
 		return EXIT.TOOL;
 	}
 
@@ -621,7 +715,22 @@ export async function main(argv = process.argv.slice(2)) {
 		untracked: [],
 		revert: undefined,
 		mutate: undefined,
+		pr: undefined,
+		verdict: undefined,
 		outcome: EXIT.TOOL,
+	};
+
+	// Who this run judges, before any tree is cut (#6254). The token reads the
+	// PR and no more: the proof runs the PR's own code, which must not see it.
+	const pr = await readPrContext();
+	delete process.env.GITHUB_TOKEN;
+	report.pr = {
+		judged: pr.judged,
+		via: pr.via,
+		reason: pr.reason,
+		source: pr.source,
+		controls: [...pr.controls].map(([file, reason]) => ({ file, reason })),
+		malformed: pr.malformed,
 	};
 
 	let runner;
@@ -916,18 +1025,32 @@ export async function main(argv = process.argv.slice(2)) {
 					survivors: [],
 				};
 		}
-		for (const test of report.revert?.tests ?? [])
+		for (const test of report.revert?.tests ?? []) {
 			if (test.verdict !== "failed" && args.accept.has(test.file))
 				test.accepted = args.accept.get(test.file);
+			// A control clears a file that still passes and nothing else: a file
+			// that did not load or was red at HEAD proves nothing a reason excuses.
+			else if (test.verdict === "still_passes" && pr.controls.has(test.file)) {
+				test.accepted = pr.controls.get(test.file);
+				test.acceptedBy = "pr-body";
+			}
+		}
 
 		report.outcome = decideExit(report);
+		report.verdict = proofVerdict(report);
 	} catch (error) {
-		if (error instanceof Interrupted) return 128 + runner.interrupted();
+		if (error instanceof Interrupted) {
+			const signal = runner.interrupted();
+			emitFailureVerdict("interrupted", `signal ${signal}`, 128 + signal);
+			return 128 + signal;
+		}
 		if (!(error instanceof ToolFailure)) {
 			console.error(`prove-diff: ${error.stack ?? error.message}`);
+			emitFailureVerdict("internal", error.message);
 			return EXIT.TOOL;
 		}
 		console.error(`prove-diff: ${error.message}`);
+		emitFailureVerdict("setup", error.message);
 		return EXIT.TOOL;
 	} finally {
 		runner?.dispose();
@@ -952,6 +1075,16 @@ function print(report) {
 		lines.push(
 			`warning: ${report.untracked.length} untracked file(s) are not in the proof: ${report.untracked.join(", ")}`,
 		);
+	const pr = report.pr;
+	if (pr) {
+		lines.push(
+			`pr: ${pr.judged ? "judged" : "not judged"}: ${pr.reason} (${pr.via}, ${pr.source} metadata)`,
+		);
+		if (pr.malformed.length)
+			lines.push(
+				`pr: ${pr.malformed.length} Control: line(s) are not \`${CONTROL_SYNTAX}\` and count for nothing: ${pr.malformed.join(" | ")}`,
+			);
+	}
 	const revert = report.revert;
 	if (revert) {
 		lines.push(
@@ -1007,8 +1140,14 @@ function print(report) {
 	let kind = "finding";
 	if (report.outcome === EXIT.OK) {
 		const caveats = caveatsOf(report);
-		kind = caveats.length ? `not clean: ${caveats.join(", ")}` : "clean";
+		const name = report.verdict.verdict;
+		if (name === "clean") kind = "clean";
+		else if (name === "not_judged") kind = `not judged: ${report.pr.reason}`;
+		else if (name === "inconclusive")
+			kind = `inconclusive: ${caveats.join(", ")}`;
+		else kind = `not clean: ${caveats.join(", ")}`;
 	} else if (report.outcome === EXIT.TOOL) kind = "tool failure";
+	lines.push(`${VERDICT_PREFIX} ${JSON.stringify(report.verdict)}`);
 	lines.push(`prove-diff: exit ${report.outcome} (${kind})`);
 	console.log(lines.join("\n"));
 }

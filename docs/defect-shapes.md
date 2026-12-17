@@ -276,7 +276,9 @@ file-scoped worklist and receives no project-wide scanner output.
     Enforced by `tests/clients/dispatch/runners/run-outcome-ratchet.test.ts`,
     `tests/clients/dispatch/runners/parsed-nothing-sweep.test.ts`,
     `tests/clients/dispatch/clean-exit-census.test.ts` (an exit-0 run a runner
-    could not read is not clean) and
+    could not read is not clean; an in-process lane says clean only from
+    `checkCompleted`, its outcomes in
+    `tests/clients/dispatch/in-process-lane-matrix.test.ts`) and
     `tests/clients/delivery-surface-ratchet.test.ts` (the clean-claim
     census; partial: no detector for an agent-facing bound that omits its
     truncation line, for a claim assembled at runtime from neutral literals,
@@ -431,7 +433,10 @@ file-scoped worklist and receives no project-wide scanner output.
 
 40. **Tool root drift:** all runner, formatter, and LSP child spawns use
     `resolveToolCwd`; mutation of the seam, log, or fallback must turn a test red.
-    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep.
+    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep. The
+    root each spawn reads is one row of `ROOT_RULES` (`clients/tool-cwd.ts`);
+    a climb or a marker list outside it is refused by the
+    `project-root` row of `tests/support/kernel-registry.ts`.
 
 42. **Language-specific rule:** use `LANGUAGES` and registry facts; add a
     non-TypeScript row whenever the rule is language-neutral. Enforced by
@@ -849,6 +854,21 @@ file-scoped worklist and receives no project-wide scanner output.
     Screen: list the outcomes this gate can see, including empty, missing,
     skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip
     though nobody named them?
+
+97. **A flag subject reads a cell that could not judge:** a per-flag reader
+    takes yes or no from a raw field of a rule cell that came out
+    inconclusive, so the flag table lists a server under conforms or
+    contradicts on evidence its own rule refused. Seen so far: a field set
+    to `false` on a case the cell could not decide (a duplicate report), a
+    count read as clean when nothing was judged, an absent field read as
+    `no`, and a fence read off a cell with no reference to tell old from
+    new. Null the field, or gate the read, wherever the cell judged
+    nothing; a subject that reads a narrower field its cell does not gate
+    is listed by name with that field. Census and enforcer:
+    `tests/scripts/lsp-conformance.test.ts` "flag subjects read nothing
+    from a cell that judged nothing", over every committed wire log, with
+    its two-entry allowlist. Screen: for each subject, what does the cell
+    read when it judged nothing, and what does the subject read then?
 
 </important>
 

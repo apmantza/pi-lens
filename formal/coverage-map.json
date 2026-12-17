@@ -318,6 +318,11 @@
     "clients/lsp/pending-aux-coverage.ts": [
       "late-aux-drain"
     ],
+    "clients/lsp/diagnostic-evidence.ts": [
+      "lsp-document-lifecycle",
+      "lsp-diagnostics-freshness",
+      "late-aux-drain"
+    ],
     "clients/lsp/document-drift.ts": [
       "lsp-server-content"
     ],
@@ -349,6 +354,10 @@
       "store-freshness"
     ],
     "clients/blocker-freshness.ts": [
+      "store-freshness"
+    ],
+    "clients/blocker-ledger.ts": [
+      "blocker-pending",
       "store-freshness"
     ],
     "clients/lsp/workspace-diagnostics-cache.ts": [
@@ -414,6 +423,9 @@
       "tree-sitter-trap-budget"
     ],
     "clients/test-runner-delivery.ts": [
+      "test-runner-delivery"
+    ],
+    "clients/test-run-record.ts": [
       "test-runner-delivery"
     ],
     "clients/deferred-runner-blockers.ts": [
@@ -523,6 +535,7 @@
     "clients/turn-end-deliveries.ts": "The two copies of one turn-end message (#5999 S1): the addressee's slot beside the project's record, the slot write that fails under a held lock and holds in the process (`unwrittenSlots`), and the turn end's slot-then-record order. Modelled by session-lifecycle's TurnEndDelivery (`TurnEndDelivery.cfg`, `Pre6075HeldLockReplay`, `Mut6075RecordFirst`, `Mut6075RecordWins`, `Open6075CrashForgets`, `Pre6075NewestWins`, `Pre6075RewriteWins`, `Pre6075GateRecordOnly`, `Open6075GateLockRefused`). The gate edits the addressed slot before rewriting the record, including refusal under a held lock, a refused record write and a crash between writes; completed retirements forbid later delivery of the removed blocker unless the slot edit did not reach the file. Not modelled: the delivery window, the slot cap, a damaged part, a subagent's shutdown and a second MCP server on the one host address.",
     "clients/runtime-context.ts": "The turn-end reader (`waitingTurnEnd`: the slot's message whole, and what the record adds; `settleWaiting`: the record, then the slot), modelled by session-lifecycle's TurnEndDelivery. The session-start guidance and the test-findings readers are not modelled here.",
     "clients/turn-end/delivery-holds.ts": "The turn-end delivery holds (#3813): peek-then-commit, drain-then-restore and park-then-recheck, settled once after the cap against the kept prefix (the reach rule), fenced by isCurrentSession, with the cut-advisory park keyed by session (#4112). Modelled by turn-end-delivery-holds. The producers register their holds in clients/runtime-turn.ts (handleTurnEnd), whose row does not list this family.",
+    "clients/test-run-record.ts": "The one writer of the test-runner-findings record (#6208): every change reads the live record and writes the next one in one synchronous step. Its launch, publish, mark-eligible and retire changes are the model's Launch, Publish, Settle and Prompt writes; the clean publish (which keeps live content when no pass completed, #5257) and the deferral lists are not modelled.",
     "clients/test-runner-delivery.ts": "Automatic test-runner delivery (#2366): the in-memory pending delivery, the persisted deliveryEligible marker and the record's generations. A delivery's identity is the generation that published the record's content, not the testRunGeneration launch high-water mark (#5259), and it is eligible once its host reports idle, at agent_settled or at a publish after it. Modelled by test-runner-delivery; the idle rechecks and provenance validation are not.",
     "clients/opaque-mutation-scan.ts": "The pending opaque baseline of bash calls (OpaqueBaselineStore: one entry per tool-call id, retirement of an entry whose turn is over, the pending cap and its counted loss; #4137). Modelled by opaque-baseline-slot, together with the authority-ranked dispatch dedupe its recoveries feed (claimPipelineDispatch). The record site is clients/runtime-tool-call.ts and the take site and the dedupe are in clients/runtime-tool-result.ts, so those rows list the family too; the recovery itself (recoverOpaqueChangesViaGit, captureFileStats) is a stat or git read, not lifecycle. The per-session HEAD records and their serialized looks (headRecords, observeGitHead, serializeHeadLook; #4493) are modelled by lsp-server-content HeadMoveResync, with the resync of held documents they drive; HeadMoveHookBound models the hook bound around a look, the primary-first send and the join of every tool_call (#4493 r2).",
     "clients/deferred-runner-blockers.ts": "The commit gate's judgement of settled collect-later runner answers (`judgeDeferredRunnerFindings`). The file only reads the store through the non-draining `peekSettledRunnerFindings`, which is pending-runner-store's `PeekRead`; admission and drain live in clients/dispatch/pending-runner-findings.ts. Freshness-then-policy is not modelled.",

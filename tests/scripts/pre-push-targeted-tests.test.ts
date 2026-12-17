@@ -1245,6 +1245,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #5551: walks the production trees for every in-place writer.
 			"tests/clients/writers-census-5551.test.ts",
 			"tests/clients/mutation-bridge-lineage-epoch-sweep.test.ts",
+			"tests/clients/project-root-agreement-6086.test.ts",
 			"tests/clients/session-state-conformance.test.ts",
 			"tests/config/glossary-synonym-sweep.test.ts",
 			"tests/config/runner-group-id-census.test.ts",
@@ -1267,6 +1268,7 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			"tests/config/tracked-control-bytes.test.ts",
 			"tests/config/session-scope-sweep.test.ts",
 			"tests/config/lsp-idle-eviction-measurement.test.ts",
+			"tests/config/lsp-method-census.test.ts",
 			"tests/clients/atomic-write-sweep.test.ts",
 			"tests/clients/availability-classifiedby-ok-sweep.test.ts",
 			"tests/clients/availability-policy-coverage.test.ts",
@@ -1281,12 +1283,19 @@ describe("selectTargetedTests — path-mirror pass", () => {
 			// #277: reads the clients/lsp/servers/ definition modules.
 			"tests/scripts/lsp-idle-eviction-promote.test.ts",
 			"tests/config/turn-state-partition-owner-sweep.test.ts",
+			// #6208: walks clients/, tools/, mcp/ and index.ts for test-run record
+			// writes outside clients/test-run-record.ts.
+			"tests/config/test-run-record-census.test.ts",
 			"tests/config/project-trust-seam-ratchet.test.ts",
 			"tests/config/pr-smoke-paths.test.ts",
 			"tests/tools/diagnostics-route-switch-matrix.test.ts",
 			"tests/config/kernel-registry-sweep.test.ts",
 			// #6167: walks the production trees for every CR literal outside the owner.
 			"tests/config/line-ending-owner-census.test.ts",
+			// #6234: walks the production trees for every diagnostic evidence write.
+			"tests/config/diagnostic-evidence-write-census.test.ts",
+			// #6206: walks the production trees for every pending pair store write.
+			"tests/config/pending-pair-store-write-census.test.ts",
 			// #2556: walks the production trees and tests/support, so both change kinds
 			// arm it.
 			"tests/config/path-containment-sweep.test.ts",

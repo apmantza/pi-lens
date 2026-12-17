@@ -272,7 +272,11 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 		const root = path.resolve(import.meta.dirname, "../..");
 		const pkg = JSON.parse(
 			fs.readFileSync(path.join(root, "package.json"), "utf8"),
-		) as { scripts: Record<string, string>; files: string[] };
+		) as {
+			scripts: Record<string, string>;
+			files: string[];
+			pi: { extensions: string[] };
+		};
 
 		const lifecycle = (name: string, seen = new Set<string>()): string[] => {
 			const command = pkg.scripts[name];
@@ -313,6 +317,12 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 				"package-lock.json",
 				...named,
 				...pkg.files.filter((entry) => /^scripts\/[^*]+\.m?js$/.test(entry)),
+				// A committed manifest entry (not the built `dist/` one) runs on every
+				// install: the #6210 guard sat in no list while its log writer did not
+				// either, so an edit to it alone ran no install cell.
+				...pkg.pi.extensions
+					.filter((entry) => !entry.startsWith("./dist/"))
+					.map((entry) => entry.replace(/^\.\//, "")),
 			]);
 			// Close over imports and tsconfig links until nothing new appears.
 			for (const file of roster) {
@@ -341,6 +351,9 @@ describe("classifyChangedFiles: the Install test lane (#5112)", () => {
 				// Dropping either arm leaves the roster test green without these.
 				"scripts/analyze-pi-lens-logs.mjs",
 				"scripts/lib/process-scan.mjs",
+				// The `pi.extensions` arm, and the guard's dynamic import of the log.
+				"extension-build-guard.mjs",
+				"scripts/lib/install-log.mjs",
 			])
 				expect(roster.has(file), file).toBe(true);
 			expect(roster.size).toBeGreaterThan(15);
@@ -625,6 +638,8 @@ const TRUST_SEAM_EXEMPT: Record<string, string> = {
 		"maintenance host that latches trusted for its own process (#4530); never shipped and pi trust is not consulted",
 	"scripts/lib/lsp-fixture-workspace.mjs":
 		"fixture host adopting trust for its own process; its callers are pinned by tests/config/lsp-script-trust-census.test.ts",
+	"scripts/bench-discovery.mjs":
+		"benchmark host adopting trust for its own process through scripts/lib/lsp-fixture-workspace.mjs; never shipped and pi trust is not consulted",
 };
 
 describe("TRUST_BOUNDARY_PATHS census (#5855 F1)", () => {

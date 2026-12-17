@@ -85,7 +85,12 @@ function diagnosticsCacheSubscriber(change: DiskChange): void {
 		noteWorkspaceDependenciesChanged(change.at);
 	if (change.paths === "unknown") return;
 	if (change.paths.length === 0) return;
-	noteWorkspaceFilesChangedOnDisk(change.root, change.paths, change.at);
+	noteWorkspaceFilesChangedOnDisk(
+		change.root,
+		change.paths,
+		change.at,
+		change.origin === "drift-heartbeat" ? "holders" : undefined,
+	);
 }
 
 /**
@@ -346,10 +351,15 @@ async function resyncHeldDocuments(
 		drained,
 	};
 	if (!options.drift || targets.length === 0 || failed) return answer;
-	answer.drift = service.resyncGitChangedFiles(
-		targets,
-		options.maxPasses === undefined ? {} : { maxPasses: options.maxPasses },
-	);
+	// #4535 F2: the changed paths are disk bytes written outside pi-lens, so
+	// their pushes are saves (clangd and Pyrefly re-check a dependent only on
+	// didSave); the importers the resync adds stay unsaved.
+	answer.drift = service.resyncGitChangedFiles(targets, {
+		saved: true,
+		...(options.maxPasses === undefined
+			? {}
+			: { maxPasses: options.maxPasses }),
+	});
 	return answer;
 }
 
@@ -376,7 +386,8 @@ function driftRecoveredFiles(change: DiskChange): HeldDocumentsAnswer {
 	if (population.length === 0) return NO_HELD_DOCUMENTS;
 	return {
 		...NO_HELD_DOCUMENTS,
-		drift: service.resyncGitChangedFiles(population),
+		// #4535 F2: recovered bytes push as saves, as above.
+		drift: service.resyncGitChangedFiles(population, { saved: true }),
 	};
 }
 

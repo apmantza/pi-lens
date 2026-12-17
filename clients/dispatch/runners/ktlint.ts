@@ -22,6 +22,9 @@ import {
 	finishParsedRun,
 	parseToolRun,
 	type ReportAnswer,
+	type ReportShape,
+	type ReportSink,
+	type ShapedReport,
 } from "./utils/tool-failure.js";
 
 // KtLint's exit contract, declared HERE rather than in the shared classifier:
@@ -34,43 +37,35 @@ import {
 // stays a rejected invocation.
 const KTLINT_EXIT_CODES = { ran: [1, 2, 3] } as const;
 
-// Field names are the JSON reporter's own, read from ktlint 1.8.0's real output
-// (tests/fixtures/runner-output/ktlint/real.captured.json): `column`, `message`
-// and `rule`. The names this runner read before (`col`, `detail`, `ruleId`) were
-// never in that output, so every finding parsed as `[undefined] undefined`
-// (#4522).
-interface KtlintError {
-	line: number;
-	column: number;
-	message: string;
-	rule: string;
-}
+// A file result with no `errors`, or an error that misses a field the finding
+// is built from, makes the report unreadable (#6216).
+const KTLINT_FILE = {
+	fields: {
+		file: { optional: "string" },
+		errors: {
+			list: {
+				fields: {
+					line: "number",
+					column: "number",
+					message: "string",
+					rule: "string",
+				},
+			},
+		},
+	},
+} as const satisfies ReportShape;
 
-interface KtlintResult {
-	file?: string;
-	errors: KtlintError[];
-}
+type KtlintResult = ShapedReport<typeof KTLINT_FILE>;
 
-function normalizeKtlintResults(parsed: unknown): KtlintResult[] | null {
-	if (Array.isArray(parsed)) {
-		return parsed as KtlintResult[];
-	}
-	if (
-		parsed &&
-		typeof parsed === "object" &&
-		Array.isArray((parsed as KtlintResult).errors)
-	) {
-		return [parsed as KtlintResult];
-	}
-	return null;
-}
-
-function parseResults(text: string): KtlintResult[] | null {
-	try {
-		return normalizeKtlintResults(JSON.parse(text) as unknown);
-	} catch {
-		return null;
-	}
+/** An array of file results, or one bare file result. */
+function parseResults(
+	text: string,
+	sink: ReportSink,
+): readonly KtlintResult[] | null {
+	const list = sink.json(text, { list: KTLINT_FILE });
+	if (list) return list;
+	const single = sink.json(text, KTLINT_FILE);
+	return single ? [single] : null;
 }
 
 /**
@@ -82,13 +77,16 @@ function parseResults(text: string): KtlintResult[] | null {
  * still parses (#4522: the dirty cell of the tool-state matrix read the real
  * bytes as a parse error).
  */
-function parseReporterDocument(raw: string): KtlintResult[] | null {
+function parseReporterDocument(
+	raw: string,
+	sink: ReportSink,
+): readonly KtlintResult[] | null {
 	const lines = raw.split(/\r?\n/);
 	const start = lines.findIndex((line) => /^\s*[[{]/.test(line));
-	if (start < 0) return parseResults(raw);
+	if (start < 0) return parseResults(raw, sink);
 	for (let end = lines.length - 1; end >= start; end--) {
 		if (!/[\]}]\s*$/.test(lines[end] ?? "")) continue;
-		const results = parseResults(lines.slice(start, end + 1).join("\n"));
+		const results = parseResults(lines.slice(start, end + 1).join("\n"), sink);
 		if (results) return results;
 	}
 	return null;
@@ -98,45 +96,39 @@ function parseKtlintOutput(
 	raw: string,
 	filePath: string,
 	cwd: string,
+	sink: ReportSink,
 ): ReportAnswer<Diagnostic> {
-	try {
-		const parsed = parseReporterDocument(raw);
-		if (!parsed) return null;
+	const parsed = parseReporterDocument(raw, sink);
+	if (!parsed) return null;
 
-		const autofix = getAutofixCapability("ktlint");
-		const diagnostics: Diagnostic[] = [];
-		const absTarget = path.resolve(cwd, filePath);
-		for (const result of parsed) {
-			// #3295: ktlint's JSON reporter is an array of FILES; `.editorconfig`
-			// globs put more than the argv in it.
-			if (
-				result.file &&
-				!pathsEqual(path.resolve(cwd, result.file), absTarget)
-			) {
-				continue;
-			}
-			for (const err of result.errors ?? []) {
-				diagnostics.push({
-					id: `ktlint-${err.rule}-${err.line}-${err.column}`,
-					message: `[${err.rule}] ${err.message}`,
-					filePath,
-					line: err.line,
-					column: err.column,
-					severity: "warning",
-					semantic: "warning",
-					tool: "ktlint",
-					rule: err.rule,
-					fixable: true,
-					autoFixAvailable: autofix?.safePipelineAutofix ?? false,
-					fixKind: autofix?.fixKind === "none" ? undefined : autofix?.fixKind,
-				});
-			}
+	const autofix = getAutofixCapability("ktlint");
+	const diagnostics: Diagnostic[] = [];
+	const absTarget = path.resolve(cwd, filePath);
+	for (const result of parsed) {
+		// #3295: ktlint's JSON reporter is an array of FILES; `.editorconfig`
+		// globs put more than the argv in it.
+		if (result.file && !pathsEqual(path.resolve(cwd, result.file), absTarget)) {
+			continue;
 		}
-		// A reporter document (an array of file results) naming nothing here.
-		return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
-	} catch {
-		return null;
+		for (const err of result.errors) {
+			diagnostics.push({
+				id: `ktlint-${err.rule}-${err.line}-${err.column}`,
+				message: `[${err.rule}] ${err.message}`,
+				filePath,
+				line: err.line,
+				column: err.column,
+				severity: "warning",
+				semantic: "warning",
+				tool: "ktlint",
+				rule: err.rule,
+				fixable: true,
+				autoFixAvailable: autofix?.safePipelineAutofix ?? false,
+				fixKind: autofix?.fixKind === "none" ? undefined : autofix?.fixKind,
+			});
+		}
 	}
+	// A reporter document (the owner read each file result) naming nothing here.
+	return hasEntries(diagnostics) ? diagnostics : EMPTY_REPORT;
 }
 
 // A project that formats with ktfmt does not lint with ktlint. `run()` and
@@ -191,9 +183,9 @@ const ktlintRunner: RunnerDefinition = {
 		const run = parseToolRun<Diagnostic>(
 			"ktlint",
 			{ result, exitCodes: KTLINT_EXIT_CODES },
-			(output) =>
+			(output, sink) =>
 				// #5258: text that is no reporter document is `null`, not `[]`.
-				parseKtlintOutput(output, ctx.filePath, cwd),
+				parseKtlintOutput(output, ctx.filePath, cwd, sink),
 			{ parseStreams: "stdout-else-stderr" },
 		);
 		if (run.skipped) return run.skipped;

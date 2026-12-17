@@ -12,7 +12,7 @@ import {
 import type { Diagnostic } from "../../../clients/dispatch/types.js";
 import { makeRunnerCtx } from "../../support/runner-ctx.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "../test-utils.js";
-import { reportEntries } from "../../support/runner-double.js";
+import { readEntries } from "../../support/runner-double.js";
 
 // ── appliesTo — Terraform is in scope, Terragrunt is deliberately excluded ────
 
@@ -459,7 +459,9 @@ describe("parseTrivyConfigOutput", () => {
 			],
 		});
 		const diags =
-			reportEntries(parseTrivyConfigOutput(report, "Dockerfile")) ?? [];
+			readEntries(report, (o, s) =>
+				parseTrivyConfigOutput(o, "Dockerfile", process.cwd(), s),
+			) ?? [];
 		expect(diags).toHaveLength(2);
 		expect(diags[0]).toMatchObject({
 			rule: "DS026",
@@ -478,38 +480,65 @@ describe("parseTrivyConfigOutput", () => {
 		});
 	});
 
-	it("defaults line to 1 when CauseMetadata is missing, skips rows without ID", () => {
-		const report = JSON.stringify({
-			Results: [
-				{
-					Target: "deploy.yaml",
-					Misconfigurations: [
-						{ Title: "no id", Severity: "HIGH" },
-						{ ID: "KSV001", Title: "Privileged", Severity: "HIGH" },
-					],
-				},
-			],
-		});
-		const diags =
-			reportEntries(parseTrivyConfigOutput(report, "deploy.yaml")) ?? [];
+	it("defaults line to 1 when CauseMetadata is missing", () => {
+		const report = (misconfigurations: object[]) =>
+			JSON.stringify({
+				Results: [
+					{ Target: "deploy.yaml", Misconfigurations: misconfigurations },
+				],
+			});
+		const privileged = { ID: "KSV001", Title: "Privileged", Severity: "HIGH" };
+		const read = (raw: string) =>
+			readEntries(raw, (o, s) =>
+				parseTrivyConfigOutput(o, "deploy.yaml", process.cwd(), s),
+			);
+		const diags = read(report([privileged])) ?? [];
 		expect(diags).toHaveLength(1);
 		expect(diags[0]).toMatchObject({ rule: "KSV001", line: 1 });
+		// #6216: a row without ID was dropped, so a report of only such rows
+		// read as a clean file. It makes the report unreadable now.
+		expect(
+			read(report([{ Title: "no id", Severity: "HIGH" }, privileged])),
+		).toBeNull();
 	});
 
 	// #5258: `[]` is a report that was read and holds nothing; `null` is output
 	// that is no trivy report (a clean run still prints its `SchemaVersion`).
 	it("answers [] for an empty report and null for blank or foreign output", () => {
-		expect(reportEntries(parseTrivyConfigOutput("", "f"))).toBeNull();
 		expect(
-			reportEntries(
-				parseTrivyConfigOutput(JSON.stringify({ SchemaVersion: 2 }), "f"),
+			readEntries("", (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
+			),
+		).toBeNull();
+		expect(
+			readEntries(JSON.stringify({ SchemaVersion: 2 }), (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
 			),
 		).toEqual([]);
-		expect(reportEntries(parseTrivyConfigOutput("not json", "f"))).toBeNull();
-		expect(reportEntries(parseTrivyConfigOutput("{}", "f"))).toBeNull();
 		expect(
-			reportEntries(
-				parseTrivyConfigOutput(JSON.stringify({ Results: null }), "f"),
+			readEntries("not json", (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
+			),
+		).toBeNull();
+		expect(
+			readEntries("{}", (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
+			),
+		).toBeNull();
+		expect(
+			readEntries(JSON.stringify({ Results: null }), (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
+			),
+		).toBeNull();
+	});
+
+	// #6250 r5: master read a `Results` that is no array as no report, whatever
+	// else the document held. The owner's `optional` admits null, and the head
+	// read `{SchemaVersion: 2, Results: null}` as a clean file (fail-open).
+	it("reads a null Results as no report, even beside a SchemaVersion", () => {
+		expect(
+			readEntries(JSON.stringify({ SchemaVersion: 2, Results: null }), (o, s) =>
+				parseTrivyConfigOutput(o, "f", process.cwd(), s),
 			),
 		).toBeNull();
 	});

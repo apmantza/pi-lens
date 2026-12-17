@@ -32,6 +32,9 @@ vi.mock("../../../clients/installer/index.js", () => ({
 	ensureTool,
 	getToolEnvironment,
 	findManagedToolBinary: vi.fn(async () => undefined),
+	// The store-only read of a launch whose installs are refused (#5410): an
+	// empty store, so these cells keep reading only their own candidates.
+	getToolPath: vi.fn(async () => undefined),
 }));
 
 vi.mock("../../../clients/lsp/launch.js", () => ({
@@ -2075,7 +2078,9 @@ describe("lsp server policy", () => {
 
 		ensureTool.mockResolvedValue(path.join(tmp, "bin", "taplo.exe"));
 		launchLSP.mockImplementation(async (command: string) => {
-			if (command.endsWith(path.join("bin", "taplo.exe"))) {
+			// Only the managed path: a suffix match also caught the project
+			// candidate `node_modules\.bin\taplo.exe` on Windows (#5410 F1).
+			if (command === path.join(tmp, "bin", "taplo.exe")) {
 				return {
 					process: { killed: false } as never,
 					stdin: {} as never,
@@ -3203,6 +3208,37 @@ describe("monorepo root hoisting (#1671)", () => {
 		await expect(JavaServer.root(siblingFile)).resolves.toBe(
 			path.join(tmp, "sibling"),
 		);
+	});
+
+	it("JavaServer.root reads a padded <module> name and skips an empty one (#6253)", async () => {
+		// S8786 rewrote the module regex to `[^<]*` plus a trim: padding must still
+		// resolve, and an empty or blank entry must not resolve to the parent dir.
+		const { JavaServer } = await import("../../../clients/lsp/server.js");
+		const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-maven-pad-"));
+		dirs.push(tmp);
+		fs.writeFileSync(
+			path.join(tmp, "pom.xml"),
+			[
+				"<project>",
+				"  <modules>",
+				"    <module></module>",
+				"    <module>   </module>",
+				"    <module>",
+				"      module-a  ",
+				"    </module>",
+				"  </modules>",
+				"</project>",
+			].join("\n"),
+		);
+		const modDir = path.join(tmp, "module-a", "src", "main", "java");
+		fs.mkdirSync(modDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(tmp, "module-a", "pom.xml"),
+			"<project><parent><artifactId>module-a</artifactId></parent></project>",
+		);
+		const file = path.join(modDir, "Main.java");
+		fs.writeFileSync(file, "class Main {}\n");
+		await expect(JavaServer.root(file)).resolves.toBe(tmp);
 	});
 
 	it("JavaServer.root does not hoist a declared module chain above the session cwd", async () => {

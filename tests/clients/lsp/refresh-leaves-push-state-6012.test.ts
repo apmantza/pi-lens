@@ -159,9 +159,11 @@ describe("replacement pull evidence (#6114)", () => {
 		expect(state.pendingPushWaits.size).toBe(0);
 		await at(350);
 		expect(state.pendingPushWaits.size).toBe(1);
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 		await at(450);
-		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([
+			finding("late"),
+		]);
 		await at(599);
 		expect(state.pendingPushWaits.size).toBe(1);
 		await at(600);
@@ -195,12 +197,14 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(state.pendingPushWaits.size).toBe(pending ? 1 : 0);
 			await vi.advanceTimersByTimeAsync(1);
 			expect(state.pendingPushWaits.size).toBe(0);
-			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(pending);
+			expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(pending);
 			expect(await first).toBe(pending ? "deadline-expired" : "answered");
 			await vi.advanceTimersByTimeAsync(450);
 			expect(await second).toBe("answered");
 			if (pending)
-				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+				expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([
+					finding("late"),
+				]);
 		},
 	);
 
@@ -235,7 +239,7 @@ describe("replacement pull evidence (#6114)", () => {
 			.mockResolvedValueOnce(clean);
 		if (order === "both sources answer") send.mockResolvedValueOnce(clean);
 		else send.mockRejectedValueOnce(new Error("no semantic answer"));
-		const minVersion = state.diagnosticsVersion;
+		const minVersion = state.evidence.diagnosticsVersion;
 		const wait = clientWaitForDiagnostics(state, TEST_FILE, 5_000, {
 			minVersion,
 		});
@@ -246,11 +250,12 @@ describe("replacement pull evidence (#6114)", () => {
 			publish({ uri: URI, version: 3, diagnostics: [...later] });
 			// At store, only an admissible answer starts the wait's quiet timer.
 			await vi.advanceTimersByTimeAsync(150);
-			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+			expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(false);
 			expect(vi.getTimerCount() - before).toBe(answered ? 1 : 0);
 		}
 		await vi.advanceTimersByTimeAsync(later ? 350 : 500);
-		if (later) expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(later);
+		if (later)
+			expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual(later);
 		expect(send).toHaveBeenCalledTimes(4);
 		// The service also reads this stamp after an unanswered wait.
 		expect(diagnosticsVersionForPath(state, TEST_KEY) > minVersion).toBe(
@@ -274,7 +279,7 @@ describe("replacement pull evidence (#6114)", () => {
 				pullOnly: true,
 			});
 			await vi.advanceTimersByTimeAsync(50);
-			const baseline = state.diagnosticsVersion;
+			const baseline = state.evidence.diagnosticsVersion;
 			const invalid = {
 				...clean,
 				resultId: "invalid",
@@ -298,8 +303,10 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(diagnosticsVersionForPath(state, TEST_KEY) > baseline).toBe(
 				items.length > 0,
 			);
-			expect([...state.pullResultIds.values()]).not.toContain("invalid");
-			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+			expect([...state.evidence.pullResultIds.values()]).not.toContain(
+				"invalid",
+			);
+			expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual(
 				named ? items : undefined,
 			);
 		},
@@ -357,7 +364,9 @@ describe("replacement pull evidence (#6114)", () => {
 			await vi.advanceTimersByTimeAsync(50);
 			await retire("semantic");
 			await vi.advanceTimersByTimeAsync(5_000);
-			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(kept);
+			expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+				kept,
+			);
 			if (replacement) expect(await replacement).toBe("answered");
 			expect(await first).toBe(renewed ? "answered" : "deadline-expired");
 		},
@@ -380,8 +389,8 @@ describe("replacement pull evidence (#6114)", () => {
 		await vi.advanceTimersByTimeAsync(249);
 		publish({ uri: URI, version: 3, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(2);
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
-		expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual([
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual([
 			finding("error"),
 		]);
 		expect(settled).toHaveBeenCalledWith("answered");
@@ -438,7 +447,9 @@ describe("replacement pull evidence (#6114)", () => {
 				expect(await third).toBe("deadline-expired");
 			}
 			await vi.advanceTimersByTimeAsync(500);
-			expect(state.documentPullDiagnostics.get(TEST_KEY)).toEqual(findings);
+			expect(state.evidence.documentPullDiagnostics.get(TEST_KEY)).toEqual(
+				findings,
+			);
 			expect(diagnosticsVersionForPath(state, TEST_KEY)).toBeGreaterThan(
 				baseline,
 			);
@@ -496,7 +507,7 @@ describe("replacement pull evidence (#6114)", () => {
 		const wait = check();
 		publish({ uri: URI, version: 3, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(500);
-		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([]);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([]);
 		expect(await wait).toBe("deadline-expired");
 	});
 
@@ -536,7 +547,7 @@ describe("replacement pull evidence (#6114)", () => {
 			});
 			const settled = vi.fn();
 			void wait.then((result) =>
-				settled(result, state.pushDiagnostics.get(TEST_KEY)),
+				settled(result, state.evidence.pushDiagnostics.get(TEST_KEY)),
 			);
 			await vi.advanceTimersByTimeAsync(50);
 			await refresh();
@@ -547,7 +558,7 @@ describe("replacement pull evidence (#6114)", () => {
 				diagnostics: [finding("late")],
 			});
 			await vi.advanceTimersByTimeAsync(2);
-			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+			expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 			expect(settled).not.toHaveBeenCalled();
 			if (receipt === "loading") loading();
 			if (receipt === "withdrawn pull") {
@@ -682,11 +693,13 @@ describe("replacement pull evidence (#6114)", () => {
 			if (receipt === "replaced")
 				publish({ uri: URI, version: 3, diagnostics: [] });
 			await vi.advanceTimersByTimeAsync(2);
-			expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+			expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 			if (receipt === "stored" || receipt === "stored-before-stale")
 				await vi.advanceTimersByTimeAsync(150);
 			if (receipt === "stored-before-stale") {
-				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+				expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([
+					finding("late"),
+				]);
 				publish({ uri: URI, version: 2, diagnostics: [finding("stale")] });
 			}
 			announce({ quiescent: true, health: "warning" });
@@ -704,7 +717,7 @@ describe("replacement pull evidence (#6114)", () => {
 				await vi.advanceTimersByTimeAsync(149);
 				expect(settled).not.toHaveBeenCalled();
 				await vi.advanceTimersByTimeAsync(1);
-				expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+				expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(false);
 				if (receipt === "recovered") {
 					expect(settled).not.toHaveBeenCalled();
 					publish({ uri: URI, version: 3, diagnostics: [finding("late")] });
@@ -712,7 +725,9 @@ describe("replacement pull evidence (#6114)", () => {
 				}
 			} else if (receipt === "refreshed") {
 				await vi.advanceTimersByTimeAsync(150);
-				expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("late")]);
+				expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([
+					finding("late"),
+				]);
 				await refresh();
 				await vi.advanceTimersByTimeAsync(150);
 			} else if (budget === 300) {
@@ -723,7 +738,7 @@ describe("replacement pull evidence (#6114)", () => {
 				await vi.advanceTimersByTimeAsync(300);
 			}
 			expect(settled).toHaveBeenCalledWith(outcome);
-			expect(state.pushDiagnostics.get(TEST_KEY)).toEqual(
+			expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual(
 				outcome === "answered" || receipt === "refreshed"
 					? [finding("late")]
 					: undefined,
@@ -745,7 +760,7 @@ describe("replacement pull evidence (#6114)", () => {
 		announce({ quiescent: true, health: "error" });
 		publish({ uri: URI, version: 2, diagnostics: [finding("stale")] });
 		await vi.advanceTimersByTimeAsync(150);
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(false);
 		expect(settled).not.toHaveBeenCalled();
 
 		publish({ uri: URI, version: 3, diagnostics: [finding("current")] });
@@ -831,11 +846,13 @@ describe("replacement pull evidence (#6114)", () => {
 		await vi.advanceTimersByTimeAsync(500);
 		await handleNotifyOpen(state, TEST_FILE, "x = 1;", "typescript", true);
 		expect(state.documentVersions.get(TEST_KEY)).toBe(4);
-		expect(state.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
+		expect(state.evidence.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
 		send.mockRejectedValueOnce(new Error("no answer"));
 		const wait = clientWaitForDiagnostics(state, TEST_FILE, 500);
 		await vi.advanceTimersByTimeAsync(1_000);
-		expect(state.pushDiagnostics.get(TEST_KEY)).toEqual([finding("retained")]);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)).toEqual([
+			finding("retained"),
+		]);
 		expect(await wait).toBe("deadline-expired");
 	});
 
@@ -871,27 +888,31 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 			diagnostics: [finding("borrow of moved value")],
 		});
 		vi.advanceTimersByTime(5000);
-		expect(state.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
-		expect(state.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(true);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(true);
-		const pushedAt = state.pushDiagnosticTimestamps.get(TEST_KEY);
-		state.documentPullDiagnostics.set(TEST_KEY, [finding("stale pull")]);
-		state.pullResultIds.set(TEST_KEY, "stale-result-id");
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
+		expect(state.evidence.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(true);
+		const pushedAt = state.evidence.pushDiagnosticTimestamps.get(TEST_KEY);
+		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
+			finding("stale pull"),
+		]);
+		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
 
 		await refresh();
 
-		expect(state.pushDiagnostics.get(TEST_KEY)?.map((d) => d.message)).toEqual([
-			"borrow of moved value",
-		]);
-		expect(state.pushDiagnosticTimestamps.get(TEST_KEY)).toBe(pushedAt);
-		expect(state.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
+		expect(
+			state.evidence.pushDiagnostics.get(TEST_KEY)?.map((d) => d.message),
+		).toEqual(["borrow of moved value"]);
+		expect(state.evidence.pushDiagnosticTimestamps.get(TEST_KEY)).toBe(
+			pushedAt,
+		);
+		expect(state.evidence.diagnosticDocVersions.get(TEST_KEY)).toBe(3);
 		// Recurrence: CR2 on #6017. A full pull writes the binding and the stamp
 		// too, so a kept pair could describe the pull answer just dropped; the
 		// refresh drops both, as master did.
-		expect(state.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(false);
-		expect(state.diagnosticBindings.has(TEST_KEY)).toBe(false);
-		expect(state.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
-		expect(state.pullResultIds.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.documentPullDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(state.evidence.pullResultIds.has(TEST_KEY)).toBe(false);
 	});
 
 	// Recurrence: #6012 (the pending-receipt half): the handler cancelled the
@@ -900,15 +921,15 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 	it("does not cancel a push receipt still in its quiet window", async () => {
 		const { state, publish, refresh } = wire("push-only");
 		publish({ uri: URI, diagnostics: [finding("pending finding")] });
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 
 		await refresh();
 
-		expect(state.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
 		vi.advanceTimersByTime(5000);
-		expect(state.pushDiagnostics.get(TEST_KEY)?.map((d) => d.message)).toEqual([
-			"pending finding",
-		]);
+		expect(
+			state.evidence.pushDiagnostics.get(TEST_KEY)?.map((d) => d.message),
+		).toEqual(["pending finding"]);
 	});
 
 	// Recurrence: #6012 for a push-only server: nothing re-pulls after the
@@ -918,12 +939,12 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		state.documentVersions.set(TEST_KEY, 1);
 		publish({ uri: URI, version: 1, diagnostics: [finding("kept")] });
 		vi.advanceTimersByTime(5000);
-		expect(state.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
 
 		await refresh();
 		await new Promise((resolve) => setImmediate(resolve));
 
-		expect(state.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
+		expect(state.evidence.pushDiagnostics.get(TEST_KEY)?.length).toBe(1);
 		expect(
 			vi
 				.mocked(state.connection.sendRequest)

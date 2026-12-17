@@ -202,15 +202,21 @@ describe("dispatch availability suppression is reset at session start (#1266)", 
 
 	it("re-arms direct-LSP negative availability through handleSessionStart", async () => {
 		const lspServer = await import("../../clients/lsp/server.js");
-		lspServer._markDirectLspCommandUnavailableForTests("appeared-lsp");
+		lspServer._markDirectLspCommandUnavailableForTests("appeared-lsp", tmpDir);
 		expect(
-			lspServer.isDirectLspCommandTemporarilyUnavailable("appeared-lsp"),
+			lspServer.isDirectLspCommandTemporarilyUnavailable(
+				"appeared-lsp",
+				tmpDir,
+			),
 		).toBe(true);
 
 		await handleSessionStart(makeDeps(tmpDir));
 
 		expect(
-			lspServer.isDirectLspCommandTemporarilyUnavailable("appeared-lsp"),
+			lspServer.isDirectLspCommandTemporarilyUnavailable(
+				"appeared-lsp",
+				tmpDir,
+			),
 		).toBe(false);
 	});
 

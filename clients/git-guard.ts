@@ -1028,7 +1028,7 @@ function containsGuardedGitVerb(
 	// A POSIX shell takes `-c` anywhere in a flag cluster (`bash -ce`, `-eci`,
 	// #5652 r3). PowerShell options hold a `c` too (`-noninteractive`), so
 	// there only a cluster ending in `c` is the switch.
-	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/;
+	const commandCluster = windowsShell ? /^-[^-]*c$/ : /^-[^-]*c[^-]*$/; // NOSONAR S8786: one flag token of the guarded command, bounded only by the command string; the POSIX arm is quadratic on a long `c` run, the Windows arm is linear (#6253)
 	const lower = commandTokens.slice(1).map((token) => token.toLowerCase());
 	const switchIndex = lower.findIndex(
 		(token) =>
@@ -2735,8 +2735,8 @@ export function retireInlineBlockerAndResyncGuard(args: {
 }): boolean {
 	// #4921: the retired record's section sits in its owner's partition, so
 	// the resync speaks as that owner, whichever session ran the check.
-	const owner = args.runtime.inlineBlockerOwner(args.filePath);
-	const retired = args.runtime.retireInlineBlockerOnConfirmedClean(
+	const owner = args.runtime.blockers.inlineBlockerOwner(args.filePath);
+	const retired = args.runtime.blockers.retireInlineBlockerOnConfirmedClean(
 		args.filePath,
 		args.writeIndex,
 		args.coveredSources,
@@ -2815,7 +2815,7 @@ export function syncGitGuardRecord(
 	// stays in the map so the next turn re-derives the verdict from current
 	// bytes; it just stops speaking for the gate.
 	const entries = (
-		runtime.getInlineBlockersSnapshot?.({ sessionId }) ?? []
+		runtime.blockers?.getInlineBlockersSnapshot({ sessionId }) ?? []
 	).filter(
 		(entry) =>
 			!entry.policySuppressed && (!inCheckout || inCheckout(entry.filePath)),
@@ -3171,7 +3171,7 @@ function firstExpiredSuppressionVerdict(
 	runtime: RuntimeCoordinator,
 	inScope: ((filePath: string) => boolean) | undefined,
 ): { filePath: string; tier: string } | undefined {
-	for (const entry of runtime.getInlineBlockersSnapshot?.() ?? []) {
+	for (const entry of runtime.blockers?.getInlineBlockersSnapshot() ?? []) {
 		if (!entry.policySuppressed) continue;
 		if (inScope && !inScope(entry.filePath)) continue;
 		if (entry.recordedHash === undefined) {
@@ -3277,13 +3277,13 @@ export function evaluateGitGuard(
 		// the file's re-check cannot confirm clean. #5999 D1: the first gate to
 		// find it changed refuses once instead, and asks for the re-check. Same
 		// session, same resync.
-		const changed = runtime.retireInlineBlockersChangedOnDisk({
+		const changed = runtime.blockers.retireInlineBlockersChangedOnDisk({
 			sessionId,
 			gate: { inScope },
 		});
 		outsideChanged = changed.refused;
 		for (const retired of [
-			...runtime.retireForeignRowsOfMissingFiles({ sessionId }),
+			...runtime.blockers.retireForeignRowsOfMissingFiles({ sessionId }),
 			...changed.retired,
 		]) {
 			resyncGitGuardAfterRetire({
