@@ -1492,6 +1492,12 @@
       "spawn:node via tests/mcp/harness.ts:98"
     ]
   },
+  "config/workspace-sweep-census.test.ts": {
+    "reason": "the #6236 boundary census asks the real TypeScript checker for type escapes in clients/lsp/workspace-sweep.ts and for former sweep members on LSPService and WorkspaceSweepHost; a hand-built symbol table would re-derive the binder, the shape the round-7 redesign replaced the syntactic table B with",
+    "routes": [
+      "spawn:tsc via tests/support/workspace-sweep-checker.ts:225"
+    ]
+  },
   "fixtures/tmp-teardown/child-entry-leak.fixture.ts": {
     "reason": "runs inside the child Vitest run that tests/support/tmp-root-teardown.test.ts drives; its subject is a real child process that outlives the file, which is the leaked tmp root the sweep must still report.",
     "routes": [
