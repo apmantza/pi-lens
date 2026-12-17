@@ -18,7 +18,6 @@ import { readProjectJson } from "./json-cache-read.js";
 import { getProjectDataDir } from "./file-utils.js";
 import { HardFailureStamps } from "./hard-failure-summary.js";
 import {
-	findNearestMarkerRoot,
 	isUnderDir,
 	normalizeEphemeralMapKey,
 	normalizeFilePath,
@@ -26,6 +25,7 @@ import {
 } from "./path-utils.js";
 import { listNestedLinkedWorktreeRoots } from "./review-graph/git-identity.js";
 import { safeSpawnAsync } from "./safe-spawn.js";
+import { resolveProjectRoot } from "./tool-cwd.js";
 import {
 	getManagedToolEnvironment,
 	resolveToolCommandWithInstallFallback,
@@ -385,7 +385,7 @@ export class KnipClient {
 	 * `/home/v` caused knip to recurse through every project and balloon
 	 * memory/CPU.
 	 *
-	 * Delegates to the shared path-utils helper (refs #625) — never treats a
+	 * The `tool:knip` root rule (clients/tool-cwd.ts, #6086) — never treats a
 	 * package/knip config at or above $HOME as the project (escapes the
 	 * workspace, #296/#250), and never walks past a `.git`/`.hg`/`.svn`
 	 * boundary to pick up an unrelated parent's package.json (Unity/non-JS
@@ -395,16 +395,11 @@ export class KnipClient {
 		startDir: string,
 		homeDirOverride?: string,
 	): string | null {
-		return findNearestMarkerRoot(
-			startDir,
-			[
-				"package.json",
-				"knip.json",
-				"knip.ts",
-				"knip.config.js",
-				"knip.config.ts",
-			],
-			{ boundaries: [".git", ".hg", ".svn"], homeDir: homeDirOverride },
+		return (
+			resolveProjectRoot(startDir, "tool:knip", {
+				fromDir: true,
+				...(homeDirOverride !== undefined && { homeDir: homeDirOverride }),
+			})?.root ?? null
 		);
 	}
 
