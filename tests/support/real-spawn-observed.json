@@ -2235,5 +2235,12 @@
     "routes": [
       "spawn:node via tests/mcp/harness.ts:98"
     ]
+  },
+  "scripts/check-pr-body-class-sweep.test.ts": {
+    "reason": "The alignment rule reader reads docs/alignment-families.md from the PR base via real git (merge-base and show) the way lintLocalPrBody does; a committed-head fixture and base fixture need real git, or a stub where the test names one. Two spawns per process, cached after the first.",
+    "routes": [
+      "execFileSync:git via tests/scripts/check-pr-body-class-sweep.test.ts:86",
+      "execFileSync:git via tests/scripts/check-pr-body-class-sweep.test.ts:111"
+    ]
   }
 }

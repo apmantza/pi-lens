@@ -5062,7 +5062,9 @@ function lintAlignmentLine(sweepLines, options = {}) {
 	let rules;
 	try {
 		rules = parseAlignmentRules(
-			alignmentFamiliesSource(options.cwd, options.git),
+			typeof options.git === "function" && options.git !== gitExecFileSync
+				? alignmentFamiliesSource(options.cwd ?? REPO_ROOT, options.git)
+				: alignmentFamiliesSource(REPO_ROOT, gitExecFileSync),
 		);
 	} catch (error) {
 		return [

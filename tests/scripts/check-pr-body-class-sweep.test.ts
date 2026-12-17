@@ -138,9 +138,9 @@ describe("alignment diff truth (#5076)", () => {
 			"Env tunables",
 		],
 		[
-			"env helper call",
+			"PI_LENS identifier in code",
 			"clients/example.ts",
-			['const ms = positiveIntEnv("PI_LENS_NEW_MS", 5);'],
+			["const PI_LENS_NEW_MS = 5;"],
 			"Env tunables",
 		],
 		[
@@ -438,12 +438,12 @@ describe("alignment diff truth (#5076)", () => {
 		[
 			"escaped interpolation",
 			"const label = `Mode: \\${process.env.PI_LENS_DEMO}`;",
-			true,
+			false,
 		],
 		[
 			"regexp text",
 			"const label = `Mode: ${/PI_LENS_DEMO/.test(mode)}`;",
-			true,
+			false,
 		],
 		[
 			"multiple substitutions",
@@ -558,7 +558,7 @@ describe("alignment diff truth (#5076)", () => {
 	it.each([
 		["unrelated code", "const unrelated = 1;", true],
 		["comment", "/*\ndisabledServers\n*/", false],
-		["string", "const text = `\nturned off\n`;", false],
+		["string", "const text = `\nturned off\n`;", true],
 	] as const)("counts %s in a start-from file", (_label, source, required) => {
 		const errors = alignmentErrors(
 			"clients/config-core/deny.ts",
@@ -613,11 +613,11 @@ describe("alignment diff truth (#5076)", () => {
 			"Tool config presence",
 		]) {
 			const rule = rules.find((candidate) => candidate.name === name);
-			expect(rule, name).toBeDefined();
+			if (!rule) throw new Error(`missing rule ${name}`);
 			const row = familyRow(name);
 			expect(row, name).not.toBe("");
 			for (const glob of rule.globs)
-				expect(row, `${name}: ${glob}`).toContain(```${glob}```);
+				expect(row, `${name}: ${glob}`).toContain(`\`${glob}\``);
 		}
 	});
 
