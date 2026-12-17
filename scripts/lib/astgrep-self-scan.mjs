@@ -24,7 +24,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { safeSpawn } from "../../clients/safe-spawn.js";
+import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
 
@@ -141,7 +141,17 @@ export function selfScanRuleIds(root = repoRoot(), suite = DEFAULT_SUITE) {
  * instead of failing with ENOENT (#4865). The entry is rewritten under the key
  * the environment already uses.
  */
-function spawnAstGrep(args, root) {
+/**
+ * Wall-clock bound for each ast-grep child (#6318). The CI `Ast-grep self-scan`
+ * step (both suites) measured 4-9 s across 100 recent successful master shard
+ * jobs (min 4 s, max 9 s, avg 6.32 s; tests/fixtures/astgrep-self-scan-ci-durations.json);
+ * the issue's single scans took 4.2 s and 3.5 s. 60 s is about 6.7x the slowest
+ * measured green step and 14x the slowest single scan. A scan that exceeds it
+ * is killed and reported as a timeout, never a clean scan.
+ */
+export const SELF_SCAN_TIMEOUT_MS = 60_000;
+
+async function spawnAstGrep(args, root, timeoutMs = SELF_SCAN_TIMEOUT_MS) {
 	const env = { ...process.env };
 	for (const key of Object.keys(env)) {
 		if (key.toUpperCase() !== "PATH" || typeof env[key] !== "string") continue;
@@ -154,7 +164,11 @@ function spawnAstGrep(args, root) {
 			)
 			.join(path.delimiter);
 	}
-	return safeSpawn("ast-grep", args, { cwd: root, env });
+	return safeSpawnAsync("ast-grep", args, {
+		cwd: root,
+		env,
+		timeout: timeoutMs,
+	});
 }
 
 /**
@@ -165,11 +179,12 @@ function spawnAstGrep(args, root) {
  * to an empty set -- an accidental empty rule set must fail loud, not read as
  * "clean scan, 0 findings" (AGENTS.md defect-shape 10).
  */
-export function runSelfScan({
+export async function runSelfScan({
 	root = repoRoot(),
 	suite = DEFAULT_SUITE,
 	scanPaths = suite.scanPaths,
 	ruleIds,
+	timeoutMs = SELF_SCAN_TIMEOUT_MS,
 	// Override hook for the wrapper-level failure test (#1729 review round):
 	// point the scan at a broken/nonexistent sgconfig to prove the CLI
 	// wrapper exits nonzero on a genuine scan failure, not just an untriaged
@@ -183,7 +198,8 @@ export function runSelfScan({
 		);
 	}
 	const filterRegex = `^(${ids.map(escapeRegExp).join("|")})$`;
-	const result = spawnAstGrep(
+	const startedAt = Date.now();
+	const result = await spawnAstGrep(
 		[
 			"scan",
 			"-c",
@@ -196,12 +212,29 @@ export function runSelfScan({
 			"summary",
 		],
 		root,
+		timeoutMs,
 	);
+	const elapsedMs = Date.now() - startedAt;
+	const stderrText = result.stderr ?? "";
+	if (result.failure === "timeout") {
+		throw new Error(
+			`[astgrep-self-scan] ast-grep scan timed out after ${timeoutMs}ms (elapsed ${elapsedMs}ms) -- treating as a FAILED scan, not a clean one. stderr:\n${stderrText}`,
+		);
+	}
 	if (result.error) {
 		throw result.error;
 	}
+	// ast-grep scan exits 1 only when the scan completed and found error-level
+	// diagnostics; every other nonzero status is a CLI, config or rule error.
+	// Status 1 is accepted only when the parsed output actually carries an
+	// error-severity finding, so clean-looking partial output after a nonzero
+	// exit never reads as a clean scan.
+	if (result.status !== 0 && result.status !== 1) {
+		throw new Error(
+			`[astgrep-self-scan] ast-grep scan exited with status ${result.status ?? "unknown"} -- treating as a FAILED scan, not a clean one. stderr:\n${stderrText}`,
+		);
+	}
 
-	const stderrText = result.stderr ?? "";
 	const scannedMatch = stderrText.match(/scannedFileCount=(\d+)/);
 	const effectiveRuleMatch = stderrText.match(/effectiveRuleCount=(\d+)/);
 
@@ -226,6 +259,14 @@ export function runSelfScan({
 			{ cause: e },
 		);
 	}
+	if (
+		result.status === 1 &&
+		!findings.some((finding) => finding.severity === "error")
+	) {
+		throw new Error(
+			`[astgrep-self-scan] ast-grep scan exited with status 1 but reported no error-severity finding -- treating as a FAILED scan, not a clean one. stdout:\n${stdout}\nstderr:\n${stderrText}`,
+		);
+	}
 
 	return {
 		ruleIds: ids,
@@ -246,7 +287,7 @@ export function runSelfScan({
 /** Runs the suite's rule tests (`testConfigs` in its sgconfig: planted
  * members and admitted forms) through `ast-grep test`; returns the spawn
  * result, whose `status` is 0 only when every case passed (#4865). */
-export function runRuleTests(root = repoRoot(), suite = DEFAULT_SUITE) {
+export async function runRuleTests(root = repoRoot(), suite = DEFAULT_SUITE) {
 	return spawnAstGrep(
 		["test", "-c", sgConfigPath(root, suite), "--skip-snapshot-tests"],
 		root,
@@ -409,14 +450,14 @@ const COMMENT_LANGUAGES = [
  * a string that mentions the directive is not one. `files` are paths relative
  * to `root` (or absolute); throws when ast-grep fails.
  */
-export function findUnreasonedIgnores(files, root = repoRoot()) {
+export async function findUnreasonedIgnores(files, root = repoRoot()) {
 	const offenders = [];
 	for (const [lang, extension] of COMMENT_LANGUAGES) {
 		const group = files.filter(
 			(f) => extension.test(f) || isDirectory(path.resolve(root, f)),
 		);
 		if (group.length === 0) continue;
-		const result = spawnAstGrep(
+		const result = await spawnAstGrep(
 			["run", "-l", lang, "-k", "comment", "--json=compact", ...group],
 			root,
 		);
