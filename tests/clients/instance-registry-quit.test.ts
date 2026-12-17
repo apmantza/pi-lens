@@ -65,7 +65,16 @@ function runQuit(
 		// path the registry passes on every platform.
 		const file = path.join(process.env.PI_LENS_HOME, 'instances.json');
 		if (${JSON.stringify(cache)} === 'cold') Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
-		if (${JSON.stringify(mode)} !== 'none' && ${JSON.stringify(mode)} !== 'queued') await registry.registerInstance(process.cwd());
+		if (${JSON.stringify(mode)} !== 'none' && ${JSON.stringify(mode)} !== 'queued') {
+			// A bare child has no handle of its own, and the identity probe that a
+			// Windows or macOS registration awaits runs in an unref'd child (it must
+			// never hold pi open). Hold the loop until the registration settles, as
+			// pi's own handles do; without it Windows exits 13 on an unsettled
+			// top-level await before the row is written (#6122).
+			const keepAlive = setInterval(() => {}, 100);
+			await registry.registerInstance(process.cwd());
+			clearInterval(keepAlive);
+		}
 		if (${JSON.stringify(cache)} === 'cold') {
 			// A legacy/unknown-identity row is owned by PID; a stamped foreign
 			// row remains protected by isOwnEntry's existing identity rule.
