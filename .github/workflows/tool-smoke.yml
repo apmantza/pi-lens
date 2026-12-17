@@ -457,6 +457,7 @@ jobs:
       # status is the worse of the two.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           status=0
@@ -498,6 +499,7 @@ jobs:
       # toolchain wobble.
       - name: LSP handshake layer (install + spawn + initialize each server)
         id: lsp_handshake
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --lsp --install --verbose --min-pass=40 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-handshake.log"
@@ -512,6 +514,7 @@ jobs:
       # a state the API cannot answer, reds the step (the gate still runs).
       - name: LSP diagnostics clean-gate (primary finding per installed server)
         id: lsp_gate
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           set -o pipefail
@@ -538,7 +541,7 @@ jobs:
       # that doc's published rows.
       - name: Seed the capability matrix from the last unmerged refresh
         id: seed_matrix
-        if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
         continue-on-error: true
         timeout-minutes: 2
         run: node scripts/seed-matrix-from-bot-branch.mjs
@@ -551,6 +554,7 @@ jobs:
       # server this ubuntu host couldn't spawn keeps its prior (dev-box) row (#390).
       - name: LSP capability matrix (characterize diagnostic mode per server)
         id: lsp_matrix
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/characterize-lsp.mjs --install
 
@@ -566,6 +570,7 @@ jobs:
       # probe already; the drift check can't fail the job either way).
       - name: LSP clean-signal probe (Tier 2 vs 3 among push servers) + silentOnClean drift check
         id: clean_signal
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         env:
           PILENS_PUB_DEBUG: "1"
@@ -593,6 +598,7 @@ jobs:
       # with this step's log (#4999 F5).
       - name: LSP save verdict (#3405)
         id: save_verdict
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 18
         env:
           PILENS_PUB_DEBUG: "1"
@@ -606,6 +612,7 @@ jobs:
       # Merges over the prior doc (keeps servers absent on this host).
       - name: LSP server capability inventory (regenerate docs/servercapabilities.md)
         id: server_capabilities
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/server-capabilities.mjs --install
 
@@ -624,6 +631,7 @@ jobs:
       # `::error::` annotation without failing the job.
       - name: LSP idle-eviction measurement (regenerate docs/lsp-idle-eviction.md)
         id: idle_measurement
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 15
         run: node scripts/measure-lsp-idle-eviction.mjs --budget-seconds 600 --summary "$RUNNER_TEMP/lsp-idle-eviction-summary.json" --drift-body "$RUNNER_TEMP/lsp-idle-eviction-drift.md" --drift-state "$RUNNER_TEMP/lsp-idle-eviction-drift-state"
@@ -660,6 +668,7 @@ jobs:
 
       - name: Check LSP docs refresh diff
         id: docs_diff
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: node scripts/check-generated-docs-diff.mjs
 
       # #4302: vitest resolves a test's `.js` import specifier to the compiled
@@ -674,6 +683,7 @@ jobs:
       # census, so the census tests read the fresh twins (including a night's
       # promotion edit) instead of aborting on the guard.
       - name: Build in-place compiled twins for the census (#4302)
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: npm run build
 
       # #4277: the refresh PR must not become the only place a marker mismatch
@@ -683,6 +693,7 @@ jobs:
       # missing/stale marker text emitted by the failing assertion.
       - name: LSP capability census (gate refresh PR)
         id: lsp_census
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: |
           set -o pipefail
@@ -734,6 +745,7 @@ jobs:
 
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
@@ -748,6 +760,7 @@ jobs:
       # best-effort layers and Format so a red full-mode row does not hide them.
       - name: lens_diagnostics mode=full row (LSP primary finding)
         id: lens_full
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           set -o pipefail
@@ -767,20 +780,20 @@ jobs:
       # layer above. Adds no permission: it runs under the job's existing ones.
       - name: Resolution layer (project-local venv / vendor/bin / node_modules/.bin)
         id: resolution_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --resolution --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-resolution-layer.log"
 
       # The cascade layer and its installs run AFTER the best-effort layers and
-      # the other gating layers, just before the evaluated floor: a red cascade
-      # (a live, flakier lane) skips every later step that has no `if:`, and
-      # placed after the gate it would have taken the capability matrix,
-      # clean-signal, save-verdict, capability inventory, idle-eviction, docs
-      # diff, census, Format, lens_full, Resolution and the tool-tree save with
-      # it (#5021 review, CodeRabbit). The handshake census it reads is left by
-      # the handshake layer in the shared PI_LENS_HOME and no later step
-      # rewrites it.
+      # the other gating layers, just before the evaluated floor. Placement no
+      # longer decides what a red layer hides: every step after the tool-tree
+      # restore carries an `if:` that survives an earlier failure (#6136, pinned
+      # by tests/config/tool-smoke-layer-independence.test.ts), where one red
+      # Tool-layer row once skipped the other fifteen layers for days. The
+      # handshake census it reads is left by the handshake layer in the shared
+      # PI_LENS_HOME and no later step rewrites it.
       #
       # jdtls has no managed installer (#3400), so the handshake and gate layers
       # skip it every night and the cascade layer could not cover it.
@@ -797,6 +810,7 @@ jobs:
       # yamllint disable-line rule:line-length
       - name: Install JDK 25 for the cascade layer's jdtls
         id: java25
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         continue-on-error: true
         with:
@@ -804,13 +818,14 @@ jobs:
           java-version: '25'
           set-default: false
       # A failed download or digest check must not skip the gating layers that
-      # follow (a step without `if:` is skipped after a failed one): the output
-      # `path` is written only after the archive is verified and unpacked, so a
-      # failure leaves it empty, and the cascade step reads java as not
-      # provisioned here (a warning row) while the other three servers still
-      # prove the lane (#5021 review, CodeRabbit).
+      # follow (a step without a failure-proof `if:` is skipped after a failed
+      # one): the output `path` is written only after the archive is verified
+      # and unpacked, so a failure leaves it empty, and the cascade step reads
+      # java as not provisioned here (a warning row) while the other three
+      # servers still prove the lane (#5021 review, CodeRabbit).
       - name: Install jdtls 1.63.0 for the cascade layer
         id: jdtls
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         env:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
@@ -867,6 +882,7 @@ jobs:
       # not provisioned (empty JDTLS_PATH) is a `skip`.
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 20
         env:
           JDTLS_PATH: ${{ steps.jdtls.outputs.path }}
@@ -929,7 +945,8 @@ jobs:
       # last layer, so a degraded night still reports every layer;
       # notify-tool-smoke-red.mjs
       # reads its outcome. Skipped only when the producers themselves never
-      # ran (an earlier gating layer failed): that night is already red.
+      # ran (the setup failed, so the tool-tree restore did not succeed): that
+      # night is already red.
       - name: LSP evaluated floor (characterize, clean-signal, capabilities, idle-eviction)
         id: evaluated_floor
         if: ${{ !cancelled() && steps.lsp_matrix.outcome != 'skipped' }}
