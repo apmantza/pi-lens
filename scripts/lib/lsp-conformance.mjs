@@ -1479,23 +1479,35 @@ function responseTo(rows, id, from) {
 
 /**
  * INITIALIZED_ONCE (#6279 slice 3), the client's act on the real spawn path
- * (the driver sends nothing before it): `initialized` goes once, after the
- * `initialize` reply and before any other client request or notification.
- * The client's answers to requests the server sent meanwhile are responses,
- * which the rule does not count.
+ * (the driver sends nothing before it): `initialized` goes once, after a
+ * successful `initialize` reply (one carrying a `result`) and before any
+ * other client request or notification. The client's answers to requests the
+ * server sent meanwhile are responses, which the rule does not count.
  *
  * `no`: no `initialized`, more than one, one before the reply, or another
  * request or notification sent before it (`sendsBefore`). `inconclusive`:
- * no `initialize` request or reply in the log.
+ * no `initialize` request, no reply, or a reply without a `result` (an error
+ * reply).
  */
 export function classifyInitializedOnce(rows) {
 	const request = initializeRequest(rows);
 	if (!request)
 		return { cell: "inconclusive", raw: { reason: "no initialize request" } };
 	const at = rows.indexOf(request);
-	const reply = rows.indexOf(responseTo(rows, request.id, at));
-	if (reply < 0)
+	const replyRow = responseTo(rows, request.id, at);
+	if (!replyRow)
 		return { cell: "inconclusive", raw: { reason: "no initialize reply" } };
+	if (!replyRow.result)
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: "initialize reply had no result",
+				...(replyRow.errorCode !== undefined
+					? { errorCode: replyRow.errorCode }
+					: {}),
+			},
+		};
+	const reply = rows.indexOf(replyRow);
 	const sent = [...rows.entries()]
 		.filter(([, r]) => clientSend(r) && r.method === "initialized")
 		.map(([i]) => i);
@@ -1517,12 +1529,11 @@ export function classifyInitializedOnce(rows) {
  * server with the client's graceful shutdown. `shutdown` first, `exit` after
  * its response, and no other request or notification after `shutdown`.
  *
- * `no`: `exit` sent before the shutdown's response arrived (the client's
- * bound on the answer passed first; 3.18: "Clients should also wait with
- * sending the exit notification until they have received a response from
- * the shutdown request"), more than one `exit`, or another send after
- * `shutdown` (`sendsAfter`). `inconclusive`: no `shutdown` or no `exit` in
- * the log (a server cut by its bound is shut down fast, with neither).
+ * `no`: `exit` sent before a received shutdown response, more than one
+ * `exit`, or another send after `shutdown` (`sendsAfter`). `inconclusive`:
+ * no `shutdown` or no `exit` in the log (a server cut by its bound is shut
+ * down fast, with neither), or the server never answered `shutdown` while
+ * the client sent one `exit` and nothing else after `shutdown`.
  */
 export function classifyShutdownThenExit(rows) {
 	const at = rows.findIndex(
@@ -1545,8 +1556,13 @@ export function classifyShutdownThenExit(rows) {
 		exits: exits.length,
 		sendsAfter,
 	};
-	const ok = raw.exitAfterAnswer && exits.length === 1;
-	return { cell: ok && sendsAfter.length === 0 ? "yes" : "no", raw };
+	if (exits.length !== 1 || sendsAfter.length > 0) return { cell: "no", raw };
+	if (reply < 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "server did not answer shutdown before exit" },
+		};
+	return { cell: raw.exitAfterAnswer ? "yes" : "no", raw };
 }
 
 /**

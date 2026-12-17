@@ -2944,6 +2944,40 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			expect(before.verdict?.agreement).toBe("not-declared");
 		});
 
+		it("keeps a silence unjudged when the probed open took longer than the watched span (controlMs > span)", () => {
+			const rows = wire("ast-grep-6279s3");
+			const watched = docOf(rows, "watched-probe-");
+			const probedUri = opened(rows);
+			const probedOpen = rows.find(
+				(r) =>
+					r.dir === "send" &&
+					r.method === "textDocument/didOpen" &&
+					r.uri === probedUri,
+			) as WireRow;
+			const watchedOpen = rows.find(
+				(r) =>
+					r.dir === "send" &&
+					r.method === "textDocument/didOpen" &&
+					r.uri === watched,
+			) as WireRow;
+			const watchedClose = rows.find(
+				(r) =>
+					r.dir === "send" &&
+					r.method === "textDocument/didClose" &&
+					r.uri === watched,
+			) as WireRow;
+			const span = watchedClose.t - watchedOpen.t;
+			const slowControl = rows
+				.filter((r) => !PUBLISH_ON(watched)(r))
+				.map((r) =>
+					PUBLISH_ON(probedUri)(r) ? { ...r, t: probedOpen.t + span + 1 } : r,
+				);
+			const row = serverRow(slowControl).WATCHED_FILES_NOTICE;
+			expect(row.raw?.controlMs).toBe(span + 1);
+			expect(row.raw).toMatchObject({ createdOpen: null, before: 0, after: 0 });
+			expect(row.cell).toBe("inconclusive");
+		});
+
 		it("keeps a silence unjudged when the probed open went unanswered too (the control; ast-grep's log without any publish)", () => {
 			const rows = wire("ast-grep-6279s3").filter(
 				(r) => r.method !== PUBLISH_METHOD,
@@ -3063,13 +3097,14 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 			"opengrep-1.30.0-6279s3",
 		];
 
-		it("folds every server's trace into one row: opengrep's exit before its unanswered shutdown is a client fault", () => {
+		it("folds every server's trace into one row: opengrep's unanswered shutdown is inconclusive, not a client fault", () => {
 			const servers = Object.fromEntries(
 				logs.map((name) => [name, { clientCells: clientCellsOf(wire(name)) }]),
 			);
 			const row = clientRuleRows(clientSide, servers);
 			for (const id of [
 				"INITIALIZED_ONCE",
+				"SHUTDOWN_THEN_EXIT",
 				"OPEN_CLOSE_BALANCED",
 				"CLOSE_AFTER_OPEN",
 				"CHANGE_VERSION_INCREASES",
@@ -3080,23 +3115,21 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				});
 			expect(row.INITIALIZED_ONCE.raw).toMatchObject({ judged: logs.length });
 			expect(row.SHUTDOWN_THEN_EXIT).toMatchObject({
-				cell: "no",
+				cell: "yes",
 				raw: {
-					judged: logs.length,
-					departs: [
-						{
-							server: "opengrep-1.30.0-6279s3",
-							raw: { answered: false, exitAfterAnswer: false, exits: 1 },
-						},
+					judged: logs.length - 1,
+					departs: [],
+					notExercised: [
+						{ server: "opengrep-1.30.0-6279s3", cell: "inconclusive" },
 					],
 				},
 				verdict: {
 					declared: { value: "the client's answer" },
 					observed: {
-						judged: logs.length,
-						departs: ["opengrep-1.30.0-6279s3"],
+						judged: logs.length - 1,
+						departs: [],
 					},
-					agreement: "client-fault",
+					agreement: "conforms",
 				},
 			});
 			// opengrep reopens on a change (reopenOnResync): no didChange to judge.
@@ -3113,9 +3146,7 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				client: { rows: row },
 				flags: [],
 			});
-			expect(summary).toContain(
-				"- SHUTDOWN_THEN_EXIT: no (departs on opengrep-1.30.0-6279s3).",
-			);
+			expect(summary).toContain("- SHUTDOWN_THEN_EXIT: yes.");
 			expect(summary).toContain("- INITIALIZED_ONCE: yes.");
 			// The client's rules have no server column.
 			expect(summary).not.toContain("| INITIALIZED_ONCE");
@@ -3145,6 +3176,99 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				`${clientSide.length} rule(s) decided by the client, 0 judged on the servers' traces.`,
 			);
 			expect(unjudged).toContain("- INITIALIZED_ONCE: inconclusive.");
+		});
+
+		it("keeps an unanswered shutdown inconclusive when the client sends one exit and nothing else, and books exit-before-reply, double-exit, or post-shutdown sends as no", () => {
+			const opengrep = wire("opengrep-1.30.0-6279s3");
+			expect(clientCellsOf(opengrep).SHUTDOWN_THEN_EXIT).toMatchObject({
+				cell: "inconclusive",
+				raw: {
+					answered: false,
+					exitAfterAnswer: false,
+					exits: 1,
+					sendsAfter: [],
+					reason: "server did not answer shutdown before exit",
+				},
+			});
+			// Exit sent before a received shutdown reply is still a client fault.
+			const ts = wire("typescript-language-server-5.3.0-6279s3");
+			const shutdown = ts.findIndex((r) => r.method === "shutdown");
+			const reply = ts.findIndex(
+				(r, i) =>
+					i > shutdown &&
+					r.dir === "recv" &&
+					r.kind === "response" &&
+					r.id === ts[shutdown].id,
+			);
+			const exitRow = ts.find((r) => r.method === "exit") as WireRow;
+			const exitBeforeReply = [
+				...ts.slice(0, reply).filter((r) => r !== exitRow),
+				exitRow,
+				...ts.slice(reply).filter((r) => r !== exitRow),
+			];
+			const departed = clientCellsOf(exitBeforeReply).SHUTDOWN_THEN_EXIT;
+			expect(departed).toMatchObject({
+				cell: "no",
+				raw: { answered: true, exitAfterAnswer: false, exits: 1 },
+			});
+			const folded = clientRuleRows(clientSide, {
+				typescript: { clientCells: { SHUTDOWN_THEN_EXIT: departed } },
+			});
+			expect(folded.SHUTDOWN_THEN_EXIT.verdict?.agreement).toBe("client-fault");
+			expect(
+				renderSummary({
+					schema: MATRIX_SCHEMA,
+					rules: matrixRulesOf(),
+					servers: {},
+					evaluated: { measured: 0, expected: 0 },
+					client: { rows: folded },
+					flags: [],
+				}),
+			).toContain("- SHUTDOWN_THEN_EXIT: no (departs on typescript).");
+			// More than one exit or another send after an unanswered shutdown stays no.
+			const doubleExit = [...opengrep, opengrep.at(-1) as WireRow];
+			expect(clientCellsOf(doubleExit).SHUTDOWN_THEN_EXIT).toMatchObject({
+				cell: "no",
+				raw: { answered: false, exits: 2 },
+			});
+			const config = opengrep.find(
+				(r) => r.method === "workspace/didChangeConfiguration",
+			) as WireRow;
+			const ogShutdown = opengrep.findIndex((r) => r.method === "shutdown");
+			const sendAfterUnanswered = [
+				...opengrep.slice(0, ogShutdown + 1),
+				config,
+				...opengrep.slice(ogShutdown + 1),
+			];
+			expect(
+				clientCellsOf(sendAfterUnanswered).SHUTDOWN_THEN_EXIT,
+			).toMatchObject({
+				cell: "no",
+				raw: {
+					answered: false,
+					sendsAfter: ["workspace/didChangeConfiguration"],
+				},
+			});
+		});
+
+		it("reads an initialize error reply as inconclusive on INITIALIZED_ONCE, not a client fault", () => {
+			const errorInit: WireRow[] = [
+				{ t: 0, dir: "send", kind: "request", method: "initialize", id: 0 },
+				{ t: 5, dir: "recv", kind: "response", id: 0, errorCode: -32603 },
+			];
+			expect(
+				clientRuleCells(clientSide, { rows: errorInit }).INITIALIZED_ONCE,
+			).toMatchObject({
+				cell: "inconclusive",
+				raw: { errorCode: -32603 },
+			});
+			const noResult: WireRow[] = [
+				{ t: 0, dir: "send", kind: "request", method: "initialize", id: 0 },
+				{ t: 5, dir: "recv", kind: "response", id: 0 },
+			];
+			expect(
+				clientRuleCells(clientSide, { rows: noResult }).INITIALIZED_ONCE.cell,
+			).toBe("inconclusive");
 		});
 
 		it("reads opengrep's reopen as balanced, and judges the client's own document, not the driver's", () => {
