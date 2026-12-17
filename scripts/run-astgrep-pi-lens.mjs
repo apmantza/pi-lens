@@ -36,11 +36,13 @@ import {
 	loadBaseline,
 	runSelfScan,
 	selfScanRuleIds,
+	SELF_SCAN_TIMEOUT_MS,
 	suiteByName,
 	trackedSelfScanFileSet,
 	writeBaseline,
 } from "./lib/astgrep-self-scan.mjs";
 import { setProjectTrustState } from "../clients/project-trust.js";
+import { positiveIntEnv } from "../clients/env-utils.js";
 
 // #4530: the scan starts the checkout's own ast-grep devDependency through
 // pi-lens's spawn seam. With project trust left "unknown" that seam refuses a
@@ -75,6 +77,11 @@ const diffBase =
 		? `origin/${process.env.GITHUB_BASE_REF}`
 		: undefined);
 const sgConfigOverride = process.env.PI_LENS_SELF_SCAN_SGCONFIG || undefined;
+// Test/tuning override for the scan child's wall-clock bound (see #6318).
+const scanTimeoutMs = positiveIntEnv(
+	"PI_LENS_SELF_SCAN_TIMEOUT_MS",
+	SELF_SCAN_TIMEOUT_MS,
+);
 
 function reportAdvisory(advisory) {
 	let reported = advisory;
@@ -125,6 +132,7 @@ async function main() {
 		result = await runSelfScan({
 			suite,
 			ruleIds,
+			timeoutMs: scanTimeoutMs,
 			// Directory roots, the same invocation CI uses -- never a file list
 			// (Windows cmd.exe/CreateProcess line limits, #3886 r3). Tracked-only
 			// filtering happens after the scan: an untracked working-tree scratch

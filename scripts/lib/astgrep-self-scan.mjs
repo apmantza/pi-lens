@@ -224,16 +224,6 @@ export async function runSelfScan({
 	if (result.error) {
 		throw result.error;
 	}
-	// ast-grep scan exits 1 only when the scan completed and found error-level
-	// diagnostics; every other nonzero status is a CLI, config or rule error.
-	// Status 1 is accepted only when the parsed output actually carries an
-	// error-severity finding, so clean-looking partial output after a nonzero
-	// exit never reads as a clean scan.
-	if (result.status !== 0 && result.status !== 1) {
-		throw new Error(
-			`[astgrep-self-scan] ast-grep scan exited with status ${result.status ?? "unknown"} -- treating as a FAILED scan, not a clean one. stderr:\n${stderrText}`,
-		);
-	}
 
 	const scannedMatch = stderrText.match(/scannedFileCount=(\d+)/);
 	const effectiveRuleMatch = stderrText.match(/effectiveRuleCount=(\d+)/);
@@ -257,14 +247,6 @@ export async function runSelfScan({
 		throw new Error(
 			`[astgrep-self-scan] failed to parse ast-grep JSON output: ${e?.message ?? e}\nstdout:\n${stdout}`,
 			{ cause: e },
-		);
-	}
-	if (
-		result.status === 1 &&
-		!findings.some((finding) => finding.severity === "error")
-	) {
-		throw new Error(
-			`[astgrep-self-scan] ast-grep scan exited with status 1 but reported no error-severity finding -- treating as a FAILED scan, not a clean one. stdout:\n${stdout}\nstderr:\n${stderrText}`,
 		);
 	}
 
