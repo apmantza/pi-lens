@@ -192,6 +192,18 @@ fixes its members says so instead of quoting a before and after.
     publish. Instance and sweep: `HISTORY.md`. Screen: does the
     write's value come from a read of the same target with an await between, and
     is any ordering field assigned outside the lock?
+98. **Freshness judged against the first state seen:** a change detector on
+    a freshness seam (a skip clock, a cache refusal, a stored answer) compares
+    against an older state than the last one it sent or accepted, so a change
+    that returns to an earlier state reads as no change and the stale answer
+    stands. Seen so far: after a header was broken and then restored, a
+    skipped touch replayed the dependent's stored finding although the
+    server had since been sent the restoring save. Every state table
+    on a freshness seam carries change, then revert, then change-again rows.
+    Census: not countable as one command. Enforcer: none: judgment-only.
+    Instance: `HISTORY.md`. Screen: does the change detector compare against
+    the last state it sent or accepted, never the first it saw, and does the
+    state table have change, revert and change-again rows?
 
 </important>
 
