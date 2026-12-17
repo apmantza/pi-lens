@@ -1510,11 +1510,21 @@ async function isLinkToDestination(
 	return true;
 }
 
-/** One directory entry under two spellings (#6285 r3 M2), via directoryEntries. */
+/**
+ * One directory entry under two spellings (#6285 r3 M2), via directoryEntries.
+ * Two existing entries a filesystem gives no inode for cannot be proven
+ * distinct, so they read as one and the guard refuses (#6285 r4).
+ */
 async function isSameEntry(a: string, b: string): Promise<boolean> {
 	if (a === b) return true;
+	const [statA, statB] = await Promise.all([
+		bigintLstatOrMissing(a),
+		bigintLstatOrMissing(b),
+	]);
+	if (!statA || !statB) return false;
+	if (statA.ino === 0n || statB.ino === 0n) return true;
 	return (
-		(await isSameFsEntry(a, b)) && (await directoryEntries(a, b)) !== "two"
+		isSameFsIdentity(statA, statB) && (await directoryEntries(a, b)) !== "two"
 	);
 }
 
@@ -1855,8 +1865,16 @@ async function preflightWorkspaceEdit(
 				// that keying — the same virtual entry (a case-insensitive-FS alias);
 				// checked as a fast, disk-free first branch before falling back to the
 				// physical probe (which remains untouched for genuinely-physical paths).
+				//
+				// #6285 r4: a symlink source shares its target's virtual file (both
+				// paths resolve to the target), so that shortcut would call the link
+				// an alias of a destination spelled as its target and skip the link
+				// guard; a link is judged by its own entry on disk.
+				const sourceIsLink =
+					(await bigintLstatOrMissing(oldDisk))?.isSymbolicLink() ?? false;
 				const aliasesSource =
-					destination === source || (await isSameFsEntry(oldDisk, newDisk));
+					(destination === source && !sourceIsLink) ||
+					(await isSameFsEntry(oldDisk, newDisk));
 				// #6276 r1 C3, r2 V1: an alias is not a destination to clear.
 				const entries = aliasesSource
 					? await directoryEntries(oldDisk, newDisk)

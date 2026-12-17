@@ -1448,6 +1448,113 @@ describe("LSP workspace edits", () => {
 		}
 	});
 
+	// #6285 r4 (Windows job 154003404573): a symlink source and a destination
+	// that both resolve to the link's target read as one virtual file, so the
+	// rename took the alias branch, which skips the link guard. On NTFS the
+	// listing lacks the destination's case spelling and directoryEntries said
+	// "alias"; the rename replaced the target with the link. The spy stands in
+	// for the case-folding listing (the host filesystem boundary), and a
+	// directory link gives Linux a destination spelling that resolves to the
+	// target.
+	it.skipIf(process.platform === "win32")(
+		"judges a symlink source by its own entry, not by the file it resolves to (#6285 r4)",
+		async () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-r4-"));
+			const target = path.join(tmpDir, "target.ts");
+			const link = path.join(tmpDir, "link.ts");
+			fs.writeFileSync(target, "PRECIOUS", "utf-8");
+			fs.symlinkSync("target.ts", link);
+			fs.symlinkSync(".", path.join(tmpDir, "here"));
+			const onto = path.join(tmpDir, "here", "target.ts");
+			const realReaddir = fsp.readdir.bind(fsp);
+			const spy = vi
+				.spyOn(fsp, "readdir")
+				.mockImplementation((async (dir: string) =>
+					(await realReaddir(dir)).filter(
+						(name) => name !== "target.ts",
+					)) as unknown as typeof fsp.readdir);
+			try {
+				await expect(
+					applyWorkspaceEdit(
+						{
+							documentChanges: [
+								{
+									kind: "rename",
+									oldUri: pathToFileURL(link).href,
+									newUri: pathToFileURL(onto).href,
+									options: { overwrite: true },
+								},
+							],
+						},
+						tmpDir,
+					),
+				).rejects.toThrow("is a link to its destination");
+			} finally {
+				spy.mockRestore();
+			}
+			try {
+				expect(fs.readFileSync(target, "utf-8")).toBe("PRECIOUS");
+				expect(fs.readlinkSync(link)).toBe("target.ts");
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
+	// #6285 r4: a filesystem that gives no inode cannot prove a link's target
+	// and the destination distinct, so the link guard refuses rather than
+	// guess. The spy stands in for such a filesystem (the host boundary).
+	it.skipIf(process.platform === "win32")(
+		"refuses a symlink rename onto an entry with no inode (#6285 r4)",
+		async () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-r4-"));
+			const target = path.join(tmpDir, "target.ts");
+			const link = path.join(tmpDir, "link.ts");
+			const other = path.join(tmpDir, "other.ts");
+			fs.writeFileSync(target, "PRECIOUS", "utf-8");
+			fs.writeFileSync(other, "OTHER", "utf-8");
+			fs.symlinkSync("target.ts", link);
+			const realLstat = fsp.lstat.bind(fsp);
+			const spy = vi.spyOn(fsp, "lstat").mockImplementation((async (
+				file: string,
+				opts?: { bigint?: boolean },
+			) => {
+				const stats = await realLstat(file, opts as { bigint: true });
+				if (path.basename(file) !== "other.ts" || !opts?.bigint) return stats;
+				return Object.assign(
+					Object.create(Object.getPrototypeOf(stats)),
+					stats,
+					{ ino: 0n },
+				);
+			}) as unknown as typeof fsp.lstat);
+			try {
+				await expect(
+					applyWorkspaceEdit(
+						{
+							documentChanges: [
+								{
+									kind: "rename",
+									oldUri: pathToFileURL(link).href,
+									newUri: pathToFileURL(other).href,
+									options: { overwrite: true },
+								},
+							],
+						},
+						tmpDir,
+					),
+				).rejects.toThrow("is a link to its destination");
+			} finally {
+				spy.mockRestore();
+			}
+			try {
+				expect(fs.readFileSync(other, "utf-8")).toBe("OTHER");
+				expect(fs.readlinkSync(link)).toBe("target.ts");
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
 	it("honors resource operation options", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-edits-"));
 		const filePath = path.join(tmpDir, "existing.ts");
