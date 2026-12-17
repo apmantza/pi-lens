@@ -50,6 +50,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
 import { describe, expect, it } from "vitest";
+import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import {
 	type EvidenceFields,
 	evidenceFields,
@@ -600,7 +601,10 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
  * `logLatency` call, and the `serverId:` key of such a pair. A dynamic
  * `import()` or `require()`, a `Reflect` or `Object` token, and a subscript
  * whose index is not a number literal are refused outright, since each can
- * reach a field by a computed name.
+ * reach a field by a computed name. So is any string or template text holding
+ * a registered server id as a word (#6283 F5): the decision literal is the id
+ * itself, so a read the field tokens miss (`JSON.stringify(state)`, a value
+ * handed in from elsewhere) still has to spell it.
  *
  * Does not prove: a field read through a value another module hands the owner
  * (an argument computed from the server id by a caller), or a server id the
@@ -632,6 +636,12 @@ const OWNER_STATE_READS: ReadonlySet<string> = new Set([
 	"serverStatus",
 	"workspaceDiagnosticsSupport",
 ]);
+
+/** The registry's server ids: a string in the owner that holds one as a word
+ * is a decision on server identity, whatever produced the value it meets. */
+const SERVER_IDS: ReadonlySet<string> = new Set(
+	LSP_SERVERS.map((server) => server.id),
+);
 
 const TELEMETRY_CALLS: ReadonlySet<string> = new Set([
 	"emitBounded",
@@ -738,6 +748,12 @@ function ownerIdentityHits(
 		if (kindOf(subscript.field("index")) !== "number")
 			at(subscript, "a computed subscript");
 	}
+	for (const fragment of program.findAll({
+		rule: { kind: "string_fragment" },
+	})) {
+		for (const word of fragment.text().split(/[^A-Za-z0-9_+-]+/))
+			if (SERVER_IDS.has(word)) at(fragment, `server id ${word}`);
+	}
 	for (const token of program.findAll({
 		rule: { any: NAME_KINDS.map((kind) => ({ kind })) },
 	})) {
@@ -758,6 +774,12 @@ const STATE_FIELDS = clientStateFields(
 );
 
 describe("the evidence owner reads no server identity (#6230 I4)", () => {
+	it("reads the server ids from the registry", () => {
+		// An empty registry read would admit every literal.
+		assertNonEmptyScan("registered server ids", SERVER_IDS.size, 40);
+		expect(SERVER_IDS.has("opengrep")).toBe(true);
+	});
+
 	it("reads the client-state fields from LSPClientState", () => {
 		// A parse that found none would admit every token.
 		assertNonEmptyScan("LSPClientState fields", STATE_FIELDS.size, 60);
@@ -844,6 +866,23 @@ describe("the evidence owner reads no server identity (#6230 I4)", () => {
 			"the declared role",
 			'if (state.serverRole === "auxiliary") {}',
 			"client-state field serverRole",
+		],
+		// #6283 F5: identity reached through a value no field token names. The
+		// decision literal is the server id itself, whatever reads it.
+		[
+			"a serialized read",
+			"if (JSON.stringify(state).includes('\"opengrep\"')) return rules;",
+			"server id opengrep",
+		],
+		[
+			"an id compared with a value from elsewhere",
+			'if (label === "typescript") {}',
+			"server id typescript",
+		],
+		[
+			"an id inside a template",
+			"if (key === `yaml:${path}`) {}",
+			"server id yaml",
 		],
 	])("refuses %s", (_label, source, what) => {
 		expect(ownerIdentityHits(source, STATE_FIELDS).join("\n")).toContain(what);
