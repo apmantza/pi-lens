@@ -88,6 +88,30 @@ import {
 	readInstanceRegistry,
 } from "../clients/instance-registry.js";
 import { readNdjsonRows } from "./support/ndjson-rows.js";
+import { holdsChildren } from "../clients/held-children.js";
+import { ownProcessStartIfKnown } from "../clients/process-snapshot.js";
+
+async function diagSnapshot(label: string, since = Date.now()): Promise<void> {
+	const home = path.join(fixture.root, "home");
+	let raw = "<absent>";
+	try {
+		raw = fs.readFileSync(path.join(home, "instances.json"), "utf8");
+	} catch {}
+	await flushAllNdjsonWriters();
+	const read = readNdjsonRows(path.join(home, "latency.log"));
+	const ledger = read.rows.filter((row) => {
+		const metadata = row.metadata as Record<string, unknown> | undefined;
+		const kind = String(metadata?.kind ?? "");
+		return (
+			row.phase === "degradation_ledger" || kind.startsWith("instance-registry")
+		);
+	});
+	console.log(
+		`DIAG[${label}] elapsed=${Date.now() - since}ms pid=${process.pid} platform=${process.platform} holds=${holdsChildren()} ownStart=${String(ownProcessStartIfKnown())} skipped=${read.skipped}`,
+	);
+	console.log(`DIAG[${label}] instances=${raw}`);
+	console.log(`DIAG[${label}] ledger=${JSON.stringify(ledger)}`);
+}
 import {
 	fauxAssistantMessage,
 	fauxText,
@@ -365,12 +389,17 @@ describe("#4632 slice 5: session identity on the real host", () => {
 			// The same directory added nothing, so its leave removes nothing.
 			expect(await registryRoots()).toEqual([realRoot(cwd)]);
 
+			await diagSnapshot("same-root:before-host-dispose");
+			const hostDisposeAt = Date.now();
 			await host.dispose();
+			await diagSnapshot("same-root:after-host-dispose", hostDisposeAt);
 			expect(getActiveSessionId()).toBeUndefined();
 			expect(await registryRoots()).toEqual([]);
 		}, 60_000);
 
 		it("keeps a different-root start's decline local-only", async () => {
+			await diagSnapshot("decline:start");
+
 			// Processing: a start in another root behind a live primary is
 			// declined, and adds its root. Shape: its leave removes only that root.
 			const hostCwd = projectRoot("decline-host");
@@ -391,7 +420,10 @@ describe("#4632 slice 5: session identity on the real host", () => {
 				expect.arrayContaining([realRoot(hostCwd), realRoot(secondaryCwd)]),
 			);
 
+			await diagSnapshot("decline:before-secondary-dispose");
+			const declineSecondaryAt = Date.now();
 			await secondary.dispose();
+			await diagSnapshot("decline:after-secondary-dispose", declineSecondaryAt);
 
 			expect(getActiveSessionId()).toBe(hostId);
 			expect(getSecondarySessionCount()).toBe(0);
