@@ -6,10 +6,11 @@
 //
 // This file pins the fix's shape: in the `tool-smoke` job, every step after the
 // managed-tool-tree restore carries an `if:` that runs it whatever an earlier
-// step did. The reader FAILS CLOSED (AGENTS.md "Gates fail closed"): it admits
-// a short list of known-good forms and refuses every other expression, so a
-// spelling nobody planned for (`success()`, a layer's `== 'success'`, a computed
-// id, a top-level `||`) is a hit, not a pass.
+// step did. The reader fails closed (engineering principles, "Gates fail
+// closed on what they do not recognize"): it admits a short list of known-good
+// forms and refuses every other expression, so a spelling nobody planned for
+// (`success()`, a layer's `== 'success'`, a computed id, a top-level `||`) is
+// a hit, not a pass.
 //
 // Same technique as tests/config/tool-smoke-notify-gate.test.ts: yaml.load the
 // REAL workflow and judge the loaded structure, never a restatement of the YAML.
