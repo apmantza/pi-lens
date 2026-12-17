@@ -743,8 +743,11 @@ function replyOrder(rows, w, uri) {
  * What the reply-first fence would do with the window (#6279 slice 2): it
  * drops every version-less publish before the documentSymbol reply. `no`
  * when a fresh publish (not stale) came before the reply, the answer the
- * fence would drop (docker-langserver's shape); `yes` when only stale ones
- * did and a publish followed the reply; null without a reply.
+ * fence would drop (docker-langserver's shape), or a stale one came after
+ * it, the older analysis the released fence lets through (prisma and
+ * tinymist, review r1; client.ts names it the FenceAsyncServer case);
+ * `yes` when only stale ones came before and a fresh one after; null
+ * without a reply.
  */
 function fenceHolds(rows, w, uri, isStale) {
 	const request = rows.findIndex(
@@ -765,8 +768,9 @@ function fenceHolds(rows, w, uri, isStale) {
 	);
 	if (reply < 0) return null;
 	const before = w.publishes.filter((p) => p.index < reply);
-	if (before.some((p) => !isStale(p))) return false;
-	return w.publishes.some((p) => p.index > reply) ? true : null;
+	const after = w.publishes.filter((p) => p.index > reply);
+	if (before.some((p) => !isStale(p)) || after.some(isStale)) return false;
+	return after.length > 0 ? true : null;
 }
 
 /**
@@ -861,7 +865,12 @@ export function classifyStaleAfterBurst(
 		fence: {
 			stale: inWindow,
 			replyOrder: replyOrder(rows, newer, uri),
-			holds: stamped ? null : fenceHolds(rows, newer, uri, isStale),
+			// Review r1 F4: with no clean answer or no seed start, nothing
+			// tells a stale publish from a fresh one.
+			holds:
+				stamped || !clean || seedStarts.size === 0
+					? null
+					: fenceHolds(rows, newer, uri, isStale),
 		},
 	};
 	if (!clean || seedStarts.size === 0)
@@ -1886,11 +1895,11 @@ export const FLAG_RULES = [
 		flag: "diagnosticsFence",
 		rules: ["STALE_AFTER_BURST"],
 		measures:
-			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, and a publish after it); a server that stamps versions is not exercised",
+			"whether a reply-first fence keeps the fresh answer on a server that stamps no version (`fence`: no fresh publish before the documentSymbol reply, a fresh one after it, and no stale one after it); a server that stamps versions, or a burst with no seed start or clean answer, is not exercised",
 		subject: {
 			field: "fence",
 			read: (raw) =>
-				raw.stamped !== false || typeof raw.fence?.holds !== "boolean"
+				typeof raw.fence?.holds !== "boolean"
 					? null
 					: raw.fence.holds
 						? "yes"

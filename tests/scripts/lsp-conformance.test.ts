@@ -2048,6 +2048,66 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		expect(row.STALE_AFTER_BURST.raw?.fence).toMatchObject({ holds: false });
 	});
 
+	/** Where each CI log lands in the diagnosticsFence lists. */
+	const fenceLists = (logs: Record<string, string>) => {
+		const servers = Object.fromEntries(
+			Object.entries(logs).map(([id, name]) => [
+				id,
+				{ status: "measured" as const, rows: ciRows(name) },
+			]),
+		);
+		const fence = flagEvidence(servers, matrixRules).find(
+			(e) => e.flag === "diagnosticsFence",
+		)?.rules.STALE_AFTER_BURST;
+		if (fence === undefined || fence === "pending") throw new Error("probed");
+		return {
+			conforms: fence.conforms.map((e) => e.server),
+			contradicts: fence.contradicts.map((e) => e.server),
+			notExercised: fence.notExercised,
+		};
+	};
+
+	it("reads no fence where the burst cell has no seed start or no clean answer: expert and gleam (run 49952482867)", () => {
+		// Recurrence: review r1 F4 (CodeRabbit FV0Hj). With no seed start to
+		// tell the texts apart by, every publish reads fresh, so expert's
+		// reply-first order read as a fence that holds; one seed publish
+		// planted before the reply would have flipped it to contradicts.
+		// gleam's record has no fence answer at all.
+		for (const name of ["expert-ci-49952482867", "gleam-ci-49952482867"])
+			expect(ciRows(name).STALE_AFTER_BURST.raw?.fence, name).toMatchObject({
+				holds: null,
+			});
+		expect(
+			fenceLists({
+				expert: "expert-ci-49952482867",
+				gleam: "gleam-ci-49952482867",
+			}),
+		).toEqual({
+			conforms: [],
+			contradicts: [],
+			notExercised: ["expert", "gleam"],
+		});
+	});
+
+	it("reads the fence as broken when a stale publish follows the reply: prisma and tinymist (run 49952482867)", () => {
+		// Recurrence: review r1 (CodeRabbit FV0HZ). prisma answers the
+		// documentSymbol request, then publishes the seed's [15,2], then [];
+		// tinymist the reply, [5,1], then []. A fence released by the reply
+		// lets the older analysis through (client.ts armDiagnosticsFence
+		// names the case), so neither can read as a fence that holds.
+		for (const name of ["prisma-ci-49952482867", "tinymist-ci-49952482867"])
+			expect(ciRows(name).STALE_AFTER_BURST.raw?.fence, name).toMatchObject({
+				replyOrder: "reply-first",
+				holds: false,
+			});
+		expect(
+			fenceLists({
+				prisma: "prisma-ci-49952482867",
+				tinymist: "tinymist-ci-49952482867",
+			}).conforms,
+		).toEqual([]);
+	});
+
 	it("reads the fence by what it would drop: zls's stale answer before the reply, its fresh one after (run 49940379817)", () => {
 		// Recurrence: review r1 (CodeRabbit) on the first fence reading, which
 		// counted stale publishes. zls publishes [2,10] (the seed's), then the
