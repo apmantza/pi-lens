@@ -3452,3 +3452,17 @@ export async function runGracefulShutdown(client, waitMs, afterGraceful) {
 	}
 	return outcome;
 }
+
+/**
+ * #6279 slice 4: exit 1 when no server was measured (#4514) or when the
+ * budget cut the run short (`complete === false` / `budgetExhausted`), so a
+ * partial matrix is never reported as a green step.
+ *
+ * @param {{ complete?: boolean, evaluated?: { measured?: number, budgetExhausted?: boolean } }} matrix
+ */
+export function conformanceExitCode(matrix) {
+	if ((matrix?.evaluated?.measured ?? 0) === 0) return 1;
+	if (matrix?.complete === false || matrix?.evaluated?.budgetExhausted === true)
+		return 1;
+	return 0;
+}

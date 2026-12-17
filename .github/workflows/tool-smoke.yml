@@ -257,7 +257,11 @@ jobs:
     # timeout skips the matrix upload, the tool-tree save and the notifier
     # inputs. 105 leaves 8m41s for those and the post steps (the notifier
     # inputs took 2 s on 49696084753; the save has not run on a recent night).
-    timeout-minutes: 105
+    # #6279 slice 4: the step used 2339 s of 2400 s on slice 3, so its budget
+    # moves to 3000 s (50 min) and its step bound to 55 min (3000 + 90 + 5 =
+    # 3095 s = 51m35s); 51m19s + 55 min = 106m19s, so the job bound moves to
+    # 115 (keeping the same 8m41s margin).
+    timeout-minutes: 115
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
@@ -1017,11 +1021,15 @@ jobs:
       # Last night's artifact, when one downloads, lets each cell say whether
       # it reproduced (the design's two-night rule); a failed download leaves
       # every cell `reproduced: null` and measures the same.
+      # #6279 slice 4: slice 3 used 2339 s of 2400 s, so the budget moves to
+      # 3000 s (50 min) inside a 55-minute step bound (3000 + 90 + 5 = 3095 s
+      # = 51m35s). A budget overrun still writes the partial matrix and exits
+      # 1 (report-only via continue-on-error) so it never passes as green.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 45
+        timeout-minutes: 55
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -1029,7 +1037,7 @@ jobs:
           for id in $(gh run list --workflow tool-smoke.yml --branch master --status completed --limit 3 --json databaseId --jq '.[].databaseId'); do
             gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
           done || true
-          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 2400 --per-server-seconds 90 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 3000 --per-server-seconds 90 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
         with:

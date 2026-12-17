@@ -60,10 +60,9 @@
  * it reproduced and for how many nights (`carryNights`).
  *
  * Requires `npm run build:dist`. Report-only: it installs nothing and
- * measures the servers earlier steps installed. It exits 1 only when it
- * measured no server at all (#4514's shape: an instrument that measured
- * nothing must not read green); a run stopped by its budget is a disclosed
- * partial run and exits 0.
+ * measures the servers earlier steps installed. It exits 1 when it measured
+ * no server at all (#4514) OR when the step budget cut the run short (#6279
+ * slice 4: a partial matrix is written and never passes as green).
  */
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -74,6 +73,7 @@ import {
 	carryNights,
 	clientRuleCells,
 	clientRuleRows,
+	conformanceExitCode,
 	DECLARED,
 	editCommandProbe,
 	evaluation,
@@ -129,10 +129,10 @@ if (!outDirFlag) {
 	process.exit(2);
 }
 const outDir = path.resolve(outDirFlag);
-// The budget: 2400 s for the step (#6279: tool-smoke.yml states the
+// The budget: 3000 s for the step (#6279 slice 4: tool-smoke.yml states the
 // arithmetic), 90 s per server, and a 6 s window per send (the
 // save-verdict probe's window).
-const budgetMs = Number(flagValue("--budget-seconds", "2400")) * 1000;
+const budgetMs = Number(flagValue("--budget-seconds", "3000")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // After the last send the capture stays open this long before didClose, so
 // an answer still in flight lands in the last window instead of past its
@@ -761,10 +761,14 @@ try {
 	await resetLSPService?.({ fast: true });
 } catch {}
 
+const exitCode = conformanceExitCode(matrix);
 if (matrix.evaluated.measured === 0) {
 	console.error(
 		`probe-lsp-conformance: measured NO server${progress.budgetExhausted ? " (budget exhausted first)" : ""}; this run proved nothing`,
 	);
-	process.exit(1);
+} else if (exitCode !== 0) {
+	console.error(
+		`probe-lsp-conformance: budget exhausted (${matrix.evaluated.fixtures.reached}/${matrix.evaluated.fixtures.total} fixtures reached; notReached: ${progress.notReached.join(", ")}) — partial matrix written`,
+	);
 }
-process.exit(0);
+process.exit(exitCode);

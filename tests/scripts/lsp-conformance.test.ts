@@ -99,6 +99,7 @@ import {
 	classifyWorkspaceEditShape,
 	clientRuleCells,
 	clientRuleRows,
+	conformanceExitCode,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -3692,6 +3693,27 @@ describe("the night's progress on disk (#6279 F19)", () => {
 			complete: false,
 			evaluated: { fixtures: { reached: 1, total: 3 } },
 		});
+	});
+
+	it("exits non-zero on a budget-cut partial matrix or zero measured servers (#6279 slice 4)", () => {
+		expect(
+			conformanceExitCode({
+				complete: true,
+				evaluated: { measured: 5, budgetExhausted: false },
+			}),
+		).toBe(0);
+		expect(
+			conformanceExitCode({
+				complete: false,
+				evaluated: { measured: 5, budgetExhausted: true },
+			}),
+		).toBe(1);
+		expect(
+			conformanceExitCode({
+				complete: true,
+				evaluated: { measured: 0, budgetExhausted: false },
+			}),
+		).toBe(1);
 	});
 });
 

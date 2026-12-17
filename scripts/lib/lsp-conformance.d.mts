@@ -484,3 +484,7 @@ export function runGracefulShutdown(
 	waitMs: number,
 	afterGraceful?: () => void | Promise<void>,
 ): Promise<"done" | "timeout">;
+export function conformanceExitCode(matrix: {
+	complete?: boolean;
+	evaluated?: { measured?: number; budgetExhausted?: boolean };
+}): 0 | 1;
