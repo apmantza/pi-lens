@@ -81,7 +81,7 @@ VARIABLES
     docVerRec,  \* diagnosticDocVersions.get(path), or NONE
     stamp,      \* diagnosticsVersionsByPath.get(path), 0 when absent
     gctr,       \* the client-global diagnosticsVersion counter
-    timer,      \* the handler's pending debounce entry: [on, cv, dv, ne]
+    timer,      \* the handler's pending debounce entry: [on, cv, dv, ne, sw]
     fencing,    \* candidate fix: a fence is outstanding
     wire,       \* client -> server messages not yet read
     srvVer,     \* content version the server last read
@@ -104,7 +104,7 @@ vars == <<phase, baseline, cliVer, cache, docVerRec, stamp, gctr, timer,
 backlogVars == <<sentC, pubC, multi, unattr, readThru, unpub>>
 
 Empty == [has |-> FALSE, cv |-> NONE, ne |-> FALSE]
-NoTimer == [on |-> FALSE, cv |-> NONE, dv |-> NONE, ne |-> FALSE]
+NoTimer == [on |-> FALSE, cv |-> NONE, dv |-> NONE, ne |-> FALSE, sw |-> 0]
 
 Init ==
     /\ phase = "start"
@@ -159,6 +159,11 @@ ClearVars == /\ cache' = Empty
 \* `n` is the publication count with this one.
 Unattributed(p, n) == Backlog /\ p.dv = NONE /\ multi /\ sentC - n > 0 /\ ~readThru
 
+\* countPublication (#6230): a receipt counts against no send made after it
+\* arrived. `sw` is the sends counted when it arrived (`sentWhenReceived`); the
+\* cap bounds its own increment and never lowers a count already credited.
+CountedAt(sw) == IF pubC + 1 <= sw THEN pubC + 1 ELSE IF pubC >= sw THEN pubC ELSE sw
+
 \* The stored answer stands (readStoredAnswer): a finding always (I1); an
 \* empty one unless PUBLISH_VERSION refuses it.
 Stands(ne, un) == ne \/ ~un
@@ -170,10 +175,10 @@ Stands(ne, un) == ne \/ ~un
 \* Backlog an answer that does not stand disarms it: the code's quiet timer
 \* re-checks the stored answer when it fires (`answerStored`). A fence reply
 \* since the send settles the backlog (`presumedLost` takes what is owed).
-Store(p) ==
+Store(p, sw) ==
     LET rec == IF p.dv # NONE THEN p.dv ELSE docVerRec
         st  == gctr + 1
-        un  == Unattributed(p, pubC + 1)
+        un  == Unattributed(p, CountedAt(sw))
         ok  == FreshAt(st) /\ ~StaleAt(rec) /\ Stands(p.ne, un)
     IN /\ cache' = [has |-> TRUE, cv |-> p.cv, ne |-> p.ne]
        /\ docVerRec' = rec
@@ -182,12 +187,13 @@ Store(p) ==
        /\ w' = IF w \in {"listen", "armed"} /\ ok THEN "armed"
                 ELSE IF Backlog /\ w = "armed" THEN "listen" ELSE w
        /\ unattr' = un
-       /\ pubC' = IF Backlog /\ p.dv = NONE /\ readThru THEN sentC ELSE pubC + 1
+       /\ pubC' = IF Backlog /\ p.dv = NONE /\ readThru THEN sentC ELSE CountedAt(sw)
        /\ readThru' = IF p.dv = NONE THEN FALSE ELSE readThru
 
 \* A publication answered a send but is not stored (superseded, fence-dropped,
-\* or a pending receipt replaced or cleared): it still counts.
-Count == pubC' = pubC + 1
+\* or a pending receipt replaced or cleared): it still counts, capped at the
+\* sends counted when it arrived.
+Count(sw) == pubC' = CountedAt(sw)
 
 -----------------------------------------------------------------------------
 \* Touch A.
@@ -217,7 +223,8 @@ RunnerStart ==
     /\ sentC' = sentC + 1
     /\ multi' = (sentC - pubC > 0)
     /\ readThru' = (Mutant = "readThroughAtSend")
-    /\ pubC' = IF ~(Preserve \/ Mutant = "noClear") /\ timer.on THEN pubC + 1 ELSE pubC
+    /\ pubC' = IF ~(Preserve \/ Mutant = "noClear") /\ timer.on
+                 THEN CountedAt(timer.sw) ELSE pubC
     /\ UNCHANGED <<unattr, unpub>>
     /\ IF Fence /\ Mutant # "fenceLate"
          THEN /\ wire' = wire \o << [k |-> "change", v |-> 1], [k |-> "fence", v |-> NONE] >>
@@ -346,17 +353,18 @@ ClientReceive ==
        ELSE IF Fence /\ fencing /\ p.dv = NONE
          THEN /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, timer, w,
                              unattr, readThru>>   \* fix: dropped
-              /\ Count
+              /\ Count(sentC)
        ELSE IF SeedFirstPush /\ ~cache.has
          THEN /\ IF Superseded(p.dv)
                    THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, unattr, readThru>>
-                        /\ Count
-                   ELSE Store(p)
+                        /\ Count(sentC)
+                   ELSE Store(p, sentC)
               /\ UNCHANGED <<fencing, timer>>
-         ELSE /\ timer' = [on |-> TRUE, cv |-> p.cv, dv |-> p.dv, ne |-> p.ne]
+         ELSE /\ timer' = [on |-> TRUE, cv |-> p.cv, dv |-> p.dv, ne |-> p.ne,
+                            sw |-> sentC]
               /\ UNCHANGED <<fencing, cache, docVerRec, stamp, gctr, w, unattr, readThru>>
               \* a replaced pending receipt still counts (dropPendingReceipt)
-              /\ pubC' = IF timer.on THEN pubC + 1 ELSE pubC
+              /\ pubC' = IF timer.on THEN CountedAt(timer.sw) ELSE pubC
     /\ UNCHANGED <<phase, baseline, cliVer, wire, srvVer, srvPrev, npubs, how, result>>
     /\ UNCHANGED <<sentC, multi, unpub>>
 
@@ -366,8 +374,8 @@ TimerFire ==
     /\ timer' = NoTimer
     /\ IF Superseded(timer.dv)
          THEN /\ UNCHANGED <<cache, docVerRec, stamp, gctr, w, unattr, readThru>>
-              /\ Count
-         ELSE Store(timer)
+              /\ Count(timer.sw)
+         ELSE Store(timer, timer.sw)
     /\ UNCHANGED <<phase, baseline, cliVer, fencing, wire, srvVer, srvPrev, pubs,
                    npubs, how, result>>
     /\ UNCHANGED <<sentC, multi, unpub>>

@@ -89,24 +89,24 @@ the counterexample.
 
 | Config | Expect | Verdict | Distinct states | s |
 |---|---|---|---|---|
-| `VersionedBaseline` | pass | pass | 3798 | 2.1 |
-| `VersionedSkipped` | pass | pass | 3872 | 2.5 |
-| `VersionedSeedSkipped` | pass | pass | 2744 | 2.5 |
-| `VersionedPreserve` | pass | pass | 3640 | 2.2 |
-| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
-| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
-| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2660 | 1.2 |
-| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 794 | 1.2 |
+| `VersionedBaseline` | pass | pass | 4338 | 2.1 |
+| `VersionedSkipped` | pass | pass | 4412 | 2.5 |
+| `VersionedSeedSkipped` | pass | pass | 2874 | 2.5 |
+| `VersionedPreserve` | pass | pass | 5190 | 2.2 |
+| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 3316 | 1.2 |
+| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 3316 | 1.2 |
+| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2688 | 1.2 |
+| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 806 | 1.2 |
 | `MutFencePublishFirst` | violated NoFreshDropped | violated NoFreshDropped | 43 | 1.1 |
-| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1252 | 2.1 |
-| `MutantNoGuards` | violated FreshResult | violated FreshResult | 794 | 1.7 |
-| `MutantNoSuperseded` | violated FreshResult | violated FreshResult | 3861 | 2.2 |
-| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 861 | 2.1 |
-| `FenceSkipped` | pass | pass | 2948 | 1.3 |
-| `FenceBaseline` | pass | pass | 2660 | 1.3 |
-| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 2861 | 1.2 |
-| `FenceNoClear` | violated FreshResult | violated FreshResult | 870 | 1.3 |
-| `FenceLate` | violated FreshResult | violated FreshResult | 1104 | 1.2 |
+| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1666 | 2.1 |
+| `MutantNoGuards` | violated FreshResult | violated FreshResult | 806 | 1.7 |
+| `MutantNoSuperseded` | violated FreshResult | violated FreshResult | 4023 | 2.2 |
+| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 1127 | 2.1 |
+| `FenceSkipped` | pass | pass | 3316 | 1.3 |
+| `FenceBaseline` | pass | pass | 2688 | 1.3 |
+| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 3223 | 1.2 |
+| `FenceNoClear` | violated FreshResult | violated FreshResult | 908 | 1.3 |
+| `FenceLate` | violated FreshResult | violated FreshResult | 1135 | 1.2 |
 | `BacklogBurst` | pass (#6230) | pass | 349 | |
 | `BacklogFencedCoalesce` | pass (#6230) | pass | 334 | |
 | `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 263 | |
@@ -116,8 +116,9 @@ the counterexample.
 Every `Fence = TRUE` config sets `ReplyFirst = TRUE`; the others set it
 `FALSE` (it only restricts the server, so their verdicts are unchanged).
 
-State counts were re-measured with #6230's backlog variables (TLC 1.7.4,
-one worker); the seconds are from before it. Every config sets `Backlog =
+State counts were re-measured with #6230's backlog variables, and again
+with slice 2's arrival count on the pending receipt (TLC 1.7.4, one worker;
+every verdict unchanged); the seconds are from before them. Every config sets `Backlog =
 TRUE` (as built); only `MutBacklogOff` sets it `FALSE`.
 
 The versioned passes allow `AsyncServer`: late publishes for older content
@@ -292,14 +293,24 @@ stand disarms the quiet window (the code's timer re-checks `answerStored`).
   answer to a burst from a server with no fence as unconfirmed"). The
   in-order lapse (`owedLapsesAfterMs`) is a timing rule and is not
   modelled.
-- Not modelled either (#6230 slice 2), since each needs a second touch and
-  the model has one: a receipt counts against no send made after it arrived
-  (`countPublication`'s `sentWhenReceived`; tinymist's third didOpen publish
-  bound to the next send), the lapse keeps the latest send owed while the
-  last publish held a finding, and an unattributed finding settles a wait
-  only at its deadline. `FreshClean` here is unaffected: a one-touch run
-  cannot hold a duplicate receipt across a second send. The two-touch cells
-  are in `tests/clients/lsp/server-status-readiness-5487.test.ts` (#6230).
+- Modelled (#6230 slice 2): a receipt counts against no send made after it
+  arrived (`countPublication`'s `sentWhenReceived`; tinymist's third didOpen
+  publish bound to the next send). The timer records `sw`, the sends counted
+  when the receipt arrived, and every count of a pending receipt (stored,
+  superseded, replaced, or dropped by `RunnerStart`'s clear) is capped at it
+  without lowering a count already credited (`CountedAt`). With `Backlog =
+  TRUE` and `OncePerRead = FALSE` a duplicate publish can sit in the quiet
+  window when the send leaves, so this changes the modelled `RunnerStart`.
+  No config's verdict depends on the cap (with `CountedAt` uncapped, all 23
+  backlog configs keep their verdicts): a one-touch run waits for no second
+  send. The cell "does not count a receipt against a send made after it
+  arrived" pins it.
+- Not modelled (#6230 slice 2), since each needs a second touch and the
+  model has one: a lapse marks the path, and each version-less publication
+  stored while the mark is set is unattributed until a send finds nothing
+  owed; an unattributed finding settles a wait only at its deadline. The
+  two-touch cells are in
+  `tests/clients/lsp/server-status-readiness-5487.test.ts` (#6230).
 
 
 Not modelled:
