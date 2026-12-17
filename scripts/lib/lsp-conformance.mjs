@@ -2110,7 +2110,8 @@ export function classifyPullUnchanged(rows, { uri }) {
 /**
  * PULL_RELATED_DOCUMENTS (#6279 slice 3): related documents are the client's
  * to ask for (`textDocument.diagnostic.relatedDocumentSupport`), and pi-lens
- * does not, so no server is promised anything: `n/a`, with the count of
+ * does not declare it (#6231 measured rust-analyzer 1.99.1 returning none
+ * either way), so no server is promised anything: `n/a`, with the count of
  * related documents a report carried anyway (`related`). Were the client to
  * declare it, the cell reads `inconclusive` until the probe judges the
  * reports (fail closed). `n/a` also with no pull sent.
@@ -2143,10 +2144,11 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
 /**
  * DIAGNOSTIC_REFRESH (#6279 slice 3): a server asks the client to pull again
  * with `workspace/diagnostic/refresh` where the client declared
- * `workspace.diagnostics.refreshSupport`. pi-lens declares none, so no server
- * is promised anything: `n/a`, with the refresh requests a server sent
- * anyway (`refreshes`). Were the client to declare it, `inconclusive` until
- * the probe judges them (fail closed).
+ * `workspace.diagnostics.refreshSupport`. pi-lens declares it since #6231;
+ * a log whose initialize predates the declaration (like the #6279 fixtures)
+ * reads `n/a` with the refresh requests a server sent anyway (`refreshes`),
+ * and a declaring log reads `inconclusive` until the probe judges them
+ * (fail closed).
  */
 export function classifyDiagnosticRefresh(rows) {
 	const refreshes = rows.filter(
@@ -4514,12 +4516,12 @@ export const DECLARED = {
 	},
 	PULL_RELATED_DOCUMENTS: {
 		measures:
-			"the related documents the pull reports carry; the client declares no relatedDocumentSupport, so nothing is judged",
+			"the related documents the pull reports carry; the client declares no relatedDocumentSupport (#6231 measured rust-analyzer sending none either way), so nothing is judged",
 		observe: (raw) => ({ related: raw.related ?? null }),
 	},
 	DIAGNOSTIC_REFRESH: {
 		measures:
-			"the workspace/diagnostic/refresh requests a server sent; the client declares no refreshSupport, so nothing is judged",
+			"the workspace/diagnostic/refresh requests a server sent; the client declares refreshSupport since #6231, so a declaring log is not judged yet",
 		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
 	},
 	SERVER_CANCELLED_RETRIGGER: {

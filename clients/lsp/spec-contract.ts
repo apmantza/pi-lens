@@ -249,6 +249,9 @@ export const SPEC_RULES = [
 		probe: "pull-unchanged",
 	},
 	{
+		// #6231 measured 2026-12-17: rust-analyzer 1.99.1 on a two-file crate
+		// returned no relatedDocuments in any textDocument/diagnostic report,
+		// with relatedDocumentSupport omitted or declared; no declaration ships.
 		id: "PULL_RELATED_DOCUMENTS",
 		section: "#diagnosticClientCapabilities",
 		since: "3.17",
@@ -261,6 +264,10 @@ export const SPEC_RULES = [
 		probe: "pull-related-documents",
 	},
 	{
+		// #6231 measured 2026-12-17: rust-analyzer 1.99.1 sent 4
+		// workspace/diagnostic/refresh requests (after crate graph build and
+		// didChange, plus flycheck) with refreshSupport declared and 1 without
+		// (flycheck only), so the client declares refreshSupport.
 		id: "DIAGNOSTIC_REFRESH",
 		section: "#diagnostic_refresh",
 		since: "3.17",

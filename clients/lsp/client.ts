@@ -1119,6 +1119,11 @@ export const CLIENT_CAPABILITIES = {
 		},
 		workspaceFolders: true,
 		configuration: true,
+		// #6231 DIAGNOSTIC_REFRESH: rust-analyzer 1.99.1 sends
+		// workspace/diagnostic/refresh only for some changes when this is
+		// declared (4 refreshes with it, 1 without, measured 2026-12-17), so
+		// the client says it supports the refresh the handler already answers.
+		diagnostics: { refreshSupport: true },
 		didChangeWatchedFiles: { dynamicRegistration: true },
 		fileOperations: {
 			dynamicRegistration: false,
@@ -1181,6 +1186,9 @@ export const CLIENT_CAPABILITIES = {
 		// under `dynamicRegistration` (`client/registerCapability` is handled
 		// below). Measured on the real servers: a pull answers in 1 to 10 ms,
 		// against a push 250 to 550 ms after the change.
+		// #6231 PULL_RELATED_DOCUMENTS: relatedDocumentSupport stays undeclared.
+		// rust-analyzer 1.99.1 returned no relatedDocuments with or without it
+		// (two-file crate, measured 2026-12-17), so no capture shows a change.
 		diagnostic: { dynamicRegistration: true },
 	},
 } as const;
