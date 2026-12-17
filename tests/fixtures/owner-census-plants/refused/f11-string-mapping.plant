@@ -1,0 +1,5 @@
+export function q102<T, U extends string>(
+	x: T & { tag?: Uppercase<U> },
+): boolean {
+	return JSON.stringify(x).includes("ts");
+}

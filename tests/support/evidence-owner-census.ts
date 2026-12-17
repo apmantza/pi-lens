@@ -81,6 +81,7 @@ import {
 	type NodeHandle,
 	ObjectFlags,
 	type Project,
+	SignatureKind,
 	type Symbol as TsSymbol,
 	SymbolFlags,
 	type Type,
@@ -258,6 +259,14 @@ const NAMING = new Set([
 	SyntaxKind.ImportEqualsDeclaration,
 	SyntaxKind.LabeledStatement,
 ]);
+
+/** Plain primitives (plus `never`), excluding template-literal and
+ *  string-mapping types which carry `TypeFlags.Primitive` even when they
+ *  contain an unresolved type parameter. */
+const PLAIN_PRIMITIVE =
+	(TypeFlags.Primitive &
+		~(TypeFlags.TemplateLiteral | TypeFlags.StringMapping)) |
+	TypeFlags.Never;
 
 const nodeKey = (node: Node): string =>
 	[node.pos, node.end, node.kind].join(":");
@@ -473,11 +482,14 @@ class OwnerCensusRun {
 		const declarations = type.getSymbol()?.declarations ?? [];
 		return (
 			declarations.length === 0 ||
-			declarations.every(
-				(d) =>
-					normal(d.path).startsWith(normal(this.options.root)) &&
-					!normal(d.path).includes("/node_modules/"),
-			)
+			declarations.every((d) => {
+				const p = normal(d.path);
+				return (
+					p.startsWith(normal(this.options.root)) &&
+					!p.includes("/node_modules/") &&
+					!p.endsWith(".d.ts")
+				);
+			})
 		);
 	}
 
@@ -532,13 +544,14 @@ class OwnerCensusRun {
 
 	/**
 	 * Can a value of `type` be the state with no cast? It fails closed: a type
-	 * is closed only when the checker shows it cannot be. That is a primitive,
-	 * or an object type that holds no type parameter and that the state is not
-	 * assignable to. A union is open through any member, an intersection
-	 * through every member (`T & string` is closed), an array through its
-	 * element. Any other type is open: `any`, `unknown`, `object`, a type
-	 * parameter, a deferred indexed, conditional or substitution type, and a
-	 * type the checker did not give.
+	 * is closed only when the checker shows it cannot be. That is a plain
+	 * primitive, a template-literal or string-mapping type holding no free type
+	 * parameter, or an object type holding no free type parameter that the
+	 * state is not assignable to. A union is open through any member, an
+	 * intersection through every member (`T & string` is closed), an array or
+	 * tuple through any element. Any other type is open: `any`, `unknown`,
+	 * `object`, a free type parameter, a deferred indexed, conditional or
+	 * substitution type, a cycle, and any unclassified type.
 	 */
 	private open(type: Type | undefined): boolean {
 		if (!type) return true;
@@ -549,15 +562,16 @@ class OwnerCensusRun {
 				answer = type.getTypes().some((t) => this.open(t));
 			else if (type.isIntersectionType())
 				answer = type.getTypes().every((t) => this.open(t));
-			else if (this.checker.isArrayType(type))
-				answer = this.open(
-					this.checker.getTypeArguments(type as TypeReference)[0],
-				);
-			else if (type.flags & (TypeFlags.Primitive | TypeFlags.Never))
-				answer = false;
+			else if (this.checker.isArrayType(type) || type.isTupleType())
+				answer = this.checker
+					.getTypeArguments(type as TypeReference)
+					.some((t) => this.open(t));
+			else if (type.isTemplateLiteralType() || type.isStringMappingType())
+				answer = this.holdsParameter(type, new Set(), new Set());
+			else if (type.flags & PLAIN_PRIMITIVE) answer = false;
 			else if (type.flags & TypeFlags.Object)
 				answer =
-					this.holdsParameter(type, new Set()) ||
+					this.holdsParameter(type, new Set(), new Set()) ||
 					this.checker.isTypeAssignableTo(this.stateType, type);
 			else answer = true;
 			this.openness.set(type.id, answer);
@@ -566,28 +580,100 @@ class OwnerCensusRun {
 	}
 
 	/**
-	 * Does `type` hold a type parameter the checker cannot resolve here? A
-	 * reference is read through its type arguments (its members are those,
-	 * instantiated); a mapped type exposes neither its keys nor its template,
-	 * so it holds one. Other object types (anonymous, non-generic) hold none
-	 * of their own: a local one with an open member bears the state already.
-	 * A type parameter is a deferred type like any other.
+	 * Does `type` mention a free type parameter (or deferred instantiable type)
+	 * from an enclosing scope, so `isTypeAssignableTo` cannot be trusted yet?
+	 * Fails closed: any unclassified type or cycle returns `true`.
+	 *
+	 * - `any`/`unknown` in a nested position are not type parameters (`false`);
+	 * - type parameters bound by a walked call/construct signature
+	 *   (`sig.getTypeParameters()`) are not free (`false`);
+	 * - library and `.d.ts` object types with no type arguments are closed and
+	 *   not walked (`false`);
+	 * - anonymous and project-source object types are closed only when every
+	 *   property, call/construct signature (parameters and return, minus its
+	 *   own bound parameters), and index-info type holds no free parameter.
 	 */
-	private holdsParameter(type: Type, seen: Set<number>): boolean {
-		if (seen.has(type.id)) return false;
-		seen.add(type.id);
-		const holds = (types: readonly Type[]) =>
-			types.some((t) => this.holdsParameter(t, seen));
-		if (type.isUnionType() || type.isIntersectionType())
-			return holds(type.getTypes());
-		if (type.flags & TypeFlags.Instantiable)
-			return !(type.flags & TypeFlags.Primitive);
-		if (!type.isObjectType()) return false;
-		if (type.objectFlags & ObjectFlags.Mapped) return true;
-		return (
-			type.isTypeReference() &&
-			holds(this.checker.getTypeArguments(type as TypeReference))
-		);
+	private holdsParameter(
+		type: Type | undefined,
+		inProgress: Set<number>,
+		bound: ReadonlySet<number>,
+	): boolean {
+		if (!type) return true;
+		if (inProgress.has(type.id)) return true;
+		if (type.isTypeParameter()) return !bound.has(type.id);
+		if (
+			type.flags &
+			(TypeFlags.Any | TypeFlags.Unknown | TypeFlags.NonPrimitive)
+		)
+			return type.isErrorType();
+		if (type.flags & PLAIN_PRIMITIVE) return false;
+		const holds = (types: readonly (Type | undefined)[]) =>
+			types.some((t) => this.holdsParameter(t, inProgress, bound));
+		inProgress.add(type.id);
+		try {
+			if (type.isTemplateLiteralType()) return holds(type.getTypes());
+			if (type.isStringMappingType())
+				return this.holdsParameter(type.getTarget(), inProgress, bound);
+			if (type.isUnionType() || type.isIntersectionType())
+				return holds(type.getTypes());
+			if (type.isObjectType()) {
+				if (type.objectFlags & ObjectFlags.Mapped) {
+					const aliasArgs = type.getAliasTypeArguments();
+					return aliasArgs.length > 0 ? holds(aliasArgs) : true;
+				}
+				if (this.checker.isArrayType(type) || type.isTupleType())
+					return holds(this.checker.getTypeArguments(type as TypeReference));
+				if (type.isTypeReference()) {
+					const args = this.checker.getTypeArguments(type as TypeReference);
+					if (args.length > 0) return holds(args);
+				}
+				if (!this.isLocalObjectType(type)) return false;
+				const properties = this.checker.getPropertiesOfType(type);
+				if (
+					properties.length > 0 &&
+					holds(this.checker.getTypeOfSymbol(properties))
+				)
+					return true;
+				for (const kind of [SignatureKind.Call, SignatureKind.Construct]) {
+					for (const sig of this.checker.getSignaturesOfType(type, kind)) {
+						const sigBound = sig.getTypeParameters();
+						const nextBound =
+							sigBound.length > 0
+								? new Set([...bound, ...sigBound.map((tp) => tp.id)])
+								: bound;
+						const params = sig.getParameters();
+						const thisParam = sig.getThisParameter();
+						const paramSymbols = thisParam ? [thisParam, ...params] : params;
+						if (
+							paramSymbols.length > 0 &&
+							this.checker
+								.getTypeOfSymbol(paramSymbols)
+								.some((t) => this.holdsParameter(t, inProgress, nextBound))
+						)
+							return true;
+						if (
+							this.holdsParameter(
+								this.checker.getReturnTypeOfSignature(sig),
+								inProgress,
+								nextBound,
+							)
+						)
+							return true;
+					}
+				}
+				for (const info of this.checker.getIndexInfosOfType(type)) {
+					if (
+						this.holdsParameter(info.keyType, inProgress, bound) ||
+						this.holdsParameter(info.valueType, inProgress, bound)
+					)
+						return true;
+				}
+				return false;
+			}
+			return true;
+		} finally {
+			inProgress.delete(type.id);
+		}
 	}
 
 	private isAny(type: Type | undefined): boolean {

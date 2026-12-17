@@ -1,0 +1,7 @@
+export function q100<T>(
+	xs: Array<
+		T & { serverId: (T extends { serverId: infer S } ? S : never) & string }
+	>,
+): boolean {
+	return xs.some((x) => x.serverId.startsWith("ts"));
+}

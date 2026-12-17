@@ -860,6 +860,24 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["inline-mapped-parameter", "open-parameter q80(x) handed the state"],
 	["deferred-map-argument", "open-parameter q91(x) handed the state"],
 	["optional-map-argument", "open-parameter q93(x) handed the state"],
+	["f11-single-cond-json", "open-parameter q94(x) handed the state"],
+	["f11-single-cond-read", "open-parameter q95(x) handed the state"],
+	["f11-unconstrained-inter", "open-parameter q96(x) handed the state"],
+	[
+		"f11-template-literal",
+		"member serverId, not a declared client-state field",
+	],
+	["f11-alias-template", "member serverId, not a declared client-state field"],
+	["f11-return-alias", "open-parameter q99(x) handed the state"],
+	["f11-array-of-bypass", "open-parameter ?(x) in a function no call names"],
+	[
+		"f11-thunk-of-bypass",
+		"cast-read serverId read through a cast of the state",
+	],
+	["f11-string-mapping", "escape x passed to JSON.stringify"],
+	["f11-call-sig-param", "open-parameter ?(x) in a function no call names"],
+	["f11-construct-sig", "open-parameter ?(x) in a function no call names"],
+	["f11-index-info", "open-parameter ?(x) in a function no call names"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -890,6 +908,15 @@ const CALLER_PLANTS: readonly string[] = [
 	"inline-mapped-parameter",
 	"deferred-map-argument",
 	"optional-map-argument",
+	"f11-single-cond-json",
+	"f11-single-cond-read",
+	"f11-unconstrained-inter",
+	"f11-template-literal",
+	"f11-alias-template",
+	"f11-return-alias",
+	"f11-array-of-bypass",
+	"f11-thunk-of-bypass",
+	"f11-string-mapping",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */

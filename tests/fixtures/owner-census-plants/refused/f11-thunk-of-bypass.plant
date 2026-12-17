@@ -1,0 +1,7 @@
+export function q101<T>(
+	get: () => T & {
+		serverId: (T extends { serverId: infer S } ? S : never) & string;
+	},
+): boolean {
+	return get().serverId.startsWith("ts");
+}

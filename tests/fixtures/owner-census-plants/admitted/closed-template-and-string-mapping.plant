@@ -1,0 +1,3 @@
+export function a13(k: `kind:${string}`, u: Uppercase<string>): number {
+	return k.length + u.length;
+}
