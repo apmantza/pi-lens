@@ -20,10 +20,12 @@
  * new capability with no sender" red.
  *
  * Detector policy (docs/engineering-principles.md "Detectors match code, not prose"): the needle IS
- * a string literal — the wire method name — so the scan keeps strings and
- * blanks COMMENTS (`stripSource(..., { strings: "keep" })`). A comment or a
- * doc-block quoting `"textDocument/didSave"` therefore cannot satisfy the
- * requirement; only a literal in code can.
+ * a string literal — the wire method name — so sends rows scan strings-kept,
+ * comment-blanked source (`stripSource(..., { strings: "keep" })`), while
+ * consumes rows require an `onRequest`/`onNotification` call through
+ * `codeMatches`, which ignores a method named only inside a string literal. An
+ * unreachable branch still satisfies the scan and a const/helper registration
+ * is refused; both are named residuals in the PR body.
  */
 
 import * as path from "node:path";
@@ -31,6 +33,7 @@ import { describe, expect, it } from "vitest";
 import { CLIENT_CAPABILITIES } from "../../clients/lsp/client.js";
 import {
 	assertNonEmptyScan,
+	codeMatches,
 	listSourceFiles,
 	readWalkedFiles,
 	relativePosix,
@@ -323,13 +326,15 @@ function advertisedPaths(value: unknown, prefix = ""): string[] {
 /**
  * A consumes row promises a server-to-client handler, so the method name must be
  * registered on the connection, not only named in a declaration table such as
- * clients/lsp/spec-contract.ts's `handles`.
+ * clients/lsp/spec-contract.ts's `handles`. `codeMatches` filters out a match
+ * that exists only inside a string literal or comment.
  */
 function registersHandler(source: string, method: string): boolean {
 	const escaped = method.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-	return new RegExp(
+	const pattern = new RegExp(
 		`\\.(?:onRequest|onNotification)\\(\\s*["']${escaped}["']`,
-	).test(source);
+	);
+	return codeMatches(source, pattern).length > 0;
 }
 
 function productionCode(): Map<string, string> {
@@ -436,5 +441,45 @@ describe("advertised LSP client capabilities have senders (#3405)", () => {
 			{ strings: "keep" },
 		);
 		expect(withComment.includes(`"textDocument/willSave"`)).toBe(false);
+	});
+
+	it("requires a registered handler call, not a method named inside a string literal", () => {
+		const method = "workspace/diagnostic/refresh";
+		const scanned = (line: string) => stripSource(line, { strings: "keep" });
+		expect(
+			registersHandler(
+				scanned(`connection.onRequest("${method}", handler);`),
+				method,
+			),
+		).toBe(true);
+		expect(
+			registersHandler(
+				scanned(`const fake = '.onRequest("${method}"';`),
+				method,
+			),
+		).toBe(false);
+		expect(
+			registersHandler(
+				scanned(`// connection.onRequest("${method}", handler);`),
+				method,
+			),
+		).toBe(false);
+		// Named residuals: an unreachable branch still matches; a const or
+		// helper/table registration is refused.
+		expect(
+			registersHandler(
+				scanned(`if (false) { connection.onRequest("${method}", handler); }`),
+				method,
+			),
+		).toBe(true);
+		expect(
+			registersHandler(
+				scanned(`const M = "${method}"; connection.onRequest(M, handler);`),
+				method,
+			),
+		).toBe(false);
+		expect(
+			registersHandler(scanned(`register(connection, "${method}");`), method),
+		).toBe(false);
 	});
 });
