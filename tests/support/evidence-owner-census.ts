@@ -79,6 +79,7 @@ import {
 	API,
 	type Checker,
 	type NodeHandle,
+	ObjectFlags,
 	type Project,
 	type Symbol as TsSymbol,
 	SymbolFlags,
@@ -529,23 +530,72 @@ class OwnerCensusRun {
 		return { result: false, dependedOnCycle };
 	}
 
-	/** Can a value of `type` be the state with no cast: `any`, or a type the
-	 *  state is assignable to (a type parameter through its constraint, a union
-	 *  through any member, an intersection through every member)? A type the
-	 *  checker did not give is open. */
+	/**
+	 * Can a value of `type` be the state with no cast? It fails closed: a type
+	 * is closed only when the checker shows it cannot be. That is a primitive,
+	 * or an object type that holds no type parameter and that the state is not
+	 * assignable to. A union is open through any member, an intersection
+	 * through every member (`T & string` is closed), an array through its
+	 * element. Any other type is open: `any`, `unknown`, `object`, a type
+	 * parameter, a deferred indexed, conditional or substitution type, and a
+	 * type the checker did not give.
+	 */
 	private open(type: Type | undefined): boolean {
 		if (!type) return true;
 		let answer = this.openness.get(type.id);
 		if (answer === undefined) {
-			answer =
-				this.isAny(type) ||
-				this.accepts(type) ||
-				(type.isUnionType() && type.getTypes().some((t) => this.open(t))) ||
-				(type.isIntersectionType() &&
-					type.getTypes().every((t) => this.open(t)));
+			this.openness.set(type.id, true);
+			if (type.isUnionType())
+				answer = type.getTypes().some((t) => this.open(t));
+			else if (type.isIntersectionType())
+				answer = type.getTypes().every((t) => this.open(t));
+			else if (this.checker.isArrayType(type))
+				answer = this.open(
+					this.checker.getTypeArguments(type as TypeReference)[0],
+				);
+			else if (type.flags & (TypeFlags.Primitive | TypeFlags.Never))
+				answer = false;
+			else if (type.flags & TypeFlags.Object)
+				answer =
+					this.holdsParameter(type, new Set()) ||
+					this.checker.isTypeAssignableTo(this.stateType, type);
+			else answer = true;
 			this.openness.set(type.id, answer);
 		}
 		return answer;
+	}
+
+	/**
+	 * Does `type` hold a type parameter the checker cannot resolve here? An
+	 * object type is read through its alias's type arguments, its reference's
+	 * type arguments (its members are those, instantiated), or else its
+	 * properties and index values; a mapped type with no alias exposes none of
+	 * these, so it holds one, and so does a member with no type. A class's own
+	 * `this` type is bound to the class.
+	 * Call signatures are not read: a callable value is not the state.
+	 */
+	private holdsParameter(type: Type, seen: Set<number>): boolean {
+		if (seen.has(type.id)) return false;
+		seen.add(type.id);
+		const holds = (types: readonly (Type | undefined)[]) =>
+			types.some((t) => !t || this.holdsParameter(t, seen));
+		if (type.isUnionType() || type.isIntersectionType())
+			return holds(type.getTypes());
+		if (type.isTypeParameter()) return !type.isThisType;
+		if (type.flags & TypeFlags.Instantiable)
+			return !(type.flags & TypeFlags.Primitive);
+		if (!type.isObjectType()) return false;
+		const alias = type.getAliasTypeArguments();
+		if (alias.length > 0) return holds(alias);
+		if (type.objectFlags & ObjectFlags.Mapped) return true;
+		if (type.isTypeReference())
+			return holds(this.checker.getTypeArguments(type as TypeReference));
+		const properties = this.checker.getPropertiesOfType(type);
+		return (
+			holds(
+				properties.length > 0 ? this.checker.getTypeOfSymbol(properties) : [],
+			) || holds(this.checker.getIndexInfosOfType(type).map((i) => i.valueType))
+		);
 	}
 
 	private isAny(type: Type | undefined): boolean {
@@ -557,19 +607,6 @@ class OwnerCensusRun {
 				.getTypeArguments(type as TypeReference)
 				.some((arg) => (arg.flags & TypeFlags.Any) !== 0)
 		);
-	}
-
-	/** Can a value of the state type be handed to a slot of `type`? */
-	private accepts(type: Type | undefined): boolean {
-		if (!type) return true;
-		let target = type;
-		if (this.checker.isArrayType(type))
-			target = this.checker.getTypeArguments(type as TypeReference)[0] ?? type;
-		if (target.isTypeParameter())
-			target =
-				this.checker.getBaseConstraintOfType(target) ??
-				this.checker.getUnknownType();
-		return this.checker.isTypeAssignableTo(this.stateType, target);
 	}
 
 	// ---- hits --------------------------------------------------------------

@@ -838,6 +838,24 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["generic-optional-parameter", "open-parameter q60(x) handed the state"],
 	["generic-nullable-parameter", "open-parameter q61(x) handed the state"],
 	["generic-intersection-parameter", "open-parameter q62(x) handed the state"],
+	["readonly-intersection-parameter", "open-parameter q64(x) handed the state"],
+	["partial-intersection-parameter", "open-parameter q65(x) handed the state"],
+	["omit-intersection-parameter", "open-parameter q66(x) handed the state"],
+	["pick-intersection-parameter", "open-parameter q67(x) handed the state"],
+	[
+		"mapped-alias-intersection-parameter",
+		"open-parameter q68(x) handed the state",
+	],
+	[
+		"conditional-intersection-parameter",
+		"open-parameter q69(x) handed the state",
+	],
+	["readonly-parameter", "open-parameter q70(x) handed the state"],
+	["partial-parameter", "open-parameter q71(x) handed the state"],
+	["omit-parameter", "open-parameter q72(x) handed the state"],
+	["conditional-parameter", "open-parameter q73(x) handed the state"],
+	["awaited-parameter", "open-parameter q74(x) handed the state"],
+	["readonly-holder-parameter", "escape box.v passed to JSON.stringify"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -854,6 +872,17 @@ const CALLER_PLANTS: readonly string[] = [
 	"generic-optional-parameter",
 	"generic-nullable-parameter",
 	"generic-intersection-parameter",
+	"readonly-intersection-parameter",
+	"partial-intersection-parameter",
+	"omit-intersection-parameter",
+	"pick-intersection-parameter",
+	"mapped-alias-intersection-parameter",
+	"conditional-intersection-parameter",
+	"readonly-parameter",
+	"partial-parameter",
+	"omit-parameter",
+	"conditional-parameter",
+	"awaited-parameter",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */

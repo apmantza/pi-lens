@@ -1,0 +1,4 @@
+type Q68Same<T> = { [K in keyof T]: T[K] };
+export function q68<T>(x: T & Q68Same<T>): boolean {
+	return /opengrep/.test(JSON.stringify(x));
+}
