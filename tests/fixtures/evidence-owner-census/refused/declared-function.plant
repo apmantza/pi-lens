@@ -1,0 +1,4 @@
+declare function q33g(s: LSPClientState): string;
+export function q33(state: LSPClientState): string {
+	return q33g(state);
+}

@@ -794,6 +794,9 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["array-of-state", "escape states passed to JSON.stringify"],
 	["constrained-generic", "escape s passed to JSON.stringify"],
 	["any-rest", "any-parameter parameter args typed any"],
+	["let-function-callee", "escape state passed to run"],
+	["declared-function", "escape state passed to q33g"],
+	["other-telemetry-export", "field client-state field serverId"],
 ];
 
 /** Plants whose hit stands in a caller outside the owner, which they overlay. */
