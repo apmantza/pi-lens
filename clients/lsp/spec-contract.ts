@@ -55,7 +55,20 @@ export type ProbeKey =
 	| "workdone-progress"
 	| "rules-refreshed"
 	| "document-analyzed"
-	| "resource-operation-order";
+	| "resource-operation-order"
+	// #6279 slice 3.
+	| "watched-files-notice"
+	| "initialized-once"
+	| "shutdown-then-exit"
+	| "open-close-balanced"
+	| "close-after-open"
+	| "change-version-increases"
+	| "cancel-request"
+	| "pull-unchanged"
+	| "pull-related-documents"
+	| "diagnostic-refresh"
+	| "server-cancelled-retrigger"
+	| "position-encoding";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -96,9 +109,10 @@ export interface SpecRule {
 	/**
 	 * `client`: the outcome is what the client sends or answers, the same on
 	 * every server, so the nightly reports the rule once in its client row
-	 * instead of once per server (#6279). Absent: the server decides it, or
-	 * the outcome depends on the server, as with a push sent only to servers
-	 * with settings or a notice sent only for registered filters.
+	 * instead of once per server (#6279), judged on every measured server's
+	 * trace (slice 3). Absent: the server decides it, or the outcome depends
+	 * on the server, as with a push sent only to servers with settings or a
+	 * notice sent only for registered filters.
 	 */
 	readonly decidedBy?: "client";
 }
@@ -207,7 +221,7 @@ export const SPEC_RULES = [
 		expected:
 			"a server returns an `unchanged` report only for a pull that carried a previous result id; otherwise a full report",
 		defaultHandler: "REUSE_ON_UNCHANGED",
-		probe: "pending",
+		probe: "pull-unchanged",
 	},
 	{
 		id: "PULL_RELATED_DOCUMENTS",
@@ -219,7 +233,7 @@ export const SPEC_RULES = [
 		expected:
 			"with relatedDocumentSupport declared, a pull report may carry relatedDocuments, each replacing that document's diagnostics",
 		defaultHandler: "APPLY_RELATED_DOCUMENTS",
-		probe: "pending",
+		probe: "pull-related-documents",
 	},
 	{
 		id: "DIAGNOSTIC_REFRESH",
@@ -232,7 +246,7 @@ export const SPEC_RULES = [
 		expected:
 			"with refreshSupport declared, the server asks the client to pull again with workspace/diagnostic/refresh",
 		defaultHandler: "REPULL_ON_REFRESH",
-		probe: "pending",
+		probe: "diagnostic-refresh",
 	},
 	{
 		id: "SERVER_CANCELLED_RETRIGGER",
@@ -244,7 +258,7 @@ export const SPEC_RULES = [
 		expected:
 			"a pull cancelled with ServerCancelled (-32802) is asked again when data.retriggerRequest is true or absent",
 		defaultHandler: "RETRIGGER_ONCE",
-		probe: "pending",
+		probe: "server-cancelled-retrigger",
 	},
 	{
 		id: "POSITION_ENCODING",
@@ -256,7 +270,7 @@ export const SPEC_RULES = [
 		expected:
 			"positions in both directions use the encoding the server chose from the client's offer",
 		defaultHandler: "CONVERT_NEGOTIATED_ENCODING",
-		probe: "pending",
+		probe: "position-encoding",
 	},
 	{
 		id: "MIDWRITE_RECOVERY",
@@ -415,7 +429,7 @@ export const SPEC_RULES = [
 		expected:
 			"initialized goes once, after the initialize result and before any other request or notification",
 		defaultHandler: "SEND_INITIALIZED_ONCE",
-		probe: "pending",
+		probe: "initialized-once",
 		decidedBy: "client",
 	},
 	{
@@ -429,7 +443,7 @@ export const SPEC_RULES = [
 		expected:
 			"shutdown first, exit after its response, and nothing but exit after shutdown",
 		defaultHandler: "SHUTDOWN_BEFORE_EXIT",
-		probe: "pending",
+		probe: "shutdown-then-exit",
 		decidedBy: "client",
 	},
 	{
@@ -442,7 +456,7 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "a document is opened at most once until it is closed",
 		defaultHandler: "BALANCE_OPEN_CLOSE",
-		probe: "pending",
+		probe: "open-close-balanced",
 		decidedBy: "client",
 	},
 	{
@@ -455,7 +469,7 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "only an open document is closed",
 		defaultHandler: "CLOSE_ONLY_OPEN",
-		probe: "pending",
+		probe: "close-after-open",
 		decidedBy: "client",
 	},
 	{
@@ -469,7 +483,7 @@ export const SPEC_RULES = [
 		expected:
 			"every didChange carries a version greater than the document's previous one",
 		defaultHandler: "INCREASE_VERSION_PER_CHANGE",
-		probe: "pending",
+		probe: "change-version-increases",
 		decidedBy: "client",
 	},
 	{
@@ -499,7 +513,7 @@ export const SPEC_RULES = [
 		expected:
 			"a cancelled request still gets a response, an error or a partial result; the client does not wait for it",
 		defaultHandler: "RELEASE_ON_CANCEL",
-		probe: "pending",
+		probe: "cancel-request",
 	},
 	{
 		id: "CONTENT_MODIFIED_RETRY",
@@ -550,7 +564,7 @@ export const SPEC_RULES = [
 		expected:
 			"a change the client makes to a file on disk reaches the server as a watched-files event",
 		defaultHandler: "NOTIFY_OWN_WRITES",
-		probe: "pending",
+		probe: "watched-files-notice",
 	},
 	{
 		id: "WORKSPACE_FOLDERS_ANSWER",

@@ -51,6 +51,13 @@
  *     expert, gleam, prisma, tinymist, rust-analyzer, opengrep) are the
  *     artifact of run 49952482867 (afa87960d9, the review r1 night), byte
  *     for byte.
+ *   - `*-6279s3.jsonl`: #6279 slice 3 runs of the driver on 2026-12-17
+ *     against the servers on the maintainer host (the cancel, pull,
+ *     watched-files and client steps and the graceful shutdown; homes
+ *     pinned under the lane TMPDIR), byte for byte except lua's one
+ *     scratch-directory glob, rewritten to `/workspace`. Versions are the
+ *     ones the server reported or its installed package's; ast-grep and
+ *     fallow report none.
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -84,6 +91,7 @@ import {
 	classifyResourceOperationOrder,
 	classifyWorkDoneProgress,
 	classifyWorkspaceEditShape,
+	clientRuleCells,
 	clientRuleRows,
 	DECLARED,
 	evaluation,
@@ -128,6 +136,22 @@ const withCleanSequence = () =>
 	probeSequence({ seed: "seed", clean: "clean", edit: "+" });
 
 const PUBLISH_METHOD = "textDocument/publishDiagnostics";
+
+/**
+ * The matrix's rule table as `writeMatrix` writes it: each rule's probe, and
+ * `decidedBy` on a rule the client decides (#6279 slice 3: the summary leaves
+ * those out of the server columns).
+ */
+const matrixRulesOf = () =>
+	Object.fromEntries(
+		(SPEC_RULES as readonly SpecRule[]).map((r) => [
+			r.id,
+			{
+				probe: r.probe as string,
+				...(r.decidedBy ? { decidedBy: r.decidedBy } : {}),
+			},
+		]),
+	);
 
 /** The rule list as the driver passes it: every rule, with its kind. */
 const rules = SPEC_RULES.map((rule) => ({
@@ -680,9 +704,7 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 		});
 		const summary = renderSummary({
 			schema: MATRIX_SCHEMA,
-			rules: Object.fromEntries(
-				SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
-			),
+			rules: matrixRulesOf(),
 			servers: { typescript: { status: "measured", rows: cells(malformed) } },
 			evaluated: { measured: 1, expected: 1 },
 			client: { rows: {} },
@@ -805,6 +827,9 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			applyEdit: true,
 			documentChanges: false,
 			workDoneProgress: false,
+			positionEncodings: null,
+			relatedDocuments: false,
+			refreshSupport: false,
 		});
 		// The pre-#6247 client: it declared neither.
 		const silent = wireRow(
@@ -819,6 +844,9 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			applyEdit: false,
 			documentChanges: false,
 			workDoneProgress: false,
+			positionEncodings: null,
+			relatedDocuments: false,
+			refreshSupport: false,
 		});
 	});
 
@@ -1514,9 +1542,13 @@ describe("the client row (#6279)", () => {
 	);
 
 	it("holds every rule the client decides, each once", () => {
+		// #6279 slice 3: with no server's trace, a probed rule judged nothing.
 		const row = clientRuleRows(clientRules);
 		expect(Object.keys(row)).toEqual(clientRules.map((r) => r.id));
-		for (const entry of Object.values(row)) expect(entry.cell).toBe("pending");
+		for (const rule of clientRules)
+			expect(row[rule.id].cell, rule.id).toBe(
+				rule.probe === "pending" ? "pending" : "inconclusive",
+			);
 		expect(Object.keys(row)).toContain("INITIALIZED_ONCE");
 	});
 
@@ -1541,21 +1573,43 @@ describe("the client row (#6279)", () => {
 		expect(server.length + client.length).toBe(SPEC_RULES.length);
 	});
 
-	it("never marks a probed rule as the client's: the driver would stop measuring it per server", () => {
-		// Recurrence this prevents: a rule with a server probe moved into the
-		// client row silently drops its probe from every server row.
-		expect(
-			clientRules
-				.filter((r) => (r.probe as string) !== "pending")
-				.map((r) => r.id),
-		).toEqual([]);
+	it("judges every probed client rule on each server's trace and folds it into the client row, never a server row (#6279 slice 3)", () => {
+		// Recurrence this prevents: before slice 3 a probed rule marked as the
+		// client's dropped out of every server row and its probe ran nowhere.
+		// Now the driver runs it on every measured server's trace
+		// (`clientRuleCells`) and the client row folds those cells together.
+		const probed = clientRules.filter((r) => (r.probe as string) !== "pending");
+		assertNonEmptyScan("probed client rules", probed.length, 5);
+		const rows = wire("typescript-language-server-5.3.0-6279s3");
+		const input = {
+			rows,
+			uri: opened(rows),
+			clientUri: rows.find((r) => r.uri?.includes("client-probe-"))?.uri,
+		};
+		const cells = clientRuleCells(clientRules, input);
+		expect(Object.keys(cells)).toEqual(probed.map((r) => r.id));
+		const serverRow = serverRuleRows(
+			splitRules(SPEC_RULES as readonly SpecRule[]).server,
+			input,
+		);
+		for (const rule of probed) {
+			expect(serverRow[rule.id], rule.id).toBeUndefined();
+			expect(cells[rule.id].cell, rule.id).toBe("yes");
+		}
+		const folded = clientRuleRows(clientRules, {
+			typescript: { clientCells: cells },
+		});
+		for (const rule of probed)
+			expect(folded[rule.id], rule.id).toMatchObject({
+				cell: "yes",
+				raw: { judged: 1, conforms: ["typescript"], departs: [] },
+				verdict: { agreement: "conforms" },
+			});
 	});
 });
 
 describe("per-flag evidence (#6279)", () => {
-	const matrixRules = Object.fromEntries(
-		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
-	);
+	const matrixRules = matrixRulesOf();
 	function server(name: string, flags: string[]): MatrixServer {
 		const rows = wire(name);
 		return {
@@ -1625,10 +1679,15 @@ describe("per-flag evidence (#6279)", () => {
 		]);
 	});
 
-	it("reads a flag on an unprobed rule as pending, and a flag with no rule with its reason", () => {
-		expect(of("skipUnopenedCreatedWatch").rules).toEqual({
-			WATCHED_FILES_NOTICE: "pending",
+	it("reads a flag on a rule the night did not probe as pending, and a flag with no rule with its reason", () => {
+		// A schema-7 night had no WATCHED_FILES_NOTICE probe.
+		const older = flagEvidence(servers, {
+			...matrixRules,
+			WATCHED_FILES_NOTICE: { probe: "pending" },
 		});
+		expect(
+			older.find((e) => e.flag === "skipUnopenedCreatedWatch")?.rules,
+		).toEqual({ WATCHED_FILES_NOTICE: "pending" });
 		expect(of("role").rules).toEqual({});
 		expect(of("role").why).toBe("pi-lens policy");
 	});
@@ -1745,7 +1804,9 @@ describe("per-flag evidence (#6279)", () => {
 			"| diagnosticsFence | STALE_AFTER_BURST | yaml | none | none | none | none | none | cpp, typescript, python, yaml, json (not reached) |",
 		);
 		expect(summary).toContain("| role | none: pi-lens policy |");
-		expect(summary).toContain("Client row: 0 rule(s) decided by the client.");
+		expect(summary).toContain(
+			"Client row: 0 rule(s) decided by the client, 0 judged on the servers' traces.",
+		);
 		expect(summary).not.toContain("| resendRecheck | none:");
 	});
 
@@ -1833,9 +1894,7 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 	// ast-grep, zizmor and typos (no clean text sent, cleanToClean null)
 	// read conforms, and docker-official (cleanToClean nonempty) read
 	// contradicts, in run 49848293687.
-	const matrixRules = Object.fromEntries(
-		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
-	);
+	const matrixRules = matrixRulesOf();
 	function server(name: string): MatrixServer {
 		const rows = wire(name);
 		const uri = opened(rows);
@@ -2012,9 +2071,7 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 	// progress pair and the vendor notices) read `not exercised` or borrowed
 	// another rule's verdict. Each row below is read off a real server's log;
 	// the PR body diffs every cell against the wire by hand.
-	const matrixRules = Object.fromEntries(
-		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
-	);
+	const matrixRules = matrixRulesOf();
 	/** A server as the driver writes it: its row, flags and flag values. */
 	function server(name: string, id: string): MatrixServer {
 		const rows = wire(name);
@@ -2647,9 +2704,17 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 					r.method === "textDocument/didChange" &&
 					r.version === 7,
 			);
+			// #6279 slice 3: the watched-files step's document, where the log
+			// has one, so the watch flags' subjects are read too.
+			const watchedUri = rows.find(
+				(r) =>
+					r.method === "textDocument/didOpen" &&
+					r.uri?.includes("watched-probe-"),
+			)?.uri;
 			const ruleRows = serverRuleRows(rules, {
 				rows,
 				uri,
+				watchedUri,
 				...(burst
 					? withCleanSequence()
 					: probeSequence({ seed: "seed", edit: "+" })),
@@ -2698,9 +2763,7 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 	});
 
 	it("keeps expert out of didSaveOvertakesChange's departures (runs 49940379817, 49952482867)", () => {
-		const matrixRules = Object.fromEntries(
-			SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
-		);
+		const matrixRules = matrixRulesOf();
 		for (const name of ["expert-ci-49940379817", "expert-ci-49952482867"]) {
 			const rows = wire(name);
 			const row = serverRuleRows(rules, {
@@ -2717,6 +2780,584 @@ describe("flag subjects read nothing from a cell that judged nothing (#6279 slic
 			expect(lists.contradicts, name).toEqual([]);
 			expect(lists.notExercised, name).toEqual(["expert"]);
 		}
+	});
+});
+
+describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
+	// Recurrence: before slice 3, WATCHED_FILES_NOTICE (the last rule a
+	// server-traits flag names), the five client obligations, CANCEL_REQUEST,
+	// the pull family and POSITION_ENCODING read `pending` on every server:
+	// skipUnopenedCreatedWatch and echoesOwnNotice had no evidence, and the
+	// client row judged nothing. Each case reads a real log of the slice-3
+	// driver (`*-6279s3.jsonl`); a `no` that no installed server produced is
+	// pinned on a real log with one row changed, and the title says which.
+	const { server: serverSide, client: clientSide } = splitRules(
+		SPEC_RULES as readonly SpecRule[],
+	);
+	const docOf = (rows: WireRow[], part: string) =>
+		rows.find(
+			(r) => r.method === "textDocument/didOpen" && r.uri?.includes(part),
+		)?.uri;
+	function inputOf(rows: WireRow[]) {
+		const uri = opened(rows);
+		const changes = rows.filter(
+			(r) => r.uri === uri && r.method === "textDocument/didChange",
+		).length;
+		return {
+			rows,
+			uri,
+			...(changes >= 5
+				? withCleanSequence()
+				: probeSequence({ seed: "seed", edit: "+" })),
+			watchedUri: docOf(rows, "watched-probe-"),
+			clientUri: docOf(rows, "client-probe-"),
+		};
+	}
+	const serverRow = (rows: WireRow[]) =>
+		serverRuleRows(serverSide, inputOf(rows));
+	const clientCellsOf = (rows: WireRow[]) =>
+		clientRuleCells(clientSide, inputOf(rows));
+	const PUBLISH_ON = (uri: string | undefined) => (r: WireRow) =>
+		r.dir === "recv" && r.method === PUBLISH_METHOD && r.uri === uri;
+	const event = (type: number) => (r: WireRow) =>
+		r.method === "workspace/didChangeWatchedFiles" &&
+		r.dir === "send" &&
+		(r.watched ?? []).some(
+			(c) => c.type === type && c.uri?.includes("watched-probe-"),
+		);
+
+	describe("WATCHED_FILES_NOTICE", () => {
+		it("reads ast-grep and fallow, which registered a watcher, as answering an open after a Created event, with no echo", () => {
+			for (const name of ["ast-grep-6279s3", "fallow-6279s3"]) {
+				const row = serverRow(wire(name)).WATCHED_FILES_NOTICE;
+				expect(row.cell, name).toBe("yes");
+				expect(row.raw, name).toMatchObject({
+					registered: true,
+					createdOpen: "answered",
+					echo: false,
+				});
+				expect(row.verdict, name).toMatchObject({
+					declared: {
+						path: "client/registerCapability workspace/didChangeWatchedFiles",
+						value: true,
+					},
+					agreement: "conforms",
+				});
+			}
+		});
+
+		it("reads rust-analyzer's silent watched document as not exercised: it pulls, so a push silence measures nothing", () => {
+			const rows = wire("rust-analyzer-1.100.0-6279s3");
+			// The step ran: the Created event, the open and the Changed event.
+			expect(rows.some(event(1)) && rows.some(event(2))).toBe(true);
+			const row = serverRow(rows).WATCHED_FILES_NOTICE;
+			expect(row.cell).toBe("inconclusive");
+			expect(row.raw).toMatchObject({
+				registered: true,
+				createdOpen: null,
+				before: 0,
+				after: 0,
+			});
+			expect(row.verdict?.agreement).toBe("not-exercised");
+		});
+
+		it("reads a server that got no watched step as n/a, and records that it registered no watcher", () => {
+			const row = serverRow(
+				wire("typescript-language-server-5.3.0-6279s3"),
+			).WATCHED_FILES_NOTICE;
+			expect(row).toMatchObject({
+				cell: "n/a",
+				raw: { registered: false },
+				verdict: { agreement: "not-exercised" },
+			});
+		});
+
+		it("reads an open a Created event silenced as a departure where a watcher was registered, and as not declared where none was (ast-grep's log without its watched publishes)", () => {
+			const rows = wire("ast-grep-6279s3");
+			const watched = docOf(rows, "watched-probe-");
+			const silenced = rows.filter((r) => !PUBLISH_ON(watched)(r));
+			const row = serverRow(silenced).WATCHED_FILES_NOTICE;
+			expect(row.cell).toBe("no");
+			expect(row.raw).toMatchObject({ createdOpen: "silent", echo: null });
+			expect(row.verdict?.agreement).toBe("contradicts");
+			const unregistered = silenced.filter(
+				(r) => r.method !== "client/registerCapability",
+			);
+			expect(
+				serverRow(unregistered).WATCHED_FILES_NOTICE.verdict,
+			).toMatchObject({
+				declared: { value: false },
+				agreement: "not-declared",
+			});
+		});
+
+		it("keeps a silence unjudged when the probed open went unanswered too (the control; ast-grep's log without any publish)", () => {
+			const rows = wire("ast-grep-6279s3").filter(
+				(r) => r.method !== PUBLISH_METHOD,
+			);
+			const row = serverRow(rows).WATCHED_FILES_NOTICE;
+			expect(row.raw).toMatchObject({ createdOpen: null, controlMs: null });
+			expect(row.cell).toBe("inconclusive");
+		});
+
+		it("reads a Changed event answered with another set as an echo (fallow's log with a cleared publish after the event)", () => {
+			const rows = wire("fallow-6279s3");
+			const watched = docOf(rows, "watched-probe-");
+			const at = rows.findIndex(event(2));
+			const cleared: WireRow = {
+				t: rows[at].t + 5,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: watched,
+				count: 0,
+				ranges: [],
+			};
+			const echoed = [...rows.slice(0, at + 1), cleared, ...rows.slice(at + 1)];
+			const row = serverRow(echoed).WATCHED_FILES_NOTICE;
+			expect(row.cell).toBe("no");
+			expect(row.raw).toMatchObject({ createdOpen: "answered", echo: true });
+		});
+
+		it("lists the watch flags' servers by their own subjects", () => {
+			const matrixRules = matrixRulesOf();
+			const servers: Record<string, MatrixServer> = {};
+			for (const [id, name] of [
+				["ast-grep", "ast-grep-6279s3"],
+				["fallow", "fallow-6279s3"],
+				["rust", "rust-analyzer-1.100.0-6279s3"],
+				["typescript", "typescript-language-server-5.3.0-6279s3"],
+			])
+				servers[id] = { status: "measured", rows: serverRow(wire(name)) };
+			const evidence = flagEvidence(servers, matrixRules);
+			for (const flag of ["skipUnopenedCreatedWatch", "echoesOwnNotice"]) {
+				const lists = evidence.find((e) => e.flag === flag)?.rules
+					.WATCHED_FILES_NOTICE;
+				if (lists === undefined || lists === "pending")
+					throw new Error(`${flag} is probed`);
+				expect(
+					lists.conforms.map((e) => e.server),
+					flag,
+				).toEqual(["ast-grep", "fallow"]);
+				expect(lists.notExercised, flag).toEqual(["rust", "typescript"]);
+			}
+		});
+	});
+
+	describe("CANCEL_REQUEST", () => {
+		it("reads lua-language-server's cancelled documentSymbol, never answered while it answered the shutdown after it, as a contradiction", () => {
+			const row = serverRow(
+				wire("sumneko-lua-3.18.2-dev-6279s3"),
+			).CANCEL_REQUEST;
+			expect(row).toMatchObject({
+				cell: "no",
+				raw: { cancelled: 1, answered: 0 },
+				verdict: { agreement: "contradicts" },
+			});
+		});
+
+		it("reads rust-analyzer's RequestCancelled error and typescript's result as responses", () => {
+			expect(
+				serverRow(wire("rust-analyzer-1.100.0-6279s3")).CANCEL_REQUEST,
+			).toMatchObject({
+				cell: "yes",
+				raw: { cancelled: 1, answered: 1, errorCodes: [-32800] },
+			});
+			expect(
+				serverRow(wire("typescript-language-server-5.3.0-6279s3"))
+					.CANCEL_REQUEST,
+			).toMatchObject({ cell: "yes", raw: { errorCodes: [null] } });
+		});
+
+		it("keeps an unanswered cancel inconclusive when nothing later was answered (lua's log without its shutdown response), and n/a where nothing was cancelled", () => {
+			const rows = wire("sumneko-lua-3.18.2-dev-6279s3");
+			const shutdown = rows.find((r) => r.method === "shutdown");
+			const cut = rows.filter(
+				(r) =>
+					!(r.dir === "recv" && r.kind === "response" && r.id === shutdown?.id),
+			);
+			expect(serverRow(cut).CANCEL_REQUEST.cell).toBe("inconclusive");
+			expect(
+				serverRow(wire("opengrep-1.30.0-6279s3")).CANCEL_REQUEST.cell,
+			).toBe("n/a");
+		});
+	});
+
+	describe("the client row", () => {
+		const logs = [
+			"typescript-language-server-5.3.0-6279s3",
+			"sumneko-lua-3.18.2-dev-6279s3",
+			"rust-analyzer-1.100.0-6279s3",
+			"pyright-1.1.414-6279s3",
+			"clangd-22.1.0-6279s3",
+			"ast-grep-6279s3",
+			"fallow-6279s3",
+			"opengrep-1.30.0-6279s3",
+		];
+
+		it("folds every server's trace into one row: opengrep's exit before its unanswered shutdown is a client fault", () => {
+			const servers = Object.fromEntries(
+				logs.map((name) => [name, { clientCells: clientCellsOf(wire(name)) }]),
+			);
+			const row = clientRuleRows(clientSide, servers);
+			for (const id of [
+				"INITIALIZED_ONCE",
+				"OPEN_CLOSE_BALANCED",
+				"CLOSE_AFTER_OPEN",
+				"CHANGE_VERSION_INCREASES",
+			])
+				expect(row[id], id).toMatchObject({
+					cell: "yes",
+					verdict: { agreement: "conforms" },
+				});
+			expect(row.INITIALIZED_ONCE.raw).toMatchObject({ judged: logs.length });
+			expect(row.SHUTDOWN_THEN_EXIT).toMatchObject({
+				cell: "no",
+				raw: {
+					judged: logs.length,
+					departs: [
+						{
+							server: "opengrep-1.30.0-6279s3",
+							raw: { answered: false, exitAfterAnswer: false, exits: 1 },
+						},
+					],
+				},
+				verdict: {
+					declared: { value: "the client's answer" },
+					agreement: "client-fault",
+				},
+			});
+			// opengrep reopens on a change (reopenOnResync): no didChange to judge.
+			expect(row.CHANGE_VERSION_INCREASES.raw).toMatchObject({
+				notExercised: [
+					{ server: "opengrep-1.30.0-6279s3", cell: "inconclusive" },
+				],
+			});
+			const summary = renderSummary({
+				schema: MATRIX_SCHEMA,
+				rules: matrixRulesOf(),
+				servers: {},
+				evaluated: { measured: 0, expected: 0 },
+				client: { rows: row },
+				flags: [],
+			});
+			expect(summary).toContain(
+				"- SHUTDOWN_THEN_EXIT: no (departs on opengrep-1.30.0-6279s3).",
+			);
+			expect(summary).toContain("- INITIALIZED_ONCE: yes.");
+			// The client's rules have no server column.
+			expect(summary).not.toContain("| INITIALIZED_ONCE");
+		});
+
+		it("reads opengrep's reopen as balanced, and judges the client's own document, not the driver's", () => {
+			const cells = clientCellsOf(wire("opengrep-1.30.0-6279s3"));
+			expect(cells.OPEN_CLOSE_BALANCED).toEqual({
+				cell: "yes",
+				raw: { reopened: 0 },
+			});
+			expect(cells.CLOSE_AFTER_OPEN).toEqual({
+				cell: "yes",
+				raw: { unopened: 0 },
+			});
+			// The driver's raw sequence alone is no client trace.
+			const rows = wire("typescript-language-server-5.3.0-6279s3");
+			expect(
+				clientRuleCells(clientSide, { rows, uri: opened(rows) })
+					.OPEN_CLOSE_BALANCED.cell,
+			).toBe("inconclusive");
+		});
+
+		it("reads each departure on typescript's log with one row changed", () => {
+			const rows = wire("typescript-language-server-5.3.0-6279s3");
+			const clientUri = docOf(rows, "client-probe-");
+			const isClient = (method: string) => (r: WireRow) =>
+				r.dir === "send" && r.uri === clientUri && r.method === method;
+			const initialized = rows.findIndex((r) => r.method === "initialized");
+			const config = rows.findIndex(
+				(r) => r.method === "workspace/didChangeConfiguration",
+			);
+			const shutdown = rows.findIndex((r) => r.method === "shutdown");
+			const open = rows.find(isClient("textDocument/didOpen")) as WireRow;
+			const cases: Array<[string, WireRow[], string, Record<string, unknown>]> =
+				[
+					[
+						"initialized sent twice",
+						[
+							...rows.slice(0, initialized + 1),
+							rows[initialized],
+							...rows.slice(initialized + 1),
+						],
+						"INITIALIZED_ONCE",
+						{ initialized: 2 },
+					],
+					[
+						"a notification before initialized",
+						[
+							...rows.slice(0, initialized),
+							rows[config],
+							rows[initialized],
+							...rows.slice(config + 1),
+						],
+						"INITIALIZED_ONCE",
+						{ sendsBefore: ["workspace/didChangeConfiguration"] },
+					],
+					[
+						"a notification after shutdown",
+						[
+							...rows.slice(0, shutdown + 1),
+							rows[config],
+							...rows.slice(shutdown + 1),
+						],
+						"SHUTDOWN_THEN_EXIT",
+						{ sendsAfter: ["workspace/didChangeConfiguration"] },
+					],
+					[
+						"the client's open sent twice",
+						rows.flatMap((r) => (r === open ? [r, r] : [r])),
+						"OPEN_CLOSE_BALANCED",
+						{ reopened: 1 },
+					],
+					[
+						"the client's close with no open",
+						rows.filter((r) => r !== open),
+						"CLOSE_AFTER_OPEN",
+						{ unopened: 1 },
+					],
+					[
+						"the client's change at the open's version",
+						rows.map((r) =>
+							isClient("textDocument/didChange")(r)
+								? { ...r, version: open.version }
+								: r,
+						),
+						"CHANGE_VERSION_INCREASES",
+						{ stale: [[open.version, open.version]] },
+					],
+				];
+			for (const [what, changed, id, raw] of cases) {
+				expect(clientCellsOf(rows)[id].cell, `${what}: base`).toBe("yes");
+				// The client's document is named by the unchanged log.
+				const cell = clientRuleCells(clientSide, {
+					...inputOf(changed),
+					clientUri,
+				})[id];
+				expect(cell.cell, what).toBe("no");
+				expect(cell.raw, what).toMatchObject(raw);
+			}
+		});
+	});
+
+	describe("the pull family", () => {
+		it("reads pyright's unchanged report, which answered the pull carrying the first resultId, as conforming", () => {
+			const row = serverRow(wire("pyright-1.1.414-6279s3"));
+			expect(row.PULL_UNCHANGED).toMatchObject({
+				cell: "yes",
+				raw: { pulls: 2, reports: ["full", "unchanged"], withPrevious: 1 },
+				verdict: { agreement: "conforms" },
+			});
+			expect(
+				serverRow(wire("rust-analyzer-1.100.0-6279s3")).PULL_UNCHANGED,
+			).toMatchObject({ cell: "yes", raw: { reports: ["full", "full"] } });
+			expect(
+				serverRow(wire("typescript-language-server-5.3.0-6279s3"))
+					.PULL_UNCHANGED.cell,
+			).toBe("n/a");
+		});
+
+		it("reads an unchanged report to a pull with no previous result id as a departure (pyright's log, its second pull's id dropped)", () => {
+			const rows = wire("pyright-1.1.414-6279s3").map((r) =>
+				r.previousResultId ? { ...r, previousResultId: false } : r,
+			);
+			expect(serverRow(rows).PULL_UNCHANGED).toMatchObject({
+				cell: "no",
+				raw: { withPrevious: 0 },
+				verdict: { agreement: "contradicts" },
+			});
+		});
+
+		it("records what the undeclared pull capabilities would judge, and fails closed once the client declares one", () => {
+			const rows = wire("pyright-1.1.414-6279s3");
+			const row = serverRow(rows);
+			expect(row.PULL_RELATED_DOCUMENTS).toMatchObject({
+				cell: "n/a",
+				raw: { related: 0 },
+			});
+			// pyright asks for refreshes the client never declared support for.
+			expect(row.DIAGNOSTIC_REFRESH.cell).toBe("n/a");
+			expect(row.DIAGNOSTIC_REFRESH.raw?.refreshes).toBeGreaterThan(0);
+			const declaring = rows.map((r) =>
+				r.declares
+					? {
+							...r,
+							declares: {
+								...r.declares,
+								relatedDocuments: true,
+								refreshSupport: true,
+							},
+						}
+					: r,
+			);
+			const now = serverRow(declaring);
+			expect(now.PULL_RELATED_DOCUMENTS.cell).toBe("inconclusive");
+			expect(now.DIAGNOSTIC_REFRESH.cell).toBe("inconclusive");
+		});
+
+		it("records a ServerCancelled pull and its retrigger without judging the client's retrigger (pyright's log, its second pull cancelled)", () => {
+			const rows = wire("pyright-1.1.414-6279s3");
+			expect(serverRow(rows).SERVER_CANCELLED_RETRIGGER.cell).toBe("n/a");
+			const second = rows.filter(
+				(r) => r.method === "textDocument/diagnostic" && r.dir === "send",
+			)[1];
+			const cancelled = rows.map((r) =>
+				r.dir === "recv" && r.kind === "response" && r.id === second.id
+					? {
+							t: r.t,
+							dir: r.dir,
+							kind: r.kind,
+							id: r.id,
+							errorCode: -32802,
+							retrigger: false,
+						}
+					: r,
+			);
+			expect(serverRow(cancelled).SERVER_CANCELLED_RETRIGGER).toMatchObject({
+				cell: "inconclusive",
+				raw: { serverCancelled: 1, retrigger: [false] },
+			});
+		});
+	});
+
+	describe("POSITION_ENCODING", () => {
+		it("reads rust-analyzer's utf-8, clangd's utf-16 and typescript's absent choice as conforming to the client's offer", () => {
+			const choice = (name: string) => serverRow(wire(name)).POSITION_ENCODING;
+			expect(choice("rust-analyzer-1.100.0-6279s3")).toMatchObject({
+				cell: "yes",
+				raw: { offered: ["utf-16", "utf-8"], chosen: "utf-8" },
+				verdict: { agreement: "conforms" },
+			});
+			expect(choice("clangd-22.1.0-6279s3").raw).toMatchObject({
+				chosen: "utf-16",
+			});
+			expect(choice("typescript-language-server-5.3.0-6279s3")).toMatchObject({
+				cell: "yes",
+				raw: { chosen: null },
+			});
+		});
+
+		it("reads an encoding the client did not offer as a departure, and a log with no recorded offer as inconclusive (rust-analyzer's log rewritten to utf-32)", () => {
+			const rows = wire("rust-analyzer-1.100.0-6279s3").map((r) =>
+				r.result
+					? {
+							...r,
+							result: {
+								...r.result,
+								capabilities: {
+									...r.result.capabilities,
+									positionEncoding: "utf-32",
+								},
+							},
+						}
+					: r,
+			);
+			expect(serverRow(rows).POSITION_ENCODING).toMatchObject({
+				cell: "no",
+				verdict: { agreement: "contradicts" },
+			});
+			expect(
+				serverRow(wire("typescript-language-server-5.3.0-6279s2"))
+					.POSITION_ENCODING.cell,
+			).toBe("inconclusive");
+		});
+	});
+
+	it("keeps the watched, client and lifecycle rows when it bounds the rest of the log", () => {
+		const rows = wire("ast-grep-6279s3");
+		const filler: WireRow[] = Array.from({ length: 300 }, (_, i) => ({
+			t: i,
+			dir: "recv",
+			kind: "notification",
+			method: "window/logMessage",
+		}));
+		const padded = [rows[0], rows[1], ...filler, ...rows.slice(2)];
+		const input = inputOf(padded);
+		const kept = artifactRows(padded, input.uri, [
+			input.watchedUri,
+			input.clientUri,
+		]);
+		expect(kept.omitted).toBeGreaterThan(0);
+		const keptInput = { ...input, rows: kept.rows };
+		expect(serverRuleRows(serverSide, keptInput)).toEqual(
+			serverRuleRows(serverSide, input),
+		);
+		expect(clientRuleCells(clientSide, keptInput)).toEqual(
+			clientRuleCells(clientSide, input),
+		);
+	});
+
+	it("writes the slice-3 wire fields from trace records", () => {
+		const opts = { t0: 0, workspaceUri: "file:///home/u/ws" };
+		const row = (type: string, message: Record<string, unknown>) =>
+			wireRow({ type, timestamp: 0, message }, opts);
+		expect(
+			row("send-notification", { method: "$/cancelRequest", params: { id: 4 } })
+				.cancels,
+		).toBe(4);
+		expect(
+			row("send-request", {
+				id: 5,
+				method: "textDocument/diagnostic",
+				params: {
+					textDocument: { uri: "file:///home/u/ws/a.py" },
+					previousResultId: "r1",
+				},
+			}),
+		).toMatchObject({ uri: "file:///workspace/a.py", previousResultId: true });
+		expect(
+			row("send-notification", {
+				method: "workspace/didChangeWatchedFiles",
+				params: { changes: [{ uri: "file:///home/u/ws/b.py", type: 1 }] },
+			}).watched,
+		).toEqual([{ uri: "file:///workspace/b.py", type: 1 }]);
+		expect(
+			row("receive-response", {
+				id: 5,
+				result: {
+					kind: "full",
+					resultId: "r2",
+					items: [],
+					relatedDocuments: {
+						"file:///home/u/ws/c.py": { kind: "full", items: [] },
+					},
+				},
+			}).report,
+		).toEqual({ kind: "full", resultId: true, related: 1 });
+		expect(
+			row("receive-response", {
+				id: 6,
+				error: {
+					code: -32802,
+					message: "cancelled",
+					data: { retriggerRequest: false },
+				},
+			}),
+		).toMatchObject({ errorCode: -32802, retrigger: false });
+		expect(
+			row("send-request", {
+				id: 0,
+				method: "initialize",
+				params: {
+					capabilities: {
+						general: { positionEncodings: ["utf-16"] },
+						textDocument: { diagnostic: { relatedDocumentSupport: true } },
+						workspace: { diagnostics: { refreshSupport: true } },
+					},
+				},
+			}).declares,
+		).toMatchObject({
+			positionEncodings: ["utf-16"],
+			relatedDocuments: true,
+			refreshSupport: true,
+		});
 	});
 });
 
