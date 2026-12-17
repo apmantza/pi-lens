@@ -265,6 +265,14 @@ let pullCount = process.env.FAKE_LSP_DELAY_FIRST_PULL === "1" ? 1 : 0;
 // "line:character".
 const PUSH_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PUSH_DIAGNOSTIC_POSITION;
 const PULL_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PULL_DIAGNOSTIC_POSITION;
+const PUSH_DIAGNOSTIC_DELAY_MS = Number(
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS ?? 0,
+);
+const PUSH_DIAGNOSTIC_UNOPENED_SUFFIX =
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_UNOPENED_SUFFIX;
+const PUSH_DIAGNOSTIC_RELATED =
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_RELATED === "1";
+const HOVER_POSITION = process.env.FAKE_LSP_HOVER_POSITION;
 function parseWirePosition(spec) {
 	const colon = spec.indexOf(":");
 	return {
@@ -1990,21 +1998,42 @@ function handle(raw) {
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
 		if (PUSH_DIAGNOSTIC_POSITION !== undefined) {
-			send({
-				jsonrpc: "2.0",
-				method: "textDocument/publishDiagnostics",
-				params: {
-					uri: data.params?.textDocument?.uri,
-					diagnostics: [
-						{
-							severity: 1,
-							code: "FAKE-6233",
-							message: "finding after a multibyte glyph",
-							range: wirePositionRange(PUSH_DIAGNOSTIC_POSITION),
-						},
-					],
-				},
-			});
+			const publish = () => {
+				const uri = PUSH_DIAGNOSTIC_UNOPENED_SUFFIX
+					? `${data.params?.textDocument?.uri}${PUSH_DIAGNOSTIC_UNOPENED_SUFFIX}`
+					: data.params?.textDocument?.uri;
+				const range = wirePositionRange(PUSH_DIAGNOSTIC_POSITION);
+				send({
+					jsonrpc: "2.0",
+					method: "textDocument/publishDiagnostics",
+					params: {
+						uri,
+						diagnostics: [
+							{
+								severity: 1,
+								code: "FAKE-6233",
+								message: "finding after a multibyte glyph",
+								range,
+								...(PUSH_DIAGNOSTIC_RELATED
+									? {
+										relatedInformation: [
+											{
+												location: { uri, range },
+												message: "related finding",
+											},
+										],
+									}
+									: {}),
+							},
+						],
+					},
+				});
+			};
+			if (PUSH_DIAGNOSTIC_DELAY_MS > 0) {
+				setTimeout(publish, PUSH_DIAGNOSTIC_DELAY_MS);
+			} else {
+				publish();
+			}
 		}
 		playWireSteps(
 			WIRE_SCRIPT.edits?.[wireEdits++],
@@ -2385,10 +2414,13 @@ function handle(raw) {
 			id: data.id,
 			result: {
 				contents: { kind: "markdown", value: "**string** — greeting message" },
-				range: {
-					start: { line: 1, character: 6 },
-					end: { line: 1, character: 13 },
-				},
+				range:
+					HOVER_POSITION !== undefined
+						? wirePositionRange(HOVER_POSITION)
+						: {
+								start: { line: 1, character: 6 },
+								end: { line: 1, character: 13 },
+							},
 			},
 		});
 		return;

@@ -688,7 +688,9 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// flight only when that record carries the version it sent.
 		// 41 -> 39 (#6234): the push binding's two reads of the `version` field
 		// moved to the evidence store with the write that makes them.
-		"clients/lsp/client.ts": 39,
+		// 39 -> 41 (#6233 r2): the sent-content record is matched to the
+		// answered push/workspace-pull version before converting positions.
+		"clients/lsp/client.ts": 41,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).

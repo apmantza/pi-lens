@@ -10,7 +10,7 @@
 
 import { spawn as nodeSpawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { readFileSync, type Stats } from "node:fs";
+import type { Stats } from "node:fs";
 import { access, lstat, readFile, stat } from "node:fs/promises";
 import * as os from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
@@ -75,6 +75,7 @@ import type { LSPProcess } from "./launch.js";
 import { normalizeMapKey, uriToPath } from "./path-utils.js";
 import {
 	lineTextAt,
+	lspLineTextAt,
 	scanDocumentContent,
 	type LastLinePosition,
 } from "./content-scan.js";
@@ -291,6 +292,11 @@ export interface LSPDiagnostic {
 	source?: string;
 	/** Registered server that delivered this diagnostic. Not LSP protocol data. */
 	serverId?: string;
+	/** LSP `Diagnostic.relatedInformation` locations, converted at ingest. */
+	relatedInformation?: Array<{
+		location: LSPLocation;
+		message: string;
+	}>;
 }
 
 export interface LSPPullFailure {
@@ -1500,11 +1506,12 @@ export interface LSPClientState {
 	 *  notification path) so a later `publishDiagnostics` echoing that version can
 	 *  bind its diagnostics to the content they were computed against.
 	 *
-	 *  #1669: `text` additionally retains that same payload's full content, but
-	 *  ONLY when `syncKind` is Incremental — the one case that needs it, to
-	 *  compute the NEXT change's full-range replace against the document as the
-	 *  server last saw it (see `buildContentChanges`). Full/None servers never
-	 *  populate it, so the common case pays no extra retained memory.
+	 *  #1669: `text` additionally retains that same payload's full content, for
+	 *  Incremental sync (to compute the NEXT change's full-range replace against
+	 *  the document as the server last saw it, see `buildContentChanges`) and
+	 *  for any non-UTF-16 server (to convert inbound/outbound positions against
+	 *  the exact bytes sent, #6233). Full/None UTF-16 servers never populate it,
+	 *  so the common case pays no extra retained memory.
 	 *
 	 *  #2066: `lastLine` is where that same send's `scanDocumentContent` pass left
 	 *  the end of `text`, so the next change reads two numbers instead of
@@ -1799,6 +1806,15 @@ export interface LSPClientState {
  * Incremental-sync text. The map keeps the newest sent paths when evicting. */
 export const MAX_INCREMENTAL_TEXT_RETAINED_ENTRIES = 128;
 export const MAX_INCREMENTAL_TEXT_RETAINED_BYTES = 64 * 1024 * 1024;
+
+/** Retain the sent content record for Incremental sync and for any server
+ *  whose positionEncoding is not UTF-16 (#6233 position conversion). */
+function retainsSentText(state: LSPClientState): boolean {
+	return (
+		state.syncKind === TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL ||
+		state.positionEncoding !== "utf-16"
+	);
+}
 
 /**
  * #2065 fix round 1: a PROJECTION registry, not a second source of truth for
@@ -2192,46 +2208,41 @@ function normalizeLspDiagnostics(
  * pull stores hold is UTF-16, and the outbound `codeAction` context converts
  * back at its own server boundary ({@link toWireDiagnostics}).
  *
- * The line text is the file on disk, the same premise `toWirePosition` states
- * (pi edits files on disk before the server answers). A read failure keeps the
- * raw offsets — the pre-#6233 storage — rather than dropping the answer, the
- * same fallback `toWirePosition` uses for a line it cannot read. UTF-16
- * servers and empty answers pay nothing.
+ * The line text is the content content pi-lens SENT for the answered version
+ * (`state.documentContentHashes`), not the file on disk: a disk change between
+ * didOpen/didChange and the server's answer would otherwise convert wire
+ * offsets against bytes the server never analysed. When no content exists
+ * for that version, the raw wire range is kept and marked not converted, so
+ * outbound conversion never shifts it twice, and one bounded degradation per
+ * file records the fallback. UTF-16 servers and empty answers pay nothing.
  */
-function ingestLspDiagnostics(
+const INGESTED_RANGE_CONTENT = Symbol("lsp-ingested-range-content");
+
+type RangeContentCarrier = { [INGESTED_RANGE_CONTENT]?: string | null };
+
+function markRangeContent<T>(value: T, content: string | null): T {
+	Object.defineProperty(value, INGESTED_RANGE_CONTENT, {
+		value: content,
+		enumerable: false,
+		configurable: true,
+	});
+	return value;
+}
+
+function rangeContentOf(value: unknown): string | null | undefined {
+	return (value as RangeContentCarrier)[INGESTED_RANGE_CONTENT];
+}
+
+function sentRangeContent(
 	state: LSPClientState,
 	filePath: string,
-	diagnostics: LSPDiagnostic[],
-): LSPDiagnostic[] {
-	const normalized = normalizeLspDiagnostics(diagnostics);
-	if (state.positionEncoding === "utf-16" || normalized.length === 0)
-		return normalized;
-	let content: string;
-	try {
-		content = readFileSync(filePath, "utf8");
-	} catch {
-		recordDegradationOnce({
-			kind: "lsp-diagnostic-ingest-read-failed",
-			subject: filePath,
-			reason: "diagnostic file read failed; keeping the raw server offsets",
-		});
-		return normalized;
-	}
-	return normalized.map((diagnostic) => ({
-		...diagnostic,
-		range: {
-			start: inboundPosition(
-				state.positionEncoding,
-				content,
-				diagnostic.range.start,
-			),
-			end: inboundPosition(
-				state.positionEncoding,
-				content,
-				diagnostic.range.end,
-			),
-		},
-	}));
+	answeredVersion?: number | null,
+): string | undefined {
+	const sent = state.documentContentHashes.get(normalizeMapKey(filePath));
+	if (sent?.text === undefined) return undefined;
+	if (answeredVersion != null && sent.version !== answeredVersion)
+		return undefined;
+	return sent.text;
 }
 
 function inboundPosition(
@@ -2243,44 +2254,10 @@ function inboundPosition(
 		line: position.line,
 		character: characterOffsetFromEncoding(
 			encoding,
-			lineTextAt(content, position.line),
+			lspLineTextAt(content, position.line),
 			position.character,
 		),
 	};
-}
-
-/**
- * #6233: the stored diagnostics are UTF-16 (ingest converted them); a request
- * that hands them back to the server — the `codeAction` context — must carry
- * them in the server's negotiated encoding, the same boundary conversion
- * `toWirePosition` does for request positions. Well-formed offsets round-trip
- * back to exactly what the server sent; a read failure keeps the stored
- * offsets rather than dropping the context.
- */
-async function toWireDiagnostics(
-	state: LSPClientState,
-	filePath: string,
-	diagnostics: LSPDiagnostic[],
-): Promise<LSPDiagnostic[]> {
-	if (state.positionEncoding === "utf-16" || diagnostics.length === 0)
-		return diagnostics;
-	let content: string;
-	try {
-		content = await readFile(filePath, "utf8");
-	} catch {
-		return diagnostics;
-	}
-	return diagnostics.map((diagnostic) => ({
-		...diagnostic,
-		range: {
-			start: wirePosition(
-				state.positionEncoding,
-				content,
-				diagnostic.range.start,
-			),
-			end: wirePosition(state.positionEncoding, content, diagnostic.range.end),
-		},
-	}));
 }
 
 function wirePosition(
@@ -2292,9 +2269,205 @@ function wirePosition(
 		line: position.line,
 		character: convertCharacterOffset(
 			encoding,
-			lineTextAt(content, position.line),
+			lspLineTextAt(content, position.line),
 			position.character,
 		),
+	};
+}
+
+function inboundRange(
+	encoding: PositionEncoding,
+	content: string,
+	range: LSPDiagnostic["range"],
+): LSPDiagnostic["range"] {
+	return {
+		start: inboundPosition(encoding, content, range.start),
+		end: inboundPosition(encoding, content, range.end),
+	};
+}
+
+function outboundRange(
+	encoding: PositionEncoding,
+	content: string,
+	range: LSPDiagnostic["range"],
+): LSPDiagnostic["range"] {
+	return {
+		start: wirePosition(encoding, content, range.start),
+		end: wirePosition(encoding, content, range.end),
+	};
+}
+
+function ingestRelatedInformation(
+	state: LSPClientState,
+	filePath: string,
+	content: string,
+	diagnostics: NonNullable<LSPDiagnostic["relatedInformation"]>,
+): NonNullable<LSPDiagnostic["relatedInformation"]> {
+	const normalizedFile = normalizeMapKey(filePath);
+	return diagnostics.map((info) => {
+		const relatedPath = uriToPath(info.location.uri);
+		const relatedContent =
+			normalizeMapKey(relatedPath) === normalizedFile
+				? content
+				: sentRangeContent(state, relatedPath);
+		if (relatedContent === undefined) {
+			recordDegradationOnce({
+				kind: "lsp-position-content-missing",
+				subject: relatedPath,
+				reason:
+					"relatedInformation has no sent-content content; keeping raw server offsets",
+			});
+			return markRangeContent({ ...info }, null);
+		}
+		return markRangeContent(
+			{
+				...info,
+				location: {
+					...info.location,
+					range: inboundRange(
+						state.positionEncoding,
+						relatedContent,
+						info.location.range,
+					),
+				},
+			},
+			relatedContent,
+		);
+	});
+}
+
+function ingestLspDiagnostics(
+	state: LSPClientState,
+	filePath: string,
+	diagnostics: LSPDiagnostic[],
+	answeredVersion?: number | null,
+): LSPDiagnostic[] {
+	const normalized = normalizeLspDiagnostics(diagnostics);
+	if (state.positionEncoding === "utf-16" || normalized.length === 0)
+		return normalized;
+	const content = sentRangeContent(state, filePath, answeredVersion);
+	if (content === undefined) {
+		recordDegradationOnce({
+			kind: "lsp-position-content-missing",
+			subject: filePath,
+			reason:
+				"no sent-content content for the answered version; keeping raw server offsets",
+		});
+		return normalized.map((diagnostic) => markRangeContent(diagnostic, null));
+	}
+	return normalized.map((diagnostic) => {
+		const converted: LSPDiagnostic = {
+			...diagnostic,
+			range: inboundRange(state.positionEncoding, content, diagnostic.range),
+		};
+		if (diagnostic.relatedInformation !== undefined) {
+			converted.relatedInformation = ingestRelatedInformation(
+				state,
+				filePath,
+				content,
+				diagnostic.relatedInformation,
+			);
+		}
+		return markRangeContent(converted, content);
+	});
+}
+
+/**
+ * #6233: a converted row carries the content it was converted from; outbound
+ * conversion uses that same content, so it never reads disk and never shifts
+ * a raw fallback row a second time.
+ */
+function toWireDiagnostics(
+	state: LSPClientState,
+	diagnostics: LSPDiagnostic[],
+): LSPDiagnostic[] {
+	if (state.positionEncoding === "utf-16" || diagnostics.length === 0)
+		return diagnostics;
+	const encoding = state.positionEncoding;
+	return diagnostics.map((diagnostic) => {
+		const content = rangeContentOf(diagnostic);
+		if (typeof content !== "string") return diagnostic;
+		const converted: LSPDiagnostic = {
+			...diagnostic,
+			range: outboundRange(encoding, content, diagnostic.range),
+		};
+		if (diagnostic.relatedInformation !== undefined) {
+			converted.relatedInformation = diagnostic.relatedInformation.map(
+				(info) => {
+					const infoContent = rangeContentOf(info);
+					return typeof infoContent === "string"
+						? {
+								...info,
+								location: {
+									...info.location,
+									range: outboundRange(
+										encoding,
+										infoContent,
+										info.location.range,
+									),
+								},
+							}
+						: info;
+				},
+			);
+		}
+		return converted;
+	});
+}
+
+function codeActionWireRange(
+	state: LSPClientState,
+	filePath: string,
+	stored: LSPDiagnostic[],
+	line: number,
+	character: number,
+	endLine: number,
+	endCharacter: number,
+): {
+	start: { line: number; character: number };
+	end: { line: number; character: number };
+} {
+	const rawStart = { line, character };
+	const rawEnd = { line: endLine, character: endCharacter };
+	if (state.positionEncoding === "utf-16")
+		return { start: rawStart, end: rawEnd };
+	const matched = stored.find(
+		(diagnostic) =>
+			diagnostic.range.start.line === line &&
+			diagnostic.range.start.character === character &&
+			diagnostic.range.end.line === endLine &&
+			diagnostic.range.end.character === endCharacter,
+	);
+	const content = matched
+		? rangeContentOf(matched)
+		: sentRangeContent(state, filePath);
+	if (typeof content !== "string") return { start: rawStart, end: rawEnd };
+	return {
+		start: wirePosition(state.positionEncoding, content, rawStart),
+		end: wirePosition(state.positionEncoding, content, rawEnd),
+	};
+}
+
+function ingestHoverResult(
+	state: LSPClientState,
+	filePath: string,
+	hover: LSPHover,
+): LSPHover {
+	if (state.positionEncoding === "utf-16" || hover.range === undefined)
+		return hover;
+	const content = sentRangeContent(state, filePath);
+	if (content === undefined) {
+		recordDegradationOnce({
+			kind: "lsp-position-content-missing",
+			subject: filePath,
+			reason:
+				"hover range has no sent-content content; keeping raw server offsets",
+		});
+		return hover;
+	}
+	return {
+		...hover,
+		range: inboundRange(state.positionEncoding, content, hover.range),
 	};
 }
 
@@ -2484,12 +2657,12 @@ function recordSentContent(
 		// what the server last saw; Full/None never read this field.
 		// #2066: `lastLine` is that reader's answer, already computed by the
 		// scan above — it rides along with the text it describes.
-		...(state.syncKind === TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL && {
+		...(retainsSentText(state) && {
 			text: content,
 			lastLine: scan.lastLine,
 		}),
 	});
-	if (state.syncKind === TEXT_DOCUMENT_SYNC_KIND_INCREMENTAL) {
+	if (retainsSentText(state)) {
 		state.incrementalTextRetainedEntries =
 			(state.incrementalTextRetainedEntries ?? 0) + 1;
 		state.incrementalTextRetainedBytes =
@@ -3079,6 +3252,7 @@ export function setupIncomingHandlers(
 				state,
 				filePath,
 				params.diagnostics || [],
+				docVersion,
 			);
 			// Late/superseded-push guard: if the server stamped this push with a
 			// version and that version already lags the latest didChange we sent,
@@ -3671,7 +3845,7 @@ export function setupIncomingHandlers(
 	// SECOND pool from ever starting while one is already in flight;
 	// `refreshRepullRerunRequested` remembers that at least one more refresh
 	// arrived meanwhile and coalesces it into exactly ONE trailing rerun
-	// after the current pool finishes, using a FRESH snapshot of open
+	// after the current pool finishes, using a FRESH content of open
 	// documents at rerun time (not the stale list from whenever the burst
 	// started) — so an arbitrarily large burst still costs at most 2 passes
 	// and never more than `REFRESH_REPULL_CONCURRENCY` pulls at once.
@@ -4789,6 +4963,7 @@ export async function clientRequestWorkspaceDiagnostics(
 				state,
 				filePath,
 				item.items ?? [],
+				item.version,
 			);
 			// #3505 (b): bind the answer to the bytes pi-lens SENT the server, the
 			// same `documentContentHashes` record the push binding (#1095) uses.
@@ -8823,7 +8998,7 @@ export async function createLSPClient(options: {
 				},
 				filePath,
 			);
-			return result ?? null;
+			return result ? ingestHoverResult(state, filePath, result) : null;
 		},
 
 		async signatureHelp(filePath, line, character) {
@@ -8887,6 +9062,10 @@ export async function createLSPClient(options: {
 		async codeAction(filePath, line, character, endLine, endCharacter) {
 			if (!isClientAlive(state)) return undefined;
 			const uri = documentUri(state, filePath);
+			const stored = getMergedDiagnosticsForPath(
+				state,
+				normalizeMapKey(filePath),
+			);
 			// navRequest adds the sender's shared ceiling + single-file
 			// stale-drop (matches documentSymbol); a hung server no longer awaits
 			// forever, and code actions computed against superseded content drop.
@@ -8895,16 +9074,17 @@ export async function createLSPClient(options: {
 				"textDocument/codeAction",
 				{
 					textDocument: { uri },
-					range: {
-						start: await toWirePosition(state, filePath, line, character),
-						end: await toWirePosition(state, filePath, endLine, endCharacter),
-					},
+					range: codeActionWireRange(
+						state,
+						filePath,
+						stored,
+						line,
+						character,
+						endLine,
+						endCharacter,
+					),
 					context: {
-						diagnostics: await toWireDiagnostics(
-							state,
-							filePath,
-							getMergedDiagnosticsForPath(state, normalizeMapKey(filePath)),
-						),
+						diagnostics: toWireDiagnostics(state, stored),
 					},
 				},
 				filePath,

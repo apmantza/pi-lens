@@ -1148,27 +1148,123 @@ describe("LSP Client Integration — inbound diagnostic position encoding (#6233
 		expect(echoData.data?.echoContextChars).toEqual([13]);
 	});
 
-	it("records a degradation when the ingest file read fails (#6233)", async () => {
+	it("converts a push against the sent snapshot when disk changes before the answer", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:5",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "150",
+		});
+		const sent = "cafe x\n";
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// The server analysed the SENT bytes (all ASCII: wire 5 == UTF-16 5);
+		// the disk now holds a multibyte glyph that would move wire 5 to 4.
+		fs.writeFileSync(filePath, "café x\n");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(5);
+	});
+
+	it("keeps a raw wire range and records a degradation when no sent snapshot exists", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:7",
+			FAKE_LSP_PUSH_DIAGNOSTIC_UNOPENED_SUFFIX: ".other",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		// The server publishes for a path this client never sent content for.
+		const unopenedPath = `${filePath}.other`;
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(unopenedPath, 5000);
+		// A readable file on disk must not be consulted for the conversion.
+		fs.writeFileSync(unopenedPath, "café xy\n");
+
+		const stored = c.getDiagnostics(unopenedPath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(7);
+		expect(stored[0].range.end.character).toBe(8);
+		const actions = await c.codeAction(
+			unopenedPath,
+			stored[0].range.start.line,
+			stored[0].range.start.character,
+			stored[0].range.end.line,
+			stored[0].range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		expect(data?.echoRange?.start.character).toBe(7);
+		expect(data?.echoRange?.end.character).toBe(8);
+		expect(data?.echoContextChars).toEqual([7]);
+		const group = getDegradationSummary().find(
+			(g) => g.kind === "lsp-position-content-missing",
+		);
+		expect(group?.count).toBeGreaterThanOrEqual(1);
+	});
+
+	it("clamps a past-EOL CRLF range against the line without its terminator", async () => {
+		const crlf = "const café = value;\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:999",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe("const café = value;".length);
+		expect(stored[0].range.end.character).toBe("const café = value;".length);
+	});
+
+	it("reads bare-CR lines when converting inbound positions", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "1:2",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.line).toBe(1);
+		expect(stored[0].range.start.character).toBe(2);
+	});
+
+	it("converts hover.range and relatedInformation locations at ingest", async () => {
 		const c = await start({
 			FAKE_LSP_POSITION_ENCODING: "utf-8",
 			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_PUSH_DIAGNOSTIC_RELATED: "1",
+			FAKE_LSP_HOVER_POSITION: "0:14",
 		});
-		// A file that never exists on disk: the push answers, but the ingest
-		// read fails, so the raw server offsets stay stored and the failure is
-		// recorded once.
-		const missingPath = path.join(tmpDir, "missing.ts");
-		await c.notify.open(missingPath, SRC, "typescript");
-		await c.waitForDiagnostics(missingPath, 5000);
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
 
-		const stored = c.getDiagnostics(missingPath);
-		expect(stored).toHaveLength(1);
-		// The fallback keeps the pre-fix storage: the raw UTF-8 offset 14.
-		expect(stored[0].range.start.character).toBe(14);
-		const group = getDegradationSummary().find(
-			(g) => g.kind === "lsp-diagnostic-ingest-read-failed",
-		);
-		expect(group?.count).toBeGreaterThanOrEqual(1);
+		const stored = c.getDiagnostics(filePath);
+		expect(
+			stored[0].relatedInformation?.[0].location.range.start.character,
+		).toBe(13);
+		const hover = await c.hover(filePath, 0, 13);
+		expect(hover?.range?.start.character).toBe(13);
+		expect(hover?.range?.end.character).toBe(14);
 	});
 });
 

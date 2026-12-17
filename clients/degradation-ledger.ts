@@ -1191,12 +1191,12 @@ export type DegradationKind =
 	 */
 	| "lsp-declaration-walk-unreadable"
 	/**
-	 * `lsp-diagnostic-ingest-read-failed`: #6233: the ingest conversion of a
-	 * server's diagnostic positions reads the file from disk for the line text;
-	 * the read failed, so the answer keeps the raw server offsets instead of
+	 * `lsp-position-content-missing`: #6233: a position-encoding conversion had
+	 * no sent-content snapshot for the answered version (or a related/hover
+	 * document), so the result keeps the raw server offsets instead of
 	 * converting. Subject is the file. Once per file.
 	 */
-	| "lsp-diagnostic-ingest-read-failed"
+	| "lsp-position-content-missing"
 	/** `lsp-diagnostics-compatibility`: A retired LSP diagnostics call was redirected to lens_diagnostics. */
 	| "lsp-diagnostics-compatibility"
 	| "lsp-diagnostics-file-too-large"
