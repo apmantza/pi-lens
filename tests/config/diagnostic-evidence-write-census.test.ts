@@ -607,7 +607,7 @@ describe("the LSP diagnostic evidence has one write owner (#6234)", () => {
  * state through the TypeScript checker and fails closed. Its admitted flows
  * are listed there; anything the checker cannot resolve to one is a hit. Each
  * plant below is a committed fixture under
- * `tests/fixtures/evidence-owner-census/`, spliced into the real owner.
+ * `tests/fixtures/owner-census-plants/`, spliced into the real owner.
  *
  * Does not prove: a state a caller outside the owner launders to another type
  * (`unknown`, a cast) before handing it in, a server id handed in as a plain
@@ -675,7 +675,7 @@ const PRODUCTION = [
 ];
 
 const OWNER = "clients/lsp/diagnostic-evidence.ts";
-const PLANTS_DIR = path.join(root, "tests/fixtures/evidence-owner-census");
+const PLANTS_DIR = path.join(root, "tests/fixtures/owner-census-plants");
 
 /** Where a plant's copy of the owner sits: beside it, so its imports resolve. */
 const plantPath = (name: string): string =>
@@ -699,8 +699,15 @@ function commentEveryArgument(source: string): string {
 	return out;
 }
 
+function readPlantFile(file: string): string {
+	const text = readWalkedFile(file);
+	if (!text || text.trim().length === 0)
+		throw new Error(`blank or missing plant fixture: ${file}`);
+	return text;
+}
+
 const readPlant = (kind: "refused" | "admitted", name: string): string =>
-	readWalkedFile(path.join(PLANTS_DIR, kind, `${name}.plant`)) ?? "";
+	readPlantFile(path.join(PLANTS_DIR, kind, `${name}.plant`));
 
 const listPlants = (kind: "refused" | "admitted"): string[] =>
 	listSourceFiles(path.join(PLANTS_DIR, kind), { extensions: [".plant"] })
@@ -797,6 +804,14 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["let-function-callee", "escape state passed to run"],
 	["declared-function", "escape state passed to q33g"],
 	["other-telemetry-export", "field client-state field serverId"],
+	["implicit-this", "open-parameter implicit this"],
+	["exported-open-slot", "open-slot q36 holds an open slot"],
+	["rebound-owner-function", "rebound-function owner function q37g reassigned"],
+	["deep-holder-cache", "escape v passed to JSON.stringify"],
+	["cycle-holder-cache", "escape y passed to JSON.stringify"],
+	["index-signature-holder", "escape states passed to Object.values"],
+	["record-holder", "escape states passed to JSON.stringify"],
+	["rest-state-parameter", "escape state passed to q42g"],
 ];
 
 /** Plants whose hit stands in a caller outside the owner, which they overlay. */
@@ -865,7 +880,7 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 		for (const [name, caller] of CALLER_PLANTS)
 			overlay[caller] = [
 				readWalkedFile(path.join(root, caller)) ?? "",
-				readWalkedFile(path.join(PLANTS_DIR, `${name}.caller.plant`)) ?? "",
+				readPlantFile(path.join(PLANTS_DIR, `${name}.caller.plant`)),
 			].join("\n");
 		planted = runOwnerCensus({
 			root,
@@ -904,6 +919,12 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 
 	it("finds none in the owner", () => {
 		expect(show(hitsOf(real, OWNER))).toEqual([]);
+	});
+
+	it("refuses a missing or blank plant fixture", () => {
+		expect(() => readPlant("admitted", "does-not-exist")).toThrow(
+			/blank or missing plant fixture/,
+		);
 	});
 
 	it(

@@ -1,0 +1,8 @@
+export const q36: { v: unknown } = { v: undefined };
+export function q36read(): boolean {
+	return (
+		(q36.v as { serverId?: string } | undefined)?.serverId?.startsWith(
+			"o" + "pengrep",
+		) ?? false
+	);
+}

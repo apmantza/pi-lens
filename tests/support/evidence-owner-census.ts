@@ -34,16 +34,21 @@
  * - F6 an operand of `??`, `||`, `&&`, a comma's right side, a conditional's
  *   branch or `await`, whose result is itself a carrier.
  *
- * Parameters: a state-bearing parameter bound by a pattern is a hit; a
- * parameter or a `this` typed `any` is a hit (the checker cannot see what it
- * carries). An *open* parameter (not state-bearing, but the state is
- * assignable to it) is a hit when it is `this`, or when its function has no
- * name a call can reach (a callback: its caller is out of sight); otherwise
- * it is a hit at every production call that hands it a state-bearing or `any`
- * argument, and at every reference that is not a direct call. Everything else
- * a carrier meets is a hit: JSON.stringify, Reflect, Object.*, `.call`, a
- * member that is not an admitted field, an element access, a spread, a
- * template, a return, an assignment, a pattern, a comparison.
+ * Parameters and inputs: a state-bearing parameter bound by a pattern is a
+ * hit; a parameter or a `this` typed `any`, or an implicit `this` (no explicit
+ * `this` parameter on its enclosing non-arrow function), is a hit. An *open*
+ * parameter (not state-bearing, but the state is assignable to it) is a hit
+ * when it is `this`, or when its function has no name a call can reach (a
+ * callback: its caller is out of sight); otherwise it is a hit at every
+ * production call that hands it a state-bearing or `any` argument, and at
+ * every reference that is not a direct call. Module-level variable
+ * declarations, default exports and class properties that hold an open slot
+ * (accepting the state or `any`, directly or via a type argument, index
+ * signature or local property) are hits, and reassigning an owner function
+ * declaration is a hit. Everything else a carrier meets is a hit:
+ * JSON.stringify, Reflect, Object.*, `.call`, a member that is not an admitted
+ * field, an element access, a spread, a template, a return, an assignment, a
+ * pattern, a comparison.
  *
  * Kept from the spelling census, as syntax: the owner's imports are a fixed
  * list; a dynamic `import()`, a `require` or `eval` reference and `arguments`
@@ -66,7 +71,14 @@ import {
 	type TypeParameter,
 	type TypeReference,
 } from "typescript/unstable/sync";
-import { normal, overlayFs } from "./lsp-method-census.js";
+import {
+	callOf,
+	inType,
+	isWriteTarget,
+	normal,
+	overlayFs,
+	sameNode as same,
+} from "./lsp-method-census.js";
 
 export type OwnerHitForm =
 	| "field"
@@ -77,6 +89,8 @@ export type OwnerHitForm =
 	| "any-parameter"
 	| "open-parameter"
 	| "open-reference"
+	| "open-slot"
+	| "rebound-function"
 	| "arguments"
 	| "import"
 	| "dynamic-import"
@@ -218,25 +232,11 @@ const NAMING = new Set([
 	SyntaxKind.LabeledStatement,
 ]);
 
-const same = (a: Node | undefined, b: Node | undefined): boolean =>
-	a !== undefined &&
-	b !== undefined &&
-	a.pos === b.pos &&
-	a.end === b.end &&
-	a.kind === b.kind;
-
 const nodeKey = (node: Node): string =>
 	[node.pos, node.end, node.kind].join(":");
 
 const handleKey = (handle: NodeHandle): string =>
 	`${normal(handle.path)}#${handle.index}`;
-
-function inType(node: N): boolean {
-	for (let n: N | undefined = node.parent; n; n = n.parent)
-		if (n.kind >= SyntaxKind.FirstTypeNode && n.kind <= SyntaxKind.LastTypeNode)
-			return true;
-	return false;
-}
 
 /** True when the identifier only names a declaration, a member or a type. */
 function namesOnly(id: N): boolean {
@@ -258,19 +258,19 @@ function namesOnly(id: N): boolean {
 	return inType(id);
 }
 
-/** The call whose callee is `ref` (`f(...)`, `x.f(...)`), if any. */
-function callOf(ref: N): N | undefined {
-	const parent = ref.parent;
-	const callee =
-		parent?.kind === SyntaxKind.PropertyAccessExpression &&
-		same(parent.name, ref)
-			? parent
-			: ref;
-	const call = callee.parent;
-	return call?.kind === SyntaxKind.CallExpression &&
-		same(call.expression, callee)
-		? call
-		: undefined;
+/** True when `node` is a `this` keyword with no explicit `this` parameter on
+ *  its enclosing non-arrow function (so any caller can bind it via `.call`). */
+function hasImplicitThis(node: N): boolean {
+	for (let p: N | undefined = node.parent; p; p = p.parent) {
+		if (!FUNCTION_LIKE.has(p.kind) || p.kind === SyntaxKind.ArrowFunction)
+			continue;
+		return !(p.parameters ?? []).some(
+			(param) =>
+				param.name?.kind === SyntaxKind.Identifier &&
+				param.name.text === "this",
+		);
+	}
+	return true;
 }
 
 /** Is `node` (through value-preserving wrappers) a callee, so its receiver
@@ -336,6 +336,7 @@ class OwnerCensusRun {
 	private readonly checker: Checker;
 	private readonly hits: OwnerHit[] = [];
 	private readonly bearing = new Map<number, boolean>();
+	private readonly openSlotCache = new Map<number, boolean>();
 	private stateType!: Type;
 	/** Handle keys of every declaration of a state member. */
 	private readonly memberKeys = new Set<string>();
@@ -415,55 +416,152 @@ class OwnerCensusRun {
 	// ---- types -------------------------------------------------------------
 
 	/** Is `type` the state, a view or copy of it, or a type that holds one? */
-	private bears(type: Type | undefined, depth = 0): boolean {
-		if (!type || depth > 4) return false;
-		if (type.id === this.stateType.id) return true;
-		const known = this.bearing.get(type.id);
-		if (known !== undefined) return known;
-		this.bearing.set(type.id, false);
-		const result = this.computeBears(type, depth);
-		this.bearing.set(type.id, result);
-		return result;
+	private bears(type: Type | undefined): boolean {
+		return this.bearsImpl(type, new Set()).result;
 	}
 
-	private computeBears(type: Type, depth: number): boolean {
-		if (type.flags & TypeFlags.Any) return false;
+	private bearsImpl(
+		type: Type | undefined,
+		inProgress: Set<number>,
+	): { result: boolean; dependedOnCycle: boolean } {
+		if (!type) return { result: false, dependedOnCycle: false };
+		if (type.id === this.stateType.id)
+			return { result: true, dependedOnCycle: false };
+		const known = this.bearing.get(type.id);
+		if (known !== undefined) return { result: known, dependedOnCycle: false };
+		if (inProgress.has(type.id))
+			return { result: false, dependedOnCycle: true };
+		inProgress.add(type.id);
+		const answer = this.computeBears(type, inProgress);
+		inProgress.delete(type.id);
+		// Cache true unconditionally; cache false only when no in-progress cycle
+		// entry was consulted (otherwise an ancestor may turn out state-bearing).
+		if (answer.result || !answer.dependedOnCycle)
+			this.bearing.set(type.id, answer.result);
+		return answer;
+	}
+
+	private isLocalObjectType(type: Type): boolean {
+		const declarations = type.getSymbol()?.declarations ?? [];
+		return (
+			declarations.length === 0 ||
+			declarations.every(
+				(d) =>
+					normal(d.path).startsWith(normal(this.options.root)) &&
+					!normal(d.path).includes("/node_modules/"),
+			)
+		);
+	}
+
+	private computeBears(
+		type: Type,
+		inProgress: Set<number>,
+	): { result: boolean; dependedOnCycle: boolean } {
+		if (type.flags & TypeFlags.Any)
+			return { result: false, dependedOnCycle: false };
 		if (type.isTypeParameter())
-			return this.bears(
+			return this.bearsImpl(
 				this.checker.getBaseConstraintOfType(type as TypeParameter),
-				depth + 1,
+				inProgress,
 			);
-		if (type.isUnionType() || type.isIntersectionType())
-			return type.getTypes().some((member) => this.bears(member, depth + 1));
-		if (!type.isObjectType()) return false;
-		if (
-			type.isTypeReference() &&
-			this.checker
-				.getTypeArguments(type as TypeReference)
-				.some((arg) => this.bears(arg, depth + 1))
-		)
-			return true;
+		let dependedOnCycle = false;
+		const check = (member: Type | undefined): boolean => {
+			const sub = this.bearsImpl(member, inProgress);
+			if (sub.result) return true;
+			dependedOnCycle ||= sub.dependedOnCycle;
+			return false;
+		};
+		if (type.isUnionType() || type.isIntersectionType()) {
+			for (const member of type.getTypes())
+				if (check(member)) return { result: true, dependedOnCycle: false };
+			return { result: false, dependedOnCycle };
+		}
+		if (!type.isObjectType()) return { result: false, dependedOnCycle: false };
+		if (type.isTypeReference()) {
+			for (const arg of this.checker.getTypeArguments(type as TypeReference))
+				if (check(arg)) return { result: true, dependedOnCycle: false };
+		}
+		for (const info of this.checker.getIndexInfosOfType(type))
+			if (check(info.valueType))
+				return { result: true, dependedOnCycle: false };
 		const properties = this.checker.getPropertiesOfType(type);
 		if (
 			properties.some((p) =>
 				p.declarations.some((d) => this.memberKeys.has(handleKey(d))),
 			)
 		)
-			return true;
+			return { result: true, dependedOnCycle: false };
 		// A holder declared in this tree (or anonymous) bears the state through
 		// a property; a library type's members are its own.
-		const declarations = type.getSymbol()?.declarations ?? [];
-		const local =
-			declarations.length === 0 ||
-			declarations.every(
-				(d) =>
-					normal(d.path).startsWith(normal(this.options.root)) &&
-					!normal(d.path).includes("/node_modules/"),
+		if (!this.isLocalObjectType(type) || properties.length === 0)
+			return { result: false, dependedOnCycle };
+		for (const t of this.checker.getTypeOfSymbol(properties))
+			if (check(t)) return { result: true, dependedOnCycle: false };
+		return { result: false, dependedOnCycle };
+	}
+
+	/** Can `type` hold a slot (directly, via a type arg, index signature, or
+	 *  local property) that accepts the state or `any`? */
+	private holdsOpenSlot(type: Type | undefined): boolean {
+		return this.holdsOpenSlotImpl(type, new Set()).result;
+	}
+
+	private holdsOpenSlotImpl(
+		type: Type | undefined,
+		inProgress: Set<number>,
+	): { result: boolean; dependedOnCycle: boolean } {
+		if (!type) return { result: true, dependedOnCycle: false };
+		if (this.isAny(type) || this.accepts(type))
+			return { result: true, dependedOnCycle: false };
+		const known = this.openSlotCache.get(type.id);
+		if (known !== undefined) return { result: known, dependedOnCycle: false };
+		if (inProgress.has(type.id))
+			return { result: false, dependedOnCycle: true };
+		inProgress.add(type.id);
+		const answer = this.computeHoldsOpenSlot(type, inProgress);
+		inProgress.delete(type.id);
+		if (answer.result || !answer.dependedOnCycle)
+			this.openSlotCache.set(type.id, answer.result);
+		return answer;
+	}
+
+	private computeHoldsOpenSlot(
+		type: Type,
+		inProgress: Set<number>,
+	): { result: boolean; dependedOnCycle: boolean } {
+		if (type.isTypeParameter())
+			return this.holdsOpenSlotImpl(
+				this.checker.getBaseConstraintOfType(type as TypeParameter) ??
+					this.checker.getUnknownType(),
+				inProgress,
 			);
-		if (!local || properties.length === 0) return false;
-		return this.checker
-			.getTypeOfSymbol(properties)
-			.some((t) => this.bears(t, depth + 1));
+		let dependedOnCycle = false;
+		const check = (member: Type | undefined): boolean => {
+			const sub = this.holdsOpenSlotImpl(member, inProgress);
+			if (sub.result) return true;
+			dependedOnCycle ||= sub.dependedOnCycle;
+			return false;
+		};
+		if (type.isUnionType() || type.isIntersectionType()) {
+			for (const member of type.getTypes())
+				if (check(member)) return { result: true, dependedOnCycle: false };
+			return { result: false, dependedOnCycle };
+		}
+		if (!type.isObjectType()) return { result: false, dependedOnCycle: false };
+		if (type.isTypeReference()) {
+			for (const arg of this.checker.getTypeArguments(type as TypeReference))
+				if (check(arg)) return { result: true, dependedOnCycle: false };
+		}
+		for (const info of this.checker.getIndexInfosOfType(type))
+			if (check(info.valueType))
+				return { result: true, dependedOnCycle: false };
+		if (!this.isLocalObjectType(type))
+			return { result: false, dependedOnCycle };
+		const properties = this.checker.getPropertiesOfType(type);
+		if (properties.length === 0) return { result: false, dependedOnCycle };
+		for (const t of this.checker.getTypeOfSymbol(properties))
+			if (check(t)) return { result: true, dependedOnCycle: false };
+		return { result: false, dependedOnCycle };
 	}
 
 	private isAny(type: Type | undefined): boolean {
@@ -516,12 +614,24 @@ class OwnerCensusRun {
 		const identifiers: N[] = [];
 		const parameters: N[] = [];
 		const memberNames: N[] = [];
+		const slots: N[] = [];
 		const visit = (node: Node): void => {
 			const n = node as N;
 			this.judgeSyntax(n);
 			if (n.kind === SyntaxKind.Parameter && n.name) parameters.push(n);
 			if (n.kind === SyntaxKind.PropertyAccessExpression && n.name)
 				memberNames.push(n.name);
+			if (
+				n.kind === SyntaxKind.VariableDeclaration &&
+				n.name &&
+				n.parent?.parent?.kind === SyntaxKind.VariableStatement &&
+				n.parent.parent.parent?.kind === SyntaxKind.SourceFile
+			)
+				slots.push(n.name);
+			else if (n.kind === SyntaxKind.ExportAssignment && n.expression)
+				slots.push(n.expression);
+			else if (n.kind === SyntaxKind.PropertyDeclaration && n.name)
+				slots.push(n.name);
 			if (VALUE_KINDS.has(n.kind)) {
 				if (n.kind === SyntaxKind.Identifier) {
 					if (!namesOnly(n)) {
@@ -579,11 +689,37 @@ class OwnerCensusRun {
 				!this.declaredInOwner(symbol)
 			)
 				this.hit(id, "dynamic-import", `a reference to ${id.text}`);
+			if (
+				isWriteTarget(id) &&
+				symbol?.valueDeclaration &&
+				this.declaredInOwner(symbol) &&
+				symbol.valueDeclaration.resolve(this.project)?.kind ===
+					SyntaxKind.FunctionDeclaration
+			)
+				this.hit(
+					id,
+					"rebound-function",
+					`owner function ${id.text ?? "?"} reassigned`,
+				);
 		}
 		values.forEach((node, i) => {
-			if (node.kind === SyntaxKind.ThisKeyword && this.isAny(types[i]))
+			if (node.kind !== SyntaxKind.ThisKeyword) return;
+			if (this.isAny(types[i]))
 				this.hit(node, "any-parameter", "this typed any");
+			else if (hasImplicitThis(node))
+				this.hit(node, "open-parameter", "implicit this");
 		});
+		if (slots.length > 0) {
+			const slotTypes = this.checker.getTypeAtLocation(slots);
+			slots.forEach((slot, i) => {
+				if (this.holdsOpenSlot(slotTypes[i]))
+					this.hit(
+						slot,
+						"open-slot",
+						`${slot.getText?.() ?? "?"} holds an open slot`,
+					);
+			});
+		}
 
 		// Aliases (F4) whose type no longer bears the state carry it under
 		// another type: their references are judged as cast carriers, to a
@@ -837,7 +973,7 @@ class OwnerCensusRun {
 				!(p.name?.kind === SyntaxKind.Identifier && p.name.text === "this"),
 		);
 		const param = params[index];
-		if (!param?.name) return false;
+		if (!param?.name || param.dotDotDotToken) return false;
 		return this.bears(this.parameterTypeAt.get(nodeKey(param.name)));
 	}
 

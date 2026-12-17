@@ -1,0 +1,3 @@
+export function q41(states: Record<string, LSPClientState>): string {
+	return JSON.stringify(states);
+}
