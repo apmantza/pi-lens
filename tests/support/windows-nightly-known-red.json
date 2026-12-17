@@ -346,6 +346,24 @@
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
+			"file": "tests/clients/lsp/lifecycle.test.ts",
+			"shape": "undiagnosed-lsp-flow",
+			"reason": "passed in the full-suite run 50021718199, where the compare named the row removable and this change removed it, then failed 'production teardown kills the process' in run 50073417240 and fails it alone (windows-repeat-probe 50089545414); the row returns as intermittent",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/source-walk-occupancy.test.ts",
+			"shape": "undiagnosed-other",
+			"reason": "passes alone (windows-repeat-probe 50089523521); its suite hook timed out at 60 s in the full-suite run 50073417240; the budget is kept",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/effective-config-launch-not-found-6051.test.ts",
 			"shape": "undiagnosed-lsp-flow",
 			"reason": "passes alone on windows-latest (windows-repeat-probe 50069942342); 3 of 7 cases read a catalog launch record where the case expects none in the full-suite run 50060174882, so the record outlived an earlier file's state in that worker; cause not isolated",
@@ -740,10 +758,6 @@
 		{
 			"file": "tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
 			"shape": "undiagnosed-lsp-flow"
-		},
-		{
-			"file": "tests/clients/actionable-warnings-deferred-bounds.test.ts",
-			"shape": "undiagnosed-other"
 		},
 		{
 			"file": "tests/clients/biome-config-decorator-metadata.test.ts",
