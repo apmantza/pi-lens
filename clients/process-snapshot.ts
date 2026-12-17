@@ -31,6 +31,7 @@ import {
 	spawnCollectStdoutResult,
 } from "./child-unref.js";
 import { recordDegradationOnce } from "./degradation-ledger.js";
+import { getProcessSingleton } from "./process-singletons.js";
 import {
 	buildEnvironmentQuery,
 	buildProcessQuery,
@@ -403,8 +404,17 @@ interface OwnStartCell {
 	value?: string;
 }
 
-/** This process's start, once read. A failed read is not kept. */
-let ownStart: OwnStartCell | null = null;
+/** The process's one start-time cell: pi evaluates this module more than once
+ *  per process (#2146), and a removal in another evaluation must see the start
+ *  its registration recorded or `isOwnEntry` rejects the process's own row. */
+const OWN_START_FAMILY = "process-snapshot.own-start";
+const OWN_START_VERSION = 1;
+
+function ownStartState(): { cell: OwnStartCell | null } {
+	return getProcessSingleton(OWN_START_FAMILY, OWN_START_VERSION, () => ({
+		cell: null as OwnStartCell | null,
+	}));
+}
 
 /**
  * This process's OS start time, read once. Linux reads it synchronously; the
@@ -416,15 +426,17 @@ export function ownProcessStart(
 ): Promise<string | undefined> {
 	if (process.platform === "linux")
 		return Promise.resolve(readLinuxProcessStart(process.pid));
-	if (ownStart) return ownStart.promise;
+	const state = ownStartState();
+	if (state.cell) return state.cell.promise;
 	const cell: OwnStartCell = {
 		promise: readProcessStart(process.pid, options).then((start) => {
-			if (start === undefined) ownStart = null;
-			else cell.value = start;
+			if (start === undefined) {
+				if (state.cell === cell) state.cell = null;
+			} else cell.value = start;
 			return start;
 		}),
 	};
-	ownStart = cell;
+	state.cell = cell;
 	return cell.promise;
 }
 
@@ -441,5 +453,5 @@ export async function readProcessStart(
 /** This process's start if it is already known, without waiting. */
 export function ownProcessStartIfKnown(): string | undefined {
 	if (process.platform === "linux") return readLinuxProcessStart(process.pid);
-	return ownStart?.value;
+	return ownStartState().cell?.value;
 }
