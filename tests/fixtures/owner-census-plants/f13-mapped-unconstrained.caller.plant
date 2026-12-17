@@ -1,0 +1,4 @@
+import { sneakMappedUnconstrained } from "./.owner-plant-refused.js";
+export function sneakMappedUnconstrainedCaller(state: LSPClientState): string {
+	return sneakMappedUnconstrained<string>()(state);
+}

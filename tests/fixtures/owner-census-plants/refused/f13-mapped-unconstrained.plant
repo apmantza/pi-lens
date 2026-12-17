@@ -1,0 +1,6 @@
+export function sneakMappedUnconstrained<U>() {
+	type View<X> = { [K in "serverId"]: U & X };
+	return function inner(x: View<string>): string {
+		return x.serverId;
+	};
+}

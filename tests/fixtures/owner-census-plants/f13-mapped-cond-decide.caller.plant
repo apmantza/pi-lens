@@ -1,0 +1,4 @@
+import { sneakMappedCondDecide } from "./.owner-plant-refused.js";
+export function sneakMappedCondDecideCaller(state: LSPClientState): boolean {
+	return sneakMappedCondDecide<LSPClientState>()(state);
+}

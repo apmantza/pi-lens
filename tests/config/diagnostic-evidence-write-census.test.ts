@@ -878,6 +878,23 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 	["f11-call-sig-param", "open-parameter ?(x) in a function no call names"],
 	["f11-construct-sig", "open-parameter ?(x) in a function no call names"],
 	["f11-index-info", "open-parameter ?(x) in a function no call names"],
+	[
+		"f13-mapped-cond-read",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f13-mapped-cond-decide",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f13-mapped-unconstrained",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f13-mapped-inter-json",
+		"open-parameter inner(x) in a function no call names",
+	],
+	["f13-mapped-array", "cast-read serverId read through a cast of the state"],
 ];
 
 /** The file the caller plants are appended to. */
@@ -917,6 +934,11 @@ const CALLER_PLANTS: readonly string[] = [
 	"f11-array-of-bypass",
 	"f11-thunk-of-bypass",
 	"f11-string-mapping",
+	"f13-mapped-cond-read",
+	"f13-mapped-cond-decide",
+	"f13-mapped-unconstrained",
+	"f13-mapped-inter-json",
+	"f13-mapped-array",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */
