@@ -9,7 +9,7 @@
  *
  * The properties render a generated multi-file `-U0` patch in git's own
  * spelling (an omitted count means one line, `\ No newline` after a side's
- * last line) whose content lines are drawn from header look-alikes, and
+ * last line) whose content lines are drawn from lines shaped like a header, and
  * compare each reader with the model the patch was rendered from. fast-check
  * runs a bounded `numRuns` under a fixed seed; `examples` carries the patch
  * master misread.
@@ -19,6 +19,7 @@ import { describe, expect, it } from "vitest";
 import { readDiffFiles } from "../../scripts/lib/diff-hunks.mjs";
 import { parseChangedLineRanges } from "../../scripts/lib/stryker-diff.mjs";
 import { parseAddedLines } from "../../scripts/test-smells/check-test-smells.mjs";
+import { run } from "../../scripts/pr-body-sections.mjs";
 
 interface ModelHunk {
 	oldStart: number;
@@ -216,6 +217,58 @@ describe("readDiffFiles (#5894)", () => {
 			"n.ts",
 		]);
 	});
+
+	// Recurrence (#5894 review r1, F1): the per-side count guards at diff-hunks.mjs
+	// lines 43 (`newLeft > 0`) and 49 (`oldLeft > 0`). A plain-unified patch (no
+	// `diff --git` line) has no other header to resync on, so each over-count
+	// below is read by the guard it exercises: without that guard the next
+	// `+++ b/n.ts` is taken as content of the hunk before it.
+	it("opens the next file after a plain-unified hunk over-counts its old side", () => {
+		const patch = [
+			"--- a/a.ts",
+			"+++ b/a.ts",
+			"@@ -1,3 +1 @@",
+			"-a",
+			"+b",
+			"--- a/n.ts",
+			"+++ b/n.ts",
+			"@@ -0,0 +1 @@",
+			"+c",
+		].join("\n");
+		expect(readDiffFiles(patch)).toEqual([
+			{
+				path: "a.ts",
+				hunks: [{ newStart: 1, newCount: 1, added: [{ line: 1, text: "b" }] }],
+			},
+			{
+				path: "n.ts",
+				hunks: [{ newStart: 1, newCount: 1, added: [{ line: 1, text: "c" }] }],
+			},
+		]);
+	});
+
+	it("opens the next file after a plain-unified hunk over-counts its new side", () => {
+		const patch = [
+			"--- a/a.ts",
+			"+++ b/a.ts",
+			"@@ -1,0 +1,5 @@",
+			"+a",
+			"--- a/n.ts",
+			"+++ b/n.ts",
+			"@@ -0,0 +1 @@",
+			"+c",
+		].join("\n");
+		expect(readDiffFiles(patch)).toEqual([
+			{
+				path: "a.ts",
+				hunks: [{ newStart: 1, newCount: 5, added: [{ line: 1, text: "a" }] }],
+			},
+			{
+				path: "n.ts",
+				hunks: [{ newStart: 1, newCount: 1, added: [{ line: 1, text: "c" }] }],
+			},
+		]);
+	});
 });
 
 describe("readers that delegate to readDiffFiles (#5894)", () => {
@@ -258,6 +311,68 @@ describe("readers that delegate to readDiffFiles (#5894)", () => {
 				);
 			}),
 			RUNS,
+		);
+	});
+
+	// Recurrence (#5894 review r1, F1): `if (file === null) continue;` in
+	// stryker-diff.mjs and `if (path === null) continue;` in check-test-smells.mjs.
+	// A deleted file's hunk arrives under a `null` side; without the skip it keys a
+	// `null` entry, and check-test-smells calls `file.lastIndexOf` on every key of
+	// that map, so a deleting PR would throw there.
+	it("keys neither reader by a deleted file's null side", () => {
+		const patch = [
+			"--- a/gone.ts",
+			"+++ /dev/null",
+			"@@ -1,2 +0,0 @@",
+			"-x",
+			"-y",
+			"diff --git a/n.ts b/n.ts",
+			"--- a/n.ts",
+			"+++ b/n.ts",
+			"@@ -0,0 +1 @@",
+			"+c",
+		].join("\n");
+		expect(parseChangedLineRanges(patch)).toEqual(
+			new Map([["n.ts", [[1, 1]]]]),
+		);
+		expect(parseAddedLines(patch)).toEqual(new Map([["n.ts", new Set([1])]]));
+	});
+
+	// Recurrence (#5894 review r1, F1): `if (path === null) continue;` in
+	// pr-body-sections.mjs, read through `run`. That skip has no observable effect:
+	// the null key is never looked up, so this test pins that the next test file's
+	// declarations are still credited after a deleted file's hunk, not the skip.
+	it("credits a test file's declarations after a deleted file's hunk in the -U0 payload", () => {
+		const patch = [
+			"--- a/tests/gone.test.ts",
+			"+++ /dev/null",
+			"@@ -1,2 +0,0 @@",
+			"-x",
+			"-y",
+			"diff --git a/tests/b.test.ts b/tests/b.test.ts",
+			"--- a/tests/b.test.ts",
+			"+++ b/tests/b.test.ts",
+			"@@ -0,0 +1 @@",
+			'+it("declares", () => {});',
+			"",
+		].join("\n");
+		const git = ((args: string[]) => {
+			if (args.includes("--name-status")) return "M\0tests/b.test.ts\0";
+			if (args.includes("--numstat")) return "1\t0\ttests/b.test.ts\0";
+			if (args.includes("-U0")) return patch;
+			throw new Error(`unexpected git call: ${args.join(" ")}`);
+		}) as never;
+		const errors: string[] = [];
+		run(["--base", "origin/master", "--tests", "green.json"], {
+			git,
+			cwd: "/work/pr-6286",
+			readMap: (): unknown => ({ families: [], map: {} }),
+			readFile: () => JSON.stringify({ testResults: [] }),
+			out: () => {},
+			err: (text: string) => errors.push(text),
+		});
+		expect(errors.join("\n")).toContain(
+			"add test declarations and have no failing run in --tests: tests/b.test.ts.",
 		);
 	});
 });
