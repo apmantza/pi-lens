@@ -1850,6 +1850,8 @@ export const OUT_OF_TREE_SPAWN_BASELINE: Record<string, string> = {
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; the CLI lets the throw out, so the failed gh call reds the notify job; #6239 [open-sites:1]",
 	"scripts/notify-tool-smoke-red.mjs":
 		"execFileSync throws on a nonzero exit, a signal, or a spawn error, so the caller aborts rather than reading an empty result; #1737 [open-sites:1]",
+	"scripts/nightly-known-red.mjs":
+		"spawnSync reads error,status on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #6305 [open-sites:1]",
 	"scripts/npm-retry.mjs":
 		"spawn reads close,code,error on its own spawn result, so a nonzero exit, a signal, or a spawn error is not a clean run; #1737 [open-sites:1]",
 	"scripts/playground-chrome.mjs":
