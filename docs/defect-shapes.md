@@ -322,7 +322,11 @@ file-scoped worklist and receives no project-wide scanner output.
     failure through the real entry point and read the record it wrote.
 
 43. **Prose mistaken for executable structure:** define lexical states and
-    reachability before scanning shell, workflow, or source text.
+    reachability before scanning shell, workflow, or source text. Inside a
+    `git diff` hunk, an added line `++ b/x` prints as `+++ b/x`, so a patch
+    reader takes a file header from its hunk state, never from the line text;
+    `readDiffFiles` in `scripts/lib/diff-hunks.mjs` is the one reader. Screen:
+    does a diff reader decide "header" from line text alone?
 
 61. **Stand-in for unknown text stripped per consumer:** when a lexer leaves a
     placeholder for text it cannot know (a command substitution's output),

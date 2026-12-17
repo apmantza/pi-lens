@@ -19,6 +19,7 @@
 //                     relative to the working directory).
 //   PI_LENS_AGENTS_PATH   AGENTS.md override (default AGENTS.md), shared with
 //                     tests/config/agents-governance.test.ts.
+import { readDiffFiles } from "./lib/diff-hunks.mjs";
 import { gitExecFileSync } from "./lib/git-fixture-env.mjs";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -96,21 +97,13 @@ const changedFiles = git([
 	.filter(Boolean);
 
 /**
- * The added lines of a `--unified=0` patch, without their `+`. A line is added
- * only inside a hunk: a `diff --git` line opens a file header (its `---`/`+++`
- * lines are not content), `@@` opens the hunk, and every `+` line in a hunk is
- * content, `+++counter;` included. Content lines start with `+`, `-`, space or
- * `\`, so `diff --git ` and `@@` cannot be content and need no hunk counts.
+ * The added lines of a `--unified=0` patch, without their `+`, read by the
+ * shared hunk reader (#5894): a `+++` line inside a hunk is content.
  */
 function addedPatchLines(patch) {
-	const added = [];
-	let inHunk = false;
-	for (const line of patch.split("\n")) {
-		if (line.startsWith("diff --git ")) inHunk = false;
-		else if (line.startsWith("@@")) inHunk = true;
-		else if (inHunk && line.startsWith("+")) added.push(line.slice(1));
-	}
-	return added;
+	return readDiffFiles(patch).flatMap(({ hunks }) =>
+		hunks.flatMap((hunk) => hunk.added.map(({ text }) => text)),
+	);
 }
 const addedLines = addedPatchLines(
 	git([

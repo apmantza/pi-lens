@@ -19,6 +19,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readDiffFiles } from "../lib/diff-hunks.mjs";
 import { isMainModule } from "../lib/is-main-module.mjs";
 import { gitExecFileSync } from "../lib/git-fixture-env.mjs";
 import { safeSpawn } from "../../clients/safe-spawn.js";
@@ -44,44 +45,18 @@ function resolveAstGrep() {
 }
 
 /**
- * Added line numbers (1-based) per file from a `git diff -U0` body. The
- * running new-file position restarts at each hunk header, so deleted and
- * context lines do not shift the count; files without added lines still
- * appear with an empty set when the diff touches them.
+ * Added line numbers (1-based) per file from a `git diff -U0` body, read by the
+ * shared hunk reader (#5894); files without added lines still appear with an
+ * empty set when the diff touches them.
  */
 export function parseAddedLines(diffText) {
 	const added = new Map();
-	let current = null;
-	let position = 0;
-	let inHunk = false;
-	for (const line of diffText.split("\n")) {
-		if (line.startsWith("diff --git ")) {
-			inHunk = false;
-			current = null;
-		} else if (line.startsWith("@@")) {
-			inHunk = true;
-			const match = line.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/);
-			if (match) position = Number(match[1]) - 1;
-		} else if (inHunk) {
-			// Inside a hunk every `+` line is content, `++ counter;` included.
-			if (line.startsWith("+")) {
-				position += 1;
-				if (current !== null) added.get(current).add(position);
-			} else if (line.startsWith(" ")) {
-				position += 1;
-			}
-		} else if (line.startsWith("+++ ")) {
-			let target = line.slice(4).trim();
-			// Git spells the new side `b/<path>`; the scan and the added-line
-			// filter must both use the repo-relative spelling.
-			if (target.startsWith("b/")) target = target.slice(2);
-			if (target === "/dev/null") {
-				current = null;
-				continue;
-			}
-			current = target;
-			if (!added.has(target)) added.set(target, new Set());
-		}
+	for (const { path, hunks } of readDiffFiles(diffText)) {
+		if (path === null) continue;
+		const lines = added.get(path) ?? new Set();
+		added.set(path, lines);
+		for (const hunk of hunks)
+			for (const { line } of hunk.added) lines.add(line);
 	}
 	return added;
 }

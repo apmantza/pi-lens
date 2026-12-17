@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
+import { readDiffFiles } from "./diff-hunks.mjs";
 import { mapGeneratedLineToOriginal } from "./mutation-source-map.mjs";
 import { parseVitestSummary, stripAnsi } from "./vitest-summary.mjs";
 
@@ -104,11 +105,6 @@ export const TEST_FILE_OVERHEAD_SECONDS = 0.5;
  */
 export const MUTATION_BUDGET_MINUTES = 60;
 export const DEFAULT_MUTATION_FIXED_OVERHEAD_MS = 5 * 60_000;
-
-// `git diff --unified=0` headers. Only the "+" side is used: it numbers lines
-// in HEAD, which is the tree Stryker mutates in place.
-const DIFF_FILE_RE = /^\+\+\+ b\/(.+)$/;
-const HUNK_HEADER_RE = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/;
 
 export const isScriptMutationFile = (file) =>
 	/^scripts\/.*\.mjs$/.test(file) && !file.endsWith(".test.mjs");
@@ -342,24 +338,19 @@ export function collectChangedRanges({
  * @returns {Map<string, Array<[number, number]>>}
  */
 export function parseChangedLineRanges(diffText, { addedOnly = false } = {}) {
+	// Only the "+" side is used: it numbers lines in HEAD, which is the tree
+	// Stryker mutates in place. `readDiffFiles` reads a `+++ b/` line as a
+	// header only outside a hunk, so added content never opens a file (#5894).
 	const ranges = new Map();
-	// git always emits the "+++ b/<path>" header before that file's hunks, so
-	// `file` is set by the time a hunk header matches.
-	let file;
-	for (const line of diffText.split("\n")) {
-		const fileMatch = DIFF_FILE_RE.exec(line);
-		if (fileMatch) {
-			file = fileMatch[1];
-			ranges.set(file, []);
-			continue;
+	for (const { path: file, hunks } of readDiffFiles(diffText)) {
+		if (file === null) continue;
+		const fileRanges = [];
+		ranges.set(file, fileRanges);
+		for (const { newStart, newCount } of hunks) {
+			if (addedOnly && newCount === 0) continue;
+			const start = Math.max(1, newStart);
+			fileRanges.push([start, Math.max(start, newStart + newCount - 1)]);
 		}
-		const hunk = HUNK_HEADER_RE.exec(line);
-		if (!hunk) continue;
-		const newStart = Number(hunk[1]);
-		const count = hunk[2] === undefined ? 1 : Number(hunk[2]);
-		if (addedOnly && count === 0) continue;
-		const start = Math.max(1, newStart);
-		ranges.get(file).push([start, Math.max(start, newStart + count - 1)]);
 	}
 	return ranges;
 }
