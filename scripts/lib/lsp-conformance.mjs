@@ -42,9 +42,12 @@ export const CELLS = [
  * slice 3) adds the cancel, pull, watched-files and client steps, the
  * graceful shutdown, and the client row's cells. 9 (#6279 slice 4) is the
  * twelve slice-4 classifiers, the fresh-document control and its watched-span
- * evidence, so a slice-3 night is never compared cell by cell with one.
+ * evidence. 10 (#6279 slice 5) adds the result-shape and edit-family probes,
+ * their wire fields (resultShape, resultEdit, command, files, filePairs), and
+ * the measured request window, so a slice-4 night is never compared cell by
+ * cell with one.
  */
-export const MATRIX_SCHEMA = 9;
+export const MATRIX_SCHEMA = 10;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -249,6 +252,13 @@ export function wireRow(record, { t0, workspaceUri }) {
 					};
 				});
 			}
+			if (
+				r?.method === "workspace/executeCommand" &&
+				Array.isArray(r?.registerOptions?.commands)
+			)
+				entry.commands = r.registerOptions.commands.filter(
+					(c) => typeof c === "string",
+				);
 			return entry;
 		});
 	if (message.error && typeof message.error.code === "number")
@@ -291,6 +301,19 @@ export function wireRow(record, { t0, workspaceUri }) {
 			// #6279 slice 4: experimental.serverStatusNotification (SERVER_STATUS_READY).
 			serverStatusNotification:
 				params.capabilities?.experimental?.serverStatusNotification === true,
+			// #6279 slice 5: LocationLink support and workspace symbol resolveSupport.
+			linkSupport:
+				params.capabilities?.textDocument?.definition?.linkSupport === true ||
+				params.capabilities?.textDocument?.declaration?.linkSupport === true ||
+				params.capabilities?.textDocument?.typeDefinition?.linkSupport ===
+					true ||
+				params.capabilities?.textDocument?.implementation?.linkSupport === true,
+			workspaceSymbolResolveSupport:
+				Array.isArray(
+					params.capabilities?.workspace?.symbol?.resolveSupport?.properties,
+				) &&
+				params.capabilities.workspace.symbol.resolveSupport.properties.length >
+					0,
 		};
 	}
 	// #6279 slice 3: the request a `$/cancelRequest` names (CANCEL_REQUEST),
@@ -315,6 +338,27 @@ export function wireRow(record, { t0, workspaceUri }) {
 				: null;
 	if (message.method === "workspace/applyEdit")
 		row.edit = editShape(params.edit);
+	// #6279 slice 5: executeCommand requests, file-operation notices and pairs.
+	if (direction === "send" && message.method === "workspace/executeCommand")
+		row.command = typeof params.command === "string" ? params.command : null;
+	if (
+		message.method === "workspace/didRenameFiles" ||
+		message.method === "workspace/didCreateFiles"
+	) {
+		if (Array.isArray(params.files))
+			row.files = params.files
+				.slice(0, 10)
+				.map((f) => relativizeUri(f?.uri, workspaceUri))
+				.filter((u) => typeof u === "string");
+	}
+	if (
+		message.method === "workspace/willRenameFiles" &&
+		Array.isArray(params.files)
+	)
+		row.filePairs = params.files.slice(0, 10).map((f) => ({
+			oldUri: relativizeUri(f?.oldUri, workspaceUri),
+			newUri: relativizeUri(f?.newUri, workspaceUri),
+		}));
 	// #6279 slice 4: workspace, registration and server-status wire fields.
 	if (message.method === "experimental/serverStatus")
 		row.serverStatus = {
@@ -352,6 +396,19 @@ export function wireRow(record, { t0, workspaceUri }) {
 				? { failedChange: result.failedChange }
 				: {}),
 		};
+	}
+	if (direction !== "send" && kind === "response" && result !== undefined) {
+		if (Array.isArray(result)) row.resultLength = result.length;
+		else if (result === null) row.resultNull = true;
+		else row.resultType = typeof result;
+	}
+	if (kind === "response" && result !== undefined && result !== null) {
+		if (typeof result === "object" && direction !== "send")
+			row.resultShape = resultShape(result);
+		if (isRecord(result) && !("applied" in result)) {
+			const shape = editShape(result);
+			if (shape.shape !== "none") row.resultEdit = shape;
+		}
 	}
 	if (
 		kind === "response" &&
@@ -399,12 +456,163 @@ function editShape(edit) {
  */
 function documentChangeCounts(edit) {
 	if (!Array.isArray(edit.documentChanges)) return {};
+	let versionedTextEdits = 0;
+	let unversionedTextEdits = 0;
+	for (const change of edit.documentChanges) {
+		if (typeof change?.kind === "string") continue;
+		if (change?.textDocument && typeof change.textDocument.uri === "string") {
+			if (Number.isInteger(change.textDocument.version))
+				versionedTextEdits += 1;
+			else unversionedTextEdits += 1;
+		}
+	}
 	return {
 		entries: edit.documentChanges.length,
 		resourceOps: edit.documentChanges.filter(
 			(change) => typeof change?.kind === "string",
 		).length,
+		versionedTextEdits,
+		unversionedTextEdits,
 	};
+}
+
+/** #6279 slice 5: structural helpers for the result-shape probes. */
+function isRecord(value) {
+	return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+const isInt = (v) => typeof v === "number" && Number.isInteger(v);
+function isPosition(p) {
+	return (
+		isRecord(p) &&
+		isInt(p.line) &&
+		p.line >= 0 &&
+		isInt(p.character) &&
+		p.character >= 0
+	);
+}
+function isRange(r) {
+	return isRecord(r) && isPosition(r.start) && isPosition(r.end);
+}
+function isLocation(v) {
+	return isRecord(v) && typeof v.uri === "string" && isRange(v.range);
+}
+function isLocationLink(v) {
+	return (
+		isRecord(v) &&
+		typeof v.targetUri === "string" &&
+		isRange(v.targetRange) &&
+		isRange(v.targetSelectionRange)
+	);
+}
+function isDocumentSymbol(v) {
+	return (
+		isRecord(v) &&
+		typeof v.name === "string" &&
+		isInt(v.kind) &&
+		isRange(v.range) &&
+		isRange(v.selectionRange) &&
+		(v.children === undefined || Array.isArray(v.children))
+	);
+}
+function isSymbolInformation(v) {
+	return (
+		isRecord(v) &&
+		typeof v.name === "string" &&
+		isInt(v.kind) &&
+		isLocation(v.location)
+	);
+}
+function isWorkspaceSymbol(v) {
+	return (
+		isRecord(v) &&
+		typeof v.name === "string" &&
+		isInt(v.kind) &&
+		isRecord(v.location) &&
+		typeof v.location.uri === "string" &&
+		(v.location.range === undefined || isRange(v.location.range))
+	);
+}
+function isCallHierarchyItem(v) {
+	return (
+		isRecord(v) &&
+		typeof v.name === "string" &&
+		isInt(v.kind) &&
+		typeof v.uri === "string" &&
+		isRange(v.range) &&
+		isRange(v.selectionRange)
+	);
+}
+function isIncomingCall(v) {
+	return (
+		isRecord(v) &&
+		isCallHierarchyItem(v.from) &&
+		Array.isArray(v.fromRanges) &&
+		v.fromRanges.every(isRange)
+	);
+}
+function isOutgoingCall(v) {
+	return (
+		isRecord(v) &&
+		isCallHierarchyItem(v.to) &&
+		Array.isArray(v.fromRanges) &&
+		v.fromRanges.every(isRange)
+	);
+}
+function isCodeActionLike(v) {
+	return isRecord(v) && typeof v.title === "string";
+}
+/** Bounded structural facts about one response result (#6279 slice 5). */
+function resultShape(result) {
+	const array = Array.isArray(result);
+	const items = array ? result : isRecord(result) ? [result] : [];
+	const out = {
+		array,
+		count: array ? result.length : isRecord(result) ? 1 : 0,
+		locations: 0,
+		locationLinks: 0,
+		documentSymbols: 0,
+		symbolInformations: 0,
+		documentSymbolItems: 0,
+		workspaceSymbols: 0,
+		workspaceSymbolsMissingRange: 0,
+		callHierarchyItems: 0,
+		incomingCalls: 0,
+		outgoingCalls: 0,
+		codeActions: 0,
+		codeActionsWithData: 0,
+		codeActionsWithoutEdit: 0,
+		hoverValid: false,
+		signatureHelpValid: false,
+	};
+	for (const item of items) {
+		const loc = isLocation(item);
+		const link = isLocationLink(item);
+		if (loc) out.locations += 1;
+		if (link) out.locationLinks += 1;
+		const docSym = isDocumentSymbol(item);
+		const symInfo = isSymbolInformation(item);
+		if (docSym) out.documentSymbols += 1;
+		if (symInfo) out.symbolInformations += 1;
+		if (docSym || symInfo) out.documentSymbolItems += 1;
+		if (isWorkspaceSymbol(item)) {
+			out.workspaceSymbols += 1;
+			if (item.location.range === undefined)
+				out.workspaceSymbolsMissingRange += 1;
+		}
+		if (isCallHierarchyItem(item)) out.callHierarchyItems += 1;
+		if (isIncomingCall(item)) out.incomingCalls += 1;
+		if (isOutgoingCall(item)) out.outgoingCalls += 1;
+		if (isCodeActionLike(item)) {
+			out.codeActions += 1;
+			if (item.data !== undefined) out.codeActionsWithData += 1;
+			if (!isRecord(item.edit)) out.codeActionsWithoutEdit += 1;
+		}
+	}
+	if (!array && isRecord(result)) {
+		out.hoverValid = "contents" in result;
+		out.signatureHelpValid = Array.isArray(result.signatures);
+	}
+	return out;
 }
 
 /** The `initialize` reply among the rows, or undefined. */
@@ -2982,11 +3190,885 @@ export function classifyTelemetryEvent(rows) {
 	};
 }
 
+/** #6279 slice 5: a provider capability is declared when truthy or an object. */
+function providerDeclared(capabilities, key) {
+	const value = capabilities?.[key];
+	return (
+		value === true ||
+		isRecord(value) ||
+		(Array.isArray(value) && value.length > 0)
+	);
+}
+
+/** #6279 slice 5: the client's linkSupport declaration for location results. */
+function linkSupportDeclared(rows) {
+	const init = initializeRequest(rows);
+	return init?.declares?.linkSupport === true;
+}
+
+/** #6279 slice 5: a response carried enough captured shape to judge. */
+function responseShapeChecked(res) {
+	return (
+		res !== undefined &&
+		(res.resultNull === true ||
+			res.resultShape !== undefined ||
+			res.resultEdit !== undefined ||
+			res.resultLength !== undefined ||
+			res.resultType !== undefined)
+	);
+}
+
+const LOCATION_METHODS = [
+	["textDocument/definition", "definitionProvider"],
+	["textDocument/declaration", "declarationProvider"],
+	["textDocument/typeDefinition", "typeDefinitionProvider"],
+	["textDocument/implementation", "implementationProvider"],
+];
+
 /**
- * The implemented probes, keyed as `SpecRule.probe`. A probe here that no
- * rule names, or a rule naming a probe not here, fails
- * `tests/scripts/lsp-conformance.test.ts`.
+ * LOCATION_RESULT_SHAPES (#6279 slice 5): each location reply is a Location,
+ * Location[], LocationLink[] or null, and LocationLink[] only when the client
+ * declared linkSupport. `no` on an invalid shape or an undeclared link;
+ * `inconclusive` when a reply is missing, errored, or a legacy log has no
+ * captured shape; `n/a` when no location request was sent.
  */
+export function classifyLocationResultShapes(rows, { capabilities } = {}) {
+	const advertised = LOCATION_METHODS.filter(([, key]) =>
+		providerDeclared(capabilities, key),
+	);
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			LOCATION_METHODS.some(([method]) => method === r.method),
+	);
+	if (requests.length === 0)
+		return advertised.length === 0
+			? { cell: "n/a", raw: { reason: "server advertised no location method" } }
+			: {
+					cell: "inconclusive",
+					raw: { reason: "no location request in the log" },
+				};
+	const linkSupport = linkSupportDeclared(rows);
+	let checked = 0;
+	let invalid = 0;
+	let linksWithoutSupport = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) continue;
+		const shape = res.resultShape;
+		if (!shape) {
+			invalid += 1;
+			continue;
+		}
+		if (shape.array) {
+			if (shape.locations + shape.locationLinks !== shape.count) {
+				invalid += 1;
+				continue;
+			}
+			if (shape.locations > 0 && shape.locationLinks > 0) {
+				invalid += 1;
+				continue;
+			}
+			if (shape.locationLinks > 0 && !linkSupport) {
+				linksWithoutSupport += 1;
+				continue;
+			}
+		} else if (shape.locations === 1 && shape.locationLinks === 0) {
+			continue;
+		} else {
+			invalid += 1;
+		}
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		linksWithoutSupport,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0 || linksWithoutSupport > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+const NULL_RESULT_METHODS = [
+	["textDocument/references", "referencesProvider"],
+	["textDocument/hover", "hoverProvider"],
+	["textDocument/signatureHelp", "signatureHelpProvider"],
+];
+
+/**
+ * NULL_IS_NO_RESULT (#6279 slice 5): a references, hover or signatureHelp
+ * reply is null, an empty array, or a valid result shape; null is no result.
+ * `no` on an invalid non-null result, `inconclusive` when a reply is missing
+ * or a legacy log has no shape, `n/a` when no such request was sent.
+ */
+export function classifyNullIsNoResult(rows, { capabilities } = {}) {
+	const advertised = NULL_RESULT_METHODS.filter(([, key]) =>
+		providerDeclared(capabilities, key),
+	);
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			NULL_RESULT_METHODS.some(([method]) => method === r.method),
+	);
+	if (requests.length === 0)
+		return advertised.length === 0
+			? {
+					cell: "n/a",
+					raw: { reason: "server advertised no null-result method" },
+				}
+			: {
+					cell: "inconclusive",
+					raw: { reason: "no null-result request in the log" },
+				};
+	let checked = 0;
+	let invalid = 0;
+	let nulls = 0;
+	let empties = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) {
+			nulls += 1;
+			continue;
+		}
+		const shape = res.resultShape;
+		if (!shape) {
+			invalid += 1;
+			continue;
+		}
+		if (shape.array && shape.count === 0) {
+			empties += 1;
+			continue;
+		}
+		const ok =
+			req.method === "textDocument/references"
+				? shape.array && shape.locations === shape.count
+				: req.method === "textDocument/hover"
+					? !shape.array && shape.hoverValid === true
+					: !shape.array && shape.signatureHelpValid === true;
+		if (!ok) invalid += 1;
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		nulls,
+		empties,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * DOCUMENT_SYMBOL_SHAPES (#6279 slice 5): each documentSymbol reply is
+ * DocumentSymbol[], SymbolInformation[] or null. `no` on any other shape,
+ * `inconclusive` when a reply is missing or a legacy log has no shape, `n/a`
+ * when the server declared no documentSymbolProvider.
+ */
+export function classifyDocumentSymbolShapes(rows, { capabilities } = {}) {
+	if (!providerDeclared(capabilities, "documentSymbolProvider"))
+		return {
+			cell: "n/a",
+			raw: { reason: "server declared no documentSymbolProvider" },
+		};
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "textDocument/documentSymbol",
+	);
+	if (requests.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no documentSymbol request in the log" },
+		};
+	let checked = 0;
+	let invalid = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) continue;
+		const shape = res.resultShape;
+		if (!shape || !shape.array || shape.documentSymbolItems !== shape.count)
+			invalid += 1;
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * WORKSPACE_SYMBOL_SHAPES (#6279 slice 5): each workspace/symbol reply is
+ * SymbolInformation[], WorkspaceSymbol[] or null; a range-less location only
+ * when the client declared workspace.symbol.resolveSupport.
+ */
+export function classifyWorkspaceSymbolShapes(rows, { capabilities } = {}) {
+	if (!providerDeclared(capabilities, "workspaceSymbolProvider"))
+		return {
+			cell: "n/a",
+			raw: { reason: "server declared no workspaceSymbolProvider" },
+		};
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) && r.kind === "request" && r.method === "workspace/symbol",
+	);
+	if (requests.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no workspace/symbol request in the log" },
+		};
+	const resolveSupport =
+		initializeRequest(rows)?.declares?.workspaceSymbolResolveSupport === true;
+	let checked = 0;
+	let invalid = 0;
+	let missingRange = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) continue;
+		const shape = res.resultShape;
+		if (!shape || !shape.array || shape.workspaceSymbols !== shape.count) {
+			invalid += 1;
+			continue;
+		}
+		if (shape.workspaceSymbolsMissingRange > 0) {
+			if (resolveSupport) missingRange += shape.workspaceSymbolsMissingRange;
+			else invalid += 1;
+		}
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		missingRange,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * CALL_HIERARCHY_TWO_STEP (#6279 slice 5): incoming/outgoing calls are asked
+ * only for an item prepareCallHierarchy returned, of a server providing call
+ * hierarchy, and their replies are arrays of calls or null.
+ */
+export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
+	if (!providerDeclared(capabilities, "callHierarchyProvider"))
+		return {
+			cell: "n/a",
+			raw: { reason: "server declared no callHierarchyProvider" },
+		};
+	const prepare = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "textDocument/prepareCallHierarchy",
+	);
+	if (prepare.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no prepareCallHierarchy request in the log" },
+		};
+	let prepareItems = 0;
+	let prepareEmpty = 0;
+	let prepareUnanswered = 0;
+	let prepareErrored = 0;
+	let invalid = 0;
+	for (const [i, req] of prepare) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			prepareUnanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			prepareErrored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			prepareUnanswered += 1;
+			continue;
+		}
+		if (res.resultNull === true) {
+			prepareEmpty += 1;
+			continue;
+		}
+		const shape = res.resultShape;
+		if (!shape || shape.callHierarchyItems === 0) {
+			prepareEmpty += 1;
+			continue;
+		}
+		if (shape.callHierarchyItems !== shape.count) {
+			invalid += 1;
+			continue;
+		}
+		prepareItems += shape.count;
+	}
+	const calls = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			(r.method === "callHierarchy/incomingCalls" ||
+				r.method === "callHierarchy/outgoingCalls"),
+	);
+	let callUnanswered = 0;
+	let callErrored = 0;
+	let callChecked = 0;
+	for (const [i, req] of calls) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			callUnanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			callErrored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			callUnanswered += 1;
+			continue;
+		}
+		callChecked += 1;
+		if (res.resultNull === true) continue;
+		const shape = res.resultShape;
+		const okShape =
+			req.method === "callHierarchy/incomingCalls"
+				? shape && shape.array && shape.incomingCalls === shape.count
+				: shape && shape.array && shape.outgoingCalls === shape.count;
+		if (!okShape) invalid += 1;
+	}
+	const raw = {
+		prepare: prepare.length,
+		prepareItems,
+		prepareEmpty,
+		calls: calls.length,
+		callChecked,
+		invalid,
+		prepareUnanswered,
+		prepareErrored,
+		callUnanswered,
+		callErrored,
+	};
+	if (prepareItems === 0 && calls.length > 0)
+		return {
+			cell: "no",
+			raw: { ...raw, reason: "calls asked with no prepared item" },
+		};
+	if (invalid > 0) return { cell: "no", raw };
+	if (
+		prepareUnanswered > 0 ||
+		prepareErrored > 0 ||
+		callUnanswered > 0 ||
+		callErrored > 0
+	)
+		return { cell: "inconclusive", raw };
+	if (prepareItems === 0)
+		return {
+			cell: "n/a",
+			raw: { ...raw, reason: "prepareCallHierarchy returned no item" },
+		};
+	if (calls.length === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no incoming/outgoing call request in the log" },
+		};
+	if (callChecked === 0) return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * VERSIONED_EDIT_STALE (#6279 slice 5): every textDocument edit in a
+ * documentChanges list names the version it was computed for, in applyEdit
+ * requests and rename results. `no` when one lacks a version, `n/a` when no
+ * documentChanges text edit was observed, `inconclusive` for a legacy log
+ * whose edit carries no version counts.
+ */
+export function classifyVersionedEditStale(rows, ctx = {}) {
+	const edits = [];
+	for (const row of rows) {
+		if (row.edit?.shape === "documentChanges" || row.edit?.shape === "both")
+			edits.push(row.edit);
+		if (row.resultEdit) edits.push(row.resultEdit);
+	}
+	if (edits.length === 0) {
+		const editProbe = ctx.editProbe;
+		if (editProbe && editProbe.outcome !== "executed")
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+				},
+			};
+		return {
+			cell: "n/a",
+			raw: { reason: "no documentChanges text edit observed" },
+		};
+	}
+	let versioned = 0;
+	let unversioned = 0;
+	let unchecked = 0;
+	for (const edit of edits) {
+		if (
+			typeof edit.versionedTextEdits !== "number" ||
+			typeof edit.unversionedTextEdits !== "number"
+		) {
+			unchecked += 1;
+			continue;
+		}
+		versioned += edit.versionedTextEdits;
+		unversioned += edit.unversionedTextEdits;
+	}
+	const raw = { versioned, unversioned, unchecked };
+	if (unversioned > 0) return { cell: "no", raw };
+	if (unchecked > 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "legacy log without version counts" },
+		};
+	if (versioned === 0)
+		return {
+			cell: "n/a",
+			raw: { ...raw, reason: "no documentChanges text edit observed" },
+		};
+	return { cell: "yes", raw };
+}
+
+/**
+ * EXECUTE_COMMAND_EDITS (#6279 slice 5): each workspace/executeCommand was
+ * advertised statically or by registration, and any workspace/applyEdit it
+ * caused arrived before its response. `no` on an ungated command or an edit
+ * after the response, `inconclusive` when unanswered, `n/a` when no command
+ * ran or the command produced no edit.
+ */
+export function classifyExecuteCommandEdits(rows, ctx = {}) {
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "workspace/executeCommand",
+	);
+	if (requests.length === 0) {
+		const editProbe = ctx.editProbe;
+		if (editProbe && editProbe.outcome !== "executed")
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason: `edit command ${editProbe.command}: ${editProbe.outcome}`,
+				},
+			};
+		return {
+			cell: "n/a",
+			raw: { reason: "no executeCommand request in the log" },
+		};
+	}
+	const reply = initializeReply(rows);
+	const capabilities = reply?.result?.capabilities;
+	const advertised = new Set();
+	const provider = capabilities?.executeCommandProvider;
+	if (Array.isArray(provider?.commands))
+		for (const c of provider.commands)
+			if (typeof c === "string") advertised.add(c);
+	for (const row of rows) {
+		if (row.dir !== "recv" || row.method !== "client/registerCapability")
+			continue;
+		for (const reg of row.registrations ?? []) {
+			if (reg?.method !== "workspace/executeCommand") continue;
+			for (const c of reg.commands ?? [])
+				if (typeof c === "string") advertised.add(c);
+		}
+	}
+	let ungated = 0;
+	let unanswered = 0;
+	let inWindow = 0;
+	let afterResponse = 0;
+	for (const [i, req] of requests) {
+		if (typeof req.command !== "string") {
+			unanswered += 1;
+			continue;
+		}
+		if (!advertised.has(req.command)) ungated += 1;
+		const resIndex = rows.findIndex(
+			(r, j) =>
+				j > i && r.dir === "recv" && r.kind === "response" && r.id === req.id,
+		);
+		if (resIndex < 0) {
+			unanswered += 1;
+			continue;
+		}
+		for (let j = 0; j < rows.length; j += 1) {
+			const r = rows[j];
+			if (!(
+				r.dir === "recv" &&
+				r.kind === "request" &&
+				r.method === "workspace/applyEdit"
+			))
+				continue;
+			if (j > i && j < resIndex) inWindow += 1;
+			else if (j > resIndex) afterResponse += 1;
+		}
+	}
+	const raw = {
+		requests: requests.length,
+		advertised: advertised.size,
+		ungated,
+		unanswered,
+		inWindow,
+		afterResponse,
+	};
+	if (ungated > 0 || afterResponse > 0) return { cell: "no", raw };
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	if (inWindow === 0)
+		return {
+			cell: "n/a",
+			raw: { ...raw, reason: "the command produced no workspace/applyEdit" },
+		};
+	return { cell: "yes", raw };
+}
+
+/**
+ * RENAME_RESULT (#6279 slice 5): a rename reply is a WorkspaceEdit or null.
+ */
+export function classifyRenameResult(rows, { capabilities } = {}) {
+	const declared = providerDeclared(capabilities, "renameProvider");
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "textDocument/rename",
+	);
+	if (requests.length === 0) {
+		if (!declared)
+			return {
+				cell: "n/a",
+				raw: { reason: "server declared no renameProvider" },
+			};
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no rename request in the log" },
+		};
+	}
+	let checked = 0;
+	let invalid = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) continue;
+		if (res.resultEdit !== undefined && res.resultShape?.array === false)
+			continue;
+		invalid += 1;
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * CODE_ACTION_RESOLVE (#6279 slice 5): codeAction/resolve is sent only to a
+ * server whose codeActionProvider declares resolveProvider. `yes` when a
+ * resolvable action was returned and resolve was not sent to a server not
+ * declaring resolveProvider; `no` when it was sent to one; `n/a` when no
+ * resolvable action was observed.
+ */
+export function classifyCodeActionResolve(rows, { capabilities } = {}) {
+	const provider = capabilities?.codeActionProvider;
+	const declared =
+		provider === true ||
+		(isRecord(provider) && provider.resolveProvider === true);
+	const codeActionRequests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "textDocument/codeAction",
+	);
+	const resolveRequests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "codeAction/resolve",
+	);
+	let codeActionResponses = 0;
+	let resolvableActions = 0;
+	let unanswered = 0;
+	for (const [i, req] of codeActionRequests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) continue;
+		if (!responseShapeChecked(res)) {
+			unanswered += 1;
+			continue;
+		}
+		codeActionResponses += 1;
+		if (res.resultShape)
+			resolvableActions += res.resultShape.codeActionsWithoutEdit ?? 0;
+	}
+	const resolveSentToUndeclared = !declared ? resolveRequests.length : 0;
+	const raw = {
+		declaredResolve: declared,
+		codeActionRequests: codeActionRequests.length,
+		codeActionResponses,
+		resolveRequests: resolveRequests.length,
+		resolvableActions,
+		resolveSentToUndeclared,
+	};
+	if (resolveSentToUndeclared > 0) return { cell: "no", raw };
+	if (resolveRequests.length > 0) return { cell: "yes", raw };
+	if (codeActionRequests.length === 0)
+		return {
+			cell: "n/a",
+			raw: { ...raw, reason: "no codeAction request in the log" },
+		};
+	if (unanswered > 0) return { cell: "inconclusive", raw };
+	if (resolvableActions > 0 && !declared) return { cell: "yes", raw };
+	return {
+		cell: "n/a",
+		raw: { ...raw, reason: "no codeAction/resolve request observed" },
+	};
+}
+
+/** #6279 slice 5: whether workspace.fileOperations names a file operation. */
+function fileOperationDeclared(capabilities, operation) {
+	const fo = capabilities?.workspace?.fileOperations;
+	return isRecord(fo) && fo[operation] !== undefined && fo[operation] !== false;
+}
+
+/**
+ * WILL_RENAME_EDIT (#6279 slice 5): a willRenameFiles reply is a WorkspaceEdit
+ * or null; a slow or failing answer may be dropped, so a missing answer is
+ * inconclusive.
+ */
+export function classifyWillRenameEdit(rows, { capabilities } = {}) {
+	const declared = fileOperationDeclared(capabilities, "willRename");
+	const requests = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === "workspace/willRenameFiles",
+	);
+	if (requests.length === 0) {
+		if (!declared)
+			return {
+				cell: "n/a",
+				raw: { reason: "server declared no willRename file operation" },
+			};
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no willRenameFiles request in the log" },
+		};
+	}
+	let checked = 0;
+	let invalid = 0;
+	let unanswered = 0;
+	let errored = 0;
+	let unchecked = 0;
+	for (const [i, req] of requests) {
+		const res = responseTo(rows, req.id, i);
+		if (!res) {
+			unanswered += 1;
+			continue;
+		}
+		if (res.errorCode !== undefined) {
+			errored += 1;
+			continue;
+		}
+		if (!responseShapeChecked(res)) {
+			unchecked += 1;
+			continue;
+		}
+		checked += 1;
+		if (res.resultNull === true) continue;
+		if (res.resultEdit !== undefined && res.resultShape?.array === false)
+			continue;
+		invalid += 1;
+	}
+	const raw = {
+		requests: requests.length,
+		checked,
+		invalid,
+		unanswered,
+		errored,
+		unchecked,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
+		return { cell: "inconclusive", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * FILE_OPERATION_NOTICES (#6279 slice 5): after a client rename or create the
+ * server is told with didRenameFiles or didCreateFiles. `no` on a malformed
+ * notice, `inconclusive` when a declared file operation got no notice,
+ * `n/a` when the server declared neither operation.
+ */
+export function classifyFileOperationNotices(rows, { capabilities } = {}) {
+	const didRename = fileOperationDeclared(capabilities, "didRename");
+	const didCreate = fileOperationDeclared(capabilities, "didCreate");
+	const notices = [...rows.entries()].filter(
+		([, r]) =>
+			clientSend(r) &&
+			r.kind === "notification" &&
+			(r.method === "workspace/didRenameFiles" ||
+				r.method === "workspace/didCreateFiles"),
+	);
+	if (notices.length === 0) {
+		if (!didRename && !didCreate)
+			return {
+				cell: "n/a",
+				raw: {
+					reason: "server declared no didRename or didCreate file operation",
+				},
+			};
+		return {
+			cell: "inconclusive",
+			raw: {
+				reason: "no file-operation notice in the log",
+				declaredDidRename: didRename,
+				declaredDidCreate: didCreate,
+			},
+		};
+	}
+	let invalid = 0;
+	for (const [, row] of notices) {
+		if (
+			!Array.isArray(row.files) ||
+			row.files.length === 0 ||
+			row.files.some((u) => typeof u !== "string")
+		)
+			invalid += 1;
+	}
+	const raw = {
+		notices: notices.length,
+		invalid,
+		declaredDidRename: didRename,
+		declaredDidCreate: didCreate,
+	};
+	if (invalid > 0) return { cell: "no", raw };
+	return { cell: "yes", raw };
+}
+
+/**
+ * #6279 slice 5: the driver's batched request window, derived from a measured
+ * request-response span on the same server (never a fixed cap): twice the
+ * measured span plus the same margin the watched control uses.
+ */
+export function probeRequestWindowMs(measuredSpanMs) {
+	const span =
+		Number.isFinite(measuredSpanMs) && measuredSpanMs > 0 ? measuredSpanMs : 0;
+	return Math.ceil(span) * 2 + WATCHED_CONTROL_MARGIN_MS;
+}
+
 export const PROBES = {
 	"initialize-raw": (rows) => classifyInitializeRaw(rows),
 	"publish-version": (rows, ctx) => classifyPublishVersion(rows, ctx),
@@ -3033,6 +4115,24 @@ export const PROBES = {
 	"progress-create-answer": (rows) => classifyProgressCreateAnswer(rows),
 	"show-message": (rows) => classifyShowMessage(rows),
 	"telemetry-event": (rows) => classifyTelemetryEvent(rows),
+	// #6279 slice 5.
+	"versioned-edit-stale": (rows, ctx) => classifyVersionedEditStale(rows, ctx),
+	"execute-command-edits": (rows, ctx) =>
+		classifyExecuteCommandEdits(rows, ctx),
+	"rename-result": (rows, ctx) => classifyRenameResult(rows, ctx),
+	"code-action-resolve": (rows, ctx) => classifyCodeActionResolve(rows, ctx),
+	"will-rename-edit": (rows, ctx) => classifyWillRenameEdit(rows, ctx),
+	"file-operation-notices": (rows, ctx) =>
+		classifyFileOperationNotices(rows, ctx),
+	"location-result-shapes": (rows, ctx) =>
+		classifyLocationResultShapes(rows, ctx),
+	"null-is-no-result": (rows, ctx) => classifyNullIsNoResult(rows, ctx),
+	"document-symbol-shapes": (rows, ctx) =>
+		classifyDocumentSymbolShapes(rows, ctx),
+	"workspace-symbol-shapes": (rows, ctx) =>
+		classifyWorkspaceSymbolShapes(rows, ctx),
+	"call-hierarchy-two-step": (rows, ctx) =>
+		classifyCallHierarchyTwoStep(rows, ctx),
 };
 
 /** A server that takes didChange: a full or incremental sync kind. */
@@ -3340,6 +4440,141 @@ export const DECLARED = {
 		measures:
 			"on every measured server's trace, whether telemetry/event arrived as a notification with no client response",
 		observe: (raw) => clientAggregate(raw),
+	},
+	// #6279 slice 5.
+	VERSIONED_EDIT_STALE: {
+		measures:
+			"whether each textDocument edit in a documentChanges list names its document version, in applyEdit requests and rename results",
+		observe: (raw) => ({
+			versioned: raw.versioned ?? null,
+			unversioned: raw.unversioned ?? null,
+		}),
+	},
+	EXECUTE_COMMAND_EDITS: {
+		measures:
+			"whether each workspace/executeCommand was advertised statically or by registration, and its applyEdit requests arrived before its response",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			ungated: raw.ungated ?? null,
+			inWindow: raw.inWindow ?? null,
+			afterResponse: raw.afterResponse ?? null,
+		}),
+	},
+	RENAME_RESULT: {
+		path: "renameProvider",
+		read: (capabilities) =>
+			providerDeclared(capabilities, "renameProvider") ? "declared" : "absent",
+		promises: (value) => value === "declared",
+		measures: "the shape of each rename reply: null or a WorkspaceEdit",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+		}),
+	},
+	CODE_ACTION_RESOLVE: {
+		measures:
+			"whether codeAction/resolve was sent only to a server whose codeActionProvider declares resolveProvider",
+		observe: (raw) => ({
+			declaredResolve: raw.declaredResolve ?? null,
+			resolveRequests: raw.resolveRequests ?? null,
+			resolvableActions: raw.resolvableActions ?? null,
+		}),
+	},
+	WILL_RENAME_EDIT: {
+		path: "workspace.fileOperations.willRename",
+		read: (capabilities) =>
+			fileOperationDeclared(capabilities, "willRename") ? "declared" : "absent",
+		promises: (value) => value === "declared",
+		measures:
+			"the shape of each willRenameFiles reply: null or a WorkspaceEdit, or no reply",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+		}),
+	},
+	FILE_OPERATION_NOTICES: {
+		path: "workspace.fileOperations.didRename or didCreate",
+		read: (capabilities) =>
+			fileOperationDeclared(capabilities, "didRename") ||
+			fileOperationDeclared(capabilities, "didCreate")
+				? "declared"
+				: "absent",
+		promises: (value) => value === "declared",
+		measures:
+			"whether a workspace/didRenameFiles or workspace/didCreateFiles notice was sent with a file list",
+		observe: (raw) => ({
+			notices: raw.notices ?? null,
+			invalid: raw.invalid ?? null,
+		}),
+	},
+	LOCATION_RESULT_SHAPES: {
+		measures:
+			"the result shape of each definition/declaration/typeDefinition/implementation reply against the client's declared linkSupport",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+			linksWithoutSupport: raw.linksWithoutSupport ?? null,
+		}),
+	},
+	NULL_IS_NO_RESULT: {
+		measures:
+			"whether each references/hover/signatureHelp reply is null, empty, or a valid result shape",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+			nulls: raw.nulls ?? null,
+		}),
+	},
+	DOCUMENT_SYMBOL_SHAPES: {
+		path: "documentSymbolProvider",
+		read: (capabilities) =>
+			providerDeclared(capabilities, "documentSymbolProvider")
+				? "declared"
+				: "absent",
+		promises: (value) => value === "declared",
+		measures:
+			"the result shape of each documentSymbol reply: DocumentSymbol[], SymbolInformation[] or null",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+		}),
+	},
+	WORKSPACE_SYMBOL_SHAPES: {
+		path: "workspaceSymbolProvider",
+		read: (capabilities) =>
+			providerDeclared(capabilities, "workspaceSymbolProvider")
+				? "declared"
+				: "absent",
+		promises: (value) => value === "declared",
+		measures:
+			"the result shape of each workspace/symbol reply, and whether a range-less location appeared without resolveSupport",
+		observe: (raw) => ({
+			requests: raw.requests ?? null,
+			checked: raw.checked ?? null,
+			invalid: raw.invalid ?? null,
+			missingRange: raw.missingRange ?? null,
+		}),
+	},
+	CALL_HIERARCHY_TWO_STEP: {
+		path: "callHierarchyProvider",
+		read: (capabilities) =>
+			providerDeclared(capabilities, "callHierarchyProvider")
+				? "declared"
+				: "absent",
+		promises: (value) => value === "declared",
+		measures:
+			"whether incoming/outgoing calls were asked only for an item prepareCallHierarchy returned, and their reply shapes",
+		observe: (raw) => ({
+			prepare: raw.prepare ?? null,
+			prepareItems: raw.prepareItems ?? null,
+			calls: raw.calls ?? null,
+			invalid: raw.invalid ?? null,
+		}),
 	},
 };
 

@@ -81,7 +81,19 @@ export type ProbeKey =
 	| "dynamic-unregistration"
 	| "progress-create-answer"
 	| "show-message"
-	| "telemetry-event";
+	| "telemetry-event"
+	// #6279 slice 5.
+	| "versioned-edit-stale"
+	| "execute-command-edits"
+	| "rename-result"
+	| "code-action-resolve"
+	| "will-rename-edit"
+	| "file-operation-notices"
+	| "location-result-shapes"
+	| "null-is-no-result"
+	| "document-symbol-shapes"
+	| "workspace-symbol-shapes"
+	| "call-hierarchy-two-step";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -350,7 +362,7 @@ export const SPEC_RULES = [
 		expected:
 			"a text document edit names the document version it was computed for, so the client can check that version before the edit is applied",
 		defaultHandler: "REFUSE_STALE_EDIT",
-		probe: "pending",
+		probe: "versioned-edit-stale",
 	},
 	{
 		id: "APPLY_EDIT_ANSWER",
@@ -376,7 +388,7 @@ export const SPEC_RULES = [
 		expected:
 			"a command is sent only when the server listed it in `executeCommandProvider.commands` or registered it; its edits arrive as applyEdit requests while it runs",
 		defaultHandler: "ADVERTISED_COMMANDS_ONLY",
-		probe: "pending",
+		probe: "execute-command-edits",
 	},
 	{
 		id: "RENAME_RESULT",
@@ -389,7 +401,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is a WorkspaceEdit or null, and null means no change is required",
 		defaultHandler: "NULL_RENAME_IS_NO_CHANGE",
-		probe: "pending",
+		probe: "rename-result",
 	},
 	{
 		id: "CODE_ACTION_RESOLVE",
@@ -402,7 +414,7 @@ export const SPEC_RULES = [
 		expected:
 			"codeAction/resolve goes only to a server whose codeActionProvider declares resolveProvider",
 		defaultHandler: "RESOLVE_ONLY_WHEN_PROVIDED",
-		probe: "pending",
+		probe: "code-action-resolve",
 	},
 	{
 		id: "WILL_RENAME_EDIT",
@@ -415,7 +427,7 @@ export const SPEC_RULES = [
 		expected:
 			"the returned WorkspaceEdit, when any, is applied before the rename; a slow or failing answer may be dropped",
 		defaultHandler: "APPLY_BEFORE_RENAME",
-		probe: "pending",
+		probe: "will-rename-edit",
 	},
 	{
 		id: "FILE_OPERATION_NOTICES",
@@ -428,7 +440,7 @@ export const SPEC_RULES = [
 		expected:
 			"after the client renames or creates a file, the server is told with didRenameFiles or didCreateFiles",
 		defaultHandler: "NOTIFY_FILE_OPERATIONS",
-		probe: "pending",
+		probe: "file-operation-notices",
 	},
 	// Lifecycle and sync.
 	{
@@ -729,7 +741,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is Location, Location[], LocationLink[] or null; LocationLink[] only for a client that declared linkSupport",
 		defaultHandler: "READ_LOCATION_OR_LINK",
-		probe: "pending",
+		probe: "location-result-shapes",
 	},
 	{
 		id: "NULL_IS_NO_RESULT",
@@ -745,7 +757,7 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "null and an empty array both mean the server found nothing",
 		defaultHandler: "NULL_READS_EMPTY_FAILURE_DOES_NOT",
-		probe: "pending",
+		probe: "null-is-no-result",
 	},
 	{
 		id: "DOCUMENT_SYMBOL_SHAPES",
@@ -758,7 +770,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is DocumentSymbol[] (a hierarchy), SymbolInformation[] (flat, no hierarchy to infer) or null",
 		defaultHandler: "READ_BOTH_SYMBOL_SHAPES",
-		probe: "pending",
+		probe: "document-symbol-shapes",
 	},
 	{
 		id: "WORKSPACE_SYMBOL_SHAPES",
@@ -770,7 +782,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is SymbolInformation[], WorkspaceSymbol[] or null; a WorkspaceSymbol location may lack a range only for a client with resolveSupport",
 		defaultHandler: "READ_BOTH_WORKSPACE_SYMBOL_SHAPES",
-		probe: "pending",
+		probe: "workspace-symbol-shapes",
 	},
 	{
 		id: "CALL_HIERARCHY_TWO_STEP",
@@ -787,7 +799,7 @@ export const SPEC_RULES = [
 		expected:
 			"incoming and outgoing calls are asked only for an item prepareCallHierarchy returned, of a server that provides call hierarchy",
 		defaultHandler: "PREPARE_THEN_RESOLVE_CALLS",
-		probe: "pending",
+		probe: "call-hierarchy-two-step",
 	},
 ] as const satisfies readonly SpecRule[];
 
