@@ -54,3 +54,8 @@ million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
   check passes.
 - The compile times are host-dependent: on a faster host raise the loop knobs
   until the A check reads "check timed out".
+- `burst-finding` is load-sensitive (#6290 verify r2, V4): at host load 12.6 the
+  clean B's own answer outlasted its wait, and B reported A's finding at its
+  deadline. That is the accepted slow-clean phantom (I1: a finding stands), not
+  a binding defect. Read `/proc/loadavg` before calling a FAIL, and re-run at a
+  lower load.
