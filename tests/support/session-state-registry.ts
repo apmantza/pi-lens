@@ -2724,7 +2724,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// module exports no reset, so the scan does not flag it.
 	// #6235: 18 -> 14. The pacer's five maps moved to lsp/aux-notify-pacer.ts
 	// (exempted above, pinned at 5); the service gained its `notifyPacer` field.
-	"lsp/index.ts": 14,
+	// #6236: 14 -> 15. The service gained its `workspaceSweep` field;
+	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
+	"lsp/index.ts": 15,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same
