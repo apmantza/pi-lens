@@ -4018,4 +4018,78 @@ describe("slice-4 carried reds CR-1 to CR-5 (#6279)", () => {
 		expect(outcomeDone).toBe("done");
 		expect(fastCalls).toEqual(["graceful", "snapshot"]);
 	});
+
+	it("fresh-document control: keeps a silent watched document inconclusive when a fresh control document is also silent", () => {
+		const baseRows = wire("terraform-ci-50003647855");
+		const uri = opened(baseRows);
+		const watchedUri = "file:///workspace/watched-probe-bad.tf";
+		const watchedControlUri = "file:///workspace/watched-control-bad.tf";
+		const lastT = baseRows.at(-1)?.t ?? 70_000;
+		const silentControlRows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 2010,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+		];
+		const silentRes = classifyWatchedFilesNotice(silentControlRows, {
+			uri,
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(silentRes.cell).toBe("inconclusive");
+		expect(silentRes.raw).toMatchObject({
+			createdOpen: null,
+			freshControlAnswered: false,
+		});
+
+		const answeredControlRows: WireRow[] = [
+			...baseRows,
+			{
+				t: lastT + 10,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedControlUri,
+				version: 1,
+			},
+			{
+				t: lastT + 25,
+				dir: "recv",
+				kind: "notification",
+				method: PUBLISH_METHOD,
+				uri: watchedControlUri,
+				count: 1,
+				ranges: [[2, 10]],
+			},
+			{
+				t: lastT + 2010,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedControlUri,
+			},
+		];
+		const answeredRes = classifyWatchedFilesNotice(answeredControlRows, {
+			uri,
+			watchedUri,
+			watchedControlUri,
+		});
+		expect(answeredRes.cell).toBe("no");
+		expect(answeredRes.raw).toMatchObject({
+			createdOpen: "silent",
+			freshControlAnswered: true,
+		});
+	});
 });

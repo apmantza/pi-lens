@@ -117,6 +117,8 @@ export interface ProbeContext {
 	editProbe?: EditProbeOutcome | undefined;
 	/** #6279 slice 3: the watched-files step's document. */
 	watchedUri?: string;
+	/** #6279 slice 4: fresh-document control opened without a Created notice. */
+	watchedControlUri?: string;
 	/** #6279 slice 3: the document the client itself opened. */
 	clientUri?: string;
 }
@@ -436,6 +438,7 @@ export function serverRuleRows(
 		interrupted?: "timeout" | "crash";
 		editProbe?: EditProbeOutcome | undefined;
 		watchedUri?: string;
+		watchedControlUri?: string;
 		clientUri?: string;
 		deviationFor?: (ruleId: string) => unknown;
 	},

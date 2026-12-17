@@ -638,6 +638,26 @@ async function probeFixture(fx, entry, bound) {
 				textDocument: { uri: watchedUri },
 			});
 			bound.checkpoint();
+			// #6279 slice 4: fresh-document control (terraform, gleam). Open a
+			// second fresh post-start document with no Created watched-files
+			// notice to separate a server that ignores Created from one that
+			// stays silent on any newly created document.
+			const controlFile = path.join(dir, `watched-control-${base}`);
+			const controlUri = pathToFileURL(controlFile).href;
+			fs.writeFileSync(controlFile, seedText);
+			await connection.sendNotification("textDocument/didOpen", {
+				textDocument: {
+					uri: controlUri,
+					languageId,
+					version: 1,
+					text: seedText,
+				},
+			});
+			await bound.sleep(WATCH_SETTLE_MS);
+			await connection.sendNotification("textDocument/didClose", {
+				textDocument: { uri: controlUri },
+			});
+			bound.checkpoint();
 		}
 		// #6279 slice 3, the client row: one document opened, changed and
 		// closed through the client's own document logic, so the client's
@@ -704,6 +724,7 @@ async function probeFixture(fx, entry, bound) {
 					r.uri?.endsWith(`/${encodeURIComponent(name)}`),
 			)?.uri;
 		const watchedUri = openedUri(`watched-probe-${base}`);
+		const watchedControlUri = openedUri(`watched-control-${base}`);
 		const clientUri = openedUri(`client-probe-${base}`);
 		const input = {
 			rows,
@@ -715,6 +736,7 @@ async function probeFixture(fx, entry, bound) {
 			saveOrderVersion: sequence.saveOrderVersion,
 			editProbe,
 			watchedUri,
+			watchedControlUri,
 			clientUri,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		};
@@ -724,7 +746,11 @@ async function probeFixture(fx, entry, bound) {
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 		entry.wire = `${entry.serverId}.jsonl`;
-		const kept = artifactRows(rows, relUri, [watchedUri, clientUri]);
+		const kept = artifactRows(rows, relUri, [
+			watchedUri,
+			watchedControlUri,
+			clientUri,
+		]);
 		if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
 		fs.writeFileSync(
 			path.join(outDir, entry.wire),

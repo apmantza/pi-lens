@@ -2053,7 +2053,7 @@ function registeredWatcher(rows, until = rows.length, uri, kindMask = 1 | 2) {
  */
 export function classifyWatchedFilesNotice(
 	rows,
-	{ uri, watchedUri, capabilities },
+	{ uri, watchedUri, watchedControlUri, capabilities },
 ) {
 	const event = (type) =>
 		rows.findIndex(
@@ -2124,7 +2124,42 @@ export function classifyWatchedFilesNotice(
 	const pullDuringWatch =
 		isPullServer(capabilities, rows, open) ||
 		isPullServer(capabilities, rows, end);
-	const confirmed = controlMs !== null && controlMs <= span && !pullDuringWatch;
+	// #6279 slice 4: fresh-document control (terraform, gleam). When the log
+	// opened a second fresh post-start document without a Created watched-files
+	// notice, check whether it was answered before didClose. If it stayed
+	// silent too, silence on watchedUri cannot be attributed to Created.
+	let freshControlAnswered = null;
+	if (watchedControlUri !== undefined) {
+		const ctrlOpen = rows.findIndex(
+			(r) =>
+				clientSend(r) &&
+				r.uri === watchedControlUri &&
+				r.method === "textDocument/didOpen",
+		);
+		if (ctrlOpen >= 0) {
+			const ctrlClose = rows.findIndex(
+				(r, i) =>
+					i > ctrlOpen &&
+					clientSend(r) &&
+					r.uri === watchedControlUri &&
+					r.method === "textDocument/didClose",
+			);
+			const ctrlEnd = ctrlClose < 0 ? rows.length : ctrlClose;
+			freshControlAnswered = rows.some(
+				(r, i) =>
+					i > ctrlOpen &&
+					i < ctrlEnd &&
+					r.dir === "recv" &&
+					r.method === PUBLISH &&
+					r.uri === watchedControlUri,
+			);
+		}
+	}
+	const confirmed =
+		controlMs !== null &&
+		controlMs <= span &&
+		!pullDuringWatch &&
+		freshControlAnswered !== false;
 	const createdOpen =
 		before.length > 0
 			? "answered"
@@ -2142,6 +2177,7 @@ export function classifyWatchedFilesNotice(
 		before: before.length,
 		after: after.length,
 		controlMs,
+		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
 	return { cell: createdOpen === "answered" ? "yes" : "inconclusive", raw };
@@ -2785,7 +2821,14 @@ export function serverFlags(info, strategy) {
  */
 function probeContext(input) {
 	const { rows, uri, cleanVersion, cleanAgainVersion, resendVersion } = input;
-	const { burst, saveOrderVersion, editProbe, watchedUri, clientUri } = input;
+	const {
+		burst,
+		saveOrderVersion,
+		editProbe,
+		watchedUri,
+		watchedControlUri,
+		clientUri,
+	} = input;
 	return {
 		uri,
 		capabilities: rows ? classifyInitializeRaw(rows).capabilities : undefined,
@@ -2796,6 +2839,7 @@ function probeContext(input) {
 		saveOrderVersion,
 		editProbe,
 		watchedUri,
+		watchedControlUri,
 		clientUri,
 	};
 }
