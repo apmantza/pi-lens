@@ -24,21 +24,28 @@ export function answerRulesFor(
 ): AnswerRules {
 	const strategy = getStrategy(serverId, launchVariant);
 	const inOrder = deviationFor({ deviations }, "PUBLISH_VERSION") === undefined;
-	const lapses = inOrder && !isAuxiliary({ role });
+	// #6230 round 3: an in-order primary's owed send lapses after the wait
+	// budget only when the server declares that it skips a republish whose
+	// answer equals its last push (REPUBLISH_ON_CHANGE). LSP 3.18 obliges a
+	// conformant server to push after every change, so for it an owed send is
+	// a slow answer, and crediting it lost let that late answer confirm a
+	// later dirty send (real tinymist: slow dirty, slow clean, dirty read
+	// "confirmed clean"). Without the deviation the owner falls back to the
+	// late-aux re-arm TTL, as for an auxiliary or an out-of-order server.
+	const lapses =
+		inOrder &&
+		!isAuxiliary({ role }) &&
+		deviationFor({ deviations }, "REPUBLISH_ON_CHANGE") !== undefined;
 	return {
 		publishOrder: inOrder ? "in-order" : "out-of-order",
 		firstPushComplete: strategy.seedFirstPush,
 		emptyUntilAnalyzed: strategy.emptyUntilAnalyzed !== undefined,
-		// An in-order primary's owed send lapses after the wait budget a touch
-		// gives it: measured, yaml-language-server 2.0.0 and intelephense
-		// publish once for a burst of two sends, and typescript-language-server
-		// 5.3.0 publishes nothing for a clean-to-clean change, so the count of
-		// owed sends never returns to zero by itself. A lapse leaves later
-		// publications unattributed until a send finds nothing owed (#6230
-		// slice 2: tinymist answers a 2.3 s compile after a 1.5 s wait, and
-		// marksman skips an unchanged finding). An auxiliary
-		// keeps the late-aux TTL (#6041): its late answer may land minutes after
-		// its wait.
+		// A declared skipper's count of owed sends never returns to zero by
+		// itself (marksman publishes nothing for an edit that keeps its
+		// finding, and once for a burst), so its owed sends lapse after the
+		// wait budget a touch gives it. The lapse marks the path, and
+		// publications under the mark stay unattributed until a send finds
+		// nothing owed (diagnostic-evidence.ts `noteAnswerableSend`).
 		...(lapses && { owedLapsesAfterMs: strategy.aggregateWaitMs }),
 	};
 }

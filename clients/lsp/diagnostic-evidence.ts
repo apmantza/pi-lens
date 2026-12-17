@@ -588,8 +588,8 @@ export interface AnswerableSends {
 	 *  diagnostics fence), so it has read every send, and a server that
 	 *  answers in order publishes next for the latest bytes. */
 	readThrough: boolean;
-	/** #6230: a send found owed answers after the server's lapse, for a server
-	 *  that answers in send order. Each version-less publication stored while
+	/** #6230: a send found owed answers after the wait-budget lapse of a
+	 *  server that answers in send order and declares REPUBLISH_ON_CHANGE. Each version-less publication stored while
 	 *  it is set is unattributed: it may be a presumed-lost send's late answer
 	 *  (a slow compile), and the wire cannot tell that from the answer to a
 	 *  later send (a skipped unchanged answer, a coalesced burst). Cleared by
@@ -631,12 +631,14 @@ function owedSendsForPath(
  * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
  * reports would keep the hashes for good; as a fallback, a send after a quiet
  * gap longer than the server's lapse presumes what is owed lost: for a server
- * that answers in send order, after its whole wait budget, and the path is
- * marked {@link AnswerableSends.lapsed}; for an out-of-order one, after the
- * late-auxiliary re-arm TTL. Presuming every owed send lost keeps a send the
- * server never answers (an unchanged answer it skips, a burst it coalesces;
- * LSP obliges neither) from staying owed; the mark keeps a slow answer from
- * binding to a later send.
+ * that declares it skips an equal republish (REPUBLISH_ON_CHANGE), after its
+ * whole wait budget, and the path is marked {@link AnswerableSends.lapsed};
+ * for every other server, after the late-auxiliary re-arm TTL. Presuming every
+ * owed send lost keeps a send a declared skipper never answers (an unchanged
+ * answer, a burst it coalesces) from staying owed; the mark keeps a slow
+ * answer from binding to a later send. A conformant server pushes after every
+ * change, so its owed send is a slow answer, and a wait-budget lapse would let
+ * that answer confirm a later send (#6230 round 3).
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
@@ -1542,11 +1544,12 @@ export interface AnswerRules {
 	/** DOCUMENT_ANALYZED: an empty publish is an answer only once the server
 	 *  said it analysed that version (`emptyUntilAnalyzed`, #6050). */
 	readonly emptyUntilAnalyzed: boolean;
-	/** PUBLISH_VERSION: how long an owed send may go unanswered before the
-	 *  next send presumes it will not be answered on its own (coalesced into
-	 *  a later publication, skipped as unchanged, or lost). Absent (an
-	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
-	 *  (`readLateAuxRearmTtlMs`). */
+	/** PUBLISH_VERSION and REPUBLISH_ON_CHANGE: how long an owed send may go
+	 *  unanswered before the next send presumes it will not be answered on
+	 *  its own (coalesced into a later publication, or skipped as unchanged).
+	 *  Set only for an in-order primary that declares REPUBLISH_ON_CHANGE.
+	 *  Absent (a conformant server, an auxiliary, an out-of-order server): the
+	 *  late-auxiliary re-arm TTL (`readLateAuxRearmTtlMs`). */
 	readonly owedLapsesAfterMs?: number | undefined;
 }
 

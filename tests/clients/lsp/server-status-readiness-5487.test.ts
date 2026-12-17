@@ -45,8 +45,10 @@ import {
 import { _resetInstanceRegistryEnabledForTests } from "../../../clients/instance-registry.js";
 import { createLSPClient } from "../../../clients/lsp/client.js";
 import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
+import { MarksmanServer } from "../../../clients/lsp/servers/simple.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import type { LSPProcess } from "../../../clients/lsp/launch.js";
+import type { LSPServerInfo } from "../../../clients/lsp/server.js";
 import {
 	markPendingAuxiliaryCoverage,
 	resetPendingAuxiliaryCoverage,
@@ -1651,6 +1653,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				silence = false,
 				open = [[20, "finding"]] as Steps,
 				firstSendAtMs = 0,
+				deviations = undefined as LSPServerInfo["deviations"],
 			} = {},
 		) {
 			const file = path.join(tmp, KEY_FILE);
@@ -1666,6 +1669,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				process: proc,
 				root: tmp,
 				...(role && { role }),
+				...(deviations && { deviations }),
 			});
 			try {
 				const opened = client.diagnosticsVersion;
@@ -1759,16 +1763,17 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 		}, 15_000);
 
-		// Measured: typescript-language-server 5.3.0 publishes nothing for a
-		// clean-to-clean change (tests/fixtures/lsp-conformance), so that send
-		// stays owed. Once the server's wait budget (DEFAULT_STRATEGY's 1500
+		// A server that declares it skips an equal republish
+		// (REPUBLISH_ON_CHANGE; marksman's measured deviation) leaves a send
+		// owed for good. Once the server's wait budget (DEFAULT_STRATEGY's 1500
 		// ms aggregate here) passes with no answer, the next send presumes it
 		// will not come, and later answers are attributed again.
-		it("presumes a send unanswered for the wait budget will not be answered", async () => {
+		it("presumes a declared skipper's send unanswered for the wait budget will not be answered", async () => {
 			expect(
 				await touch(
 					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
 					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+					{ deviations: MarksmanServer.deviations },
 				),
 			).toEqual({
 				outcome: "answered",
@@ -1827,7 +1832,8 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 15_000);
 
 		// #6230 slice 2 round 2, F1 (real: marksman, the review's mdchain
-		// "same" drive). marksman publishes nothing for an edit that keeps its
+		// "same" drive; round 3: on marksman's declared REPUBLISH_ON_CHANGE
+		// deviation). marksman publishes nothing for an edit that keeps its
 		// finding; LSP does not oblige a republish. The next send lapses it,
 		// and once a send finds nothing owed the touch's clean answer binds
 		// again (round 1 kept the skipped send owed while the last publish held
@@ -1837,6 +1843,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				await touch(
 					[[], [[200, "finding"]], [[200, "empty"]]],
 					[{ waitMs: 1_700 }, { waitMs: 2_000 }],
+					{ deviations: MarksmanServer.deviations },
 				),
 			).toEqual({
 				outcome: "answered",
@@ -1847,7 +1854,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		}, 15_000);
 
 		// #6230 slice 2 round 2, F1 (real: marksman, the mdchain "chain"
-		// drive). One publication for a burst of two sends, then single
+		// drive; round 3: on marksman's declared deviation). One publication for a burst of two sends, then single
 		// sends: the first one after the lapse takes its finding at the
 		// deadline, and the touch's own finding settles on arrival again. The
 		// server republishes clean 900 ms after the touch's finding: a wait
@@ -1867,6 +1874,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 						],
 					],
 					[{ waitMs: 0 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+					{ deviations: MarksmanServer.deviations },
 				),
 			).toEqual({
 				outcome: "answered",
@@ -1875,6 +1883,62 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				bound: false,
 			});
 		}, 15_000);
+
+		// #6230 round 3, the cost of the default, stated: LSP 3.18 obliges a
+		// server to push after every change, so a conformant server's owed send
+		// is a slow answer, not a lost one. The same sequence as the declared
+		// skipper's cell above keeps the skipped send owed past the wait budget,
+		// and the touch's empty answer is refused (recovery waits for the
+		// late-aux re-arm TTL).
+		it("keeps a conformant server's unanswered send owed past the wait budget", async () => {
+			expect(
+				await touch(
+					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
+					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6290 verify r2, V1 (real: tinymist 0.15.14, rprobe dcd: Z read
+		// "confirmed clean" 5/5 on round 2, timed out 5/5 on master). A slow
+		// dirty X, a slow clean Y, then the touch Z. X's finding lands in Y's
+		// wait, Y's empty answer in Z's; Z's own answer comes after its
+		// deadline. Round 2's lapse credited Y lost at Z's send, so Y's empty
+		// answer read as Z's.
+		it("binds no slow clean answer to the dirty send after it", async () => {
+			expect(
+				await touch(
+					[[[2_300, "finding"]], [[2_300, "empty"]], [[5_000, "finding"]]],
+					[{ waitMs: 1_600 }, { waitMs: 1_600 }],
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 20_000);
+
+		// #6290 review probe-R1-twoback-dirty: two slow empty answers in a row;
+		// B's lands in the touch C's wait (round 2 read C confirmed clean).
+		it("binds no late empty answer to a send two sends later", async () => {
+			expect(
+				await touch(
+					[[[2_300, "empty"]], [[2_700, "empty"]], [[5_000, "finding"]]],
+					[{ waitMs: 1_600 }, { waitMs: 1_600 }],
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 20_000);
 
 		// #6230 slice 2, the phantom blocker (real: tinymist, the
 		// burst-finding drive listed A's finding for the clean B). B1's finding

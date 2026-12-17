@@ -393,6 +393,22 @@ export const MarksmanServer: LSPServerInfo = launchedServer({
 	id: "marksman",
 	idleEviction: "transparent",
 	role: "language",
+	// #6230 round 3: an owed send lapses after the wait budget only for a
+	// server that declares this (clients/lsp/answer-rules.ts).
+	deviations: {
+		REPUBLISH_ON_CHANGE: {
+			rule: "REPUBLISH_ON_CHANGE",
+			observed:
+				"marksman 2026-02-08 publishes nothing after a change whose answer equals its last push, and once for a burst of changes",
+			measuredIn: {
+				probe: "republish-on-change",
+				server: "marksman 2026-02-08",
+				asOf: "2026-12-17",
+				evidence:
+					"nightly REPUBLISH_ON_CHANGE cell `no`, silentAfter [2] (tests/fixtures/lsp-conformance/marksman-2026-02-08.jsonl); PR #6290 mdchain drives",
+			},
+		},
+	},
 	name: "Marksman",
 	extensions: KIND_EXTENSIONS["markdown"],
 	// Index at the workspace root so cross-file checks (broken intra-repo links,
