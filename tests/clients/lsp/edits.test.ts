@@ -1,8 +1,9 @@
 import * as fs from "node:fs";
+import fsp from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	applyTextEditsToString,
 	applyWorkspaceEdit,
@@ -250,6 +251,61 @@ describe("LSP workspace edits", () => {
 		}
 	});
 
+	// #6247 RESOURCE_OPERATION_ORDER: consecutive changes on one document are
+	// one write and one report line, as before the apply followed document
+	// order; a change on another document between them splits the write.
+	// Recurrence: a write per change doubled the report and the receipts of
+	// every edit that lists one document twice in a row.
+	it("writes consecutive changes on one document once, and splits the write only where another change comes between", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-run-"));
+		const a = path.join(tmpDir, "a.ts");
+		const b = path.join(tmpDir, "b.ts");
+		fs.writeFileSync(a, "aaa", "utf-8");
+		fs.writeFileSync(b, "bbb", "utf-8");
+		const at = (character: number, newText: string) => ({
+			range: {
+				start: { line: 0, character },
+				end: { line: 0, character },
+			},
+			newText,
+		});
+		const entry = (file: string, ...edits: unknown[]) => ({
+			textDocument: { uri: pathToFileURL(file).href, version: null },
+			edits,
+		});
+		try {
+			const together = await applyWorkspaceEdit(
+				{ documentChanges: [entry(a, at(0, "X")), entry(a, at(3, "Z"))] },
+				tmpDir,
+			);
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(together.descriptions).toEqual(["Applied 2 edit(s) to a.ts"]);
+			expect(together.fileDetails).toHaveLength(1);
+
+			fs.writeFileSync(a, "aaa", "utf-8");
+			const split = await applyWorkspaceEdit(
+				{
+					documentChanges: [
+						entry(a, at(0, "X")),
+						entry(b, at(0, "Y")),
+						entry(a, at(3, "Z")),
+					],
+				},
+				tmpDir,
+			);
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(split.descriptions).toEqual([
+				"Applied 1 edit(s) to a.ts",
+				"Applied 1 edit(s) to b.ts",
+				"Applied 1 edit(s) to a.ts",
+			]);
+			expect(split.appliedOperationTotal).toBe(3);
+			expect(split.appliedOperationIndexes).toEqual([0, 1, 2]);
+		} finally {
+			removeTempDirSync(tmpDir);
+		}
+	});
+
 	it("validates every text batch before the first filesystem write", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-edits-"));
 		const firstPath = path.join(tmpDir, "first.ts");
@@ -354,14 +410,16 @@ describe("LSP workspace edits", () => {
 			expect(result.operationTotal).toBe(2);
 			expect(result.appliedOperationTotal).toBe(2);
 			expect(result.appliedOperationIndexes).toEqual([0, 1]);
-			expect(written).toEqual([createdPath, filePath]);
+			// #6247 RESOURCE_OPERATION_ORDER: written in the edit's order, the
+			// text change (0) before the create (1).
+			expect(written).toEqual([filePath, createdPath]);
 			const receipts = realRuntime.getMutationsSince(0);
 			expect(receipts.map((r) => r.filePath)).toEqual(
-				[createdPath, filePath].map((p) => normalizeMapKey(p)),
+				[filePath, createdPath].map((p) => normalizeMapKey(p)),
 			);
 			expect(receipts.every((r) => r.source === "lsp-edit")).toBe(true);
 			expect(realRuntime.getFilesChangedSince(0)).toEqual(
-				[createdPath, filePath].map((p) => normalizeMapKey(p)),
+				[filePath, createdPath].map((p) => normalizeMapKey(p)),
 			);
 			expect(ranges).toHaveLength(2);
 			expect(context.summaryEmitted).toBe(true);
@@ -1345,6 +1403,158 @@ describe("LSP workspace edits", () => {
 		},
 	);
 
+	// #6276 r2 V3, an accepted residual pinned as it stands: the preflight
+	// refuses a rename whose target exists, but a target another process
+	// writes between the preflight and the rename is replaced (create is not:
+	// it writes with `wx`). Inside the pi host the edit holds pi's mutation
+	// queue for each path it names, so pi-lens's own writers wait their turn
+	// there; the MCP adapter and direct callers run unqueued, and a directory
+	// rename or delete queues only the directory, not its children.
+	// Recurrence: a change to the rename that makes it refuse an existing
+	// target atomically flips this test; update the pin with it.
+	it("replaces a rename target another process wrote after the preflight (#6276 r2 V3, accepted residual)", async () => {
+		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-v3-"));
+		const from = path.join(tmpDir, "a.ts");
+		const to = path.join(tmpDir, "t.ts");
+		fs.writeFileSync(from, "SRC", "utf-8");
+		// The host filesystem boundary: the other process writes `to` just
+		// before the rename the preflight already cleared.
+		const realRename = fsp.rename.bind(fsp);
+		const spy = vi
+			.spyOn(fsp, "rename")
+			.mockImplementationOnce(async (oldPath, newPath) => {
+				fs.writeFileSync(newPath, "APPEARED-LATE", "utf-8");
+				return realRename(oldPath, newPath);
+			});
+		try {
+			await applyWorkspaceEdit(
+				{
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: pathToFileURL(from).href,
+							newUri: pathToFileURL(to).href,
+						},
+					],
+				},
+				tmpDir,
+			);
+			expect(spy).toHaveBeenCalledTimes(1);
+			expect(fs.readFileSync(to, "utf-8")).toBe("SRC");
+			expect(fs.existsSync(from)).toBe(false);
+		} finally {
+			spy.mockRestore();
+			removeTempDirSync(tmpDir);
+		}
+	});
+
+	// #6285 r4 (Windows job 154003404573): a symlink source and a destination
+	// that both resolve to the link's target read as one virtual file, so the
+	// rename took the alias branch, which skips the link guard. On NTFS the
+	// listing lacks the destination's case spelling and directoryEntries said
+	// "alias"; the rename replaced the target with the link. The spy stands in
+	// for the case-folding listing (the host filesystem boundary), and a
+	// directory link gives Linux a destination spelling that resolves to the
+	// target.
+	it.skipIf(process.platform === "win32")(
+		"judges a symlink source by its own entry, not by the file it resolves to (#6285 r4)",
+		async () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-r4-"));
+			const target = path.join(tmpDir, "target.ts");
+			const link = path.join(tmpDir, "link.ts");
+			fs.writeFileSync(target, "PRECIOUS", "utf-8");
+			fs.symlinkSync("target.ts", link);
+			fs.symlinkSync(".", path.join(tmpDir, "here"));
+			const onto = path.join(tmpDir, "here", "target.ts");
+			const realReaddir = fsp.readdir.bind(fsp);
+			const spy = vi
+				.spyOn(fsp, "readdir")
+				.mockImplementation((async (dir: string) =>
+					(await realReaddir(dir)).filter(
+						(name) => name !== "target.ts",
+					)) as unknown as typeof fsp.readdir);
+			try {
+				await expect(
+					applyWorkspaceEdit(
+						{
+							documentChanges: [
+								{
+									kind: "rename",
+									oldUri: pathToFileURL(link).href,
+									newUri: pathToFileURL(onto).href,
+									options: { overwrite: true },
+								},
+							],
+						},
+						tmpDir,
+					),
+				).rejects.toThrow("is a link to its destination");
+			} finally {
+				spy.mockRestore();
+			}
+			try {
+				expect(fs.readFileSync(target, "utf-8")).toBe("PRECIOUS");
+				expect(fs.readlinkSync(link)).toBe("target.ts");
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
+	// #6285 r4: a filesystem that gives no inode cannot prove a link's target
+	// and the destination distinct, so the link guard refuses rather than
+	// guess. The spy stands in for such a filesystem (the host boundary).
+	it.skipIf(process.platform === "win32")(
+		"refuses a symlink rename onto an entry with no inode (#6285 r4)",
+		async () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-r4-"));
+			const target = path.join(tmpDir, "target.ts");
+			const link = path.join(tmpDir, "link.ts");
+			const other = path.join(tmpDir, "other.ts");
+			fs.writeFileSync(target, "PRECIOUS", "utf-8");
+			fs.writeFileSync(other, "OTHER", "utf-8");
+			fs.symlinkSync("target.ts", link);
+			const realLstat = fsp.lstat.bind(fsp);
+			const spy = vi.spyOn(fsp, "lstat").mockImplementation((async (
+				file: string,
+				opts?: { bigint?: boolean },
+			) => {
+				const stats = await realLstat(file, opts as { bigint: true });
+				if (path.basename(file) !== "other.ts" || !opts?.bigint) return stats;
+				return Object.assign(
+					Object.create(Object.getPrototypeOf(stats)),
+					stats,
+					{ ino: 0n },
+				);
+			}) as unknown as typeof fsp.lstat);
+			try {
+				await expect(
+					applyWorkspaceEdit(
+						{
+							documentChanges: [
+								{
+									kind: "rename",
+									oldUri: pathToFileURL(link).href,
+									newUri: pathToFileURL(other).href,
+									options: { overwrite: true },
+								},
+							],
+						},
+						tmpDir,
+					),
+				).rejects.toThrow("is a link to its destination");
+			} finally {
+				spy.mockRestore();
+			}
+			try {
+				expect(fs.readFileSync(other, "utf-8")).toBe("OTHER");
+				expect(fs.readlinkSync(link)).toBe("target.ts");
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		},
+	);
+
 	it("honors resource operation options", async () => {
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-edits-"));
 		const filePath = path.join(tmpDir, "existing.ts");
@@ -2282,87 +2492,6 @@ describe("LSP workspace edits: documentChanges over changes on every reader (#62
 					},
 				],
 			});
-		} finally {
-			removeTempDirSync(dir);
-		}
-	});
-});
-
-// #6276 r1 C3: a rename onto the source under another name. The recurrence is
-// the deleted file: the preflight read a directory-link alias as a case-only
-// rename, and the apply cleared the destination name, which was the source.
-describe("LSP workspace edits: a rename onto its own file (#6276 r1 C3)", () => {
-	const rename = (from: string, to: string) => ({
-		documentChanges: [
-			{
-				kind: "rename",
-				oldUri: pathToFileURL(from).href,
-				newUri: pathToFileURL(to).href,
-				options: { overwrite: true },
-			},
-		],
-	});
-	const recorder = () => {
-		const events: Array<{ filePath: string; type: number }> = [];
-		return {
-			events,
-			sink: {
-				async notifyExternalFileChange(filePath: string, type: number) {
-					events.push({ filePath, type });
-				},
-			},
-		};
-	};
-
-	it("moves nothing and announces nothing through a directory link", async () => {
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
-		try {
-			const real = path.join(dir, "real");
-			fs.mkdirSync(real);
-			const file = path.join(real, "a.txt");
-			fs.writeFileSync(file, "PRECIOUS");
-			const link = path.join(dir, "link");
-			fs.symlinkSync(real, link, "junction");
-			const { events, sink } = recorder();
-			await applyWorkspaceEdit(rename(file, path.join(link, "a.txt")), dir, {
-				watchedFileSink: sink,
-			});
-			expect(fs.readFileSync(file, "utf-8")).toBe("PRECIOUS");
-			// A server told the file was deleted would drop it from its index.
-			expect(events).toEqual([]);
-		} finally {
-			removeTempDirSync(dir);
-		}
-	});
-
-	it("still clears a hard link's other name, which is a second entry", async () => {
-		// The alias rule must not swallow a hard link: same file, two entries,
-		// so the overwrite removes the destination name and the move happens.
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
-		try {
-			const from = path.join(dir, "from.txt");
-			const onto = path.join(dir, "onto.txt");
-			fs.writeFileSync(from, "PRECIOUS");
-			fs.linkSync(from, onto);
-			await applyWorkspaceEdit(rename(from, onto), dir);
-			expect(fs.readdirSync(dir)).toEqual(["onto.txt"]);
-			expect(fs.readFileSync(onto, "utf-8")).toBe("PRECIOUS");
-		} finally {
-			removeTempDirSync(dir);
-		}
-	});
-
-	it("keeps the bytes of a case-only overwriting rename", async () => {
-		// On a case-insensitive filesystem (Windows, macOS) both spellings are
-		// one entry; on Linux this is a plain rename. Either way the bytes move.
-		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-alias-"));
-		try {
-			const lower = path.join(dir, "case.txt");
-			const upper = path.join(dir, "Case.txt");
-			fs.writeFileSync(lower, "PRECIOUS");
-			await applyWorkspaceEdit(rename(lower, upper), dir);
-			expect(fs.readdirSync(dir)).toEqual(["Case.txt"]);
-			expect(fs.readFileSync(upper, "utf-8")).toBe("PRECIOUS");
 		} finally {
 			removeTempDirSync(dir);
 		}

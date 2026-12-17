@@ -1108,8 +1108,9 @@ export const CLIENT_CAPABILITIES = {
 		// resource operation `applyWorkspaceEdit` executes. `abort` because
 		// there is no rollback: a change that fails validation stops the edit
 		// before any write, and a write that fails after it stops the rest,
-		// keeping what landed. `failedChange` names the failing change and says
-		// nothing about which others ran.
+		// keeping what landed. The writes follow the edit's order
+		// (RESOURCE_OPERATION_ORDER), so after a write failure at
+		// `failedChange` exactly the changes before it are on disk.
 		applyEdit: true,
 		workspaceEdit: {
 			documentChanges: true,

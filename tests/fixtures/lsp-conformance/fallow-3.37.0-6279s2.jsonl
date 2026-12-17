@@ -1,0 +1,17 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0,"declares":{"applyEdit":true,"documentChanges":true,"workDoneProgress":false}}
+{"t":3,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"positionEncoding":"utf-16","textDocumentSync":1,"hoverProvider":true,"codeActionProvider":{"codeActionKinds":["quickfix"]},"codeLensProvider":{"resolveProvider":false}}}}
+{"t":3,"dir":"send","kind":"notification","method":"initialized"}
+{"t":5,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/src/util.ts","version":1}
+{"t":6,"dir":"recv","kind":"request","method":"client/registerCapability","id":0,"registrations":[{"id":"fallow-watched-files","method":"workspace/didChangeWatchedFiles"}]}
+{"t":6,"dir":"send","kind":"response","id":0}
+{"t":20,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/src/util.ts","version":1,"count":1,"ranges":[[3,16]]}
+{"t":21,"dir":"recv","kind":"request","method":"workspace/codeLens/refresh","id":1}
+{"t":21,"dir":"send","kind":"response","id":1,"errorCode":-32601}
+{"t":6008,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/util.ts","version":2}
+{"t":20013,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/util.ts","version":3}
+{"t":26020,"dir":"send","kind":"notification","method":"textDocument/didSave","uri":"file:///workspace/src/util.ts"}
+{"t":26238,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/src/util.ts","version":3,"count":1,"ranges":[[3,16]]}
+{"t":26238,"dir":"recv","kind":"request","method":"workspace/codeLens/refresh","id":2}
+{"t":26238,"dir":"send","kind":"response","id":2,"errorCode":-32601}
+{"t":32024,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/src/util.ts","version":4}
+{"t":38030,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/src/util.ts"}

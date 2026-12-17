@@ -275,7 +275,7 @@ entry's screen, or its first sentence when it has none.
 47. **Retry or drain loop consumes its own work list:** a bounded retry or drain loop must not remove its tracked item from the collection it iterates on the first successful pass.
 51. **Cross-request derived-state cache where a request-local pass is affordable:** for a derived value on a hot path, measure a request-local bounded recompute first; persist it only when the fresh-process benchmark shows the recompute is the cost, and then the entry carries the generation it was derived from.
 93. **Unlocked async read-modify-write of a shared record:** Screen: does the write's value come from a read of the same target with an await between, and is any ordering field assigned outside the lock?
-97. **Answer counted against a request made after it arrived:** Screen: for each deferred count, is it capped at the requests sent when the reply arrived, or at the time the count runs?
+98. **Answer counted against a request made after it arrived:** Screen: for each deferred count, is it capped at the requests sent when the reply arrived, or at the time the count runs?
 
 </important>
 
@@ -355,6 +355,7 @@ entry's screen, or its first sentence when it has none.
 86. **Turn-count wait for real I/O:** Screen: does the wait end on the event it waits for or on a real-clock deadline, never on a count?
 92. **Test double with a result shape the real producer never returns:** Screen: was the double's result shape copied from a real run of the producer, or driven through `tests/support/fake-child.ts`, or written by hand?
 96. **Gate that passes an outcome it never named:** Screen: list the outcomes this gate can see, including empty, missing, skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip though nobody named them?
+97. **A flag subject reads a cell that could not judge:** Screen: for each subject, what does the cell read when it judged nothing, and what does the subject read then?
 
 </important>
 
