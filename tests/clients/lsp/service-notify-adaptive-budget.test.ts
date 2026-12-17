@@ -200,8 +200,9 @@ type RawService = {
 	auxNotifyDrainLatencyEwma: Map<string, number>;
 };
 
+/** #6235: the pacer state lives on the service's `notifyPacer`. */
 function rawService(service: unknown): RawService {
-	return service as unknown as RawService;
+	return (service as unknown as { notifyPacer: RawService }).notifyPacer;
 }
 
 describe("#2358 — adaptive wedge window pricing", () => {
@@ -359,7 +360,7 @@ describe("#2358 — adaptive wedge window pricing", () => {
 		const raw = rawService(service);
 		const note = (durationMs: number, outstanding: number): void => {
 			(
-				service as unknown as {
+				raw as unknown as {
 					noteAuxNotifyDrainLatency: (k: string, d: number, o: number) => void;
 				}
 			).noteAuxNotifyDrainLatency(AUX_KEY, durationMs, outstanding);
@@ -379,7 +380,7 @@ describe("#2358 — adaptive wedge window pricing", () => {
 		raw.auxNotifyInflight.set(AUX_KEY, predecessor);
 		const note = (record: { client: unknown; unacked: number }): void => {
 			(
-				service as unknown as {
+				raw as unknown as {
 					noteAuxNotifyDrainLatency: (
 						k: string,
 						d: number,

@@ -1,6 +1,6 @@
 /**
  * #2442: behavior-preservation for `notifyStallDemotions` in
- * clients/lsp/index.ts, migrated from a hand-rolled evict-oldest Map to
+ * clients/lsp/aux-notify-pacer.ts (in index.ts before #6235), migrated from a hand-rolled evict-oldest Map to
  * BoundedFifoMap. `demoteForNotifyStall` writes unconditionally (no
  * delete-first refresh, matching the original hand-rolled `set()` then
  * `while (size > MAX) evict` shape) — so a re-demotion of an already-tracked
@@ -43,7 +43,17 @@ interface Harness {
 }
 
 function harnessOf(service: LSPService): Harness {
-	return service as unknown as Harness;
+	// #6235: the map and the demotion live on the service's pacer.
+	const raw = service as unknown as {
+		state: Harness["state"];
+		notifyPacer: Omit<Harness, "state">;
+	};
+	return {
+		state: raw.state,
+		notifyStallDemotions: raw.notifyPacer.notifyStallDemotions,
+		demoteForNotifyStall: (...args) =>
+			raw.notifyPacer.demoteForNotifyStall(...args),
+	};
 }
 
 const REASON = { outstandingMs: 1, discriminator: "budget-exceeded" };

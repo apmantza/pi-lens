@@ -737,11 +737,23 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 35 (#6055): the #799 and #814 clean-confirm gates' liveness `.catch(() =>
 	// false)` handlers are gone; both now ping through `judgeSilence`, whose
 	// probe records a throw as `lsp-liveness-probe-failed`.
+	// 30 (#6235): the pacer's four handlers and touchFile's write-rejection
+	// catch moved, unchanged, to clients/lsp/aux-notify-pacer.ts (its row
+	// below).
 	"clients/lsp/index.ts": {
-		silent: 35,
-		sites: "61db838b8fb51dda",
+		silent: 30,
+		sites: "e6b73613f4a439a3",
 		reason: SHARP_DID_SAVE,
 	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
+	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
+	// barrier's floating-rejection guard and its ping catch, the wedge
+	// timer's failed-decision fallback, the demoted client's shutdown, and
+	// the write-rejection catch `write` took over from touchFile.
+	"clients/lsp/aux-notify-pacer.ts": {
+		silent: 5,
+		sites: "51ff351dcb42372f",
+		reason: PRE_RULE,
+	},
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
 		sites: "e067396429f5e46f",
@@ -1637,7 +1649,7 @@ describe("silent-catch sweep", () => {
 				// supplied by another owner. Exact identities admit no new site.
 				"clients/file-mutation-queue.ts:02b17661",
 				"clients/file-mutation-queue.ts:1e574bad",
-				"clients/lsp/index.ts:5c031860",
+				"clients/lsp/aux-notify-pacer.ts:5c031860",
 				"clients/mcp/session.ts:b686230d",
 				"clients/runtime-tool-result.ts:ed3d6e88",
 				"clients/runtime-tool-result.ts:6e0f90a7",
