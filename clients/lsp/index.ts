@@ -5108,6 +5108,28 @@ export class LSPService {
 			);
 			const notifySkipped =
 				spawned.length > 0 && notifySkippedServerIds.size === spawned.length;
+			// #6294: clangd and Pyrefly re-check a saved file's dependents and
+			// publish them after the save. A skipped server's stored answer may
+			// predate that re-check (replayed at once, it kept the finding a
+			// header's restore had removed), so it waits for its next answer until
+			// its budget, counted from the last save of another file that landed on
+			// it (a `holders` record: `noteSavedChange` or the drift heal), runs
+			// out. Exclude `normalizedPath` itself so an unchanged re-query of one
+			// file does not wait out its own earlier save (#6299).
+			const lastSaveAt = new Map(
+				spawned.map((entry) => [
+					entry.info.id,
+					notifySkippedServerIds.has(entry.info.id)
+						? workspaceFileCreatedAtFor(
+								(id) => id === entry.info.id,
+								(root) => root === entry.client.root,
+								(creation) =>
+									creation.sentTo === "holders" &&
+									creation.path !== normalizedPath,
+							)
+						: 0,
+				]),
+			);
 			// #3405: a debounced server keeps the bytes it holds; a save it is owed
 			// goes alone (`saveDebouncedPush`).
 			const savedServerIds = spawned.flatMap((entry) =>
@@ -6240,15 +6262,28 @@ export class LSPService {
 							abortSignal: touchAbortSignal,
 							...cancelOptions,
 						};
+						const answerDueMs =
+							timeoutMs === undefined
+								? 0
+								: Math.min(
+										timeoutMs,
+										(lastSaveAt.get(entry.info.id) ?? 0) +
+											timeoutMs -
+											Date.now(),
+									);
 						return (
-							!notifySkippedServerIds.has(entry.info.id) &&
+							(!notifySkippedServerIds.has(entry.info.id) || answerDueMs > 0) &&
 							Number.isFinite(baseline)
-								? entry.client.waitForDiagnostics(filePath, timeoutMs, {
-										minVersion: baseline,
-										...(pullOnly && { pullOnly: true }),
-										...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
-										...signalOptions,
-									})
+								? entry.client.waitForDiagnostics(
+										filePath,
+										answerDueMs > 0 ? answerDueMs : timeoutMs,
+										{
+											minVersion: baseline,
+											...(pullOnly && { pullOnly: true }),
+											...(isWarmupTouch && { pullSettleSource: "pull-warmup" }),
+											...signalOptions,
+										},
+									)
 								: pullOnly
 									? entry.client.waitForDiagnostics(filePath, timeoutMs, {
 											pullOnly: true,

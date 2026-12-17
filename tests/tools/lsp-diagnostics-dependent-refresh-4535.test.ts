@@ -16,7 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -37,12 +37,13 @@ const trace = path.join(workspace, "server.trace");
 
 async function diagnose(
 	args: { paths: string[] } | { path: string },
+	waitMs = 3000,
 ): Promise<string> {
 	const { createLspDiagnosticsTool } =
 		await import("../../tools/lsp-diagnostics.js");
 	const result = (await createLspDiagnosticsTool().execute(
 		"probe-4535-dependents",
-		{ ...args, serverScope: "primary", waitMs: 3000, concurrency: 1 },
+		{ ...args, serverScope: "primary", waitMs, concurrency: 1 },
 		undefined,
 		null,
 		{ cwd: workspace },
@@ -74,6 +75,17 @@ let service:
 				filePaths: readonly string[],
 				importTargets?: readonly string[],
 			) => void;
+			getClientsForFile: (filePath: string) => Promise<{
+				clients: Array<{
+					client: {
+						waitForDiagnostics: (
+							filePath: string,
+							timeoutMs?: number,
+							options?: { minVersion?: number },
+						) => Promise<string>;
+					};
+				}>;
+			}>;
 	  }
 	| undefined;
 
@@ -125,6 +137,8 @@ beforeAll(async () => {
 			'process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER = "1";',
 			'process.env.FAKE_LSP_DEPENDENTS_ON_SAVE = "1";',
 			'process.env.FAKE_LSP_SAVE = "true";',
+			// #6294: a dependent's re-check lands after the save, as clangd's does.
+			'process.env.FAKE_LSP_DEFER_DEPENDENTS_MS = "300";',
 			`process.env.FAKE_LSP_TRACE_FILE = ${JSON.stringify(trace)};`,
 			`import(${JSON.stringify(pathToFileURL(fakeServer).href)});`,
 			"",
@@ -401,5 +415,108 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		expect(await diagnose({ path: readerUser })).toContain(MISSING);
 
 		expect(await diagnose({ path: user })).toContain(MISSING);
+	}, 30_000);
+
+	// Recurrence: #6294, the dogfood of master 7594708220. After a header was
+	// broken and then restored, the dependent's read came before clangd's
+	// re-check of it: the skipped touch replayed the stored "Too few arguments"
+	// at once, the cache kept it, and it stayed past 8 s.
+	it("reads the dependent's answer through a change, a restore and a second change of its dependency", async () => {
+		const { user, dep } = pair("restored");
+		const OLD = "export const OLD = 1;\n";
+		fs.writeFileSync(dep, OLD);
+		expect(await diagnose({ paths: [dep, user] })).not.toContain(MISSING);
+		// The fake is a config-declared server, so #5131 holds one empty publish
+		// after the first-open notice it queued for the dependent, until the next
+		// watched-files flush; clangd is built in and never holds it. Opening
+		// another new file sends that flush.
+		const other = path.join(workspace, "restored_other.ts");
+		fs.writeFileSync(other, "export {};\n");
+		await diagnose({ path: other });
+
+		// The dogfood's flow: the files change on disk and only the dependent is
+		// queried; the query's drift look heals the dependency with a save.
+		const restore = withEnv({ PI_LENS_LSP_DRIFT_CHECK_MS: "0" });
+		try {
+			fs.writeFileSync(dep, "export const NEW = 1;\n");
+			expect(await diagnose({ paths: [user] })).toContain(MISSING);
+
+			fs.writeFileSync(dep, OLD);
+			const restored = await diagnose({ paths: [user] });
+			expect(restored).not.toContain(MISSING);
+			expect(restored).not.toContain("inconclusive=1");
+			// The next read may come from the cache, which must not keep a replay.
+			expect(await diagnose({ paths: [user] })).not.toContain(MISSING);
+
+			// Changed again: change, revert, change-again (shape 98).
+			fs.writeFileSync(dep, "export const NEW = 2;\n");
+			expect(await diagnose({ paths: [user] })).toContain(MISSING);
+		} finally {
+			restore();
+		}
+	}, 30_000);
+
+	// Recurrence: the bound on the rule above. A file that does not import the
+	// saved one gets no new answer after the save, so its wait lapses; its
+	// stored finding must still be the answer, on that read and the next. A
+	// rule that dropped the stored answer on a save, instead of waiting for
+	// the next one, loses it here.
+	it("keeps an unrelated file's finding after another file's save", async () => {
+		const { dep } = pair("bystander");
+		fs.writeFileSync(dep, "export const OLD = 1;\n");
+		const other = path.join(workspace, "bystander_other.ts");
+		fs.writeFileSync(other, 'import { X } from "./bystander_nowhere";\n');
+		const nowhere = "Cannot find module './bystander_nowhere'";
+		expect(await diagnose({ paths: [dep, other] })).toContain(nowhere);
+
+		const restore = withEnv({ PI_LENS_LSP_DRIFT_CHECK_MS: "0" });
+		try {
+			fs.writeFileSync(dep, "export const OLD = 2;\n");
+			const answers = [
+				await diagnose({ path: other }),
+				await diagnose({ path: other }),
+			];
+			for (const answer of answers) {
+				expect(answer).toContain(nowhere);
+				expect(answer).not.toContain("inconclusive");
+			}
+		} finally {
+			restore();
+		}
+	}, 30_000);
+
+	// Recurrence: #6299 r1 (CodeRabbit PRRT_kwDORt8rec7FgcMM). Querying one
+	// file twice unchanged on a push-only server must not treat the file's
+	// own first-query save as another file's save and wait out `waitMs` for a
+	// publication that will never arrive.
+	it("reuses a single file's stored finding on an unchanged re-query without waiting out its own save", async () => {
+		// Its own root so saves from earlier cases in this suite do not count.
+		const soloRoot = path.join(workspace, "solo-requery");
+		fs.mkdirSync(soloRoot, { recursive: true });
+		fs.writeFileSync(
+			path.join(soloRoot, "package.json"),
+			'{"name":"solo-requery","version":"0.0.0"}\n',
+		);
+		const solo = path.join(soloRoot, "solo.ts");
+		fs.writeFileSync(solo, 'import { X } from "./solo_nowhere";\nexport {};\n');
+		const nowhere = "Cannot find module './solo_nowhere'";
+
+		const first = await diagnose({ path: solo }, 6000);
+		expect(first).toContain(nowhere);
+
+		const { clients } = await service!.getClientsForFile(solo);
+		expect(clients).toHaveLength(1);
+		const waitSpy = vi.spyOn(clients[0]!.client, "waitForDiagnostics");
+		try {
+			const second = await diagnose({ path: solo }, 6000);
+
+			expect(second).toContain(nowhere);
+			expect(second).not.toContain("inconclusive");
+			expect(waitSpy).toHaveBeenCalledTimes(1);
+			expect(waitSpy.mock.calls[0]?.[2]?.minVersion).toBeUndefined();
+			await expect(waitSpy.mock.results[0]?.value).resolves.toBe("answered");
+		} finally {
+			waitSpy.mockRestore();
+		}
 	}, 30_000);
 });
