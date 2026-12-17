@@ -36,8 +36,15 @@ export interface WireRow {
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
 	declares?: { applyEdit: boolean; documentChanges: boolean };
-	/** #6247: on a `workspace/applyEdit` request. */
-	edit?: { shape: "changes" | "documentChanges" | "both" | "none" };
+	/**
+	 * #6247: on a `workspace/applyEdit` request. A `documentChanges` list also
+	 * records its entry count and how many are resource operations.
+	 */
+	edit?: {
+		shape: "changes" | "documentChanges" | "both" | "none";
+		entries?: number;
+		resourceOps?: number;
+	};
 	/** #6247: on the client's answer to an applyEdit request. */
 	answer?: { applied: unknown; reason: boolean; failedChange?: number };
 }
@@ -97,6 +104,10 @@ export function classifyWorkspaceEditShape(
 	ctx?: { editProbe?: EditProbeOutcome | undefined },
 ): CellResult;
 export function classifyApplyEditAnswer(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
+export function classifyResourceOperationOrder(
 	rows: WireRow[],
 	ctx?: { editProbe?: EditProbeOutcome | undefined },
 ): CellResult;
