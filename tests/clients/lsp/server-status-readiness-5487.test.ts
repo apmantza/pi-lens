@@ -1872,7 +1872,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 
 		// Once a later send over the stored empty answer lapses what was owed,
 		// nothing older can still answer: a clean repeat's silence reads clean
-		// again, as before the refusal.
+		// again, as before the refusal. The refusal is read from the stored
+		// answer, which a send clears; this cell reds if it is kept as a mark
+		// that outlives the backlog that justified it.
 		it("lets the refusal go once the backlog lapses over the empty answer", async () => {
 			expect(
 				await touch(

@@ -662,14 +662,8 @@ export function noteAnswerableSend(
 			lapse === undefined
 				? owedBefore
 				: sendsLapsedInOrder(state, normalizedPath, owedBefore);
-	if (owedSendsForPath(state, normalizedPath, 1) === 0) {
+	if (owedSendsForPath(state, normalizedPath, 1) === 0)
 		answerable.hashes.clear();
-		// Nothing older can still answer, so the stored answer is the last
-		// word on every earlier send: a refusal decided against sends now
-		// presumed lost no longer holds (CR5's refusal would otherwise outlive
-		// the backlog that justified it).
-		if (lapse !== undefined) answerable.unattributed = false;
-	}
 	answerable.hashes.add(hash);
 	answerable.lastSentAt = now;
 }
