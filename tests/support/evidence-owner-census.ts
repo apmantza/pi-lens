@@ -18,8 +18,8 @@
  *   an `await`, a spread): `any`, a type the state is assignable to, a type
  *   parameter that admits it, a union with an open member or an intersection
  *   of open members. Code out of sight can hand the state in through it. A
- *   literal is new and a wrapper is its operand, so neither is a value; an
- *   operator's or a conditional's result is judged through its operands (F6).
+ *   literal is new and a wrapper is its operand, so neither is a value; a
+ *   binary operator's result is judged through its operands (F6).
  *   One inlet is admitted, because its every writer is judged: an owner
  *   parameter (its writers are the calls, judged below);
  * - an implicit `this` (no explicit `this` parameter), whatever its type:
@@ -209,15 +209,12 @@ const LITERALS = new Set([
 	SyntaxKind.FalseKeyword,
 ]);
 
-/** Expressions whose value is new, never one read from anywhere: a literal,
- *  an object or an array literal (an element or property that is the state is
- *  judged where it stands). With the wrappers, whose value is their operand's,
- *  these are the expressions that are not values; every other one is. */
-const FRESH = new Set([
-	...LITERALS,
-	SyntaxKind.ObjectLiteralExpression,
-	SyntaxKind.ArrayLiteralExpression,
-]);
+/** Expressions whose value is new, never one read from anywhere: a literal
+ *  (a module specifier has no type, which reads as open) and an array literal
+ *  (an element that is the state is judged where it stands; the checker API
+ *  panics typing `[] as []`). With the wrappers, whose value is their
+ *  operand's, these are the expressions that are not values. */
+const FRESH = new Set([...LITERALS, SyntaxKind.ArrayLiteralExpression]);
 
 /** Operators whose result can be one of their operands (F6). */
 const PASSING_OPERATORS = new Set([
@@ -658,14 +655,10 @@ class OwnerCensusRun {
 		});
 		// Any value typed open may be the state, whatever its syntax, unless it
 		// reads an admitted inlet; an implicit `this` is open whatever its type.
-		// An operator or a conditional yields an operand's value or a new one:
-		// its operands are judged, and F6 passes one on.
+		// A binary operator yields an operand's value or a new one: its
+		// operands are judged, and F6 passes one on.
 		values.forEach((node, i) => {
-			if (
-				carriers.has(node) ||
-				node.kind === SyntaxKind.BinaryExpression ||
-				node.kind === SyntaxKind.ConditionalExpression
-			)
+			if (carriers.has(node) || node.kind === SyntaxKind.BinaryExpression)
 				return;
 			const implicit =
 				node.kind === SyntaxKind.ThisKeyword && hasImplicitThis(node);
