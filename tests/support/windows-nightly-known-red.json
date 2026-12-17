@@ -346,6 +346,11 @@
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
+			"file": "tests/clients/flake-shape-ratchet.test.ts",
+			"reason": "passes alone on windows-latest in 27 s (windows-repeat-probe 50058246929, 135 tests) and failed its suite hook with 'Hook timed out in 180000ms' in the full-suite run 50040407953: the ratchet reads every test file once, a whole-tree read that costs several times as much under three workers on four cores; the 180 s budget is kept",
+			"intermittent": true
+		},
+		{
 			"file": "tests/index-4631-context-with-system-witness.test.ts",
 			"reason": "failed file-level in the full-suite run 50040407953 ('prime still running after the bounded wait') and passes alone (probe 50055668305): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
 			"intermittent": true
