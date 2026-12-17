@@ -22,6 +22,7 @@ export function findDriftTrackingIssue(
 export function upsertTrackingIssue(options: {
 	title: string;
 	label: string;
+	createLabel?: string;
 	body?: string;
 	bodyFile?: string;
 	clean?: boolean;

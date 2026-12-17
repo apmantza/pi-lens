@@ -193,6 +193,16 @@ export function scheduledRedTitle(workflow) {
 	return `${workflow}: a scheduled job failed or was cancelled`;
 }
 
+/**
+ * The label a scheduled-run tracker is FOUND by. Never `priority:*`: triage
+ * moved the first two trackers (#6275, #6278) from p2 to p3 within hours, and a
+ * lookup that required p2 would have filed a duplicate on the next red night.
+ */
+export const SCHEDULED_RED_LOOKUP_LABEL = "area:tests";
+
+/** The labels a NEW scheduled-run tracker is filed with (#6293: p2, never p3). */
+export const SCHEDULED_RED_CREATE_LABELS = "area:tests,priority:p2";
+
 /** Job conclusions that count as not red. `skipped` is an ordinary `if:`. */
 const OK_JOB_CONCLUSIONS = /** @type {const} */ (["success", "skipped"]);
 

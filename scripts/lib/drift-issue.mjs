@@ -78,16 +78,21 @@ export function findDriftTrackingIssue(issues, title = DRIFT_ISSUE_TITLE) {
  * The exact-title match on the results still decides which issue is the
  * tracker.
  *
+ * `label` finds the tracker; `createLabel` (default `label`) is what a NEW one
+ * is filed with (#6293), so a label a person changes later (a priority) never
+ * hides the open tracker from the lookup.
+ *
  * `unchangedMarker` (#6238): when the open tracker's body already carries that
  * exact string, the notice was filed for this same state; nothing is written.
  *
- * @param {{title: string, label: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, unchangedMarker?: string, gh: (args: string[]) => string}} options
+ * @param {{title: string, label: string, createLabel?: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, unchangedMarker?: string, gh: (args: string[]) => string}} options
  * @returns {{action: "created" | "updated" | "unchanged" | "closed" | "no-action", issueNumber?: number}}
  */
 export function upsertTrackingIssue(options) {
 	const {
 		title,
 		label,
+		createLabel = label,
 		body = "",
 		clean = false,
 		closeWhenClean = false,
@@ -149,7 +154,7 @@ export function upsertTrackingIssue(options) {
 		"--title",
 		title,
 		"--label",
-		label,
+		createLabel,
 		"--body-file",
 		bodyFile,
 	]);

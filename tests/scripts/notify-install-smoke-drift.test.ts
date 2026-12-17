@@ -824,6 +824,59 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 		);
 	});
 
+	// Recurrence (#6293): tool-smoke and osv-scan went red for days with no
+	// issue. Every workflow the notifier lists gets the same three writes
+	// through the one seam: a first-attempt red that is not a macOS leg files at
+	// once (no rerun), a later red refreshes the SAME issue, a green run closes
+	// it, and a tracker is filed `area:tests,priority:p2` and found by
+	// `area:tests` alone (triage moved #6275 and #6278 to p3, and a lookup that
+	// needed p2 would have filed a second issue the next night).
+	for (const workflow of [
+		"OSV scan",
+		"CodeQL",
+		"Lifecycle smoke (nightly)",
+		"Parser smoke (real binaries, tier 1)",
+		"SonarCloud coverage scan (nightly, advisory)",
+	]) {
+		describe(workflow, () => {
+			const title = workflow + ": a scheduled job failed or was cancelled";
+
+			it("a red first attempt files one tracker named for the workflow, at p2", () => {
+				const out = runScheduled(
+					{ jobs: [ok("a"), job("scan", "failure")] },
+					{ workflow },
+				);
+				expect(verbs(out.calls)).toEqual(["issue create"]);
+				const create = out.calls.find((c) => c.args[1] === "create");
+				expect(create?.args).toContain(title);
+				expect(create?.args[create.args.indexOf("--label") + 1]).toBe(
+					"area:tests,priority:p2",
+				);
+				const list = out.calls.find((c) => c.args[1] === "list");
+				expect(list?.args[list.args.indexOf("--label") + 1]).toBe("area:tests");
+			});
+
+			it("a later red run refreshes the open tracker and comments, never files a second", () => {
+				const out = runScheduled(
+					{
+						jobs: [ok("a"), job("scan", "failure")],
+						issues: [{ number: 90, title, body: "an older red set" }],
+					},
+					{ workflow },
+				);
+				expect(verbs(out.calls)).toEqual(["issue edit", "issue comment"]);
+			});
+
+			it("the next green run closes it", () => {
+				const out = runScheduled(
+					{ jobs: [ok("a")], issues: [{ number: 90, title, body: "red" }] },
+					{ workflow, conclusion: "success" },
+				);
+				expect(verbs(out.calls)).toEqual(["issue close"]);
+			});
+		});
+	}
+
 	// Recurrence (CodeRabbit on #6260): `/jobs` answers for the LATEST attempt,
 	// so a notice for attempt 1 processed after attempt 2 finished judged
 	// attempt 2's jobs against attempt 1's conclusion.
