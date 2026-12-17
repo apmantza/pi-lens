@@ -486,6 +486,8 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 				h.state.evidence.pendingDiagnostics.set(KEY, {
 					timer,
 					hasEligibleFinding: () => false,
+					// Arrived after the didOpen (sent = 1).
+					sentWhenReceived: 1,
 				});
 
 			h.publish({ uri: URI, diagnostics });

@@ -1648,6 +1648,9 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				budgetMs = 1500,
 				versionless = true,
 				role = undefined as "auxiliary" | undefined,
+				silence = false,
+				open = [[20, "finding"]] as Steps,
+				firstSendAtMs = 0,
 			} = {},
 		) {
 			const file = path.join(tmp, KEY_FILE);
@@ -1655,7 +1658,7 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
 				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
 					versionless,
-					edits: [[[20, "finding"]], ...edits],
+					edits: [open, ...edits],
 				}),
 			});
 			const client = await createLSPClient({
@@ -1666,10 +1669,15 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 			});
 			try {
 				const opened = client.diagnosticsVersion;
+				const openedAt = Date.now();
 				await client.notify.open(file, "bad\n", "fake");
 				expect(
 					await client.waitForDiagnostics(file, 5_000, { minVersion: opened }),
 				).toBe("answered");
+				// The first send leaves this long after the open was sent.
+				const pauseMs = openedAt + firstSendAtMs - Date.now();
+				if (pauseMs > 0)
+					await new Promise((resolve) => setTimeout(resolve, pauseMs));
 				for (const [index, { waitMs }] of sends.entries()) {
 					const before = client.getDiagnosticsVersionForPath(file);
 					await client.notify.open(file, `send ${index}\n`, "fake");
@@ -1690,6 +1698,10 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 					listed: entry?.diags.map((d) => d.code ?? "") ?? null,
 					pathVersion: client.getDiagnosticsVersionForPath(file) > minVersion,
 					bound: client.getDiagnosticBinding(file) !== undefined,
+					// What the silence fallback (`judgeSilence`) reads.
+					...(silence && {
+						unwithdrawn: client.hasUnwithdrawnPushFindings?.(file),
+					}),
 				};
 			} finally {
 				await client.shutdown();
@@ -1763,6 +1775,120 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 				listed: [],
 				pathVersion: true,
 				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 slice 2, F2 (real: tinymist 0.15.14, a 2.3 s compile; the
+		// lsp-answer-binding slow-answer drive read the dirty B "confirmed
+		// clean"). A clean send over a stored finding is answered slower than
+		// its wait; B goes out after the lapse. A's empty answer is A's: a send
+		// over a finding is no clean repeat, so the lapse keeps it owed.
+		it("does not bind an answer slower than the lapse to the next send", async () => {
+			expect(
+				await touch(
+					[[[2_200, "empty"]], [[1_000, "finding"]]],
+					[{ waitMs: 1_600 }],
+				),
+			).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 slice 2, F2 as tinymist 0.15.14 showed it on the wire (the
+		// slow-answer drive): it publishes for a didOpen more than once, the last
+		// about 380 ms later. That receipt was still in its quiet window when A
+		// left, so it counted as A's answer, and A's late empty answer then read
+		// as B's. A receipt answers no send made after it arrived. Here the open's
+		// second receipt lands 400 ms after the open and A leaves at 470 ms,
+		// inside that receipt's 150 ms quiet window; A's empty answer, slower
+		// than A's wait, then lands inside B's wait, before B's finding.
+		it("does not count a receipt against a send made after it arrived", async () => {
+			expect(
+				await touch(
+					[[[2_200, "empty"]], [[1_000, "finding"]]],
+					[{ waitMs: 1_600 }],
+					{
+						open: [
+							[20, "finding"],
+							[400, "finding"],
+						],
+						firstSendAtMs: 470,
+					},
+				),
+			).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 slice 2, the phantom blocker (real: tinymist, the
+		// burst-finding drive listed A's finding for the clean B). B1's finding
+		// lands while B2 is owed; B2's own answer follows inside the wait.
+		it("does not settle the wait on B1's finding while B2's answer is owed", async () => {
+			expect(await burst([[300, "finding"]], [[700, "empty"]])).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// The cost, measured: marksman publishes once for a burst, so its one
+		// finding answers B2, and it settles only at the deadline.
+		it("takes one finding for a burst at the deadline", async () => {
+			const startedAt = Date.now();
+			expect(await burst([], [[300, "finding"]])).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+			expect(Date.now() - startedAt).toBeGreaterThanOrEqual(1_400);
+		}, 15_000);
+
+		// #6230 slice 2, CR5 (real: marksman on a 20000-line document, the
+		// silence-refused drive read the dirty B "confirmed clean"). A's empty
+		// answer lands after B left and is refused; B's finding comes after
+		// the wait. A silent-on-clean primary's silence is then no clean answer.
+		it("keeps a refused empty answer from clearing the silence check", async () => {
+			expect(
+				await touch([[[300, "empty"]], [[2_500, "finding"]]], [{ waitMs: 0 }], {
+					serverId: "marksman",
+					silence: true,
+				}),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+				unwithdrawn: true,
+			});
+		}, 15_000);
+
+		// Once a later send over the stored empty answer lapses what was owed,
+		// nothing older can still answer: a clean repeat's silence reads clean
+		// again, as before the refusal.
+		it("lets the refusal go once the backlog lapses over the empty answer", async () => {
+			expect(
+				await touch(
+					[[[300, "empty"]], [], []],
+					[{ waitMs: 0 }, { waitMs: 1_700 }],
+					{
+						serverId: "marksman",
+						silence: true,
+					},
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+				unwithdrawn: false,
 			});
 		}, 15_000);
 

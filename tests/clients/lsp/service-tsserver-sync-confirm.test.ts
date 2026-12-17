@@ -5157,7 +5157,15 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			expect(last?.confirmation).toBe("partial");
 			// The row carries the backlog, so a monitor tells a path that drains
 			// on the next touch from one whose backlog stays (#6060 review F3).
-			expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
+			// #6230 slice 2: a finding no send binding attributes settles a wait
+			// only at its deadline (touch 2's own answer is still owed), so the
+			// grace cuts the auxiliary's wait; before, the wait took it and the row
+			// relabelled it "unbound". The aggregate path has no grace: its wait
+			// lapses and the row still reads the publication as unbound.
+			expect(lastAuxRow).toMatchObject({
+				outcome: clientScope === "all" ? "unbound" : "cut_off",
+				owedSends: 1,
+			});
 		},
 	);
 
@@ -5384,7 +5392,8 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 			},
 		);
 		expect(auxMessages).toEqual([]);
-		expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
+		// #6230 slice 2: cut, not "unbound", as in the late-publication cell.
+		expect(lastAuxRow).toMatchObject({ outcome: "cut_off", owedSends: 1 });
 	});
 
 	// #6060 review F2: a primary that owes a send keeps its findings,
@@ -5473,9 +5482,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 3) publish([]);
 			},
 		);
-		// #6230: touch 2's finding stands and is read, then dropped as unbound;
-		// touch 3's unattributed empty answer does not settle its wait.
-		expect(auxOutcomes(auxRows).slice(1)).toEqual(["unbound", "cut_off"]);
+		// #6230: touch 2's finding stands but is dropped from its result, and
+		// touch 3's unattributed empty answer does not settle its wait. Slice 2:
+		// neither does touch 2's unattributed finding before its deadline.
+		expect(auxOutcomes(auxRows).slice(1)).toEqual(["cut_off", "cut_off"]);
 		for (const result of results.slice(1)) {
 			expect(result?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 			expect(result?.confirmation).toBe("partial");

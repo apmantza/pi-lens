@@ -468,13 +468,14 @@ export function retirePullSource(
 export function bumpDiagnosticsVersion(
 	state: LSPClientState,
 	normalizedPath: string,
+	sentWhenReceived?: number,
 ): void {
 	state.evidence.diagnosticsVersion += 1;
 	state.evidence.diagnosticsVersionsByPath?.set(
 		normalizedPath,
 		state.evidence.diagnosticsVersion,
 	);
-	countPublication(state, normalizedPath);
+	countPublication(state, normalizedPath, sentWhenReceived);
 }
 
 /** #3482: count one publication for the path: stored, or superseded before it
@@ -483,10 +484,18 @@ export function bumpDiagnosticsVersion(
  * nothing is outstanding is absorbed instead of shortening every later
  * backlog; the republish after `semgrep/rulesRefreshed` is rebaselined instead
  * ({@link rebaselineForRulesRefresh}). Nothing is counted for a path that
- * expects none. */
+ * expects none.
+ *
+ * #6230: a receipt counted after its quiet window is capped at the sends that
+ * had left when it ARRIVED (`sentWhenReceived`): it cannot answer a send made
+ * after it. Measured, tinymist 0.15.14: it publishes three times for a didOpen,
+ * the third about 380 ms later, and that receipt, still in its quiet window
+ * when the next change left, was counted as that change's answer; the change's
+ * own late answer then read as the send after it. */
 export function countPublication(
 	state: LSPClientState,
 	normalizedPath: string,
+	sentWhenReceived?: number,
 ): void {
 	const counts = state.evidence.publicationStoreCountsByPath;
 	if (!counts) return;
@@ -494,7 +503,10 @@ export function countPublication(
 	if (sent === 0) return;
 	counts.set(
 		normalizedPath,
-		Math.min((counts.get(normalizedPath) ?? 0) + 1, sent),
+		Math.min(
+			(counts.get(normalizedPath) ?? 0) + 1,
+			Math.min(sent, sentWhenReceived ?? sent),
+		),
 	);
 }
 
@@ -611,10 +623,9 @@ function owedSendsForPath(
  * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
  * reports would keep the hashes for good; as a fallback, a send after a quiet
  * gap longer than the server's lapse presumes what is owed lost: for a server
- * that answers in send order, its whole wait budget (#6230: it may publish
- * once for a burst, or skip a send whose answer did not change, so a count
- * alone never returns to zero); for an out-of-order one, the late-auxiliary
- * re-arm TTL.
+ * that answers in send order, its whole wait budget, and only the sends it may
+ * never answer on their own ({@link sendsLapsedInOrder}); for an out-of-order
+ * one, the late-auxiliary re-arm TTL, and every owed send.
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
@@ -643,13 +654,48 @@ export function noteAnswerableSend(
 		Math.max(0, sent - published - 1),
 	);
 	const owedBefore = owedSendsForPath(state, normalizedPath, 1);
+	const lapse = answerRulesOf(state).owedLapsesAfterMs;
 	const quietGap =
-		now - answerable.lastSentAt >
-		(answerRulesOf(state).owedLapsesAfterMs ?? readLateAuxRearmTtlMs());
-	if (owedBefore > 0 && quietGap) answerable.presumedLost += owedBefore;
-	if (owedBefore === 0 || quietGap) answerable.hashes.clear();
+		now - answerable.lastSentAt > (lapse ?? readLateAuxRearmTtlMs());
+	if (owedBefore > 0 && quietGap)
+		answerable.presumedLost +=
+			lapse === undefined
+				? owedBefore
+				: sendsLapsedInOrder(state, normalizedPath, owedBefore);
+	if (owedSendsForPath(state, normalizedPath, 1) === 0) {
+		answerable.hashes.clear();
+		// Nothing older can still answer, so the stored answer is the last
+		// word on every earlier send: a refusal decided against sends now
+		// presumed lost no longer holds (CR5's refusal would otherwise outlive
+		// the backlog that justified it).
+		if (lapse !== undefined) answerable.unattributed = false;
+	}
 	answerable.hashes.add(hash);
 	answerable.lastSentAt = now;
+}
+
+/**
+ * #6230: of `owed` sends a quiet gap finds still owed by a server that answers
+ * in send order, the ones it may never answer on their own. Measured
+ * (CI run 49940379817, and raw sessions on this host, 2026-12-17): such a
+ * server publishes once for a burst of sends (yaml-language-server 2.0.0,
+ * marksman, typescript-language-server 5.3.0), so a burst's older sends get no
+ * publication of their own; and it skips a change whose answer equals its last
+ * publish when that publish was empty (typescript-language-server, marksman,
+ * tinymist 0.15.14: a clean repeat). The latest owed send is neither while the
+ * server's last publish held a finding ({@link noteUnwithdrawnPushFinding}; a
+ * send clears the stored answer itself): its answer differs from that
+ * publish, so it is still coming, and an answer slower than the wait budget
+ * (tinymist, a 2.3 s compile) must not bind to the next send.
+ */
+function sendsLapsedInOrder(
+	state: LSPClientState,
+	normalizedPath: string,
+	owed: number,
+): number {
+	return state.evidence.unwithdrawnPushFindings?.has(normalizedPath)
+		? owed - 1
+		: owed;
 }
 
 /**
@@ -1097,6 +1143,9 @@ export function giveBackSaveRescan(
 export interface PendingReceipt {
 	timer: ReturnType<typeof setTimeout>;
 	hasEligibleFinding: () => boolean;
+	/** #6230: the path's `sent` count when the receipt arrived; it is counted
+	 *  against no later send ({@link countPublication}). */
+	sentWhenReceived: number;
 }
 
 /** One `workspace/diagnostic` answer kept so a later `unchanged` report can
@@ -1128,7 +1177,7 @@ export function dropPendingReceipt(
 	if (!pending) return;
 	clearTimeout(pending.timer);
 	state.evidence.pendingDiagnostics.delete(normalizedPath);
-	countPublication(state, normalizedPath);
+	countPublication(state, normalizedPath, pending.sentWhenReceived);
 }
 
 /** Start the path's quiet window with this receipt. */
@@ -1177,6 +1226,30 @@ export function noteUnwithdrawnPushFinding(
 	(state.evidence.unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/**
+ * #5775: may a finding the server sent for the path still stand, so its
+ * silence is no clean answer? Yes while the server has not withdrawn one with
+ * a stored empty push, and (#6230 CR5) while the stored empty push is one the
+ * reading refused as the answer to a send older than one still owed: it
+ * withdrew nothing for the latest send, whose own answer may still come.
+ * A versioned empty push for an older version is not refused here: it is what
+ * a clean repeat leaves stored (lua-language-server skips it), and a server
+ * that versions its answers drops one a later change supersedes (measured,
+ * lua-language-server 3.18: the clean v2 is never published once v3 follows).
+ */
+export function hasUnwithdrawnPushFinding(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (state.evidence.unwithdrawnPushFindings?.has(normalizedPath)) return true;
+	const reading = readStoredAnswer(state, normalizedPath);
+	return (
+		reading.kind === "unconfirmed" &&
+		reading.rule === "PUBLISH_VERSION" &&
+		reading.reason === "unattributed"
+	);
+}
+
 /** #4786: a non-empty auxiliary receipt that goes on to the store stands for
  *  its phase ({@link DiagnosticEvidence.nonEmptyAnswerPhases}). */
 export function stampNonEmptyAnswerPhase(
@@ -1212,6 +1285,7 @@ export function storePushAnswer(
 	normalizedPath: string,
 	diagnostics: LSPDiagnostic[],
 	docVersion: number | undefined,
+	sentWhenReceived?: number,
 ): void {
 	const evidence = state.evidence;
 	evidence.pushDiagnostics.set(normalizedPath, diagnostics);
@@ -1232,7 +1306,7 @@ export function storePushAnswer(
 			contentHash: sent && sent.version === docVersion ? sent.hash : undefined,
 		});
 	}
-	bumpDiagnosticsVersion(state, normalizedPath);
+	bumpDiagnosticsVersion(state, normalizedPath, sentWhenReceived);
 	noteStoredPublication(state, normalizedPath, docVersion === undefined);
 }
 

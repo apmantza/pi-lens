@@ -159,6 +159,8 @@ function seed(options: { openQ: boolean }): Seeded {
 		evidence.pendingDiagnostics.set(p, {
 			timer: setTimeout(() => fired(p), 10_000),
 			hasEligibleFinding: () => false,
+			// Arrived after the version-2 send (sent = 3).
+			sentWhenReceived: 3,
 		});
 		evidence.diagnosticDocVersions.set(p, 2);
 		evidence.diagnosticBindings.set(p, { version: 2, contentHash: "h" });

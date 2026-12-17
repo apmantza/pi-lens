@@ -142,6 +142,7 @@ import {
 	expectSaveRescan,
 	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
+	hasUnwithdrawnPushFinding,
 	giveBackSaveRescan,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
@@ -2919,6 +2920,12 @@ export function setupIncomingHandlers(
 			const receivedUnder = state.serverStatus?.revision;
 			const filePath = uriToPath(params.uri);
 			const normalizedPath = normalizeMapKey(filePath);
+			// #6230: counted after its quiet window, it still answers no send
+			// made after it arrived.
+			const sentWhenReceived = publicationCountsForPath(
+				state,
+				normalizedPath,
+			).sent;
 			const docVersion = params.version;
 			releaseHeldSave(state, normalizedPath, docVersion);
 			// #3548 review r2: a `publishesOnClose` server's own close-triggered
@@ -3248,7 +3255,7 @@ export function setupIncomingHandlers(
 			const timer = setTimeout(() => {
 				takePendingReceipt(state, normalizedPath);
 				if (isSupersededPush()) {
-					countPublication(state, normalizedPath);
+					countPublication(state, normalizedPath, sentWhenReceived);
 					// #4782: a wait that deferred to this receipt decides again.
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
@@ -3267,12 +3274,18 @@ export function setupIncomingHandlers(
 				// #6073: an empty set the server has since taken back (loading was
 				// announced inside this window) replaces nothing, a finding least.
 				if (newDiags.length === 0 && !emptyAnswerStands(state, receivedUnder)) {
-					countPublication(state, normalizedPath);
+					countPublication(state, normalizedPath, sentWhenReceived);
 					noteReadinessGate(state);
 					state.diagnosticEmitter.emit(PENDING_RECEIPT_DROPPED, normalizedPath);
 					return;
 				}
-				storePushAnswer(state, normalizedPath, newDiags, docVersion);
+				storePushAnswer(
+					state,
+					normalizedPath,
+					newDiags,
+					docVersion,
+					sentWhenReceived,
+				);
 				state.diagnosticEmitter.emit("diagnostics", normalizedPath);
 				// The real debounce wait, timed from THIS publish's own receipt.
 				logSequence(true, "quiet-window", Date.now() - publishReceivedAt);
@@ -3281,6 +3294,7 @@ export function setupIncomingHandlers(
 			armPendingReceipt(state, normalizedPath, {
 				timer,
 				hasEligibleFinding: () => newDiags.length > 0 && !isSupersededPush(),
+				sentWhenReceived,
 			});
 		},
 	);
@@ -5081,14 +5095,30 @@ export async function clientWaitForDiagnostics(
 	// stored answers this wait. #1531: a publication for another path can
 	// advance the global counter, but cannot satisfy this wait's baseline
 	// (`minVersion`). #203: a finding stamped with a version older than the
-	// last send is not this edit's answer. PUBLISH_VERSION: an empty answer
-	// with no version stands only when the send backlog attributes it to the
-	// latest send, so an earlier send's late answer cannot settle the wait.
+	// last send is not this edit's answer. PUBLISH_VERSION: an answer with no
+	// version settles the wait only when the send backlog attributes it to the
+	// latest send, so an earlier send's late answer cannot settle it: an
+	// empty one is refused outright, and a finding (I1: it is still listed)
+	// settles only at the deadline (`unattributedFindingStands`).
 	const versionsMatch = (): boolean => {
 		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
 		return (
 			reading.kind === "clean" ||
-			(reading.kind === "finding" && reading.pushBinding !== "older-version")
+			(reading.kind === "finding" && reading.pushBinding === "current")
+		);
+	};
+	// #6230: a version-less finding stored while an older send was owed is
+	// that send's answer from a server that answers each send (tinymist,
+	// docker-langserver: the next publication answers this one), or this
+	// send's from one that publishes once for a burst (marksman). The wait
+	// takes a publication the backlog attributes when one comes; at the
+	// deadline the finding stands as the answer.
+	const unattributedFindingStands = (): boolean => {
+		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
+		return (
+			reading.kind === "finding" &&
+			reading.pushBinding === "unattributed" &&
+			!laterReceiptPending()
 		);
 	};
 
@@ -5415,7 +5445,7 @@ export async function clientWaitForDiagnostics(
 		state.diagnosticEmitter.on(PULL_REGISTERED, onPullRegistered);
 
 		const timeout = setTimeout(() => {
-			const answered = answerCanSettle();
+			const answered = answerCanSettle() || unattributedFindingStands();
 			const unanswered = answered
 				? undefined
 				: readStoredAnswer(state, normalizedPath);
@@ -8492,11 +8522,7 @@ export async function createLSPClient(options: {
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {
-			return (
-				state.evidence.unwithdrawnPushFindings?.has(
-					normalizeMapKey(filePath),
-				) ?? false
-			);
+			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
 		},
 
 		getAllDiagnostics() {
