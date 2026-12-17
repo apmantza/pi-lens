@@ -4333,150 +4333,41 @@ export class LSPService {
 							entry.info,
 							filePath,
 						);
-						// #1459: one outstanding resync per auxiliary. Primaries are
-						// untouched — they serve one file per touch and are not the fan-out
-						// target a `clientScope: "all"` sweep floods.
-						const gated = isAuxiliary(entry.info) && clientKey !== undefined;
-						let slot: { release: () => void } | undefined;
-						if (gated && clientKey) {
-							// #1714: before taking the slot, make the server prove it
-							// processed the notifies already sent. A sweep is sequential, so
-							// the slot gate below is almost always free and cannot see a
-							// backlog building. This never refuses the write — a scanner that
-							// will not answer is latched past and left to #743's stall
-							// machinery, which can demote and respawn it.
-							const barrierStartedAt = Date.now();
-							await this.notifyPacer.paceAuxNotify(
-								clientKey,
+						// #6235: the pacer runs the barrier, the slot, the backlog count,
+						// the late-landing retract and the timeout streak in its order.
+						const write = await this.notifyPacer.write(
+							{
+								key: clientKey,
 								entry,
 								filePath,
 								queueWaitMs,
-								{
-									source,
-									clientScope,
-								},
-							);
-							// The barrier spends from the SAME budget the caller granted, so
-							// the slot wait gets only what is left. Otherwise a paced touch
-							// could cost two full budgets.
-							const slotWaitMs = Math.max(
-								0,
-								queueWaitMs - (Date.now() - barrierStartedAt),
-							);
-							const claim = await this.notifyPacer.claimAuxNotifySlot(
-								clientKey,
-								entry,
-								filePath,
-								slotWaitMs,
-							);
-							if ("outstandingMs" in claim) {
-								// Queued behind a write the scanner has not accepted inside our
-								// budget. Pushing anyway is what floods it, so this touch reports
-								// the scanner as uncovered instead. The wedge timer armed with the
-								// blocking write is what demotes a dead input path.
-								notifyDeferredServerIds.push(entry.info.id);
-								logLatency({
-									type: "phase",
-									phase: "lsp_notify_resync_deferred",
-									filePath: normalizedPath,
-									// The age of ANOTHER writer's outstanding write, not time this
-									// caller spent (#5379).
-									ageMs: claim.outstandingMs,
-									metadata: {
-										serverId: entry.info.id,
-										source,
-										clientScope,
-										reason: "outstanding_write",
-										outstandingMs: claim.outstandingMs,
-										queueWaitMs,
-									},
-								});
-								return;
-							}
-							slot = claim;
+								budgetMs: budget,
+								context: { source, clientScope },
+							},
+							() =>
+								entry.client.notify
+									.open(
+										filePath,
+										content,
+										languageId,
+										undefined,
+										silent,
+										options.saved === true,
+										options.readStamp,
+										// #2066: the #1095 fingerprint `touchFile` already computed for
+										// these exact bytes (`contentHash` above). Without it the send
+										// walks the document again for the same sha256.
+										contentHash,
+									)
+									.then((sent) => sent !== false),
+						);
+						if (write.outcome === "deferred") {
+							// #1459: the auxiliary's resync slot stayed taken, so this
+							// touch reports the scanner as uncovered.
+							notifyDeferredServerIds.push(entry.info.id);
+							return;
 						}
-						let wrote: boolean | undefined;
-						let rejected = false;
-						try {
-							const writeStartedAt = Date.now();
-							// Constructed inside the try so a client double without `notify`
-							// (or any synchronous throw) still reads as a rejected write rather
-							// than rejecting the whole per-file `Promise.all`.
-							const writePromise = entry.client.notify
-								.open(
-									filePath,
-									content,
-									languageId,
-									undefined,
-									silent,
-									options.saved === true,
-									options.readStamp,
-									// #2066: the #1095 fingerprint `touchFile` already computed for
-									// these exact bytes (`contentHash` above). Without it the send
-									// walks the document again for the same sha256.
-									contentHash,
-								)
-								.then((sent) => sent !== false);
-							// #1714: the document is now in this auxiliary's input queue,
-							// whether or not the write settles inside our budget. Counted here
-							// so the next file sees the real backlog.
-							if (gated && clientKey) {
-								this.notifyPacer.noteAuxNotifyIssued(clientKey, entry.client);
-							}
-							if (slot && clientKey) {
-								const client = entry.client;
-								const release = slot.release;
-								// Release the slot on the write's OWN settle, whatever the caller
-								// below decided to wait for. The handle is identity-checked, so a
-								// demotion (which clears the map) or a later claim cannot be
-								// released by this one.
-								void writePromise.then(() => {
-									release();
-									// The write landed, just not inside the caller's budget —
-									// retract the timeout it was charged for. A write that landed
-									// IN budget took the success path below, which clears the
-									// streak outright, so only the late case retracts. A landing
-									// past the WEDGE window keeps its strike: at that point the
-									// stall was long enough that #743's demotion is the honest
-									// verdict, not a latency artifact. #2358: the wedge window
-									// is the adaptive one the timer itself arms with, so a
-									// write a BUSY server would have been left alone for also
-									// retracts its strike instead of accruing a ladder charge.
-									const outstandingMs = Date.now() - writeStartedAt;
-									if (
-										outstandingMs > budget &&
-										outstandingMs <=
-											this.notifyPacer.auxNotifyWedgeBudgetMs(clientKey)
-									) {
-										this.notifyPacer.retractNotifyWriteBackpressure(
-											clientKey,
-											entry.info.id,
-											filePath,
-											outstandingMs,
-											client,
-										);
-									}
-								}, release);
-							}
-							wrote = await withDeadline(writePromise, {
-								ms: budget,
-								onTimeout: "undefined",
-								onReject: "propagate",
-							});
-						} catch {
-							// The write itself rejected (not backpressure): the content did
-							// not land, so this server is inconclusive for the touch, but a
-							// rejection is not a stdin-backpressure signal and must not count
-							// toward the backpressure demotion streak.
-							rejected = true;
-							// A synchronous throw (a client double without `notify`) never
-							// reached the settle handlers that release the slot — release it
-							// here so one bad client cannot wedge the queue. Idempotent.
-							slot?.release();
-						}
-						if (wrote === true) {
-							// A clean write clears any accrued backpressure streak (#743).
-							if (clientKey) this.notifyPacer.forgetStreak(clientKey);
+						if (write.outcome === "landed") {
 							// #1253: record the debounce entry for THIS server only, and only
 							// because its own write landed. A server whose write timed out or
 							// rejected falls through without an entry, so the next touch
@@ -4490,20 +4381,13 @@ export class LSPService {
 								entry.client.getSaveOptions?.() !== undefined
 							)
 								this.noteSavedChange(filePath, entry.client);
-						} else if (wrote === false) {
+						} else if (write.outcome === "superseded") {
 							// #3481: the server does not hold `content` (a later read, a
 							// closing/closed path, or a dead client, #3543), so no debounce
 							// entry either: a revert to `content` must be sent.
 							supersededServerIds.push(entry.info.id);
 						} else {
 							notifyWriteTimedOutServerIds.push(entry.info.id);
-							if (!rejected) {
-								this.notifyPacer.recordNotifyWriteBackpressure(
-									clientKey,
-									entry,
-									filePath,
-								);
-							}
 						}
 					}),
 				);
@@ -9680,21 +9564,12 @@ export class LSPService {
 						for (const entry of clients) {
 							// #1714: this pass is the sweep's SECOND source of `didOpen`
 							// volume, and it reaches the server without passing the drain
-							// barrier. Charge it to the same backlog ledger, and leave a
-							// scanner that is already at its ceiling out of the burst.
-							let auxKey: string | undefined;
-							if (isAuxiliary(entry.info)) {
-								auxKey = await this.demonstratedReadyKeyFor(
-									entry.info,
-									filePath,
-								);
-								if (
-									auxKey &&
-									this.notifyPacer.auxNotifyBacklogAtCeiling(auxKey, entry)
-								) {
-									continue;
-								}
-							}
+							// barrier. `preOpen` below charges it to the same backlog
+							// ledger and leaves a scanner already at its ceiling out of
+							// the burst; an auxiliary's key is what it charges.
+							const auxKey = isAuxiliary(entry.info)
+								? await this.demonstratedReadyKeyFor(entry.info, filePath)
+								: undefined;
 							// #6162: a document this client already holds with exactly
 							// these bytes needs no burst — re-sending them clears the
 							// client's cached answer, and a server that does not
@@ -9726,27 +9601,26 @@ export class LSPService {
 							) {
 								continue;
 							}
-							try {
-								const sent = await entry.client.notify.open(
-									filePath,
-									content,
-									languageId,
-								);
-								// #3585: a refused write (`false`) never reached the server's
-								// input queue, so it is not part of the backlog.
-								if (auxKey && sent !== false) {
-									this.notifyPacer.noteAuxNotifyIssued(auxKey, entry.client);
+							// #1783: deliberately NOT recorded for the drift backstop.
+							// This pass can skip a scanner at its backlog ceiling, so its
+							// coverage is partial by design, and `processFile` runs
+							// `touchFile` over every file in the group immediately after
+							// — that call records with a full-coverage check. Stamping
+							// here would only claim a coverage this loop does not have.
+							await this.notifyPacer.preOpen(auxKey, entry, async () => {
+								try {
+									return await entry.client.notify.open(
+										filePath,
+										content,
+										languageId,
+									);
+								} catch {
+									// Best-effort: a failed pre-open just means processFile's own
+									// touchFile call below pays for the open instead. Not
+									// delivered, so not charged to the backlog.
+									return false;
 								}
-								// #1783: deliberately NOT recorded for the drift backstop.
-								// This pass can skip a scanner at its backlog ceiling, so its
-								// coverage is partial by design, and `processFile` runs
-								// `touchFile` over every file in the group immediately after
-								// — that call records with a full-coverage check. Stamping
-								// here would only claim a coverage this loop does not have.
-							} catch {
-								// Best-effort: a failed pre-open just means processFile's own
-								// touchFile call below pays for the open instead.
-							}
+							});
 						}
 					})(),
 					{ ms: perFileMs, onTimeout: "undefined" },

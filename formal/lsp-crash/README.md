@@ -142,24 +142,35 @@ retirement path).
 
 ## Source anchors (master)
 
-The derived-state wires in `clients/lsp/index.ts`, at the lines current on
-master. The symbols are authoritative; the line numbers drift.
+The derived-state wires, at the lines current on master. The symbols are
+authoritative; the line numbers drift. Since #6235 the derived state lives in
+`clients/lsp/aux-notify-pacer.ts` (`AuxNotifyPacer`, one per `LSPService`);
+retirement lives in `clients/lsp/client-registry.ts`, which drops the derived
+state through the service's registry hooks.
 
-- `notifyWriteBackpressureStreak` field: 1489
-- `auxNotifyDrainLatencyEwma` field: 1505
-- `auxNotifyInflight` field: 1528
-- `makeCapacityForClient` (capacity eviction): 1844
-- `retireClient` (the one retirement helper): 1905
-- `scheduleIdleEviction` (idle eviction, #3622): 1931
-- `forgetReadiness` (the streak drop): 2103
-- `forgetReadiness` at registration (the streak's second drop): 4566
-- `recordNotifyWriteBackpressure` (the streak, generation-checked): 2133
-- `NOTIFY_BACKPRESSURE_BROKEN_AFTER` (the streak threshold): 350
-- `auxNotifyWedgeBudgetMs` (reads the EWMA): 2272
-- `demoteForNotifyStall` (stall demotion): 2290
-- `noteAuxNotifyIssued` (the inflight count): 2357
-- `noteAuxNotifyDrainLatency` (the EWMA): 2375
-- `LSPService.shutdown` (clears the EWMA and inflight maps): 10291
+`clients/lsp/aux-notify-pacer.ts`:
+
+- `NOTIFY_BACKPRESSURE_BROKEN_AFTER` (the streak threshold): 34
+- `notifyWriteBackpressureStreak` field: 166
+- `auxNotifyDrainLatencyEwma` field: 182
+- `auxNotifyInflight` field: 205
+- `forgetBacklog` (the registry hook's EWMA and inflight drop): 432
+- `forgetStreak` (the streak drop `forgetReadiness` calls): 441
+- `reset` (the shutdown's clear of the EWMA and inflight maps): 459
+- `recordNotifyWriteBackpressure` (the streak, generation-checked): 499
+- `auxNotifyWedgeBudgetMs` (reads the EWMA): 639
+- `demoteForNotifyStall` (stall demotion): 657
+- `noteAuxNotifyIssued` (the inflight count): 724
+- `noteAuxNotifyDrainLatency` (the EWMA): 742
+
+`clients/lsp/index.ts` and `clients/lsp/client-registry.ts`:
+
+- `makeCapacityForClient` (capacity eviction): client-registry.ts 712
+- `retireClient` (the one retirement helper): client-registry.ts 769
+- `scheduleIdleEviction` (idle eviction, #3622): client-registry.ts 791
+- `forgetReadiness` (the streak drop): index.ts 1932
+- `forgetReadiness` at registration (the streak's second drop): client-registry.ts 1752
+- `LSPService.shutdown` (runs the pacer's `reset`): index.ts 10590
 
 ## Results
 

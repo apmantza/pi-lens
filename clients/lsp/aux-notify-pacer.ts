@@ -1,5 +1,5 @@
 /**
- * The auxiliary notify pacer (#6235, I1a of the LSPService split).
+ * The auxiliary notify pacer (#6235, the first LSPService split).
  *
  * One instance per `LSPService` generation owns every per-server fact about
  * the notify writes the service hands a language server: the unacknowledged
@@ -24,7 +24,7 @@ import {
 	type SpawnedServer,
 } from "./client-registry.js";
 import type { LSPTouchClientScope } from "./index.js";
-import { serverTraits } from "./server-traits.js";
+import { isAuxiliary, serverTraits } from "./server-traits.js";
 
 // #743: a server whose per-server notify write (didOpen/didChange) times out
 // this many times in a row is a persistently backpressured server; it is demoted
@@ -125,6 +125,35 @@ type OutstandingAuxNotifyWrite = {
 	resolveSettled: () => void;
 };
 
+/** What one paced notify write to one server came to (#6235). */
+export type NotifyWriteOutcome =
+	| {
+			/** The resync slot stayed taken past the caller's queue budget; nothing was sent. */
+			outcome: "deferred";
+			outstandingMs: number;
+	  }
+	| {
+			/**
+			 * `landed`: the write settled `true` inside the budget. `superseded`:
+			 * it settled `false` (the server does not hold this content).
+			 * `timedOut`: it did not settle inside the budget. `rejected`: it
+			 * threw or rejected, which is not a backpressure strike.
+			 */
+			outcome: "landed" | "superseded" | "timedOut" | "rejected";
+	  };
+
+export interface NotifyWriteRequest {
+	/** "serverId:normalizedRoot"; undefined when the server's root did not resolve. */
+	key: string | undefined;
+	entry: SpawnedServer;
+	filePath: string;
+	/** What the drain barrier and the slot wait may spend together. */
+	queueWaitMs: number;
+	/** The write deadline (`notifyWriteBudgetMs()`). */
+	budgetMs: number;
+	context: { source: string; clientScope: LSPTouchClientScope };
+}
+
 export class AuxNotifyPacer {
 	/**
 	 * #743: consecutive per-server notify-write timeout count, keyed by
@@ -214,6 +243,179 @@ export class AuxNotifyPacer {
 
 	constructor(private readonly registry: ClientRegistry) {}
 
+	/**
+	 * #6235: send one document notify to one server, paced. The caller says
+	 * what to send and how long it may wait; the order below is the pacer's.
+	 *
+	 * An auxiliary with a resolved key (#1459, #1714) first waits on the drain
+	 * barrier, then for its one resync slot from what is left of
+	 * `queueWaitMs`. A slot still taken past that is a deferral: nothing is
+	 * sent and `lsp_notify_resync_deferred` names the blocking write's age. The
+	 * write is then counted toward the backlog, the slot is released on the
+	 * write's own settle, and a write that lands late but inside the wedge
+	 * window retracts the timeout it was charged for. Every server (#743):
+	 * a write that lands clears the write-timeout streak, and one that times
+	 * out (not one that rejects) adds a strike.
+	 *
+	 * `send` is called inside the guard, so a synchronous throw reads as a
+	 * rejected write rather than rejecting the caller.
+	 */
+	async write(
+		request: NotifyWriteRequest,
+		send: () => Promise<boolean>,
+	): Promise<NotifyWriteOutcome> {
+		const { key: clientKey, entry, filePath, queueWaitMs, context } = request;
+		const budget = request.budgetMs;
+		// #1459: one outstanding resync per auxiliary. Primaries are
+		// untouched — they serve one file per touch and are not the fan-out
+		// target a `clientScope: "all"` sweep floods.
+		const gated = isAuxiliary(entry.info) && clientKey !== undefined;
+		let slot: { release: () => void } | undefined;
+		if (gated && clientKey) {
+			// #1714: before taking the slot, make the server prove it
+			// processed the notifies already sent. A sweep is sequential, so
+			// the slot gate below is almost always free and cannot see a
+			// backlog building. This never refuses the write — a scanner that
+			// will not answer is latched past and left to #743's stall
+			// machinery, which can demote and respawn it.
+			const barrierStartedAt = Date.now();
+			await this.paceAuxNotify(clientKey, entry, filePath, queueWaitMs, {
+				source: context.source,
+				clientScope: context.clientScope,
+			});
+			// The barrier spends from the SAME budget the caller granted, so
+			// the slot wait gets only what is left. Otherwise a paced touch
+			// could cost two full budgets.
+			const slotWaitMs = Math.max(
+				0,
+				queueWaitMs - (Date.now() - barrierStartedAt),
+			);
+			const claim = await this.claimAuxNotifySlot(
+				clientKey,
+				entry,
+				filePath,
+				slotWaitMs,
+			);
+			if ("outstandingMs" in claim) {
+				// Queued behind a write the scanner has not accepted inside our
+				// budget. Pushing anyway is what floods it, so this touch reports
+				// the scanner as uncovered instead. The wedge timer armed with the
+				// blocking write is what demotes a dead input path.
+				logLatency({
+					type: "phase",
+					phase: "lsp_notify_resync_deferred",
+					filePath: normalizeMapKey(filePath),
+					// The age of ANOTHER writer's outstanding write, not time this
+					// caller spent (#5379).
+					ageMs: claim.outstandingMs,
+					metadata: {
+						serverId: entry.info.id,
+						source: context.source,
+						clientScope: context.clientScope,
+						reason: "outstanding_write",
+						outstandingMs: claim.outstandingMs,
+						queueWaitMs,
+					},
+				});
+				return { outcome: "deferred", outstandingMs: claim.outstandingMs };
+			}
+			slot = claim;
+		}
+		let wrote: boolean | undefined;
+		let rejected = false;
+		try {
+			const writeStartedAt = Date.now();
+			// Constructed inside the try so a client double without `notify`
+			// (or any synchronous throw) still reads as a rejected write rather
+			// than rejecting the whole per-file `Promise.all`.
+			const writePromise = send();
+			// #1714: the document is now in this auxiliary's input queue,
+			// whether or not the write settles inside our budget. Counted here
+			// so the next file sees the real backlog.
+			if (gated && clientKey) {
+				this.noteAuxNotifyIssued(clientKey, entry.client);
+			}
+			if (slot && clientKey) {
+				const client = entry.client;
+				const release = slot.release;
+				// Release the slot on the write's OWN settle, whatever the caller
+				// below decided to wait for. The handle is identity-checked, so a
+				// demotion (which clears the map) or a later claim cannot be
+				// released by this one.
+				void writePromise.then(() => {
+					release();
+					// The write landed, just not inside the caller's budget —
+					// retract the timeout it was charged for. A write that landed
+					// IN budget took the success path below, which clears the
+					// streak outright, so only the late case retracts. A landing
+					// past the WEDGE window keeps its strike: at that point the
+					// stall was long enough that #743's demotion is the honest
+					// verdict, not a latency artifact. #2358: the wedge window
+					// is the adaptive one the timer itself arms with, so a
+					// write a BUSY server would have been left alone for also
+					// retracts its strike instead of accruing a ladder charge.
+					const outstandingMs = Date.now() - writeStartedAt;
+					if (
+						outstandingMs > budget &&
+						outstandingMs <= this.auxNotifyWedgeBudgetMs(clientKey)
+					) {
+						this.retractNotifyWriteBackpressure(
+							clientKey,
+							entry.info.id,
+							filePath,
+							outstandingMs,
+							client,
+						);
+					}
+				}, release);
+			}
+			wrote = await withDeadline(writePromise, {
+				ms: budget,
+				onTimeout: "undefined",
+				onReject: "propagate",
+			});
+		} catch {
+			// The write itself rejected (not backpressure): the content did
+			// not land, so this server is inconclusive for the touch, but a
+			// rejection is not a stdin-backpressure signal and must not count
+			// toward the backpressure demotion streak.
+			rejected = true;
+			// A synchronous throw (a client double without `notify`) never
+			// reached the settle handlers that release the slot — release it
+			// here so one bad client cannot wedge the queue. Idempotent.
+			slot?.release();
+		}
+		if (wrote === true) {
+			// A clean write clears any accrued backpressure streak (#743).
+			if (clientKey) this.forgetStreak(clientKey);
+			return { outcome: "landed" };
+		}
+		if (wrote === false) return { outcome: "superseded" };
+		if (rejected) return { outcome: "rejected" };
+		this.recordNotifyWriteBackpressure(clientKey, entry, filePath);
+		return { outcome: "timedOut" };
+	}
+
+	/**
+	 * #6235: the workspace sweep's pre-open, which writes `didOpen` outside
+	 * `write` and so meets neither the slot nor the drain barrier (#1714).
+	 * An auxiliary already at its backlog ceiling is left out of the burst
+	 * (`send` is not called); otherwise a write `send` reports as delivered
+	 * (anything but `false`) is charged to the backlog. Pass `key` only for
+	 * an auxiliary whose root resolved; any other server is sent uncounted.
+	 */
+	async preOpen(
+		key: string | undefined,
+		entry: SpawnedServer,
+		send: () => Promise<boolean | void>,
+	): Promise<void> {
+		if (key && this.auxNotifyBacklogAtCeiling(key, entry)) return;
+		const sent = await send();
+		// #3585: a refused write (`false`) never reached the server's input
+		// queue, so it is not part of the backlog.
+		if (key && sent !== false) this.noteAuxNotifyIssued(key, entry.client);
+	}
+
 	/** The client registry's hook: a retired generation's outstanding write. */
 	releaseWrite(key: string): void {
 		this.releaseOutstandingAuxNotifyWrite(key);
@@ -294,7 +496,7 @@ export class AuxNotifyPacer {
 	 * "serverId:normalizedRoot" (the broken-map identity); undefined when the
 	 * server's root could not be resolved, in which case there is nothing to key.
 	 */
-	recordNotifyWriteBackpressure(
+	private recordNotifyWriteBackpressure(
 		key: string | undefined,
 		entry: SpawnedServer,
 		filePath: string,
@@ -434,7 +636,7 @@ export class AuxNotifyPacer {
 	 * comes from DRAINED notify barriers (see {@link noteAuxNotifyDrainLatency});
 	 * with no history the fixed floor (the pre-#2358 window) stands.
 	 */
-	auxNotifyWedgeBudgetMs(key: string): number {
+	private auxNotifyWedgeBudgetMs(key: string): number {
 		let budgetMs = notifyWedgedMs();
 		const ewma = this.auxNotifyDrainLatencyEwma.get(key);
 		if (ewma !== undefined && ewma > 0) {
@@ -487,7 +689,7 @@ export class AuxNotifyPacer {
 	 * Without this, three slow-but-healthy scans in a row opened the breaker and
 	 * blacked out the security lane for 15 s.
 	 */
-	retractNotifyWriteBackpressure(
+	private retractNotifyWriteBackpressure(
 		key: string,
 		serverId: string,
 		filePath: string,
@@ -519,7 +721,7 @@ export class AuxNotifyPacer {
 	 * yet is part of it. A client-identity change resets the count, because a
 	 * respawned server carries none of its predecessor's backlog.
 	 */
-	noteAuxNotifyIssued(key: string, client: LSPClientInfo): void {
+	private noteAuxNotifyIssued(key: string, client: LSPClientInfo): void {
 		const record = this.auxNotifyInflight.get(key);
 		if (record && record.client === client) {
 			record.unacked += 1;
@@ -640,7 +842,10 @@ export class AuxNotifyPacer {
 	 * scanner is simply left out of the warm-up burst rather than handed a second
 	 * copy of every file in the chunk.
 	 */
-	auxNotifyBacklogAtCeiling(key: string, entry: SpawnedServer): boolean {
+	private auxNotifyBacklogAtCeiling(
+		key: string,
+		entry: SpawnedServer,
+	): boolean {
 		const record = this.auxNotifyInflight.get(key);
 		if (!record || record.client !== entry.client) return false;
 		// Latched open: this scanner is a stall, not a pacing problem, and the
@@ -708,7 +913,7 @@ export class AuxNotifyPacer {
 	 * `pingLiveness?.() ?? true` (clients/lsp/client.ts:281). Every real client
 	 * provides it.
 	 */
-	async paceAuxNotify(
+	private async paceAuxNotify(
 		key: string,
 		entry: SpawnedServer,
 		filePath: string,
@@ -942,7 +1147,7 @@ export class AuxNotifyPacer {
 	 * Returns a handle with `release()` (call on the write's settle, idempotent), or
 	 * a verdict naming how long the blocking write has been outstanding.
 	 */
-	async claimAuxNotifySlot(
+	private async claimAuxNotifySlot(
 		clientKey: string,
 		entry: SpawnedServer,
 		filePath: string,
