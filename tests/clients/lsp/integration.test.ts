@@ -2275,6 +2275,93 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				expect(await rename(link2, other)).toEqual({ applied: true });
 				expect(fs.readlinkSync(other)).toBe("cr1-target.ts");
 				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// #6285 r2 N1: a destination that is itself a link to the target is
+				// its own entry; the compare must not follow its final component.
+				const link3 = path.join(tmpDir, "n1-link.ts");
+				const link4 = path.join(tmpDir, "n1-other-link.ts");
+				fs.symlinkSync("cr1-target.ts", link3);
+				fs.symlinkSync("cr1-target.ts", link4);
+				expect(await rename(link3, link4)).toEqual({ applied: true });
+				expect(fs.readlinkSync(link4)).toBe("cr1-target.ts");
+				expect(fs.existsSync(link3)).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses a symlink renamed onto any entry its chain passes through, or onto a target recreated earlier in the edit (#6285 r2 N1 case I, J)",
+			async () => {
+				// Recurrence: master moved L onto M of its own chain L -> M -> T
+				// (a self-link at M), and onto a target the same edit recreated
+				// (T -> T, the bytes gone).
+				const overwrite = { overwrite: true };
+				const target = fileIn("ci-target.ts", "TARGET");
+				const middle = path.join(tmpDir, "ci-middle.ts");
+				const link = path.join(tmpDir, "ci-link.ts");
+				fs.symlinkSync("ci-target.ts", middle);
+				fs.symlinkSync("ci-middle.ts", link);
+				for (const onto of [middle, target]) {
+					const answer = await serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(link),
+								newUri: uriOf(onto),
+								options: overwrite,
+							},
+						],
+					});
+					expect(answer.failureReason).toContain(
+						"is a link to its destination",
+					);
+				}
+				expect(fs.readlinkSync(middle)).toBe("ci-target.ts");
+				expect(fs.readlinkSync(link)).toBe("ci-middle.ts");
+
+				// A link spelled through a directory link reaches the same entry.
+				const real = path.join(tmpDir, "ci-real");
+				fs.mkdirSync(real);
+				const inReal = path.join(real, "t.ts");
+				fs.writeFileSync(inReal, "TARGET");
+				fs.symlinkSync("ci-real", path.join(tmpDir, "ci-dirlink"));
+				const through = path.join(tmpDir, "ci-through.ts");
+				fs.symlinkSync(path.join("ci-dirlink", "t.ts"), through);
+				const throughAnswer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(through),
+							newUri: uriOf(inReal),
+							options: overwrite,
+						},
+					],
+				});
+				expect(throughAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(inReal, "utf-8")).toBe("TARGET");
+
+				const jTarget = fileIn("j-target.ts", "TARGET");
+				const jLink = path.join(tmpDir, "j-link.ts");
+				fs.symlinkSync("j-target.ts", jLink);
+				const answer = await serverSends({
+					documentChanges: [
+						{ kind: "delete", uri: uriOf(jTarget) },
+						{ kind: "create", uri: uriOf(jTarget) },
+						{
+							kind: "rename",
+							oldUri: uriOf(jLink),
+							newUri: uriOf(jTarget),
+							options: overwrite,
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failedChange).toBe(2);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(fs.readFileSync(jTarget, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(jLink)).toBe("j-target.ts");
 			},
 		);
 

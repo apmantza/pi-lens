@@ -1467,10 +1467,24 @@ async function directoryEntries(
 	return names.includes(oldName) && names.includes(newName) ? "two" : "alias";
 }
 
+/** Linux's MAXSYMLINKS: a longer chain fails to resolve anyway. */
+const MAX_LINK_HOPS = 40;
+
+/** A directory entry's path: its parent resolved, its own name not followed. */
+async function entryPath(filePath: string): Promise<string> {
+	return path.join(
+		await realpathOrResolveAsync(path.dirname(filePath)),
+		path.basename(filePath),
+	);
+}
+
 /**
- * #6276 r2 V2: true when `source` is a symlink that resolves to the path
- * `destination` names. An overwriting rename would clear the destination and
- * leave the link pointing at its own name; GNU mv refuses the pair too.
+ * #6276 r2 V2: true when `source` is a symlink whose resolution chain passes
+ * through the entry `destination` names. An overwriting rename would clear
+ * that entry and leave the link pointing at its own name; GNU mv refuses the
+ * pair too. Entries are compared as paths without following their final
+ * component, so a hard link of the target or another link to it is a
+ * separate entry and applies (#6285 CR-1, r2 N1).
  */
 async function isLinkToDestination(
 	source: string,
@@ -1478,13 +1492,17 @@ async function isLinkToDestination(
 ): Promise<boolean> {
 	const link = await bigintLstatOrMissing(source);
 	if (!link?.isSymbolicLink()) return false;
-	// The destination's own path, not its inode: a link onto a hard link of
-	// its target clears only that other name, and the target stays (#6285 CR-1).
-	const [target, parent] = await Promise.all([
-		realpathOrResolveAsync(source),
-		realpathOrResolveAsync(path.dirname(destination)),
-	]);
-	return pathsEqual(target, path.join(parent, path.basename(destination)));
+	const destinationEntry = await entryPath(destination);
+	let current = source;
+	for (let hop = 0; hop < MAX_LINK_HOPS; hop++) {
+		const next = await entryPath(
+			path.resolve(path.dirname(current), await fs.readlink(current)),
+		);
+		if (next === destinationEntry) return true;
+		if (!(await bigintLstatOrMissing(next))?.isSymbolicLink()) return false;
+		current = next;
+	}
+	return false;
 }
 
 /**
