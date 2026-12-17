@@ -191,6 +191,17 @@ describe("scheduled workflows have a failure follow-up (#6293)", () => {
 		expect(new Set(listed).size).toBe(listed.length);
 	});
 
+	// Recurrence: the tracker title carries the workflow's `name:`, and
+	// `workflow_run.workflows` matches by name. Two workflow files with one name
+	// share one tracker, so one's green run closes the other's open issue.
+	it("no two workflow files share a name", () => {
+		const names = workflowFiles.map((file) => parse(file).name);
+		const dupes = names.filter(
+			(name, at) => typeof name === "string" && names.indexOf(name) !== at,
+		);
+		expect(dupes).toEqual([]);
+	});
+
 	// Recurrence: an exemption outliving its workflow (removed, or no longer
 	// scheduled) keeps excusing a name a future workflow could reuse.
 	it("every exemption names a workflow that is still scheduled", () => {
