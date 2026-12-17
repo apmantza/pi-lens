@@ -1922,6 +1922,16 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		};
 	};
 
+	/** A CI log of this slice's sequence, read as the driver reads it. */
+	const ciRows = (name: string) => {
+		const rows = wire(name);
+		return serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			...withCleanSequence(),
+		});
+	};
+
 	it("reads lua's first answer as provisional: [2,0] then [2,0],[4,0] two ms later", () => {
 		expect(row("lua", "FIRST_PUBLISH")).toMatchObject({
 			cell: "no",
@@ -1979,11 +1989,16 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		});
 	});
 
-	it("reads lua's v7 answer carrying the seed's finding as stale, and a server that stamps none by its own window", () => {
-		expect(row("lua", "STALE_AFTER_BURST")).toMatchObject({
-			cell: "no",
-			raw: { stamped: true, stale: 1, clean: 0 },
-		});
+	it("reads lua's stale-shaped v7 answer as inconclusive: the clean change sent alone got it too, and a server that stamps none by its own window", () => {
+		// Recurrence: review r1 F2. lua answers the clean text with the seed's
+		// [4,0] stamped with the clean version, then [] version-less, whether
+		// the clean change is sent alone (v2) or in the burst (v7): the burst
+		// is not the cause, so the cell cannot read contradicts.
+		for (const rows of [servers.lua.rows, ciRows("sumneko-lua-ci-49952482867")])
+			expect(rows.STALE_AFTER_BURST).toMatchObject({
+				cell: "inconclusive",
+				raw: { stamped: true, stale: 1, clean: 0, cleanAlone: 1 },
+			});
 		for (const id of ["typescript", "yaml", "marksman"] as const)
 			expect(row(id, "STALE_AFTER_BURST").raw, id).toMatchObject({
 				stamped: false,
@@ -2058,16 +2073,6 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 		if (fence === undefined || fence === "pending") throw new Error("probed");
 		expect(fence.conforms.map((e) => e.server)).toEqual(["zig"]);
 	});
-
-	/** A CI log of this slice's sequence, read as the driver reads it. */
-	const ciRows = (name: string) => {
-		const rows = wire(name);
-		return serverRuleRows(rules, {
-			rows,
-			uri: opened(rows),
-			...withCleanSequence(),
-		});
-	};
 
 	it("cuts the burst's answers and each notice's stamps at the next change: FSAC stamps v8's answer as v7 (run 49952482867)", () => {
 		// Recurrence: review r1 F1. The burst window is clean ([] stamped v7);

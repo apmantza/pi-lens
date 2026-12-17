@@ -788,7 +788,9 @@ function fenceHolds(rows, w, uri, isStale) {
  * start it carries is a seed start: part or all of the older content's
  * findings, read as the newer version's. `no`: a stale answer. `yes`:
  * answered, and none is stale. `inconclusive`: no burst (no clean text), no
- * answer, or no seed start to tell the texts apart by.
+ * answer, no seed start to tell the texts apart by, or a stale answer the
+ * clean change sent alone also got stamped with its version (`cleanAlone`,
+ * the control: lua answers the clean text that way at v2 too).
  *
  * A server that stamps no version cannot stamp the older content as the
  * newer version, and its answer to the older change lands in the newer
@@ -835,6 +837,16 @@ export function classifyStaleAfterBurst(
 	const isStale = (p) =>
 		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
 	const inWindow = answers.filter(isStale).length;
+	// The control (review r1 F2): the clean change sent alone. A stale-shaped
+	// answer stamped with its own version there too (lua's [4,0] at v2 and
+	// at v7) is how the server answers that text, not the burst's doing.
+	const cleanSent = windows.find(
+		(w) => w.method !== DID_SAVE && w.version === cleanVersion,
+	);
+	const cleanAlone =
+		stamped && cleanSent
+			? stepAnswers(cleanSent, windows, publishes).filter(isStale).length
+			: 0;
 	const stale = stamped
 		? inWindow
 		: answers.length > 0 && isStale(answers.at(-1))
@@ -845,6 +857,7 @@ export function classifyStaleAfterBurst(
 		answers: answers.length,
 		stale,
 		clean: clean?.count ?? null,
+		cleanAlone,
 		fence: {
 			stale: inWindow,
 			replyOrder: replyOrder(rows, newer, uri),
@@ -855,6 +868,14 @@ export function classifyStaleAfterBurst(
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no seed start that the clean text lacks" },
+		};
+	if (stale > 0 && cleanAlone > 0)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "the clean change sent alone got the same stale-shaped answer",
+			},
 		};
 	if (stale > 0) return { cell: "no", raw };
 	return { cell: answers.length > 0 ? "yes" : "inconclusive", raw };
