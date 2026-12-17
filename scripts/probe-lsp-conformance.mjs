@@ -41,6 +41,15 @@
  * didSave in the same tick; each is followed by one more wait. A didSave
  * carries the text when the server declared `includeText`.
  *
+ * #6279 slice 3 adds, after the last wait: a documentSymbol request
+ * cancelled as it goes (CANCEL_REQUEST) and, on a pull server, two pulls of
+ * the document (the pull family); then the didClose. On a server that
+ * registered a watcher or carries a watch flag, a second document gets a
+ * Created event while unopened, its open, a settle, a Changed event and one
+ * more wait (WATCHED_FILES_NOTICE). A third document is opened, changed and
+ * closed through the client's own document logic, and the client shuts the
+ * server down gracefully, so the client row judges the client's sends.
+ *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
  *       [--per-server-seconds <n>] [--previous <matrix file or dir>]
@@ -59,9 +68,11 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { CancellationToken } from "vscode-jsonrpc";
 import {
 	artifactRows,
 	carryNights,
+	clientRuleCells,
 	clientRuleRows,
 	DECLARED,
 	editCommandProbe,
@@ -136,6 +147,15 @@ const CLIENT_WAIT_MS = 30000;
 const EDIT_COMMAND_MS = 10000;
 const EDIT_SETTLE_MS = 2000;
 const SHUTDOWN_WAIT_MS = 5000;
+// #6279 slice 3: the bound on each pull and on each of the client's own
+// sends, and the settle between the watched document's open and the Changed
+// event for it (a first answer lands within 1 s on every server the
+// slice-2 nights measured).
+const PULL_MS = 3000;
+const CLIENT_STEP_MS = 5000;
+const WATCH_SETTLE_MS = 2000;
+/** #6279 slice 3: the flags whose subject is the watched-files step. */
+const WATCH_FLAGS = ["skipUnopenedCreatedWatch", "echoesOwnNotice"];
 
 /**
  * Last night's matrix from `--previous <file or directory>` (the newest
@@ -300,7 +320,8 @@ function writeMatrix(finished, progress) {
 			compared: carryNights(servers, previous.matrix),
 		},
 		servers,
-		client: { rows: clientRuleRows(clientRules) },
+		// #6279 slice 3: judged on every measured server's trace.
+		client: { rows: clientRuleRows(clientRules, servers) },
 	};
 	matrix.cells = tallyCells(servers);
 	matrix.flags = flagEvidence(servers, matrix.rules, progress.notReached);
@@ -366,6 +387,9 @@ async function visit(fx) {
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
+		...(!interrupted && entry.clientCells
+			? { clientCells: entry.clientCells }
+			: {}),
 		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
@@ -531,9 +555,113 @@ async function probeFixture(fx, entry, bound) {
 					.catch(() => {});
 			for (const pauseName of after) await bound.sleep(pause[pauseName]);
 		}
+		// #6279 slice 3, CANCEL_REQUEST: a documentSymbol request cancelled as
+		// it goes; its response, if any, is read off the wire up to shutdown.
+		if (declared?.documentSymbolProvider)
+			connection
+				.sendRequest(
+					"textDocument/documentSymbol",
+					{ textDocument: { uri } },
+					CancellationToken.Cancelled,
+				)
+				.catch(() => {});
+		// The pull family: two pulls of the document on a pull server, the
+		// second with the first report's resultId when it carried one.
+		const pulls =
+			declared?.diagnosticProvider !== undefined ||
+			ownMessage(
+				(m) =>
+					m?.method === "client/registerCapability" &&
+					m.params?.registrations?.some(
+						(r) => r?.method === "textDocument/diagnostic",
+					),
+			) !== undefined;
+		if (pulls) {
+			let first;
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/diagnostic", { textDocument: { uri } })
+					.then((report) => {
+						first = report;
+					})
+					.catch(() => {}),
+				PULL_MS,
+			);
+			const previousResultId =
+				typeof first?.resultId === "string" ? first.resultId : undefined;
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/diagnostic", {
+						textDocument: { uri },
+						...(previousResultId === undefined ? {} : { previousResultId }),
+					})
+					.catch(() => {}),
+				PULL_MS,
+			);
+			bound.checkpoint();
+		}
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
 		});
+		bound.checkpoint();
+		const dir = path.dirname(absFile);
+		const base = path.basename(absFile);
+		// #6279 slice 3, WATCHED_FILES_NOTICE: a server that registered a
+		// watcher, or that carries a flag naming the rule, gets a Created
+		// event for a new unopened document, its open, and after a settle a
+		// Changed event for its unchanged bytes.
+		const watcher =
+			ownMessage(
+				(m) =>
+					m?.method === "client/registerCapability" &&
+					m.params?.registrations?.some(
+						(r) => r?.method === "workspace/didChangeWatchedFiles",
+					),
+			) !== undefined;
+		const carried = serverFlags(
+			entry.info,
+			SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+		).some((flag) => WATCH_FLAGS.includes(flag));
+		if (watcher || carried) {
+			const watchedFile = path.join(dir, `watched-probe-${base}`);
+			const watchedUri = pathToFileURL(watchedFile).href;
+			const seedText = sequence.texts[0];
+			const event = (type) =>
+				connection.sendNotification("workspace/didChangeWatchedFiles", {
+					changes: [{ uri: watchedUri, type }],
+				});
+			fs.writeFileSync(watchedFile, seedText);
+			await event(1);
+			await connection.sendNotification("textDocument/didOpen", {
+				textDocument: {
+					uri: watchedUri,
+					languageId,
+					version: 1,
+					text: seedText,
+				},
+			});
+			await bound.sleep(WATCH_SETTLE_MS);
+			await event(2);
+			await bound.sleep(waitMs);
+			await connection.sendNotification("textDocument/didClose", {
+				textDocument: { uri: watchedUri },
+			});
+			bound.checkpoint();
+		}
+		// #6279 slice 3, the client row: one document opened, changed and
+		// closed through the client's own document logic, so the client's
+		// rules are judged on the client's sends, not the driver's.
+		const clientFile = path.join(dir, `client-probe-${base}`);
+		const clientTexts = [sequence.texts[0], sequence.texts.at(-1)];
+		for (const text of clientTexts) {
+			fs.writeFileSync(clientFile, text);
+			await settleWithin(
+				Promise.resolve(client.notify.open(clientFile, text, languageId)),
+				CLIENT_STEP_MS,
+			);
+			bound.checkpoint();
+		}
+		await settleWithin(client.closeDocument(clientFile), CLIENT_STEP_MS);
 		bound.checkpoint();
 		// #6247 slice 3, the edit family: a server that advertises an edit
 		// command the driver knows runs it through the client's real
@@ -545,6 +673,11 @@ async function probeFixture(fx, entry, bound) {
 			? await runEditCommandProbe(client, editCommand, workspace, bound)
 			: undefined;
 		if (editProbe) entry.editProbe = editProbe;
+		// #6279 slice 3, SHUTDOWN_THEN_EXIT: the client's graceful shutdown,
+		// on the wire before the rows are read.
+		entry.shutDown = true;
+		await settleWithin(client.shutdown({}), SHUTDOWN_WAIT_MS);
+		bound.checkpoint();
 
 		const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
 		const own = tapped.filter(
@@ -561,7 +694,17 @@ async function probeFixture(fx, entry, bound) {
 		const t0 = own[0]?.record?.timestamp ?? 0;
 		const rows = own.map(({ record }) => wireRow(record, { t0, workspaceUri }));
 		const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
-		entry.rows = serverRuleRows(rules, {
+		// The client spells its own document's URI (`documentUri`), so each
+		// step's document is found by its name.
+		const openedUri = (name) =>
+			rows.find(
+				(r) =>
+					r.method === "textDocument/didOpen" &&
+					r.uri?.endsWith(`/${encodeURIComponent(name)}`),
+			)?.uri;
+		const watchedUri = openedUri(`watched-probe-${base}`);
+		const clientUri = openedUri(`client-probe-${base}`);
+		const input = {
 			rows,
 			uri: relUri,
 			cleanVersion: sequence.cleanVersion,
@@ -570,13 +713,17 @@ async function probeFixture(fx, entry, bound) {
 			burst: sequence.burst,
 			saveOrderVersion: sequence.saveOrderVersion,
 			editProbe,
+			watchedUri,
+			clientUri,
 			deviationFor: (id) => deviationFor(entry.info, id),
-		});
+		};
+		entry.rows = serverRuleRows(rules, input);
+		entry.clientCells = clientRuleCells(clientRules, input);
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
 		entry.wire = `${entry.serverId}.jsonl`;
-		const kept = artifactRows(rows, relUri);
+		const kept = artifactRows(rows, relUri, [watchedUri, clientUri]);
 		if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
 		fs.writeFileSync(
 			path.join(outDir, entry.wire),
@@ -584,7 +731,7 @@ async function probeFixture(fx, entry, bound) {
 		);
 		entry.status = "measured";
 	} finally {
-		if (!bound.aborted) {
+		if (!bound.aborted && !entry.shutDown) {
 			try {
 				await client?.shutdown({ fast: true });
 			} catch {
