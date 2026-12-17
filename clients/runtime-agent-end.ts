@@ -525,9 +525,12 @@ export async function handleAgentEnd({
 	const lateFormatCompletions: Promise<void>[] = [];
 	// #3576: runAutofix marks a file fixed after its fixer awaits; a replaced
 	// session's mark would skip the next session's own autofix of that file.
+	// #6226: the mark's owner is the draining session's own scope (the one its
+	// advisory goes to); `session` is the coordinator's and stays the fence.
 	const fixedThisTurn = sessionFencedFixedThisTurn(
 		runtime.fixedThisTurn,
 		session,
+		(advisoryScope ?? session).scopeId,
 	);
 	// #3528 r2: every claimed file a replaced session's drain does not start is
 	// named once, not only the first one each loop meets.

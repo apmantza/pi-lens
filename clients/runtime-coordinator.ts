@@ -158,24 +158,32 @@ function recordViewIncomplete(
 export type DeferredMutationKind = "autofix" | "format";
 
 /**
- * Owner recorded for a fixed-this-turn mark whose caller held no session scope
- * (the MCP route and harnesses). Scope tickets start above 0, so an unscoped
- * mark is dropped only by an unscoped — process-wide — clear.
+ * Owner recorded for a fixed-this-turn mark whose caller named no owner (no
+ * production route; harness callers). Scope tickets start above 0, so an
+ * unowned mark is dropped only by {@link FixedThisTurnMarks.clearAll}.
  */
 const UNSCOPED_FIXED_MARK = 0;
 
-/**
- * A per-turn path set. `add` may name the OWNER of the mark — the session scope
- * ticket that made it — and `clear(owner)` then drops only that owner's marks,
- * so a turn end clears its own session's marks and never a concurrent
- * session's (#6226). `clear()` with no owner still drops every mark, which is
- * what a session reset means.
- */
+/** The per-turn path set the pipeline reads and marks. */
 export interface PathSetLike {
-	add(value: string, owner?: number): PathSetLike;
+	add(value: string): PathSetLike;
 	has(value: string): boolean;
 	delete(value: string): boolean;
-	clear(owner?: number): void;
+}
+
+/**
+ * The coordinator's fixed-this-turn marks (#6226). One coordinator serves
+ * concurrent secondary sessions, so a mark names the session scope ticket that
+ * owns it, and a turn end clears only its own session's marks. The clear takes
+ * its owner as a required argument, so a bare `clear()` does not compile; the
+ * process-wide form has its own name.
+ */
+export interface FixedThisTurnMarks extends PathSetLike {
+	add(value: string, owner?: number): FixedThisTurnMarks;
+	/** Drop the marks `owner` made; every other session's marks stay. */
+	clear(owner: number): void;
+	/** Drop every mark: a turn end with no session scope (the MCP route). */
+	clearAll(): void;
 }
 
 export interface DeferredMutationRecord {
@@ -422,7 +430,7 @@ export class RuntimeCoordinator {
 	>(MAX_BASELINE_FILES);
 	/**
 	 * Path → the session scope ticket that marked it fixed this turn, or
-	 * {@link UNSCOPED_FIXED_MARK} when the caller held no scope.
+	 * {@link UNSCOPED_FIXED_MARK} when the caller named no owner.
 	 *
 	 * #6226: one coordinator serves concurrent secondary sessions, so this set
 	 * is process-wide, but the CLEAR is per session. Before the owner was
@@ -1753,30 +1761,25 @@ export class RuntimeCoordinator {
 		return this._complexityBaselines;
 	}
 
-	get fixedThisTurn(): PathSetLike {
+	get fixedThisTurn(): FixedThisTurnMarks {
 		// Self-referencing local so chained add() returns the same facade
 		// instead of re-entering this getter and allocating a new one per call
 		// (sonar S7725).
-		const facade: PathSetLike = {
+		const facade: FixedThisTurnMarks = {
 			add: (filePath, owner) => {
 				this._fixedThisTurn.set(filePath, owner ?? UNSCOPED_FIXED_MARK);
 				return facade;
 			},
 			has: (filePath) => this._fixedThisTurn.has(filePath),
 			delete: (filePath) => this._fixedThisTurn.delete(filePath),
-			// #6226: a scoped clear drops only the marks that scope made; the
-			// unscoped clear (a session reset) still drops every mark.
 			clear: (owner) => {
-				if (owner === undefined) {
-					this._fixedThisTurn.clear();
-					return;
-				}
 				const owned: string[] = [];
 				for (const [filePath, markOwner] of this._fixedThisTurn) {
 					if (markOwner === owner) owned.push(filePath);
 				}
 				for (const filePath of owned) this._fixedThisTurn.delete(filePath);
 			},
+			clearAll: () => this._fixedThisTurn.clear(),
 		};
 		return facade;
 	}

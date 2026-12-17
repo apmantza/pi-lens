@@ -1347,6 +1347,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 		cacheManager.clearTurnState(cwd, currentOwner, turnStateSessionId);
 	};
+	// #6226: this turn's own session's fixed marks. One coordinator serves
+	// concurrent sessions, and a secondary's turn end used to drop the
+	// primary's marks, so its next edit of the same file re-ran the autofix.
+	// A turn end with no session scope (the MCP route) clears every mark.
+	const clearOwnFixedThisTurn = (): void => {
+		if (sessionScope) runtime.fixedThisTurn.clear(sessionScope.scopeId);
+		else runtime.fixedThisTurn.clearAll();
+	};
 
 	// #449 slice 1: piggyback the instance-registry heartbeat on this existing
 	// per-turn touchpoint rather than adding a new timer/interval. Cheap (reads
@@ -1619,7 +1627,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		// The forced turn_end drops the worklist too, so it settles it first.
 		settleWorklistWrites(Date.now());
 		clearOwnedTurnState();
-		runtime.fixedThisTurn.clear(sessionScope?.scopeId);
+		clearOwnFixedThisTurn();
 		resetFormatService();
 		return;
 	}
@@ -7313,7 +7321,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			}
 			settleHolds(true);
 			clearOwnedTurnState();
-			runtime.fixedThisTurn.clear(sessionScope?.scopeId);
+			clearOwnFixedThisTurn();
 			logTurnEndRow("duplicate");
 			resetFormatService();
 			return;
@@ -7579,10 +7587,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		}
 	}
 
-	// #6226: the marks this turn's own fixers made. A concurrent session's turn
-	// end used to drop them here, and the next edit of the same file then ran a
-	// second immediate autofix.
-	runtime.fixedThisTurn.clear(sessionScope?.scopeId);
+	clearOwnFixedThisTurn();
 	// #3613: only this turn's session's records; a concurrent session drains
 	// its own at its own turn end.
 	runtime.clearActionableWarnings(sessionId);

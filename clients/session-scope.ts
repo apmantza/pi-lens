@@ -34,7 +34,7 @@ import {
 	createGenerationSource,
 	type GenerationHandle,
 } from "./generation-guard.js";
-import type { PathSetLike } from "./runtime-coordinator.js";
+import type { FixedThisTurnMarks, PathSetLike } from "./runtime-coordinator.js";
 import { logLatency } from "./latency-logger.js";
 import { getProcessSingleton } from "./process-singletons.js";
 import { PI_LENS_EVALUATION_ORDINAL } from "./startup-timing.js";
@@ -60,17 +60,22 @@ export interface LineageHandle extends GenerationHandle {
  * Keep fixed-this-turn marks in the session that captured the work. A fixer
  * can finish after `/new`; its late mark must not suppress the successor's
  * own fixer for the same file (#3576).
+ *
+ * #6226: `owner` is the scope ticket of the session the work belongs to, and
+ * it is separate from `fence`. The fence is the coordinator's scope at
+ * capture, which is the primary's for a concurrent secondary too; the owner
+ * is the session's own scope, so its own turn end clears the mark and another
+ * session's turn end leaves it.
  */
 export function sessionFencedFixedThisTurn(
-	set: PathSetLike,
-	handle: Pick<LineageHandle, "guardedWrite" | "scopeId">,
+	set: FixedThisTurnMarks,
+	fence: Pick<GenerationHandle, "guardedWrite">,
+	owner: number,
 ): PathSetLike {
 	const fixedThisTurn: PathSetLike = {
 		...set,
-		// #6226: the mark names the scope that made it, so this scope's own turn
-		// end clears it and a concurrent session's turn end leaves it alone.
 		add: (fixedPath) => {
-			handle.guardedWrite(fixedPath, () => set.add(fixedPath, handle.scopeId));
+			fence.guardedWrite(fixedPath, () => set.add(fixedPath, owner));
 			return fixedThisTurn;
 		},
 	};
