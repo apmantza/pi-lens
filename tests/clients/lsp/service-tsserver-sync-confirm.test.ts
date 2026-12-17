@@ -298,6 +298,16 @@ async function inProcessClient(
 		root,
 		onDiagnosticsPublished,
 		initialization,
+		// #6230: the registry hands a client its row's deviations. The
+		// "opengrep-aux" stand-in answers out of send order, as opengrep does,
+		// so it carries opengrep's declared PUBLISH_VERSION deviation.
+		...(serverId === "opengrep-aux" && {
+			deviations: (
+				await vi.importActual<
+					typeof import("../../../clients/lsp/servers/auxiliary.js")
+				>("../../../clients/lsp/servers/auxiliary.js")
+			).OpengrepServer.deviations,
+		}),
 	});
 	const emitters = setMaxListeners.mock.contexts.filter(
 		(_, index) => setMaxListeners.mock.calls[index]?.[0] === 50,
@@ -5347,7 +5357,11 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				},
 			},
 		);
-		expect(auxOutcomes(auxRows).at(-1)).toBe("unbound");
+		// #6230: an empty answer no send binding attributes no longer settles
+		// the auxiliary's wait (PUBLISH_VERSION), so the grace cuts it; before,
+		// the wait took it and the row relabelled it "unbound". The file reads
+		// unconfirmed either way.
+		expect(auxOutcomes(auxRows).at(-1)).toBe("cut_off");
 		expect(last?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 	});
 
@@ -5373,9 +5387,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 		expect(lastAuxRow).toMatchObject({ outcome: "unbound", owedSends: 1 });
 	});
 
-	// #6060 review F2: the backlog is an auxiliary's. A primary that owes a
-	// send keeps its findings, version-less ones too: its client marks them
-	// unattributed, and only auxiliaries read that mark.
+	// #6060 review F2: a primary that owes a send keeps its findings,
+	// version-less ones too: its client marks them unattributed, and a finding
+	// stands whatever PUBLISH_VERSION says (#6230 I1).
 	it("a primary behind one unanswered send keeps its findings", async () => {
 		const { primaryMessages } = await touches(
 			"with-auxiliary",
@@ -5431,9 +5445,10 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				},
 			);
 			// Reported after touch 2 sent: touch 2 cannot tell its answer from the
-			// lost one's; touch 3 can.
+			// lost one's; touch 3 can. #6230: touch 2's unattributed empty answer
+			// does not settle its wait, so the grace cuts it.
 			expect(auxOutcomes(auxRows).slice(1)).toEqual([
-				when === "before" ? "answered" : "unbound",
+				when === "before" ? "answered" : "cut_off",
 				"answered",
 				"answered",
 				"answered",
@@ -5458,7 +5473,9 @@ describe("#6041: an auxiliary's publication for an earlier send", () => {
 				if (touch === 3) publish([]);
 			},
 		);
-		expect(auxOutcomes(auxRows).slice(1)).toEqual(["unbound", "unbound"]);
+		// #6230: touch 2's finding stands and is read, then dropped as unbound;
+		// touch 3's unattributed empty answer does not settle its wait.
+		expect(auxOutcomes(auxRows).slice(1)).toEqual(["unbound", "cut_off"]);
 		for (const result of results.slice(1)) {
 			expect(result?.unconfirmedServerIds).toEqual(["opengrep-aux"]);
 			expect(result?.confirmation).toBe("partial");

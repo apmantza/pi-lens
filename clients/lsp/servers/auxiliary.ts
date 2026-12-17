@@ -97,6 +97,22 @@ export const OpengrepServer: LSPServerInfo = launchedServer({
 	id: "opengrep",
 	idleEviction: "transparent",
 	role: "auxiliary",
+	// #6230: a version-less publish binds to its send only by the bytes sent
+	// (#6041's hash attribution), never by send order.
+	deviations: {
+		PUBLISH_VERSION: {
+			rule: "PUBLISH_VERSION",
+			observed:
+				"opengrep 1.30.0 publishes with no version and runs scans in parallel, so an earlier send's answer can land after a later send's",
+			measuredIn: {
+				probe: "publish-version",
+				server: "opengrep 1.30.0",
+				asOf: "2026-12-11",
+				evidence:
+					"PR #6060: raw LSP driver and the pi-lens touch path, 34 runs; the nightly publish-version cell records the missing version, not the order",
+			},
+		},
+	},
 	name: "Opengrep Security Scanner",
 	extensions: OPENGREP_EXTENSIONS,
 	// Stable per-repo root so ONE warm server serves the whole project (a
