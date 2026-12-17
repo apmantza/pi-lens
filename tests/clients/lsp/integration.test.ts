@@ -2427,6 +2427,30 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			});
 			expect(moved).toEqual({ applied: true });
 			expect(fs.readFileSync(d, "utf-8")).toBe("C1-c-D2");
+
+			// A hard link renamed away and its name created anew is a new file:
+			// editing it and the old file's other link is two files.
+			const e = fileIn("cr2-e.ts", "e");
+			const f = path.join(tmpDir, "cr2-f.ts");
+			fs.linkSync(e, f);
+			const away = path.join(tmpDir, "cr2-away.ts");
+			const fresh = await serverSends({
+				documentChanges: [
+					{ kind: "rename", oldUri: uriOf(e), newUri: uriOf(away) },
+					{ kind: "create", uri: uriOf(e) },
+					{
+						textDocument: { uri: uriOf(e), version: null },
+						edits: [insert("NEW")],
+					},
+					{
+						textDocument: { uri: uriOf(f), version: null },
+						edits: [insert("F-")],
+					},
+				],
+			});
+			expect(fresh).toEqual({ applied: true });
+			expect(fs.readFileSync(e, "utf-8")).toBe("NEW");
+			expect(fs.readFileSync(away, "utf-8")).toBe("F-e");
 		});
 	});
 });
