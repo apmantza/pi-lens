@@ -262,7 +262,7 @@ const EXEMPT: Readonly<Record<string, string>> = {
 	"clients/line-alignment.ts regex x2": HOST_LINES,
 	"clients/lsp/client.ts regex x1":
 		"splits a language-server message into lines: CRLF ends a line there and a lone CR does not",
-	"clients/lsp/content-scan.ts number x2":
+	"clients/lsp/content-scan.ts number x4":
 		"counts the LSP terminator set (CRLF, lone CR, LF) for an LSP position: the LSP set on purpose, not the host's fold",
 	"clients/lsp/content-scan.ts string x1":
 		"counts the LSP terminator set (CRLF, lone CR, LF) for an LSP position: the LSP set on purpose, not the host's fold",

@@ -61,6 +61,10 @@ import {
 } from "../../../clients/lsp/client.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { hashDiagnosticContent } from "../../../clients/lsp/diagnostic-binding.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
 import { exceedsLspSyncLimits } from "../../../clients/lsp/content-limits.js";
 import { RUNTIME_CONFIG } from "../../../clients/runtime-config.js";
 import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
@@ -2111,6 +2115,40 @@ describe("publishDiagnostics handler — superseded push guard (cache-poisoning 
 		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(false);
 	});
 
+	it("records no position-content degradation for a superseded publish it drops", async () => {
+		resetDegradationLedger();
+		const { state, emitPublishDiagnostics } = createCapturingState();
+		state.positionEncoding = "utf-8";
+		state.documentVersions.set(TEST_KEY, 1);
+		state.documentContentHashes.set(TEST_KEY, {
+			version: 1,
+			hash: hashDiagnosticContent("const café = 1;\n"),
+			text: "const café = 1;\n",
+		});
+		vi.useFakeTimers();
+		try {
+			// Version 0 is older than the sent version 1: the answer is dropped
+			// unstored, so its missing snapshot must not record a degradation.
+			emitPublishDiagnostics({
+				uri: pathToFileURL(TEST_FILE).href,
+				version: 0,
+				diagnostics: [diagnostic("stale finding")],
+			});
+			vi.advanceTimersByTime(DEBOUNCE_WAIT_MS);
+			vi.clearAllTimers();
+		} finally {
+			vi.useRealTimers();
+		}
+
+		expect(state.evidence.pushDiagnostics.has(TEST_KEY)).toBe(false);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-position-content-missing",
+			),
+		).toBeUndefined();
+		resetDegradationLedger();
+	});
+
 	it("records NO contentHash when the server omits version — version-less binding stays unknown (T3)", async () => {
 		const { state, emitPublishDiagnostics } = createCapturingState();
 		// Even with a sent fingerprint on record, a version-less publish must not
@@ -3374,6 +3412,88 @@ describe("applyDynamicCapabilities", () => {
 
 		expect(() => applyDynamicCapabilities(state)).not.toThrow();
 		expect(state.workspaceDiagnosticsSupport.mode).toBe("push-only");
+	});
+});
+
+describe("clientRequestWorkspaceDiagnostics — position-encoding version guard (#6233)", () => {
+	it("converts only the current sent version and keeps raw offsets with a record for a stale answer", async () => {
+		resetDegradationLedger();
+		const state = createMockState({
+			positionEncoding: "utf-8",
+			workspaceDiagnosticsSupport: {
+				advertised: true,
+				mode: "pull",
+				workspaceDiagnostics: true,
+				diagnosticProviderKind: "object",
+			},
+		});
+		const sentText = "café x\n";
+		const stalePath = "/project/stale-version.ts";
+		const currentPath = "/project/current-version.ts";
+		for (const filePath of [stalePath, currentPath]) {
+			const key = normalizeMapKey(filePath);
+			state.documentVersions.set(key, 1);
+			state.openDocuments.add(key);
+			state.documentContentHashes.set(key, {
+				version: 1,
+				hash: hashDiagnosticContent(sentText),
+				text: sentText,
+			});
+		}
+		vi.mocked(state.connection.sendRequest).mockResolvedValue({
+			items: [
+				{
+					uri: pathToFileURL(stalePath).href,
+					kind: "full",
+					version: 0,
+					items: [
+						{
+							severity: 1,
+							message: "stale answer",
+							range: {
+								start: { line: 0, character: 6 },
+								end: { line: 0, character: 7 },
+							},
+						},
+					],
+				},
+				{
+					uri: pathToFileURL(currentPath).href,
+					kind: "full",
+					version: 1,
+					items: [
+						{
+							severity: 1,
+							message: "current answer",
+							range: {
+								start: { line: 0, character: 6 },
+								end: { line: 0, character: 7 },
+							},
+						},
+					],
+				},
+			],
+		});
+
+		try {
+			const out = await clientRequestWorkspaceDiagnostics(state, 1000);
+			const byPath = (filePath: string) =>
+				out?.find((entry) => entry.filePath === filePath)?.diagnostics[0];
+			// The stale version answer keeps the raw wire offset (6); converting
+			// against version 1's text would shift it to 5.
+			expect(byPath(stalePath)?.range.start.character).toBe(6);
+			expect(byPath(stalePath)?.range.end.character).toBe(7);
+			// The answer for the sent version converts against the same text: the
+			// UTF-8 byte offset 6 is UTF-16 character 5 ('x' after 'é').
+			expect(byPath(currentPath)?.range.start.character).toBe(5);
+			expect(byPath(currentPath)?.range.end.character).toBe(6);
+			const group = getDegradationSummary().find(
+				(entry) => entry.kind === "lsp-position-content-missing",
+			);
+			expect(group?.count).toBe(1);
+		} finally {
+			resetDegradationLedger();
+		}
 	});
 });
 
