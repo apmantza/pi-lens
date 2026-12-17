@@ -20,6 +20,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
+	effectivePermissions,
 	workflowDocument,
 	workflowTriggers,
 } from "../../scripts/dispatch-safety.mjs";
@@ -48,34 +49,29 @@ function parse(file: string): Doc {
 	) as Doc;
 }
 
-function holdsIssuesWrite(doc: Doc): boolean {
-	const scopes = [
-		doc.permissions,
-		...Object.values(doc.jobs ?? {}).map((j) => j?.permissions),
-	];
-	return scopes.some(
-		(p) =>
-			p !== null &&
-			typeof p === "object" &&
-			(p as Record<string, unknown>).issues === "write",
-	);
-}
-
 const workflowFiles = readdirSync(WORKFLOWS)
 	.filter((f) => /\.ya?ml$/.test(f))
 	.sort();
 
-function scheduledWorkflows(): Scheduled[] {
+function scheduledWorkflows(
+	entries: Array<{ file: string; doc: Doc }> = workflowFiles.map((file) => ({
+		file,
+		doc: parse(file),
+	})),
+): Scheduled[] {
 	const out: Scheduled[] = [];
-	for (const file of workflowFiles) {
-		const doc = parse(file);
+	for (const { file, doc } of entries) {
 		if (!workflowTriggers(doc.on).includes("schedule")) continue;
 		out.push({
 			file,
 			// An unnamed workflow answers to its path, which no `workflow_run`
 			// list can name by `name:`: refused below, never guessed.
 			name: typeof doc.name === "string" ? doc.name : "",
-			issuesWrite: holdsIssuesWrite(doc),
+			issuesWrite: Object.values(doc.jobs ?? {}).some(
+				(job) =>
+					effectivePermissions(doc.permissions, job?.permissions).issues ===
+					"write",
+			),
 		});
 	}
 	return out;
@@ -218,4 +214,57 @@ describe("scheduled workflows have a failure follow-up (#6293)", () => {
 			.map((w) => w.file);
 		expect(liars).toEqual([]);
 	});
+
+	// Recurrence (#6295 review F1/B1): checking workflow-level permissions
+	// alongside job permissions without inheritance passes a workflow whose
+	// top-level `issues: write` every job overrides (or that has no jobs), and
+	// fails `permissions: write-all`.
+	it.each([
+		[
+			"workflow-level issues: write overridden by every job",
+			[
+				"name: Overridden",
+				"on: schedule",
+				"permissions:",
+				"  issues: write",
+				"jobs:",
+				"  a:",
+				"    permissions:",
+				"      contents: read",
+				"    runs-on: ubuntu-latest",
+			].join("\n"),
+			false,
+		],
+		[
+			"workflow-level issues: write with no jobs",
+			[
+				"name: Empty",
+				"on: schedule",
+				"permissions:",
+				"  issues: write",
+				"jobs: {}",
+			].join("\n"),
+			false,
+		],
+		[
+			"workflow-level permissions: write-all inherited by a job",
+			[
+				"name: WriteAll",
+				"on: schedule",
+				"permissions: write-all",
+				"jobs:",
+				"  a:",
+				"    runs-on: ubuntu-latest",
+			].join("\n"),
+			true,
+		],
+	])(
+		"judges issues: write by per-job effective permissions: %s",
+		(_label, yaml, expected) => {
+			const [entry] = scheduledWorkflows([
+				{ file: "fixture.yml", doc: workflowDocument(yaml) as Doc },
+			]);
+			expect(entry?.issuesWrite).toBe(expected);
+		},
+	);
 });

@@ -873,6 +873,8 @@ describe("notify-install-smoke-drift.mjs --run, per workflow (#6238)", () => {
 					{ workflow, conclusion: "success" },
 				);
 				expect(verbs(out.calls)).toEqual(["issue close"]);
+				const list = out.calls.find((c) => c.args[1] === "list");
+				expect(list?.args[list.args.indexOf("--label") + 1]).toBe("area:tests");
 			});
 		});
 	}
