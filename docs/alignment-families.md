@@ -12,7 +12,7 @@ The family name is the text before the first colon in the Family column. Names c
 | 2 | Turn-off and deny keys: `lsp.disabledServers`, `dispatch.disabledRunners`, `tools.<name>.enabled`, `rules.<id>.disable` / `select`, env kill switches | `clients/config-core/deny.ts`, `clients/config-schema.ts`, `clients/tool-config.ts` |
 | 3 | Config tiers and nested owners: which readers resolve from the file's config owner and which from the workspace root; merge strategy per key | `clients/analysis-root.ts` (`resolveSessionConfigRoot`), `clients/config-core/resolve.ts`, `clients/config-core/merge.ts` |
 | 4 | Verdict and coverage wording: clean, unconfirmed, unavailable, not checked, disabled; the same state worded differently on different surfaces | `clients/dispatch/dispatcher.ts` (`buildCoverageNotice`), `clients/dispatch/runners/lsp.ts`, the `lens_diagnostics` / `lsp_diagnostics` tool output |
-| 5 | Tool parameter shapes across pi tools and MCP tools: names, defaults and accepted spellings of path / paths / scope / severity / wait parameters | `tools/`, `clients/mcp/` |
+| 5 | Tool parameter shapes across pi tools and MCP tools: names, defaults and accepted spellings of path / paths / scope / severity / wait parameters | `tools/shared.ts`, `mcp/input-schema.ts`, `mcp/tool-arguments.ts` |
 | 6 | Closed vocabularies: skip reasons (`RUNNER_SKIP_REASONS`), owner keys, degradation codes, `PILENS_CFG_*` diagnostic codes; one idea with two names, or one name with two meanings | `clients/config-diagnostic-codes.ts`, `clients/degradation-ledger.ts`, `tests/support/session-state-registry.ts` |
 | 7 | Env tunables: `PI_LENS_*` variables, how each is parsed (int, bool, list), clamped and defaulted, and what an unparseable value does | `git grep -n "process.env.PI_LENS_" clients tools index.ts` |
 | 8 | One object with different keys: a file, finding, session, turn, runner run, LSP document or blocker keyed by two spellings, or by a key that is not stable across its life (raw vs normalized path, URI vs path, display text, list position, a per-session counter) | `clients/path-keyed-map.ts` (`PathKeyedMap`), `clients/path-utils.ts` (the normalizers), `clients/finding-identity.ts`, `docs/invariants/`, `docs/defect-shapes.md` shape 1 |
@@ -24,16 +24,17 @@ Each rule gives path globs and, for a family whose globs are broad, a `seam`:
 a JavaScript regular expression over the source with comments blanked. String,
 template and regular-expression text stay visible. A seam match whose span
 touches an added line is a hit unless the whole match fits the rule's `admit`
-expression. A rule with no seam counts every added token, so any code or string
-added to a start-from file touches that family.
+expression. A rule with no seam counts every added non-whitespace token in its globs,
+admitting only static `import ... from "<literal>"` statements, so any code,
+punctuation or string added to a start-from file touches that family.
 
 The check fails closed. A form it cannot resolve to an admitted literal, such
 as a computed key, an alias, or a renamed member, is a hit. Env tunables reads
 the environment seam: any `PI_LENS` text, and any `process` reference other
 than `process.<member>` or `process.env.<NAME>` with a literal name outside
 `PI_LENS_*`. Known gaps: an env helper called with a name bound on an
-unchanged line, a name built from pieces that never spell `PI_LENS`, and a
-change that only deletes lines.
+unchanged line, a name built from pieces that never spell `PI_LENS`, a change
+that only deletes lines, and files outside the start-from globs.
 
 ```json
 [
@@ -41,11 +42,11 @@ change that only deletes lines.
   {"family":"Turn-off and deny keys","globs":["clients/config-core/deny.ts","clients/config-schema.ts","clients/tool-config.ts"]},
   {"family":"Config tiers and nested owners","globs":["clients/analysis-root.ts","clients/config-core/resolve.ts","clients/config-core/merge.ts"]},
   {"family":"Verdict and coverage wording","globs":["clients/dispatch/dispatcher.ts","clients/dispatch/runners/lsp.ts","tools/lens-diagnostics.ts","tools/lsp-diagnostics.ts"]},
-  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/**/*.ts","clients/mcp/**/*.ts"]},
+  {"family":"Tool parameter shapes across pi tools and MCP tools","globs":["tools/shared.ts","mcp/input-schema.ts","mcp/tool-arguments.ts"]},
   {"family":"Closed vocabularies","globs":["clients/config-diagnostic-codes.ts","clients/degradation-ledger.ts","tests/support/session-state-registry.ts"]},
-  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"seam":"PI_LENS|(?<![.$/-])\\bprocess\\b(?![-$])(?:\\s*\\??\\.\\s*env\\b)?(?:\\s*(?:\\?\\.)?\\[|\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)?","admit":"process\\s*\\??\\.\\s*(?!env\\b)[A-Za-z_$][\\w$]*|process\\s*\\??\\.\\s*env\\s*\\??\\.\\s*(?!PI_LENS)[A-Za-z_$][\\w$]*"},
+  {"family":"Env tunables","globs":["clients/**/*.ts","tools/**/*.ts","index.ts"],"seam":"PI_LENS|(?<![$/-])\\bprocess\\b(?![-$])(?:\\s*\\??\\.\\s*env\\b)?(?:\\s*(?:\\?\\.)?\\[|\\s*\\??\\.\\s*[A-Za-z_$][\\w$]*)?","admit":"process\\s*\\??\\.\\s*(?!env\\b)[A-Za-z_$][\\w$]*|process\\s*\\??\\.\\s*env\\s*\\??\\.\\s*(?!PI_LENS)[A-Za-z_$][\\w$]*"},
   {"family":"One object with different keys","globs":["clients/path-keyed-map.ts","clients/path-utils.ts","clients/finding-identity.ts"]},
-  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/dispatch/runners/**/*.ts","clients/formatters.ts","clients/effective-config.ts"]}
+  {"family":"Tool config presence","globs":["clients/tool-policy.ts","clients/formatters.ts","clients/effective-config.ts"]}
 ]
 ```
 

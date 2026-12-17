@@ -3296,17 +3296,11 @@ describe("PR body lint (#1844)", () => {
 		["declaration module", "tools/example.d.mts"],
 	])("ignores runtime markers in a %s", (_name, file) => {
 		const diff = `diff --git a/${file} b/${file}\n+try { run(); } catch (error) { report(error); }`;
-		// The added line sits in the tool-parameter family's globs (#5076).
 		const result = lintLocalPrBody(
-			body
-				.replace(
-					"The advisory check run is the record.",
-					"No new failure path; no record added.",
-				)
-				.replace(
-					"Alignment: none: this fixture touches no family.",
-					"Alignment: Tool parameter shapes across pi tools and MCP tools",
-				),
+			body.replace(
+				"The advisory check run is the record.",
+				"No new failure path; no record added.",
+			),
 			process.cwd(),
 			() => diff,
 			{ headFiles: postImageFromDiff(diff).headFiles },

@@ -167,6 +167,42 @@ describe("alignment diff truth (#5076)", () => {
 			['import { env } from "node:process";'],
 			"Env tunables",
 		],
+		[
+			"spread process.env",
+			"clients/example.ts",
+			["const copy = { ...process.env };"],
+			"Env tunables",
+		],
+		[
+			"globalThis.process.env computed key",
+			"clients/example.ts",
+			["const raw = globalThis.process.env[k];"],
+			"Env tunables",
+		],
+		[
+			"punctuation-only line in a start-from file",
+			"clients/config-core/deny.ts",
+			["!"],
+			"Turn-off and deny keys",
+		],
+		[
+			"import with trailing statement on the same line",
+			"clients/config-core/deny.ts",
+			['import { foo } from "./bar.js"; const x = 1;'],
+			"Turn-off and deny keys",
+		],
+		[
+			"dynamic import in a start-from file",
+			"clients/config-core/deny.ts",
+			['const mod = await import("./bar.js");'],
+			"Turn-off and deny keys",
+		],
+		[
+			"side-effect import in a start-from file",
+			"clients/config-core/deny.ts",
+			['import "./side-effect.js";'],
+			"Turn-off and deny keys",
+		],
 	])("refuses none for an unresolved %s", (_label, file, added, family) => {
 		expect(alignmentErrors(file, added).join("\n")).toContain(
 			`${family} required by ${file}:1`,
@@ -184,14 +220,40 @@ describe("alignment diff truth (#5076)", () => {
 			"clients/example.ts",
 			'const win = process.platform === "win32";',
 		],
+		[
+			"a dotted process member",
+			"clients/example.ts",
+			"const dead = state.lspProcess.process.killed;",
+		],
+		[
+			"a globalThis literal env read",
+			"clients/example.ts",
+			"const home = globalThis.process.env.HOME;",
+		],
 		["unrelated code", "clients/example.ts", "const total = a + b;"],
 		[
 			"a comment in a start-from file",
 			"clients/config-core/deny.ts",
 			"// disabledServers note",
 		],
+		[
+			"a literal static import in a start-from file",
+			"clients/config-core/deny.ts",
+			'import type { Config } from "./types.js";',
+		],
 	])("admits %s", (_label, file, added) => {
 		expect(alignmentErrors(file, [added])).toEqual([]);
+	});
+
+	it("admits a multiline static import in a start-from file", () => {
+		expect(
+			alignmentErrors(
+				"clients/config-core/deny.ts",
+				["\tbar,"],
+				["import {", "\tfoo,"],
+				['} from "./bar.js";'],
+			),
+		).toEqual([]);
 	});
 
 	it.each([
@@ -217,8 +279,8 @@ describe("alignment diff truth (#5076)", () => {
 		],
 		[
 			"Tool parameter shapes across pi tools and MCP tools",
-			"tools/lens-diagnostics.ts",
-			"\t\t\tpath: Type.Optional(",
+			"tools/shared.ts",
+			'export const FILE_PATH_KEYS = ["path", "file", "filePath"] as const;',
 		],
 		[
 			"Closed vocabularies",
@@ -338,7 +400,7 @@ describe("alignment diff truth (#5076)", () => {
 	);
 
 	it("requires every matching family and accepts the complete list", () => {
-		const file = "tools/example.ts";
+		const file = "tools/shared.ts";
 		const source = "const params = { path: process.env.PI_LENS_TEST };";
 		const diff = `diff --git a/${file} b/${file}\n@@ -0,0 +1 @@\n+${source}\n`;
 		const options = {

@@ -4912,9 +4912,20 @@ function notesAdmitted(tokens) {
 	);
 }
 
+// A rule with no seam counts every non-whitespace token in its globs,
+// admitting only static `import ... from "<literal>"` statements (#5076).
+const ALIGNMENT_IMPORT_SPECIFIER =
+	"(?:type\\s+)?[A-Za-z_$][\\w$]*(?:\\s+as\\s+[A-Za-z_$][\\w$]*)?";
+const ALIGNMENT_IMPORT_NAMED = `\\{\\s*(?:${ALIGNMENT_IMPORT_SPECIFIER}(?:\\s*,\\s*${ALIGNMENT_IMPORT_SPECIFIER})*(?:\\s*,)?)?\\s*\\}`;
+const ALIGNMENT_IMPORT_NS = "\\*\\s+as\\s+[A-Za-z_$][\\w$]*";
+const ALIGNMENT_IMPORT_BINDINGS = `(?:${ALIGNMENT_IMPORT_NS}|${ALIGNMENT_IMPORT_NAMED}|[A-Za-z_$][\\w$]*(?:\\s*,\\s*(?:${ALIGNMENT_IMPORT_NS}|${ALIGNMENT_IMPORT_NAMED}))?)`;
+const ALIGNMENT_STATIC_IMPORT = `^[ \\t]*import\\s+(?:type\\s+)?${ALIGNMENT_IMPORT_BINDINGS}\\s+from\\s+(?:"[^"\\n\\\\]*"|'[^'\\n\\\\]*')[ \\t]*;?(?=[ \\t]*(?:\\n|$))`;
+const DEFAULT_ALIGNMENT_SEAM = `${ALIGNMENT_STATIC_IMPORT}|\\S+`;
+
 /**
  * Every name in the Family column must have exactly one diff selector. A
- * selector without a seam counts every added token in its globs (#5076).
+ * selector without a seam counts every added non-whitespace token in its
+ * globs, admitting only static `import ... from "<literal>"` statements (#5076).
  */
 export function parseAlignmentRules(source) {
 	const tokens = markdownTokens(source).map(({ token }) => token);
@@ -4958,11 +4969,16 @@ export function parseAlignmentRules(source) {
 				(typeof rule.admit !== "string" || !rule.admit || !rule.seam))
 		)
 			throw new Error("Invalid alignment rule");
+		const hasSeam = rule.seam !== undefined;
 		return {
 			name: rule.family,
 			globs: rule.globs,
-			seam: new RegExp(rule.seam ?? "[\\w$]+", "g"),
-			admit: rule.admit ? new RegExp(`^(?:${rule.admit})$`) : null,
+			seam: new RegExp(hasSeam ? rule.seam : DEFAULT_ALIGNMENT_SEAM, "gm"),
+			admit: hasSeam
+				? rule.admit
+					? new RegExp(`^(?:${rule.admit})$`)
+					: null
+				: new RegExp(`^(?:${ALIGNMENT_STATIC_IMPORT})$`),
 		};
 	});
 	if (
