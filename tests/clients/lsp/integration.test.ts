@@ -2248,7 +2248,11 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			// case-only alias or as nothing at all, so a rename without options
 			// answered applied and moved nothing, and with overwrite left the
 			// source name behind. Two exact names in the listing are two entries.
-			const rename = (from: string, to: string, options?: object) =>
+			const rename = (
+				from: string,
+				to: string,
+				options?: Record<string, unknown>,
+			) =>
 				serverSends({
 					documentChanges: [
 						{

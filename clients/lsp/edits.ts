@@ -1971,6 +1971,9 @@ async function applyPlannedWorkspaceEdit(
 		appliedOperationTotal += count;
 		operationIndex += count;
 	};
+	const skipOperation = (op: WorkspaceEditOp): void => {
+		operationIndex += operationSize(op);
+	};
 	const makeResult = (): AppliedWorkspaceEdit => ({
 		descriptions,
 		files: [...touchedFiles],
@@ -2048,7 +2051,7 @@ async function applyPlannedWorkspaceEdit(
 				const { op } = step;
 				cursor.index = step.index;
 				if (prepared.ignored.has(op)) {
-					operationIndex += operationSize(op);
+					skipOperation(op);
 					continue;
 				}
 				if (op.kind === "text") {
