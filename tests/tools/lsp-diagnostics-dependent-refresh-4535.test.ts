@@ -16,7 +16,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -75,6 +75,17 @@ let service:
 				filePaths: readonly string[],
 				importTargets?: readonly string[],
 			) => void;
+			getClientsForFile: (filePath: string) => Promise<{
+				clients: Array<{
+					client: {
+						waitForDiagnostics: (
+							filePath: string,
+							timeoutMs?: number,
+							options?: { minVersion?: number },
+						) => Promise<string>;
+					};
+				}>;
+			}>;
 	  }
 	| undefined;
 
@@ -493,12 +504,19 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 		const first = await diagnose({ path: solo }, 6000);
 		expect(first).toContain(nowhere);
 
-		const startedAt = Date.now();
-		const second = await diagnose({ path: solo }, 6000);
-		const elapsedMs = Date.now() - startedAt;
+		const { clients } = await service!.getClientsForFile(solo);
+		expect(clients).toHaveLength(1);
+		const waitSpy = vi.spyOn(clients[0]!.client, "waitForDiagnostics");
+		try {
+			const second = await diagnose({ path: solo }, 6000);
 
-		expect(second).toContain(nowhere);
-		expect(second).not.toContain("inconclusive");
-		expect(elapsedMs).toBeLessThan(2000);
+			expect(second).toContain(nowhere);
+			expect(second).not.toContain("inconclusive");
+			expect(waitSpy).toHaveBeenCalledTimes(1);
+			expect(waitSpy.mock.calls[0]?.[2]?.minVersion).toBeUndefined();
+			await expect(waitSpy.mock.results[0]?.value).resolves.toBe("answered");
+		} finally {
+			waitSpy.mockRestore();
+		}
 	}, 30_000);
 });
