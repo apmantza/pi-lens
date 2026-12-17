@@ -201,6 +201,7 @@ function seed(options: { openQ: boolean }): Seeded {
 			lastSentAt: 0,
 			presumedLost: 0,
 			unattributed: false,
+			readThrough: false,
 		});
 	}
 	evidence.diagnosticsVersion = 7;

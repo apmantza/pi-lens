@@ -84,6 +84,8 @@ const FS_READ_ONLY = new Set([
 	"readdirSync",
 	"readFile",
 	"readFileSync",
+	// #6285 r3: reads a symlink's own text (the link-chain check in edits.ts).
+	"readlink",
 	"readSync",
 	"realpath",
 	"realpathSync",

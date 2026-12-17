@@ -1,0 +1,27 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0,"declares":{"applyEdit":true,"documentChanges":true,"workDoneProgress":false}}
+{"t":16,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"textDocumentSync":2,"codeActionProvider":true,"completionProvider":{"resolveProvider":true,"triggerCharacters":["="," ","$","-"]},"executeCommandProvider":{"commands":["docker.command.convertToLowercase","docker.command.convertToUppercase","docker.command.removeExtraArgument","docker.command.directiveToBackslash","docker.command.directiveToBacktick","docker.command.flagToChown","docker.command.flagToCopyFrom","docker.command.flagToHealthcheckInterval","docker.command.flagToHealthcheckRetries","docker.command.flagToHealthcheckStartPeriod","docker.command.flagToHealthcheckTimeout","docker.command.convertToAS","docker.command.removeEmptyContinuationLine"]},"documentFormattingProvider":true,"documentRangeFormattingProvider":true,"documentOnTypeFormattingProvider":{"firstTriggerCharacter":"\\","moreTriggerCharacter":["`"]},"hoverProvider":true,"documentSymbolProvider":true,"documentHighlightProvider":true,"renameProvider":true,"definitionProvider":true,"signatureHelpProvider":{"triggerCharacters":["-","[",","," ","="]},"documentLinkProvider":{"resolveProvider":true},"foldingRangeProvider":true}}}
+{"t":16,"dir":"send","kind":"notification","method":"initialized"}
+{"t":17,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/Dockerfile","version":1}
+{"t":17,"dir":"recv","kind":"request","method":"client/registerCapability","id":0,"registrations":[{"id":"8646948b-b2b9-4cd5-9b53-6ef7d4492b9b","method":"workspace/didChangeConfiguration"}]}
+{"t":17,"dir":"send","kind":"response","id":0}
+{"t":18,"dir":"recv","kind":"request","method":"workspace/configuration","id":1}
+{"t":18,"dir":"send","kind":"response","id":1}
+{"t":22,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[5,5]]}
+{"t":6020,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":2}
+{"t":6022,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":0,"ranges":[]}
+{"t":12023,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":3}
+{"t":12025,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":0,"ranges":[]}
+{"t":18029,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":4}
+{"t":18031,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[5,5]]}
+{"t":32043,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":5}
+{"t":38047,"dir":"send","kind":"notification","method":"textDocument/didSave","uri":"file:///workspace/Dockerfile","saveText":false}
+{"t":44054,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":6}
+{"t":44054,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":7}
+{"t":44054,"dir":"send","kind":"request","method":"textDocument/documentSymbol","id":1,"uri":"file:///workspace/Dockerfile"}
+{"t":44056,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[5,5]]}
+{"t":44057,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":0,"ranges":[]}
+{"t":44057,"dir":"recv","kind":"response","id":1}
+{"t":50059,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/Dockerfile","version":8,"ranged":true}
+{"t":50060,"dir":"send","kind":"notification","method":"textDocument/didSave","uri":"file:///workspace/Dockerfile","saveText":false}
+{"t":50061,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/Dockerfile","count":1,"ranges":[[5,5]]}
+{"t":56066,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/Dockerfile"}

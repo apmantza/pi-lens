@@ -47,7 +47,7 @@ import {
 	getDegradationSummary,
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
-import { FORMATTER_MARKERS } from "../../clients/tool-cwd.js";
+import { ROOT_RULES } from "../../clients/tool-cwd.js";
 import { setProjectTrustState } from "../../clients/project-trust.js";
 import { createTempFile, setupTestEnvironment } from "./test-utils.js";
 import { _getSpotlessGradleReadCountForTests } from "../../clients/tool-policy.js";
@@ -440,10 +440,11 @@ describe("formatter child cwd", () => {
 			"ktfmt",
 			"typstyle",
 		];
-		const missing = expected.filter((name) => !(name in FORMATTER_MARKERS));
-		const unknown = Object.keys(FORMATTER_MARKERS).filter(
-			(name) => !registered.has(name),
-		);
+		const rows = Object.keys(ROOT_RULES)
+			.filter((key) => key.startsWith("formatter:"))
+			.map((key) => key.slice("formatter:".length));
+		const missing = expected.filter((name) => !rows.includes(name));
+		const unknown = rows.filter((name) => !registered.has(name));
 		// A missing row silently changes that formatter to its language's table.
 		// ruff and black have none on purpose: they read the Python table their
 		// runner twin reads (#6086).

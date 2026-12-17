@@ -2042,6 +2042,554 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			);
 			expect(answer).not.toHaveProperty("failedChange");
 		});
+
+		// #6247 RESOURCE_OPERATION_ORDER (#6276 r1 F2/C2): under the declared
+		// `abort`, the changes before `failedChange` are on disk and none
+		// after it. Recurrence: the planner deferred and merged text edits, so
+		// a write refused after a clean preflight left a later change applied
+		// (or an earlier one unwritten) while the answer named another index.
+		it.skipIf(process.getuid?.() === 0)(
+			"RESOURCE_OPERATION_ORDER: a write refused at change i leaves exactly the changes before i on disk (#6276 r1 F2/C2)",
+			async () => {
+				const cases = {
+					// A text edit deferred past a later create.
+					reorder: () => {
+						const locked = fileIn("reorder-locked.ts", "bbb");
+						const created = path.join(tmpDir, "reorder-created.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{ kind: "create", uri: uriOf(created) },
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ created: fs.existsSync(created) }),
+							expected: { created: false },
+						};
+					},
+					// Two entries for one file merged around a failing one.
+					coalesce: () => {
+						const a = fileIn("coalesce-a.ts", "aaa");
+						const locked = fileIn("coalesce-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [
+											{
+												range: {
+													start: { line: 0, character: 3 },
+													end: { line: 0, character: 3 },
+												},
+												newText: "Z",
+											},
+										],
+									},
+								],
+							},
+							failedChange: 1,
+							disk: () => ({ a: fs.readFileSync(a, "utf-8") }),
+							expected: { a: "Xaaa" },
+						};
+					},
+					// Two consecutive entries for one file are one write, which fails
+					// at the first of them: nothing of change 0 is on disk.
+					run: () => {
+						const other = fileIn("run-other.ts", "ooo");
+						const locked = fileIn("run-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(other), version: null },
+										edits: [insert("Z")],
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ other: fs.readFileSync(other, "utf-8") }),
+							expected: { other: "ooo" },
+						};
+					},
+					// A text edit deferred past a later rename (CodeRabbit's variant).
+					rename: () => {
+						const locked = fileIn("rename-locked.ts", "aaa");
+						const from = fileIn("rename-b.ts", "bbb");
+						const to = path.join(tmpDir, "rename-c.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										kind: "rename",
+										oldUri: uriOf(from),
+										newUri: uriOf(to),
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({
+								from: fs.existsSync(from)
+									? fs.readFileSync(from, "utf-8")
+									: null,
+								to: fs.existsSync(to),
+							}),
+							expected: { from: "bbb", to: false },
+						};
+					},
+				};
+				for (const [name, build] of Object.entries(cases)) {
+					const c = build();
+					const before = fs.readFileSync(c.locked, "utf-8");
+					fs.chmodSync(c.locked, 0o444);
+					try {
+						const answer = await serverSends(c.edit);
+						expect(answer.applied, name).toBe(false);
+						expect(answer.failedChange, name).toBe(c.failedChange);
+						expect(c.disk(), name).toEqual(c.expected);
+						expect(fs.readFileSync(c.locked, "utf-8"), name).toBe(before);
+					} finally {
+						fs.chmodSync(c.locked, 0o644);
+					}
+				}
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: entries for one file around a resource op all apply against the file as the edit found it", async () => {
+			// Recurrence guard for the fix above: writing in document order must
+			// not change the positions. Both entries were computed against the
+			// same bytes, so the second does not shift by the first's insert.
+			const a = fileIn("positions-a.ts", "aaa");
+			const created = path.join(tmpDir, "positions-created.ts");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("X")],
+					},
+					{ kind: "create", uri: uriOf(created) },
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 3 },
+									end: { line: 0, character: 3 },
+								},
+								newText: "Z",
+							},
+						],
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(fs.readFileSync(created, "utf-8")).toBe("");
+		});
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses an overwriting rename of a symlink onto the file it points at (#6276 r2 V2)",
+			async () => {
+				// Recurrence: the apply cleared the destination, then moved the link
+				// onto its own target's name, leaving a dangling self-link and no
+				// bytes. GNU mv refuses the same pair ("are the same file").
+				const target = fileIn("v2-target.ts", "TARGET");
+				const link = path.join(tmpDir, "v2-link.ts");
+				fs.symlinkSync("v2-target.ts", link);
+				const answer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(link),
+							newUri: uriOf(target),
+							options: { overwrite: true },
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(answer.failedChange).toBe(0);
+				expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(link)).toBe("v2-target.ts");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: an overwriting rename of a symlink onto another entry applies, even a hard link of its target (#6285 r1 CR-1, R1)",
+			async () => {
+				// Recurrence: the V2 refusal compared inodes, so a link onto a hard
+				// link of its target was refused although the target name stays
+				// and the link stays valid; and nothing pinned the compare at all.
+				const rename = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: { overwrite: true },
+							},
+						],
+					});
+				const target = fileIn("cr1-target.ts", "TARGET");
+				const hard = path.join(tmpDir, "cr1-hard.ts");
+				fs.linkSync(target, hard);
+				const link = path.join(tmpDir, "cr1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link);
+				expect(await rename(link, hard)).toEqual({ applied: true });
+				expect(fs.readlinkSync(hard)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				const other = fileIn("r1-other.ts", "OTHER");
+				const link2 = path.join(tmpDir, "r1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link2);
+				expect(await rename(link2, other)).toEqual({ applied: true });
+				expect(fs.readlinkSync(other)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// #6285 r2 N1: a destination that is itself a link to the target is
+				// its own entry; the compare must not follow its final component.
+				const link3 = path.join(tmpDir, "n1-link.ts");
+				const link4 = path.join(tmpDir, "n1-other-link.ts");
+				fs.symlinkSync("cr1-target.ts", link3);
+				fs.symlinkSync("cr1-target.ts", link4);
+				expect(await rename(link3, link4)).toEqual({ applied: true });
+				expect(fs.readlinkSync(link4)).toBe("cr1-target.ts");
+				expect(fs.existsSync(link3)).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses a symlink renamed onto any entry its chain passes through, or onto a target recreated earlier in the edit (#6285 r2 N1 case I, J)",
+			async () => {
+				// Recurrence: master moved L onto M of its own chain L -> M -> T
+				// (a self-link at M), and onto a target the same edit recreated
+				// (T -> T, the bytes gone).
+				const overwrite = { overwrite: true };
+				const target = fileIn("ci-target.ts", "TARGET");
+				const middle = path.join(tmpDir, "ci-middle.ts");
+				const link = path.join(tmpDir, "ci-link.ts");
+				fs.symlinkSync("ci-target.ts", middle);
+				fs.symlinkSync("ci-middle.ts", link);
+				for (const onto of [middle, target]) {
+					const answer = await serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(link),
+								newUri: uriOf(onto),
+								options: overwrite,
+							},
+						],
+					});
+					expect(answer.failureReason).toContain(
+						"is a link to its destination",
+					);
+				}
+				expect(fs.readlinkSync(middle)).toBe("ci-target.ts");
+				expect(fs.readlinkSync(link)).toBe("ci-middle.ts");
+
+				// A link spelled through a directory link reaches the same entry.
+				const real = path.join(tmpDir, "ci-real");
+				fs.mkdirSync(real);
+				const inReal = path.join(real, "t.ts");
+				fs.writeFileSync(inReal, "TARGET");
+				fs.symlinkSync("ci-real", path.join(tmpDir, "ci-dirlink"));
+				const through = path.join(tmpDir, "ci-through.ts");
+				fs.symlinkSync(path.join("ci-dirlink", "t.ts"), through);
+				const throughAnswer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(through),
+							newUri: uriOf(inReal),
+							options: overwrite,
+						},
+					],
+				});
+				expect(throughAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(inReal, "utf-8")).toBe("TARGET");
+
+				const renameOnto = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: overwrite,
+							},
+						],
+					});
+
+				// An absolute link text names the same entry as a relative one.
+				const absLink = path.join(tmpDir, "ci-abs.ts");
+				fs.symlinkSync(target, absLink);
+				expect((await renameOnto(absLink, target)).failureReason).toContain(
+					"is a link to its destination",
+				);
+
+				// #6285 r3 M1: `..` after a directory link climbs from the link's
+				// target, not from its spelling. The kernel resolves this link to
+				// ci-target.ts; a lexical fold named a parent of tmpDir instead,
+				// and the rename deleted the target.
+				fs.mkdirSync(path.join(tmpDir, "ci-sub", "deep"), { recursive: true });
+				fs.symlinkSync(
+					path.join("ci-sub", "deep"),
+					path.join(tmpDir, "ci-deeplink"),
+				);
+				const dotdot = path.join(tmpDir, "ci-dotdot.ts");
+				// Spelled by hand: path.join would fold the `..` this cell needs.
+				fs.symlinkSync("ci-deeplink/../../ci-target.ts", dotdot);
+				// The JS realpathSync folds `..` lexically too; the kernel does not.
+				expect(fs.realpathSync.native(dotdot)).toBe(
+					fs.realpathSync.native(target),
+				);
+				const dotdotAnswer = await renameOnto(dotdot, target);
+				expect(dotdotAnswer.applied).toBe(false);
+				expect(dotdotAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// A loop never resolves; the preflight refuses it before the guard.
+				const loopA = path.join(tmpDir, "ci-loop-a.ts");
+				const loopB = path.join(tmpDir, "ci-loop-b.ts");
+				fs.symlinkSync("ci-loop-b.ts", loopA);
+				fs.symlinkSync("ci-loop-a.ts", loopB);
+				expect((await renameOnto(loopA, loopB)).applied).toBe(false);
+				expect(fs.readlinkSync(loopA)).toBe("ci-loop-b.ts");
+				expect(fs.readlinkSync(loopB)).toBe("ci-loop-a.ts");
+
+				const jTarget = fileIn("j-target.ts", "TARGET");
+				const jLink = path.join(tmpDir, "j-link.ts");
+				fs.symlinkSync("j-target.ts", jLink);
+				const answer = await serverSends({
+					documentChanges: [
+						{ kind: "delete", uri: uriOf(jTarget) },
+						{ kind: "create", uri: uriOf(jTarget) },
+						{
+							kind: "rename",
+							oldUri: uriOf(jLink),
+							newUri: uriOf(jTarget),
+							options: overwrite,
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failedChange).toBe(2);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(fs.readFileSync(jTarget, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(jLink)).toBe("j-target.ts");
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: a rename onto a hard link of its source follows the destination options (#6276 r2 V1)", async () => {
+			// Recurrence: one inode under two names in one directory read as a
+			// case-only alias or as nothing at all, so a rename without options
+			// answered applied and moved nothing, and with overwrite left the
+			// source name behind. Two exact names in the listing are two entries.
+			const rename = (
+				from: string,
+				to: string,
+				options?: Record<string, unknown>,
+			) =>
+				serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(from),
+							newUri: uriOf(to),
+							...(options ? { options } : {}),
+						},
+					],
+				});
+			const pair = (name: string, other: string) => {
+				const from = fileIn(name, "PRECIOUS");
+				const to = path.join(tmpDir, other);
+				fs.linkSync(from, to);
+				return { from, to };
+			};
+			const none = pair("v1-none.ts", "v1-none-b.ts");
+			const refused = await rename(none.from, none.to);
+			expect(refused.applied).toBe(false);
+			expect(refused.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.readFileSync(none.from, "utf-8")).toBe("PRECIOUS");
+			expect(fs.readFileSync(none.to, "utf-8")).toBe("PRECIOUS");
+
+			fs.mkdirSync(path.join(tmpDir, "v1-sub"));
+			const across = pair("v1-across.ts", path.join("v1-sub", "b.ts"));
+			const acrossAnswer = await rename(across.from, across.to);
+			expect(acrossAnswer.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.existsSync(across.from)).toBe(true);
+
+			const ignore = pair("v1-ignore.ts", "v1-ignore-b.ts");
+			expect(
+				await rename(ignore.from, ignore.to, { ignoreIfExists: true }),
+			).toEqual({ applied: true });
+			expect(fs.existsSync(ignore.from)).toBe(true);
+
+			const over = pair("v1-over.ts", "v1-over-b.ts");
+			expect(await rename(over.from, over.to, { overwrite: true })).toEqual({
+				applied: true,
+			});
+			expect(fs.existsSync(over.from)).toBe(false);
+			expect(fs.readFileSync(over.to, "utf-8")).toBe("PRECIOUS");
+
+			// Linux only: a case-sensitive filesystem holds both spellings as two
+			// entries, which the case-only rule read as one.
+			if (process.platform === "linux") {
+				const cased = pair("v1-case.ts", "V1-CASE.ts");
+				expect(await rename(cased.from, cased.to, { overwrite: true })).toEqual(
+					{ applied: true },
+				);
+				expect(fs.existsSync(cased.from)).toBe(false);
+				expect(fs.readFileSync(cased.to, "utf-8")).toBe("PRECIOUS");
+			}
+
+			// A listing the client cannot read decides nothing: the edit is
+			// refused, never guessed as an alias (which left the source name).
+			if (process.platform !== "win32" && process.getuid?.() !== 0) {
+				const dir = path.join(tmpDir, "v1-unlisted");
+				fs.mkdirSync(dir);
+				const from = path.join(dir, "a.ts");
+				const to = path.join(dir, "b.ts");
+				fs.writeFileSync(from, "PRECIOUS");
+				fs.linkSync(from, to);
+				fs.chmodSync(dir, 0o311);
+				try {
+					const answer = await rename(from, to, { overwrite: true });
+					expect(answer.applied).toBe(false);
+					expect(answer.failureReason).toContain("EACCES");
+				} finally {
+					fs.chmodSync(dir, 0o755);
+				}
+				expect(fs.readFileSync(from, "utf-8")).toBe("PRECIOUS");
+				expect(fs.readFileSync(to, "utf-8")).toBe("PRECIOUS");
+			}
+		});
+
+		it("RESOURCE_OPERATION_ORDER: refuses text edits that name one file under two paths (#6285 r1 CR-2)", async () => {
+			// Recurrence: hard links A and B of one file, changes listed A, B, A.
+			// The second run for A rewrote from A's cached base over B's write,
+			// so B's insertion was lost while the edit answered applied.
+			const a = fileIn("cr2-a.ts", "a");
+			const b = path.join(tmpDir, "cr2-b.ts");
+			fs.linkSync(a, b);
+			const at1 = {
+				start: { line: 0, character: 1 },
+				end: { line: 0, character: 1 },
+			};
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("A1-")],
+					},
+					{
+						textDocument: { uri: uriOf(b), version: null },
+						edits: [{ range: at1, newText: "-B2" }],
+					},
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [{ range: at1, newText: "-A3" }],
+					},
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("one file under two paths");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(a, "utf-8")).toBe("a");
+
+			// One file under one path at a time is not two paths: a file edited,
+			// renamed, then edited under its new name keeps both edits.
+			const c = fileIn("cr2-c.ts", "c");
+			const d = path.join(tmpDir, "cr2-d.ts");
+			const moved = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(c), version: null },
+						edits: [insert("C1-")],
+					},
+					{ kind: "rename", oldUri: uriOf(c), newUri: uriOf(d) },
+					{
+						// Positions read against the renamed file, C1- included.
+						textDocument: { uri: uriOf(d), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 4 },
+									end: { line: 0, character: 4 },
+								},
+								newText: "-D2",
+							},
+						],
+					},
+				],
+			});
+			expect(moved).toEqual({ applied: true });
+			expect(fs.readFileSync(d, "utf-8")).toBe("C1-c-D2");
+
+			// A hard link renamed away and its name created anew is a new file:
+			// editing it and the old file's other link is two files.
+			const e = fileIn("cr2-e.ts", "e");
+			const f = path.join(tmpDir, "cr2-f.ts");
+			fs.linkSync(e, f);
+			const away = path.join(tmpDir, "cr2-away.ts");
+			const fresh = await serverSends({
+				documentChanges: [
+					{ kind: "rename", oldUri: uriOf(e), newUri: uriOf(away) },
+					{ kind: "create", uri: uriOf(e) },
+					{
+						textDocument: { uri: uriOf(e), version: null },
+						edits: [insert("NEW")],
+					},
+					{
+						textDocument: { uri: uriOf(f), version: null },
+						edits: [insert("F-")],
+					},
+				],
+			});
+			expect(fresh).toEqual({ applied: true });
+			expect(fs.readFileSync(e, "utf-8")).toBe("NEW");
+			expect(fs.readFileSync(away, "utf-8")).toBe("F-e");
+		});
 	});
 });
 

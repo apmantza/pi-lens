@@ -16,7 +16,7 @@ import { logLatency } from "../latency-logger.js";
 import type { LSPClientState, LSPDiagnostic } from "./client.js";
 import type { StoredDiagnosticBinding } from "./diagnostic-binding.js";
 import { readLateAuxRearmTtlMs } from "./pending-aux-coverage.js";
-import { getStrategy } from "./wait-policy/index.js";
+import type { RuleId } from "./spec-contract.js";
 
 /**
  * #6234: one client's diagnostic evidence, held at `LSPClientState.evidence`.
@@ -567,9 +567,15 @@ export interface AnswerableSends {
 	readonly hashes: Set<string>;
 	/** When the path's latest send went out. */
 	lastSentAt: number;
-	/** Owed answers presumed never to come: they were owed when a send
-	 *  followed a quiet gap longer than the late-auxiliary re-arm TTL. */
+	/** Owed answers presumed never to come as publications of their own: they
+	 *  were owed when a send followed a quiet gap longer than the server's
+	 *  lapse ({@link AnswerRules.owedLapsesAfterMs}), or a publication the
+	 *  server made after reading every send answered them together (#6230). */
 	presumedLost: number;
+	/** #6230: the server replied to a request sent after the latest send (the
+	 *  diagnostics fence), so it has read every send, and a server that
+	 *  answers in order publishes next for the latest bytes. */
+	readThrough: boolean;
 	/** The last publication stored was version-less while `hashes` held more
 	 *  than one hash. Kept across a cache clear: it then guards nothing a push
 	 *  store does not reset first. */
@@ -604,7 +610,11 @@ function owedSendsForPath(
  * every earlier send was answered or reported failed. Opengrep reports a scan
  * it lost (`noteScanReplyFailure`), so that is exact for it. A loss nobody
  * reports would keep the hashes for good; as a fallback, a send after a quiet
- * gap longer than the late-auxiliary re-arm TTL presumes what is owed lost.
+ * gap longer than the server's lapse presumes what is owed lost: for a server
+ * that answers in send order, its whole wait budget (#6230: it may publish
+ * once for a burst, or skip a send whose answer did not change, so a count
+ * alone never returns to zero); for an out-of-order one, the late-auxiliary
+ * re-arm TTL.
  */
 export function noteAnswerableSend(
 	state: LSPClientState,
@@ -621,9 +631,11 @@ export function noteAnswerableSend(
 			lastSentAt: now,
 			presumedLost: 0,
 			unattributed: false,
+			readThrough: false,
 		};
 		byPath.set(normalizedPath, answerable);
 	}
+	answerable.readThrough = false;
 	// A presumed-lost send that answered after all leaves no credit behind.
 	const { sent, published } = publicationCountsForPath(state, normalizedPath);
 	answerable.presumedLost = Math.min(
@@ -631,7 +643,9 @@ export function noteAnswerableSend(
 		Math.max(0, sent - published - 1),
 	);
 	const owedBefore = owedSendsForPath(state, normalizedPath, 1);
-	const quietGap = now - answerable.lastSentAt > readLateAuxRearmTtlMs();
+	const quietGap =
+		now - answerable.lastSentAt >
+		(answerRulesOf(state).owedLapsesAfterMs ?? readLateAuxRearmTtlMs());
 	if (owedBefore > 0 && quietGap) answerable.presumedLost += owedBefore;
 	if (owedBefore === 0 || quietGap) answerable.hashes.clear();
 	answerable.hashes.add(hash);
@@ -639,11 +653,26 @@ export function noteAnswerableSend(
 }
 
 /**
- * #6041: a version-less publication names no send, and opengrep answers
- * concurrent scans out of order, so a stored one is the answer for the last
- * bytes sent only when every send it may answer carried those bytes. Decided
- * when it is stored, against the sends recorded then, and held until the next
- * push store.
+ * PUBLISH_VERSION for a version-less publication (#6041, #6230), decided when
+ * it is stored, against the sends recorded then, and held until the next push
+ * store. It names no send, so it is the answer for the last bytes sent when:
+ *
+ * - every send it may answer carried those bytes (#6041's hash attribution,
+ *   the only binding for a server that answers out of order: opengrep runs
+ *   its scans in parallel and declares the deviation); or
+ * - the server answers in send order (the default) and this publication
+ *   brings the path's backlog to zero: nothing older is still owed, so it is
+ *   the answer to the latest send.
+ *
+ * A server that publishes once for two sends, or never for a send whose answer
+ * did not change, leaves one owed, so its next publication stays unattributed
+ * until a send finds nothing owed or the quiet gap presumes the owed lost
+ * ({@link noteAnswerableSend}). The diagnostics fence (client.ts
+ * `armDiagnosticsFence`) refines this rule for a measured reply-first server:
+ * it drops, and counts as answered, what the server published before it read
+ * the latest send; once the fence's reply proves the server read every send
+ * ({@link noteSendsRead}), its next publication answers the latest one and
+ * settles what was owed.
  */
 function noteStoredPublication(
 	state: LSPClientState,
@@ -654,18 +683,50 @@ function noteStoredPublication(
 	noteAnsweredUnder(state, stored, state.serverStatus?.revision);
 	const answerable = state.evidence.answerableSends?.get(normalizedPath);
 	if (!answerable) return;
-	answerable.unattributed = versionless && answerable.hashes.size > 1;
+	if (
+		versionless &&
+		answerable.readThrough &&
+		answerRulesOf(state).publishOrder === "in-order"
+	) {
+		answerable.presumedLost += owedSendsForPath(state, normalizedPath);
+		answerable.readThrough = false;
+		answerable.unattributed = false;
+		return;
+	}
+	answerable.unattributed =
+		versionless &&
+		answerable.hashes.size > 1 &&
+		!(
+			answerRulesOf(state).publishOrder === "in-order" &&
+			owedSendsForPath(state, normalizedPath) === 0
+		);
 }
 
+/** #6230: the server answered a request sent after the path's latest send
+ *  (the diagnostics fence's reply), so it has read every send. */
+export function noteSendsRead(
+	state: LSPClientState,
+	normalizedPath: string,
+): void {
+	const answerable = state.evidence.answerableSends?.get(normalizedPath);
+	if (answerable) answerable.readThrough = true;
+}
+
+/** #6041: the backlog a touch reads. `unattributed` is derived from
+ *  {@link readStoredAnswer} (#6230 I3), so it says what every other reader
+ *  hears. */
 export function answerBacklogForPath(
 	state: LSPClientState,
 	normalizedPath: string,
 ): AnswerBacklog {
+	const reading = readStoredAnswer(state, normalizedPath);
 	return {
 		owedSends: owedSendsForPath(state, normalizedPath),
 		unattributed:
-			state.evidence.answerableSends?.get(normalizedPath)?.unattributed ===
-			true,
+			(reading.kind === "unconfirmed" &&
+				reading.rule === "PUBLISH_VERSION" &&
+				reading.reason === "unattributed") ||
+			(reading.kind === "finding" && reading.pushBinding === "unattributed"),
 	};
 }
 
@@ -991,12 +1052,12 @@ function noteAnsweredUnder(
 /** #3482: a didSave to a `rescansOnSave` server (opengrep) brings one more
  * publication that answers no send, so the path expects it. Raised before the
  * save is written, so the rescan can never land first and be absorbed by the
- * cap. */
+ * cap. The caller decides the server rescans (#6230 I4: this module reads no
+ * server identity). */
 export function expectSaveRescan(
 	state: LSPClientState,
 	normalizedPath: string,
 ): void {
-	if (!getStrategy(state.serverId, state.launchVariant).rescansOnSave) return;
 	const beyond = state.evidence.expectedPublicationsBeyondSends;
 	beyond?.set(normalizedPath, (beyond.get(normalizedPath) ?? 0) + 1);
 }
@@ -1384,5 +1445,310 @@ export function carryExpectedPublicationsAcrossClose(
 	state.evidence.expectedPublicationsBeyondSends?.set(
 		normalizedPath,
 		publicationCountsForPath(state, normalizedPath).sent,
+	);
+}
+
+// ---------------------------------------------------------------------------
+// #6230: the one reading of a path's stored answer. The wait, the path
+// version, `getAllDiagnostics`, the binding and the answer backlog all derive
+// from {@link readStoredAnswer}, so no reader can pick its own subset of the
+// rules (shapes 71 and 83). Invariants (docs: the PR body's state table):
+//
+// I1. Findings stand: no rule turns a non-empty answer into unconfirmed or none.
+// I2. Clean names its basis: an empty answer reads clean only when it is
+//     versioned to the current bytes, attributed by the send backlog, or every
+//     pull source is current; anything else is unconfirmed with the rule id.
+// I3. One reading: the path version is 0 and the binding undefined whenever
+//     the reading is neither finding nor clean.
+// I4. Specifics enter only by rule: this module reads no server id and no
+//     strategy row; the server's departures arrive as {@link AnswerRules}.
+// I5. Clears only lower: a clear moves a reading towards none, never to clean.
+// ---------------------------------------------------------------------------
+
+/**
+ * #6230: what the reading needs to know about the server, resolved once per
+ * client from its declared deviations and its measured strategy row
+ * (`answerRulesFor` in clients/lsp/answer-rules.ts), each field named by the
+ * rule it decides.
+ */
+export interface AnswerRules {
+	/** PUBLISH_VERSION: how a version-less publication binds to a send.
+	 *  `in-order` (the default): by the send backlog, then by bytes;
+	 *  `out-of-order` (a declared deviation): by bytes alone (#6041). */
+	readonly publishOrder: "in-order" | "out-of-order";
+	/** FIRST_PUBLISH: the first push is the complete answer
+	 *  (`seedFirstPush`), so an empty one stands while a pull is due (#6110). */
+	readonly firstPushComplete: boolean;
+	/** DOCUMENT_ANALYZED: an empty publish is an answer only once the server
+	 *  said it analysed that version (`emptyUntilAnalyzed`, #6050). */
+	readonly emptyUntilAnalyzed: boolean;
+	/** PUBLISH_VERSION: how long an owed send may go unanswered before the
+	 *  next send presumes it will not be answered on its own (coalesced into
+	 *  a later publication, skipped as unchanged, or lost). Absent (an
+	 *  auxiliary, or an out-of-order server): the late-auxiliary re-arm TTL
+	 *  (`readLateAuxRearmTtlMs`). */
+	readonly owedLapsesAfterMs?: number | undefined;
+}
+
+/** The rules of a server that follows the specification and declares no
+ *  departure: what a state built without a resolved profile reads. */
+export const CONFORMANT_ANSWER_RULES: AnswerRules = {
+	publishOrder: "in-order",
+	firstPushComplete: false,
+	emptyUntilAnalyzed: false,
+};
+
+function answerRulesOf(state: LSPClientState): AnswerRules {
+	return state.answerRules ?? CONFORMANT_ANSWER_RULES;
+}
+
+/** Why an empty answer reads clean (I2). */
+export type CleanBasis = "versioned-current" | "attributed" | "pull-current";
+
+/** PUBLISH_VERSION's verdict on the push answer: bound to the bytes last
+ *  sent, stamped with an older version, or a version-less one no send
+ *  binding attributes. */
+export type PushBinding = "current" | "older-version" | "unattributed";
+
+/** #6230: what a path's stored answer says, read when it is asked. */
+export type StoredAnswerReading =
+	| {
+			readonly kind: "finding";
+			readonly diagnostics: LSPDiagnostic[];
+			readonly publishedAt: number | undefined;
+			readonly binding: StoredDiagnosticBinding | undefined;
+			/** PUBLISH_VERSION on the push part; the finding stands whatever
+			 *  it says (I1). */
+			readonly pushBinding: PushBinding;
+	  }
+	| {
+			readonly kind: "clean";
+			readonly basis: CleanBasis;
+			readonly publishedAt: number | undefined;
+			readonly binding: StoredDiagnosticBinding | undefined;
+	  }
+	| {
+			readonly kind: "unconfirmed";
+			readonly rule: RuleId;
+			readonly reason: string;
+	  }
+	| { readonly kind: "none" };
+
+const NO_ANSWER: StoredAnswerReading = { kind: "none" };
+
+/** A reading that answers for the path: a finding or a named clean. */
+export function readingAnswers(reading: StoredAnswerReading): boolean {
+	return reading.kind === "finding" || reading.kind === "clean";
+}
+
+/**
+ * #1667: the diagnostic sources to pull for a document - always the bare
+ * request (a server may answer it even while registering named sources, and it
+ * is the ONLY request a single-source server understands), plus one per
+ * distinct `identifier` on a live `textDocument/diagnostic` registration.
+ *
+ * Derived from `dynamicRegistrations` on every call rather than cached in a
+ * parallel list: the registration map is the single source of truth, and
+ * `client/unregisterCapability` must be able to retire a source immediately.
+ */
+export function pullDiagnosticSources(
+	state: LSPClientState,
+): (string | undefined)[] {
+	const identifiers = new Set<string>();
+	for (const registration of state.dynamicRegistrations?.values() ?? []) {
+		if (registration.method !== "textDocument/diagnostic") continue;
+		if (registration.identifier) identifiers.add(registration.identifier);
+	}
+	// Sorted for a stable, reproducible request order in logs and tests; the
+	// fan-out is parallel, so order carries no priority.
+	return [undefined, ...[...identifiers].sort((a, b) => a.localeCompare(b))];
+}
+
+/** #5487: loading or failed to load: no pull answer is a verdict yet. */
+export function serverNotReady(state: LSPClientState): boolean {
+	return (
+		state.serverStatus?.quiescent === false || !!state.serverStatus?.failed
+	);
+}
+
+/** #6073: is an empty answer given at readiness revision `given` still evidence
+ * of a clean file? Only while the server is ready and announced no loading or
+ * failure since. Two ready revisions always have one between them; a first notice
+ * of "ready" says what the silence before it did, so it counts as no change. */
+export function emptyAnswerStands(
+	state: LSPClientState,
+	given: number | undefined,
+): boolean {
+	// #6094 deliberately NOT gated on active progress here: this predicate
+	// also settles waits, and gating it would make a touch wait out the
+	// server's whole check inline (the #5485 trade #6094 refuses). The
+	// progress downgrade lives at the touch verdict instead
+	// (`progressServerIds` in clients/lsp/index.ts), where it costs no wait.
+	return (
+		!serverNotReady(state) &&
+		(given ?? 1) === (state.serverStatus?.revision ?? 1)
+	);
+}
+
+/** #6050: has the server yet to say it analyzed the version the path's stored
+ * publish names (`emptyUntilAnalyzed`)? An empty set may then be the one it
+ * publishes before the check. A later receipt still in its quiet window is the
+ * answer the notice is about, so the stored one does not speak for it. */
+function storedVersionAwaitsAnalysis(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (!answerRulesOf(state).emptyUntilAnalyzed) return false;
+	const stored = state.evidence.diagnosticDocVersions?.get(normalizedPath);
+	return (
+		stored === undefined ||
+		state.evidence.analyzedVersions?.get(normalizedPath) !== stored ||
+		state.evidence.pendingDiagnostics.has(normalizedPath)
+	);
+}
+
+/** #6114: an empty pull needs a current answer from every live source (#240). */
+export function allPullSourcesCurrent(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	const sources =
+		state.evidence.documentPullDiagnosticsBySource?.get(normalizedPath);
+	if (!sources?.size) return false;
+	return pullDiagnosticSources(state).every((id) => {
+		const answer = sources.get(id ?? BARE_PULL_SOURCE);
+		return (
+			answer !== undefined &&
+			emptyAnswerStands(state, state.evidence.answeredUnder?.get(answer))
+		);
+	});
+}
+
+/** PUBLISH_VERSION on the stored push answer: a version names the bytes (an
+ *  older one is not this document's answer); a version-less one carries the
+ *  verdict {@link noteStoredPublication} reached when it was stored. */
+function pushBindingOf(
+	state: LSPClientState,
+	normalizedPath: string,
+): PushBinding {
+	const stored = state.evidence.diagnosticDocVersions.get(normalizedPath);
+	if (stored !== undefined) {
+		const sent = state.documentVersions.get(normalizedPath);
+		return sent !== undefined && stored < sent ? "older-version" : "current";
+	}
+	return state.evidence.answerableSends.get(normalizedPath)?.unattributed ===
+		true
+		? "unattributed"
+		: "current";
+}
+
+/** The rule that refuses a stored EMPTY push answer as clean, if any (I2). */
+function refusalOfEmptyPush(
+	state: LSPClientState,
+	normalizedPath: string,
+	push: LSPDiagnostic[],
+	pushBinding: PushBinding,
+): StoredAnswerReading | undefined {
+	if (pushBinding !== "current")
+		return {
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: pushBinding,
+		};
+	if (storedVersionAwaitsAnalysis(state, normalizedPath))
+		return {
+			kind: "unconfirmed",
+			rule: "DOCUMENT_ANALYZED",
+			reason: "not-analyzed",
+		};
+	// #6110: a partial empty push cannot replace a requested pull.
+	if (
+		state.evidence.documentPullRequestedPaths?.has(normalizedPath) &&
+		state.workspaceDiagnosticsSupport.mode === "pull" &&
+		!answerRulesOf(state).firstPushComplete
+	)
+		return { kind: "unconfirmed", rule: "FIRST_PUBLISH", reason: "pull-due" };
+	if (!emptyAnswerStands(state, state.evidence.answeredUnder?.get(push)))
+		return {
+			kind: "unconfirmed",
+			rule: "SERVER_STATUS_READY",
+			reason: "readiness-changed",
+		};
+	return undefined;
+}
+
+/**
+ * #6230: the one reading of what the client holds for a path. With
+ * `minVersion`, an answer stored at or before that publication stamp is not
+ * new and reads `none`. Findings stand (I1); an empty answer reads clean only
+ * on a named basis (I2).
+ */
+export function readStoredAnswer(
+	state: LSPClientState,
+	normalizedPath: string,
+	options: { readonly minVersion?: number | undefined } = {},
+): StoredAnswerReading {
+	const evidence = state.evidence;
+	const push = evidence.pushDiagnostics?.get(normalizedPath);
+	const pulled = evidence.documentPullDiagnostics?.get(normalizedPath);
+	// SAFETY: the pre-split field `getMergedDiagnosticsForPath` also reads,
+	// declared OPTIONAL there; read the same way here.
+	const legacy = (
+		state as unknown as {
+			diagnostics?: Map<string, LSPDiagnostic[]>;
+		}
+	).diagnostics?.get(normalizedPath);
+	if (push === undefined && pulled === undefined && legacy === undefined)
+		return NO_ANSWER;
+	const stamp = evidence.diagnosticsVersionsByPath?.get(normalizedPath) ?? 0;
+	if (options.minVersion !== undefined && stamp <= options.minVersion)
+		return NO_ANSWER;
+	const publishedAt = diagnosticsPublishedAtForPath(state, normalizedPath);
+	const binding = evidence.diagnosticBindings?.get(normalizedPath);
+	const pushBinding =
+		push === undefined ? "current" : pushBindingOf(state, normalizedPath);
+	// #6110: decided from the lengths: a merge only drops duplicates, and a
+	// reader of the path version must not enumerate 1000 findings.
+	if ((push ?? legacy ?? []).length > 0 || (pulled ?? []).length > 0)
+		return {
+			kind: "finding",
+			get diagnostics() {
+				return getMergedDiagnosticsForPath(state, normalizedPath);
+			},
+			publishedAt,
+			binding,
+			pushBinding,
+		};
+	if (allPullSourcesCurrent(state, normalizedPath))
+		return { kind: "clean", basis: "pull-current", publishedAt, binding };
+	if (push === undefined) {
+		// An empty pull union that is not current: a live source has not
+		// answered (#6114), or the readiness it answered under changed (#6073).
+		const sources =
+			evidence.documentPullDiagnosticsBySource?.get(normalizedPath);
+		const allAnswered = pullDiagnosticSources(state).every((id) =>
+			sources?.has(id ?? BARE_PULL_SOURCE),
+		);
+		return allAnswered
+			? {
+					kind: "unconfirmed",
+					rule: "SERVER_STATUS_READY",
+					reason: "readiness-changed",
+				}
+			: {
+					kind: "unconfirmed",
+					rule: "DYNAMIC_REGISTRATION",
+					reason: "pull-source-unanswered",
+				};
+	}
+	return (
+		refusalOfEmptyPush(state, normalizedPath, push, pushBinding) ?? {
+			kind: "clean",
+			basis: evidence.diagnosticDocVersions.has(normalizedPath)
+				? "versioned-current"
+				: "attributed",
+			publishedAt,
+			binding,
+		}
 	);
 }

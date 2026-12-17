@@ -207,7 +207,8 @@ export const LEAN_ROOT_MARKERS: readonly string[] = [
 /**
  * .NET project/solution root-marker globs (refs #895). Single source of truth
  * consumed by BOTH root-resolution subsystems — language-profile.ts
- * (PROJECT_MARKERS_BY_KIND / ROOT_MARKERS_BY_KIND) and lsp/server.ts
+ * (PROJECT_MARKERS_BY_KIND), the language:<kind> rows of ROOT_RULES in
+ * clients/tool-cwd.ts, and lsp/server.ts
  * (CSharpServer / OmniSharpServer / FSharpServer root detectors), plus the
  * dotnet test runner's detection and `dotnet-build`'s target pick (#4806) —
  * following the KIND_EXTENSIONS pattern: never hand-copy these lists, or a

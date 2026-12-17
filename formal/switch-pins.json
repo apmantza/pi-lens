@@ -1296,6 +1296,11 @@
 							"reason": "The phase as it runs for a server not declared to re-check unchanged bytes: the re-send is gated on resendRecheck (\"sends a dependent once when its primary is not declared to re-check unchanged bytes\" pins that branch). These configs check the read's guards against an in-order republish on a drained phase, where no re-send is sent. DependencyBaselineGate has no phase: a.ts is not rewritten, only its dependency changes."
 						}
 					}
+				},
+				"Backlog": {
+					"value": "TRUE",
+					"test": "tests/clients/lsp/server-status-readiness-5487.test.ts",
+					"title": "does not take B1's empty answer as B2's, and says why"
 				}
 			},
 			"notCodeChoice": [
@@ -1307,7 +1312,8 @@
 						"MaxPubs",
 						"MaxClears",
 						"StaleClean",
-						"MaxEdits"
+						"MaxEdits",
+						"PreOwed"
 					]
 				},
 				{
@@ -1320,7 +1326,9 @@
 						"Versioned",
 						"Drain",
 						"PublishesChanges",
-						"Late"
+						"Late",
+						"OncePerRead",
+						"Coalesce"
 					]
 				},
 				{

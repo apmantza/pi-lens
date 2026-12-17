@@ -1686,6 +1686,8 @@ export class ClientRegistry {
 					// built-in row with the same behaviour declares `echoesOwnNotice`.
 					custom: server.custom,
 					echoesOwnNotice: server.echoesOwnNotice,
+					// #6230: the measured departures the evidence reading applies.
+					deviations: server.deviations,
 					onDiagnosticsPublished: (serverId) => {
 						this.hooks.noteDiagnosticsPublished(serverId);
 					},

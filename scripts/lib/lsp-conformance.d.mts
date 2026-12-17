@@ -14,12 +14,30 @@ export function probeSequence(texts: {
 	seed: string;
 	clean?: string;
 	edit: string;
-}): {
+}): ProbeSequence;
+
+/** #6279 slice 2: the steps after the re-send, by version. */
+export interface ProbeSequence {
 	texts: string[];
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
 	resendVersion: number;
-};
+	burst?: { older: number; newer: number };
+	saveOrderVersion?: number;
+	confirmVersion?: number;
+}
+
+export interface LspRange {
+	start: { line: number; character: number };
+	end: { line: number; character: number };
+}
+export function wholeRange(text: string): LspRange;
+export function syncKind(
+	capabilities: Record<string, unknown> | undefined,
+): "none" | "full" | "incremental" | "absent";
+export function saveKind(
+	capabilities: Record<string, unknown> | undefined,
+): "none" | "save" | "save+text";
 
 export interface WireRow {
 	t: number;
@@ -35,9 +53,26 @@ export interface WireRow {
 	errorCode?: number;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
-	declares?: { applyEdit: boolean; documentChanges: boolean };
-	/** #6247: on a `workspace/applyEdit` request. */
-	edit?: { shape: "changes" | "documentChanges" | "both" | "none" };
+	declares?: {
+		applyEdit: boolean;
+		documentChanges: boolean;
+		workDoneProgress?: boolean;
+	};
+	/** #6279 slice 2: a didChange whose content change carries a range. */
+	ranged?: boolean;
+	/** #6279 slice 2: on a didSave, whether it carried the text. */
+	saveText?: boolean;
+	/** #6279 slice 2: a `$/progress` report's token and kind. */
+	progress?: { token: string; kind: string | null };
+	/**
+	 * #6247: on a `workspace/applyEdit` request. A `documentChanges` list also
+	 * records its entry count and how many are resource operations.
+	 */
+	edit?: {
+		shape: "changes" | "documentChanges" | "both" | "none";
+		entries?: number;
+		resourceOps?: number;
+	};
 	/** #6247: on the client's answer to an applyEdit request. */
 	answer?: { applied: unknown; reason: boolean; failedChange?: number };
 }
@@ -54,6 +89,8 @@ export interface ProbeContext {
 	cleanVersion?: number;
 	cleanAgainVersion?: number;
 	resendVersion?: number;
+	burst?: { older: number; newer: number };
+	saveOrderVersion?: number;
 	editProbe?: EditProbeOutcome | undefined;
 }
 
@@ -82,6 +119,7 @@ export interface SendWindow {
 		t: number;
 		version: number | null;
 		count: number;
+		ranges: Array<[number, number]>;
 	}>;
 }
 
@@ -97,6 +135,10 @@ export function classifyWorkspaceEditShape(
 	ctx?: { editProbe?: EditProbeOutcome | undefined },
 ): CellResult;
 export function classifyApplyEditAnswer(
+	rows: WireRow[],
+	ctx?: { editProbe?: EditProbeOutcome | undefined },
+): CellResult;
+export function classifyResourceOperationOrder(
 	rows: WireRow[],
 	ctx?: { editProbe?: EditProbeOutcome | undefined },
 ): CellResult;
@@ -123,6 +165,34 @@ export function classifyResendIdentical(
 	rows: WireRow[],
 	ctx: ProbeContext,
 ): CellResult;
+export function classifyFirstPublish(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyStaleAfterBurst(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifySaveChangesAnswer(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifySaveAfterChangeOrder(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyRulesRefreshed(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyDocumentAnalyzed(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
+export function classifyWorkDoneProgress(
+	rows: WireRow[],
+	ctx: ProbeContext,
+): CellResult;
 
 export type Agreement =
 	| "conforms"
@@ -146,6 +216,8 @@ export const DECLARED: Record<
 		observe?: (raw: Record<string, unknown>) => unknown;
 		/** "client": the cell judges the client's act, never the server's. */
 		actor?: "client";
+		/** #6279 slice 2: what the rule's probe reads off the wire. */
+		measures: string;
 	}
 >;
 export function judgeRow(
@@ -161,15 +233,24 @@ export function splitRules<R extends { decidedBy?: string }>(
 	rules: ReadonlyArray<R>,
 ): { server: R[]; client: R[] };
 export interface SendStep {
-	method: "textDocument/didOpen" | "textDocument/didChange";
-	version: number;
+	method:
+		| "textDocument/didOpen"
+		| "textDocument/didChange"
+		| "textDocument/didSave";
+	/** Absent on a didSave, which carries no version. */
+	version?: number;
 	text: string;
 	after: Array<"wait" | "drain">;
+	/** #6279 slice 2: a ranged change over this range. */
+	range?: LspRange;
+	/** Sent only to a server with incremental sync. */
+	incremental?: true;
+	/** A didSave follows in the same tick. */
+	saveAfter?: true;
+	/** A documentSymbol request follows, where the server provides one. */
+	symbols?: true;
 }
-export function sendPlan(sequence: {
-	texts: string[];
-	resendVersion: number;
-}): SendStep[];
+export function sendPlan(sequence: ProbeSequence): SendStep[];
 export interface Evaluated {
 	measured: number;
 	expected: number;
@@ -177,12 +258,24 @@ export interface Evaluated {
 	budgetExhausted?: boolean;
 	notReached?: string[];
 }
-export function evaluation(input: {
-	servers: Record<string, { status: string }>;
+export interface NightProgress {
+	total: number;
+	visited: number;
 	notReached: string[];
 	budgetExhausted: boolean;
-	fixtures: number;
-}): { complete: boolean; evaluated: Required<Evaluated> };
+}
+export function evaluation(
+	input: NightProgress & { servers: Record<string, { status: string }> },
+): { complete: boolean; evaluated: Required<Evaluated> };
+export function visitFixtures<F extends { lang: string }>(
+	fixtures: ReadonlyArray<F>,
+	opts: {
+		budgetMs: number;
+		now?: () => number;
+		visit: (fixture: F) => Promise<void>;
+		checkpoint: (progress: NightProgress) => void;
+	},
+): Promise<NightProgress>;
 export function serverFlags(
 	info: object | undefined,
 	strategy: object | undefined,
@@ -199,7 +292,11 @@ export interface FlagRules {
 	/** #6279 F14: the raw field `measures` names, read as yes, no or null. */
 	subject?: {
 		field: string;
-		read: (raw: Record<string, unknown>) => "yes" | "no" | null;
+		/** `flagValue`: the server's own value of the flag (#6279 slice 2). */
+		read: (
+			raw: Record<string, unknown>,
+			flagValue?: unknown,
+		) => "yes" | "no" | null;
 	};
 }
 export const FLAG_RULES: FlagRules[];
@@ -257,6 +354,8 @@ export function serverRuleRows(
 		cleanVersion?: number;
 		cleanAgainVersion?: number;
 		resendVersion?: number;
+		burst?: { older: number; newer: number };
+		saveOrderVersion?: number;
 		interrupted?: "timeout" | "crash";
 		editProbe?: EditProbeOutcome | undefined;
 		deviationFor?: (ruleId: string) => unknown;
@@ -268,6 +367,8 @@ export interface MatrixServer {
 	rows: Record<string, RuleRow>;
 	/** #6279: the FLAG_RULES flags this server carries. */
 	flags?: string[];
+	/** #6279 slice 2: each carried flag's value. */
+	flagValues?: Record<string, unknown>;
 	[key: string]: unknown;
 }
 

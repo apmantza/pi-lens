@@ -1622,6 +1622,260 @@ describe("a server that is still loading is not a clean file (#5487)", () => {
 		});
 	});
 
+	// #6230: a push-only primary that publishes with no `version` (the shape of
+	// typescript-language-server 5.3.0, yaml-language-server 2.0.0 and marksman
+	// in tests/fixtures/lsp-conformance: one publish per change, in send order,
+	// `{ uri, diagnostics }` and nothing else). The change B2 goes out while B1's
+	// answer is still owed; B1's answer then arrives. It names no version, so
+	// only the send backlog can say it is B1's: the reading must not take it as
+	// B2's answer. The store, the publish handler and the wait are real.
+	describe("a version-less publish answers only the send that empties the backlog (#6230)", () => {
+		type Steps = Array<[number, string]>;
+		const KEY_FILE = "main.fk";
+		/**
+		 * Opens the file (the server answers with a finding), makes each of
+		 * `sends` in turn, waiting up to `waitMs` for its answer (0: none; a
+		 * send the server never answers holds the wait for all of it), takes
+		 * the touch's baseline, then makes the touch's send and waits for it.
+		 * `edits` is the server's script: one entry per send after the open,
+		 * `[]` for a send it never answers.
+		 */
+		async function touch(
+			edits: Steps[],
+			sends: Array<{ waitMs: number }>,
+			{
+				serverId = "fake-versionless",
+				budgetMs = 1500,
+				versionless = true,
+				role = undefined as "auxiliary" | undefined,
+			} = {},
+		) {
+			const file = path.join(tmp, KEY_FILE);
+			const proc = await spawnFixture({
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
+					versionless,
+					edits: [[[20, "finding"]], ...edits],
+				}),
+			});
+			const client = await createLSPClient({
+				serverId,
+				process: proc,
+				root: tmp,
+				...(role && { role }),
+			});
+			try {
+				const opened = client.diagnosticsVersion;
+				await client.notify.open(file, "bad\n", "fake");
+				expect(
+					await client.waitForDiagnostics(file, 5_000, { minVersion: opened }),
+				).toBe("answered");
+				for (const [index, { waitMs }] of sends.entries()) {
+					const before = client.getDiagnosticsVersionForPath(file);
+					await client.notify.open(file, `send ${index}\n`, "fake");
+					if (waitMs > 0)
+						await client.waitForDiagnostics(file, waitMs, {
+							minVersion: before,
+						});
+				}
+				// The touch's baseline: read before its own send.
+				const minVersion = client.getDiagnosticsVersionForPath(file);
+				await client.notify.open(file, "last\n", "fake");
+				const outcome = await client.waitForDiagnostics(file, budgetMs, {
+					minVersion,
+				});
+				const entry = client.getAllDiagnostics().get(normalizeMapKey(file));
+				return {
+					outcome,
+					listed: entry?.diags.map((d) => d.code ?? "") ?? null,
+					pathVersion: client.getDiagnosticsVersionForPath(file) > minVersion,
+					bound: client.getDiagnosticBinding(file) !== undefined,
+				};
+			} finally {
+				await client.shutdown();
+			}
+		}
+		/** B1 then at once B2 (the touch's send); `b1` null: B2 alone. */
+		const burst = (b1: Steps | null, b2: Steps, budgetMs = 1500) =>
+			touch(b1 ? [b1, b2] : [b2], b1 ? [{ waitMs: 0 }] : [], { budgetMs });
+
+		it("does not take B1's empty answer as B2's, and says why", async () => {
+			expect(await burst([[300, "empty"]], [])).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+			expect(
+				getDegradationSummary().filter(
+					(row) => row.kind === "lsp-empty-publish-unattributed",
+				),
+			).toEqual([
+				expect.objectContaining({
+					count: 1,
+					latestReasons: [
+						expect.objectContaining({ subject: "fake-versionless" }),
+					],
+				}),
+			]);
+		}, 15_000);
+
+		it("takes B2's empty answer once it brings the backlog to zero", async () => {
+			expect(await burst([[300, "empty"]], [[700, "empty"]])).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		it("takes B2's finding after B1's empty answer", async () => {
+			expect(await burst([[300, "empty"]], [[700, "finding"]])).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		it("keeps B1's finding: a finding is never withheld (I1)", async () => {
+			expect(await burst([[300, "finding"]], [])).toEqual({
+				outcome: "answered",
+				listed: ["PUB1"],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// Measured: typescript-language-server 5.3.0 publishes nothing for a
+		// clean-to-clean change (tests/fixtures/lsp-conformance), so that send
+		// stays owed. Once the server's wait budget (DEFAULT_STRATEGY's 1500
+		// ms aggregate here) passes with no answer, the next send presumes it
+		// will not come, and later answers are attributed again.
+		it("presumes a send unanswered for the wait budget will not be answered", async () => {
+			expect(
+				await touch(
+					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
+					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+				),
+			).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6041: an auxiliary's late answer may come long after the wait for
+		// it ended (the late-aux TTL, minutes), so its owed send does not lapse
+		// at the wait budget: the same sequence keeps the unanswered send owed,
+		// and the touch's empty answer stays unattributed. The lapse's measured
+		// reasons (typescript-language-server, yaml-language-server) are
+		// primaries.
+		it("keeps an auxiliary's unanswered send owed past the wait budget", async () => {
+			expect(
+				await touch(
+					[[[300, "empty"]], [], [[300, "finding"]], [[300, "empty"]]],
+					[{ waitMs: 2_000 }, { waitMs: 1_700 }, { waitMs: 2_000 }],
+					{ serverId: "fake-aux", role: "auxiliary" },
+				),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		// #6230 F3: a finding stamped with a version older than the latest send
+		// is not that send's answer. A preserveDiagnostics resync keeps the
+		// store, and a wait with no baseline (the warm-up and debounced push-only
+		// waits in index.ts) then sees the older finding.
+		it("does not take a preserved older-version finding as the latest send's answer", async () => {
+			const file = path.join(tmp, KEY_FILE);
+			const proc = await spawnFixture({
+				FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({
+					edits: [[[20, "finding"]], []],
+				}),
+			});
+			const client = await createLSPClient({
+				serverId: "fake-versioned",
+				process: proc,
+				root: tmp,
+			});
+			try {
+				const opened = client.diagnosticsVersion;
+				await client.notify.open(file, "bad\n", "fake");
+				expect(
+					await client.waitForDiagnostics(file, 5_000, { minVersion: opened }),
+				).toBe("answered");
+				await client.notify.open(file, "bad v2\n", "fake", true);
+				expect(await client.waitForDiagnostics(file, 800)).toBe(
+					"deadline-expired",
+				);
+			} finally {
+				await client.shutdown();
+			}
+		}, 15_000);
+
+		// Measured: yaml-language-server 2.0.0 and intelephense publish once
+		// for two sends in a row. Their diagnostics fence (reply-first) proves
+		// the server read the touch's send before it published, so the one
+		// publication answers it.
+		it("takes a reply-first server's one answer to a burst once its fence replied", async () => {
+			expect(
+				await touch([[], [[300, "empty"]]], [{ waitMs: 0 }], {
+					serverId: "yaml",
+				}),
+			).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+
+		// The cost: with no fence, one publication for a burst cannot be told
+		// from the late answer to its first send, so the touch reads unconfirmed.
+		it("reads one answer to a burst from a server with no fence as unconfirmed", async () => {
+			expect(await touch([[], [[300, "empty"]]], [{ waitMs: 0 }])).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		// I3: an answer the reading refuses has no binding either. fsharp
+		// publishes an empty set before it analyses a version, and says when it
+		// has (#6050, `fsharp/documentAnalyzed`); this server never says so. Its
+		// versioned empty answer names a version and bytes, but it is no answer,
+		// so a touch must not read its binding as coverage of those bytes.
+		it("gives no binding for a versioned empty answer the reading refuses", async () => {
+			expect(
+				await touch([[[300, "empty"]]], [], {
+					serverId: "fsharp",
+					versionless: false,
+				}),
+			).toEqual({
+				outcome: "deadline-expired",
+				listed: null,
+				pathVersion: false,
+				bound: false,
+			});
+		}, 15_000);
+
+		it("takes the answer to a lone send at once", async () => {
+			expect(await burst(null, [[300, "empty"]])).toEqual({
+				outcome: "answered",
+				listed: [],
+				pathVersion: true,
+				bound: false,
+			});
+		}, 15_000);
+	});
+
 	// #6104: `getAllDiagnostics` listed the stored files, awaited `access()` on
 	// each, then dropped every file not found by that check, a first answer that
 	// landed during the await included. The order is fixed by answering inside the
