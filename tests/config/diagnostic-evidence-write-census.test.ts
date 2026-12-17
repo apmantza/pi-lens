@@ -895,6 +895,26 @@ const REFUSED: ReadonlyArray<readonly [string, string]> = [
 		"open-parameter inner(x) in a function no call names",
 	],
 	["f13-mapped-array", "cast-read serverId read through a cast of the state"],
+	[
+		"f14-keyof-homomorphic-json",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f14-keyof-unknown-json",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f14-keyof-optional-read",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f14-keyof-template-unused-arg",
+		"open-parameter inner(x) in a function no call names",
+	],
+	[
+		"f14-keyof-decide-json",
+		"open-parameter inner(x) in a function no call names",
+	],
 ];
 
 /** The file the caller plants are appended to. */
@@ -939,6 +959,11 @@ const CALLER_PLANTS: readonly string[] = [
 	"f13-mapped-unconstrained",
 	"f13-mapped-inter-json",
 	"f13-mapped-array",
+	"f14-keyof-homomorphic-json",
+	"f14-keyof-unknown-json",
+	"f14-keyof-optional-read",
+	"f14-keyof-template-unused-arg",
+	"f14-keyof-decide-json",
 ];
 
 /** A plant's lines in a planted copy of the owner (1-based, inclusive). */

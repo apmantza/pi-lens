@@ -1,0 +1,6 @@
+export function sneakKeyofUnknownJson<T>() {
+	type View<X> = { [K in keyof T]: unknown | X };
+	return function inner(x: View<string>): string {
+		return JSON.stringify(x);
+	};
+}

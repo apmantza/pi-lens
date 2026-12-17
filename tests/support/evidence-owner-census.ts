@@ -618,30 +618,15 @@ class OwnerCensusRun {
 				return holds(type.getTypes());
 			if (type.isObjectType()) {
 				if (type.objectFlags & ObjectFlags.Mapped) {
+					// F14: an inline or project-declared mapped type can defer its
+					// key constraint over an enclosing free type parameter, so the
+					// checker returns empty properties and index infos that hide
+					// that parameter. It holds always; only a lib or .d.ts alias
+					// (Record, Partial, Omit, Pick, Readonly) is judged by its
+					// alias arguments.
+					if (this.isLocalObjectType(type)) return true;
 					const aliasArgs = type.getAliasTypeArguments();
-					const holdsAliasArgs = aliasArgs.length > 0 ? holds(aliasArgs) : true;
-					if (holdsAliasArgs) return true;
-					// F13: getAliasTypeArguments() lists only the arguments the
-					// alias was given, never a type parameter the alias body
-					// captures from an enclosing scope. A lib or .d.ts alias
-					// (Record, Partial, Omit, Pick, Readonly) cannot capture
-					// one; an inline or project-declared mapped type also
-					// holds through its template and index infos.
-					if (!this.isLocalObjectType(type)) return false;
-					const mappedProps = this.checker.getPropertiesOfType(type);
-					if (
-						mappedProps.length > 0 &&
-						holds(this.checker.getTypeOfSymbol(mappedProps))
-					)
-						return true;
-					for (const info of this.checker.getIndexInfosOfType(type)) {
-						if (
-							this.holdsParameter(info.keyType, inProgress, bound) ||
-							this.holdsParameter(info.valueType, inProgress, bound)
-						)
-							return true;
-					}
-					return false;
+					return aliasArgs.length > 0 ? holds(aliasArgs) : true;
 				}
 				if (this.checker.isArrayType(type) || type.isTupleType())
 					return holds(this.checker.getTypeArguments(type as TypeReference));
