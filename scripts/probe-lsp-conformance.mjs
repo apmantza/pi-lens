@@ -75,8 +75,10 @@ import {
 	clientRuleRows,
 	conformanceExitCode,
 	DECLARED,
+	driveFileOperationProbes,
 	editCommandProbe,
 	evaluation,
+	fileOperationProbePlan,
 	flagEvidence,
 	MATRIX_SCHEMA,
 	probeRequestWindowMs,
@@ -691,25 +693,53 @@ async function probeFixture(fx, entry, bound) {
 			settle(hierarchy, probeRequestWindowMs(maxSpan) * 2);
 		}
 		const fo = cap.workspace?.fileOperations;
+		const fileOpPlan = fo
+			? fileOperationProbePlan(cap)
+			: {
+					sends: { willRename: false, didRename: false, didCreate: false },
+					notDriven: {},
+				};
 		let fileOpOld;
 		let fileOpNew;
-		if (fo && (provider(fo.willRename) || provider(fo.didRename))) {
+		let fileOpCreate;
+		if (Object.values(fileOpPlan.sends).some(Boolean)) {
 			const probeDir = path.dirname(absFile);
 			const probeBase = path.basename(absFile);
-			fileOpOld = path.join(probeDir, `fileop-old-${probeBase}`);
-			fileOpNew = path.join(probeDir, `fileop-new-${probeBase}`);
-			fs.writeFileSync(fileOpOld, sequence.texts[0]);
-			fs.writeFileSync(fileOpNew, sequence.texts[0]);
-			if (provider(fo.willRename))
-				settle(client.willRenameFiles(fileOpOld, fileOpNew));
-			if (provider(fo.didRename))
-				settle(client.didRenameFiles(fileOpOld, fileOpNew));
+			if (fileOpPlan.sends.willRename || fileOpPlan.sends.didRename) {
+				fileOpOld = path.join(probeDir, `fileop-old-${probeBase}`);
+				fileOpNew = path.join(probeDir, `fileop-new-${probeBase}`);
+				fs.writeFileSync(fileOpOld, sequence.texts[0]);
+				fs.writeFileSync(fileOpNew, sequence.texts[0]);
+			}
+			if (fileOpPlan.sends.didCreate) {
+				fileOpCreate = path.join(probeDir, `fileop-create-${probeBase}`);
+				fs.writeFileSync(fileOpCreate, sequence.texts[0]);
+			}
+			await driveFileOperationProbes(
+				fileOpPlan,
+				{
+					oldPath: fileOpOld,
+					newPath: fileOpNew,
+					createUri: fileOpCreate
+						? pathToFileURL(fileOpCreate).href
+						: undefined,
+				},
+				{
+					willRename: (oldP, newP) =>
+						settle(client.willRenameFiles(oldP, newP)),
+					didRename: (oldP, newP) => settle(client.didRenameFiles(oldP, newP)),
+					didCreate: (createUri) =>
+						settle(
+							connection.sendNotification("workspace/didCreateFiles", {
+								files: [{ uri: createUri }],
+							}),
+						),
+				},
+			);
 		}
 		await Promise.all(batch);
-		if (fileOpOld) {
-			fs.rmSync(fileOpOld, { force: true });
-			fs.rmSync(fileOpNew, { force: true });
-		}
+		for (const file of [fileOpOld, fileOpNew, fileOpCreate])
+			if (file) fs.rmSync(file, { force: true });
 		bound.checkpoint();
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },

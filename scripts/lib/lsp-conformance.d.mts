@@ -61,6 +61,10 @@ export interface WireRow {
 	command?: string | null;
 	files?: string[];
 	filePairs?: Array<{ oldUri?: string; newUri?: string }>;
+	/** #6315 F3: the item a callHierarchy incoming/outgoing request asks for. */
+	callItem?: Record<string, unknown> | null;
+	/** #6315 F3: the call-hierarchy items a prepareCallHierarchy reply returned. */
+	callItems?: Array<Record<string, unknown>>;
 	resultShape?: Record<string, unknown>;
 	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
@@ -323,6 +327,21 @@ export function classifyFileOperationNotices(
 	rows: WireRow[],
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
+export function fileOperationProbePlan(
+	capabilities: Record<string, unknown> | undefined,
+): {
+	sends: { willRename: boolean; didRename: boolean; didCreate: boolean };
+	notDriven: Record<string, string>;
+};
+export function driveFileOperationProbes(
+	plan: ReturnType<typeof fileOperationProbePlan>,
+	target: { oldPath: string; newPath: string; createUri?: string },
+	handlers: {
+		willRename: (oldPath: string, newPath: string) => unknown;
+		didRename: (oldPath: string, newPath: string) => unknown;
+		didCreate: (createUri: string | undefined) => unknown;
+	},
+): Promise<string[]>;
 export function classifyLocationResultShapes(
 	rows: WireRow[],
 	ctx?: { capabilities?: Record<string, unknown> },

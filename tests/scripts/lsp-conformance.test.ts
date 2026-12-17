@@ -98,6 +98,9 @@ import {
 	classifyWillRenameEdit,
 	classifyWorkspaceSymbolShapes,
 	classifyCapabilityGatedRequest,
+	driveFileOperationProbes,
+	fileOperationProbePlan,
+	judgeRow,
 	classifyConfigurationAnswer,
 	classifyConfigurationPush,
 	classifyContentModifiedRetry,
@@ -1248,12 +1251,13 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 10 so slice-4 and slice-5 nights are never compared", () => {
-		expect(MATRIX_SCHEMA).toBe(10);
+	it("bumps the schema to 11 so slice-4, schema-10 and corrected slice-5 nights are never compared", () => {
+		expect(MATRIX_SCHEMA).toBe(11);
 		const today = night("yes");
-		expect(carryNights(today, { schema: 9, servers: night("yes", 3) })).toBe(
-			"schema-mismatch",
-		);
+		for (const schema of [9, 10])
+			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
+				"schema-mismatch",
+			);
 		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
 			reproduced: null,
 			nights: 1,
@@ -5156,16 +5160,31 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 		).toBe("n/a");
 	});
 
-	it("DOCUMENT_SYMBOL_SHAPES: accepts DocumentSymbol[], SymbolInformation[] and null", () => {
+	it("DOCUMENT_SYMBOL_SHAPES: accepts DocumentSymbol[] or SymbolInformation[] whole and null, never a mixture", () => {
 		const caps = { documentSymbolProvider: true };
-		const rows = [
+		for (const [name, result] of [
+			["DocumentSymbol[]", [docSymbol]],
+			["SymbolInformation[]", [symbolInfo]],
+			["null", null],
+		] as const) {
+			const rows = [
+				...initRows(caps),
+				request(2, 1, "textDocument/documentSymbol", {}),
+				response(3, 1, result),
+			];
+			expect(
+				classifyDocumentSymbolShapes(rows, { capabilities: caps }).cell,
+				name,
+			).toBe("yes");
+		}
+		const mixed = [
 			...initRows(caps),
 			request(2, 1, "textDocument/documentSymbol", {}),
 			response(3, 1, [docSymbol, symbolInfo]),
 		];
 		expect(
-			classifyDocumentSymbolShapes(rows, { capabilities: caps }).cell,
-		).toBe("yes");
+			classifyDocumentSymbolShapes(mixed, { capabilities: caps }).cell,
+		).toBe("no");
 		const bad = [
 			...initRows(caps),
 			request(2, 1, "textDocument/documentSymbol", {}),
@@ -5240,9 +5259,9 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 			...initRows(caps),
 			request(2, 1, "textDocument/prepareCallHierarchy", {}),
 			response(3, 1, [callItem]),
-			request(4, 2, "callHierarchy/incomingCalls", {}),
+			request(4, 2, "callHierarchy/incomingCalls", { item: callItem }),
 			response(5, 2, [{ from: callItem, fromRanges: [range] }]),
-			request(6, 3, "callHierarchy/outgoingCalls", {}),
+			request(6, 3, "callHierarchy/outgoingCalls", { item: callItem }),
 			response(7, 3, [{ to: callItem, fromRanges: [range] }]),
 		];
 		expect(
@@ -5321,6 +5340,34 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				},
 			]).cell,
 		).toBe("inconclusive");
+		const withChangesResult = [
+			...initRows({}),
+			rowAt(1, "receive-request", {
+				id: 10,
+				method: "workspace/applyEdit",
+				params: {
+					edit: {
+						documentChanges: [
+							{
+								textDocument: {
+									uri: "file:///workspace/a.ts",
+									version: 2,
+								},
+								edits: [{ range, newText: "x" }],
+							},
+						],
+					},
+				},
+			}),
+			request(2, 3, "textDocument/rename", {}),
+			response(3, 3, {
+				changes: { "file:///workspace/a.ts": [{ range, newText: "x" }] },
+			}),
+		];
+		expect(classifyVersionedEditStale(withChangesResult)).toMatchObject({
+			cell: "yes",
+			raw: { versioned: 1, unversioned: 0, unchecked: 0 },
+		});
 	});
 
 	it("EXECUTE_COMMAND_EDITS: verifies advertisement and the applyEdit window", () => {
@@ -5384,6 +5431,9 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				},
 			).cell,
 		).toBe("yes");
+		expect(classifyRenameResult(rows({}), { capabilities: caps }).cell).toBe(
+			"yes",
+		);
 		expect(classifyRenameResult(rows("bad"), { capabilities: caps }).cell).toBe(
 			"no",
 		);
@@ -5435,6 +5485,20 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				{ capabilities: caps },
 			).cell,
 		).toBe("n/a");
+		const boolCaps = { codeActionProvider: true };
+		const boolRows = [
+			...initRows(boolCaps),
+			request(2, 1, "textDocument/codeAction", {}),
+			response(3, 1, [action]),
+			request(4, 2, "codeAction/resolve", {}),
+			response(5, 2, action),
+		];
+		expect(
+			classifyCodeActionResolve(boolRows, { capabilities: boolCaps }),
+		).toMatchObject({
+			cell: "no",
+			raw: { declaredResolve: false, resolveSentToUndeclared: 1 },
+		});
 	});
 
 	it("WILL_RENAME_EDIT: accepts WorkspaceEdit or null, and fails closed on a missing answer", () => {
@@ -5456,6 +5520,9 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				capabilities: caps,
 			}).cell,
 		).toBe("yes");
+		expect(classifyWillRenameEdit(rows({}), { capabilities: caps }).cell).toBe(
+			"yes",
+		);
 		expect(
 			classifyWillRenameEdit(rows("bad"), { capabilities: caps }).cell,
 		).toBe("no");
@@ -5467,40 +5534,121 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 		).toBe("n/a");
 	});
 
-	it("FILE_OPERATION_NOTICES: validates the notice and fails closed when none was observed", () => {
-		const caps = {
+	it("FILE_OPERATION_NOTICES: validates FileRename and FileCreate shapes, keeps legacy logs inconclusive, and names undriven didDelete", async () => {
+		const renameCaps = {
 			workspace: {
 				fileOperations: { didRename: [{ pattern: { glob: "**/*" } }] },
 			},
 		};
 		const notice: WireRow[] = [
-			...initRows(caps),
-			{
-				t: 2,
-				dir: "send",
-				kind: "notification",
+			...initRows(renameCaps),
+			rowAt(2, "send-notification", {
 				method: "workspace/didRenameFiles",
-				files: ["file:///workspace/b.ts"],
-			},
+				params: {
+					files: [
+						{
+							oldUri: "file:///workspace/a.ts",
+							newUri: "file:///workspace/b.ts",
+						},
+					],
+				},
+			}),
 		];
+		expect(notice[2].filePairs).toEqual([
+			{ oldUri: "file:///workspace/a.ts", newUri: "file:///workspace/b.ts" },
+		]);
 		expect(
-			classifyFileOperationNotices(notice, { capabilities: caps }).cell,
-		).toBe("yes");
+			classifyFileOperationNotices(notice, { capabilities: renameCaps }),
+		).toMatchObject({ cell: "yes", raw: { invalid: 0 } });
+		expect(
+			judgeRow(
+				{ id: "FILE_OPERATION_NOTICES", kind: "spec" },
+				classifyFileOperationNotices(notice, { capabilities: renameCaps }),
+				renameCaps,
+			).agreement,
+		).toBe("conforms");
 		const malformed: WireRow[] = [
-			...initRows(caps),
+			...initRows(renameCaps),
+			rowAt(2, "send-notification", {
+				method: "workspace/didRenameFiles",
+				params: { files: "not-an-array" },
+			}),
+		];
+		expect(
+			classifyFileOperationNotices(malformed, { capabilities: renameCaps }),
+		).toMatchObject({ cell: "no", raw: { invalid: 1 } });
+		const legacy: WireRow[] = [
+			...initRows(renameCaps),
 			{
 				t: 2,
 				dir: "send",
 				kind: "notification",
 				method: "workspace/didRenameFiles",
-				files: [],
 			},
 		];
 		expect(
-			classifyFileOperationNotices(malformed, { capabilities: caps }).cell,
-		).toBe("no");
+			classifyFileOperationNotices(legacy, { capabilities: renameCaps }),
+		).toMatchObject({ cell: "inconclusive", raw: { invalid: 0 } });
+		const opengrep = wire("opengrep-1.30.0-6279s3");
+		expect(cells(opengrep).FILE_OPERATION_NOTICES).toMatchObject({
+			cell: "inconclusive",
+			raw: { invalid: 0 },
+		});
+		const createCaps = {
+			workspace: {
+				fileOperations: {
+					didCreate: [{ pattern: { glob: "**/*" } }],
+					didDelete: [{ pattern: { glob: "**/*" } }],
+				},
+			},
+		};
+		const createNotice = [
+			...initRows(createCaps),
+			rowAt(2, "send-notification", {
+				method: "workspace/didCreateFiles",
+				params: { files: [{ uri: "file:///workspace/c.ts" }] },
+			}),
+		];
 		expect(
-			classifyFileOperationNotices(initRows(caps), { capabilities: caps }).cell,
+			classifyFileOperationNotices(createNotice, { capabilities: createCaps }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { declaredDidDelete: true },
+		});
+		const malformedCreate = [
+			...initRows(createCaps),
+			rowAt(2, "send-notification", {
+				method: "workspace/didCreateFiles",
+				params: {},
+			}),
+		];
+		expect(
+			classifyFileOperationNotices(malformedCreate, {
+				capabilities: createCaps,
+			}),
+		).toMatchObject({ cell: "no", raw: { invalid: 1 } });
+		const createPlan = fileOperationProbePlan(createCaps);
+		expect(createPlan.sends).toMatchObject({
+			willRename: false,
+			didRename: false,
+			didCreate: true,
+		});
+		expect(createPlan.notDriven?.didDelete).toContain("didCreateFiles");
+		const driven: string[] = [];
+		await driveFileOperationProbes(
+			createPlan,
+			{ oldPath: "/a", newPath: "/b", createUri: "file:///workspace/c.ts" },
+			{
+				willRename: () => driven.push("willRename"),
+				didRename: () => driven.push("didRename"),
+				didCreate: (uri) => driven.push(`didCreate:${uri}`),
+			},
+		);
+		expect(driven).toEqual(["didCreate:file:///workspace/c.ts"]);
+		expect(
+			classifyFileOperationNotices(initRows(renameCaps), {
+				capabilities: renameCaps,
+			}).cell,
 		).toBe("inconclusive");
 		expect(
 			classifyFileOperationNotices(initRows({}), { capabilities: {} }).cell,
@@ -5541,11 +5689,33 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 			params: { command: "c" },
 		});
 		expect(command.command).toBe("c");
-		const files = rowAt(6, "send-notification", {
+		const pairsForRename = rowAt(6, "send-notification", {
 			method: "workspace/didRenameFiles",
-			params: { files: [{ uri: "file:///workspace/other.ts" }] },
+			params: {
+				files: [
+					{
+						oldUri: "file:///workspace/a.ts",
+						newUri: "file:///workspace/other.ts",
+					},
+				],
+			},
 		});
-		expect(files.files).toEqual(["file:///workspace/other.ts"]);
+		expect(pairsForRename.filePairs).toEqual([
+			{
+				oldUri: "file:///workspace/a.ts",
+				newUri: "file:///workspace/other.ts",
+			},
+		]);
+		const created = rowAt(6.5, "send-notification", {
+			method: "workspace/didCreateFiles",
+			params: { files: [{ uri: "file:///workspace/new.ts" }] },
+		});
+		expect(created.files).toEqual(["file:///workspace/new.ts"]);
+		const malformedCreate = rowAt(6.6, "send-notification", {
+			method: "workspace/didCreateFiles",
+			params: {},
+		});
+		expect(malformedCreate.files).toEqual([]);
 		const pairs = rowAt(7, "send-request", {
 			id: 4,
 			method: "workspace/willRenameFiles",
@@ -5580,5 +5750,113 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 	it("derives the batched request window from a measured span, never a fixed cap", () => {
 		expect(probeRequestWindowMs(100)).toBe(1200);
 		expect(probeRequestWindowMs(900)).toBe(2800);
+	});
+
+	it("CALL_HIERARCHY_TWO_STEP: requires a prepare reply before the calls, and the prepared item itself", () => {
+		const caps = { callHierarchyProvider: true };
+		const ordered = [
+			...initRows(caps),
+			request(2, 1, "callHierarchy/incomingCalls", { item: callItem }),
+			request(3, 2, "textDocument/prepareCallHierarchy", {}),
+			response(4, 1, []),
+			response(5, 2, [callItem]),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(ordered, { capabilities: caps }),
+		).toMatchObject({ cell: "no" });
+		const forgedItem = {
+			...callItem,
+			name: "forged",
+			uri: "file:///workspace/other.ts",
+		};
+		const forged = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareCallHierarchy", {}),
+			response(3, 1, [callItem]),
+			request(4, 2, "callHierarchy/incomingCalls", { item: forgedItem }),
+			response(5, 2, []),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(forged, { capabilities: caps }).cell,
+		).toBe("no");
+		const malformedPrepare = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareCallHierarchy", {}),
+			response(3, 1, [{ name: "x" }, { bogus: true }]),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(malformedPrepare, {
+				capabilities: caps,
+			}),
+		).toMatchObject({ cell: "no", raw: { prepareEmpty: 0, invalid: 1 } });
+	});
+
+	it("judges client sends as client-fault, and splits EXECUTE_COMMAND_EDITS's ungated arm from afterResponse", () => {
+		const caCaps = { codeActionProvider: { resolveProvider: false } };
+		const caRows = [
+			...initRows(caCaps),
+			request(2, 1, "textDocument/codeAction", {}),
+			response(3, 1, [{ title: "fix", data: {} }]),
+			request(4, 2, "codeAction/resolve", {}),
+			response(5, 2, { title: "fix", data: {} }),
+		];
+		expect(
+			judgeRow(
+				{ id: "CODE_ACTION_RESOLVE", kind: "spec" },
+				classifyCodeActionResolve(caRows, { capabilities: caCaps }),
+				caCaps,
+			).agreement,
+		).toBe("client-fault");
+		const foCaps = {
+			workspace: {
+				fileOperations: { didCreate: [{ pattern: { glob: "**/*" } }] },
+			},
+		};
+		const foRows = [
+			...initRows(foCaps),
+			rowAt(2, "send-notification", {
+				method: "workspace/didCreateFiles",
+				params: { files: [] },
+			}),
+		];
+		expect(
+			judgeRow(
+				{ id: "FILE_OPERATION_NOTICES", kind: "spec" },
+				classifyFileOperationNotices(foRows, { capabilities: foCaps }),
+				foCaps,
+			).agreement,
+		).toBe("client-fault");
+		const execCaps = { executeCommandProvider: { commands: ["a"] } };
+		const ungated = [
+			...initRows(execCaps),
+			request(2, 1, "workspace/executeCommand", {}, { command: "b" }),
+			response(3, 1, null),
+		];
+		expect(
+			judgeRow(
+				{ id: "EXECUTE_COMMAND_EDITS", kind: "spec" },
+				classifyExecuteCommandEdits(ungated, { capabilities: execCaps }),
+				execCaps,
+			).agreement,
+		).toBe("client-fault");
+		const late: WireRow[] = [
+			...initRows(execCaps),
+			request(2, 1, "workspace/executeCommand", {}, { command: "a" }),
+			response(3, 1, null),
+			{
+				t: 4,
+				dir: "recv",
+				kind: "request",
+				method: "workspace/applyEdit",
+				id: 2,
+			},
+		];
+		expect(
+			judgeRow(
+				{ id: "EXECUTE_COMMAND_EDITS", kind: "spec" },
+				classifyExecuteCommandEdits(late, { capabilities: execCaps }),
+				execCaps,
+			).agreement,
+		).toBe("contradicts");
 	});
 });

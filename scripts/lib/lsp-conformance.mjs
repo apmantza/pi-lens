@@ -45,9 +45,11 @@ export const CELLS = [
  * evidence. 10 (#6279 slice 5) adds the result-shape and edit-family probes,
  * their wire fields (resultShape, resultEdit, command, files, filePairs), and
  * the measured request window, so a slice-4 night is never compared cell by
- * cell with one.
+ * cell with one. 11 (#6315 review) adds the call-hierarchy item field
+ * (`callItem`/`callItems`) and the empty-edit result shape, so a schema-10
+ * night is not compared cell by cell with a corrected one.
  */
-export const MATRIX_SCHEMA = 10;
+export const MATRIX_SCHEMA = 11;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -341,15 +343,22 @@ export function wireRow(record, { t0, workspaceUri }) {
 	// #6279 slice 5: executeCommand requests, file-operation notices and pairs.
 	if (direction === "send" && message.method === "workspace/executeCommand")
 		row.command = typeof params.command === "string" ? params.command : null;
-	if (
-		message.method === "workspace/didRenameFiles" ||
-		message.method === "workspace/didCreateFiles"
-	) {
-		if (Array.isArray(params.files))
-			row.files = params.files
-				.slice(0, 10)
-				.map((f) => relativizeUri(f?.uri, workspaceUri))
-				.filter((u) => typeof u === "string");
+	if (message.method === "workspace/didCreateFiles") {
+		row.files = Array.isArray(params.files)
+			? params.files
+					.slice(0, 10)
+					.map((f) => relativizeUri(f?.uri, workspaceUri))
+					.filter((u) => typeof u === "string")
+			: [];
+	}
+	if (message.method === "workspace/didRenameFiles") {
+		// Spec 3.18 FileRename carries oldUri/newUri, never uri.
+		row.filePairs = Array.isArray(params.files)
+			? params.files.slice(0, 10).map((f) => ({
+					oldUri: relativizeUri(f?.oldUri, workspaceUri),
+					newUri: relativizeUri(f?.newUri, workspaceUri),
+				}))
+			: [];
 	}
 	if (
 		message.method === "workspace/willRenameFiles" &&
@@ -359,6 +368,26 @@ export function wireRow(record, { t0, workspaceUri }) {
 			oldUri: relativizeUri(f?.oldUri, workspaceUri),
 			newUri: relativizeUri(f?.newUri, workspaceUri),
 		}));
+	const result = message.result;
+	// #6315 F3: capture the item a calls request asks for, and the items a
+	// prepare reply returned, so the classifier compares identity and order.
+	if (
+		direction === "send" &&
+		kind === "request" &&
+		(message.method === "callHierarchy/incomingCalls" ||
+			message.method === "callHierarchy/outgoingCalls")
+	)
+		row.callItem = isRecord(params.item)
+			? wireCallItem(params.item, workspaceUri)
+			: null;
+	if (direction !== "send" && kind === "response" && result !== undefined) {
+		const items = Array.isArray(result) ? result : [result];
+		const captured = items
+			.map((item) => wireCallItem(item, workspaceUri))
+			.filter(Boolean)
+			.slice(0, 10);
+		if (captured.length > 0) row.callItems = captured;
+	}
 	// #6279 slice 4: workspace, registration and server-status wire fields.
 	if (message.method === "experimental/serverStatus")
 		row.serverStatus = {
@@ -372,7 +401,6 @@ export function wireRow(record, { t0, workspaceUri }) {
 			type: typeof params.type === "number" ? params.type : null,
 			hasMessage: typeof params.message === "string",
 		};
-	const result = message.result;
 	if (direction === "send" && kind === "response") {
 		if (Array.isArray(result)) row.resultLength = result.length;
 		else if (result === null) row.resultNull = true;
@@ -408,6 +436,8 @@ export function wireRow(record, { t0, workspaceUri }) {
 		if (isRecord(result) && !("applied" in result)) {
 			const shape = editShape(result);
 			if (shape.shape !== "none") row.resultEdit = shape;
+			else if (Object.keys(result).length === 0)
+				row.resultEdit = { shape: "empty" };
 		}
 	}
 	if (
@@ -541,6 +571,27 @@ function isCallHierarchyItem(v) {
 		isRange(v.range) &&
 		isRange(v.selectionRange)
 	);
+}
+function canonicalRange(r) {
+	return {
+		start: { line: r.start.line, character: r.start.character },
+		end: { line: r.end.line, character: r.end.character },
+	};
+}
+/** #6315 F3: the comparable identity of a CallHierarchyItem on a wire row. */
+function wireCallItem(item, workspaceUri) {
+	if (!isCallHierarchyItem(item)) return null;
+	return {
+		name: item.name,
+		kind: item.kind,
+		uri: relativizeUri(item.uri, workspaceUri),
+		range: canonicalRange(item.range),
+		selectionRange: canonicalRange(item.selectionRange),
+		...(typeof item.detail === "string" ? { detail: item.detail } : {}),
+		...(Array.isArray(item.tags) && item.tags.every(isInt)
+			? { tags: item.tags }
+			: {}),
+	};
 }
 function isIncomingCall(v) {
 	return (
@@ -3447,7 +3498,12 @@ export function classifyDocumentSymbolShapes(rows, { capabilities } = {}) {
 		checked += 1;
 		if (res.resultNull === true) continue;
 		const shape = res.resultShape;
-		if (!shape || !shape.array || shape.documentSymbolItems !== shape.count)
+		if (
+			!shape ||
+			!shape.array ||
+			(shape.documentSymbols !== shape.count &&
+				shape.symbolInformations !== shape.count)
+		)
 			invalid += 1;
 	}
 	const raw = {
@@ -3560,8 +3616,13 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 	let prepareUnanswered = 0;
 	let prepareErrored = 0;
 	let invalid = 0;
+	const prepared = [];
 	for (const [i, req] of prepare) {
-		const res = responseTo(rows, req.id, i);
+		const resIndex = rows.findIndex(
+			(r, j) =>
+				j > i && r.dir === "recv" && r.kind === "response" && r.id === req.id,
+		);
+		const res = resIndex < 0 ? undefined : rows[resIndex];
 		if (!res) {
 			prepareUnanswered += 1;
 			continue;
@@ -3576,18 +3637,24 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 		}
 		if (res.resultNull === true) {
 			prepareEmpty += 1;
+			prepared.push({ resIndex, items: [] });
 			continue;
 		}
 		const shape = res.resultShape;
-		if (!shape || shape.callHierarchyItems === 0) {
-			prepareEmpty += 1;
-			continue;
-		}
-		if (shape.callHierarchyItems !== shape.count) {
+		if (!shape || shape.callHierarchyItems !== shape.count) {
 			invalid += 1;
 			continue;
 		}
+		if (shape.count === 0) {
+			prepareEmpty += 1;
+			prepared.push({ resIndex, items: [] });
+			continue;
+		}
 		prepareItems += shape.count;
+		prepared.push({
+			resIndex,
+			items: Array.isArray(res.callItems) ? res.callItems : null,
+		});
 	}
 	const calls = [...rows.entries()].filter(
 		([, r]) =>
@@ -3598,8 +3665,31 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 	);
 	let callUnanswered = 0;
 	let callErrored = 0;
+	let callUnchecked = 0;
 	let callChecked = 0;
+	let beforePrepare = 0;
+	let unpreparedItem = 0;
 	for (const [i, req] of calls) {
+		const earlier = prepared.filter((p) => p.resIndex < i);
+		if (earlier.length === 0) {
+			beforePrepare += 1;
+			continue;
+		}
+		if (req.callItem === undefined) {
+			callUnchecked += 1;
+		} else if (req.callItem === null) {
+			unpreparedItem += 1;
+		} else {
+			const known = earlier.filter((p) => p.items !== null);
+			const wanted = JSON.stringify(req.callItem);
+			const matched = known.some((p) =>
+				p.items.some((item) => JSON.stringify(item) === wanted),
+			);
+			if (!matched) {
+				if (known.length < earlier.length) callUnchecked += 1;
+				else unpreparedItem += 1;
+			}
+		}
 		const res = responseTo(rows, req.id, i);
 		if (!res) {
 			callUnanswered += 1;
@@ -3628,18 +3718,31 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 		prepareEmpty,
 		calls: calls.length,
 		callChecked,
+		callUnchecked,
+		beforePrepare,
+		unpreparedItem,
 		invalid,
 		prepareUnanswered,
 		prepareErrored,
 		callUnanswered,
 		callErrored,
 	};
+	if (invalid > 0) return { cell: "no", raw };
+	if (beforePrepare > 0)
+		return {
+			cell: "no",
+			raw: { ...raw, reason: "calls sent before a prepareCallHierarchy reply" },
+		};
+	if (unpreparedItem > 0)
+		return {
+			cell: "no",
+			raw: { ...raw, reason: "calls asked for an unprepared item" },
+		};
 	if (prepareItems === 0 && calls.length > 0)
 		return {
 			cell: "no",
 			raw: { ...raw, reason: "calls asked with no prepared item" },
 		};
-	if (invalid > 0) return { cell: "no", raw };
 	if (
 		prepareUnanswered > 0 ||
 		prepareErrored > 0 ||
@@ -3657,6 +3760,7 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no incoming/outgoing call request in the log" },
 		};
+	if (callUnchecked > 0) return { cell: "inconclusive", raw };
 	if (callChecked === 0) return { cell: "inconclusive", raw };
 	return { cell: "yes", raw };
 }
@@ -3673,7 +3777,11 @@ export function classifyVersionedEditStale(rows, ctx = {}) {
 	for (const row of rows) {
 		if (row.edit?.shape === "documentChanges" || row.edit?.shape === "both")
 			edits.push(row.edit);
-		if (row.resultEdit) edits.push(row.resultEdit);
+		if (
+			row.resultEdit?.shape === "documentChanges" ||
+			row.resultEdit?.shape === "both"
+		)
+			edits.push(row.resultEdit);
 	}
 	if (edits.length === 0) {
 		const editProbe = ctx.editProbe;
@@ -3853,7 +3961,13 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		}
 		checked += 1;
 		if (res.resultNull === true) continue;
-		if (res.resultEdit !== undefined && res.resultShape?.array === false)
+		if (
+			res.resultEdit !== undefined &&
+			res.resultShape?.array === false &&
+			["changes", "documentChanges", "both", "empty"].includes(
+				res.resultEdit.shape,
+			)
+		)
 			continue;
 		invalid += 1;
 	}
@@ -3880,9 +3994,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
  */
 export function classifyCodeActionResolve(rows, { capabilities } = {}) {
 	const provider = capabilities?.codeActionProvider;
-	const declared =
-		provider === true ||
-		(isRecord(provider) && provider.resolveProvider === true);
+	const declared = isRecord(provider) && provider.resolveProvider === true;
 	const codeActionRequests = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
@@ -3988,7 +4100,13 @@ export function classifyWillRenameEdit(rows, { capabilities } = {}) {
 		}
 		checked += 1;
 		if (res.resultNull === true) continue;
-		if (res.resultEdit !== undefined && res.resultShape?.array === false)
+		if (
+			res.resultEdit !== undefined &&
+			res.resultShape?.array === false &&
+			["changes", "documentChanges", "both", "empty"].includes(
+				res.resultEdit.shape,
+			)
+		)
 			continue;
 		invalid += 1;
 	}
@@ -4006,15 +4124,90 @@ export function classifyWillRenameEdit(rows, { capabilities } = {}) {
 	return { cell: "yes", raw };
 }
 
+/** #6315 F10: which file-operation probes the driver drives, and why not others. */
+export function fileOperationProbePlan(capabilities) {
+	const sends = {
+		willRename: fileOperationDeclared(capabilities, "willRename"),
+		didRename: fileOperationDeclared(capabilities, "didRename"),
+		didCreate: fileOperationDeclared(capabilities, "didCreate"),
+	};
+	const didDelete = fileOperationDeclared(capabilities, "didDelete");
+	return {
+		sends,
+		notDriven: didDelete
+			? {
+					didDelete:
+						"pi-lens client declares no didDelete capability and FILE_OPERATION_NOTICES covers didRenameFiles and didCreateFiles",
+				}
+			: {},
+	};
+}
+
+/** #6315 F10: run the planned file-operation probes through the given handlers. */
+export async function driveFileOperationProbes(
+	plan,
+	{ oldPath, newPath, createUri },
+	handlers,
+) {
+	const driven = [];
+	if (plan.sends.willRename) {
+		driven.push("willRename");
+		await handlers.willRename(oldPath, newPath);
+	}
+	if (plan.sends.didRename) {
+		driven.push("didRename");
+		await handlers.didRename(oldPath, newPath);
+	}
+	if (plan.sends.didCreate) {
+		driven.push("didCreate");
+		await handlers.didCreate(createUri);
+	}
+	return driven;
+}
+
+function createNoticeValid(row) {
+	if (row.files === undefined) return null;
+	return (
+		Array.isArray(row.files) &&
+		row.files.length > 0 &&
+		row.files.every((u) => typeof u === "string" && u.length > 0)
+	);
+}
+
+function renameNoticeValid(row) {
+	if (row.filePairs === undefined)
+		return row.files === undefined ? null : false;
+	return (
+		Array.isArray(row.filePairs) &&
+		row.filePairs.length > 0 &&
+		row.filePairs.every(
+			(p) =>
+				isRecord(p) &&
+				typeof p.oldUri === "string" &&
+				p.oldUri.length > 0 &&
+				typeof p.newUri === "string" &&
+				p.newUri.length > 0,
+		)
+	);
+}
+
 /**
- * FILE_OPERATION_NOTICES (#6279 slice 5): after a client rename or create the
- * server is told with didRenameFiles or didCreateFiles. `no` on a malformed
- * notice, `inconclusive` when a declared file operation got no notice,
- * `n/a` when the server declared neither operation.
+ * FILE_OPERATION_NOTICES (#6279 slice 5, #6315 F1/F2/F10): after a client
+ * rename or create the server is told with didRenameFiles or didCreateFiles.
+ * A legacy schema-9 row with no captured file field is unchecked and reads
+ * inconclusive, never malformed; a new notice wireRow captured as malformed
+ * reads `no`. Each declared operation is judged separately.
  */
 export function classifyFileOperationNotices(rows, { capabilities } = {}) {
 	const didRename = fileOperationDeclared(capabilities, "didRename");
 	const didCreate = fileOperationDeclared(capabilities, "didCreate");
+	const didDelete = fileOperationDeclared(capabilities, "didDelete");
+	const notDriven = didDelete
+		? {
+				didDelete:
+					"pi-lens client declares no didDelete capability; FILE_OPERATION_NOTICES covers didRenameFiles and didCreateFiles",
+			}
+		: undefined;
 	const notices = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
@@ -4028,6 +4221,9 @@ export function classifyFileOperationNotices(rows, { capabilities } = {}) {
 				cell: "n/a",
 				raw: {
 					reason: "server declared no didRename or didCreate file operation",
+					declaredDidRename: didRename,
+					declaredDidCreate: didCreate,
+					...(notDriven ? { notDriven } : {}),
 				},
 			};
 		return {
@@ -4036,25 +4232,41 @@ export function classifyFileOperationNotices(rows, { capabilities } = {}) {
 				reason: "no file-operation notice in the log",
 				declaredDidRename: didRename,
 				declaredDidCreate: didCreate,
+				...(notDriven ? { notDriven } : {}),
 			},
 		};
 	}
 	let invalid = 0;
+	let unchecked = 0;
+	const seen = { didRename: false, didCreate: false };
 	for (const [, row] of notices) {
-		if (
-			!Array.isArray(row.files) ||
-			row.files.length === 0 ||
-			row.files.some((u) => typeof u !== "string")
-		)
-			invalid += 1;
+		const isRename = row.method === "workspace/didRenameFiles";
+		if (isRename) seen.didRename = true;
+		else seen.didCreate = true;
+		const valid = isRename ? renameNoticeValid(row) : createNoticeValid(row);
+		if (valid === null) unchecked += 1;
+		else if (!valid) invalid += 1;
 	}
+	const missing = [];
+	if (didRename && !seen.didRename) missing.push("didRenameFiles");
+	if (didCreate && !seen.didCreate) missing.push("didCreateFiles");
 	const raw = {
 		notices: notices.length,
 		invalid,
+		unchecked,
+		missing,
 		declaredDidRename: didRename,
 		declaredDidCreate: didCreate,
+		declaredDidDelete: didDelete,
+		...(notDriven ? { notDriven } : {}),
 	};
 	if (invalid > 0) return { cell: "no", raw };
+	if (unchecked > 0) return { cell: "inconclusive", raw };
+	if (missing.length > 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: `no notice for declared ${missing.join(", ")}` },
+		};
 	return { cell: "yes", raw };
 }
 
@@ -4451,6 +4663,13 @@ export const DECLARED = {
 		}),
 	},
 	EXECUTE_COMMAND_EDITS: {
+		// #6315 F9: the ungated command is the client's send; an applyEdit
+		// arriving after the response is the server's act.
+		actorOf: (raw) => {
+			if (raw?.afterResponse > 0) return "server";
+			if (raw?.ungated > 0) return "client";
+			return null;
+		},
 		measures:
 			"whether each workspace/executeCommand was advertised statically or by registration, and its applyEdit requests arrived before its response",
 		observe: (raw) => ({
@@ -4473,6 +4692,7 @@ export const DECLARED = {
 		}),
 	},
 	CODE_ACTION_RESOLVE: {
+		actor: "client",
 		measures:
 			"whether codeAction/resolve was sent only to a server whose codeActionProvider declares resolveProvider",
 		observe: (raw) => ({
@@ -4495,6 +4715,7 @@ export const DECLARED = {
 		}),
 	},
 	FILE_OPERATION_NOTICES: {
+		actor: "client",
 		path: "workspace.fileOperations.didRename or didCreate",
 		read: (capabilities) =>
 			fileOperationDeclared(capabilities, "didRename") ||
@@ -4626,6 +4847,7 @@ export function judgeRow(rule, entry, capabilities) {
 		};
 	// #6279 slice 3: a declaration made by registration is read off the
 	// probe's own record (`readRaw`), not the initialize reply.
+	const actor = spec.actorOf ? spec.actorOf(entry.raw ?? {}) : spec.actor;
 	const declared = spec.path
 		? {
 				path: spec.path,
@@ -4637,7 +4859,7 @@ export function judgeRow(rule, entry, capabilities) {
 			}
 		: {
 				path: null,
-				value: spec.actor === "client" ? "the client's answer" : bound,
+				value: actor === "client" ? "the client's answer" : bound,
 			};
 	const observed = entry.raw ? spec.observe(entry.raw) : entry.cell;
 	const verdict = (agreement) => ({ declared, observed, agreement });
@@ -4646,7 +4868,7 @@ export function judgeRow(rule, entry, capabilities) {
 	if (spec.path && !spec.promises(declared.value))
 		return verdict("not-declared");
 	if (entry.cell === "yes") return verdict("conforms");
-	if (spec.actor === "client") return verdict("client-fault");
+	if (actor === "client") return verdict("client-fault");
 	return verdict(rule.kind === "policy" ? "policy-unmet" : "contradicts");
 }
 
