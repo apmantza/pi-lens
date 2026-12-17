@@ -906,24 +906,34 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 		expect(show(hitsOf(real, OWNER))).toEqual([]);
 	});
 
-	it("has a table row for every refused fixture and a fixture for every row", () => {
-		expect(listPlants("refused")).toEqual(REFUSED.map(([name]) => name).sort());
-	});
-
-	it("puts every planted copy's hit on a plant's lines", () => {
-		// The real owner is clean, so a hit on the owner's own lines in a copy
-		// would mean the plants changed how the owner reads.
-		const placed = (copy: string, sections: readonly Section[]) =>
-			show(
-				hitsOf(planted, copy).filter(
-					(hit) =>
-						hit.file === copy &&
-						!sections.some((s) => hit.line >= s.from && hit.line <= s.to),
-				),
+	it(
+		"has a table row for every refused fixture and a fixture for every row",
+		() => {
+			expect(listPlants("refused")).toEqual(
+				REFUSED.map(([name]) => name).sort(),
 			);
-		expect(placed(REFUSED_COPY, refused.sections)).toEqual([]);
-		expect(placed(ADMITTED_COPY, admitted.sections)).toEqual([]);
-	});
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"puts every planted copy's hit on a plant's lines",
+		() => {
+			// The real owner is clean, so a hit on the owner's own lines in a copy
+			// would mean the plants changed how the owner reads.
+			const placed = (copy: string, sections: readonly Section[]) =>
+				show(
+					hitsOf(planted, copy).filter(
+						(hit) =>
+							hit.file === copy &&
+							!sections.some((s) => hit.line >= s.from && hit.line <= s.to),
+					),
+				);
+			expect(placed(REFUSED_COPY, refused.sections)).toEqual([]);
+			expect(placed(ADMITTED_COPY, admitted.sections)).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it.each(REFUSED)("refuses the %s plant", (name, expected) => {
 		const section = refused.sections.find((s) => s.name === name);
@@ -933,11 +943,15 @@ describe("the evidence owner reads no server identity (#6230 I4, #6291)", () => 
 		);
 	});
 
-	it.each(listPlants("admitted"))("admits the %s form", (name) => {
-		const section = admitted.sections.find((s) => s.name === name);
-		expect(section).toBeDefined();
-		expect(plantHits(ADMITTED_COPY, section as Section)).toEqual([]);
-	});
+	it.each(listPlants("admitted"))(
+		"admits the %s form",
+		(name) => {
+			const section = admitted.sections.find((s) => s.name === name);
+			expect(section).toBeDefined();
+			expect(plantHits(ADMITTED_COPY, section as Section)).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
 
 	it("reads the same with a comment before every argument and parameter", () => {
 		// #6290 CR10: a comment before the state argument shifted the spelling
