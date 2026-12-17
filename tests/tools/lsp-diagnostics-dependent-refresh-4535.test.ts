@@ -378,7 +378,13 @@ describe("a dependency changes under an open dependent (#4535)", () => {
 	// for every client holding the file, so the holder's dependent stayed
 	// clean.
 	it("re-sends the holder's dependent when its push of the dependency was unsaved", async () => {
+		// Its own reader root, so the case runs alone and in any order.
 		const reader = path.join(workspace, "reader");
+		fs.mkdirSync(reader, { recursive: true });
+		fs.writeFileSync(
+			path.join(reader, "package.json"),
+			'{"name":"reader","version":"0.0.0"}\n',
+		);
 		const { user, dep } = pair("pushed");
 		const readerUser = path.join(reader, "pushed_reader.ts");
 		fs.writeFileSync(
