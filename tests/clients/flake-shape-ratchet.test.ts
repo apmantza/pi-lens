@@ -1534,6 +1534,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the census population is git's own tracked list (dot-files and every extension included), which only a real git ls-files child answers; a hand-built list would restate the population the census is meant to find",
 	},
+	// #6291: the #6230 I4 owner census resolves the owner state's flows
+	// through the TypeScript checker, which runs only as the typescript 7
+	// native process; the AST spelling census before it failed three rounds.
+	"real-process-spawn:config/diagnostic-evidence-write-census.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the I4 census asks the real TypeScript checker for every flow of the owner's client state; a hand-built symbol table would re-derive the binder, which is how the spelling census failed three rounds",
+	},
 	"real-process-spawn:config/gitignore-tracked-shadow.test.ts": {
 		detector: "real-process-spawn",
 		reason:

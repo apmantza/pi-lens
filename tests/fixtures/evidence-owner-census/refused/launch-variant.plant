@@ -1,0 +1,4 @@
+export function m11(state: LSPClientState): unknown {
+	const v = state.launchVariant;
+	return v;
+}

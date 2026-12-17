@@ -1,0 +1,4 @@
+export function a4(state: LSPClientState): number {
+	const legacy = state as unknown as { old?: Map<string, number> };
+	return legacy.old?.size ?? 0;
+}

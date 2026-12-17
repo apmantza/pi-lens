@@ -1,0 +1,6 @@
+export function m9(state: LSPClientState): void {
+	emitBounded("lsp_publish_dropped_server_config_failed", "x", {
+		durationMs: 0,
+		metadata: { serverId: state.serverId === "a" },
+	});
+}

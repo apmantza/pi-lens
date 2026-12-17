@@ -1,0 +1,6 @@
+function a2g(s: LSPClientState): boolean {
+	return s.evidence !== undefined;
+}
+export function a2(state: LSPClientState): boolean {
+	return a2g(state /* the state */);
+}

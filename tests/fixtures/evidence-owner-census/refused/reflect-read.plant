@@ -1,0 +1,3 @@
+export function m4(state: LSPClientState): unknown {
+	return Reflect.get(state, "server" + "Id");
+}

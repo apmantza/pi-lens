@@ -199,7 +199,8 @@ const VALUE_PRESERVING = new Set([
  */
 const EVERYDAY_NAMES = new Set(["trace", "onProgress"]);
 
-const normal = (file: string): string => {
+/** A path in the checker's spelling: posix, lowercased on Windows. */
+export const normal = (file: string): string => {
 	const posix = file.replace(/\\/g, "/");
 	return process.platform === "win32" ? posix.toLowerCase() : posix;
 };
@@ -356,7 +357,10 @@ function callableNames(fn: N): N[] | undefined {
 }
 
 /** The disk, with `overlay` files (and their directories) laid over it. */
-function overlayFs(overlay: ReadonlyMap<string, string>): FileSystem {
+export function overlayFs(files: ReadonlyMap<string, string>): FileSystem {
+	const overlay = new Map(
+		[...files].map(([file, text]) => [normal(file), text]),
+	);
 	if (overlay.size === 0) return {};
 	const dirs = new Map<string, Set<string>>();
 	for (const file of overlay.keys()) {

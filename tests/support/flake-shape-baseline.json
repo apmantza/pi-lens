@@ -121,6 +121,7 @@
     "config/agents-governance.test.ts": 1,
     "config/baseline-owner-governance.test.ts": 1,
     "config/dependency-boundaries.test.ts": 2,
+    "config/diagnostic-evidence-write-census.test.ts": 4,
     "config/gitignore-tracked-shadow.test.ts": 2,
     "config/global-dir-probe-redirect.test.ts": 4,
     "config/heavy-advisory-gate-workflow.test.ts": 3,

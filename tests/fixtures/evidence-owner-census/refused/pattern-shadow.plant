@@ -1,0 +1,7 @@
+function p22g(s: LSPClientState): boolean {
+	return s.evidence !== undefined;
+}
+export function p22(state: LSPClientState): unknown {
+	const { p22g } = { p22g: JSON.stringify };
+	return p22g(state);
+}

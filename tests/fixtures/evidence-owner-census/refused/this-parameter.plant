@@ -1,0 +1,3 @@
+export function q23(this: unknown): string {
+	return JSON.stringify(this);
+}

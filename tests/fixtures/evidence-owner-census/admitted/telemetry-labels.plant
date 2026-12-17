@@ -1,0 +1,19 @@
+export function a3(state: LSPClientState, p: string): void {
+	incrementDegradationCount({
+		kind: "lsp-scan-failure-unattributed",
+		subject: state.serverId,
+		reason: "r",
+	});
+	logLatency({
+		type: "phase",
+		phase: "lsp_rules_refreshed",
+		filePath: state.root,
+		durationMs: 0,
+		metadata: { serverId: state.serverId },
+	});
+	emitBounded(
+		"lsp_publish_dropped_server_config_failed",
+		`${state.serverId}:dropped:${p}`,
+		{ filePath: p, durationMs: 0, metadata: { serverId: state.serverId } },
+	);
+}

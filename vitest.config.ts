@@ -909,6 +909,10 @@ export const wallClockBudgetInclude = [
 	// child, so dot-files and every extension are in it (flake-shape admission).
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
+	// #6291: the #6230 I4 owner census starts the real TypeScript checker
+	// process twice: once for the tree, once for all plants (flake-shape
+	// admission).
+	"tests/config/diagnostic-evidence-write-census.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",

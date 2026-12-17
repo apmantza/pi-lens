@@ -1,0 +1,5 @@
+export function q18(state: LSPClientState): unknown {
+	let rules: typeof answerRulesOf = answerRulesOf;
+	rules = JSON.stringify as unknown as typeof answerRulesOf;
+	return rules(state);
+}

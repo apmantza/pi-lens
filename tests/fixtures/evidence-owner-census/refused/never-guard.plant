@@ -1,0 +1,7 @@
+function q25g(_s: LSPClientState): _s is never {
+	return true;
+}
+export function q25(state: LSPClientState): string {
+	if (q25g(state)) return JSON.stringify(state);
+	return "";
+}
