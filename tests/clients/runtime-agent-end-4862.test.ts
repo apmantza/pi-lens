@@ -190,7 +190,7 @@ describe("deferred autofix scope (#4862)", () => {
 
 		const scopeKey = `dart-analyze:${path.resolve(env.tmpDir)}`;
 		for (let turn = 0; turn < 2; turn++) {
-			runtime.fixedThisTurn.clear();
+			runtime.fixedThisTurn.clearAll();
 			for (const file of files) {
 				fs.writeFileSync(file, "void main() { var x = 1; }\n");
 			}

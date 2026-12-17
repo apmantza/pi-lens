@@ -370,7 +370,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"`turn_end`, as the warm analyze await was before the wrapper.",
 		owner: "#5700",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:0e5eaed5~b2556cb0": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:0e5eaed5~b2556cb0": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -380,7 +380,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"(`syncDrainWrite`, same await).",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:1f35703b~52cc4490": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:1f35703b~52cc4490": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -389,7 +389,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"5 fixes, with no time bound at all.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:3595d62d~d453dc5f": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:3595d62d~d453dc5f": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -399,7 +399,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"(`syncDrainWrite`, same await).",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:458b366b~893f7563": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:458b366b~893f7563": {
 		family: "hook-await",
 		site: "off-hook",
 		reason:
@@ -411,7 +411,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"budget. #3576 re-keyed it: the same await, through `syncDrainWrite`.",
 		owner: "#3529",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:70abab7e~0e2c385e": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:70abab7e~0e2c385e": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -420,7 +420,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"agent_settled's unbounded analyzer bootstrap.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:846909f2~82252dcb": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:846909f2~82252dcb": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -432,7 +432,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"after 45011ms`.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:aeec4a09~51275360": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:aeec4a09~51275360": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -442,7 +442,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"fixer branch enters after its resolver (same await, same key).",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:b8100bef~7c97ebe3": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:b8100bef~7c97ebe3": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -454,7 +454,7 @@ const EXEMPT_SITES: Readonly<Record<string, SweepExemption>> = {
 			"aggregate bound, like the live resync it replaces.",
 		owner: "#2523 slice 2",
 	},
-	"clients/runtime-agent-end.ts#handleAgentEnd:f0b9e5ad~c7623832": {
+	"clients/runtime-agent-end.ts#drainAgentEnd:f0b9e5ad~c7623832": {
 		family: "hook-await",
 		site: "agent_settled",
 		reason:
@@ -2747,7 +2747,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"#5469 F1: no owning hook signal at registry; explicit undefined plus " +
 			"registry retirement shutdownSignal and the read-only analysis wall bound host SDK loading.",
 	},
-	"call:clients/runtime-agent-end.ts#handleAgentEnd:6ec6083f~93eae0ad": {
+	"call:clients/runtime-agent-end.ts#drainAgentEnd:6ec6083f~93eae0ad": {
 		work: "outlives:fix-run restore (the restore keeps owning its writes and reports once on settle, #3915)",
 		signal:
 			"AgentEndDeps.signal is the agent_settled ctx.signal passed by index.ts; " +
@@ -2755,7 +2755,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"wall budget remains live. Only the restore wait is bounded; the original " +
 			"restore and its single loss-delivery continuation still settle later.",
 	},
-	"call:clients/runtime-agent-end.ts#handleAgentEnd:fc644b89~26fd2489": {
+	"call:clients/runtime-agent-end.ts#drainAgentEnd:fc644b89~26fd2489": {
 		work: "pure-read",
 		signal:
 			"The drain's post-exit resync of a formatter its own bound gave up on " +
@@ -2765,7 +2765,7 @@ const BOUNDED_CALL_SITES: Readonly<Record<string, BoundedSite>> = {
 			"the ambient slot in a standalone harness, absent only there. The " +
 			"wall-clock half is always live, capped by `DEFERRED_FORMAT_BUDGET_MS`.",
 	},
-	"call:clients/runtime-agent-end.ts#handleAgentEnd:fc644b89~93eae0ad": {
+	"call:clients/runtime-agent-end.ts#drainAgentEnd:fc644b89~93eae0ad": {
 		work: "outlives:deferred format phase (the formatter child holds the file; the late resync is chained to its settle)",
 		signal:
 			"The deferred formatter drain receives AgentEndDeps.signal, or the " +

@@ -234,6 +234,23 @@ function armChild(parked: { read?: boolean; write?: boolean } = {}) {
 	};
 }
 
+/**
+ * #6226 r2: the drain's marks drop when its run ends, so a cell that asks
+ * where an autofix mark landed records each one as the real store takes it.
+ */
+function recordFixedMarks(): Array<[string, number]> {
+	const landed: Array<[string, number]> = [];
+	const marks = runtime.fixedThisTurn;
+	vi.spyOn(runtime, "fixedThisTurn", "get").mockReturnValue({
+		...marks,
+		add: (file, owner) => {
+			landed.push([file, owner]);
+			return marks.add(file, owner);
+		},
+	});
+	return landed;
+}
+
 function drainDeps(
 	over: Partial<Parameters<typeof handleAgentEnd>[0]> = {},
 ): Parameters<typeof handleAgentEnd>[0] {
@@ -621,6 +638,7 @@ describe("#3528: a drain that outlives its session writes nothing into the next"
 		writeBiomeAgreement();
 		runtime.deferMutation(filePath, env.tmpDir, "edit", env.tmpDir, "autofix");
 		flags.add("no-autoformat");
+		const landed = recordFixedMarks();
 		const drain = handleAgentEnd(
 			drainDeps({ biomeClient: fixer, ruffClient: noRuff }),
 		);
@@ -629,8 +647,8 @@ describe("#3528: a drain that outlives its session writes nothing into the next"
 		resume.open();
 		await drain;
 		expect(fs.readFileSync(filePath, "utf8")).toBe("let x=1\n");
-		// runAutofix would skip this file for the rest of session 2's turn.
-		expect(runtime.fixedThisTurn.has(filePath)).toBe(false);
+		// The fence drops session 1's late mark before it reaches the store.
+		expect(landed).toEqual([]);
 		expect(staleWriteSubjects()).toContain(`runtime-session:${filePath}`);
 	});
 
@@ -806,13 +824,17 @@ describe("#3528: a drain that outlives its session writes nothing into the next"
 				"autofix",
 			);
 			flags.add("no-autoformat");
+			const landed = recordFixedMarks();
+			const owner = runtime.sessionScope.scopeId;
 			const drain = handleAgentEnd(
 				drainDeps({ biomeClient: fixer, ruffClient: noRuff }),
 			);
 			await parked.p;
 			resume.open();
 			await drain;
-			expect(runtime.fixedThisTurn.has(filePath)).toBe(true);
+			expect(landed).toEqual([[filePath, owner]]);
+			// #6226 r2: and drops when the run ends; no turn end follows it.
+			expect(runtime.fixedThisTurn.has(filePath, owner)).toBe(false);
 		});
 
 		it("the autofix's recordWritten, change log and modified range land in its own session", async () => {
