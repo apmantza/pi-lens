@@ -5107,13 +5107,16 @@ export async function clientWaitForDiagnostics(
 	// docker-langserver: the next publication answers this one), or this
 	// send's from one that publishes once for a burst (marksman). The wait
 	// takes a publication the backlog attributes when one comes; at the
-	// deadline the finding stands as the answer.
-	const versionsMatch = (atDeadline = false): boolean => {
+	// deadline the finding stands as the answer. A fresh pull's own finding
+	// answers this wait whatever the stored push's binding (#6290 CR13): the
+	// pull asked about the bytes this wait is for.
+	const versionsMatch = (atDeadline: boolean): boolean => {
 		const reading = readStoredAnswer(state, normalizedPath, { minVersion });
 		return (
 			reading.kind === "clean" ||
 			(reading.kind === "finding" &&
 				(reading.pushBinding === "current" ||
+					(freshPullAnswer()?.length ?? 0) > 0 ||
 					(atDeadline && reading.pushBinding === "unattributed")))
 		);
 	};
@@ -5282,7 +5285,7 @@ export async function clientWaitForDiagnostics(
 	// baseline would read an empty answer the dependency change made stale.
 	const readyAtArm =
 		deferredPull !== undefined ||
-		(versionsMatch() &&
+		(versionsMatch(false) &&
 			(getMergedDiagnosticsForPath(state, normalizedPath).length > 0 ||
 				(minVersion !== undefined &&
 					state.evidence.diagnosticDocVersions?.has(normalizedPath) === true) ||
@@ -5293,7 +5296,7 @@ export async function clientWaitForDiagnostics(
 	// the path is stored. The touch reads "no answer" only from a wait that ran
 	// to its budget (clients/lsp/index.ts), so an early resolve on a store a
 	// clear removed read as a confirmed clean.
-	const answerStored = (atDeadline = false): boolean => {
+	const answerStored = (atDeadline: boolean): boolean => {
 		// A stored push can answer an ordinary wait, never a pull-only one.
 		if (deferredPull && options.pullOnly)
 			return freshPullAnswer() !== undefined;
@@ -5304,7 +5307,7 @@ export async function clientWaitForDiagnostics(
 				freshPullAnswer() !== undefined)
 		);
 	};
-	const answerCanSettle = (atDeadline = false): boolean => {
+	const answerCanSettle = (atDeadline: boolean): boolean => {
 		// A replacement can arrive after arm, even in the last quiet window.
 		if (
 			laterReceiptPending() &&
@@ -5387,7 +5390,7 @@ export async function clientWaitForDiagnostics(
 			if (
 				deferredPull &&
 				readinessBlockOf(state)?.reason === "server-load-failed" &&
-				!answerStored() &&
+				!answerStored(true) &&
 				(options.pullOnly ||
 					!state.evidence.pendingDiagnostics
 						.get(normalizedPath)
@@ -5398,7 +5401,7 @@ export async function clientWaitForDiagnostics(
 
 		const onDiagnostics = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (!versionsMatch()) return;
+			if (!versionsMatch(false)) return;
 			if (debounceTimer) clearTimeout(debounceTimer);
 
 			// Adaptive debounce: use time since last push to compute remaining
@@ -5417,7 +5420,7 @@ export async function clientWaitForDiagnostics(
 				}
 				// If the stored answer no longer counts, wait for another unless
 				// a failed load has left nothing eligible to answer the deferral.
-				if (answerCanSettle()) finish();
+				if (answerCanSettle(false)) finish();
 				else finishAfterFailedLoad();
 			}, remaining);
 		};
@@ -5429,7 +5432,7 @@ export async function clientWaitForDiagnostics(
 		// eligible finding left to wait for.
 		const onReceiptDropped = (fp: string) => {
 			if (normalizeMapKey(fp) !== normalizedPath) return;
-			if (settleDeferred && answerCanSettle()) finish();
+			if (settleDeferred && answerCanSettle(false)) finish();
 			else finishAfterFailedLoad();
 		};
 

@@ -109,7 +109,7 @@ fixes its members says so instead of quoting a before and after.
 </important>
 
 <important if="adding or reading a cache, durable record, or project-intelligence state">
-<!-- trigger: {"paths": ["clients/durable-store.ts", "clients/cache/**/*.ts", "clients/cache-manager.ts", "clients/bounded-*.ts", "clients/atomic-write*.ts", "clients/json-cache-read.ts", "clients/degradation-ledger.ts", "clients/ledger-bounds.ts", "clients/word-index-store.ts", "clients/session-state-store.ts", "clients/review-graph/**/*.ts"], "diff": "durable-store|atomic-write|BoundedCache|new (Map|Set)\\b|setInterval|setTimeout\\(|\\.unref\\(|new Worker\\(|\\.watch\\("} -->
+<!-- trigger: {"paths": ["clients/durable-store.ts", "clients/cache/**/*.ts", "clients/cache-manager.ts", "clients/bounded-*.ts", "clients/atomic-write*.ts", "clients/json-cache-read.ts", "clients/degradation-ledger.ts", "clients/ledger-bounds.ts", "clients/word-index-store.ts", "clients/session-state-store.ts", "clients/review-graph/**/*.ts", "clients/lsp/diagnostic-evidence.ts", "clients/lsp/client.ts"], "diff": "durable-store|atomic-write|BoundedCache|new (Map|Set)\\b|setInterval|setTimeout\\(|\\.unref\\(|new Worker\\(|\\.watch\\("} -->
 
 ### adding or reading a cache / durable record
 

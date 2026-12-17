@@ -15,10 +15,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
+	handleNotifyChange,
 	handleNotifyOpen,
 	setupIncomingHandlers,
 	type LSPClientState,
 } from "../../../clients/lsp/client.js";
+import { readStoredAnswer } from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { installBusSinkReader } from "../../support/bus-sink-reader.js";
 import { gatedPromise } from "../../support/fault-injection.js";
@@ -749,6 +751,39 @@ describe("replacement pull evidence (#6114)", () => {
 			expect(send).toHaveBeenCalledTimes(receipt === "refreshed" ? 3 : 2);
 		},
 	);
+
+	// #6290 CR14: round 2's failed-load check read the stored answer without
+	// the deadline's rule, so a stored finding the send backlog does not
+	// attribute no longer held the deferred wait open, and a failed-load
+	// notice ended it "deadline-expired" at once. I1: that finding answers the
+	// wait at its deadline, as an attributed one does ("stored finding" above).
+	it("keeps a deferred wait open on a failed load while an unattributed finding is stored", async () => {
+		const { state, send, refresh, publish, announce } = wire("pull");
+		send.mockResolvedValue(clean);
+		await handleNotifyChange(state, TEST_FILE, "edit 1\n");
+		await handleNotifyChange(state, TEST_FILE, "edit 2\n");
+		const wait = clientWaitForDiagnostics(state, TEST_FILE, 2_000, {
+			minVersion: 0,
+		});
+		const settled = vi.fn();
+		void wait.then(settled);
+		await vi.advanceTimersByTimeAsync(50);
+		await refresh();
+		await vi.advanceTimersByTimeAsync(199);
+		publish({ uri: URI, diagnostics: [finding("late")] });
+		await vi.advanceTimersByTimeAsync(2);
+		expect(state.evidence.pendingDiagnostics.has(TEST_KEY)).toBe(true);
+		await vi.advanceTimersByTimeAsync(150);
+		expect(readStoredAnswer(state, TEST_KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "unattributed",
+		});
+		announce({ quiescent: true, health: "error" });
+		await vi.advanceTimersByTimeAsync(0);
+		expect(settled).not.toHaveBeenCalled();
+		await vi.advanceTimersByTimeAsync(2_000);
+		expect(settled).toHaveBeenCalledWith("answered");
+	});
 
 	it("keeps a push-only wait open after a failed load drops a stale receipt (#6114)", async () => {
 		const { state, publish, announce } = wire("push-only");

@@ -20,11 +20,17 @@ import {
 	clearDiagnosticsForPath,
 	clientWaitForDiagnostics,
 	diagnosticsVersionForPath,
+	handleNotifyChange,
 	type LSPClientState,
 	type LSPDiagnostic,
 	noteServerShowMessage,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
+import {
+	readStoredAnswer,
+	stampPullAnswer,
+	storePullSourceDiagnostics,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -516,5 +522,49 @@ describe("unanswered pulls require a finding unless pushes are complete (#6110)"
 		Object.defineProperty(stored, "0", { get: readFinding });
 		expect(diagnosticsVersionForPath(state, KEY)).toBeGreaterThan(0);
 		expect(readFinding).not.toHaveBeenCalled();
+	});
+});
+
+describe("#6290: a fresh pull's finding beside an unattributed push", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+		vi.restoreAllMocks();
+	});
+
+	// #6290 CR13: a fresh pulled finding inherited the stored push's
+	// "unattributed" binding, so the wait ran to its deadline although the
+	// pull, asked about the current bytes, had answered (round 2 at the
+	// predicate; master settled on it). The pull is stored the way the pull
+	// path stores one source's answer (client.ts: storePullSourceDiagnostics,
+	// then stampPullAnswer).
+	it("settles at arm on a fresh pulled finding while the push binding is unattributed", async () => {
+		const { state, publish } = harness();
+		await handleNotifyChange(state, FILE, "edit 1\n");
+		await handleNotifyChange(state, FILE, "edit 2\n");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			reason: "unattributed",
+		});
+		const minVersion = diagnosticsVersionForPath(state, FILE);
+		const pulled = [FOUND];
+		storePullSourceDiagnostics(state, KEY, undefined, pulled);
+		stampPullAnswer(state, KEY, pulled, false);
+
+		const started = Date.now();
+		let at: number | undefined;
+		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS, {
+			minVersion,
+		}).then((outcome) => {
+			at = Date.now() - started;
+			return outcome;
+		});
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+
+		expect({ outcome: await wait, at }).toEqual({ outcome: "answered", at: 0 });
 	});
 });
