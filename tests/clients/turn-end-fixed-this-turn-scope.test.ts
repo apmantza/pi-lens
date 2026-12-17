@@ -259,6 +259,17 @@ describe("#6226 fixed-this-turn marks dedupe only the turn of the session that m
 		expect(runtime.fixedThisTurn.has(file, ownerOf("secondary"))).toBe(false);
 	});
 
+	// The dedupe the marks exist for: a session's own mark skips its second
+	// autofix of the file before its turn ends.
+	it("skips the primary's autofix of a file the primary already fixed this turn", async () => {
+		const file = editedBy("primary", "a");
+		markedBy("primary", file);
+
+		await drain("primary", file);
+
+		expect(fs.readFileSync(file, "utf8")).toBe(UNFIXED);
+	});
+
 	// Review r2 F9, the reader half: a mark another session made does not skip
 	// this session's autofix of the file.
 	it("runs the primary's autofix of a file the secondary marked", async () => {
