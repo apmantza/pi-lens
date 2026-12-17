@@ -35,7 +35,11 @@
  * #6279: the sends follow `sendPlan`: after the drain the last text goes
  * once more, unchanged, as `resendVersion`, with one more wait, and
  * RESEND_IDENTICAL_ANSWERED asks whether that version-only change is
- * answered.
+ * answered. #6279 slice 2 adds a bare didSave, a burst of two changes in one
+ * tick (with a documentSymbol request after the second, where the server
+ * provides one), and, on an incremental server, a ranged change with a
+ * didSave in the same tick; each is followed by one more wait. A didSave
+ * carries the text when the server declared `includeText`.
  *
  *   node scripts/probe-lsp-conformance.mjs [lang ...] --out-dir <dir>
  *       [--budget-seconds <n>] [--wait-ms <n>] [--drain-ms <n>]
@@ -59,17 +63,21 @@ import {
 	artifactRows,
 	carryNights,
 	clientRuleRows,
+	DECLARED,
 	editCommandProbe,
 	evaluation,
 	flagEvidence,
 	MATRIX_SCHEMA,
 	probeSequence,
 	renderSummary,
+	saveKind,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
 	splitRules,
+	syncKind,
 	tallyCells,
+	visitFixtures,
 	wireRow,
 } from "./lib/lsp-conformance.mjs";
 import {
@@ -109,7 +117,7 @@ if (!outDirFlag) {
 }
 const outDir = path.resolve(outDirFlag);
 // The budget: 2000 s for the step (#6279: tool-smoke.yml states the
-// arithmetic), 60 s per server, and a 6 s window per send (the
+// arithmetic), 90 s per server, and a 6 s window per send (the
 // save-verdict probe's window).
 const budgetMs = Number(flagValue("--budget-seconds", "2000")) * 1000;
 const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
@@ -118,7 +126,9 @@ const waitMs = Math.max(500, Number(flagValue("--wait-ms", "6000")));
 // edge (a server answering 7 s after each send read `lagging` on 6 s
 // windows alone).
 const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
-const perServerMs = Number(flagValue("--per-server-seconds", "60")) * 1000;
+// #6279 slice 2: the sequence is eight waits and the drain (56 s on 6 s
+// windows), plus the spawn and the edit command's 14 s, so 60 s cut it.
+const perServerMs = Number(flagValue("--per-server-seconds", "90")) * 1000;
 const CLIENT_WAIT_MS = 30000;
 // #6247 slice 3: the edit command's bound, and the settle on each side of
 // it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
@@ -248,23 +258,16 @@ fs.mkdirSync(outDir, { recursive: true });
 const fixtures = langs.length
 	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
 	: [...LSP_FIXTURES];
-const startedAt = Date.now();
 const servers = {};
-const notReached = [];
-let budgetExhausted = false;
 
 /**
- * Write the matrix as it stands. Called after every server and at the end, so
- * a run cut by its step bound keeps every row it measured.
+ * Write the matrix as it stands, with the loop's `progress` (`visitFixtures`).
+ * Called after every fixture and at the end, so a run cut by its step bound
+ * keeps every row it measured and says how many fixtures it visited.
  */
-function writeMatrix(finished) {
+function writeMatrix(finished, progress) {
 	// #6279 F4: a night the budget cut is never complete.
-	const { complete, evaluated } = evaluation({
-		servers,
-		notReached,
-		budgetExhausted,
-		fixtures: fixtures.length,
-	});
+	const { complete, evaluated } = evaluation({ servers, ...progress });
 	const matrix = {
 		schema: MATRIX_SCHEMA,
 		complete: finished && complete,
@@ -282,6 +285,10 @@ function writeMatrix(finished) {
 					since: rule.since,
 					kind: rule.kind,
 					probe: rule.probe,
+					// #6279 slice 2: what the probe reads off the wire.
+					...(DECLARED[rule.id]?.measures
+						? { measures: DECLARED[rule.id].measures }
+						: {}),
 					...(rule.decidedBy ? { decidedBy: rule.decidedBy } : {}),
 				},
 			]),
@@ -296,7 +303,7 @@ function writeMatrix(finished) {
 		client: { rows: clientRuleRows(clientRules) },
 	};
 	matrix.cells = tallyCells(servers);
-	matrix.flags = flagEvidence(servers, matrix.rules, notReached);
+	matrix.flags = flagEvidence(servers, matrix.rules, progress.notReached);
 	fs.writeFileSync(
 		path.join(outDir, "lsp-conformance-matrix.json"),
 		`${JSON.stringify(matrix, null, 2)}\n`,
@@ -304,12 +311,8 @@ function writeMatrix(finished) {
 	return matrix;
 }
 
-for (const fx of fixtures) {
-	if (Date.now() - startedAt > budgetMs) {
-		budgetExhausted = true;
-		notReached.push(fx.lang);
-		continue;
-	}
+/** One fixture: probe its server within the per-server bound, record the row. */
+async function visit(fx) {
 	const entry = { fixture: fx.lang };
 	const bound = serverBound();
 	const running = probeFixture(fx, entry, bound).catch((e) => {
@@ -331,8 +334,11 @@ for (const fx of fixtures) {
 		await settleWithin(running, SHUTDOWN_WAIT_MS);
 	}
 	tapped = [];
-	if (!entry.serverId || servers[entry.serverId]?.status === "measured")
-		continue;
+	if (!entry.serverId || servers[entry.serverId]?.status === "measured") return;
+	const flags = serverFlags(
+		entry.info,
+		SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+	);
 	const interrupted = entry.timedOut
 		? "timeout"
 		: entry.crashed
@@ -341,9 +347,15 @@ for (const fx of fixtures) {
 	servers[entry.serverId] = {
 		status: interrupted ?? entry.status ?? "unavailable",
 		fixture: fx.lang,
-		flags: serverFlags(
-			entry.info,
-			SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId],
+		flags,
+		// #6279 slice 2: a subject read judges a measured window against the
+		// carrier's own value.
+		flagValues: Object.fromEntries(
+			flags.map((flag) => [
+				flag,
+				entry.info?.[flag] ??
+					SERVER_DIAGNOSTIC_STRATEGIES[entry.serverId]?.[flag],
+			]),
 		),
 		...(entry.serverInfo ? { serverInfo: entry.serverInfo } : {}),
 		...(entry.detail ? { detail: entry.detail } : {}),
@@ -361,8 +373,13 @@ for (const fx of fixtures) {
 	console.error(
 		`[${fx.lang}] server=${entry.serverId} status=${servers[entry.serverId].status}${entry.detail ? ` — ${entry.detail}` : ""}`,
 	);
-	writeMatrix(false);
 }
+
+const progress = await visitFixtures(fixtures, {
+	budgetMs,
+	visit,
+	checkpoint: (soFar) => writeMatrix(false, soFar),
+});
 
 /**
  * Open the probe's document, run its command, and close it. The wire tap
@@ -461,17 +478,58 @@ async function probeFixture(fx, entry, bound) {
 		});
 		const { connection } = client;
 		const pause = { wait: waitMs, drain: drainMs };
-		for (const { method, version, text, after } of sendPlan(sequence)) {
-			await connection.sendNotification(
-				method,
-				method === "textDocument/didOpen"
-					? { textDocument: { uri, languageId, version, text } }
-					: {
-							textDocument: { uri, version },
-							contentChanges: [{ text }],
-						},
-			);
-			for (const step of after) await bound.sleep(pause[step]);
+		// #6279 slice 2: what the server declared decides the save's text, the
+		// ranged step and the symbols request. zizmor registers its didSave
+		// dynamically, with includeText, after `initialized`, so a save reads
+		// the registrations seen by the time it is sent.
+		const ownMessage = (match) =>
+			tapped.find(
+				({ client: c, record: r }) =>
+					c.serverId === entry.serverId &&
+					c.root === client.root &&
+					match(r.message),
+			)?.record.message;
+		const declared = ownMessage((m) => m?.result?.capabilities)?.result
+			.capabilities;
+		const registeredSaveText = () =>
+			ownMessage(
+				(m) =>
+					m?.method === "client/registerCapability" &&
+					m.params?.registrations?.some(
+						(r) =>
+							r?.method === "textDocument/didSave" &&
+							r.registerOptions?.includeText === true,
+					),
+			) !== undefined;
+		const incremental = syncKind(declared) === "incremental";
+		const save = (text) =>
+			connection.sendNotification("textDocument/didSave", {
+				textDocument: { uri },
+				...(saveKind(declared) === "save+text" || registeredSaveText()
+					? { text }
+					: {}),
+			});
+		for (const step of sendPlan(sequence)) {
+			const { method, version, text, range, after } = step;
+			if (step.incremental && !incremental) continue;
+			if (method === "textDocument/didSave") await save(text);
+			else
+				await connection.sendNotification(
+					method,
+					method === "textDocument/didOpen"
+						? { textDocument: { uri, languageId, version, text } }
+						: {
+								textDocument: { uri, version },
+								contentChanges: [range ? { range, text } : { text }],
+							},
+				);
+			if (step.saveAfter) await save(text);
+			if (step.symbols && declared?.documentSymbolProvider)
+				// The reply is read off the wire; its value and any error are not.
+				connection
+					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
+					.catch(() => {});
+			for (const pauseName of after) await bound.sleep(pause[pauseName]);
 		}
 		await connection.sendNotification("textDocument/didClose", {
 			textDocument: { uri },
@@ -509,6 +567,8 @@ async function probeFixture(fx, entry, bound) {
 			cleanVersion: sequence.cleanVersion,
 			cleanAgainVersion: sequence.cleanAgainVersion,
 			resendVersion: sequence.resendVersion,
+			burst: sequence.burst,
+			saveOrderVersion: sequence.saveOrderVersion,
 			editProbe,
 			deviationFor: (id) => deviationFor(entry.info, id),
 		});
@@ -535,7 +595,7 @@ async function probeFixture(fx, entry, bound) {
 	}
 }
 
-const matrix = writeMatrix(true);
+const matrix = writeMatrix(true, progress);
 const summary = renderSummary(matrix);
 console.log(summary);
 if (process.env.GITHUB_STEP_SUMMARY) {
@@ -555,7 +615,7 @@ try {
 
 if (matrix.evaluated.measured === 0) {
 	console.error(
-		`probe-lsp-conformance: measured NO server${budgetExhausted ? " (budget exhausted first)" : ""}; this run proved nothing`,
+		`probe-lsp-conformance: measured NO server${progress.budgetExhausted ? " (budget exhausted first)" : ""}; this run proved nothing`,
 	);
 	process.exit(1);
 }

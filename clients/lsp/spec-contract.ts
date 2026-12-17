@@ -47,7 +47,14 @@ export type ProbeKey =
 	| "publish-version"
 	| "republish-on-change"
 	| "workspace-edit-shape"
-	| "apply-edit-answer";
+	| "apply-edit-answer"
+	| "first-publish"
+	| "stale-after-burst"
+	| "save-changes-answer"
+	| "save-after-change-order"
+	| "workdone-progress"
+	| "rules-refreshed"
+	| "document-analyzed";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -151,7 +158,7 @@ export const SPEC_RULES = [
 		expected:
 			"the first publish after didOpen is the answer for the opened content",
 		defaultHandler: "FIRST_PUBLISH_IS_ANSWER",
-		probe: "pending",
+		probe: "first-publish",
 	},
 	{
 		id: "STALE_AFTER_BURST",
@@ -163,7 +170,7 @@ export const SPEC_RULES = [
 		expected:
 			"after two changes in a row, no publish for the older content arrives stamped as the newer version",
 		defaultHandler: "DROP_SUPERSEDED_VERSION",
-		probe: "pending",
+		probe: "stale-after-burst",
 	},
 	{
 		id: "RESEND_IDENTICAL_ANSWERED",
@@ -187,7 +194,7 @@ export const SPEC_RULES = [
 		expected:
 			"the answer for synced content does not wait for didSave; a save adds no new content",
 		defaultHandler: "ANSWER_WITHOUT_SAVE",
-		probe: "pending",
+		probe: "save-changes-answer",
 	},
 	{
 		id: "PULL_UNCHANGED",
@@ -274,7 +281,7 @@ export const SPEC_RULES = [
 		expected:
 			"analysis reported through work-done progress is finished when its `end` arrives",
 		defaultHandler: "WAIT_FOR_PROGRESS_END",
-		probe: "pending",
+		probe: "workdone-progress",
 	},
 	// #6247 slice 2: every other method the client sends or handles, by family
 	// in order of risk. Each row is `pending` until its probe lands.
@@ -477,7 +484,7 @@ export const SPEC_RULES = [
 		expected:
 			"a server handles a didSave after every didChange sent ahead of it, so the saved text is the text the last change produced",
 		defaultHandler: "SEND_SAVE_AFTER_CHANGE",
-		probe: "pending",
+		probe: "save-after-change-order",
 	},
 	{
 		id: "CANCEL_REQUEST",
@@ -662,7 +669,7 @@ export const SPEC_RULES = [
 		expected:
 			"opengrep's notice that its rules loaded; an empty publish before it is not an answer",
 		defaultHandler: "HOLD_EMPTY_UNTIL_RULES",
-		probe: "pending",
+		probe: "rules-refreshed",
 	},
 	{
 		id: "DOCUMENT_ANALYZED",
@@ -675,7 +682,7 @@ export const SPEC_RULES = [
 		expected:
 			"fsautocomplete's notice that it checked a version; an empty publish for that version before it is not an answer",
 		defaultHandler: "HOLD_EMPTY_UNTIL_ANALYZED",
-		probe: "pending",
+		probe: "document-analyzed",
 	},
 	// Read-only navigation.
 	{

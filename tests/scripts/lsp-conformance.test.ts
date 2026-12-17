@@ -34,6 +34,12 @@
  *     CI artifact of tool-smoke run 49848293687, byte for byte (#6279 F14),
  *     and so is `rust-analyzer-0.3.3154-standalone.jsonl`; `expert-0.2.6.jsonl`
  *     is the artifact of run 49894678963 (the #6279 sequence, re-send v5).
+ *   - `*-6279s2.jsonl`: #6279 slice 2 runs of the driver on 2026-12-17
+ *     against the servers on the maintainer host (save, burst, save-order
+ *     and confirm steps; homes pinned under the lane TMPDIR), byte for byte
+ *     except lua's one scratch-directory glob, rewritten to `/workspace`.
+ *     `fsautocomplete-ci-49848293687.jsonl` is the fsharp log of the CI
+ *     artifact of run 49848293687, byte for byte (no dotnet on the host).
  * The #6222 review's ruff and rust-analyzer runs were never saved; ruff is
  * not a pi-lens server, so the probe cannot reach it, and rust-analyzer's log
  * here is the probe's own.
@@ -76,6 +82,7 @@ import {
 	serverFlags,
 	serverRuleRows,
 	splitRules,
+	visitFixtures,
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
@@ -409,6 +416,9 @@ describe("REPUBLISH_ON_CHANGE over real wire logs (#6247)", () => {
 		expect(probeSequence({ seed: "seed", edit: "+" })).toEqual({
 			texts: ["seed", "seed+"],
 			resendVersion: 3,
+			// #6279 slice 2: a change back to the seed after the save, so a
+			// silent save is confirmed by a later answer.
+			confirmVersion: 4,
 		});
 	});
 
@@ -770,7 +780,11 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 			},
 			opts,
 		);
-		expect(init.declares).toEqual({ applyEdit: true, documentChanges: false });
+		expect(init.declares).toEqual({
+			applyEdit: true,
+			documentChanges: false,
+			workDoneProgress: false,
+		});
 		// The pre-#6247 client: it declared neither.
 		const silent = wireRow(
 			{
@@ -783,6 +797,7 @@ describe("the edit family over a real wire log (#6247 slice 3)", () => {
 		expect(silent.declares).toEqual({
 			applyEdit: false,
 			documentChanges: false,
+			workDoneProgress: false,
 		});
 	});
 
@@ -1103,16 +1118,52 @@ describe("RESEND_IDENTICAL_ANSWERED over real wire logs (#6279)", () => {
 	it("plans the identical re-send after the drain, as the driver sends it (#6279 F10)", () => {
 		// Recurrence: removing the driver's re-send block stayed green in
 		// round 1; the driver now sends exactly this plan.
-		const plan = sendPlan(withCleanSequence());
-		expect(plan.map((step) => step.version)).toEqual([1, 2, 3, 4, 5]);
+		const sequence = withCleanSequence();
+		const plan = sendPlan(sequence);
+		// #6279 slice 2: the save, the burst and the save-order change follow.
+		expect(plan.map((step) => step.version)).toEqual([
+			1,
+			2,
+			3,
+			4,
+			5,
+			undefined,
+			6,
+			7,
+			8,
+		]);
 		expect(plan[0].method).toBe("textDocument/didOpen");
-		const [last, resend] = plan.slice(-2);
+		const [last, resend, save] = plan.slice(3, 6);
 		expect(last.after).toEqual(["wait", "drain"]);
 		expect(resend).toEqual({
 			method: "textDocument/didChange",
 			version: 5,
 			text: last.text,
 			after: ["wait"],
+		});
+		expect(save).toEqual({
+			method: "textDocument/didSave",
+			text: last.text,
+			after: ["wait"],
+		});
+		const [older, newer, order] = plan.slice(6);
+		// The burst: the seed and then the clean text, no wait between.
+		expect(older).toMatchObject({ text: sequence.texts[0], after: [] });
+		expect(newer).toMatchObject({
+			text: sequence.texts[1],
+			symbols: true,
+			after: ["wait"],
+		});
+		// The save-order change replaces the clean text whole, ranged, with a
+		// save in the same tick.
+		expect(order).toMatchObject({
+			text: last.text,
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: sequence.texts[1].length },
+			},
+			incremental: true,
+			saveAfter: true,
 		});
 	});
 
@@ -1373,11 +1424,13 @@ describe("per-flag evidence (#6279)", () => {
 		]);
 	});
 
-	it("reads the fence as not exercised on every server: PUBLISH_VERSION does not measure its subject (#6279 F2)", () => {
+	it("reads the fence as not exercised where no burst was sent (#6279 F2, slice 2)", () => {
 		// Recurrence: round 1 listed yaml, a fence carrier, as conforming
 		// because it omits the version, the very reason it needs the fence.
-		const lists = listsOf("diagnosticsFence", "PUBLISH_VERSION");
-		expect(of("diagnosticsFence").unprobed).toMatch(/version-less publish/);
+		// Slice 2 moves the flag to STALE_AFTER_BURST; these logs predate the
+		// burst, so nothing measured the subject.
+		const lists = listsOf("diagnosticsFence", "STALE_AFTER_BURST");
+		expect(of("diagnosticsFence").measures).toMatch(/stamps no version/);
 		expect(lists.conforms).toEqual([]);
 		expect(lists.notExercised).toEqual([
 			"cpp",
@@ -1389,8 +1442,8 @@ describe("per-flag evidence (#6279)", () => {
 	});
 
 	it("reads a flag on an unprobed rule as pending, and a flag with no rule with its reason", () => {
-		expect(of("rescansOnSave").rules).toEqual({
-			SAVE_CHANGES_ANSWER: "pending",
+		expect(of("skipUnopenedCreatedWatch").rules).toEqual({
+			WATCHED_FILES_NOTICE: "pending",
 		});
 		expect(of("role").rules).toEqual({});
 		expect(of("role").why).toBe("pi-lens policy");
@@ -1505,7 +1558,7 @@ describe("per-flag evidence (#6279)", () => {
 			"| resendRecheck | RESEND_IDENTICAL_ANSWERED | typescript, python | typescript | none | cpp | none | none | python, yaml, json (not reached) |",
 		);
 		expect(summary).toContain(
-			"| diagnosticsFence | PUBLISH_VERSION | yaml | not exercised: ",
+			"| diagnosticsFence | STALE_AFTER_BURST | yaml | none | none | none | none | none | cpp, typescript, python, yaml, json (not reached) |",
 		);
 		expect(summary).toContain("| role | none: pi-lens policy |");
 		expect(summary).toContain("Client row: 0 rule(s) decided by the client.");
@@ -1519,7 +1572,8 @@ describe("per-flag evidence (#6279)", () => {
 			servers,
 			notReached: ["json"],
 			budgetExhausted: true,
-			fixtures: 5,
+			total: 5,
+			visited: 4,
 		});
 		const summary = renderSummary({
 			schema: MATRIX_SCHEMA,
@@ -1557,7 +1611,8 @@ describe("per-flag evidence (#6279)", () => {
 			servers: one,
 			notReached: ["typescript", "cpp"],
 			budgetExhausted: true,
-			fixtures: 4,
+			total: 4,
+			visited: 2,
 		});
 		const summary = renderSummary({
 			schema: MATRIX_SCHEMA,
@@ -1764,5 +1819,300 @@ describe("per-flag subjects over real CI records (#6279 F14)", () => {
 			expect(subject?.field, flag).toBeTruthy();
 			expect(measures, flag).toContain(`\`${subject?.field}\``);
 		}
+	});
+});
+
+describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
+	// Recurrence: before slice 2 these seven rules read `pending` on every
+	// server, and their flags (seedFirstPush, rescansOnSave, the fence, the
+	// progress pair and the vendor notices) read `not exercised` or borrowed
+	// another rule's verdict. Each row below is read off a real server's log;
+	// the PR body diffs every cell against the wire by hand.
+	const matrixRules = Object.fromEntries(
+		SPEC_RULES.map((r) => [r.id, { probe: r.probe as string }]),
+	);
+	/** A server as the driver writes it: its row, flags and flag values. */
+	function server(name: string, id: string): MatrixServer {
+		const rows = wire(name);
+		const uri = opened(rows);
+		const changes = rows.filter(
+			(r) => r.uri === uri && r.method === "textDocument/didChange",
+		).length;
+		// The CI fsautocomplete log predates the slice-2 sequence.
+		const sequence = name.startsWith("fsautocomplete-ci")
+			? { cleanVersion: 2, cleanAgainVersion: 3 }
+			: changes >= 5
+				? withCleanSequence()
+				: probeSequence({ seed: "seed", edit: "+" });
+		const info = LSP_SERVERS.find((s) => s.id === id);
+		const strategy = SERVER_DIAGNOSTIC_STRATEGIES[id];
+		const flags = serverFlags(info, strategy);
+		const values = { ...strategy, ...info } as Record<string, unknown>;
+		return {
+			status: "measured",
+			flags,
+			flagValues: Object.fromEntries(flags.map((f) => [f, values[f]])),
+			rows: serverRuleRows(rules, { rows, uri, ...sequence }),
+		};
+	}
+	const servers = {
+		typescript: server("typescript-language-server-5.3.0-6279s2", "typescript"),
+		yaml: server("yaml-language-server-2.0.0-6279s2", "yaml"),
+		cpp: server("clangd-22.1.0-6279s2", "cpp"),
+		marksman: server("marksman-2026-02-08-6279s2", "marksman"),
+		lua: server("sumneko-lua-3.18.2-dev-6279s2", "lua"),
+		rust: server("rust-analyzer-1.99.1-6279s2", "rust"),
+		opengrep: server("opengrep-2.2.0-6279s2", "opengrep"),
+		zizmor: server("zizmor-1.33.1-6279s2", "zizmor"),
+		fallow: server("fallow-3.37.0-6279s2", "fallow"),
+		fsharp: server("fsautocomplete-ci-49848293687", "fsharp"),
+	};
+	type Id = keyof typeof servers;
+	const row = (id: Id, rule: string) => servers[id].rows[rule];
+	const evidence = flagEvidence(servers, matrixRules);
+	const lists = (flag: string, rule: string) => {
+		const found = evidence.find((e) => e.flag === flag)?.rules[rule];
+		if (found === undefined || found === "pending")
+			throw new Error(`${flag} ${rule}`);
+		return {
+			conforms: found.conforms.map((e) => e.server),
+			contradicts: found.contradicts.map((e) => e.server),
+			policyUnmet: found.policyUnmet.map((e) => e.server),
+			notDeclared: found.notDeclared,
+			notExercised: found.notExercised,
+		};
+	};
+
+	it("reads lua's first answer as provisional: [2,0] then [2,0],[4,0] two ms later", () => {
+		expect(row("lua", "FIRST_PUBLISH")).toMatchObject({
+			cell: "no",
+			raw: { answers: 2, first: 1, settled: 2, firstIsAnswer: false },
+		});
+		for (const id of ["typescript", "yaml", "cpp", "marksman"] as const)
+			expect(row(id, "FIRST_PUBLISH").raw, id).toMatchObject({
+				first: 1,
+				seedAgain: 1,
+				firstIsAnswer: true,
+			});
+		// lua carries seedFirstPush: its own wire departs from it.
+		expect(lists("seedFirstPush", "FIRST_PUBLISH")).toMatchObject({
+			conforms: expect.arrayContaining(["zizmor", "fallow"]),
+			policyUnmet: ["lua"],
+		});
+	});
+
+	it("reads lua's v7 answer carrying the seed's finding as stale, and a server that stamps none by its own window", () => {
+		expect(row("lua", "STALE_AFTER_BURST")).toMatchObject({
+			cell: "no",
+			raw: { stamped: true, stale: 1, clean: 0 },
+		});
+		for (const id of ["typescript", "yaml", "marksman"] as const)
+			expect(row(id, "STALE_AFTER_BURST").raw, id).toMatchObject({
+				stamped: false,
+				stale: 0,
+				fence: { stale: 0, replyOrder: "reply-first" },
+			});
+		expect(row("cpp", "STALE_AFTER_BURST").raw).toMatchObject({
+			stamped: true,
+			fence: { replyOrder: "publish-first" },
+		});
+		// The fence is measured only where no version is stamped: yaml, its
+		// carrier, holds; lua and clangd stamp versions.
+		const fence = lists("diagnosticsFence", "STALE_AFTER_BURST");
+		expect(fence.conforms).toEqual(["typescript", "yaml", "marksman"]);
+		expect(fence.notExercised).toEqual(
+			expect.arrayContaining(["cpp", "lua", "rust"]),
+		);
+	});
+
+	it("reads a save rescan as a publish the save added, and a change answered only on save as departing", () => {
+		expect(row("zizmor", "SAVE_CHANGES_ANSWER").raw).toMatchObject({
+			changeAnswered: true,
+			savePublishes: 1,
+			saveText: true,
+		});
+		for (const id of ["opengrep", "fallow"] as const)
+			expect(row(id, "SAVE_CHANGES_ANSWER").raw, id).toMatchObject({
+				changeAnswered: false,
+				savePublishes: 1,
+			});
+		// rust pulls: a change it does not publish for is no departure.
+		expect(row("rust", "SAVE_CHANGES_ANSWER")).toMatchObject({
+			cell: "inconclusive",
+			raw: { changeAnswered: null },
+		});
+		expect(lists("rescansOnSave", "SAVE_CHANGES_ANSWER")).toMatchObject({
+			policyUnmet: ["zizmor"],
+			notExercised: expect.arrayContaining(["opengrep", "fallow", "rust"]),
+		});
+		expect(lists("changeAnsweredOnSave", "SAVE_CHANGES_ANSWER")).toMatchObject({
+			policyUnmet: ["opengrep", "fallow"],
+		});
+	});
+
+	it("reads the ranged change and same-tick save by the server's declaration (#6279 F20: not-declared passes through)", () => {
+		for (const id of ["cpp", "lua", "rust"] as const)
+			expect(row(id, "SAVE_AFTER_CHANGE_ORDER").raw, id).toMatchObject({
+				sameSet: true,
+			});
+		// marksman takes full sync: no ranged change was sent.
+		expect(row("marksman", "SAVE_AFTER_CHANGE_ORDER").cell).toBe("n/a");
+		// typescript and yaml declare no save: their sameSet is true on the
+		// wire, and the flag still lists them as not declared, never conforms.
+		const order = lists("didSaveOvertakesChange", "SAVE_AFTER_CHANGE_ORDER");
+		expect(order.notDeclared).toEqual(["typescript", "yaml"]);
+		expect(order.conforms).toEqual(["cpp", "lua", "rust"]);
+		for (const id of ["typescript", "yaml"] as const)
+			expect(row(id, "SAVE_AFTER_CHANGE_ORDER").raw?.sameSet, id).toBe(true);
+	});
+
+	it("reads the vendor notices: opengrep's rulesRefreshed and fsautocomplete's documentAnalyzed", () => {
+		expect(row("opengrep", "RULES_REFRESHED")).toMatchObject({
+			cell: "yes",
+			raw: { notice: { findingsBefore: 0, after: 2 } },
+		});
+		expect(row("fsharp", "DOCUMENT_ANALYZED")).toMatchObject({
+			cell: "yes",
+			raw: { analyzed: { notices: 4, lateAfterNotice: [] } },
+		});
+		expect(
+			lists("emptyUntilRulesRefreshed", "RULES_REFRESHED").conforms,
+		).toEqual(["opengrep"]);
+		expect(lists("emptyUntilAnalyzed", "DOCUMENT_ANALYZED").conforms).toEqual([
+			"fsharp",
+		]);
+		expect(row("cpp", "RULES_REFRESHED").cell).toBe("n/a");
+	});
+
+	it("reads rust-analyzer's flycheck progress bracketing its publishes", () => {
+		expect(row("rust", "WORKDONE_PROGRESS_READY")).toMatchObject({
+			cell: "yes",
+			raw: { cycles: 3, late: [], early: 0 },
+		});
+		expect(
+			lists("workDoneProgress", "WORKDONE_PROGRESS_READY").conforms,
+		).toEqual(["rust"]);
+		expect(
+			lists("progressBeginGraceMs", "WORKDONE_PROGRESS_READY").conforms,
+		).toEqual(["rust"]);
+	});
+
+	it("judges marksman's latest answer against its own quiet window, and no server without one", () => {
+		const latency = servers.marksman.rows.REPUBLISH_ON_CHANGE.raw
+			?.answerLatencyMs as number;
+		expect(latency).toBeLessThanOrEqual(1300);
+		const quiet = lists("silentQuietWindowMs", "REPUBLISH_ON_CHANGE");
+		expect(quiet.conforms).toEqual(["marksman"]);
+		// With a window under the measured latency the same row departs.
+		const tight = flagEvidence(
+			{
+				marksman: {
+					...servers.marksman,
+					flagValues: { silentQuietWindowMs: latency - 1 },
+				},
+			},
+			matrixRules,
+		).find((e) => e.flag === "silentQuietWindowMs")?.rules.REPUBLISH_ON_CHANGE;
+		expect(tight).toMatchObject({ conforms: [] });
+		if (tight === undefined || tight === "pending") throw new Error("probed");
+		expect(
+			[...tight.contradicts, ...tight.policyUnmet].map((e) => e.server),
+		).toEqual(["marksman"]);
+	});
+
+	it("keeps a save rescan stamped with the re-sent version out of the re-send's answers", () => {
+		// rust-analyzer stamps its save-time flycheck publish v5, the re-send's
+		// version; that publish answers the save, not the re-send.
+		const rows = wire("rust-analyzer-1.99.1-6279s2");
+		const resend = rows.findIndex(
+			(r) => r.method === "textDocument/didChange" && r.version === 5,
+		);
+		const save = rows.findIndex((r) => r.method === "textDocument/didSave");
+		expect(
+			rows.some(
+				(r, i) => i > save && r.method === PUBLISH_METHOD && r.version === 5,
+			),
+		).toBe(true);
+		expect(
+			rows.some(
+				(r, i) => i > resend && i < save && r.method === PUBLISH_METHOD,
+			),
+		).toBe(false);
+		expect(row("rust", "RESEND_IDENTICAL_ANSWERED").raw).toMatchObject({
+			answers: 0,
+		});
+	});
+
+	it("maps every rule with a probe to that probe, and says what it measures", () => {
+		for (const rule of SPEC_RULES) {
+			const declared = DECLARED[rule.id as keyof typeof DECLARED];
+			if (declared === undefined) continue;
+			expect(declared.measures, rule.id).toMatch(/\S/);
+		}
+		for (const id of [
+			"FIRST_PUBLISH",
+			"STALE_AFTER_BURST",
+			"SAVE_CHANGES_ANSWER",
+			"SAVE_AFTER_CHANGE_ORDER",
+			"RULES_REFRESHED",
+			"DOCUMENT_ANALYZED",
+			"WORKDONE_PROGRESS_READY",
+		]) {
+			expect(ruleProbeKey(id as (typeof RULE_IDS)[number]), id).not.toBe(
+				"pending",
+			);
+			expect(
+				PROBES[ruleProbeKey(id as (typeof RULE_IDS)[number])],
+				id,
+			).toBeTypeOf("function");
+			expect(DECLARED[id as keyof typeof DECLARED], id).toBeDefined();
+		}
+	});
+});
+
+describe("the night's progress on disk (#6279 F19)", () => {
+	// Recurrence: a run killed after its first server wrote a checkpoint
+	// counting every fixture as reached (total minus an empty notReached).
+	const fixtures = ["typescript", "python", "yaml"].map((lang) => ({ lang }));
+
+	it("counts in each checkpoint only the fixtures visited so far", async () => {
+		const seen: number[] = [];
+		const progress = await visitFixtures(fixtures, {
+			budgetMs: 60_000,
+			visit: async () => {},
+			checkpoint: (soFar) =>
+				seen.push(
+					evaluation({ servers: {}, ...soFar }).evaluated.fixtures.reached,
+				),
+		});
+		expect(seen).toEqual([1, 2, 3]);
+		expect(progress).toEqual({
+			total: 3,
+			visited: 3,
+			notReached: [],
+			budgetExhausted: false,
+		});
+	});
+
+	it("counts every fixture in total, the ones the budget cut too (#6279 F20)", async () => {
+		let clock = 0;
+		const progress = await visitFixtures(fixtures, {
+			budgetMs: 10,
+			now: () => clock,
+			visit: async () => {
+				clock += 20;
+			},
+			checkpoint: () => {},
+		});
+		expect(progress).toEqual({
+			total: 3,
+			visited: 1,
+			notReached: ["python", "yaml"],
+			budgetExhausted: true,
+		});
+		expect(evaluation({ servers: {}, ...progress })).toMatchObject({
+			complete: false,
+			evaluated: { fixtures: { reached: 1, total: 3 } },
+		});
 	});
 });
