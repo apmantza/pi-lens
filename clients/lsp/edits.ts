@@ -1468,7 +1468,7 @@ async function directoryEntries(
 }
 
 /**
- * #6276 r2 V2: true when `source` is a symlink whose target is the entry
+ * #6276 r2 V2: true when `source` is a symlink that resolves to the path
  * `destination` names. An overwriting rename would clear the destination and
  * leave the link pointing at its own name; GNU mv refuses the pair too.
  */
@@ -1478,11 +1478,37 @@ async function isLinkToDestination(
 ): Promise<boolean> {
 	const link = await bigintLstatOrMissing(source);
 	if (!link?.isSymbolicLink()) return false;
-	const [target, entry] = await Promise.all([
-		bigintLstatOrMissing(source, true),
-		bigintLstatOrMissing(destination),
+	// The destination's own path, not its inode: a link onto a hard link of
+	// its target clears only that other name, and the target stays (#6285 CR-1).
+	const [target, parent] = await Promise.all([
+		realpathOrResolveAsync(source),
+		realpathOrResolveAsync(path.dirname(destination)),
 	]);
-	return Boolean(target && entry && isSameFsIdentity(target, entry));
+	return pathsEqual(target, path.join(parent, path.basename(destination)));
+}
+
+/**
+ * #6285 r1 CR-2: refuse text edits that reach one file through two paths
+ * (hard links, or a symlink and its target). Each path's writes start from
+ * that path's own base, so a later write through one path drops what an
+ * earlier write through the other added. A path not on disk yet, or on a
+ * filesystem with no inode, has nothing to share.
+ */
+async function claimTextFile(
+	textFiles: Map<string, string>,
+	filePath: string,
+	physicalPath: string | undefined,
+): Promise<void> {
+	if (!physicalPath) return;
+	const file = await bigintLstatOrMissing(physicalPath, true);
+	if (!file || file.ino === 0n) return;
+	const key = `${file.dev}:${file.ino}`;
+	const named = textFiles.get(key);
+	if (named !== undefined && !pathsEqual(named, filePath))
+		throw new Error(
+			`text edits name one file under two paths: ${named} and ${filePath}`,
+		);
+	textFiles.set(key, filePath);
 }
 
 async function assertParentIsUsable(
@@ -1594,6 +1620,8 @@ async function preflightWorkspaceEdit(
 	const textByOrigin = new Map<string, LSPTextEdit[]>();
 	const ignored = new Set<WorkspaceEditOp>();
 	const aliased = new Set<WorkspaceEditOp>();
+	// #6285 r1 CR-2: the file each text path reaches on disk, by dev and inode.
+	const textFiles = new Map<string, string>();
 	const resolveVirtualPath = (filePath: string): string | undefined => {
 		let resolved = filePath;
 		for (let index = virtualMoves.length - 1; index >= 0; index--) {
@@ -1695,6 +1723,7 @@ async function preflightWorkspaceEdit(
 				}
 			}
 			const content = await contentFor(filePath, state);
+			await claimTextFile(textFiles, filePath, resolveVirtualPath(filePath));
 			const encoding = options.positionEncoding ?? "utf-16";
 			const normalized = normalizeTextEditsForContent(
 				content,

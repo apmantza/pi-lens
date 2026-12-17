@@ -2243,6 +2243,41 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 			},
 		);
 
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: an overwriting rename of a symlink onto another entry applies, even a hard link of its target (#6285 r1 CR-1, R1)",
+			async () => {
+				// Recurrence: the V2 refusal compared inodes, so a link onto a hard
+				// link of its target was refused although the target name stays
+				// and the link stays valid; and nothing pinned the compare at all.
+				const rename = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: { overwrite: true },
+							},
+						],
+					});
+				const target = fileIn("cr1-target.ts", "TARGET");
+				const hard = path.join(tmpDir, "cr1-hard.ts");
+				fs.linkSync(target, hard);
+				const link = path.join(tmpDir, "cr1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link);
+				expect(await rename(link, hard)).toEqual({ applied: true });
+				expect(fs.readlinkSync(hard)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				const other = fileIn("r1-other.ts", "OTHER");
+				const link2 = path.join(tmpDir, "r1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link2);
+				expect(await rename(link2, other)).toEqual({ applied: true });
+				expect(fs.readlinkSync(other)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+			},
+		);
+
 		it("RESOURCE_OPERATION_ORDER: a rename onto a hard link of its source follows the destination options (#6276 r2 V1)", async () => {
 			// Recurrence: one inode under two names in one directory read as a
 			// case-only alias or as nothing at all, so a rename without options
@@ -2330,6 +2365,39 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				expect(fs.readFileSync(from, "utf-8")).toBe("PRECIOUS");
 				expect(fs.readFileSync(to, "utf-8")).toBe("PRECIOUS");
 			}
+		});
+
+		it("RESOURCE_OPERATION_ORDER: refuses text edits that name one file under two paths (#6285 r1 CR-2)", async () => {
+			// Recurrence: hard links A and B of one file, changes listed A, B, A.
+			// The second run for A rewrote from A's cached base over B's write,
+			// so B's insertion was lost while the edit answered applied.
+			const a = fileIn("cr2-a.ts", "a");
+			const b = path.join(tmpDir, "cr2-b.ts");
+			fs.linkSync(a, b);
+			const at1 = {
+				start: { line: 0, character: 1 },
+				end: { line: 0, character: 1 },
+			};
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("A1-")],
+					},
+					{
+						textDocument: { uri: uriOf(b), version: null },
+						edits: [{ range: at1, newText: "-B2" }],
+					},
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [{ range: at1, newText: "-A3" }],
+					},
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("one file under two paths");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(a, "utf-8")).toBe("a");
 		});
 	});
 });
