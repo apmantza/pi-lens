@@ -2234,6 +2234,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"the globalThis-keyed container for process-scope state (#2146). It owns storage, never lifecycle: every family keeps whatever boundary it already had, and each one is a PROCESS boundary rather than a session boundary. session-lifecycle.ts releases its registration at the primary's own session_shutdown (releasePrimarySession), not at session_start. startup-timing.ts's host-ready anchor is registered here as policy process_lifetime with a ForTests-only reset, because resetting it at a session boundary would fabricate host stalls from the original process boot. The instance-registry mutation tail must outlive every session by construction. A reset in this module would therefore wipe state no session boundary owns. Its only module-scope binding is the Symbol.for container key, a constant.",
 	},
+	"process-snapshot.ts": {
+		ownerKey:
+			"process-wide: this process's own OS start time, a host fact fixed for the process lifetime",
+		reason:
+			"the own-start cell is a host derivation (the OS start time of this pid) shared across module evaluations on the process singleton; it cannot change at a session boundary and a session_start reset would drop the identity a removal needs to match this process's own instances.json row",
+	},
 	"project-changes.ts": {
 		ownerKey: "project",
 		reason:
@@ -2814,6 +2820,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #2146: the container key is a Symbol.for constant, so the scan sees no
 	// mutable module-scope container here.
 	"process-singletons.ts": 0,
+	// #6306: the own-start cell lives on the process singleton; the scan sees
+	// no mutable module-scope container in this file.
+	"process-snapshot.ts": 0,
 	// #3511: 0 -> 1 for changeLogCursors, the change-log read cursor.
 	"project-changes.ts": 1,
 	// #2418: 3 -> 2, the warn-once set moved to config-warn.ts.

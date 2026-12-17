@@ -15,15 +15,37 @@ import { setPlatform } from "../support/platform-stub.js";
 
 const START = "2026-12-17T09:15:39.4747780Z";
 
-vi.mock("../../clients/child-unref.js", async (importOriginal) => ({
-	...(await importOriginal<typeof import("../../clients/child-unref.js")>()),
-	spawnCollectStdoutResult: async () => ({
-		stdout: `${process.pid}\t${START}\tnode\r\n`,
-		status: "ok",
-		exitCode: 0,
-		timeoutKill: undefined,
-	}),
-}));
+vi.mock("node:child_process", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("node:child_process")>();
+	const spawn = () => {
+		const handlers = new Map<string, Array<(...args: unknown[]) => void>>();
+		const data: Array<(chunk: Buffer) => void> = [];
+		const emit = (event: string, ...args: unknown[]) => {
+			for (const cb of handlers.get(event) ?? []) cb(...args);
+		};
+		const child = {
+			pid: 4242,
+			stdout: {
+				on: (event: string, cb: (chunk: Buffer) => void) => {
+					if (event === "data") data.push(cb);
+				},
+				unref: () => {},
+			},
+			unref: () => {},
+			kill: () => {},
+			once: (event: string, cb: (...args: unknown[]) => void) => {
+				handlers.set(event, [...(handlers.get(event) ?? []), cb]);
+			},
+		};
+		queueMicrotask(() => {
+			const text = `${process.pid}\t${START}\tnode\r\n`;
+			for (const cb of data) cb(Buffer.from(text));
+			emit("close", 0, null);
+		});
+		return child;
+	};
+	return { ...actual, spawn };
+});
 
 // #3917 opt-in: the real process-snapshot module, with the process table
 // supplied through the mocked collector above.
