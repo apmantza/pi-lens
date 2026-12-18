@@ -330,7 +330,9 @@ export function readMatrix(path) {
 				row.command,
 				row.lane,
 				row.cwd ?? "",
-				Object.entries(row.env ?? {}).sort(),
+				Object.entries(row.env ?? {}).sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				),
 			]);
 			if (seen.has(key)) fail(`duplicate of line ${seen.get(key)}`);
 			seen.set(key, index + 1);

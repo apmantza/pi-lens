@@ -572,6 +572,11 @@ async function main() {
 }
 
 if (isMainModule(import.meta.url))
-	main().then((code) => {
-		process.exitCode = code;
-	});
+	main()
+		.then((code) => {
+			process.exitCode = code;
+		})
+		.catch((error) => {
+			console.error(`mutate.mjs: ${error?.message ?? error}`);
+			process.exitCode = 1;
+		});

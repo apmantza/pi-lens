@@ -1397,6 +1397,31 @@ describe("incremental cache rules", () => {
 		).not.toBe(same);
 	});
 
+	// #6324 F3: fingerprint identity is code-unit ordered, not locale-ordered.
+	it("fingerprints mixed-case labels in code-unit order, not locale order", async () => {
+		const { createHash } = await import("node:crypto");
+		const sha = (value: string) =>
+			createHash("sha256").update(value).digest("hex");
+		const entries: Array<[string, string]> = [
+			["b", "x"],
+			["a", "x"],
+			["Z", "x"],
+			["B", "x"],
+		];
+		const expected = createHash("sha256")
+			.update(
+				["B", "Z", "a", "b"].map((label) => `${label}\0${sha("x")}`).join("\n"),
+			)
+			.digest("hex");
+		expect(fingerprintEntries(entries)).toBe(expected);
+		const localeOrdered = createHash("sha256")
+			.update(
+				["a", "B", "b", "Z"].map((label) => `${label}\0${sha("x")}`).join("\n"),
+			)
+			.digest("hex");
+		expect(expected).not.toBe(localeOrdered);
+	});
+
 	describe("buildFingerprint", () => {
 		const files: Record<string, string> = {
 			"stryker.config.mjs": "config",

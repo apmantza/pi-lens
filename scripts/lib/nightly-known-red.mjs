@@ -515,7 +515,9 @@ export function rerunFilesFor(newFailures, cap, { platform } = {}) {
 		const key = keyOf(failure.file);
 		if (!byKey.has(key)) byKey.set(key, failure.file);
 	}
-	const files = [...byKey.values()].sort();
+	const files = [...byKey.values()].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	return { files: files.slice(0, cap), cut: files.slice(cap) };
 }
 

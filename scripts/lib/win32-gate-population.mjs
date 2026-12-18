@@ -227,7 +227,9 @@ export function findWin32Gates(cwd = process.cwd()) {
 }
 
 export function getWin32GateFiles(cwd = process.cwd()) {
-	return [...new Set(findWin32Gates(cwd).map((gate) => gate.file))].sort();
+	return [...new Set(findWin32Gates(cwd).map((gate) => gate.file))].sort(
+		(a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0),
+	);
 }
 
 export function getWin32LaneFiles(cwd = process.cwd()) {
@@ -236,7 +238,9 @@ export function getWin32LaneFiles(cwd = process.cwd()) {
 	for (const admission of WINDOWS_LANE_ADMISSIONS) files.add(admission.file);
 	if (existsSync(join(root, "tests/clients/tool-cwd.test.ts")))
 		files.add("tests/clients/tool-cwd.test.ts");
-	return [...files].sort();
+	return [...files].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 function main() {

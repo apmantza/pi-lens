@@ -29,6 +29,7 @@
  * writing it), this script quietly no-ops.
  */
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import * as fs from "node:fs";
 import { DRIFT_SUMMARY_PATH } from "./lib/clean-signal.mjs";
 import {
@@ -114,9 +115,7 @@ function main() {
 	if (count > 0) {
 		ensureLabel();
 		try {
-			const dir = fs.mkdtempSync(
-				`${process.env.TMPDIR ?? "/tmp"}/pilens-drift-issue-`,
-			);
+			const dir = fs.mkdtempSync(`${tmpdir()}/pilens-drift-issue-`);
 			const bodyFile = `${dir}/body.md`;
 			fs.writeFileSync(bodyFile, body);
 			const action = upsertTrackingIssue({

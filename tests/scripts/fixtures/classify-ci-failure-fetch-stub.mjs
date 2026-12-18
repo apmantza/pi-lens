@@ -58,17 +58,20 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const rawLog = readFileSync(
-	join(
-		here,
-		"..",
-		"..",
-		"fixtures",
-		"ci-failure-logs",
-		"infra-kill-wrapper-killed.real.log",
-	),
-	"utf8",
-);
+const rawLog =
+	process.env.CLASSIFY_CLI_TEST_LOG !== undefined
+		? process.env.CLASSIFY_CLI_TEST_LOG
+		: readFileSync(
+				join(
+					here,
+					"..",
+					"..",
+					"fixtures",
+					"ci-failure-logs",
+					"infra-kill-wrapper-killed.real.log",
+				),
+				"utf8",
+			);
 
 const callLogPath = process.env.CLASSIFY_CLI_TEST_CALL_LOG;
 const rerunStatus = Number(process.env.CLASSIFY_CLI_TEST_RERUN_STATUS ?? "201");

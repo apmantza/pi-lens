@@ -232,7 +232,9 @@ export function capMutationFiles(
 	}
 	// Path order first, then a stable sort by weight: equal weights keep it.
 	const ordered = [...files]
-		.sort()
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
 		.sort((a, b) => (weights.get(b) ?? 0) - (weights.get(a) ?? 0));
 	return {
 		selected: ordered.slice(0, maxFiles),

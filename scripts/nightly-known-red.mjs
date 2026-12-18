@@ -99,7 +99,9 @@ function readShards(dir, populationName) {
 	return readdirSync(dir, { withFileTypes: true })
 		.filter((entry) => entry.isDirectory())
 		.map((entry) => entry.name)
-		.sort()
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
 		.map((name) => {
 			const folder = join(dir, name);
 			const exitFile = join(folder, "vitest-exit-code.txt");

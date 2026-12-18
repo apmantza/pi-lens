@@ -55,7 +55,9 @@ async function parseOne(id) {
 async function main() {
 	const { LANGUAGE_TO_GRAMMAR, grammarBlockReason } =
 		await import("../clients/grammar-source.js");
-	const languages = Object.keys(LANGUAGE_TO_GRAMMAR).sort();
+	const languages = Object.keys(LANGUAGE_TO_GRAMMAR).sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	if (CHILD) {
 		const result = await parseOne(language);
 		console.log(

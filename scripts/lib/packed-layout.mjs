@@ -52,7 +52,9 @@ export function packedLayoutViolations(packedPaths, readText) {
 				violations.push(`${packedPath} reaches ${match[2]} (${target})`);
 		}
 	}
-	return violations.sort();
+	return violations.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 /**
@@ -248,7 +250,9 @@ export function packedImportResolutionViolations(
 			},
 		}).visit(parsed.program);
 	}
-	return [...findings].sort();
+	return [...findings].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 function isRelative(specifier) {

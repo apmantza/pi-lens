@@ -4632,9 +4632,13 @@ function lintDiffCompliance(body, options) {
 						new RegExp(`\\b${row.label}\\b`).test(fence.header),
 				);
 			});
-			if (!rowProves && !transcriptProves)
+			const control =
+				!rowProves && !transcriptProves
+					? controlsNameFile(controlRows(visibleRows, headingByLine), file.post)
+					: false;
+			if (!rowProves && !transcriptProves && !control)
 				errors.push(
-					`PR body compliance row 2: ${file.post} needs a Mutation section naming that file and a quoted failing mutation transcript.`,
+					`PR body compliance row 2: ${file.post} needs a Mutation section naming that file and a quoted failing mutation transcript, or a Controls row naming it with a reason.`,
 				);
 		}
 		if (seamCaller && /\btrySpawn\b/.test(text))
