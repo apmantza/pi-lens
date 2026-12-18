@@ -35,6 +35,8 @@ on:
 env:
   npm_config_fetch_retries: 5
   npm_config_fetch_retry_maxtimeout: 120000
+  pnpm_config_fetch_retries: 5
+  pnpm_config_fetch_retry_maxtimeout: 120000
 
 jobs:
   test-history-rollup:
@@ -450,10 +452,44 @@ jobs:
       # no release asset and is a C++/Meson project, so no pinned install path
       # exists here. Versions are pinned: elixir-ls v0.31.1, Lean v4.37.1,
       # ocaml-lsp-server 1.21.0 on OCaml 5.2.1 (1.22+ needs OCaml 5.3/5.4),
-      # shuck v0.2.13. Each download is SHA256-verified, each install failure
-      # emits a warning naming the server and leaves it unavailable, never a
-      # failed job. The 25-minute bound is sized from the measured 4m10s cold
-      # OCaml build plus downloads and the Elixir Mix.install pre-warm.
+      # shuck v0.2.13. Each release asset goes through the fetch-verified helper
+      # (SHA256 checked before use, cache hit checked too); each install
+      # failure emits a warning naming the server and leaves it unavailable,
+      # never a failed job. The 25-minute bound is sized from the measured 4m10s
+      # cold OCaml build plus downloads and the Elixir Mix.install pre-warm.
+      - name: Download and verify elixir-ls v0.31.1
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: elixir-ls
+          version: v0.31.1
+          url: https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip
+          sha256: bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f
+          path: ${{ runner.temp }}/elixir-ls-v0.31.1.zip
+
+      - name: Download and verify Lean v4.37.1
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: lean
+          version: v4.37.1
+          url: https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.zip
+          sha256: 989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c
+          path: ${{ runner.temp }}/lean-4.37.1-linux.zip
+
+      - name: Download and verify shuck v0.2.13
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        uses: ./.github/actions/fetch-verified
+        with:
+          tool: shuck
+          version: v0.2.13
+          url: https://github.com/ewhauser/shuck/releases/download/v0.2.13/shuck-cli-x86_64-unknown-linux-gnu.tar.xz
+          sha256: b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383
+          path: ${{ runner.temp }}/shuck-v0.2.13.tar.xz
+
       - name: Provision extra LSP servers (elixir-ls, lean, ocamllsp, shuck)
         id: extra_lsps
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
@@ -466,13 +502,8 @@ jobs:
           echo "$bin" >> "$GITHUB_PATH"
           echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV"
 
-          fetch_verified() {
-            curl -fsSL "$1" -o "$2" && echo "$3  $2" | sha256sum -c -
-          }
-
           if [ ! -x "$extra/elixir-ls-v0.31.1/language_server.sh" ]; then
-            fetch_verified "https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip" "$RUNNER_TEMP/elixir-ls.zip" "bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f" \
-              && unzip -q -o "$RUNNER_TEMP/elixir-ls.zip" -d "$extra/elixir-ls-v0.31.1" \
+            unzip -q -o "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" -d "$extra/elixir-ls-v0.31.1" \
               && chmod +x "$extra/elixir-ls-v0.31.1/language_server.sh" "$extra/elixir-ls-v0.31.1/launch.sh" \
               && (echo "" | MIX_INSTALL_DIR="$extra/elixir-ls-v0.31.1/mix-installs" elixir "$extra/elixir-ls-v0.31.1/quiet_install.exs") \
               || echo "::warning::elixir-ls v0.31.1 install failed"
@@ -485,8 +516,7 @@ jobs:
           fi
 
           if [ ! -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
-            fetch_verified "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.zip" "$RUNNER_TEMP/lean.zip" "989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c" \
-              && unzip -q -o "$RUNNER_TEMP/lean.zip" -d "$extra" \
+            unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra" \
               || echo "::warning::Lean v4.37.1 install failed"
           fi
           if [ -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
@@ -501,6 +531,7 @@ jobs:
             export OPAMROOT="$RUNNER_TEMP/opam-root"
             (sudo apt-get update && sudo apt-get install --yes opam m4 make gcc \
               && opam init --bare --disable-sandboxing -y \
+              && opam repository set-url default https://opam.ocaml.org \
               && opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y \
               && eval "$(opam env)" \
               && opam install -y ocaml-lsp-server.1.21.0 \
@@ -516,9 +547,8 @@ jobs:
           fi
 
           if [ ! -x "$extra/shuck-v0.2.13/shuck" ]; then
-            fetch_verified "https://github.com/ewhauser/shuck/releases/download/v0.2.13/shuck-cli-x86_64-unknown-linux-gnu.tar.xz" "$RUNNER_TEMP/shuck.tar.xz" "b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383" \
-              && mkdir -p "$extra/shuck-v0.2.13" \
-              && tar -xJf "$RUNNER_TEMP/shuck.tar.xz" -C "$extra/shuck-v0.2.13" --strip-components=1 \
+            mkdir -p "$extra/shuck-v0.2.13" \
+              && tar -xJf "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" -C "$extra/shuck-v0.2.13" --strip-components=1 \
               || echo "::warning::shuck v0.2.13 install failed"
           fi
           if [ -x "$extra/shuck-v0.2.13/shuck" ]; then

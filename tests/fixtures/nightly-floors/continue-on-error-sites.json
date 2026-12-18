@@ -316,6 +316,18 @@
 		".github/workflows/tool-smoke.yml#tool-smoke#Install jdtls 1.63.0 for the cascade layer": {
 			"status": "no-floor",
 			"reason": "jdtls install for the cascade row, not a producer: a failed download or digest check leaves the step output path empty, the \"LSP cascade layer\" step in the same job reads java as not provisioned (a warning row), and its --min-pass floor of 3 of 4 still reds the night when the other servers do not prove the lane, so an install that silently did nothing cannot read green."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Download and verify elixir-ls v0.31.1": {
+			"status": "no-floor",
+			"reason": "elixir-ls release download, not a producer: a failed verify leaves the archive absent, the following provisioning step catches the missing archive, removes the symlink and warns that elixir-ls is unavailable, and the LSP handshake and conformance matrix report that server unavailable rather than clean."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Download and verify Lean v4.37.1": {
+			"status": "no-floor",
+			"reason": "Lean release download, not a producer: a failed verify leaves the archive absent, the following provisioning step catches the missing archive, removes the symlink and warns that Lean is unavailable, and the LSP handshake and conformance matrix report that server unavailable rather than clean."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke#Download and verify shuck v0.2.13": {
+			"status": "no-floor",
+			"reason": "shuck release download, not a producer: a failed verify leaves the archive absent, the following provisioning step catches the missing archive, removes the symlink and warns that shuck is unavailable, and the LSP handshake and conformance matrix report that server unavailable rather than clean."
 		}
 	}
 }

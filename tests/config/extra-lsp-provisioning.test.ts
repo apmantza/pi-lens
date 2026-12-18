@@ -20,6 +20,15 @@ function extraStep(): any {
 	expect(step).toBeDefined();
 	return step;
 }
+function helperStep(tool: string): any {
+	const steps = loadWorkflow().jobs["tool-smoke"].steps as any[];
+	const step = steps.find(
+		(s) =>
+			s.uses === "./.github/actions/fetch-verified" && s.with?.tool === tool,
+	);
+	expect(step).toBeDefined();
+	return step;
+}
 
 describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 	it("bounds the provisioning step and keeps the job bound above it", () => {
@@ -49,16 +58,25 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		const run = String(extraStep().run);
 		expect(run).toContain('extra="$PI_LENS_HOME/tools/extra-lsps"');
 		expect(run).not.toMatch(/extra="\$PI_LENS_HOME\/extra-lsps"/);
-		expect(run).toContain("sha256sum -c -");
-		expect(run).toContain(
-			"bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f",
-		);
-		expect(run).toContain(
-			"989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c",
-		);
-		expect(run).toContain(
-			"b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383",
-		);
+		const pins: Array<[string, string]> = [
+			[
+				"elixir-ls",
+				"bac08322ea3698157eb2373bb5b65e38c15df9dd41e1c06f142f874367fa472f",
+			],
+			[
+				"lean",
+				"989267d989e6fa830df3106dc5fccddc97abf63e3ad9e19e697f47df62e5094c",
+			],
+			[
+				"shuck",
+				"b181785d342bf263ca89e4f79d8edec2983de8d451f310e7823b23f3716f6383",
+			],
+		];
+		for (const [tool, sha256] of pins) {
+			const step = helperStep(tool);
+			expect(step.with.sha256).toBe(sha256);
+			expect(step.with.url).toMatch(/\/releases\/download\//);
+		}
 	});
 
 	it("degrades each install failure to a warning and never exits non-zero", () => {
