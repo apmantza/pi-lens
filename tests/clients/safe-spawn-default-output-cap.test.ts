@@ -93,6 +93,8 @@ const oneMiBChunks = (
 
 function pinPlatformAndKill(): {
 	restore: () => void;
+	hostPlatform: NodeJS.Platform;
+	killSpy: ReturnType<typeof vi.spyOn>;
 } {
 	const realPlatform = process.platform;
 	Object.defineProperty(process, "platform", {
@@ -102,6 +104,8 @@ function pinPlatformAndKill(): {
 	// `child.pid` is fabricated; never send a real signal to a live process.
 	const killSpy = vi.spyOn(process, "kill").mockImplementation(() => true);
 	return {
+		hostPlatform: realPlatform,
+		killSpy,
 		restore: () => {
 			Object.defineProperty(process, "platform", {
 				value: realPlatform,
@@ -156,7 +160,13 @@ describe("safeSpawnAsync default output cap (#3375)", () => {
 		expect(
 			Buffer.byteLength(result.stdout) + Buffer.byteLength(result.stderr),
 		).toBeLessThanOrEqual(DEFAULT_MAX_OUTPUT_BYTES);
-		expect(child.kill).toHaveBeenCalled();
+		if (pinned.hostPlatform === "win32") {
+			// Load-time /proc absence makes the fabricated pid look owned, so the
+			// pinned-linux spawn takes the POSIX group branch (negative pid).
+			expect(pinned.killSpy).toHaveBeenCalledWith(-4242, "SIGTERM");
+		} else {
+			expect(child.kill).toHaveBeenCalled();
+		}
 	});
 
 	// Both streams share one ceiling, and the cap must bite whichever one
@@ -260,7 +270,11 @@ describe("safeSpawnAsync output handler faults stay bounded (#3375)", () => {
 		expect(result.stdout).toContain("first chunk");
 		expect(result.outputTruncated).toBe(true);
 		expect(result.killedForOutputCap).toBe(true);
-		expect(child.kill).toHaveBeenCalled();
+		if (pinned.hostPlatform === "win32") {
+			expect(pinned.killSpy).toHaveBeenCalledWith(-4242, "SIGTERM");
+		} else {
+			expect(child.kill).toHaveBeenCalled();
+		}
 		const fault = getDegradationSummary().find(
 			(group) => group.kind === "spawn-output-handler-fault",
 		);
