@@ -1551,6 +1551,67 @@ describe("lsp_navigation tool", () => {
 		}
 	});
 
+	it("renders the diagnostics timeout note under its native display path on win32", async () => {
+		await withPlatform("win32", async () => {
+			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+			const filePath = path.join(tmpDir, "diag.ts");
+			fs.writeFileSync(filePath, "const value = 1;\n");
+			const service = mocked.service as {
+				getWorkspaceDiagnosticsSupport: ReturnType<typeof vi.fn>;
+				getDiagnostics: ReturnType<typeof vi.fn>;
+				getDiagnosticsHealth: ReturnType<typeof vi.fn>;
+			};
+			service.getWorkspaceDiagnosticsSupport = vi
+				.fn()
+				.mockResolvedValue({ mode: "pull" });
+			service.getDiagnostics = vi.fn().mockResolvedValue([]);
+			service.getDiagnosticsHealth = vi.fn().mockReturnValue({
+				health: "ok",
+				partialTimeout: true,
+			});
+			try {
+				const result = await tool.execute(
+					"diagnostics-timeout-display",
+					{ operation: "workspaceDiagnostics", path: filePath },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				);
+				const envelope = parseToolJson(result);
+				expect(envelope.notes).toContain(
+					`LSP diagnostics timed out for ${toDisplayPath(filePath)}`,
+				);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+	});
+
+	it("renders the directory refusal under its native display path on win32", async () => {
+		await withPlatform("win32", async () => {
+			const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));
+			try {
+				const result = await tool.execute(
+					"directory-refusal-display",
+					{ operation: "definition", path: tmpDir },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				);
+				expect(result.isError).toBe(true);
+				const envelope = parseToolJson(result);
+				expect(envelope.status).toBe("filepath_is_directory");
+				expect(String(envelope.errors)).toContain(
+					`got directory: ${toDisplayPath(tmpDir)}`,
+				);
+			} finally {
+				removeTempDirSync(tmpDir);
+			}
+		});
+	});
+
 	it("previews LSP-aware file renames", async () => {
 		const tool = createLspNavigationTool((flag) => flag === "lens-lsp");
 		const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-lsp-nav-"));

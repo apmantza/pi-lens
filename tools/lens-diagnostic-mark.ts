@@ -56,7 +56,11 @@ import {
 	refuseOutOfRootWrites,
 	writeSourceFile,
 } from "../clients/write-source-file.js";
-import { normalizeMapKey, resolveHostToolPath } from "../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	resolveHostToolPath,
+	toDisplayPath,
+} from "../clients/path-utils.js";
 import { resolveLensToolName } from "../clients/tool-config.js";
 import { CONSTRAINED_JSON_SCHEMA_SAMPLING, readFilePath } from "./shared.js";
 import type { LineageHandle } from "../clients/session-scope.js";
@@ -380,7 +384,7 @@ export function createLensDiagnosticMarkTool(
 				} catch (err) {
 					return {
 						refusal: refuse(
-							`Could not read ${absPath}: ${err instanceof Error ? err.message : String(err)}`,
+							`Could not read ${toDisplayPath(absPath)}: ${err instanceof Error ? err.message : String(err)}`,
 						),
 					};
 				}
@@ -406,7 +410,7 @@ export function createLensDiagnosticMarkTool(
 						if (disposition === "suppress") {
 							return {
 								refusal: refuse(
-									`Refusing to suppress at ${path.relative(cwd, absPath)}:${line} — ${verification.error}`,
+									`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — ${verification.error}`,
 								),
 							};
 						}
@@ -421,7 +425,7 @@ export function createLensDiagnosticMarkTool(
 					if (disposition === "suppress") {
 						return {
 							refusal: refuse(
-								`Refusing to suppress at ${path.relative(cwd, absPath)}:${line} — could not verify the line; re-run lens_diagnostics and retry.`,
+								`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — could not verify the line; re-run lens_diagnostics and retry.`,
 							),
 						};
 					}
@@ -459,7 +463,7 @@ export function createLensDiagnosticMarkTool(
 						.length > 0
 				) {
 					return refuse(
-						`Refusing to suppress at ${path.relative(cwd, absPath)}:${line} — the file is outside the session's writable roots.`,
+						`Refusing to suppress at ${toDisplayPath(path.relative(cwd, absPath))}:${line} — the file is outside the session's writable roots.`,
 					);
 				}
 				step = await writeSourceFile(
@@ -558,7 +562,7 @@ export function createLensDiagnosticMarkTool(
 							content,
 							disposition,
 						);
-			const where = `${path.relative(cwd, absPath)}:${verifiedLine}`;
+			const where = `${toDisplayPath(path.relative(cwd, absPath))}:${verifiedLine}`;
 			const missed =
 				disposition === "flagged"
 					? "matched no finding pi-lens holds for this file"

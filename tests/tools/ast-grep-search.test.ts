@@ -9,6 +9,8 @@ import {
 } from "../../tools/ast-grep-search.js";
 import { pinFixtureHome, setupTestEnvironment } from "../clients/test-utils.js";
 import { TOOL_REGISTRY } from "../../clients/tool-config.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 
 function makeClient(
 	overrides: Partial<Parameters<typeof createAstGrepSearchTool>[0]> = {},
@@ -1427,6 +1429,32 @@ describe("ast_grep_search tool", () => {
 			expect(text).not.toContain("FULL-BODY-OUTPUT");
 			expect(formatMatches).not.toHaveBeenCalled();
 			expect(result.details).toMatchObject({ groupByFile: true });
+		});
+
+		it("renders grouped file locations natively on win32 while file keys stay POSIX", async () => {
+			const matches = [matchAt("src/a.ts", 0, 4)];
+			const tool = createAstGrepSearchTool(
+				makeClient({
+					search: vi.fn().mockResolvedValue({ matches }),
+				}),
+			);
+			await withPlatform("win32", async () => {
+				const result = await tool.execute(
+					"g-win32",
+					{ pattern: "foo($X)", lang: "typescript", groupByFile: true },
+					new AbortController().signal,
+					null,
+					{ cwd: "." },
+				);
+				const text = String(result.content[0].text);
+				expect(text).toContain(`${toDisplayPath("src/a.ts")} (1): L1:5`);
+				expect(asSearchDetails(result.details).matchLocations?.[0]?.file).toBe(
+					"src/a.ts",
+				);
+				expect(asSearchDetails(result.details).searchReads?.[0]?.file).toBe(
+					"src/a.ts",
+				);
+			});
 		});
 
 		it("reports groupByFile=false in details when not requested", async () => {

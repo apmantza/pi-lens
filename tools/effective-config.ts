@@ -17,6 +17,7 @@ import {
 	type EffectiveConfigView,
 	isEffectiveFileViewError,
 } from "../clients/lens-engine.js";
+import { toDisplayPath } from "../clients/path-utils.js";
 import { compactRenderResult } from "./render-compact.js";
 import { readFilePath } from "./shared.js";
 
@@ -49,7 +50,7 @@ function summarize(view: EffectiveConfigView): string {
 		deniedTools > 0 ? `, ${deniedTools} denied by config` : "";
 	const notFoundClause = notFound > 0 ? `, ${notFound} tool-not-found` : "";
 	return (
-		`effective_config ${view.file.path} — ${documents} · ` +
+		`effective_config ${toDisplayPath(view.file.path)} — ${documents} · ` +
 		`${selected} server(s) selected${deniedClause}${notFoundClause} · ` +
 		`${tools} tool(s)${deniedToolsClause}`
 	);

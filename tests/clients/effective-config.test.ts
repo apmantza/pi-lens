@@ -45,8 +45,9 @@ import {
 // The production rewriter, so an expected provenance path is derived by the
 // same function the view uses rather than spelled as a literal that would
 // agree with a wrong implementation on one platform.
-import { homeRelativePath } from "../../clients/path-utils.js";
+import { homeRelativePath, toDisplayPath } from "../../clients/path-utils.js";
 import { createEffectiveConfigTool } from "../../tools/effective-config.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 import {
 	resetProjectTrust,
@@ -683,6 +684,42 @@ describe("effectiveConfig — why is X running (#2415 AC)", () => {
 				expect(result.details.summary).toMatch(
 					/\d+ tool\(s\), 1 denied by config$/,
 				);
+			} finally {
+				if (previousHome === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = previousHome;
+			}
+		});
+
+		it("renders the summary path with native separators on win32", async () => {
+			const home = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-effcfg-"));
+			tempRoots.push(home);
+			fs.mkdirSync(path.join(home, ".pi-lens"), { recursive: true });
+			fs.writeFileSync(
+				path.join(home, ".pi-lens", "config.json"),
+				JSON.stringify({}),
+			);
+			const projectDir = path.join(home, "proj");
+			fs.mkdirSync(projectDir, { recursive: true });
+			const previousHome = process.env.PI_LENS_HOME;
+			process.env.PI_LENS_HOME = path.join(home, ".pi-lens");
+			setConfigPath(path.join(home, ".pi-lens", "config.json"));
+			resetLSPConfigStateForTests();
+			resetLSPConfigWarnCache();
+			try {
+				await withPlatform("win32", async () => {
+					const tool = createEffectiveConfigTool(() => projectDir);
+					const result = await tool.execute(
+						"t-win32",
+						{ path: "Program.cs" },
+						undefined,
+						undefined,
+						{},
+					);
+					const expected = toDisplayPath(path.join(projectDir, "Program.cs"));
+					expect(String(result.details.summary)).toContain(
+						`effective_config ${expected} —`,
+					);
+				});
 			} finally {
 				if (previousHome === undefined) delete process.env.PI_LENS_HOME;
 				else process.env.PI_LENS_HOME = previousHome;
