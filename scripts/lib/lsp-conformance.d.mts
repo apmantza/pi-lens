@@ -10,6 +10,11 @@ export type Cell =
 
 export const CELLS: Cell[];
 export const MATRIX_SCHEMA: number;
+export function conformanceIdleEvictMs(perServerMs: number): number;
+export function setConformanceIdleEvictEnv(
+	perServerMs: number,
+	env?: Record<string, string | undefined>,
+): void;
 export function probeSequence(texts: {
 	seed: string;
 	clean?: string;
@@ -548,6 +553,7 @@ export function serverRuleRows(
 		burst?: { older: number; newer: number };
 		saveOrderVersion?: number;
 		interrupted?: "timeout" | "crash";
+		exitedAt?: string;
 		editProbe?: EditProbeOutcome | undefined;
 		watchedUri?: string;
 		watchedControlUri?: string;
