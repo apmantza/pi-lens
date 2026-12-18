@@ -227,6 +227,18 @@ describe("alignment diff truth (#5076)", () => {
 			['import "./side-effect.js";'],
 			"Turn-off and deny keys",
 		],
+		[
+			"template-only line in a start-from file",
+			"clients/config-core/deny.ts",
+			["  `disabledServers`"],
+			"Turn-off and deny keys",
+		],
+		[
+			"regex-only line in a start-from file",
+			"clients/config-core/deny.ts",
+			["  /disabledServers/"],
+			"Turn-off and deny keys",
+		],
 	])("refuses none for an unresolved %s", (_label, file, added, family) => {
 		expect(alignmentErrors(file, added).join("\n")).toContain(
 			`${family} required by ${file}:1`,
@@ -328,6 +340,28 @@ describe("alignment diff truth (#5076)", () => {
 				['} from "./bar.js";'],
 			),
 		).toEqual([]);
+	});
+
+	it("refuses none for an added interior line of a multiline template in a start-from file", () => {
+		expect(
+			alignmentErrors(
+				"clients/config-core/deny.ts",
+				["  disabledServers"],
+				["const text = `"],
+				["`;"],
+			).join("\n"),
+		).toContain(
+			"Turn-off and deny keys required by clients/config-core/deny.ts:2",
+		);
+	});
+
+	it("keeps template and regex literal contents hidden from custom seams while refusing seam-less rules", () => {
+		for (const added of ["  `PI_LENS_DEMO`", "  /PI_LENS_DEMO/"]) {
+			const errors = alignmentErrors("clients/config-core/deny.ts", [added]);
+			expect(errors).toEqual([
+				`Alignment: Turn-off and deny keys required by clients/config-core/deny.ts:1: ${added}`,
+			]);
+		}
 	});
 
 	it.each([

@@ -356,10 +356,27 @@ function blankCommentsAndStrings(source) {
 	return blankJavaScript(source);
 }
 
-function blankJavaScript(source, lexTemplateExpressions = false) {
+function blankJavaScript(
+	source,
+	lexTemplateExpressions = false,
+	preserveLiteralTokens = false,
+) {
 	// Other consumers rely on whole-string masking and string locations (#5182);
 	// the alignment seam blanks strings, templates and regex too while exposing
 	// template substitutions as code so `${process.env.PI_LENS_X}` stays visible.
+	// Seam-less alignment rules set preserveLiteralTokens so template and regex
+	// literals keep non-whitespace tokens without exposing their contents.
+	const literalChar = (activeState, char) => {
+		if (char === "\n") return "\n";
+		if (
+			!preserveLiteralTokens ||
+			activeState === "'" ||
+			activeState === '"' ||
+			/\s/.test(char)
+		)
+			return " ";
+		return activeState === "`" ? "`" : "/";
+	};
 	let state = "code";
 	let result = "";
 	const strings = [];
@@ -411,12 +428,12 @@ function blankJavaScript(source, lexTemplateExpressions = false) {
 			continue;
 		}
 		if (state !== "code" && char === "\\" && next !== undefined) {
-			result += next === "\n" ? " \n" : "  ";
+			result += literalChar(state, char) + literalChar(state, next);
 			index += 1;
 			continue;
 		}
 		if (state === "regex" || state === "regex-class") {
-			result += char === "\n" ? "\n" : " ";
+			result += literalChar(state, char);
 			if (state === "regex" && char === "[") state = "regex-class";
 			else if (state === "regex-class" && char === "]") state = "regex";
 			else if (state === "regex" && char === "/") {
@@ -434,7 +451,7 @@ function blankJavaScript(source, lexTemplateExpressions = false) {
 				previousToken = "{";
 				continue;
 			}
-			result += char === "\n" ? "\n" : " ";
+			result += literalChar(state, char);
 			if (char === state) {
 				if (!interpolations.length)
 					strings.push({
@@ -458,10 +475,10 @@ function blankJavaScript(source, lexTemplateExpressions = false) {
 			index += 1;
 			state = "block-comment";
 		} else if (char === "/" && regexMayStart(previousToken)) {
-			result += " ";
+			result += preserveLiteralTokens ? "/" : " ";
 			state = "regex";
 		} else if (char === "'" || char === '"' || char === "`") {
-			result += " ";
+			result += preserveLiteralTokens && char === "`" ? "`" : " ";
 			stringStart = index;
 			state = char;
 			previousToken = "string";
@@ -4946,6 +4963,7 @@ export function parseAlignmentRules(source) {
 		return {
 			name: rule.family,
 			globs: rule.globs,
+			hasSeam,
 			seam: new RegExp(hasSeam ? rule.seam : DEFAULT_ALIGNMENT_SEAM, "gm"),
 			admit: hasSeam
 				? rule.admit
@@ -5107,24 +5125,36 @@ function lintAlignmentLine(sweepLines, options = {}) {
 			errors.push(`Alignment: cannot read or verify ${file.post}`);
 			continue;
 		}
-		const blanked = blankJavaScript(source, true);
-		let visible = blanked.text;
-		// Keep quote delimiters for simple string literals so the static-import
-		// admit list still recognises `import ... from "<literal>"` on blanked text.
-		let rebuilt = "";
-		let cursor = 0;
-		for (const string of blanked.strings) {
-			if (string.quote === "`" || string.start < cursor) continue;
-			rebuilt +=
-				visible.slice(cursor, string.start) +
-				string.quote +
-				visible.slice(string.start + 1, string.end - 1) +
-				string.quote;
-			cursor = string.end;
-		}
-		visible = rebuilt + visible.slice(cursor);
+		let visibleSeam;
+		let visibleDefault;
+		const visibleFor = (rule) => {
+			if (rule.hasSeam) {
+				visibleSeam ??= blankJavaScript(source, true).text;
+				return visibleSeam;
+			}
+			if (visibleDefault === undefined) {
+				const blanked = blankJavaScript(source, true, true);
+				const text = blanked.text;
+				// Keep quote delimiters for simple string literals so the static-import
+				// admit list still recognises `import ... from "<literal>"` on blanked text.
+				let rebuilt = "";
+				let cursor = 0;
+				for (const string of blanked.strings) {
+					if (string.quote === "`" || string.start < cursor) continue;
+					rebuilt +=
+						text.slice(cursor, string.start) +
+						string.quote +
+						text.slice(string.start + 1, string.end - 1) +
+						string.quote;
+					cursor = string.end;
+				}
+				visibleDefault = rebuilt + text.slice(cursor);
+			}
+			return visibleDefault;
+		};
 		for (const rule of applicable) {
 			if (listed.includes(rule.name)) continue;
+			const visible = visibleFor(rule);
 			let line = 1;
 			// Consume newlines in source order; a selector may span added and
 			// unchanged lines. Only report the first added line it touches.
