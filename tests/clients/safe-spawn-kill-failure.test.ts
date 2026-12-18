@@ -23,11 +23,9 @@
  * doors. `node:child_process` is mocked (the `fake-child.ts` double, as
  * `safe-spawn-cap-race.test.ts` does) so the kill seam is a function this test
  * controls and the escalation timer fires on a statement rather than on a
- * wall-clock second. The fake child carries no pid, so `isOwnLiveChild`
- * refuses ownership on every host and the spawn drives the non-group branch,
- * where doors 2 and 3 live. A fabricated positive pid looked owned on a
- * Windows-loaded module (no `/proc`), which silently switched this suite to
- * the POSIX group branch whose refused group SIGKILL is deliberately ordinary.
+ * wall-clock second. The fake child drives the non-group branch — `/proc`
+ * cannot prove ownership of its fabricated pid, exactly as on every macOS host
+ * — which is where doors 2 and 3 live.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { makeFakeChild } from "../support/fake-child.js";
@@ -107,7 +105,7 @@ afterEach(() => {
 
 /** A fake child whose `kill` throws for the signals named in `refuse`. */
 function childRefusing(refuse: readonly string[]) {
-	const child = makeFakeChild();
+	const child = makeFakeChild(4242);
 	child.kill = vi.fn((signal?: unknown) => {
 		if (refuse.includes(String(signal))) throw new Error(REFUSED);
 		child.killed = true;
@@ -243,7 +241,13 @@ describe("safeSpawnAsync teardown whose signals are all refused (#3375 H3384-1)"
 		// The child neither exits nor closes, so `closed` is false when the
 		// 1000 ms escalation fires and the refused SIGKILL is actually sent.
 		await vi.advanceTimersByTimeAsync(1500);
-		expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+		if (realPlatform === "win32") {
+			// Load-time /proc absence makes the fabricated pid look owned, so the
+			// pinned-linux spawn takes the POSIX group branch (negative pid).
+			expect(killSpy).toHaveBeenCalledWith(-4242, "SIGKILL");
+		} else {
+			expect(child.kill).toHaveBeenCalledWith("SIGKILL");
+		}
 
 		child.emit("exit", null, "SIGTERM");
 		child.emit("close", null, "SIGTERM");
