@@ -28,6 +28,7 @@ import {
 	findingSignatures,
 	findingsInTrackedFiles,
 	findUnreasonedIgnores,
+	HOST_GLOBALS,
 	loadBaseline,
 	repoRoot,
 	runRuleTests,
@@ -1397,6 +1398,8 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 			"clients/plain.ts": "export const ordinary = 1;\n",
 			"clients/literal.ts": 'export const x = load("./hook.js");\n',
 			"clients/plainCall.ts": 'export const x = load("./plain.js");\n',
+			"clients/hostGlobal.ts":
+				"export function clone(value: unknown) { return structuredClone(value); }\n",
 			"clients/concat.ts": 'export const x = load("./" + "hook.js");\n',
 			"clients/computed.ts": [
 				'import * as path from "node:path";',
@@ -1443,12 +1446,19 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		expect(findings.filter((f) => f.file === "clients/plainCall.ts")).toEqual(
 			[],
 		);
+		expect(findings.filter((f) => f.file === "clients/hostGlobal.ts")).toEqual(
+			[],
+		);
 		expect(
 			[
 				...new Set(
 					findings
 						.map((f) => f.file)
-						.filter((file) => file !== "clients/plainCall.ts"),
+						.filter(
+							(file) =>
+								file !== "clients/plainCall.ts" &&
+								file !== "clients/hostGlobal.ts",
+						),
 				),
 			].sort(),
 		).toEqual(
@@ -1469,6 +1479,12 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		);
 		// clients/hook.ts declares the hook (admitted); paths.ts has no loader call.
 		expect(findings.filter((f) => f.file === "clients/paths.ts")).toEqual([]);
+	});
+
+	it("row 29: every checked-in exempt host global is a real Node global", () => {
+		expect(
+			HOST_GLOBALS.filter((name: string) => !Object.hasOwn(globalThis, name)),
+		).toEqual([]);
 	});
 
 	function gitFixture(root: string, ...args: string[]): string {

@@ -34,6 +34,8 @@ export interface SelfScanResult {
 
 export const SELF_SCAN_TIMEOUT_MS: number;
 
+export const HOST_GLOBALS: readonly string[];
+
 export function runSelfScan(options?: {
 	root?: string;
 	suite?: ScanSuite;
