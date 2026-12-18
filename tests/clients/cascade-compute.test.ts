@@ -5045,6 +5045,63 @@ describe("computeCascadeForFile", () => {
 			}
 		});
 
+		it("keeps the passive fallback path open when the only touch is cold-loading", async () => {
+			const env = setupTestEnvironment("cascade-cold-loading-fallback-");
+			try {
+				const primary = path.join(env.tmpDir, "root-a", "primary.py");
+				const neighbor = path.join(env.tmpDir, "root-b", "neighbor.py");
+				const cached = path.join(env.tmpDir, "root-b", "cached.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.mkdirSync(path.dirname(neighbor), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				fs.writeFileSync(cached, "cached = 1\n");
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(
+						new Map([
+							[
+								cached.split(path.sep).join("/"),
+								{
+									diags: [lspError("late cached neighbour error")],
+									ts: postEditTs(),
+								},
+							],
+						]),
+					),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["python"],
+						coldSpawnServerIds: ["python"],
+					})),
+					getWarmClientForFile: vi.fn().mockResolvedValue(undefined),
+				});
+
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const result = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(
+					result.result?.neighbors.some((n) => n.reason === "fallback"),
+				).toBe(true);
+				expect(result.result?.formatted).toContain(
+					"late cached neighbour error",
+				);
+			} finally {
+				env.cleanup();
+			}
+		});
+
 		it("names a plain inconclusive neighbour's cause as diagnostics-wait with the 2000 ms cascade cap", async () => {
 			const env = setupTestEnvironment("cascade-cause-diagnostics-wait-");
 			try {
