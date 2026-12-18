@@ -20,7 +20,7 @@ import {
 	createGenerationSource,
 	type GenerationHandle,
 } from "../generation-guard.js";
-import { getInstallAttempt } from "../installer/index.js";
+import * as installer from "../installer/index.js";
 import {
 	ensureTool,
 	findManagedToolBinary,
@@ -212,7 +212,7 @@ function captureInstallAttempt(
 	try {
 		// Capture synchronously after ensureTool resolves. Reading this later, after
 		// launch/evidence awaits, can observe another concurrent ensure's outcome.
-		return getInstallAttempt(toolId);
+		return installer.getInstallAttempt?.(toolId);
 	} catch {
 		// Older test doubles do not expose this production export.
 	}

@@ -34,7 +34,7 @@ interface EvidenceState {
 	nonEmptyAnswerPhases?: Map<string, string>;
 	ownNoticeEchoes?: Map<string, OwnNoticeEcho>;
 	unwithdrawnPushFindings?: Set<string>;
-	answeredUnder?: WeakMap<readonly LSPDiagnostic[], number | undefined>;
+	answeredUnder?: WeakMap<LSPDiagnostic[], number | undefined>;
 	documentPullDiagnostics: Map<string, LSPDiagnostic[]>;
 	documentPullDiagnosticTimestamps: Map<string, number>;
 	documentPullDiagnosticsBySource?: Map<string, Map<string, LSPDiagnostic[]>>;
@@ -44,7 +44,7 @@ interface EvidenceState {
 	lastPullRequestSequence?: number;
 	abandonedPullRequests?: Map<string, Promise<unknown>>;
 	workspacePullResultCache: Map<string, WorkspacePullResult>;
-	pullAnswerVersions?: WeakMap<readonly LSPDiagnostic[], number>;
+	pullAnswerVersions?: WeakMap<LSPDiagnostic[], number>;
 	documentPullOutcome?: "answered" | "failed";
 	documentPullRequestedPaths?: Set<string>;
 	diagnosticsVersion: number;
@@ -63,29 +63,23 @@ export type ReadonlyWeakMap<K extends object, V> = Pick<
 
 /** One client's diagnostic evidence, exposed read-only at `state.evidence`. */
 export interface DiagnosticEvidence {
-	readonly pushDiagnostics: ReadonlyMap<string, readonly LSPDiagnostic[]>;
+	readonly pushDiagnostics: ReadonlyMap<string, LSPDiagnostic[]>;
 	readonly pushDiagnosticTimestamps: ReadonlyMap<string, number>;
-	readonly pendingDiagnostics: ReadonlyMap<string, Readonly<PendingReceipt>>;
+	readonly pendingDiagnostics: ReadonlyMap<string, PendingReceipt>;
 	readonly diagnosticDocVersions: ReadonlyMap<string, number>;
-	readonly diagnosticBindings: ReadonlyMap<
-		string,
-		Readonly<StoredDiagnosticBinding>
-	>;
+	readonly diagnosticBindings: ReadonlyMap<string, StoredDiagnosticBinding>;
 	readonly nonEmptyAnswerPhases: ReadonlyMap<string, string> | undefined;
 	readonly ownNoticeEchoes:
 		| ReadonlyMap<string, Readonly<OwnNoticeEcho>>
 		| undefined;
 	readonly unwithdrawnPushFindings: ReadonlySet<string> | undefined;
 	readonly answeredUnder:
-		| ReadonlyWeakMap<readonly LSPDiagnostic[], number | undefined>
+		| ReadonlyWeakMap<LSPDiagnostic[], number | undefined>
 		| undefined;
-	readonly documentPullDiagnostics: ReadonlyMap<
-		string,
-		readonly LSPDiagnostic[]
-	>;
+	readonly documentPullDiagnostics: ReadonlyMap<string, LSPDiagnostic[]>;
 	readonly documentPullDiagnosticTimestamps: ReadonlyMap<string, number>;
 	readonly documentPullDiagnosticsBySource:
-		| ReadonlyMap<string, ReadonlyMap<string, readonly LSPDiagnostic[]>>
+		| ReadonlyMap<string, ReadonlyMap<string, LSPDiagnostic[]>>
 		| undefined;
 	readonly pullResultIds: ReadonlyMap<string, string>;
 	readonly pullGenerations: ReadonlyMap<string, number> | undefined;
@@ -99,7 +93,7 @@ export interface DiagnosticEvidence {
 		Readonly<WorkspacePullResult>
 	>;
 	readonly pullAnswerVersions:
-		| ReadonlyWeakMap<readonly LSPDiagnostic[], number>
+		| ReadonlyWeakMap<LSPDiagnostic[], number>
 		| undefined;
 	readonly documentPullOutcome: "answered" | "failed" | undefined;
 	readonly documentPullRequestedPaths: ReadonlySet<string> | undefined;
@@ -244,7 +238,6 @@ export function createDiagnosticEvidence(): DiagnosticEvidence {
 		},
 	};
 	Object.defineProperty(view, EVIDENCE_STATE, { value: data });
-	Object.freeze(view);
 	return view;
 }
 
@@ -1149,7 +1142,7 @@ export interface PendingReceipt {
 export interface WorkspacePullResult {
 	uri: string;
 	resultId: string;
-	diagnostics: readonly LSPDiagnostic[];
+	diagnostics: LSPDiagnostic[];
 	contentHash?: string;
 }
 
@@ -1348,7 +1341,7 @@ export function clearPullStateOnRefresh(state: LSPClientState): void {
 export function stampPullAnswer(
 	state: LSPClientState,
 	normalizedPath: string,
-	answer: readonly LSPDiagnostic[],
+	answer: LSPDiagnostic[],
 	complete: boolean,
 ): void {
 	bumpDiagnosticsVersion(state, normalizedPath);

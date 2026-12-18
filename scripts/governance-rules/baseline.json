@@ -2,46 +2,6 @@
 	"_comment": "Governance baseline (#4865). Each row is a known member with the reason it stays. Regenerate with `npm run astgrep:governance:update-baseline`; a new row is written with an empty reason and the scan refuses it until the reason is filled in. Prefer fixing the member.",
 	"allowed": [
 		{
-			"signature": "no-production-test-only-export-import::clients/agent-nudge.ts::ce667be0bc4d#0",
-			"head": "_resetAgentNudgeEnabledForTests,",
-			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetAgentNudgeForTests` composes `_resetAgentNudgeEnabledForTests` from env-utils; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/instance-registry.ts::9148bc1ddfd7#0",
-			"head": "export { _settleRegistryMutationsForTests } from \"./instance-registry-tail.js\";",
-			"reason": "Existing pre-#6329 production re-export: `_settleRegistryMutationsForTests` is re-exported from the registry tail for tests; no production runtime caller. New production re-exports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/lsp/server.ts::1aa3382979c8#0",
-			"head": "_resetClassicTsRepairForTests,",
-			"reason": "Existing pre-#6329 production re-export: the LSP server barrel re-exports a `_*ForTests` test hook for tests; no production runtime caller. New production re-exports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/lsp/server.ts::d3bed8a32005#0",
-			"head": "_markDirectLspCommandUnavailableForTests,",
-			"reason": "Existing pre-#6329 production re-export: the LSP server barrel re-exports a `_*ForTests` test hook for tests; no production runtime caller. New production re-exports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/lsp/server.ts::ea44870b0155#0",
-			"head": "_getPosixCaseSensitivityCacheSizeForTests,",
-			"reason": "Existing pre-#6329 production re-export: the LSP server barrel re-exports a `_*ForTests` test hook for tests; no production runtime caller. New production re-exports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/quiet-window.ts::45227325349b#0",
-			"head": "_resetQuietWindowEnabledForTests,",
-			"reason": "Existing pre-#6329 production import/re-export: the module re-exports `_resetQuietWindowEnabledForTests` for tests; no production runtime caller. New production imports or re-exports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/recent-touches.ts::ce667be0bc4d#0",
-			"head": "_resetAgentNudgeEnabledForTests,",
-			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetRecentTouchesForTests` composes `_resetAgentNudgeEnabledForTests` from env-utils; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
-		},
-		{
-			"signature": "no-production-test-only-export-import::clients/sgconfig.ts::56742eec1232#0",
-			"head": "_resetRuleCorpusCycleFingerprintsForTests,",
-			"reason": "Existing pre-#6329 production import: the exported test-only reset hook `_resetBaselineSgconfigForTests` clears the cycle-fingerprint memo via `_resetRuleCorpusCycleFingerprintsForTests`; not reachable from production runtime. New production imports of any `_*ForTests` name are refused."
-		},
-		{
 			"signature": "turn-count-wait::tests/clients/background-write-drains.test.ts::180566965726#0",
 			"head": "for (let turn = 0; turn < 3; turn += 1)",
 			"reason": "in-process drain (#5885 pure-flush): yields let gated or mocked continuations run; no real I/O is awaited, so the count is load-insensitive. Convert to waitFor when the file is next touched."

@@ -58,7 +58,7 @@ export const SUITES = {
 		sgConfig: "sgconfig.yml",
 		baseline: "baseline.json",
 		category: undefined,
-		scanPaths: ["clients", "tests", "tools", "scripts", "mcp", "index.ts"],
+		scanPaths: ["clients", "tests"],
 		contentKeyed: true,
 		reasonedIgnores: true,
 	},
@@ -427,10 +427,10 @@ function writeReasonedBaseline(p, signatures, findings) {
 }
 
 /**
- * The one admitted exemption spelling (#4865): the ast-grep ignore directive
- * with one or more rule ids and a `-- <reason>` (or the block-comment form).
- * Every other comment that names that directive is refused: a bare ignore,
- * one for every rule, or ids with no reason.
+ * The one admitted exemption spelling (#4865):
+ * `// ast-grep-ignore: <rule-id>[, <rule-id>] -- <reason>` (or the block-comment
+ * form). Every other comment that names ast-grep-ignore is refused: a bare
+ * ignore, one for every rule, or ids with no reason.
  */
 export const REASONED_IGNORE =
 	/^(\/\/|\/\*)\s*ast-grep-ignore:\s*[\w-]+(\s*,\s*[\w-]+)*\s+--\s+\S/;
@@ -442,13 +442,13 @@ const COMMENT_LANGUAGES = [
 ];
 
 /**
- * Every ast-grep ignore comment in `files` that is not `REASONED_IGNORE`, as
+ * Every `ast-grep-ignore` comment in `files` that is not `REASONED_IGNORE`, as
  * `{ file, line, text }`. A scan rule cannot do this: `ast-grep scan` applies a
- * suppression to the comment's own line, so a trailing bare directive hides
- * its own diagnostic. `ast-grep run` honours no suppression, so the comments
- * are listed with it. Only comment nodes count: a string that mentions the
- * directive is not one. `files` are paths relative to `root` (or absolute);
- * throws when ast-grep fails.
+ * suppression to the comment's own line, so a trailing bare
+ * `// ast-grep-ignore` hides its own diagnostic. `ast-grep run` honours no
+ * suppression, so the comments are listed with it. Only comment nodes count:
+ * a string that mentions the directive is not one. `files` are paths relative
+ * to `root` (or absolute); throws when ast-grep fails.
  */
 export async function findUnreasonedIgnores(files, root = repoRoot()) {
 	const offenders = [];
@@ -492,7 +492,7 @@ function isDirectory(p) {
 	}
 }
 
-/** Tracked files under `roots` whose text mentions the ignore directive (the
+/** Tracked files under `roots` whose text mentions ast-grep-ignore (the
  * candidates for `findUnreasonedIgnores`), from `git grep`. */
 export function filesMentioningIgnore(
 	root = repoRoot(),

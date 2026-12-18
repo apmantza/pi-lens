@@ -1445,7 +1445,7 @@ const _sizeSkipTtl = lazyEnvNumber(
 );
 
 /** Test-only: clears the memoized TTL so a subsequent call re-reads the env var. */
-export const _resetReviewGraphSizeSkipTtlForTests = _sizeSkipTtl.reset;
+export const _resetReviewGraphSizeSkipTtlForTests = _sizeSkipTtl._resetForTests;
 
 export interface ReviewGraphSizeSkipVerdict {
 	/**

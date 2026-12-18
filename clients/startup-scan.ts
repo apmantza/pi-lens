@@ -113,7 +113,7 @@ export const getStartupScanVerdictTtlMs = _ttl.get;
 
 /** Test-only: clears the memoized TTL so a subsequent call re-reads the env
  * var (matching the `_resetForTests` convention). */
-export const _resetStartupScanVerdictTtlForTests = _ttl.reset;
+export const _resetStartupScanVerdictTtlForTests = _ttl._resetForTests;
 
 /**
  * Total directory-entry ceiling for the startup source-count walk (#758).
@@ -131,7 +131,7 @@ export const getStartupScanMaxEntries = _maxEntries.get;
 
 /** Test-only: clears the memoized entry cap so a subsequent call re-reads the
  * env var (matching the `_resetForTests` convention). */
-export const _resetStartupScanMaxEntriesForTests = _maxEntries.reset;
+export const _resetStartupScanMaxEntriesForTests = _maxEntries._resetForTests;
 
 /**
  * Whether a persisted startup-scan verdict is still safe to reuse without
