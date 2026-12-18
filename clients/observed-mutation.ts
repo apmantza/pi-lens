@@ -1566,6 +1566,11 @@ async function scanTrackedIncrementally(
 		} catch {
 			continue;
 		}
+		// #6354: a file outside this session's recordable root is neither stat'ed
+		// nor re-baselined. The ledger is shared across sessions; restaging a
+		// primary-root file here would commit the new bytes and hide the change
+		// from the sweep that can report it.
+		if (args.isRecordable?.(key) === false) continue;
 		inFlight = key;
 		let stat: fs.Stats;
 		try {
@@ -1661,7 +1666,6 @@ async function scanTrackedIncrementally(
 
 		if (!options.report) continue;
 		if (current.handled.has(key)) continue;
-		if (args.isRecordable?.(key) === false) continue;
 		if (verdict === "drift") drifted.push(key);
 		else if (verdict === "unverifiable") unverifiable.push(key);
 	}

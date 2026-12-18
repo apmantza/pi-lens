@@ -31,6 +31,7 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { resetBoundedTelemetry } from "../../clients/bounded-telemetry.js";
+import { isRecordableProjectPath } from "../../clients/file-utils.js";
 
 import {
 	_observedMutationStateForTests,
@@ -340,10 +341,13 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 		}
 	});
 
-	it("names none before the scan starts, and never a file the project ignores", async () => {
+	it("names none before the scan starts, and never stats or names a file the project ignores", async () => {
 		// RECURRENCE GUARDED: #6213 (review F6). A sweep aborted before its scan
 		// started has no file to name; the first cut named window files before
 		// `isRecordable`, so an ignored secret's path reached the latency log.
+		// #6354: the predicate now runs before a file is stat'ed, so an
+		// all-excluded window finishes without touching the files or writing a
+		// skip record.
 		const env = setupTestEnvironment("pi-lens-6213-names-");
 		try {
 			const tracked = Array.from({ length: 3 }, (_, i) => {
@@ -380,14 +384,17 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				projectRoot: env.tmpDir,
 				isRecordable: () => false,
 			});
-			await Promise.all(stat.mock.results.map((result) => result.value));
 			stat.mockRestore();
-			expect(stalled.reason).toBe("timeout");
-			const timeoutRecords = await skipRecords();
-			expect(timeoutRecords.map((r) => [r.result, r.filePath])).toEqual([
-				["timeout unscanned:3", ""],
-			]);
-			expect(unscannedFilesOf(timeoutRecords[0])).toBe("");
+			expect(stalled.reason).toBeUndefined();
+			expect(stalled.scanned).toBe(0);
+			expect(
+				stat.mock.calls.filter((call) =>
+					tracked.some(
+						(file) => path.resolve(String(call[0])) === path.resolve(file),
+					),
+				),
+			).toEqual([]);
+			expect(await skipRecords()).toEqual([]);
 		} finally {
 			env.cleanup();
 		}
@@ -772,6 +779,62 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect((await skipRecords()).map((r) => [r.result, r.filePath])).toEqual([
 				["failed unscanned:2", ""],
 			]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("keeps a file outside the settling session root for the primary sweep to report", async () => {
+		// RECURRENCE GUARDED: #6354 (CodeRabbit PRRT_kwDORt8rec7GTLc). A secondary
+		// session whose root excludes a primary-root file restaged that file's
+		// baseline before `isRecordable` rejected it, so the primary sweep saw a
+		// settled baseline and missed the change.
+		const env = setupTestEnvironment("pi-lens-6354-roots-");
+		try {
+			const repo = path.join(env.tmpDir, "repo");
+			const other = path.join(env.tmpDir, "other");
+			fs.mkdirSync(path.join(repo, "src"), { recursive: true });
+			fs.mkdirSync(other, { recursive: true });
+			const file = path.join(repo, "src", "target.ts");
+			fs.writeFileSync(file, SOURCE);
+			const key = normalizeMapKey(path.resolve(file));
+			const primary = (candidate: string) =>
+				isRecordableProjectPath(candidate, repo);
+			const secondary = (candidate: string) =>
+				isRecordableProjectPath(candidate, other);
+
+			const seed = await runObservedSettledSweep({
+				projectRoot: repo,
+				turnIndex: 0,
+				getTrackedPaths: () => [file],
+				isRecordable: primary,
+				record: sink().record,
+			});
+			expect(seed.scanned).toBe(1);
+
+			fs.writeFileSync(file, REWRITTEN);
+			const otherSink = sink();
+			const secondarySweep = await runObservedSettledSweep({
+				projectRoot: other,
+				turnIndex: 1,
+				getTrackedPaths: () => [file],
+				isRecordable: secondary,
+				record: otherSink.record,
+			});
+			expect(secondarySweep.drifted).toEqual([]);
+			expect(otherSink.entries).toEqual([]);
+
+			const primarySink = sink();
+			const swept = await runObservedSettledSweep({
+				projectRoot: repo,
+				turnIndex: 2,
+				getTrackedPaths: () => [file],
+				isRecordable: primary,
+				record: primarySink.record,
+			});
+			expect(swept.drifted).toEqual([key]);
+			expect(primarySink.entries.map((entry) => entry.filePath)).toEqual([key]);
+			expect(secondarySweep.scanned).toBe(0);
 		} finally {
 			env.cleanup();
 		}
