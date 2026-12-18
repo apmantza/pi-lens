@@ -311,11 +311,62 @@ const SOURCE_EXTENSIONS = new Set([
 	".cjs",
 ]);
 
-function isProductionSourcePath(rel) {
+/** The npm pack file list (package.json `files`, including negations), or
+ * null when the manifest is unreadable so every script stays in scope. */
+function shippedPackEntries(root) {
+	try {
+		const pkg = JSON.parse(
+			fs.readFileSync(path.join(root, "package.json"), "utf8"),
+		);
+		return Array.isArray(pkg.files) ? pkg.files : null;
+	} catch {
+		return null;
+	}
+}
+
+function shippedEntryMatches(rel, entry) {
+	const pattern = entry.endsWith("/") ? `${entry}**` : entry;
+	let regex = "^";
+	for (let i = 0; i < pattern.length; i++) {
+		const ch = pattern[i];
+		if (ch === "*" && pattern[i + 1] === "*") {
+			regex += ".*";
+			i++;
+		} else if (ch === "*") {
+			regex += "[^/]*";
+		} else if (ch === "?") {
+			regex += "[^/]";
+		} else if (".+^${}()|[]\\".includes(ch)) {
+			regex += `\\${ch}`;
+		} else {
+			regex += ch;
+		}
+	}
+	return new RegExp(`${regex}$`).test(rel);
+}
+
+function isShippedScript(root, rel, entries) {
+	if (entries === null) return true;
+	let matched = false;
+	for (const raw of entries) {
+		if (typeof raw !== "string") return true;
+		const negated = raw.startsWith("!");
+		const entry = negated ? raw.slice(1) : raw;
+		if (shippedEntryMatches(rel, entry)) matched = !negated;
+	}
+	return matched;
+}
+
+function isProductionSourcePath(rel, root, packEntries) {
 	const normalized = rel.replace(/\\/g, "/");
-	return (
-		normalized === "index.ts" ||
-		PRODUCTION_ROOTS.some((root) => normalized.startsWith(`${root}/`))
+	if (normalized === "index.ts") return true;
+	if (normalized.startsWith("scripts/")) {
+		if (isShippedScript(root, normalized, packEntries)) return true;
+		const jsTwin = normalized.replace(/\.ts$/, ".js");
+		return jsTwin !== normalized && isShippedScript(root, jsTwin, packEntries);
+	}
+	return ["clients", "tools", "mcp"].some((rootDir) =>
+		normalized.startsWith(`${rootDir}/`),
 	);
 }
 
@@ -328,6 +379,7 @@ function mayContainProductionSources(rel) {
 
 function collectProductionSourceFiles(root, scanPaths) {
 	const files = [];
+	const packEntries = shippedPackEntries(root);
 	const walk = (abs, rel) => {
 		if (!mayContainProductionSources(rel)) return;
 		let stat;
@@ -345,9 +397,21 @@ function collectProductionSourceFiles(root, scanPaths) {
 		if (!stat.isFile()) return;
 		const normalized = rel.replace(/\\/g, "/");
 		if (
-			isProductionSourcePath(normalized) &&
+			isProductionSourcePath(normalized, root, packEntries) &&
 			SOURCE_EXTENSIONS.has(path.extname(normalized).toLowerCase())
 		) {
+			const twin = normalized.replace(/\.[cm]?jsx?$/, (ext) =>
+				ext === ".jsx"
+					? ".tsx"
+					: ext === ".mjs"
+						? ".mts"
+						: ext === ".cjs"
+							? ".cts"
+							: ".ts",
+			);
+			if (twin !== normalized && fs.existsSync(path.join(root, twin))) {
+				return;
+			}
 			files.push({ abs, rel: normalized });
 		}
 	};
@@ -560,11 +624,9 @@ function hookExportSummary(absFile, napi, state) {
 				.find((child) => child.kind() === "export_clause");
 			const source = staticStringValue(stmt.field("source"));
 			const relativeSource = source && isRelativeSpecifier(source);
-			const target =
-				relativeSource &&
-				!stmt.children().some((c) => c.kind() === "export_clause")
-					? resolveRelativeSource(absFile, source)
-					: undefined;
+			const target = relativeSource
+				? resolveRelativeSource(absFile, source)
+				: undefined;
 			const targetSummary = target
 				? hookExportSummary(target, napi, state)
 				: undefined;
@@ -578,7 +640,11 @@ function hookExportSummary(absFile, napi, state) {
 					) {
 						hooks.add(exportedName);
 					} else if (source) {
-						ordinary = true;
+						if (targetSummary?.hooks.has(localName)) {
+							hooks.add(exportedName);
+						} else {
+							ordinary = true;
+						}
 					} else if (importedHookLocals.has(localName)) {
 						hooks.add(exportedName);
 					} else {
@@ -612,10 +678,14 @@ function hookExportSummary(absFile, napi, state) {
 				continue;
 			}
 			const declared = exportedDeclarationNames(stmt);
-			if (declared.length > 0) {
+			if (hasDefault) {
+				if (declared.length > 0 || TEST_ONLY_NAME.test(stmt.text())) {
+					hooks.add("default");
+				} else {
+					ordinary = true;
+				}
+			} else if (declared.length > 0) {
 				for (const name of declared) hooks.add(name);
-			} else if (hasDefault && TEST_ONLY_NAME.test(stmt.text())) {
-				hooks.add("default");
 			} else {
 				ordinary = true;
 			}
@@ -785,6 +855,37 @@ function dynamicAcquisitionForm(call, isImport) {
 	return "other";
 }
 
+/** Row 12: a test-only hook may only be a named export. Returns the default
+ * export statement that declares or re-exports one, else undefined. */
+function defaultHookExportViolation(stmt, absFile, napi, state) {
+	const clause = stmt
+		.children()
+		.find((child) => child.kind() === "export_clause");
+	const source = staticStringValue(stmt.field("source"));
+	const target =
+		source && isRelativeSpecifier(source)
+			? resolveRelativeSource(absFile, source)
+			: undefined;
+	const targetSummary = target
+		? hookExportSummary(target, napi, state)
+		: undefined;
+	if (clause) {
+		for (const spec of descendantsOfKind(clause, "export_specifier")) {
+			const localName = spec.field("name")?.text() ?? spec.text();
+			const exportedName = spec.field("alias")?.text() ?? localName;
+			if (exportedName !== "default") continue;
+			if (TEST_ONLY_NAME.test(localName) || TEST_ONLY_NAME.test(exportedName))
+				return true;
+			if (targetSummary?.hooks.has(localName)) return true;
+		}
+		return false;
+	}
+	const hasDefault = stmt
+		.children()
+		.some((child) => child.kind() === "default");
+	return hasDefault && TEST_ONLY_NAME.test(stmt.text());
+}
+
 function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 	const files = collectProductionSourceFiles(root, scanPaths);
 	const state = { cache: new Map(), visiting: new Set() };
@@ -811,19 +912,33 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 	};
 	for (const { abs, rel } of files) {
 		const sourceText = fs.readFileSync(abs, "utf8");
-		const hasStaticRelativeImport =
-			/\bimport\s+\*\s+as\s+\w+\s+from\s*["']\.\.?\//.test(sourceText) ||
-			/\bimport\s+[A-Za-z_$][\w$]*\s*(?:,|\s+from\s*["']\.\.?\/)/.test(
+		const mayAcquire =
+			/\b(?:import|export|require|createRequire)\b|["'`]\.\.?\//.test(
 				sourceText,
 			);
-		const hasDynamicCall = /\b(?:import|require(?:\.resolve)?)\s*\(/.test(
-			sourceText,
-		);
-		if (!hasStaticRelativeImport && !hasDynamicCall) continue;
+		if (!mayAcquire) continue;
 		const fileRoot = parseSourceText(napi, abs, sourceText);
 		if (!fileRoot) continue;
+		const handledStrings = new Set();
+		const markString = (node) => {
+			if (!node) return;
+			const range = node.range();
+			handledStrings.add(`${range.start.index}:${range.end.index}`);
+		};
 		for (const stmt of fileRoot.children()) {
+			if (stmt.kind() === "export_statement") {
+				if (defaultHookExportViolation(stmt, abs, napi, state)) {
+					pushFinding(
+						rel,
+						stmt,
+						"Default export of a test-only hook is refused; export the hook by name only.",
+					);
+				}
+				markString(stmt.field("source"));
+				continue;
+			}
 			if (stmt.kind() !== "import_statement") continue;
+			markString(stmt.field("source"));
 			const spec = staticStringValue(stmt.field("source"));
 			if (spec === undefined || !isRelativeSpecifier(spec)) continue;
 			const clause = stmt
@@ -832,9 +947,11 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 			if (!clause) continue;
 			const hasNamespace =
 				descendantsOfKind(clause, "namespace_import").length > 0;
-			const hasDefault = clause
-				.children()
-				.some((child) => child.kind() === "identifier");
+			const hasDefault =
+				clause.children().some((child) => child.kind() === "identifier") ||
+				descendantsOfKind(clause, "import_specifier").some(
+					(specNode) => specNode.field("name")?.text() === "default",
+				);
 			if (!hasNamespace && !hasDefault) continue;
 			const target = resolveRelativeSource(abs, spec);
 			if (!target) {
@@ -855,9 +972,68 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 			}
 		}
 		walkNodes(fileRoot, (node) => {
+			if (node.kind() === "identifier" && node.text() === "require") {
+				if (isTypePosition(node)) return;
+				const parent = node.parent();
+				if (!parent) return;
+				const range = node.range();
+				const isCallFn =
+					parent.kind() === "call_expression" &&
+					parent.field("function") &&
+					sameNode(parent.field("function"), node);
+				if (isCallFn) return;
+				const isMemberObject =
+					parent.kind() === "member_expression" &&
+					parent.field("object") &&
+					sameNode(parent.field("object"), node);
+				if (isMemberObject) {
+					// require.resolve is handled by the loader rows; every other
+					// member use is refused by the member_expression branch.
+					return;
+				}
+				void range;
+				pushFinding(
+					rel,
+					node,
+					"require alias or non-call reference is refused (row 13).",
+				);
+				return;
+			}
+			if (node.kind() === "member_expression") {
+				const text = node.text();
+				if (text === "module.require" || text === "globalThis.require") {
+					pushFinding(
+						rel,
+						node,
+						"require reached by anything but a bare global call is refused (row 13).",
+					);
+					return;
+				}
+				if (/^require\.(?:call|apply|bind)\b/.test(text)) {
+					pushFinding(
+						rel,
+						node,
+						"require reached through call/apply/bind is refused (row 13).",
+					);
+					return;
+				}
+			}
 			if (node.kind() !== "call_expression") return;
 			const fn = node.field("function");
 			if (!fn) return;
+			if (
+				(fn.kind() === "identifier" && fn.text() === "createRequire") ||
+				(fn.kind() === "member_expression" &&
+					(fn.field("property")?.text() === "createRequire" ||
+						fn.text().endsWith(".createRequire")))
+			) {
+				pushFinding(
+					rel,
+					node,
+					"createRequire() loader is refused in production scope (row 13).",
+				);
+				return;
+			}
 			const isImport = fn.kind() === "import";
 			const isRequire = fn.kind() === "identifier" && fn.text() === "require";
 			const isRequireResolve =
@@ -865,10 +1041,11 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 					fn.text() === "require.resolve") ||
 				(fn.kind() === "identifier" && fn.text() === "require.resolve");
 			if (!isImport && !isRequire && !isRequireResolve) return;
-			if (isTypePosition(node)) return;
 			const args = node.field("arguments");
 			const firstArg =
 				args?.children().find((child) => child.isNamed()) ?? undefined;
+			markString(firstArg);
+			if (isTypePosition(node)) return;
 			const spec = staticStringValue(firstArg);
 			if (spec === undefined) {
 				pushFinding(
@@ -897,6 +1074,22 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 				rel,
 				node,
 				"Dynamic import()/require() result of a relative module that exports a test-only hook is refused unless acquired by static destructuring or one static member.",
+			);
+		});
+		walkNodes(fileRoot, (node) => {
+			if (node.kind() !== "string" && node.kind() !== "template_string") return;
+			const spec = staticStringValue(node);
+			if (spec === undefined || !isRelativeSpecifier(spec)) return;
+			const range = node.range();
+			if (handledStrings.has(`${range.start.index}:${range.end.index}`)) return;
+			const target = resolveRelativeSource(abs, spec);
+			if (!target) return;
+			const summary = hookExportSummary(target, napi, state);
+			if (summary.hooks.size === 0) return;
+			pushFinding(
+				rel,
+				node,
+				"Relative string literal naming a module that exports a test-only hook is refused outside an admitted import form (row 14).",
 			);
 		});
 	}

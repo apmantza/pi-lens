@@ -1210,7 +1210,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 				"",
 			].join("\n"),
 		});
-		expect(findings.map((f) => f.line)).toEqual([1, 2, 2, 3, 5]);
+		expect(findings.map((f) => f.line)).toEqual([1, 1, 2, 2, 2, 3, 5]);
 	});
 
 	it("row 9: refuses an unresolved relative literal and admits a bare package", async () => {
@@ -1260,6 +1260,97 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 			["tests"],
 		);
 		expect(findings).toEqual([]);
+	});
+
+	it("row 12: refuses a default-exported hook and its re-export chains", async () => {
+		const findings = await scanProductionScratch({
+			"clients/defhook.ts":
+				"export default function _secretHookForTests(): void {}\n",
+			"clients/barrel-default.ts": 'export { default } from "./defhook.js";\n',
+			"clients/barrel-default2.ts":
+				'export { default } from "./barrel-default.js";\n',
+			"clients/importer.ts":
+				'import f from "./barrel-default2.js";\nexport { f };\n',
+			"clients/named-default.ts":
+				'import { default as f } from "./defhook.js";\nexport { f };\n',
+		});
+		const lines = findings.map(
+			(f) => `${(f as { line?: number }).line ?? ""}:${f.text.split("\n")[0]}`,
+		);
+		expect(
+			lines.filter((line) => line.includes("export default function")),
+		).toHaveLength(1);
+		expect(
+			findings.filter((f) => f.text.startsWith("export { default }")).length,
+		).toBe(2);
+		expect(
+			findings.filter((f) => f.text.startsWith("import ")).length,
+		).toBeGreaterThanOrEqual(2);
+	});
+
+	it("row 13: refuses require aliases, module.require, createRequire and call/apply", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/alias.ts": "const r = require;\nexport { r };\n",
+			"clients/module-require.ts":
+				'export const m = module.require("./hook.js");\n',
+			"clients/global-require.ts":
+				'export const m = globalThis.require("./hook.js");\n',
+			"clients/create-require.ts": [
+				'import { createRequire } from "node:module";',
+				"const req = createRequire(import.meta.url);",
+				"export { req };",
+				"",
+			].join("\n"),
+			"clients/require-call.ts":
+				'export const m = require.call(null, "./hook.js");\n',
+		});
+		expect(
+			findings.filter((f) => f.text === "require").length,
+		).toBeGreaterThanOrEqual(1);
+		expect(findings.filter((f) => f.text === "module.require")).toHaveLength(1);
+		expect(
+			findings.filter((f) => f.text === "globalThis.require"),
+		).toHaveLength(1);
+		expect(
+			findings.filter((f) => f.text.includes("createRequire")).length,
+		).toBeGreaterThanOrEqual(1);
+		expect(findings.filter((f) => f.text === "require.call")).toHaveLength(1);
+	});
+
+	it("row 14: refuses a hook-resolving literal passed to an unknown call", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/plain.ts": "export const ordinary = 1;\n",
+			"clients/consume.ts": [
+				'export const a = load("./hook.js");',
+				'export const b = load("./plain.js");',
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 15/16: scans only shipped scripts and fails closed without a manifest", async () => {
+		const shipped = await scanProductionScratch(
+			{
+				"package.json": JSON.stringify({
+					files: ["scripts/shipped.mjs", "!scripts/excluded.mjs"],
+				}),
+				"scripts/shipped.mjs": "export const a = import(spec);\n",
+				"scripts/excluded.mjs": "export const b = import(spec);\n",
+				"scripts/dev-probe.mjs": "export const c = import(spec);\n",
+			},
+			["scripts"],
+		);
+		expect(shipped.map((f) => f.text)).toEqual(["import(spec)"]);
+		const failClosed = await scanProductionScratch(
+			{
+				"scripts/dev-probe.mjs": "export const c = import(spec);\n",
+			},
+			["scripts"],
+		);
+		expect(failClosed.map((f) => f.text)).toEqual(["import(spec)"]);
 	});
 });
 
