@@ -1,0 +1,17 @@
+{
+  "schema": 12,
+  "complete": true,
+  "servers": {
+    "x": {
+      "status": "measured",
+      "serverInfo": { "name": "x-ls", "version": "1.0" },
+      "rows": {
+        "RENAME_RESULT": {
+          "probe": "rename-result",
+          "cell": "yes",
+          "nights": 2
+        }
+      }
+    }
+  }
+}

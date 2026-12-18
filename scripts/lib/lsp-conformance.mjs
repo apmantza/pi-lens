@@ -50,9 +50,12 @@ export const CELLS = [
  * night is not compared cell by cell with a corrected one. 12 (#6247 remainder)
  * judges unexercised optional diagnostic refresh as n/a only without pull
  * diagnostics, so earlier verdicts are not carried forward as repeated
- * evidence.
+ * evidence. 13 (#6247 slice S8) removes the message-text rename refusal
+ * classifier and changes the probe sequence (prepareRename gating and
+ * position, snake_case new name, a longer workspace/symbol wait), so earlier
+ * verdicts are not carried forward as repeated evidence.
  */
-export const MATRIX_SCHEMA = 12;
+export const MATRIX_SCHEMA = 13;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -1936,23 +1939,6 @@ function cancelledRequestIds(rows) {
 		)
 			ids.add(r.cancels);
 	return ids;
-}
-
-/**
- * #6247 F1: LSP 3.18 permits an error response only where its response section
- * allows a refusal. `textDocument/rename` says: "error: code and message set in
- * case when rename could not be performed for any reason. Examples include:
- * there is nothing at given `position` to rename (like a space), given symbol
- * does not support renaming by the server or the code is invalid (e.g. does not
- * compile)." RequestFailed (-32803) is the code for "A request failed but it
- * was syntactically correct, e.g the method name was known and the parameters
- * were valid." Protocol faults (-32601, -32602, -32603) are never answers.
- */
-const SPEC_ALLOWED_REFUSALS = new Map([
-	["textDocument/rename", new Set([-32803])],
-]);
-function specAllowedRefusal(method, errorCode) {
-	return SPEC_ALLOWED_REFUSALS.get(method)?.has(errorCode) === true;
 }
 
 /**
@@ -4161,10 +4147,12 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
 }
 
 /**
- * RENAME_RESULT (#6279 slice 5): LSP 3.18 #textDocument_rename permits
- * WorkspaceEdit | null, or an error when the element cannot be renamed.
- * An error has no result shape to judge. Unrecognized errors, absent replies,
- * and uncaptured shapes remain inconclusive rather than certifying a result.
+ * RENAME_RESULT (#6279 slice 5, #6247 slice S8): LSP 3.18 #textDocument_rename
+ * permits WorkspaceEdit | null, or an error when the element cannot be
+ * renamed. An error has no result shape to judge, and no refusal code is
+ * spec-named: every error response, absent reply and uncaptured shape stays
+ * inconclusive rather than certifying a result. The probe sends no rename at a
+ * position where prepareRename returned null.
  */
 export function classifyRenameResult(rows, { capabilities } = {}) {
 	const declared = providerDeclared(capabilities, "renameProvider");
@@ -4191,7 +4179,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 	let invalid = 0;
 	let unanswered = 0;
 	let errored = 0;
-	let refused = 0;
 	let unchecked = 0;
 	for (const [i, req] of requests) {
 		const res = responseTo(rows, req.id, i);
@@ -4200,8 +4187,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			continue;
 		}
 		if (res.errorCode !== undefined) {
-			if (specAllowedRefusal(req.method, res.errorCode)) refused += 1;
-			else errored += 1;
+			errored += 1;
 			continue;
 		}
 		if (!responseShapeChecked(res)) {
@@ -4226,7 +4212,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		invalid,
 		unanswered,
 		errored,
-		refused,
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
@@ -4236,14 +4221,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			raw: {
 				...raw,
 				reason: "a rename request was unanswered, errored or unchecked",
-			},
-		};
-	if (checked === 0 && refused > 0)
-		return {
-			cell: "n/a",
-			raw: {
-				...raw,
-				reason: "rename refused with the spec-allowed RequestFailed (-32803)",
 			},
 		};
 	if (checked === 0)
@@ -4629,6 +4606,70 @@ export function probePosition(text) {
 		}
 	}
 	return { line: 0, character: 0 };
+}
+
+/**
+ * #6247 slice S8: the LSP 3.18 PrepareRenameResult range.start when the server
+ * supports prepareRename and says the position is renameable, else `fallback`.
+ */
+export function renameProbePosition(prepareResult, fallback) {
+	if (!isRecord(prepareResult)) return fallback;
+	const range = isRange(prepareResult) ? prepareResult : prepareResult.range;
+	if (isRange(range)) return range.start;
+	return fallback;
+}
+
+/**
+ * #6247 slice S8: the result-shape probe's prepareRename, rename and
+ * workspace/symbol sends. A server declaring renameProvider.prepareProvider
+ * is asked first at `position`: a null prepareRename result means LSP 3.18
+ * deems a rename invalid there, so no rename is sent, and a non-null result
+ * yields the prepared range start (or the probe position for
+ * defaultBehavior). workspace/symbol gets twice the measured request window.
+ */
+export function resultShapeProbePlan({
+	capabilities,
+	uri,
+	position,
+	workspaceSymbolQuery,
+	windowMs,
+}) {
+	const cap = capabilities ?? {};
+	const provider = (v) => v !== undefined && v !== null && v !== false;
+	const prepare =
+		provider(cap.renameProvider) &&
+		typeof cap.renameProvider === "object" &&
+		cap.renameProvider.prepareProvider === true
+			? {
+					method: "textDocument/prepareRename",
+					params: { textDocument: { uri }, position },
+				}
+			: null;
+	return {
+		prepare,
+		rename: (prepareResult) => {
+			if (!provider(cap.renameProvider)) return null;
+			if (prepare !== null && prepareResult === null) return null;
+			return {
+				method: "textDocument/rename",
+				params: {
+					textDocument: { uri },
+					position:
+						prepare === null
+							? position
+							: renameProbePosition(prepareResult, position),
+					newName: "conformance_probe_rename",
+				},
+			};
+		},
+		workspaceSymbol: provider(cap.workspaceSymbolProvider)
+			? {
+					method: "workspace/symbol",
+					params: { query: workspaceSymbolQuery },
+					waitMs: windowMs * 2,
+				}
+			: null,
+	};
 }
 
 export const PROBES = {

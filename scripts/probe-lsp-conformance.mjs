@@ -85,6 +85,7 @@ import {
 	probePosition,
 	probeRequestWindowMs,
 	probeSequence,
+	resultShapeProbePlan,
 	renderSummary,
 	runGracefulShutdown,
 	saveKind,
@@ -657,6 +658,26 @@ async function probeFixture(fx, entry, bound) {
 				),
 			);
 		const pos = probePosition(lastSentText(plan, incremental));
+		const shapePlan = resultShapeProbePlan({
+			capabilities: cap,
+			uri,
+			position: pos,
+			workspaceSymbolQuery: path.basename(absFile, path.extname(absFile)),
+			windowMs: probeWindowMs,
+		});
+		// #6247 slice S8: where the server supports prepareRename, ask whether
+		// the position is renameable. A null result means no rename is sent;
+		// a non-null result names the position to rename.
+		let prepared;
+		if (shapePlan.prepare) {
+			const prep = connection
+				.sendRequest(shapePlan.prepare.method, shapePlan.prepare.params)
+				.then((result) => {
+					prepared = result;
+				})
+				.catch(() => {});
+			await settleWithin(prep, probeWindowMs);
+		}
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
 			settle(p);
@@ -685,16 +706,18 @@ async function probeFixture(fx, entry, bound) {
 			});
 		if (provider(cap.documentSymbolProvider))
 			req("textDocument/documentSymbol", { textDocument: { uri } });
-		if (provider(cap.workspaceSymbolProvider))
-			req("workspace/symbol", {
-				query: path.basename(absFile, path.extname(absFile)),
-			});
-		if (provider(cap.renameProvider))
-			req("textDocument/rename", {
-				textDocument: { uri },
-				position: pos,
-				newName: "conformanceProbeRename",
-			});
+		if (shapePlan.workspaceSymbol)
+			settle(
+				connection
+					.sendRequest(
+						shapePlan.workspaceSymbol.method,
+						shapePlan.workspaceSymbol.params,
+					)
+					.catch(() => {}),
+				shapePlan.workspaceSymbol.waitMs,
+			);
+		const renameSend = shapePlan.rename(prepared);
+		if (renameSend) req(renameSend.method, renameSend.params);
 		if (provider(cap.codeActionProvider))
 			settle(client.codeAction(absFile, 0, 0, 0, 1).catch(() => undefined));
 		if (provider(cap.callHierarchyProvider)) {
