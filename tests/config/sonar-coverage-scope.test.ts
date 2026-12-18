@@ -132,6 +132,35 @@ describe("SonarCloud coverage workflow (#6266)", () => {
 	// trees the clean-exit census walks. The flag is a command-line `--config`,
 	// never an environment variable, because a nested vitest inherits the
 	// environment (round 1, F1).
+	it("installs from the lockfile without lifecycle scripts and runs prepare's needed pieces explicitly", () => {
+		expect(stepNamed(shards, "Install dependencies").run).toBe(
+			"npm ci --no-audit --no-fund --ignore-scripts",
+		);
+		const names = (shards.steps ?? []).map((step) => step.name);
+		const install = names.indexOf("Install dependencies");
+		const grammars = names.indexOf("Download core grammars");
+		const astgrep = names.indexOf("Install approved @ast-grep/cli binary");
+		const dist = names.indexOf("Build dist");
+		const verify = names.indexOf("Verify ast-grep CLI is on PATH");
+		expect(install).toBeGreaterThan(-1);
+		for (const [name, index] of [
+			["Download core grammars", grammars],
+			["Install approved @ast-grep/cli binary", astgrep],
+			["Build dist", dist],
+			["Verify ast-grep CLI is on PATH", verify],
+		] as const) {
+			expect(index, name).toBeGreaterThan(install);
+		}
+		expect(astgrep).toBeLessThan(verify);
+		expect(stepNamed(shards, "Download core grammars").run).toBe(
+			"node scripts/download-grammars.js --core --dest grammars",
+		);
+		expect(stepNamed(shards, "Install approved @ast-grep/cli binary").run).toBe(
+			"node node_modules/@ast-grep/cli/postinstall.js",
+		);
+		expect(stepNamed(shards, "Build dist").run).toBe("npm run build:dist");
+	});
+
 	it("builds with inline source maps and runs each shard under the coverage config by flag", () => {
 		expect(stepNamed(shards, "Build with inline source maps").run).toBe(
 			"node_modules/.bin/tsc --project tsconfig.mutation.json --sourceMap false --inlineSourceMap",

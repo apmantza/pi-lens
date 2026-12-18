@@ -90,8 +90,22 @@ jobs:
           path: ~/.npm
           key: npm-${{ runner.os }}-node-22-${{ hashFiles('package-lock.json') }}
 
+      # Lockfile-locked and script-free (SonarCloud githubactions:S6505 /
+      # S8543 flagged the copied `npm install`): the three `prepare` pieces
+      # this lane needs are explicit steps below, and only the approved
+      # @ast-grep/cli postinstall is run afterwards so the CLI binary is in
+      # place before the verification step.
       - name: Install dependencies
-        run: npm install --no-audit --no-fund
+        run: npm ci --no-audit --no-fund --ignore-scripts
+
+      - name: Download core grammars
+        run: node scripts/download-grammars.js --core --dest grammars
+
+      - name: Install approved @ast-grep/cli binary
+        run: node node_modules/@ast-grep/cli/postinstall.js
+
+      - name: Build dist
+        run: npm run build:dist
 
       - name: Verify ast-grep CLI is on PATH
         run: node_modules/.bin/ast-grep --version
