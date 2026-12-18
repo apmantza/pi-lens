@@ -490,13 +490,12 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 		);
 		expect(result.status, result.stderr).toBe(0);
 		expect(result.stdout).toContain("-> infra-spoof");
-		expect(readFileSync(githubOutput, "utf8")).toContain("verdict=real");
 		const calls = readFileSync(ghLog, "utf8").trim().split("\n");
+		const labelCall = calls.find((line) => line.includes("--add-label"));
+		expect(labelCall).toContain("--add-label ci:real");
 		expect(calls.some((line) => line.includes("--add-label ci:infra"))).toBe(
 			false,
 		);
-		expect(calls.some((line) => line.includes("--add-label ci:real"))).toBe(
-			true,
-		);
+		expect(readFileSync(githubOutput, "utf8")).toContain("verdict=real");
 	});
 });
