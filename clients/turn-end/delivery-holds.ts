@@ -55,9 +55,10 @@ export interface DeliveryHold {
 	skipOnSuppressed?: boolean;
 	/**
 	 * #6296 r6: the `onHeld` restore fences itself on its own captured
-	 * turn-scope cell through `writeCascadeCell`, so `settle` must not skip it
-	 * when the coordinator's session was replaced. Only the two cascade
-	 * restore holds set this; every other callback keeps the session fence.
+	 * turn-scope cell (through `writeCascadeCell` or the captured turn-state
+	 * cell), so `settle` must not skip it when the coordinator's session was
+	 * replaced. Only the self-fenced turn-end holds set this; every other
+	 * callback keeps the session fence.
 	 */
 	onHeldSelfFenced?: boolean;
 }

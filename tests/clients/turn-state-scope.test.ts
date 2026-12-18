@@ -32,6 +32,7 @@ import {
 	beginScope,
 	bindSessionId,
 	retireScope,
+	unbindScope,
 	type SessionScope,
 } from "../../clients/session-scope.js";
 import { setupTestEnvironment } from "./test-utils.js";
@@ -350,6 +351,43 @@ describe("#6296 slice 2 turn state belongs to its session scope", () => {
 		touchSecondary("noise.ts", "export const noise = 1;\n");
 		const second = await endSecondaryTurn(scan);
 		expect(second).toContain("orphanFn");
+	});
+
+	it("drops a disposed unbound secondary's cut advisory instead of parking on the replaced cell", async () => {
+		cacheManager.ensureSecondaryTurnStatePartition(
+			env.tmpDir,
+			"secondary-session",
+		);
+		const fillerFile = touchSecondary("filler.ts");
+		recordFillerBlocker(fillerFile, "secondary-session");
+		touchSecondary("edited.ts");
+		const lane = `knip:${env.tmpDir}:advisory`;
+		const newCellMarker = {
+			type: "export",
+			name: "new-cell-item",
+			file: "edited.ts",
+			line: 1,
+		};
+		const scan = async () => ({
+			...EMPTY_KNIP,
+			issues: [KNIP_EXPORT],
+			unusedExports: [KNIP_EXPORT],
+		});
+
+		const first = await endSecondaryTurn(async () => {
+			runtime.clearCascadeState(secondary);
+			unbindScope(secondary);
+			runtime.parkCutAdvisoryItems(lane, [newCellMarker], secondary);
+			return scan();
+		});
+		expect(first).not.toContain("orphanFn");
+		expect(secondary.isLive()).toBe(true);
+		const replaced = cascadeCellFor(secondary, false);
+		expect(replaced?.cutAdvisoryItems.get(lane)).toEqual([newCellMarker]);
+		expect(replaced?.cutAdvisoryItems.size).toBe(1);
+		expect(
+			cascadeCellFor(runtime.sessionScope, false)?.cutAdvisoryItems.size ?? 0,
+		).toBe(0);
 	});
 
 	it("records an unresolvable turn-state owner at the coordinator fallback per site", () => {
