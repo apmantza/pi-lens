@@ -33,6 +33,7 @@ import {
 } from "../../clients/latency-logger.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
 import { normalizeMapKey, toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { readChangesSince } from "../../clients/project-changes.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { isJsonCell } from "../../tools/render-compact.js";
@@ -3022,6 +3023,36 @@ describe("lsp_navigation default text view", () => {
 			character: 1,
 		});
 		expect(text).toBe(`${toDisplayPath("tools/lsp-navigation-text.ts")}:1:1`);
+	});
+
+	it("preserves non-file URI schemes unchanged on win32", async () => {
+		// A non-file scheme (`jdt:`, `untitled:`, `zipfile:`) is not a
+		// filesystem path, so Windows separator folding must not mangle it into
+		// `jdt:\\contents\a\b`.
+		const uris = [
+			"jdt://contents/a/b",
+			"untitled:foo/bar",
+			"zipfile:///c:/a/b.jar::Foo.class",
+		];
+		mocked.service = installLspService(
+			makeLspServiceDouble({
+				supportsLSP: vi.fn().mockReturnValue(true),
+				hasLSP: vi.fn().mockResolvedValue(true),
+				getOperationSupport: vi.fn().mockResolvedValue(null),
+				definition: vi
+					.fn()
+					.mockResolvedValue(uris.map((uri) => ({ uri, range: span(0, 0) }))),
+			}),
+		);
+		const text = await withPlatform("win32", () =>
+			runText("text-non-file-uri", {
+				operation: "definition",
+				path: tmpPath("sample.ts"),
+				line: 1,
+				character: 1,
+			}),
+		);
+		expect(text).toBe(uris.map((uri) => `${uri}:1:1`).join("\n"));
 	});
 
 	it("builds one display resolver per render and retains none", () => {

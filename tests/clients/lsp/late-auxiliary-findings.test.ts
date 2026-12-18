@@ -76,6 +76,7 @@ import { getStrategy } from "../../../clients/lsp/wait-policy/strategies.js";
 import { pathToFileURL } from "node:url";
 import { createMockState } from "./mock-client-state.js";
 import { setupTestEnvironment } from "../test-utils.js";
+import { withPlatform } from "../../support/platform-stub.js";
 
 // The fixed behavior admits 20 detailed gap rows per turn. The regression uses
 // 24 pairs, so a half-fixed cap still exceeds this bound and turns the test red.
@@ -276,6 +277,42 @@ describe("turn-end late-auxiliary findings (#2001/#2002)", () => {
 				stale: 0,
 				rearmed: 0,
 			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("renders the late auxiliary file path natively on win32", async () => {
+		const env = setupTestEnvironment("pi-lens-late-aux-native-") as any;
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "late-aux-native" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "scanned.ts");
+			registerEdit(env, "late-aux-native", cacheManager, file);
+			markPendingAuxiliaryCoverage(file, ["opengrep"], Date.now() - 2000);
+			readCachedDiagnosticsForServers.mockImplementation(
+				async () =>
+					new Map([
+						[
+							"opengrep",
+							{
+								diags: [diag(4, "late finding body")],
+								publishedAt: Date.now(),
+							},
+						],
+					]),
+			);
+
+			await withPlatform("win32", () =>
+				handleTurnEnd(makeDeps(runtime, cacheManager, env.tmpDir)),
+			);
+
+			const content = turnEndContent(cacheManager, env.tmpDir);
+			expect(content).toContain("Late auxiliary diagnostics");
+			expect(content).toContain("  src\\scanned.ts:");
+			expect(content).not.toContain("src/scanned.ts");
 		} finally {
 			env.cleanup();
 		}

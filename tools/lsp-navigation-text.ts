@@ -97,7 +97,15 @@ function createDisplay(cwd: string): Display {
 	const resolveDisplay = createProjectRelativePathResolver(cwd);
 	const file = (filePath: string): string =>
 		toDisplayPath(resolveDisplay(filePath) || filePath);
-	return { file, uri: (uri: string) => file(uriToDiskPath(uri)) };
+	const uri = (value: string): string => {
+		const diskPath = uriToDiskPath(value);
+		// A non-file URI scheme (`jdt:`, `untitled:`, `zipfile:`) is not a
+		// filesystem path, so host-native separator folding must not mangle it.
+		return diskPath === value && /^[A-Za-z][A-Za-z0-9+.-]+:/.test(value)
+			? value
+			: file(diskPath);
+	};
+	return { file, uri };
 }
 
 /** LSP positions are 0-based; the rendered line is the 1-based one Neovim shows. */

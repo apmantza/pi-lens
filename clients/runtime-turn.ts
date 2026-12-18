@@ -6459,7 +6459,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					for (const pair of pairs) countLateAuxSettlement(settleLateAux(pair));
 					continue;
 				}
-				const displayLateAuxPath = toRunnerDisplayPath(cwd, lateAuxPath);
+				const displayLateAuxPath = toDisplayPath(
+					toRunnerDisplayPath(cwd, lateAuxPath),
+				);
 				// #3102: the file's CURRENT bytes, for the two content-bound halves
 				// of the policy stack (inline `pi-lens-ignore` and the STRICT
 				// `false-positive` anchor) and for the auxiliary profile's own
@@ -6973,7 +6975,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				: "Resolved since the last report";
 		const head = `${label}: `;
 		const tail = ` (${entry.blockerCount} blocker(s)${clause})`;
-		let display = toRunnerDisplayPath(cwd, entry.filePath);
+		let display = toDisplayPath(toRunnerDisplayPath(cwd, entry.filePath));
 		// review-3776-r3 W2: no line is wider than the share, so the one line
 		// the floor below always takes can never be the part the cap cuts. The
 		// path loses its middle; both ends (root and file name) stay.

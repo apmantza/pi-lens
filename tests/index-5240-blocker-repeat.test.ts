@@ -694,13 +694,15 @@ describe("#5240: retained injections (--lens-retain-injections)", () => {
 			);
 			// Retained, the original delivery is re-sent unchanged, once per request.
 			const request = handle.requests[LISTENING_PROMPTS] as PiProviderRequest;
-			expect(JSON.stringify(request).split(bad).length - 1).toBe(1);
+			const requestText = injections(request).join("\n");
+			expect(requestText.split(bad).length - 1).toBe(1);
 			// A new blocker is a changed set: delivered, and carried by the last
 			// request alongside the first.
 			expect(naming(handle, second)).toBeGreaterThan(0);
 			const last = handle.requests.at(-1) as PiProviderRequest;
-			expect(JSON.stringify(last)).toContain(second);
-			expect(JSON.stringify(last)).toContain(bad);
+			const lastText = injections(last).join("\n");
+			expect(lastText).toContain(second);
+			expect(lastText).toContain(bad);
 			expect(handle.errors).toEqual([]);
 		},
 		LONG_SESSION_TIMEOUT_MS,
