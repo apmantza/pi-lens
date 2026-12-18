@@ -32,11 +32,13 @@ import { _setServersForFileForTests } from "../../../clients/lsp/config.js";
 import { LSPService } from "../../../clients/lsp/index.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
+import { wireSummaryFor } from "../../../clients/lsp/wire-observability.js";
 import {
 	createWorkspaceDiagnosticsCacheContext,
 	loadWorkspaceDiagnosticsCache,
 } from "../../../clients/lsp/workspace-diagnostics-cache.js";
 import { negotiateSyncKind } from "../../../clients/lsp/sync-kind.js";
+import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
 import type { PositionEncoding } from "../../../clients/lsp/position-encoding.js";
 // #1669 review F8/rebase: #1682 landed the shared factory this file's local
 // copy was anticipating — use it instead of hand-maintaining a parallel one
@@ -2022,6 +2024,9 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 				...process.env,
 				FAKE_LSP_SYNC_KIND: "2", // Incremental
 				FAKE_LSP_ECHO_DID_CHANGE: "1",
+				FAKE_LSP_REFRESH_ON_OPEN: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTIC_DELAY_MS: "400",
 			},
 		});
 		const client = await createLSPClient({
@@ -2055,6 +2060,49 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 			// Full-sync (or unwired) client would send.
 			expect(change.range).toBeDefined();
 			expect(change.text).toBe("const x = 1;\nconst y = 2;\n");
+			// #6322: the real server sent workspace/diagnostic/refresh and the
+			// re-pull's outbound outcome reached the connection's wire counters.
+			await waitFor(
+				() => wireSummaryFor(client.connection).methods,
+				(methods) =>
+					(methods["workspace/diagnostic/refresh"]?.[
+						"inbound.request.handled"
+					] ?? 0) >= 1 &&
+					(methods["textDocument/diagnostic"]?.["outbound.request.answered"] ??
+						0) >= 1,
+				{ timeoutMs: 5000 },
+			);
+			// #6322 F1: a pull that times out records timed-out on the inner
+			// request promise, then transitions when the late answer arrives.
+			await client.requestWorkspaceDiagnostics(100);
+			const timedOut = wireSummaryFor(client.connection).methods[
+				"workspace/diagnostic"
+			];
+			expect(timedOut?.["outbound.request.timed-out"]).toBe(1);
+			expect(
+				timedOut?.["outbound.request.late-answer-discarded"],
+			).toBeUndefined();
+			await waitFor(
+				() =>
+					wireSummaryFor(client.connection).methods["workspace/diagnostic"] ??
+					{},
+				(methods) =>
+					(methods["outbound.request.late-answer-discarded"] ?? 0) >= 1,
+				{ timeoutMs: 5000 },
+			);
+			expect(
+				wireSummaryFor(client.connection).methods["workspace/diagnostic"]?.[
+					"outbound.request.timed-out"
+				],
+			).toBeUndefined();
+			await client.shutdown();
+			const summaryRecords = getRecentLoggedPhases(5).filter(
+				(record) =>
+					record.phase === "lsp_wire_summary" &&
+					(record.metadata as { serverId?: string } | undefined)?.serverId ===
+						"fake-incremental",
+			);
+			expect(summaryRecords).toHaveLength(1);
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});

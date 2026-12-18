@@ -203,6 +203,14 @@ import {
 } from "../path-utils.js";
 import { LspRequestTimeoutError } from "./request-timeout-error.js";
 import { writeLspCrashStack } from "./crash-output.js";
+import {
+	createWireObserver,
+	finishWireObserver,
+	markOutboundRequestOutcome,
+	observeConnection,
+	observeMessageReader,
+	observeMessageWriter,
+} from "./wire-observability.js";
 
 // Opt-in publishDiagnostics trace (PILENS_PUB_DEBUG=1) — read once, negligible
 // hot-path cost. Surfaces each server's publish behavior (version + count) to
@@ -1946,6 +1954,7 @@ function disposeClientConnection(state: LSPClientState): void {
 	// above, means a crash that never re-attaches still frees its retained
 	// text instead of pinning it for the rest of the process lifetime.
 	activeLspClientSet().delete(state);
+	finishWireObserver(state.connection);
 	try {
 		state.connection.dispose();
 	} catch {
@@ -4409,6 +4418,7 @@ async function requestPullWithRetrigger<T>(args: {
 			args.params,
 			abort.signal,
 			settlement,
+			{ timeoutMs: effectiveTimeoutMs, cancel: true },
 		);
 		const attempt: PullAttempt<T> = {
 			requestPromise,
@@ -4420,12 +4430,13 @@ async function requestPullWithRetrigger<T>(args: {
 		};
 		let report: T | undefined;
 		try {
-			// withDeadline is the backstop against a hung pull-mode server: without it
-			// this await never settles unless the stream is destroyed. Bounded by the
-			// smaller of the absolute ceiling and the caller's remaining wait budget.
-			const awaited = await withDeadline(
-				untilAborted(requestPromise, args.abortSignal, PULL_ABORTED),
-				{ ms: effectiveTimeoutMs },
+			// #6322: the sender's bound owns the deadline (and marks the inner
+			// connection.sendRequest promise as timed-out); this race only ends the
+			// wait early on the caller's own abort.
+			const awaited = await untilAborted(
+				requestPromise,
+				args.abortSignal,
+				PULL_ABORTED,
 			);
 			if (awaited === PULL_ABORTED) return { status: "aborted", attempt };
 			report = awaited as T | undefined;
@@ -4568,7 +4579,8 @@ async function pullDiagnosticSource(
 		trackAbandonedPullRequest(
 			state,
 			sourceKey,
-			pullOutcome.attempt.requestPromise,
+			pullOutcome.attempt.settlement.wirePromise ??
+				pullOutcome.attempt.requestPromise,
 		);
 		pullOutcome.attempt.abort.abort();
 		return { status: "unavailable" };
@@ -4594,7 +4606,11 @@ async function pullDiagnosticSource(
 	if (pullOutcome.status === "failed") {
 		const { attempt, error } = pullOutcome;
 		if (isPullTimeoutError(error, attempt.effectiveTimeoutMs)) {
-			trackAbandonedPullRequest(state, sourceKey, attempt.requestPromise);
+			trackAbandonedPullRequest(
+				state,
+				sourceKey,
+				attempt.settlement.wirePromise ?? attempt.requestPromise,
+			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
 				scope: normalizedPath,
@@ -4605,7 +4621,8 @@ async function pullDiagnosticSource(
 				server: state.serverId,
 			});
 			armLateAnswerTelemetry({
-				requestPromise: attempt.requestPromise,
+				requestPromise:
+					attempt.settlement.wirePromise ?? attempt.requestPromise,
 				scope: normalizedPath,
 				identifier,
 				subject: sourceKey,
@@ -4865,6 +4882,7 @@ function armLateAnswerTelemetry(args: {
 			}
 		},
 		(err: unknown) => {
+			if (isCancellationError(err)) return;
 			// #1774: the abandoned request eventually REJECTED rather than
 			// answering. Behavior is unchanged — the rejection is still
 			// swallowed here, exactly as before — but "timeout then silence"
@@ -5082,7 +5100,8 @@ export async function clientRequestWorkspaceDiagnostics(
 		trackAbandonedPullRequest(
 			state,
 			WORKSPACE_PULL_SCOPE,
-			workspaceOutcome.attempt.requestPromise,
+			workspaceOutcome.attempt.settlement.wirePromise ??
+				workspaceOutcome.attempt.requestPromise,
 		);
 		workspaceOutcome.attempt.abort.abort();
 		return undefined;
@@ -5104,7 +5123,7 @@ export async function clientRequestWorkspaceDiagnostics(
 			trackAbandonedPullRequest(
 				state,
 				WORKSPACE_PULL_SCOPE,
-				attempt.requestPromise,
+				attempt.settlement.wirePromise ?? attempt.requestPromise,
 			);
 			attempt.abort.abort();
 			recordPullTimeoutTelemetry({
@@ -5116,7 +5135,8 @@ export async function clientRequestWorkspaceDiagnostics(
 				server: state.serverId,
 			});
 			armLateAnswerTelemetry({
-				requestPromise: attempt.requestPromise,
+				requestPromise:
+					attempt.settlement.wirePromise ?? attempt.requestPromise,
 				scope: WORKSPACE_PULL_SCOPE,
 				identifier: undefined,
 				subject: WORKSPACE_PULL_SCOPE,
@@ -8615,9 +8635,18 @@ export async function createLSPClient(options: {
 	const reader = new StreamMessageReader(lspProcess.stdout);
 	// #5169: no onPartialMessage consumer; prevent the ref’d timer from arming.
 	reader.partialMessageTimeout = 0;
-	const connection = createMessageConnection(
-		reader,
-		new StreamMessageWriter(lspProcess.stdin),
+	// #6322: one bounded wire observer wraps every inbound/outbound JSON-RPC
+	// message at the connection seam; no handler writes its own counter.
+	const wireObserver = createWireObserver({ serverId, root });
+	const connection = observeConnection(
+		createMessageConnection(
+			observeMessageReader(reader, wireObserver),
+			observeMessageWriter(
+				new StreamMessageWriter(lspProcess.stdin),
+				wireObserver,
+			),
+		),
+		wireObserver,
 	);
 	attachWireTap(connection, { serverId, root });
 
@@ -9678,6 +9707,8 @@ interface RequestSettlement {
 	cancelled: boolean;
 	/** The cancellation error, kept so a pull can read ServerCancelled's `data`. */
 	error?: unknown;
+	/** #6322: the inner connection.sendRequest promise, for the caller's late-answer watch. */
+	wirePromise?: Promise<unknown>;
 }
 
 interface RequestBound {
@@ -9725,6 +9756,7 @@ async function safeSendRequest<T>(
 		| undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timeoutError: Error | undefined;
+	let currentSent: Promise<unknown> | undefined;
 	if (signal || bound?.cancel) tokenSource = new CancellationTokenSource();
 	if (bound) {
 		released = new Promise((resolve) => {
@@ -9733,16 +9765,22 @@ async function safeSendRequest<T>(
 		timer = setTimeout(
 			() => {
 				timeoutError = new Error(`Timeout after ${bound.timeoutMs}ms`);
-				if (bound.cancel) tokenSource?.cancel();
+				if (currentSent) {
+					markOutboundRequestOutcome(connection, currentSent, "timed-out");
+				}
 				release?.(RELEASED_ON_TIMEOUT);
+				if (bound.cancel) tokenSource?.cancel();
 			},
 			Math.max(0, bound.timeoutMs),
 		);
 	}
 	if (signal) {
 		onAbort = () => {
-			tokenSource?.cancel();
+			if (currentSent) {
+				markOutboundRequestOutcome(connection, currentSent, "cancelled");
+			}
 			release?.(RELEASED_ON_ABORT);
+			tokenSource?.cancel();
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
 	}
@@ -9771,8 +9809,17 @@ async function safeSendRequest<T>(
 			try {
 				if (!released) return (await send()) as T;
 				const sent = Promise.resolve(send());
+				currentSent = sent;
+				if (settlement) settlement.wirePromise = sent;
 				const reply = await Promise.race([sent, released]);
 				if (reply === RELEASED_ON_ABORT || reply === RELEASED_ON_TIMEOUT) {
+					// #6322: the wire observer records our own deadline decision on
+					// this request, not a per-handler counter.
+					markOutboundRequestOutcome(
+						connection,
+						sent,
+						reply === RELEASED_ON_TIMEOUT ? "timed-out" : "cancelled",
+					);
 					// The abandoned request may still settle (a server that ignores the
 					// cancel, or answers it): observe it so its rejection is never
 					// unhandled, and tell the caller's hook about a late timeout answer.

@@ -212,6 +212,7 @@ const { getServersForFileWithConfig, initLSPConfig } = await imp(
 );
 const { isAuxiliary } = await imp("dist/clients/lsp/server-traits.js");
 const { setLspWireTap } = await imp("dist/clients/lsp/client.js");
+const { wireSummaryFor } = await imp("dist/clients/lsp/wire-observability.js");
 const { getLanguageId } = await imp("dist/clients/lsp/language.js");
 const { SPEC_RULES, deviationFor } = await imp(
 	"dist/clients/lsp/spec-contract.js",
@@ -388,6 +389,7 @@ async function visit(fx) {
 			: {}),
 		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
+		wireCounts: entry.wireCounts,
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
 	};
 	console.error(
@@ -907,6 +909,7 @@ async function probeFixture(fx, entry, bound) {
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
+		entry.wireCounts = wireSummaryFor(client.connection).methods;
 		entry.wire = `${entry.serverId}.jsonl`;
 		const kept = artifactRows(rows, relUri, [
 			watchedUri,

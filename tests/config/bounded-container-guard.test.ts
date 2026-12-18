@@ -42,6 +42,11 @@ const FINITE_REASONS: Readonly<Record<string, string>> = {
 	// bounded process-local service population and entries die with the service.
 	"clients/lsp/capabilities.ts#1e3511a9":
 		"adapter cache is keyed by live LSPService objects and reclaimed with them; it cannot retain path or user-key growth",
+	// #6322: the wire observer's per-method outcome counters. The class caps
+	// distinct methods at MAX_WIRE_METHODS with an overflow bucket, and each
+	// method's outcome keys come from the finite classifier vocabulary.
+	"clients/lsp/wire-observability.ts#WireObserver:6ce02e67":
+		"the counts map admits at most MAX_WIRE_METHODS (256) method keys plus one overflow bucket, and each method's outcome keys are the closed classifier vocabulary (direction x kind x outcome), so it cannot grow per message",
 	// #2556 r2: the path identities of one parsed cycle's members, derived once at
 	// the scan so a cache-hit lookup compares strings.
 	"clients/dependency-checker.ts#parseMadgeCycles:5625d395":
