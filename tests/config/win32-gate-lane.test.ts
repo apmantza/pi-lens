@@ -68,7 +68,7 @@ const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
 const POSIX_ONLY_GATE_PATTERN =
 	/(?:it|describe)\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:===|!==)\s*["']\s*["']\s*\)/g;
 const UNCONDITIONAL_SKIP_PATTERN =
-	/(?:it|describe)\.skipIf\(\s*(?:true|!\s*false)\s*\)/g;
+	/(?:it|describe)\.skipIf\(\s*(?:true\b|!\s*false\b)/g;
 
 function isPosixOnlyGate(match: string, rawSpan: string): boolean {
 	if (!/["']win32["']/.test(rawSpan)) return false;
