@@ -28,8 +28,9 @@ const LANE_HEADER = "// lane: windows-vitest";
 // POSIX-only skips are the mirror of a Windows-only gate: a suite or case that
 // needs a POSIX shell, symlink, /tmp or bash fixture and cannot run on win32.
 // Shrink-only admissions for maintainer-script tests: every file carrying one
-// must say why there, and an unconditional `skipIf(true)` is never admitted
-// (#6122).
+// must say why there. A skip call is admitted only in the known-good platform
+// form below or through an explicit reasoned exemption, and every other form
+// is refused as unrecognized (#6122).
 const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
 	"tests/scripts/changelog-cli.test.ts":
 		"#5357: backfill CLI fixture uses POSIX shell and symlink shapes",
@@ -67,8 +68,129 @@ const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
 
 const POSIX_ONLY_GATE_PATTERN =
 	/(?:it|describe)\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:===|!==)\s*["']\s*["']\s*\)/g;
-const UNCONDITIONAL_SKIP_PATTERN =
-	/(?:it|describe)\.skipIf\(\s*(?:true\b|!\s*false\b)/g;
+
+// Known-good skip forms: exactly `it|test|describe.skipIf(process.platform ===
+// "win32")`. The repo has no named platform helper to admit beside it. Every
+// other skip form is refused unless it is one of the reasoned, shrink-only
+// site exemptions below; the detector admits the good shape and fails closed
+// on any spelling it does not know.
+const KNOWN_GOOD_SKIP_CALLEES = new Set(["it", "test", "describe"]);
+const KNOWN_GOOD_SKIP_CONDITION =
+	/^\s*process\.platform\s*===\s*["']win32["']\s*$/;
+const SKIP_TOKEN_PATTERN = /(?<![\w$])(skipIf|runIf|skip)\b/g;
+
+// Existing maintainer-script skips outside the known-good platform form, each
+// admitted by exact `(file, form)` content identity with its reason.
+// Condition-based skips such as `process.platform !== "linux"` and the
+// intentionally skipped mutate fixture are reasoned exceptions, not a
+// spelling whitelist: a new file or a new form is refused.
+const SKIP_FORM_EXEMPTIONS: ReadonlyArray<{
+	file: string;
+	form: string;
+	reason: string;
+}> = [
+	{
+		file: "tests/scripts/astgrep-self-scan.test.ts",
+		form: "describe.skip",
+		reason:
+			"#1718: missing ast-grep CLI switches the self-scan suite to describe.skip while the CLI-installed pin still runs",
+	},
+	{
+		file: "tests/scripts/changelog.test.ts",
+		form: 'ctx.skip( tags.length === 0, "no v3.* tags in this checkout (CI clones shallow, without tags)", )',
+		reason:
+			"#2089: visible ctx.skip with a reason when a shallow CI clone has no v3.* tags",
+	},
+	{
+		file: "tests/scripts/check-pr-body-bug-references.test.ts",
+		form: 'it.skipIf( !existsSync( "/home/akis/.cache/pi-lens-orchestrator/bin/refs-remainder-check.sh", ), )',
+		reason:
+			"#4907: orchestrator refs-remainder script exists only on the maintainer host",
+	},
+	{
+		file: "tests/scripts/guard-bash-hook.test.ts",
+		form: 'it.skipIf(process.platform !== "linux")',
+		reason: "#6122: Linux-only /proc fixture outside the win32-safe cases",
+	},
+	{
+		file: "tests/scripts/guard-bash-hook.test.ts",
+		form: 'it.skipIf(typeof process.getuid !== "function")',
+		reason: "#6122: getuid-based permission fixture has no Windows equivalent",
+	},
+	{
+		file: "tests/scripts/mutate-not-run.test.ts",
+		form: 'it.skip("mutation not-run fixture case one", () => { expect(true).toBe(true); })',
+		reason:
+			"#6154: intentionally skipped fixture proving mutate.test.ts classifies an unrun file as NOT-RUN",
+	},
+	{
+		file: "tests/scripts/mutate-not-run.test.ts",
+		form: 'it.skip("mutation not-run fixture case two", () => { expect(true).toBe(true); })',
+		reason:
+			"#6154: intentionally skipped fixture proving mutate.test.ts classifies an unrun file as NOT-RUN",
+	},
+	{
+		file: "tests/scripts/nightly-known-red.test.ts",
+		form: 'skip("one")',
+		reason:
+			"#6122: local report fixture helper named skip, not a Vitest skip call",
+	},
+	{
+		file: "tests/scripts/probe-pi-host-tiers.test.ts",
+		form: "it.skipIf(installedHost === undefined)",
+		reason:
+			"#4719: installed host absent when node_modules is not installed in the checkout",
+	},
+	{
+		file: "tests/scripts/probe-pi-host-tiers.test.ts",
+		form: "describe.skipIf(installedHost === undefined)",
+		reason:
+			"#4719: installed host absent when node_modules is not installed in the checkout",
+	},
+	{
+		file: "tests/scripts/process-scan.test.ts",
+		form: 'it.skipIf(process.platform !== "linux")',
+		reason: "#6122: /proc/self/root process scan fixture is Linux-only",
+	},
+	{
+		file: "tests/scripts/prove-diff.test.ts",
+		form: "it.skipIf(process.getuid?.() === 0)",
+		reason: "#4005: unreadable-file fixture needs a non-root uid",
+	},
+	{
+		file: "tests/scripts/prune-agent-worktrees.test.ts",
+		form: 'it.skipIf(process.platform !== "linux")',
+		reason: "#3694: /proc symlink fixture is Linux-only",
+	},
+	{
+		file: "tests/scripts/prune-agent-worktrees.test.ts",
+		form: 'it.skipIf(process.platform !== "win32")',
+		reason: "#6122: Windows symlink and junction case runs only on win32",
+	},
+	{
+		file: "tests/scripts/rekey-hook-await-exemptions.test.ts",
+		form: "it.skipIf(nodeHasTypeScriptSupport())",
+		reason:
+			"#3363: skips where the Node build ships the optional TypeScript stripping feature",
+	},
+	{
+		file: "tests/scripts/smoke-tools-lsp-budgets.test.ts",
+		form: 'it.skipIf( !fs.existsSync( path.join(process.cwd(), "dist/clients/lsp/wait-policy/strategies.js"), ), )',
+		reason:
+			"#6122: skips when the built dist strategy file is absent, matching the beforeAll guard",
+	},
+	{
+		file: "tests/scripts/stryker-diff.test.ts",
+		form: "describe.skipIf(underStryker)",
+		reason: "#4005: Stryker-instrumented runtime runs only the mutation lane",
+	},
+	{
+		file: "tests/scripts/test-smells-check.test.ts",
+		form: 'it.skipIf(mode === "spawn failure" && process.platform === "win32")',
+		reason:
+			"#3927: on win32 the spawn-failure probe reports unavailable without POSIX shell errors",
+	},
+];
 
 function isPosixOnlyGate(match: string, rawSpan: string): boolean {
 	if (!/["']win32["']/.test(rawSpan)) return false;
@@ -157,18 +279,120 @@ function posixOnlySkipGateCounts(): Map<string, number> {
 	return found;
 }
 
-function unconditionalSkipSites(): string[] {
+type SkipSite = {
+	file: string;
+	line: number;
+	form: string;
+	knownGood: boolean;
+};
+
+function previousIdentifier(
+	stripped: string,
+	index: number,
+): { name: string; start: number } | undefined {
+	let cursor = index - 1;
+	while (cursor >= 0 && /\s/.test(stripped[cursor] ?? "")) cursor--;
+	if (stripped[cursor] !== ".") return undefined;
+	cursor--;
+	while (cursor >= 0 && /\s/.test(stripped[cursor] ?? "")) cursor--;
+	const end = cursor + 1;
+	while (cursor >= 0 && /[\w$]/.test(stripped[cursor] ?? "")) cursor--;
+	const start = cursor + 1;
+	const name = stripped.slice(start, end);
+	return name ? { name, start } : undefined;
+}
+
+function matchingCloseParen(stripped: string, open: number): number {
+	let depth = 0;
+	for (let index = open; index < stripped.length; index++) {
+		if (stripped[index] === "(") depth++;
+		else if (stripped[index] === ")") {
+			depth--;
+			if (depth === 0) return index;
+		}
+	}
+	return -1;
+}
+
+function skipSitesInSource(file: string, raw: string): SkipSite[] {
+	const stripped = stripSource(raw);
+	const sites: SkipSite[] = [];
+	for (const match of stripped.matchAll(SKIP_TOKEN_PATTERN)) {
+		const token = match[1] ?? "";
+		const index = match.index ?? 0;
+		const tokenEnd = index + token.length;
+		const receiver = previousIdentifier(stripped, index);
+		let cursor = tokenEnd;
+		while (cursor < stripped.length && /\s/.test(stripped[cursor] ?? ""))
+			cursor++;
+		const isCall = stripped[cursor] === "(";
+		if (!isCall && !receiver) continue;
+		let end = tokenEnd;
+		let knownGood = false;
+		if (isCall) {
+			const open = cursor;
+			const close = matchingCloseParen(stripped, open);
+			end = (close < 0 ? stripped.length - 1 : close) + 1;
+			if (
+				token === "skipIf" &&
+				receiver &&
+				KNOWN_GOOD_SKIP_CALLEES.has(receiver.name) &&
+				close >= 0
+			) {
+				knownGood = KNOWN_GOOD_SKIP_CONDITION.test(raw.slice(open + 1, close));
+			}
+		}
+		const start = receiver?.start ?? index;
+		const form = raw.slice(start, end).replace(/\s+/g, " ").trim();
+		sites.push({
+			file,
+			line: raw.slice(0, index).split("\n").length,
+			form,
+			knownGood,
+		});
+	}
+	return sites;
+}
+
+function unrecognizedSkipSitesInSources(
+	sources: ReadonlyArray<{ file: string; source: string }>,
+): string[] {
 	const found: string[] = [];
-	for (const { file: absolute, source: raw } of walkedTestSources()) {
-		const file = relativePosix(ROOT, absolute);
-		if (!file.startsWith("tests/scripts/")) continue;
-		const stripped = stripSource(raw);
-		for (const match of stripped.matchAll(UNCONDITIONAL_SKIP_PATTERN)) {
-			const line = raw.slice(0, match.index ?? 0).split("\n").length;
-			found.push(`${file}:${line}`);
+	for (const { file, source } of sources) {
+		for (const site of skipSitesInSource(file, source)) {
+			if (site.knownGood) continue;
+			const admitted = SKIP_FORM_EXEMPTIONS.some(
+				(row) => row.file === site.file && row.form === site.form,
+			);
+			if (!admitted) found.push(`${site.file}:${site.line}: ${site.form}`);
 		}
 	}
 	return found;
+}
+
+function unrecognizedSkipSites(): string[] {
+	return unrecognizedSkipSitesInSources(
+		walkedTestSources()
+			.map(({ file: absolute, source }) => ({
+				file: relativePosix(ROOT, absolute),
+				source,
+			}))
+			.filter(({ file }) => file.startsWith("tests/scripts/")),
+	);
+}
+
+function staleSkipFormExemptions(): string[] {
+	const present = new Set<string>();
+	for (const { file: absolute, source: raw } of walkedTestSources()) {
+		const file = relativePosix(ROOT, absolute);
+		if (!file.startsWith("tests/scripts/")) continue;
+		for (const site of skipSitesInSource(file, raw)) {
+			present.add(`${site.file}\0${site.form}`);
+		}
+	}
+	return SKIP_FORM_EXEMPTIONS.filter(
+		(row) => !present.has(`${row.file}\0${row.form}`),
+	).map((row) => `${row.file}: ${row.form}`);
 }
 
 function detectedWin32GateFiles(): string[] {
@@ -206,9 +430,170 @@ describe("win32 gate lane governance (#2536)", () => {
 	);
 
 	it(
-		"refuses an unconditional skipIf gate in maintainer-script tests",
+		"refuses every skip form except the known-good platform skip in maintainer-script tests",
 		() => {
-			expect(unconditionalSkipSites()).toEqual([]);
+			expect(unrecognizedSkipSites()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"admits every non-platform skip exemption with a reason and drops stale rows",
+		() => {
+			for (const row of SKIP_FORM_EXEMPTIONS) {
+				expect(row.reason.length, row.file).toBeGreaterThan(20);
+				expect(row.reason, row.file).toMatch(/#\d+/);
+			}
+			expect(staleSkipFormExemptions()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"admits the known-good win32 platform skip form, including through each",
+		() => {
+			for (const body of [
+				'it.skipIf(process.platform === "win32")("case", () => {});',
+				'describe.skipIf(process.platform === "win32")("suite", () => {});',
+				'test.skipIf(process.platform === "win32")("case", () => {});',
+				'it.skipIf(process.platform === "win32").each([1])("case", () => {});',
+			]) {
+				const sites = skipSitesInSource("tests/scripts/zz-probe.test.ts", body);
+				expect(sites, body).toHaveLength(1);
+				expect(sites[0]?.knownGood, body).toBe(true);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"ignores skip spellings inside comments and strings",
+		() => {
+			const body = [
+				'// it.skipIf(true)("comment", () => {});',
+				'/* describe.skip("block", () => {}); */',
+				'const inString = "it.skip(true)";',
+				"const inTemplate = `skipIf(true)`;",
+			].join("\n");
+			expect(skipSitesInSource("tests/scripts/zz-probe.test.ts", body)).toEqual(
+				[],
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	const refusedInProbe = (body: string) =>
+		skipSitesInSource("tests/scripts/zz-probe.test.ts", body)
+			.filter((site) => !site.knownGood)
+			.map((site) => site.form);
+
+	it(
+		"refuses skipIf(true) in a maintainer-script probe",
+		() => {
+			expect(refusedInProbe('it.skipIf(true)("case", () => {});')).toContain(
+				"it.skipIf(true)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses skipIf(1) in a maintainer-script probe",
+		() => {
+			expect(refusedInProbe('it.skipIf(1)("case", () => {});')).toContain(
+				"it.skipIf(1)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses skipIf(!0) in a maintainer-script probe",
+		() => {
+			expect(refusedInProbe('it.skipIf(!0)("case", () => {});')).toContain(
+				"it.skipIf(!0)",
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses a const alias condition in a maintainer-script probe",
+		() => {
+			expect(
+				refusedInProbe(
+					'const always = true;\nit.skipIf(always)("case", () => {});',
+				),
+			).toContain("it.skipIf(always)");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses an alias condition named win in a maintainer-script probe",
+		() => {
+			expect(
+				refusedInProbe('const win = true;\nit.skipIf(win)("case", () => {});'),
+			).toContain("it.skipIf(win)");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses an aliased skipIf callee in a maintainer-script probe",
+		() => {
+			const refused = refusedInProbe(
+				'const skipIf = it.skipIf;\nskipIf(true)("case", () => {});',
+			);
+			expect(refused).toContain("it.skipIf");
+			expect(refused).toContain("skipIf(true)");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses describe.skip in a maintainer-script probe",
+		() => {
+			expect(refusedInProbe('describe.skip("suite", () => {});')).toContain(
+				'describe.skip("suite", () => {})',
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses it.skip in a maintainer-script probe",
+		() => {
+			expect(refusedInProbe('it.skip("case", () => {});')).toContain(
+				'it.skip("case", () => {})',
+			);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses a helper wrapper around it.skip in a maintainer-script probe",
+		() => {
+			expect(
+				refusedInProbe(
+					'const skipCase = (name, fn) => it.skip(name, fn);\nskipCase("case", () => {});',
+				),
+			).toContain("it.skip(name, fn)");
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses an unexempted skip form in a new file even when exemptions exist",
+		() => {
+			expect(
+				unrecognizedSkipSitesInSources([
+					{
+						file: "tests/scripts/zz-probe.test.ts",
+						source: 'it.skipIf(1)("case", () => {});',
+					},
+				]),
+			).toEqual(["tests/scripts/zz-probe.test.ts:1: it.skipIf(1)"]);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
