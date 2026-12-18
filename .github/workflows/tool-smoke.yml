@@ -498,64 +498,135 @@ jobs:
           set -uo pipefail
           bin="$PI_LENS_HOME/bin"
           extra="$PI_LENS_HOME/tools/extra-lsps"
-          mkdir -p "$bin" "$extra"
-          echo "$bin" >> "$GITHUB_PATH"
-          echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV"
+          if ! mkdir -p "$bin" "$extra"; then
+            echo "::warning::could not create extra LSP directories under $PI_LENS_HOME"
+          fi
+          if [ -n "${GITHUB_PATH:-}" ]; then
+            echo "$bin" >> "$GITHUB_PATH" || echo "::warning::could not append $bin to GITHUB_PATH"
+          fi
+          if [ -n "${GITHUB_ENV:-}" ]; then
+            echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV" || echo "::warning::could not append MIX_INSTALL_DIR to GITHUB_ENV"
+          fi
 
+          elixir_warned=0
           if [ ! -x "$extra/elixir-ls-v0.31.1/language_server.sh" ]; then
-            unzip -q -o "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" -d "$extra/elixir-ls-v0.31.1" \
+            if (unzip -q -o "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" -d "$extra/elixir-ls-v0.31.1" \
               && chmod +x "$extra/elixir-ls-v0.31.1/language_server.sh" "$extra/elixir-ls-v0.31.1/launch.sh" \
-              && (echo "" | MIX_INSTALL_DIR="$extra/elixir-ls-v0.31.1/mix-installs" elixir "$extra/elixir-ls-v0.31.1/quiet_install.exs") \
-              || echo "::warning::elixir-ls v0.31.1 install failed"
+              && (echo "" | MIX_INSTALL_DIR="$extra/elixir-ls-v0.31.1/mix-installs" elixir "$extra/elixir-ls-v0.31.1/quiet_install.exs")); then
+              :
+            else
+              rc=$?
+              echo "::warning::elixir-ls v0.31.1 install failed (exit $rc)"
+              elixir_warned=1
+            fi
           fi
           if [ -x "$extra/elixir-ls-v0.31.1/language_server.sh" ]; then
-            ln -sf "$extra/elixir-ls-v0.31.1/language_server.sh" "$bin/elixir-ls"
-            echo "elixir-ls version $(cat "$extra/elixir-ls-v0.31.1/VERSION") (elixir $(elixir --version | tail -1))"
+            if ln -sf "$extra/elixir-ls-v0.31.1/language_server.sh" "$bin/elixir-ls" \
+              && elixir_ls_version="$(cat "$extra/elixir-ls-v0.31.1/VERSION")" \
+              && elixir_runtime_version="$(elixir --version | tail -1)"; then
+              echo "elixir-ls version $elixir_ls_version (elixir $elixir_runtime_version)"
+            else
+              rc=$?
+              echo "::warning::elixir-ls v0.31.1 link or version check failed (exit $rc); leaving it unavailable"
+              rm -f "$bin/elixir-ls"
+            fi
           else
             rm -f "$bin/elixir-ls"
+            if [ "$elixir_warned" != 1 ]; then
+              echo "::warning::elixir-ls v0.31.1 binary missing after unpack"
+            fi
           fi
 
+          lean_warned=0
           if [ ! -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
-            unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra" \
-              || echo "::warning::Lean v4.37.1 install failed"
+            if unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra"; then
+              :
+            else
+              rc=$?
+              echo "::warning::Lean v4.37.1 install failed (exit $rc)"
+              lean_warned=1
+            fi
           fi
           if [ -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
-            ln -sf "$extra/lean-4.37.1-linux/bin/lake" "$bin/lake"
-            ln -sf "$extra/lean-4.37.1-linux/bin/lean" "$bin/lean"
-            "$bin/lake" --version
+            if ln -sf "$extra/lean-4.37.1-linux/bin/lake" "$bin/lake" \
+              && ln -sf "$extra/lean-4.37.1-linux/bin/lean" "$bin/lean" \
+              && "$bin/lake" --version; then
+              :
+            else
+              rc=$?
+              echo "::warning::Lean v4.37.1 link or version check failed (exit $rc); leaving it unavailable"
+              rm -f "$bin/lake" "$bin/lean"
+            fi
           else
             rm -f "$bin/lake" "$bin/lean"
+            if [ "$lean_warned" != 1 ]; then
+              echo "::warning::Lean v4.37.1 binary missing after unpack"
+            fi
           fi
 
+          ocaml_warned=0
           if [ ! -x "$extra/ocamllsp-1.21.0/ocamllsp" ]; then
             export OPAMROOT="$RUNNER_TEMP/opam-root"
-            (sudo apt-get update && sudo apt-get install --yes opam m4 make gcc \
-              && opam init --bare --disable-sandboxing -y \
-              && opam repository set-url default https://opam.ocaml.org \
-              && opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y \
-              && eval "$(opam env)" \
-              && opam install -y ocaml-lsp-server.1.21.0 \
-              && mkdir -p "$extra/ocamllsp-1.21.0" \
-              && cp "$(opam var bin)/ocamllsp" "$extra/ocamllsp-1.21.0/ocamllsp") \
-              || echo "::warning::ocaml-lsp-server 1.21.0 install failed"
+            if timeout --kill-after=30s 22m bash -e -c '
+              set -uo pipefail
+              sudo apt-get update
+              sudo apt-get install --yes opam m4 make gcc
+              opam init --bare --disable-sandboxing -y
+              opam repository set-url default https://opam.ocaml.org
+              opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y
+              eval "$(opam env)"
+              opam install -y ocaml-lsp-server.1.21.0
+              mkdir -p "$1"
+              cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
+            ' bash "$extra/ocamllsp-1.21.0"; then
+              :
+            else
+              rc=$?
+              echo "::warning::ocaml-lsp-server 1.21.0 install failed (exit $rc)"
+              ocaml_warned=1
+            fi
           fi
           if [ -x "$extra/ocamllsp-1.21.0/ocamllsp" ]; then
-            ln -sf "$extra/ocamllsp-1.21.0/ocamllsp" "$bin/ocamllsp"
-            "$bin/ocamllsp" --version
+            if ln -sf "$extra/ocamllsp-1.21.0/ocamllsp" "$bin/ocamllsp" \
+              && "$bin/ocamllsp" --version; then
+              :
+            else
+              rc=$?
+              echo "::warning::ocaml-lsp-server 1.21.0 link or version check failed (exit $rc); leaving it unavailable"
+              rm -f "$bin/ocamllsp"
+            fi
           else
             rm -f "$bin/ocamllsp"
+            if [ "$ocaml_warned" != 1 ]; then
+              echo "::warning::ocaml-lsp-server 1.21.0 binary missing after unpack"
+            fi
           fi
 
+          shuck_warned=0
           if [ ! -x "$extra/shuck-v0.2.13/shuck" ]; then
-            mkdir -p "$extra/shuck-v0.2.13" \
-              && tar -xJf "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" -C "$extra/shuck-v0.2.13" --strip-components=1 \
-              || echo "::warning::shuck v0.2.13 install failed"
+            if (mkdir -p "$extra/shuck-v0.2.13" \
+              && tar -xJf "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" -C "$extra/shuck-v0.2.13" --strip-components=1); then
+              :
+            else
+              rc=$?
+              echo "::warning::shuck v0.2.13 install failed (exit $rc)"
+              shuck_warned=1
+            fi
           fi
           if [ -x "$extra/shuck-v0.2.13/shuck" ]; then
-            ln -sf "$extra/shuck-v0.2.13/shuck" "$bin/shuck"
-            "$bin/shuck" --version
+            if ln -sf "$extra/shuck-v0.2.13/shuck" "$bin/shuck" \
+              && "$bin/shuck" --version; then
+              :
+            else
+              rc=$?
+              echo "::warning::shuck v0.2.13 link or version check failed (exit $rc); leaving it unavailable"
+              rm -f "$bin/shuck"
+            fi
           else
             rm -f "$bin/shuck"
+            if [ "$shuck_warned" != 1 ]; then
+              echo "::warning::shuck v0.2.13 binary missing after unpack"
+            fi
           fi
           ls -l "$bin" || true
 
