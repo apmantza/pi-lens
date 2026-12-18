@@ -31,6 +31,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import yaml from "../../clients/deps/js-yaml.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = join(here, "..", "..");
@@ -84,6 +85,28 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 		rmSync(tmpDir, { recursive: true, force: true });
 	});
 
+	function runChild(
+		file: string,
+		args: string[],
+		options: { cwd: string; env: NodeJS.ProcessEnv; encoding: "utf8" },
+	) {
+		try {
+			const stdout = execFileSync(file, args, options);
+			return { status: 0, stdout, stderr: "" };
+		} catch (error) {
+			const e = error as {
+				status: number | null;
+				stdout: string;
+				stderr: string;
+			};
+			return {
+				status: e.status ?? -1,
+				stdout: e.stdout ?? "",
+				stderr: e.stderr ?? "",
+			};
+		}
+	}
+
 	function runCli(
 		argv: string[],
 		{
@@ -93,6 +116,8 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 			runEvent,
 			listedPrs,
 			commentDeny,
+			githubOutput,
+			logText,
 		}: {
 			rerunStatus?: string;
 			runAttempt?: string;
@@ -100,48 +125,44 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 			runEvent?: string;
 			listedPrs?: unknown[];
 			commentDeny?: "read" | "write";
+			githubOutput?: string;
+			logText?: string;
 		} = {},
 	) {
-		try {
-			const stdout = execFileSync(
-				process.execPath,
-				["--import", pathToFileURL(stubPath).href, cliPath, ...argv],
-				{
-					cwd: repoRoot,
-					env: {
-						...process.env,
-						GITHUB_REPOSITORY: "acme/repo",
-						GITHUB_TOKEN: "fake-token-for-test",
-						CLASSIFY_CLI_TEST_CALL_LOG: callLogPath,
-						CLASSIFY_CLI_TEST_RERUN_STATUS: rerunStatus,
-						CLASSIFY_CLI_TEST_RUN_ATTEMPT: runAttempt,
-						...(priorComment === undefined
-							? {}
-							: { CLASSIFY_CLI_TEST_PR_COMMENT: priorComment }),
-						...(runEvent === undefined
-							? {}
-							: { CLASSIFY_CLI_TEST_RUN_EVENT: runEvent }),
-						...(listedPrs === undefined
-							? {}
-							: { CLASSIFY_CLI_TEST_LISTED_PRS: JSON.stringify(listedPrs) }),
-						...(commentDeny === undefined
-							? {}
-							: { CLASSIFY_CLI_TEST_COMMENT_DENY: commentDeny }),
-						PI_LENS_HOME: piLensHome,
-						PILENS_DATA_DIR: piLensHome,
-					},
-					encoding: "utf8",
+		return runChild(
+			process.execPath,
+			["--import", pathToFileURL(stubPath).href, cliPath, ...argv],
+			{
+				cwd: repoRoot,
+				env: {
+					...process.env,
+					GITHUB_REPOSITORY: "acme/repo",
+					GITHUB_TOKEN: "fake-token-for-test",
+					CLASSIFY_CLI_TEST_CALL_LOG: callLogPath,
+					CLASSIFY_CLI_TEST_RERUN_STATUS: rerunStatus,
+					CLASSIFY_CLI_TEST_RUN_ATTEMPT: runAttempt,
+					...(priorComment === undefined
+						? {}
+						: { CLASSIFY_CLI_TEST_PR_COMMENT: priorComment }),
+					...(runEvent === undefined
+						? {}
+						: { CLASSIFY_CLI_TEST_RUN_EVENT: runEvent }),
+					...(listedPrs === undefined
+						? {}
+						: { CLASSIFY_CLI_TEST_LISTED_PRS: JSON.stringify(listedPrs) }),
+					...(commentDeny === undefined
+						? {}
+						: { CLASSIFY_CLI_TEST_COMMENT_DENY: commentDeny }),
+					...(githubOutput === undefined
+						? {}
+						: { GITHUB_OUTPUT: githubOutput }),
+					...(logText === undefined ? {} : { CLASSIFY_CLI_TEST_LOG: logText }),
+					PI_LENS_HOME: piLensHome,
+					PILENS_DATA_DIR: piLensHome,
 				},
-			);
-			return { status: 0, stdout, stderr: "" };
-		} catch (error) {
-			const e = error as {
-				status: number | null;
-				stdout: string;
-				stderr: string;
-			};
-			return { status: e.status ?? -1, stdout: e.stdout, stderr: e.stderr };
-		}
+				encoding: "utf8",
+			},
+		);
 	}
 
 	function readCalls() {
@@ -403,5 +424,79 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 		);
 		// Must fail before ever reaching the network -- no calls at all.
 		expect(readCalls()).toEqual([]);
+	});
+
+	// #6324 F1: a real failure whose assertion text contains the workflow's
+	// old '-> infra-' needle must still be labeled ci:real. Run the REAL
+	// classifier step under bash with the spoofed log served by the fetch
+	// stub, and read what the fake gh was asked to label.
+	it("#6324 F1: spoofed failure text cannot hijack the workflow verdict label", () => {
+		const githubOutput = join(tmpDir, "github-output");
+		writeFileSync(githubOutput, "");
+		const ghLog = join(tmpDir, "gh.log");
+		const binDir = join(tmpDir, "bin");
+		mkdirSync(binDir, { recursive: true });
+		writeFileSync(
+			join(binDir, "gh"),
+			'#!/bin/sh\nprintf \'%s\\n\' "$*" >> "$FAKE_GH_LOG"\n',
+			{ mode: 0o755 },
+		);
+		const workflow = yaml.load(
+			readFileSync(
+				join(repoRoot, ".github/workflows/ci-infra-kill-rerun.yml"),
+				"utf8",
+			),
+		) as {
+			jobs: { classify: { steps: Array<{ run?: string }> } };
+		};
+		const step = workflow.jobs.classify.steps.find(
+			(candidate) =>
+				typeof candidate.run === "string" &&
+				candidate.run.includes("gh pr edit"),
+		);
+		if (typeof step?.run !== "string")
+			throw new Error("classify label step missing");
+		const script = join(tmpDir, "classify-step.sh");
+		writeFileSync(script, step.run);
+		const result = runChild(
+			"bash",
+			["--noprofile", "--norc", "-eo", "pipefail", script],
+			{
+				cwd: repoRoot,
+				env: {
+					...process.env,
+					GITHUB_REPOSITORY: "acme/repo",
+					GITHUB_TOKEN: "fake-token-for-test",
+					GH_TOKEN: "fake-token-for-test",
+					RUN_ID: "999",
+					HEAD_SHA: "deadbeef",
+					PR_NUMBER: "42",
+					GITHUB_OUTPUT: githubOutput,
+					CLASSIFY_CLI_TEST_CALL_LOG: callLogPath,
+					CLASSIFY_CLI_TEST_RERUN_STATUS: "201",
+					CLASSIFY_CLI_TEST_RUN_ATTEMPT: "1",
+					CLASSIFY_CLI_TEST_PR_COMMENT:
+						"ci-classifier: infra-kill (old) <!-- ci-classifier:sha=deadbeef rerun=false attempt=1 -->",
+					CLASSIFY_CLI_TEST_LOG:
+						'AssertionError: expected "-> infra-spoof" to be "ok"\n',
+					NODE_OPTIONS: `--import ${pathToFileURL(stubPath).href}`,
+					FAKE_GH_LOG: ghLog,
+					PATH: `${binDir}:${process.env.PATH ?? ""}`,
+					PI_LENS_HOME: piLensHome,
+					PILENS_DATA_DIR: piLensHome,
+				},
+				encoding: "utf8",
+			},
+		);
+		expect(result.status, result.stderr).toBe(0);
+		expect(result.stdout).toContain("-> infra-spoof");
+		expect(readFileSync(githubOutput, "utf8")).toContain("verdict=real");
+		const calls = readFileSync(ghLog, "utf8").trim().split("\n");
+		expect(calls.some((line) => line.includes("--add-label ci:infra"))).toBe(
+			false,
+		);
+		expect(calls.some((line) => line.includes("--add-label ci:real"))).toBe(
+			true,
+		);
 	});
 });

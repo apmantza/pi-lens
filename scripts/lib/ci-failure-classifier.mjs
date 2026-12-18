@@ -167,7 +167,7 @@ export const NET_PATTERN =
 const ERROR_PREFIXED_LINE =
 	/^(?:\s*npm (?:error\b|ERR!)(?:\s|$).*|.*::error::infra:.*|.*\brequest to https?:\/\/\S+ failed, reason:.*)$/gim;
 const CI_INFRA_LINE =
-	/^(?:.*(?:Unable to upload SARIF file|SARIF upload).*(?:\b(?:429|5\d\d)\b|failed).*$|.*Initialize CodeQL.*(?:\b(?:429|5\d\d)\b|failed).*$|.*codeload\.github\.com.*\b(?:429|503)\b.*|.*npm ci[\s\S]{0,200}\bETIMEDOUT\b.*)$/gim;
+	/^(?:.*(?:Unable to upload SARIF file|SARIF upload).*(?:\b(?:429|5\d\d)\b|failed).*$|.*Initialize CodeQL.*(?:\b(?:429|5\d\d)\b|failed).*$|.*codeload\.github\.com.*\b(?:429|503)\b.*|.*npm ci[\s\S]{0,200}\bETIMEDOUT\b.*)$/im;
 // #2839: the npm-retry wrapper's own retry witness. scripts/npm-retry.mjs
 // prints `npm-retry: attempt ${attempt + 1} ${reason}` for EVERY failed
 // attempt, so the needle is scoped to the network reason -- the same log

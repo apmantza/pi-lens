@@ -101,6 +101,27 @@ describe("diff-keyed compliance (#4585)", () => {
 			).join(),
 		).toContain("row 1");
 	});
+	it("accepts a Controls row with a reason for a behaviour-preserving change (row 2)", () => {
+		const { diff, headFiles } = image(
+			"scripts/sample.mjs",
+			"values.sort((a, b) => (String(a) < String(b) ? -1 : 1));",
+		);
+		const control = [
+			"## Controls",
+			"| file | reason |",
+			"| --- | --- |",
+			"| `scripts/sample.mjs` | behaviour-preserving code-unit comparator |",
+		].join("\n");
+		expect(errors(control, diff, headFiles)).toEqual([]);
+		expect(errors("", diff, headFiles).join()).toContain("row 2");
+		expect(
+			errors(
+				control.replace("behaviour-preserving code-unit comparator", ""),
+				diff,
+				headFiles,
+			).join(),
+		).toContain("row 2");
+	});
 	it("accepts a bare fence around a real transcript (#4585 bare fence)", () => {
 		const { diff, headFiles } = image(
 			"tests/a.test.ts",

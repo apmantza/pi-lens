@@ -13,6 +13,7 @@
 // completed first-attempt CI failure. That path limits eligibility to
 // infra-kill and skips runs whose Unit-tests job did not fail.
 
+import { appendFileSync } from "node:fs";
 import { runClassifier } from "./lib/ci-failure-classifier.mjs";
 import { githubFetcher } from "./lib/github-rest.mjs";
 
@@ -105,6 +106,19 @@ async function main() {
 		skipMissingJob,
 		allowMissingPr,
 	});
+	const verdict =
+		"skipped" in result
+			? result.advisoryOnly === true
+				? "advisory-only"
+				: "real"
+			: result.classification.kind.startsWith("infra-")
+				? "infra"
+				: "real";
+	// #6324 F1: the workflow label step reads this verdict from GITHUB_OUTPUT,
+	// never from stdout where the untrusted failure text in commentBody lives.
+	if (process.env.GITHUB_OUTPUT) {
+		appendFileSync(process.env.GITHUB_OUTPUT, `verdict=${verdict}\n`);
+	}
 	if ("skipped" in result) {
 		console.log(`CI failure classifier skipped: ${result.reason}`);
 		return;
@@ -117,9 +131,24 @@ async function main() {
 		`${prLabel} sha=${result.sha} job=${result.jobName} -> ` +
 			`${result.classification.kind}${result.rerunTriggeredThisPass ? " (rerun triggered)" : ""}`,
 	);
-	console.log(result.commentBody);
+	// The comment body echoes log text from the failed job. Flatten control
+	// characters so untrusted failure text cannot forge a log line (#6324 F1).
+	console.log(flattenLogLine(result.commentBody));
 	// #4382: one annotation line when the sticky comment could not be written.
 	if (result.commentWarning) console.log(`::warning::${result.commentWarning}`);
+}
+
+/** Collapse line breaks and control characters so echoed log text stays one line. */
+function flattenLogLine(value) {
+	let out = "";
+	for (const character of value) {
+		const code = character.codePointAt(0) ?? 0;
+		out +=
+			code < 32 || code === 127 || code === 0x2028 || code === 0x2029
+				? " "
+				: character;
+	}
+	return out;
 }
 
 main().catch((error) => {
