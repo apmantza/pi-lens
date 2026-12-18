@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { moduleImportSpecifier } from "../support/module-import-specifier.js";
 
 // #4717: the PR-body lint reads markdown through `marked`, loaded lazily by
 // `scripts/lib/markdown-lexer.mjs`. Two jobs import `scripts/check-pr-body.mjs`
@@ -34,7 +35,7 @@ const run = (cwd: string, args: string[], env: Record<string, string> = {}) =>
 const lintBody = (scripts: string) => [
 	"--input-type=module",
 	"-e",
-	`const m = await import(${JSON.stringify(join(scripts, "check-pr-body.mjs"))});` +
+	`const m = await import(${JSON.stringify(moduleImportSpecifier(join(scripts, "check-pr-body.mjs")))});` +
 		'console.log("errors", m.lintPrBody("## Tests\\nx").errors.length);',
 ];
 
@@ -95,7 +96,7 @@ describe("markdown-lexer entry points with no install (#4717)", () => {
 			join(root, "bare"),
 			[
 				"--import",
-				join(root, "fetch-stub.mjs"),
+				moduleImportSpecifier(join(root, "fetch-stub.mjs")),
 				"scripts/check-close-keywords.mjs",
 				mode,
 			],

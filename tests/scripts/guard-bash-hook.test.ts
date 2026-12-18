@@ -41,7 +41,13 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import {
+	afterAll,
+	beforeAll,
+	describe as vitestDescribe,
+	expect,
+	it,
+} from "vitest";
 import {
 	classifySegment,
 	classifyPayload,
@@ -73,6 +79,11 @@ const HOOK = join(repoRoot, "scripts", "hooks", "guard-bash.mjs");
 // touch the filesystem at `cwd` itself (only at a RESOLVED worktree/mktemp
 // argument, e.g. the node_modules-symlink-hazard fixtures below, which
 // build real directories for exactly that reason).
+// POSIX-only semantics: the hook fixtures use /home/dev and /tmp cwds, POSIX
+// symlinks, and bash shell spelling; Windows has no bash-hook contract here (#6122).
+const describe =
+	process.platform === "win32" ? vitestDescribe.skip : vitestDescribe;
+
 const PAYLOAD_CWD = "/home/dev/pi-lens-guard-bash-fixed-cwd";
 
 // Every env var this suite's own process runs under, MINUS PI_LENS_HOME --

@@ -8,6 +8,7 @@ import {
 	resolveLocalTsc,
 } from "../../scripts/build-dist-tsc.mjs";
 import { createIsolatedExecPrefix } from "../../scripts/lib/exec-isolation.mjs";
+import { relativeInside } from "../../clients/path-utils.js";
 
 // #2593: build:dist's `npx --yes -p typescript@7.0.2 tsc --project
 // tsconfig.dist.json --noCheck` shares the EXACT same npm-exec resolution
@@ -151,7 +152,7 @@ describe("planTscInvocation local-vs-fallback branching (#2593 review round 2, F
 			expect(prefixIndex).toBeGreaterThanOrEqual(0);
 			const prefixArg = argv[prefixIndex + 1];
 			expect(prefixArg).not.toBe(root);
-			expect(path.relative(root, prefixArg ?? "").startsWith("..")).toBe(true);
+			expect(relativeInside(root, prefixArg ?? "")).toBeUndefined();
 
 			// #4066: the fallback uses the resolved lock version, never a caller pin.
 			const lock = JSON.parse(
