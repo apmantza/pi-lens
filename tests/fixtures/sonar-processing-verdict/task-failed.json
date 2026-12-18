@@ -1,0 +1,16 @@
+{
+	"task": {
+		"id": "AaKDckat8NMy3slmGa-9",
+		"type": "REPORT",
+		"componentKey": "apmantza_pi-lens",
+		"componentName": "pi-lens",
+		"status": "FAILED",
+		"submittedAt": "2026-12-17T09:59:56+0000",
+		"startedAt": "2026-12-17T09:59:57+0000",
+		"executedAt": "2026-12-17T10:00:44+0000",
+		"executionTimeMs": 47000,
+		"errorMessage": "The new code period couldn't be resolved",
+		"logs": false,
+		"organization": "apmantza"
+	}
+}

@@ -1,0 +1,12 @@
+{
+	"task": {
+		"id": "AY6canceledTaskId",
+		"type": "REPORT",
+		"componentKey": "apmantza_pi-lens",
+		"componentName": "pi-lens",
+		"status": "CANCELED",
+		"errorMessage": "Task cancelled",
+		"logs": false,
+		"organization": "apmantza"
+	}
+}
