@@ -30,8 +30,9 @@ name: scheduled run notify
 # rerun once (`gh run rerun --failed`) before anything is reported. After that
 # rerun, a red set still made up only of capacity cancels adds a counted line
 # to the run summary and opens no tracking issue, until the same leg has gone
-# three consecutive days with no runner; that third day files the notice,
-# naming the leg and the days. A run red for any other reason files or
+# three consecutive days with no runner; only the run that first reaches that
+# third day files the notice, naming the leg and the days, and later days
+# stay counted and silent. A run red for any other reason files or
 # refreshes the one tracking issue, and a run whose every job is success or
 # skipped closes it.
 # Each workflow keeps its own tracker (the title carries the workflow's name).

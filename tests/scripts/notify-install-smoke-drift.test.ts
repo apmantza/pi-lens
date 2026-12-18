@@ -444,6 +444,7 @@ type RunStub = {
 	annotations?: Record<string, unknown[]>;
 	failApi?: boolean;
 	failAnnotations?: boolean;
+	failAnnotationsFor?: Array<number | string>;
 	failRerun?: boolean;
 };
 
@@ -471,8 +472,8 @@ function stubRunGh(root: string, cfg: RunStub) {
 			`  if (cfg.failApi) { console.error("HTTP 502"); process.exit(1); }`,
 			`  const path = args.find((a) => a.startsWith("repos/")) ?? "";`,
 			`  if (path.includes("/annotations")) {`,
-			`    if (cfg.failAnnotations) { console.error("HTTP 502"); process.exit(1); }`,
 			`    const id = path.match(/check-runs\\/(\\d+)\\/annotations/)?.[1];`,
+			`    if (cfg.failAnnotations || (cfg.failAnnotationsFor ?? []).some((bad) => String(bad) === id)) { console.error("HTTP 502"); process.exit(1); }`,
 			`    console.log(JSON.stringify(annotations(findJob(id))));`,
 			`  } else if (path.includes("/actions/jobs/")) {`,
 			`    const id = path.match(/actions\\/jobs\\/(\\d+)/)?.[1];`,
@@ -1096,7 +1097,7 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 		expect(out.summary).toContain("notice filed");
 	});
 
-	it("a fourth consecutive no-runner day does not notify again", () => {
+	it("a fourth consecutive no-runner day does not notify again and states the streak day", () => {
 		const leg = "macos-latest · yarn";
 		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
 		const history = [16, 15, 14].map((day, index) => ({
@@ -1115,7 +1116,31 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 			},
 		);
 		expect(verbs(out.calls)).toEqual(NONE);
-		expect(out.summary).toContain("no notice");
+		expect(out.summary).toContain("streak day 4");
+		expect(out.summary).not.toContain("below 3");
+	});
+
+	it("a fifth consecutive no-runner day does not notify again and states the streak day", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const history = [17, 16, 15, 14].map((day, index) => ({
+			databaseId: 7350 + index,
+			createdAt: `2026-12-${day}T00:11:00Z`,
+			attempt: 1,
+			conclusion: "failure",
+			jobs: dayJobs(),
+		}));
+		const out = runScheduled(
+			{ jobs: dayJobs(), history },
+			{
+				attempt: 2,
+				started: "2026-12-18T00:11:00Z",
+				summary: true,
+			},
+		);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(out.summary).toContain("streak day 5");
+		expect(out.summary).not.toContain("below 3");
 	});
 
 	it("a mixed set (one real failure beside capacity cancels) notifies as before", () => {
@@ -1153,6 +1178,135 @@ describe("notify-install-smoke-drift.mjs capacity cancels (#6238 remainder)", ()
 			{ attempt: 2 },
 		);
 		expect(verbs(out.calls)).toEqual(["issue create"]);
-		expect(out.stdout).toContain("treating it as an ordinary red");
+		expect(out.stdout).toContain("treating the set as an ordinary red notice");
+	});
+
+	it("unreadable no-runner evidence on a historical day files the notice instead of breaking the streak", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const badDayJobs = dayJobs();
+		const badLeg = badDayJobs[1];
+		const out = runScheduled(
+			{
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 7701,
+						createdAt: "2026-12-15T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7702,
+						createdAt: "2026-12-14T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: badDayJobs,
+					},
+				],
+				failAnnotationsFor: [badLeg.id],
+			},
+			{ attempt: 2, started: "2026-12-16T00:11:00Z", summary: true },
+		);
+		expect(out.status).toBe(0);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.stdout).toContain("treating the set as an ordinary red notice");
+	});
+
+	it("an attempt-1 capacity-cancel retry counts the cancel in the summary", () => {
+		const out = runScheduled(
+			{ jobs: [ok("a"), unacquired("macos-latest · npm")] },
+			{ attempt: 1, summary: true },
+		);
+		expect(verbs(out.calls)).toEqual(["run rerun"]);
+		expect(out.summary).toContain("1 macOS capacity cancel");
+		expect(out.summary).toContain("reran the failed jobs once");
+	});
+
+	it("a set with one unacquired leg lacking no-runner evidence notifies instead of counting as capacity-only", () => {
+		const proven = unacquired("macos-latest · npm");
+		const unproven = unacquired("macos-latest · yarn");
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), proven, unproven],
+				annotations: { [String(unproven.id)]: [] },
+			},
+			{ attempt: 2, summary: true },
+		);
+		expect(verbs(out.calls)).toEqual(["issue create"]);
+		expect(out.summary).toBe("");
+	});
+
+	it("reads only the 14 most recent scheduled master runs", () => {
+		const out = runScheduled(
+			{ jobs: [ok("a"), unacquired("macos-latest · npm")] },
+			{ attempt: 2 },
+		);
+		const list = out.calls.find(
+			(c) => c.args[0] === "run" && c.args[1] === "list",
+		);
+		expect(list?.args).toEqual(
+			expect.arrayContaining([
+				"--event",
+				"schedule",
+				"--branch",
+				"master",
+				"--limit",
+				"14",
+			]),
+		);
+	});
+
+	it("excludes the current run id even when a history row dates it on a previous UTC day", () => {
+		const leg = "macos-latest · yarn";
+		const dayJobs = () => [ok("ubuntu-latest · npm"), unacquired(leg)];
+		const out = runScheduled(
+			{
+				jobs: dayJobs(),
+				history: [
+					{
+						databaseId: 49426636794,
+						createdAt: "2026-12-14T23:50:00Z",
+						attempt: 2,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+					{
+						databaseId: 7401,
+						createdAt: "2026-12-13T00:11:00Z",
+						attempt: 1,
+						conclusion: "failure",
+						jobs: dayJobs(),
+					},
+				],
+			},
+			{
+				attempt: 2,
+				started: "2026-12-15T00:11:00Z",
+				summary: true,
+			},
+		);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(out.summary).toContain("below 3 consecutive days");
+	});
+
+	it("a below-threshold capacity-cancel set leaves an open tracker untouched", () => {
+		const out = runScheduled(
+			{
+				jobs: [ok("a"), unacquired("macos-latest · npm")],
+				issues: [{ number: 77, title: RED_TRACKER_TITLE, body: "open" }],
+			},
+			{ attempt: 2, summary: true },
+		);
+		expect(verbs(out.calls)).toEqual(NONE);
+		expect(
+			out.calls.some(
+				(c) =>
+					c.args[0] === "issue" &&
+					(c.args[1] === "close" || c.args[1] === "edit"),
+			),
+		).toBe(false);
+		expect(out.summary).toContain("no notice");
 	});
 });

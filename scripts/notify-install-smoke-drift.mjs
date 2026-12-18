@@ -233,8 +233,16 @@ function readRunJobs(repo, runId, attempt) {
 		.map((line) => JSON.parse(line));
 }
 
-/** Consecutive calendar days without a runner before a capacity cancel notifies (maintainer decision, #6238). */
+/**
+ * Consecutive calendar days without a runner before a capacity cancel notifies
+ * (maintainer decision, #6238). The notice is keyed to the scheduled run that
+ * first reaches this third day: a leg already on its fourth or later day is
+ * counted and silent, never notified a second time.
+ */
 const NO_RUNNER_DAYS = 3;
+
+/** Previous scheduled runs read to count a no-runner streak; also `gh run list --limit`. */
+const SCHEDULED_RUN_LIST_LIMIT = 14;
 
 function utcDayOf(value) {
 	const ms = Date.parse(value ?? "");
@@ -255,13 +263,16 @@ function appendSummary(env, line) {
 
 /**
  * #6284's no-runner classification, called through the ci-verdict seam rather
- * than re-derived from the step count. A read failure is not a capacity cancel:
- * the red set stays an ordinary notice.
+ * than re-derived from the step count. Returns "capacity" only when the
+ * evidence proves a no-runner cancel, "unknown" when the read failed, and
+ * "not-capacity" for every other job. Failure is fail-closed: unknown
+ * evidence makes the set an ordinary red notice, never a silently broken
+ * streak.
  */
 function makeNoRunnerChecker(repo, warnings) {
 	const cache = new Map();
 	return (runId, job) => {
-		if (!isUnacquiredMacosLeg(job) || job.id == null) return false;
+		if (!isUnacquiredMacosLeg(job) || job.id == null) return "not-capacity";
 		const key = `${runId}:${job.id}`;
 		if (cache.has(key)) return cache.get(key);
 		const row = {
@@ -269,13 +280,17 @@ function makeNoRunnerChecker(repo, warnings) {
 			detailsUrl: `https://github.com/${repo}/actions/runs/${runId}/job/${job.id}`,
 		};
 		const { noRunner, note } = readNoRunnerCancel(repo, row, gh);
-		if (note && !warnings.has(key)) {
-			warnings.add(key);
-			console.log(
-				`::warning::[notify-install-smoke-drift] no-runner evidence unreadable for ${job.name} (run ${runId}): ${note}; treating it as an ordinary red.`,
-			);
+		if (note) {
+			if (!warnings.has(key)) {
+				warnings.add(key);
+				console.log(
+					`::warning::[notify-install-smoke-drift] no-runner evidence unreadable for ${job.name} (run ${runId}): ${note}; treating the set as an ordinary red notice.`,
+				);
+			}
+			cache.set(key, "unknown");
+			return "unknown";
 		}
-		const result = noRunner === true;
+		const result = noRunner === true ? "capacity" : "not-capacity";
 		cache.set(key, result);
 		return result;
 	};
@@ -294,7 +309,7 @@ function readScheduledRunMap(repo, workflow, currentRunId) {
 		"--branch",
 		"master",
 		"--limit",
-		"14",
+		String(SCHEDULED_RUN_LIST_LIMIT),
 		"--json",
 		"databaseId,createdAt,attempt,conclusion",
 	]);
@@ -310,16 +325,9 @@ function readScheduledRunMap(repo, workflow, currentRunId) {
 	return byDay;
 }
 
-function dayHadNoRunner(
-	repo,
-	runsByDay,
-	jobsCache,
-	checkNoRunner,
-	legName,
-	day,
-) {
+function dayNoRunner(repo, runsByDay, jobsCache, checkNoRunner, legName, day) {
 	const run = runsByDay.get(day);
-	if (!run) return false;
+	if (!run) return "not-capacity";
 	const runId = String(run.databaseId);
 	const attempt = Number(run.attempt) || 1;
 	const key = `${runId}:${attempt}`;
@@ -329,10 +337,11 @@ function dayHadNoRunner(
 		jobsCache.set(key, jobs);
 	}
 	const job = jobs.find((candidate) => candidate.name === legName);
-	return job ? checkNoRunner(runId, job) : false;
+	return job ? checkNoRunner(runId, job) : "not-capacity";
 }
 
-function noRunnerStreakDays(
+/** Consecutive no-runner days ending on `day`, capped by the run-list window. */
+function noRunnerStreak(
 	repo,
 	runsByDay,
 	jobsCache,
@@ -341,15 +350,21 @@ function noRunnerStreakDays(
 	day,
 ) {
 	const days = [day];
-	for (let offset = 1; offset <= NO_RUNNER_DAYS; offset++) {
+	for (let offset = 1; offset < SCHEDULED_RUN_LIST_LIMIT; offset++) {
 		const date = shiftDay(day, -offset);
-		if (
-			!dayHadNoRunner(repo, runsByDay, jobsCache, checkNoRunner, legName, date)
-		)
-			break;
+		const verdict = dayNoRunner(
+			repo,
+			runsByDay,
+			jobsCache,
+			checkNoRunner,
+			legName,
+			date,
+		);
+		if (verdict === "unknown") return { days, unknown: true };
+		if (verdict !== "capacity") break;
 		days.push(date);
 	}
-	return days;
+	return { days, unknown: false };
 }
 
 /**
@@ -414,7 +429,7 @@ function mainRun(env) {
 			const raw = rawByName.get(job.name);
 			return {
 				...job,
-				capacityCancel: raw ? checkNoRunner(runId, raw) : false,
+				capacityCancel: raw ? checkNoRunner(runId, raw) === "capacity" : false,
 			};
 		});
 		capacityOnly = red.every((job) => job.capacityCancel);
@@ -447,9 +462,9 @@ function mainRun(env) {
 	if (action === "file-or-refresh" && capacityOnly) {
 		const runsByDay = readScheduledRunMap(repo, workflow, runId);
 		const jobsCache = new Map();
-		const escalated = [];
+		const streaks = [];
 		for (const job of red) {
-			const days = noRunnerStreakDays(
+			const streak = noRunnerStreak(
 				repo,
 				runsByDay,
 				jobsCache,
@@ -457,25 +472,37 @@ function mainRun(env) {
 				job.name,
 				day,
 			);
-			if (days.length === NO_RUNNER_DAYS) {
-				escalated.push({ name: job.name, days: [...days].reverse() });
+			if (streak.unknown) {
+				capacityOnly = false;
+				break;
 			}
+			streaks.push({ name: job.name, days: [...streak.days].reverse() });
 		}
-		if (escalated.length === 0) {
+		if (capacityOnly) {
+			const escalated = streaks.filter(
+				(job) => job.days.length === NO_RUNNER_DAYS,
+			);
+			if (escalated.length === 0) {
+				const streakDay = Math.max(...streaks.map((job) => job.days.length));
+				const reason =
+					streakDay < NO_RUNNER_DAYS
+						? `below ${NO_RUNNER_DAYS} consecutive days`
+						: `streak day ${streakDay}; notification is keyed to the run that first reached ${NO_RUNNER_DAYS}`;
+				appendSummary(
+					env,
+					`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); no notice (${reason}).`,
+				);
+				console.log(
+					`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); no notice (${reason}).`,
+				);
+				return 0;
+			}
 			appendSummary(
 				env,
-				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); no notice (below ${NO_RUNNER_DAYS} consecutive days).`,
+				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
 			);
-			console.log(
-				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); no notice (below ${NO_RUNNER_DAYS} consecutive days).`,
-			);
-			return 0;
+			opts.escalated = escalated;
 		}
-		appendSummary(
-			env,
-			`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
-		);
-		opts.escalated = escalated;
 	}
 
 	if (action === "file-or-refresh") {
