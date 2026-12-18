@@ -195,7 +195,17 @@ function sendApplyEdit(spec) {
 }
 
 const openDocuments = new Map();
+const openDocumentVersions = new Map();
 const didCreateUris = new Set();
+// #6351: `current`, `stale` (one below the open version), or a number.
+function editTextDocumentVersion(mode, uri) {
+	if (mode === undefined || mode === "") return null;
+	const current = openDocumentVersions.get(uri) ?? 0;
+	if (mode === "current") return current;
+	if (mode === "stale") return current - 1;
+	const parsed = Number.parseInt(mode, 10);
+	return Number.isNaN(parsed) ? current : parsed;
+}
 
 // #5943: mirror typescript-language-server 5.3.0's toOpenDocument/toTsFilePath:
 // parse the argument as a URI and require the "file:" scheme matching an open
@@ -2021,6 +2031,10 @@ function handle(raw) {
 			data.params?.textDocument?.uri,
 			data.params?.textDocument?.text ?? "",
 		);
+		openDocumentVersions.set(
+			data.params?.textDocument?.uri,
+			data.params?.textDocument?.version ?? 0,
+		);
 		recoverHealthOn(data.params?.textDocument?.text);
 		if (PUSH_DIAGNOSTIC_POSITION !== undefined) {
 			const publish = () => {
@@ -2195,6 +2209,12 @@ function handle(raw) {
 			process.exit(0);
 		if (typeof text === "string") {
 			openDocuments.set(data.params?.textDocument?.uri, text);
+		}
+		if (typeof data.params?.textDocument?.version === "number") {
+			openDocumentVersions.set(
+				data.params?.textDocument?.uri,
+				data.params?.textDocument?.version,
+			);
 		}
 		recoverHealthOn(text);
 		playWireSteps(
@@ -2701,6 +2721,8 @@ function handle(raw) {
 			return;
 		}
 		const changes = {};
+		const documentChanges = [];
+		const versionMode = process.env.FAKE_LSP_RENAME_VERSION;
 		for (const [docUri, text] of openDocuments) {
 			const edits = [];
 			text.split("\n").forEach((docLine, docLineIndex) => {
@@ -2715,9 +2737,24 @@ function handle(raw) {
 					});
 				}
 			});
-			if (edits.length > 0) changes[docUri] = edits;
+			if (edits.length === 0) continue;
+			if (versionMode) {
+				documentChanges.push({
+					textDocument: {
+						uri: docUri,
+						version: editTextDocumentVersion(versionMode, docUri),
+					},
+					edits,
+				});
+			} else {
+				changes[docUri] = edits;
+			}
 		}
-		send({ jsonrpc: "2.0", id: data.id, result: { changes } });
+		send({
+			jsonrpc: "2.0",
+			id: data.id,
+			result: versionMode ? { documentChanges } : { changes },
+		});
 		return;
 	}
 
@@ -2778,24 +2815,32 @@ function handle(raw) {
 
 	if (data.method === "codeAction/resolve") {
 		const uri = data.params?.data?.uri ?? "file:///test.ts";
+		const textEdit = {
+			range: {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 5 },
+			},
+			newText: "hello",
+		};
+		const versionMode = process.env.FAKE_LSP_CODE_ACTION_EDIT_VERSION;
 		send({
 			jsonrpc: "2.0",
 			id: data.id,
 			result: {
 				...data.params,
-				edit: {
-					changes: {
-						[uri]: [
-							{
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 5 },
+				edit: versionMode
+					? {
+							documentChanges: [
+								{
+									textDocument: {
+										uri,
+										version: editTextDocumentVersion(versionMode, uri),
+									},
+									edits: [textEdit],
 								},
-								newText: "hello",
-							},
-						],
-					},
-				},
+							],
+						}
+					: { changes: { [uri]: [textEdit] } },
 			},
 		});
 		return;

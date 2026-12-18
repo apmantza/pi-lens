@@ -35,6 +35,7 @@ import {
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
 import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
+import { applyWorkspaceEdit } from "../../../clients/lsp/edits.js";
 import { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -1112,12 +1113,20 @@ describe("LSP Client Integration — UTF-8 position encoding (#269)", () => {
 		fs.writeFileSync(filePath, SRC); // toWirePosition reads the line from disk
 		proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
-			env: { ...process.env, FAKE_LSP_POSITION_ENCODING: "utf-8" },
+			env: {
+				...process.env,
+				FAKE_LSP_POSITION_ENCODING: "utf-8",
+				// #6351: stamp resolved codeAction and rename edits with the
+				// current open document version.
+				FAKE_LSP_CODE_ACTION_EDIT_VERSION: "current",
+				FAKE_LSP_RENAME: "1",
+				FAKE_LSP_RENAME_VERSION: "current",
+			},
 		});
 		client = await createLSPClient({
 			serverId: "fake-utf8",
 			process: proc,
-			root: process.cwd(),
+			root: tmpDir,
 		});
 	});
 
@@ -1149,6 +1158,28 @@ describe("LSP Client Integration — UTF-8 position encoding (#269)", () => {
 		expect(sentChar).toBe(Buffer.byteLength("const café = ", "utf8"));
 		expect(sentChar).toBe(14);
 		expect(sentChar).toBeGreaterThan(13);
+	});
+
+	// #6351: a utf-8 server's resolved codeAction edit stamped with the
+	// current open version must pass the version preflight and apply.
+	it("applies a utf-8 codeAction edit stamped with the open document version", async () => {
+		await client!.notify.open(filePath, SRC, "typescript");
+		const actions = await client!.codeAction(filePath, 0, 0, 0, 5);
+		expect(actions?.[0]?.edit).toBeDefined();
+		await applyWorkspaceEdit(actions![0].edit!, tmpDir);
+		expect(fs.readFileSync(filePath, "utf-8")).toBe("hello café = value;\n");
+	});
+
+	it("applies a utf-8 rename edit stamped with the open document version", async () => {
+		const renameSrc = "const value = value;\n";
+		fs.writeFileSync(filePath, renameSrc);
+		await client!.notify.open(filePath, renameSrc, "typescript");
+		const edit = await client!.rename(filePath, 0, 6, "renamed");
+		expect(edit).not.toBeNull();
+		await applyWorkspaceEdit(edit!, tmpDir);
+		expect(fs.readFileSync(filePath, "utf-8")).toBe(
+			"const renamed = renamed;\n",
+		);
 	});
 });
 

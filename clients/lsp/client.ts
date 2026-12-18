@@ -8317,6 +8317,7 @@ export async function normalizeClientWorkspaceEdit(
 		edit,
 		state.positionEncoding,
 		state.root,
+		state.documentVersions,
 	)) as LSPWorkspaceEdit;
 	return stripDocumentVersions(normalized);
 }

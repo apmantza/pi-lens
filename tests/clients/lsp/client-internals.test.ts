@@ -317,35 +317,43 @@ describe("client workspace edit normalization", () => {
 		}
 	});
 
-	it("still rejects a stale version at normalize time (validation intact)", async () => {
-		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-client-edit-"));
-		const filePath = path.join(root, "file.ts");
-		fs.writeFileSync(filePath, "old\n", "utf-8");
-		const state = createMockState({ root, positionEncoding: "utf-16" });
-		state.documentVersions.set(normalizeMapKey(filePath), 1);
-		try {
-			await expect(
-				normalizeClientWorkspaceEdit(state, {
-					documentChanges: [
-						{
-							textDocument: { uri: pathToFileURL(filePath).href, version: 9 },
-							edits: [
-								{
-									range: {
-										start: { line: 0, character: 0 },
-										end: { line: 0, character: 3 },
-									},
-									newText: "new",
+	it.each(["utf-16", "utf-8"] as const)(
+		"still rejects a stale version at normalize time on %s (validation intact)",
+		async (positionEncoding) => {
+			const root = fs.mkdtempSync(
+				path.join(os.tmpdir(), "pi-lens-client-edit-"),
+			);
+			const filePath = path.join(root, "file.ts");
+			fs.writeFileSync(filePath, "old\n", "utf-8");
+			const state = createMockState({ root, positionEncoding });
+			state.documentVersions.set(normalizeMapKey(filePath), 1);
+			try {
+				await expect(
+					normalizeClientWorkspaceEdit(state, {
+						documentChanges: [
+							{
+								textDocument: {
+									uri: pathToFileURL(filePath).href,
+									version: 9,
 								},
-							],
-						},
-					],
-				}),
-			).rejects.toThrow(/stale workspace edit document version/);
-		} finally {
-			fs.rmSync(root, { recursive: true, force: true });
-		}
-	});
+								edits: [
+									{
+										range: {
+											start: { line: 0, character: 0 },
+											end: { line: 0, character: 3 },
+										},
+										newText: "new",
+									},
+								],
+							},
+						],
+					}),
+				).rejects.toThrow(/stale workspace edit document version/);
+			} finally {
+				fs.rmSync(root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("rejects an invalid UTF-8 range after a virtual rename without mutation", async () => {
 		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-client-edit-"));
