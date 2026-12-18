@@ -159,6 +159,59 @@ describe("sonar-processing-verdict (#6266)", () => {
 		]);
 	});
 
+	it("flattens control characters from an API errorMessage before logging it", async () => {
+		const result = await run({
+			report: failedReport,
+			responses: [
+				jsonResponse({
+					task: {
+						id: taskFailed.task.id,
+						status: "FAILED",
+						errorMessage:
+							"first line\n::error::forged\rsecond\u2028third\u2029fourth\u0007",
+					},
+				}),
+			],
+		});
+		expect(result.code).toBe(1);
+		expect(result.errors).toEqual([
+			`::error::sonar-processing-verdict: CE task ${taskFailed.task.id} FAILED: first line ::error::forged second third fourth `,
+		]);
+	});
+
+	it("flattens control characters from a SUCCESS task id before logging it", async () => {
+		const result = await run({
+			report: successReport,
+			responses: [
+				jsonResponse({
+					task: {
+						id: "task\n::warning::forged\rid\u2028x\u2029y\u0007",
+						status: "SUCCESS",
+					},
+				}),
+			],
+		});
+		expect(result.code).toBe(0);
+		expect(result.errors).toEqual([]);
+		expect(result.logs).toEqual([
+			"sonar-processing-verdict: CE task task ::warning::forged id x y  SUCCESS (quality gate is advisory and not checked)",
+		]);
+	});
+
+	it("flattens control characters from a VerdictFailure message before logging it", async () => {
+		const result = await run({
+			report: failedReport,
+			responses: [
+				new Error("boom\n::error::forged\rsecond\u2028third\u2029fourth\u0007"),
+			],
+		});
+		expect(result.code).toBe(1);
+		expect(result.logs).toEqual([]);
+		expect(result.errors).toEqual([
+			"::error::sonar-processing-verdict: cannot reach SonarCloud CE task: boom ::error::forged second third fourth ",
+		]);
+	});
+
 	it("polls PENDING and IN_PROGRESS until a terminal status", async () => {
 		const { waitForProcessingTask, POLL_INTERVAL_MS } = await load();
 		const sleeps: number[] = [];
