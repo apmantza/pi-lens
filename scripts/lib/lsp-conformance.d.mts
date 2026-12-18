@@ -537,12 +537,6 @@ export interface RuleRow {
 	serverChanged?: { from: string; to: string };
 }
 
-export function conformanceFixtures<
-	F extends { lang: string; customServer?: { args?: unknown[] } },
->(fixtures: ReadonlyArray<F>): F[];
-export function isFakeLspFixture(fx: {
-	customServer?: { args?: unknown[] };
-}): boolean;
 export function serverRuleRows(
 	rules: ReadonlyArray<{ id: string; probe: string; kind?: string }>,
 	input: {

@@ -718,7 +718,22 @@ const PY_CREATED_MODULE = {
  * test, plus the installer tool id for that server (--install). `lang` is the
  * filter key; `serverHint` is shown in the report.
  */
-const LSP_FIXTURES = [
+/** True when a fixture's custom server runs the fake LSP test double. */
+export function isFakeLspFixture(fx) {
+	const args = Array.isArray(fx?.customServer?.args)
+		? fx.customServer.args
+		: [];
+	return args.some((arg) => {
+		if (typeof arg !== "string") return false;
+		const normalised = arg.replace(/\\/g, "/");
+		return (
+			normalised === "tests/fixtures/fake-lsp-server.mjs" ||
+			normalised.endsWith("/tests/fixtures/fake-lsp-server.mjs")
+		);
+	});
+}
+
+const ALL_LSP_FIXTURES = [
 	{
 		lang: "typescript",
 		// #5949: the first full row of the phase grid, on the classic server
@@ -2229,6 +2244,8 @@ const LSP_FIXTURES = [
 		expectSourceMatch: "compile|jedi",
 	},
 ];
+
+const LSP_FIXTURES = ALL_LSP_FIXTURES.filter((fx) => !isFakeLspFixture(fx));
 
 /**
  * Formatter fixtures (--format): a deliberately mis-formatted but otherwise

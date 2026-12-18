@@ -74,7 +74,6 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
-	conformanceFixtures,
 	DECLARED,
 	driveFileOperationProbes,
 	editCommandProbe,
@@ -274,10 +273,9 @@ function probeServerId(fx, servers) {
 }
 
 fs.mkdirSync(outDir, { recursive: true });
-const selected = langs.length
+const fixtures = langs.length
 	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
 	: [...LSP_FIXTURES];
-const fixtures = conformanceFixtures(selected);
 const servers = {};
 
 /**

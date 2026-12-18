@@ -129,7 +129,6 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
-	conformanceFixtures,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -153,7 +152,7 @@ import {
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
-import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
+import { isFakeLspFixture, LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
@@ -1111,20 +1110,36 @@ describe("the artifact's wire log (#6247)", () => {
 
 describe("the conformance fixture set excludes the fake LSP test double (#6247 S2)", () => {
 	it("drops lua-custom-provenance so no matrix row names emmylua for the fake", () => {
-		const fake = (
-			LSP_FIXTURES as Array<{ lang: string; customServer?: { id?: string } }>
-		).find((f) => f.lang === "lua-custom-provenance");
-		expect(fake?.customServer?.id).toBe("emmylua");
-		const kept = conformanceFixtures(
-			LSP_FIXTURES as Array<{
-				lang: string;
-				customServer?: { id?: string; args?: unknown[] };
-			}>,
-		);
+		const kept = LSP_FIXTURES as Array<{
+			lang: string;
+			customServer?: { id?: string };
+		}>;
 		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
 		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
 		expect(kept.map((f) => f.lang)).toContain("typescript");
 		expect(kept.map((f) => f.lang)).toContain("fallow");
+	});
+
+	it("matches the fake server by relative or absolute path spelling only", () => {
+		expect(
+			isFakeLspFixture({
+				customServer: { args: ["tests/fixtures/fake-lsp-server.mjs"] },
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["/repo/tests/fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["tests/./fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(false);
 	});
 
 	it("gives ast-grep-baseline clean text so STALE_AFTER_BURST can send its burst", () => {
