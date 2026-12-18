@@ -1413,10 +1413,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 14 so S8's classifier and S3's pull sequence are never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(14);
+	it("bumps the schema to 15 so S3's pull result-id wire shape is never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(15);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13])
+		for (const schema of [10, 11, 12, 13, 14])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1438,6 +1438,26 @@ describe("the two-night count (#6247)", () => {
 		);
 		expect(legacy.schema).toBe(12);
 		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+	});
+
+	it("parses a legacy schema-14 matrix fixture as a mismatch, not a crash", () => {
+		const legacy = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					__dirname,
+					"../fixtures/lsp-conformance/legacy-schema-14-matrix.json",
+				),
+				"utf8",
+			),
+		);
+		expect(legacy.schema).toBe(14);
+		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
+		const today = night("yes");
+		carryNights(today, legacy);
+		expect(today.x.rows.PUBLISH_VERSION).toMatchObject({
+			reproduced: null,
+			nights: 1,
+		});
 	});
 });
 
@@ -3680,9 +3700,12 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 		});
 
 		it("reads an unchanged report to a pull with no previous result id as a departure (pyright's log, its second pull's id dropped)", () => {
-			const rows = wire("pyright-1.1.414-6279s3").map((r) =>
-				r.previousResultId ? { ...r, previousResultId: false } : r,
-			);
+			const rows = wire("pyright-1.1.414-6279s3").map((r) => {
+				if (!r.previousResultId) return r;
+				const copy = { ...r };
+				delete copy.previousResultId;
+				return copy;
+			});
 			expect(serverRow(rows).PULL_UNCHANGED).toMatchObject({
 				cell: "no",
 				raw: { withPrevious: 0 },
@@ -3888,7 +3911,31 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 					previousResultId: "r1",
 				},
 			}),
-		).toMatchObject({ uri: "file:///workspace/a.py", previousResultId: true });
+		).toMatchObject({
+			uri: "file:///workspace/a.py",
+			previousResultId: "r1",
+		});
+		const longId = "x".repeat(257);
+		expect(
+			row("send-request", {
+				id: 5,
+				method: "textDocument/diagnostic",
+				params: {
+					textDocument: { uri: "file:///home/u/ws/a.py" },
+					previousResultId: longId,
+				},
+			}).previousResultId,
+		).toBeUndefined();
+		expect(
+			row("send-request", {
+				id: 5,
+				method: "textDocument/diagnostic",
+				params: {
+					textDocument: { uri: "file:///home/u/ws/a.py" },
+					previousResultId: "",
+				},
+			}).previousResultId,
+		).toBeUndefined();
 		expect(
 			row("send-notification", {
 				method: "workspace/didChangeWatchedFiles",
@@ -3907,7 +3954,13 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 					},
 				},
 			}).report,
-		).toEqual({ kind: "full", resultId: true, related: 1 });
+		).toEqual({ kind: "full", resultId: "r2", related: 1 });
+		expect(
+			row("receive-response", {
+				id: 5,
+				result: { kind: "unchanged", resultId: longId },
+			}).report,
+		).toEqual({ kind: "unchanged", related: 0 });
 		expect(
 			row("receive-response", {
 				id: 6,
@@ -6780,7 +6833,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 	const wirePullReq = (
 		t: number,
 		id: number,
-		previousResultId = false,
+		previousResultId?: string,
 		uri = DOC,
 	): WireRow =>
 		recordRow(t, "send-request", {
@@ -6788,7 +6841,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			id,
 			params: {
 				textDocument: { uri },
-				...(previousResultId ? { previousResultId: "prev" } : {}),
+				...(previousResultId === undefined ? {} : { previousResultId }),
 			},
 		});
 	const wirePullFull = (
@@ -6845,7 +6898,6 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		method: "textDocument/diagnostic",
 		id,
 		uri,
-		previousResultId: false,
 	});
 	const pullReply = (
 		t: number,
@@ -6857,7 +6909,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		dir: "recv",
 		kind: "response",
 		id,
-		report: { kind: "full", resultId: true, related: 0 },
+		report: { kind: "full", resultId: "r1", related: 0 },
 		pull: { count, ranges },
 	});
 
@@ -6988,7 +7040,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		const rows: WireRow[] = [
 			wireSend(0, "didOpen", 1),
 			wirePublish(5, 1, [[1, 0]]),
-			wirePullReq(10, 1, false),
+			wirePullReq(10, 1),
 			wirePullUnchanged(11, 1),
 			wireSend(100, "didChange", 2),
 			wirePullReq(110, 2),
@@ -7012,7 +7064,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			]),
 		];
 		expect(rows[1]).toMatchObject({
-			report: { kind: "full", resultId: true, related: 0 },
+			report: { kind: "full", resultId: "r1", related: 0 },
 			pull: {
 				count: 2,
 				ranges: [
@@ -7693,7 +7745,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wirePullReq(410, 5),
 			wirePullFull(411, 5, [[1, 0]]),
 			wireSend(500, "didSave"),
-			wirePullReq(510, 12, true),
+			wirePullReq(510, 12, "r1"),
 			wirePullUnchanged(511, 12),
 			wireSend(600, "didChange", 6),
 			wirePullReq(610, 13),
@@ -7708,6 +7760,134 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(saveRow).toMatchObject({
 			cell: "yes",
 			raw: { changeAnswered: true, savePublishes: 0, confirmed: true },
+		});
+	});
+
+	it("keeps an unchanged pull report whose ids do not match the prior validated full report inconclusive (N1)", () => {
+		for (const [previousResultId, resultId] of [
+			["WRONG-ID", "WRONG-ID"],
+			["r1", "WRONG-ID"],
+			["WRONG-ID", "r1"],
+		]) {
+			const rows: WireRow[] = [
+				...wireInitialize(),
+				wireSend(0, "didOpen", 1),
+				wirePublish(5, 1, [[1, 0]]),
+				wirePullReq(10, 1),
+				wirePullFull(11, 1, [[1, 0]]),
+				wireSend(100, "didChange", 2),
+				wirePullReq(110, 2),
+				wirePullFull(111, 2, [[1, 0]]),
+				wireSend(200, "didChange", 3),
+				wirePullReq(210, 3),
+				wirePullFull(211, 3, [[1, 0]]),
+				wireSend(300, "didChange", 4),
+				wirePullReq(310, 4),
+				wirePullFull(311, 4, [[1, 0]]),
+				wireSend(400, "didChange", 5),
+				wirePullReq(410, 5),
+				wirePullFull(411, 5, [[1, 0]]),
+				wireSend(500, "didSave"),
+				recordRow(510, "send-request", {
+					id: 12,
+					method: "textDocument/diagnostic",
+					params: {
+						textDocument: { uri: DOC },
+						previousResultId,
+					},
+				}),
+				recordRow(511, "receive-response", {
+					id: 12,
+					result: { kind: "unchanged", resultId },
+				}),
+				wireSend(600, "didChange", 6),
+				wirePullReq(610, 13),
+				wirePullFull(611, 13, []),
+				wireSend(700, "didClose"),
+			];
+			const saveRow = serverRuleRows(rules, {
+				rows,
+				uri: DOC,
+				...withCleanSequence(),
+			}).SAVE_CHANGES_ANSWER;
+			expect(saveRow.cell, JSON.stringify({ previousResultId, resultId })).toBe(
+				"inconclusive",
+			);
+		}
+	});
+
+	it("does not resolve an unchanged pull report to an earlier full report once a newer full report validated (N1)", () => {
+		const rows: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, [[1, 0]]),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			recordRow(111, "receive-response", {
+				id: 2,
+				result: { kind: "full", resultId: "r2", items: [] },
+			}),
+			wireSend(200, "didChange", 3),
+			recordRow(210, "send-request", {
+				id: 3,
+				method: "textDocument/diagnostic",
+				params: {
+					textDocument: { uri: DOC },
+					previousResultId: "r1",
+				},
+			}),
+			recordRow(211, "receive-response", {
+				id: 3,
+				result: { kind: "unchanged", resultId: "r1" },
+			}),
+			wireSend(300, "didClose"),
+		];
+		expect(
+			classifyRepublishOnChange(rows, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+	});
+
+	it("does not resolve an unchanged pull report against another document's full report (N1)", () => {
+		const docA = "file:///workspace/a.txt";
+		const docB = "file:///workspace/b.txt";
+		const rows: WireRow[] = [
+			...wireInitialize(PULL_CAPS, true),
+			wireSend(0, "didOpen", 1, docA),
+			recordRow(10, "send-request", {
+				id: 1,
+				method: "textDocument/diagnostic",
+				params: { textDocument: { uri: docA } },
+			}),
+			recordRow(11, "receive-response", {
+				id: 1,
+				result: { kind: "full", resultId: "r1", items: [] },
+			}),
+			recordRow(20, "receive-request", {
+				id: 9,
+				method: "workspace/diagnostic/refresh",
+				params: {},
+			}),
+			recordRow(21, "send-response", { id: 9, result: null }),
+			recordRow(30, "send-request", {
+				id: 2,
+				method: "textDocument/diagnostic",
+				params: {
+					textDocument: { uri: docB },
+					previousResultId: "r1",
+				},
+			}),
+			recordRow(31, "receive-response", {
+				id: 2,
+				result: { kind: "unchanged", resultId: "r1" },
+			}),
+		];
+		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: { refreshes: 1, replied: 1, missingRepull: 1 },
 		});
 	});
 
@@ -7735,7 +7915,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				uri: watchedUri,
 				version: 1,
 			},
-			wirePullReq(120, 2, false, watchedUri),
+			wirePullReq(120, 2, undefined, watchedUri),
 			{
 				t: 200,
 				dir: "send",
@@ -7758,7 +7938,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				uri: controlUri,
 				version: 1,
 			},
-			wirePullReq(320, 3, false, controlUri),
+			wirePullReq(320, 3, undefined, controlUri),
 			{
 				t: 600,
 				dir: "send",
@@ -7801,7 +7981,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 				uri: watchedUri,
 				version: 1,
 			},
-			wirePullReq(120, 2, false, watchedUri),
+			wirePullReq(120, 2, undefined, watchedUri),
 			wirePullFull(121, 2, [[2, 0]]),
 			{
 				t: 200,

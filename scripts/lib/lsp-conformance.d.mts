@@ -102,14 +102,14 @@ export interface WireRow {
 	resultType?: string;
 	/** #6279 slice 3: on a `$/cancelRequest`, the id it cancels. */
 	cancels?: number | string;
-	/** #6279 slice 3: on a pull, whether it carried a previous result id. */
-	previousResultId?: boolean;
+	/** #6279 slice 3: on a pull, the previous result id it carried. */
+	previousResultId?: string;
 	/** #6279 slice 3: a watched-files notification's events. */
 	watched?: Array<{ uri?: string; type?: number }>;
 	/** #6279 slice 3: a ServerCancelled error's `retriggerRequest`. */
 	retrigger?: boolean | null;
 	/** #6279 slice 3: a pull's report. */
-	report?: { kind: "full" | "unchanged"; resultId: boolean; related: number };
+	report?: { kind: "full" | "unchanged"; resultId?: string; related: number };
 	/** #6247 S3: a full pull report's diagnostic count and starts. */
 	pull?: { count: number; ranges: Array<[number, number]> };
 	/** #6279 slice 2: a didChange whose content change carries a range. */

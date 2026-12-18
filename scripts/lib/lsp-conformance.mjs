@@ -57,8 +57,11 @@ export const CELLS = [
  * the probe's pulls after opens, changes, watched events and refresh
  * requests, the pull reports' classifier branches and raw fields (`pulls`,
  * `pull`), so schema-13 nights are never compared cell by cell with one.
+ * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
+ * in the wire row instead of booleans, so schema-14 nights are never compared
+ * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 14;
+export const MATRIX_SCHEMA = 15;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -161,6 +164,18 @@ export function wholeRange(text) {
 
 /** Diagnostic starts kept per publish. */
 const MAX_RANGES = 20;
+
+/** Longest pull resultId or previousResultId kept in a wire row. */
+const MAX_RESULT_ID_LENGTH = 256;
+
+/** A bounded nonempty LSP resultId, or undefined when absent, empty or too long. */
+function boundedResultId(value) {
+	return typeof value === "string" &&
+		value.length > 0 &&
+		value.length <= MAX_RESULT_ID_LENGTH
+		? value
+		: undefined;
+}
 
 /** Wire rows no probe reads, kept per server in the artifact. */
 const MAX_OTHER_WIRE_ROWS = 200;
@@ -387,8 +402,10 @@ export function wireRow(record, { t0, workspaceUri }) {
 	// and kind of each watched-files event (WATCHED_FILES_NOTICE), and the
 	// shape of a pull's report or its ServerCancelled error.
 	if (message.method === "$/cancelRequest") row.cancels = params.id;
-	if (message.method === "textDocument/diagnostic")
-		row.previousResultId = typeof params.previousResultId === "string";
+	if (message.method === PULL) {
+		const previousResultId = boundedResultId(params.previousResultId);
+		if (previousResultId !== undefined) row.previousResultId = previousResultId;
+	}
 	if (
 		message.method === "workspace/didChangeWatchedFiles" &&
 		Array.isArray(params.changes)
@@ -508,9 +525,10 @@ export function wireRow(record, { t0, workspaceUri }) {
 		kind === "response" &&
 		(result?.kind === "full" || result?.kind === "unchanged")
 	) {
+		const resultId = boundedResultId(result.resultId);
 		row.report = {
 			kind: result.kind,
-			resultId: typeof result.resultId === "string",
+			...(resultId === undefined ? {} : { resultId }),
 			related:
 				result.relatedDocuments && typeof result.relatedDocuments === "object"
 					? Object.keys(result.relatedDocuments).length
@@ -1047,22 +1065,30 @@ function validatePullAnswer(pair, priorFull) {
 			return {
 				status: "full",
 				kind: "full",
-				resultId: report.resultId === true,
+				uri: pair.request?.uri,
+				resultId: report.resultId,
 				count: pull.count,
 				ranges: pull.ranges,
 			};
 		return { status: "malformed", kind: "full" };
 	}
 	if (kind === "unchanged") {
+		const previous = pair?.request?.previousResultId;
+		const resultId = report.resultId;
+		const priorId = priorFull?.resultId;
 		if (
-			pair?.request?.previousResultId === true &&
-			report.resultId === true &&
-			priorFull?.resultId === true
+			typeof previous === "string" &&
+			typeof resultId === "string" &&
+			typeof priorId === "string" &&
+			priorFull?.uri === pair?.request?.uri &&
+			previous === priorId &&
+			resultId === priorId
 		)
 			return {
 				status: "unchanged",
 				kind: "unchanged",
-				resultId: report.resultId === true,
+				uri: priorFull.uri,
+				resultId: priorId,
 				count: priorFull.count,
 				ranges: priorFull.ranges,
 			};
