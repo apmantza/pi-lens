@@ -23,6 +23,8 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
 
@@ -179,8 +181,13 @@ describe("global config location resolution", () => {
 		const realAgentDir = process.env.PI_CODING_AGENT_DIR;
 		resetGlobalConfigLocationCache();
 
-		loadPiLensGlobalConfig();
-		loadPiLensGlobalConfig();
+		withPlatform("win32", () => {
+			loadPiLensGlobalConfig();
+			loadPiLensGlobalConfig();
+		});
+		const shownGlobalConfig = withPlatform("win32", () =>
+			toDisplayPath(globalConfigPath),
+		);
 
 		const group = getDegradationSummary().find(
 			(candidate) => candidate.kind === "config-location-shadowed",
@@ -189,10 +196,10 @@ describe("global config location resolution", () => {
 		// The ledger keeps the first 200 characters of a field, so the expected
 		// values are the stored forms (#6040).
 		expect(group?.latestReasons[0]?.subject).toBe(
-			truncateForLedger(legacyPath),
+			truncateForLedger(toPosix(legacyPath)),
 		);
 		expect(group?.latestReasons[0]?.reason).toContain(
-			truncateForLedger(`shadowed global config ${globalConfigPath}`),
+			truncateForLedger(`shadowed global config ${shownGlobalConfig}`),
 		);
 		expect(fs.existsSync(path.join(maintainerHome, ".pi-lens"))).toBe(
 			realHomeConfigBefore,
@@ -227,7 +234,9 @@ describe("global config location resolution", () => {
 		expect(group?.count).toBe(1);
 		expect(group?.latestReasons[0]?.subject).toBe(
 			truncateForLedger(
-				fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+				toPosix(
+					fs.realpathSync(path.join(realHome, ".pi-lens", "config.json")),
+				),
 			),
 		);
 		expect(group?.latestReasons[0]?.reason).toContain(
