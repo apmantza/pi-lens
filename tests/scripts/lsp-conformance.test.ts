@@ -113,6 +113,8 @@ import {
 	classifyProgressCreateAnswer,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
+	classifySaveAfterChangeOrder,
+	probePosition,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
 	classifyServerStatusReady,
@@ -2575,13 +2577,16 @@ describe("the seven slice-2 probes over real wire logs (#6279 slice 2)", () => {
 			});
 		// marksman takes full sync: no ranged change was sent.
 		expect(row("marksman", "SAVE_AFTER_CHANGE_ORDER").cell).toBe("n/a");
-		// typescript and yaml declare no save: their sameSet is true on the
-		// wire, and the flag still lists them as not declared, never conforms.
+		// typescript and yaml declare no save: the rule is n/a, never a
+		// sameSet answer, and the flag lists them as not exercised (#6247 night 2).
 		const order = lists("didSaveOvertakesChange", "SAVE_AFTER_CHANGE_ORDER");
-		expect(order.notDeclared).toEqual(["typescript", "yaml"]);
+		expect(order.notDeclared).toEqual([]);
 		expect(order.conforms).toEqual(["cpp", "lua", "rust"]);
 		for (const id of ["typescript", "yaml"] as const)
-			expect(row(id, "SAVE_AFTER_CHANGE_ORDER").raw?.sameSet, id).toBe(true);
+			expect(row(id, "SAVE_AFTER_CHANGE_ORDER"), id).toMatchObject({
+				cell: "n/a",
+				raw: { reason: "server declared textDocumentSync.save none" },
+			});
 	});
 
 	it("reads the vendor notices: opengrep's rulesRefreshed and fsautocomplete's documentAnalyzed", () => {
@@ -5909,5 +5914,140 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				execCaps,
 			).agreement,
 		).toBe("contradicts");
+	});
+});
+
+describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=none (#6247)", () => {
+	const opts = { t0: 0, workspaceUri: "file:///workspace" };
+	const rowAt = (
+		t: number,
+		type: string,
+		message: Record<string, unknown>,
+	): WireRow => wireRow({ type, timestamp: t, message } as never, opts);
+	const initRows = (capabilities: Record<string, unknown>): WireRow[] => [
+		rowAt(0, "send-request", {
+			id: 0,
+			method: "initialize",
+			params: { capabilities: {} },
+		}),
+		rowAt(1, "receive-response", { id: 0, result: { capabilities } }),
+	];
+	const request = (t: number, id: number, method: string): WireRow => ({
+		...rowAt(t, "send-request", { id, method, params: {} }),
+	});
+	const response = (t: number, id: number, result: unknown): WireRow =>
+		rowAt(t, "receive-response", { id, result });
+	const error = (t: number, id: number, errorCode: number): WireRow =>
+		rowAt(t, "receive-response", {
+			id,
+			error: { code: errorCode, message: "x" },
+		});
+	const range = {
+		start: { line: 0, character: 0 },
+		end: { line: 0, character: 1 },
+	};
+	const docSymbol = { name: "x", kind: 12, range, selectionRange: range };
+
+	it("DOCUMENT_SYMBOL_SHAPES ignores the CANCEL_REQUEST probe's cancelled request", () => {
+		const caps = { documentSymbolProvider: true };
+		const rows: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/documentSymbol"),
+			response(3, 1, [docSymbol]),
+			request(4, 2, "textDocument/documentSymbol"),
+			{
+				...rowAt(4, "send-notification", {
+					method: "$/cancelRequest",
+					params: { id: 2 },
+				}),
+				cancels: 2,
+			},
+			error(5, 2, -32800),
+		];
+		expect(
+			classifyDocumentSymbolShapes(rows, { capabilities: caps }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { requests: 1, errored: 0, unanswered: 0 },
+		});
+	});
+
+	it("judges a spec-allowed error response as the server's answer, not inconclusive", () => {
+		const renameCaps = { renameProvider: true };
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(renameCaps),
+					request(2, 1, "textDocument/rename"),
+					error(3, 1, -32602),
+				],
+				{ capabilities: renameCaps },
+			),
+		).toMatchObject({ cell: "yes", raw: { errored: 1, checked: 0 } });
+		const locCaps = { definitionProvider: true };
+		expect(
+			classifyLocationResultShapes(
+				[
+					...initRows(locCaps),
+					request(2, 1, "textDocument/definition"),
+					error(3, 1, -32603),
+				],
+				{ capabilities: locCaps },
+			),
+		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
+		const nullCaps = { hoverProvider: true };
+		expect(
+			classifyNullIsNoResult(
+				[
+					...initRows(nullCaps),
+					request(2, 1, "textDocument/hover"),
+					error(3, 1, -32098),
+				],
+				{ capabilities: nullCaps },
+			),
+		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
+		const docCaps = { documentSymbolProvider: true };
+		expect(
+			classifyDocumentSymbolShapes(
+				[
+					...initRows(docCaps),
+					request(2, 1, "textDocument/documentSymbol"),
+					error(3, 1, -32603),
+				],
+				{ capabilities: docCaps },
+			),
+		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
+	});
+
+	it("SAVE_AFTER_CHANGE_ORDER reads n/a for a server declaring textDocumentSync.save none", () => {
+		const caps = { textDocumentSync: { change: 2, save: false } };
+		const rows: WireRow[] = [
+			...initRows(caps),
+			rowAt(2, "send-notification", {
+				method: "textDocument/didOpen",
+				params: { textDocument: { uri: "file:///workspace/a.ts", version: 1 } },
+			}),
+			rowAt(3, "receive-notification", {
+				method: "textDocument/publishDiagnostics",
+				params: {
+					uri: "file:///workspace/a.ts",
+					diagnostics: [{ range, message: "x" }],
+				},
+			}),
+		];
+		expect(
+			classifySaveAfterChangeOrder(rows, {
+				uri: "file:///workspace/a.ts",
+				capabilities: caps,
+				saveOrderVersion: 8,
+				resendVersion: 5,
+			}),
+		).toMatchObject({ cell: "n/a" });
+	});
+
+	it("probePosition picks an identifier, not the comment or whitespace at 0:0", () => {
+		const pos = probePosition("// comment\nfn main() {\n}\n");
+		expect(pos.line).toBe(1);
+		expect(pos.character).toBeGreaterThan(0);
 	});
 });

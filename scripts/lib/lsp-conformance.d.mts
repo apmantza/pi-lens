@@ -363,6 +363,10 @@ export function classifyCallHierarchyTwoStep(
 	ctx?: { capabilities?: Record<string, unknown> },
 ): CellResult;
 export function probeRequestWindowMs(measuredSpanMs: number): number;
+export function probePosition(text: string): {
+	line: number;
+	character: number;
+};
 
 export type Agreement =
 	| "conforms"

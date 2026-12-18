@@ -1290,7 +1290,15 @@ export function classifyStaleAfterBurst(
 					: fenceHolds(rows, newer, uri, isStale),
 		},
 	};
-	if (!clean || seedStarts.size === 0)
+	if (!clean)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "the clean change got no answer to compare against",
+			},
+		};
+	if (seedStarts.size === 0)
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no seed start that the clean text lacks" },
@@ -1304,7 +1312,11 @@ export function classifyStaleAfterBurst(
 			},
 		};
 	if (stale > 0) return { cell: "no", raw };
-	return { cell: answers.length > 0 ? "yes" : "inconclusive", raw };
+	return {
+		cell: answers.length > 0 ? "yes" : "inconclusive",
+		raw:
+			answers.length > 0 ? raw : { ...raw, reason: "the burst got no answer" },
+	};
 }
 
 /**
@@ -1377,6 +1389,17 @@ export function classifySaveAfterChangeOrder(
 	const windows = sendWindows(rows, uri);
 	const missing = pushPrerequisite(windows, rows, capabilities);
 	if (missing) return missing;
+	const sync = syncKind(capabilities);
+	if (saveKind(capabilities) === "none")
+		return {
+			cell: "n/a",
+			raw: { reason: "server declared textDocumentSync.save none" },
+		};
+	if (sync !== "incremental")
+		return {
+			cell: "n/a",
+			raw: { reason: `${sync} sync takes no ranged change` },
+		};
 	if (saveOrderVersion === undefined)
 		return {
 			cell: "inconclusive",
@@ -1386,17 +1409,11 @@ export function classifySaveAfterChangeOrder(
 		(w) =>
 			w.method === "textDocument/didChange" && w.version === saveOrderVersion,
 	);
-	const sync = syncKind(capabilities);
 	if (at < 0)
-		return sync === "incremental"
-			? {
-					cell: "inconclusive",
-					raw: { reason: "no save-order change in the log" },
-				}
-			: {
-					cell: "n/a",
-					raw: { reason: `${sync} sync takes no ranged change` },
-				};
+		return {
+			cell: "inconclusive",
+			raw: { reason: "no save-order change in the log" },
+		};
 	const save = windows[at + 1];
 	if (save?.method !== DID_SAVE)
 		return {
@@ -1821,6 +1838,15 @@ function responseTo(rows, id, from) {
 		(r, i) =>
 			i > from && r.dir === "recv" && r.kind === "response" && r.id === id,
 	);
+}
+
+/** Request ids the driver's CANCEL_REQUEST probe cancelled; shape probes skip them. */
+function cancelledRequestIds(rows) {
+	const ids = new Set();
+	for (const r of rows)
+		if (r.method === "$/cancelRequest" && r.cancels !== undefined)
+			ids.add(r.cancels);
+	return ids;
 }
 
 /**
@@ -2639,7 +2665,20 @@ export function classifyWatchedFilesNotice(
 		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
-	return { cell: createdOpen === "answered" ? "yes" : "inconclusive", raw };
+	if (createdOpen === "answered") return { cell: "yes", raw };
+	return {
+		cell: "inconclusive",
+		raw: {
+			...raw,
+			reason: pullDuringWatch
+				? "pull server: push silence measures nothing"
+				: freshControlAnswered === false
+					? "the fresh control open was not answered in the watched span"
+					: createdOpen === null && !confirmed
+						? "the probed open was unanswered or slower than the watched span"
+						: "the watched open and echo were not observed",
+		},
+	};
 }
 
 /**
@@ -3289,10 +3328,12 @@ export function classifyLocationResultShapes(rows, { capabilities } = {}) {
 	const advertised = LOCATION_METHODS.filter(([, key]) =>
 		providerDeclared(capabilities, key),
 	);
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			LOCATION_METHODS.some(([method]) => method === r.method),
 	);
 	if (requests.length === 0)
@@ -3359,8 +3400,11 @@ export function classifyLocationResultShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0 || linksWithoutSupport > 0) return { cell: "no", raw };
-	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
-		return { cell: "inconclusive", raw };
+	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "a location request was unanswered or unchecked" },
+		};
 	return { cell: "yes", raw };
 }
 
@@ -3380,10 +3424,12 @@ export function classifyNullIsNoResult(rows, { capabilities } = {}) {
 	const advertised = NULL_RESULT_METHODS.filter(([, key]) =>
 		providerDeclared(capabilities, key),
 	);
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			NULL_RESULT_METHODS.some(([method]) => method === r.method),
 	);
 	if (requests.length === 0)
@@ -3450,8 +3496,14 @@ export function classifyNullIsNoResult(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
-		return { cell: "inconclusive", raw };
+	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "a null-result request was unanswered or unchecked",
+			},
+		};
 	return { cell: "yes", raw };
 }
 
@@ -3467,10 +3519,12 @@ export function classifyDocumentSymbolShapes(rows, { capabilities } = {}) {
 			cell: "n/a",
 			raw: { reason: "server declared no documentSymbolProvider" },
 		};
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			r.method === "textDocument/documentSymbol",
 	);
 	if (requests.length === 0)
@@ -3517,8 +3571,14 @@ export function classifyDocumentSymbolShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
-		return { cell: "inconclusive", raw };
+	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "a documentSymbol request was unanswered or unchecked",
+			},
+		};
 	return { cell: "yes", raw };
 }
 
@@ -3533,9 +3593,13 @@ export function classifyWorkspaceSymbolShapes(rows, { capabilities } = {}) {
 			cell: "n/a",
 			raw: { reason: "server declared no workspaceSymbolProvider" },
 		};
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
 		([, r]) =>
-			clientSend(r) && r.kind === "request" && r.method === "workspace/symbol",
+			clientSend(r) &&
+			r.kind === "request" &&
+			!cancelled.has(r.id) &&
+			r.method === "workspace/symbol",
 	);
 	if (requests.length === 0)
 		return {
@@ -3586,8 +3650,14 @@ export function classifyWorkspaceSymbolShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
-		return { cell: "inconclusive", raw };
+	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "a workspace/symbol request was unanswered or unchecked",
+			},
+		};
 	return { cell: "yes", raw };
 }
 
@@ -3602,10 +3672,12 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "n/a",
 			raw: { reason: "server declared no callHierarchyProvider" },
 		};
+	const cancelled = cancelledRequestIds(rows);
 	const prepare = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			r.method === "textDocument/prepareCallHierarchy",
 	);
 	if (prepare.length === 0)
@@ -3662,6 +3734,7 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			(r.method === "callHierarchy/incomingCalls" ||
 				r.method === "callHierarchy/outgoingCalls"),
 	);
@@ -3745,13 +3818,11 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "no",
 			raw: { ...raw, reason: "calls asked with no prepared item" },
 		};
-	if (
-		prepareUnanswered > 0 ||
-		prepareErrored > 0 ||
-		callUnanswered > 0 ||
-		callErrored > 0
-	)
-		return { cell: "inconclusive", raw };
+	if (prepareUnanswered > 0 || callUnanswered > 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "a call-hierarchy request was unanswered" },
+		};
 	if (prepareItems === 0)
 		return {
 			cell: "n/a",
@@ -3762,8 +3833,16 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no incoming/outgoing call request in the log" },
 		};
-	if (callUnchecked > 0) return { cell: "inconclusive", raw };
-	if (callChecked === 0) return { cell: "inconclusive", raw };
+	if (callUnchecked > 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "a call request carried no captured item" },
+		};
+	if (callChecked === 0 && callErrored === 0 && prepareErrored === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no call reply had a captured shape" },
+		};
 	return { cell: "yes", raw };
 }
 
@@ -3925,10 +4004,12 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
  */
 export function classifyRenameResult(rows, { capabilities } = {}) {
 	const declared = providerDeclared(capabilities, "renameProvider");
+	const cancelled = cancelledRequestIds(rows);
 	const requests = [...rows.entries()].filter(
 		([, r]) =>
 			clientSend(r) &&
 			r.kind === "request" &&
+			!cancelled.has(r.id) &&
 			r.method === "textDocument/rename",
 	);
 	if (requests.length === 0) {
@@ -3982,8 +4063,11 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
-		return { cell: "inconclusive", raw };
+	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "a rename request was unanswered or unchecked" },
+		};
 	return { cell: "yes", raw };
 }
 
@@ -4281,6 +4365,83 @@ export function probeRequestWindowMs(measuredSpanMs) {
 	const span =
 		Number.isFinite(measuredSpanMs) && measuredSpanMs > 0 ? measuredSpanMs : 0;
 	return Math.ceil(span) * 2 + WATCHED_CONTROL_MARGIN_MS;
+}
+
+const PROBE_KEYWORDS = new Set([
+	"fn",
+	"function",
+	"fun",
+	"def",
+	"defn",
+	"defmodule",
+	"let",
+	"var",
+	"const",
+	"pub",
+	"class",
+	"module",
+	"package",
+	"import",
+	"export",
+	"return",
+	"void",
+	"int",
+	"string",
+	"if",
+	"else",
+	"end",
+	"echo",
+	"true",
+	"false",
+	"null",
+	"nil",
+	"output",
+	"value",
+	"local",
+	"static",
+	"public",
+	"private",
+	"type",
+	"struct",
+	"enum",
+	"impl",
+	"use",
+	"mod",
+	"match",
+	"while",
+	"for",
+	"in",
+	"lambda",
+	"do",
+]);
+
+/**
+ * The probe position a seeded document carries: the first identifier on the
+ * first non-comment line that is not a language keyword, so a server is asked
+ * about a symbol instead of the comment or whitespace at 0:0. Falls back to
+ * 0:0 when no identifier exists.
+ */
+export function probePosition(text) {
+	const lines = String(text ?? "").split("\n");
+	for (let line = 0; line < lines.length; line += 1) {
+		const trimmed = lines[line].trimStart();
+		if (
+			trimmed === "" ||
+			trimmed.startsWith("//") ||
+			trimmed.startsWith("#") ||
+			trimmed.startsWith("--") ||
+			trimmed.startsWith("/*") ||
+			trimmed.startsWith("*") ||
+			trimmed.startsWith(";") ||
+			trimmed.startsWith("<!--")
+		)
+			continue;
+		for (const m of lines[line].matchAll(/[A-Za-z_][A-Za-z0-9_]*/g)) {
+			if (m[0].length < 2 || PROBE_KEYWORDS.has(m[0])) continue;
+			return { line, character: m.index ?? 0 };
+		}
+	}
+	return { line: 0, character: 0 };
 }
 
 export const PROBES = {

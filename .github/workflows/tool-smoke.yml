@@ -261,6 +261,11 @@ jobs:
     # moves to 3000 s (50 min) and its step bound to 55 min (3000 + 90 + 5 =
     # 3095 s = 51m35s); 51m19s + 55 min = 106m19s, so the job bound moves to
     # 115 (keeping the same 8m41s margin).
+    # #6247 night 2: five previously unavailable servers (elixir, lean, nix,
+    # ocaml, shuck) measure inside the same 60-fixture loop; each adds at most
+    # --per-server-seconds 90 (5 x 90 = 450 s) but the 3000 s budget still
+    # stops the loop at the same point, so the step bound stays 55 min
+    # (3000 + 90 + 5 = 3095 s) and the job stays 115 (51m19s + 55 min + margin).
     timeout-minutes: 115
     permissions:
       contents: read
@@ -433,6 +438,65 @@ jobs:
         with:
           mode: restore
           prefix: tool-smoke-tools
+
+      # #6247 night 2: provision five more cheap language servers under the
+      # existing managed tool tree (`$PI_LENS_HOME/bin`, cached by tool_tree).
+      # Expert already uses the installer's managed path; elixir-ls, Lean,
+      # nixd, ocamllsp and shuck have no registry entry today, so each pinned
+      # release/package is installed best-effort into the cached bin directory.
+      # Versions are pinned: elixir-ls v0.31.1, Lean v4.37.1, nixd 2.9.5,
+      # ocaml-lsp-server 1.26.1 on OCaml 5.2.1, shuck v0.2.13.
+      - name: Provision extra LSP servers (elixir-ls, lean, nixd, ocamllsp, shuck)
+        id: extra_lsps
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          bin="$PI_LENS_HOME/bin"
+          extra="$PI_LENS_HOME/extra-lsps"
+          mkdir -p "$bin" "$extra"
+          echo "$bin" >> "$GITHUB_PATH"
+
+          if [ ! -x "$bin/elixir-ls" ]; then
+            curl -fsSL "https://github.com/elixir-lsp/elixir-ls/releases/download/v0.31.1/elixir-ls-v0.31.1.zip" -o "$RUNNER_TEMP/elixir-ls.zip" \
+              && unzip -q -o "$RUNNER_TEMP/elixir-ls.zip" -d "$extra/elixir-ls-v0.31.1" \
+              && chmod +x "$extra/elixir-ls-v0.31.1/language_server.sh" \
+              && ln -sf "$extra/elixir-ls-v0.31.1/language_server.sh" "$bin/elixir-ls" \
+              || echo "::warning::elixir-ls v0.31.1 install failed"
+          fi
+
+          if [ ! -x "$bin/lake" ]; then
+            curl -fsSL "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.zip" -o "$RUNNER_TEMP/lean.zip" \
+              && unzip -q -o "$RUNNER_TEMP/lean.zip" -d "$extra" \
+              && ln -sf "$extra/lean-4.37.1-linux/bin/lake" "$bin/lake" \
+              && ln -sf "$extra/lean-4.37.1-linux/bin/lean" "$bin/lean" \
+              || echo "::warning::Lean v4.37.1 install failed"
+          fi
+
+          if [ ! -x "$bin/nixd" ]; then
+            cargo install --locked --git https://github.com/nix-community/nixd --tag 2.9.5 --root "$extra/nixd" nixd \
+              && ln -sf "$extra/nixd/bin/nixd" "$bin/nixd" \
+              || echo "::warning::nixd 2.9.5 install failed"
+          fi
+
+          if [ ! -x "$bin/ocamllsp" ]; then
+            export OPAMROOT="$extra/opam"
+            sudo apt-get update && sudo apt-get install --yes opam m4 make gcc \
+              && opam init --bare --disable-sandboxing -y \
+              && opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y \
+              && eval "$(opam env)" \
+              && opam install -y ocaml-lsp-server.1.26.1 \
+              && cp "$(opam var bin)/ocamllsp" "$bin/ocamllsp" \
+              || echo "::warning::ocaml-lsp-server 1.26.1 install failed"
+          fi
+
+          if [ ! -x "$bin/shuck" ]; then
+            curl -fsSL "https://github.com/ewhauser/shuck/releases/download/v0.2.13/shuck-cli-x86_64-unknown-linux-gnu.tar.xz" -o "$RUNNER_TEMP/shuck.tar.xz" \
+              && tar -xJf "$RUNNER_TEMP/shuck.tar.xz" -C "$extra" \
+              && cp "$extra/shuck" "$bin/shuck" && chmod +x "$bin/shuck" \
+              || echo "::warning::shuck v0.2.13 install failed"
+          fi
+          ls -l "$bin" || true
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
       # outcome can actually turn the job red (no continue-on-error), so the
@@ -1027,6 +1091,10 @@ jobs:
       # 3000 s (50 min) inside a 55-minute step bound (3000 + 90 + 5 = 3095 s
       # = 51m35s). A budget overrun still writes the partial matrix and exits
       # 1 (report-only via continue-on-error) so it never passes as green.
+      # #6247 night 2: the five now-provisioned servers (elixir, lean, nix,
+      # ocaml, shuck) add up to 5 x 90 = 450 s inside the same 3000 s budget
+      # (the loop still stops at 3000 s, below the 55-minute step cap), so the
+      # bound does not move.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}

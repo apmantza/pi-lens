@@ -81,6 +81,7 @@ import {
 	fileOperationProbePlan,
 	flagEvidence,
 	MATRIX_SCHEMA,
+	probePosition,
 	probeRequestWindowMs,
 	probeSequence,
 	renderSummary,
@@ -626,7 +627,7 @@ async function probeFixture(fx, entry, bound) {
 					ms,
 				),
 			);
-		const pos = { line: 0, character: 0 };
+		const pos = probePosition(sequence.texts[0]);
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
 			settle(p);

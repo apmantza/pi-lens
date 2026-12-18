@@ -1711,6 +1711,9 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "lua-custom-provenance",
+		kit: {
+			cleanText: "local x = 1\nreturn x\n",
+		},
 		phases: {
 			appears: RUN,
 			fixToClean: NOT_BUILT,
@@ -2070,6 +2073,10 @@ const LSP_FIXTURES = [
 	// in-workspace. Generic: add a server-def + profile and a fixture entry here.
 	{
 		lang: "opengrep",
+		kit: {
+			cleanText:
+				'// Fixture for the auxiliary-LSP harness layer: the sibling `.opengrep.yml` rule\n// flags an `eval(userInput)` (code injection) — a hermetic local rule, so the\n// scan needs no network `auto` ruleset. The harness drives this through the\n// with-auxiliary touchFile path and asserts the opengrep (source "Semgrep")\n// diagnostic comes back.\nfunction run(userInput) {\n\treturn userInput;\n}\n\nmodule.exports = { run };\n',
+		},
 		dir: "tests/fixtures/tool-smoke/opengrep-aux",
 		file: "danger.js",
 		serverHint: "opengrep (auxiliary)",
@@ -2083,6 +2090,9 @@ const LSP_FIXTURES = [
 	// own rule (#239 Phase 1). Proves install→spawn→compile-rules→scan→publish.
 	{
 		lang: "ast-grep",
+		kit: {
+			cleanText: "function run() {\n\treturn 1;\n}\n\nrun();\n",
+		},
 		dir: "tests/fixtures/tool-smoke/ast-grep-aux",
 		file: "danger.js",
 		serverHint: "ast-grep (auxiliary)",
@@ -2097,6 +2107,10 @@ const LSP_FIXTURES = [
 	// Proves install→spawn→scan→publish on the with-auxiliary path.
 	{
 		lang: "zizmor",
+		kit: {
+			cleanText:
+				"name: ci\non:\n  issues:\n    types: [opened]\n\npermissions: {}\n\njobs:\n  echo-title:\n    runs-on: ubuntu-latest\n    steps:\n      - name: Print the issue title\n        run: echo hello\n",
+		},
 		dir: "tests/fixtures/tool-smoke/zizmor-aux",
 		file: ".github/workflows/ci.yml",
 		serverHint: "zizmor (auxiliary)",
@@ -2112,6 +2126,10 @@ const LSP_FIXTURES = [
 	// auxiliaries). Proves install→spawn→scan→publish on the with-auxiliary path.
 	{
 		lang: "typos",
+		kit: {
+			cleanText:
+				"# Release notes\n\nWe receive the payload and process it before the response is sent.\nThis sentence has a known typo so the spell checker has something to flag.\n",
+		},
 		dir: "tests/fixtures/tool-smoke/typos-aux",
 		file: "notes.md",
 		serverHint: "typos (auxiliary)",
@@ -2127,6 +2145,10 @@ const LSP_FIXTURES = [
 	// the `fallow.enabled` gate (the gate has its own tests and verify scenario).
 	{
 		lang: "fallow",
+		kit: {
+			cleanText:
+				"export function used(): number {\n\treturn 1;\n}\n\nused();\n",
+		},
 		dir: "tests/fixtures/tool-smoke/fallow-aux",
 		file: "src/util.ts",
 		serverHint: "fallow-lsp (auxiliary)",
