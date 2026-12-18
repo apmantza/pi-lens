@@ -462,7 +462,7 @@ function lspUnavailableMessage(
 		(health.mergedCount ?? 0) > 0
 			? " Showing stale last-known diagnostics below."
 			: " No diagnostics were collected.";
-	return `LSP unavailable for ${filePath}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
+	return `LSP unavailable for ${toDisplayPath(filePath)}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`;
 }
 
 function boundedPositiveInt(
@@ -832,7 +832,10 @@ export function createLspDiagnosticsTool(
 			} catch {
 				return {
 					content: [
-						{ type: "text" as const, text: `Path not found: ${absPath}` },
+						{
+							type: "text" as const,
+							text: `Path not found: ${toDisplayPath(absPath)}`,
+						},
 					],
 					isError: true,
 					details: {},
@@ -3527,7 +3530,7 @@ async function runDirectoryDiagnostics(
 			(lspHealthWarnings.length === 0 &&
 				outcomeCounts.clean === filesToProcess.length);
 		text = [
-			`Directory: ${absPath}`,
+			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
 			...(lspHealthWarnings.length > 0
 				? [
@@ -3550,7 +3553,7 @@ async function runDirectoryDiagnostics(
 		].join("\n");
 	} else {
 		const lines: string[] = [
-			`Directory: ${absPath}`,
+			`Directory: ${toDisplayPath(absPath)}`,
 			`Files scanned: ${filesToProcess.length}${wasCapped ? ` (capped at ${MAX_FILES})` : ""}`,
 			`Files with errors: ${new Set(display.map((d) => d.file)).size}`,
 			`Total diagnostics: ${total}`,
@@ -3663,10 +3666,11 @@ function applySeverityFilter<T extends { severity: number }>(
 
 function formatDisplayDiag(d: FileDiag): string {
 	const sevName = SEVERITY_NAMES[d.severity] ?? "unknown";
+	const file = toDisplayPath(d.file);
 	const loc =
 		d.line !== undefined
-			? `${d.file}:${d.line + 1}:${(d.character ?? 0) + 1}`
-			: d.file;
+			? `${file}:${d.line + 1}:${(d.character ?? 0) + 1}`
+			: file;
 	const src = d.source ? `[${d.source}]` : "";
 	const code = d.code ? ` (${d.code})` : "";
 	return `${loc}: ${sevName}${src}${code}: ${d.message}`;

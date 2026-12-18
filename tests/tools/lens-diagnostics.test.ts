@@ -1020,6 +1020,34 @@ describe("lens_diagnostics mode=delta", () => {
 		});
 	});
 
+	it("renders delta file headers with native separators on win32", async () => {
+		const tool = makeTool({
+			"actionable-warnings": {
+				files: [
+					{
+						filePath: "/proj/src/foo.ts",
+						warnings: [
+							{
+								line: 1,
+								rule: "no-unused-vars",
+								tool: "eslint",
+								message: "x is unused",
+							},
+						],
+					},
+				],
+				summary: { warnings: 1 },
+			},
+		});
+		await withPlatform("win32", async () => {
+			const result = await run(tool, { mode: "delta" });
+			const text = String(result.content[0].text);
+
+			expect(text).toContain(`${toDisplayPath("src/foo.ts")}\n`);
+			expect(text).not.toContain("\nsrc/foo.ts\n");
+		});
+	});
+
 	it("formats actionable warnings from cache", async () => {
 		const tool = makeTool({
 			"actionable-warnings": {
@@ -1147,11 +1175,15 @@ describe("lens_diagnostics mode=delta", () => {
 			const text = String(result.content[0].text);
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 			expect(
-				blocks["src/b.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/b.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(false);
 		} finally {
@@ -1207,11 +1239,15 @@ describe("lens_diagnostics mode=delta", () => {
 			expect(text).toContain("ℹ L1");
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 			expect(
-				blocks["src/b.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/b.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(false);
 		} finally {
@@ -1261,11 +1297,13 @@ describe("lens_diagnostics mode=delta", () => {
 			const text = String(result.content[0].text);
 			const headerCount = text
 				.split("\n")
-				.filter((line) => line === "src/a.ts").length;
+				.filter((line) => line === toDisplayPath("src/a.ts")).length;
 			expect(headerCount, text).toBe(1);
 			const blocks = deltaBlocksByHeader(text);
 			expect(
-				blocks["src/a.ts"]?.some((l) => l.includes("a quality nit")),
+				blocks[toDisplayPath("src/a.ts")]?.some((l) =>
+					l.includes("a quality nit"),
+				),
 				text,
 			).toBe(true);
 		} finally {
@@ -1321,7 +1359,7 @@ describe("lens_diagnostics mode=delta", () => {
 			const result = await run(tool, { mode: "delta" }, cwd);
 			const text = String(result.content[0].text);
 			const blocks = deltaBlocksByHeader(text);
-			const aBlock = blocks["src/a.ts"] ?? [];
+			const aBlock = blocks[toDisplayPath("src/a.ts")] ?? [];
 			const actionableIdx = aBlock.findIndex((l) => l.includes("a is unused"));
 			const qualityIdx = aBlock.findIndex((l) => l.includes("a quality nit"));
 			const ageIdx = aBlock.findIndex((l) => l.startsWith("(scanned"));
@@ -1333,7 +1371,7 @@ describe("lens_diagnostics mode=delta", () => {
 			expect(ageIdx, text).toBeGreaterThan(qualityIdx);
 			expect(incompleteIdx, text).toBeGreaterThan(ageIdx);
 			// Both labels render exactly once, and only under a.ts's own header.
-			const bBlock = blocks["src/b.ts"] ?? [];
+			const bBlock = blocks[toDisplayPath("src/b.ts")] ?? [];
 			expect(
 				bBlock.some((l) => l.includes("a quality nit")),
 				text,
