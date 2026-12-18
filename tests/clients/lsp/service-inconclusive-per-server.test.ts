@@ -313,6 +313,7 @@ async function touchOnce(
 					inconclusiveReason?: string;
 					unconfirmedServerIds?: string[];
 					diagnosticsUnsupportedServerIds?: string[];
+					coldSpawnServerIds?: string[];
 			  }
 			| undefined
 		>;
@@ -376,6 +377,21 @@ describe("#1549 — per-server touch verdict", () => {
 		// `isConfirmedTouch` still fails closed and no cache is seeded from this.
 		expect(result?.confirmation).toBe("partial");
 		expect(result?.unconfirmedServerIds).toEqual(["opengrep"]);
+	});
+
+	it("reports a cold-spawned primary on the touch result and omits it on a warm reuse", async () => {
+		const service = await mountService({
+			primary: makeClient(100, [], { serverId: "ts-primary" }),
+			aux: makeClient(0, [], { serverId: "opengrep" }),
+		});
+		const cold = await touchOnce(service, "const x = 1;", {
+			clientScope: "primary",
+		});
+		expect(cold?.coldSpawnServerIds).toEqual(["ts-primary"]);
+		const warm = await touchOnce(service, "const y = 2;", {
+			clientScope: "primary",
+		});
+		expect(warm?.coldSpawnServerIds).toBeUndefined();
 	});
 
 	it("the sweep shape with TWO auxiliaries: the healthy scanner's findings survive the slow one's lapse", async () => {

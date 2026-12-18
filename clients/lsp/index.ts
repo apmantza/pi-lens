@@ -6626,6 +6626,12 @@ export class LSPService {
 			// collect, `binding` only for a collecting touch — a non-collecting touch
 			// keeps resolving `{ diags: [] }`, no flags.
 			const result: TouchFileResult = { diags: collected ?? [] };
+			const coldSpawnServerIds = [
+				...new Set([...spawnedByThisTouchServerIds, ...joinedSpawnServerIds]),
+			];
+			if (coldSpawnServerIds.length > 0) {
+				result.coldSpawnServerIds = coldSpawnServerIds;
+			}
 			// #5727: the auxiliaries whose answer is bound to these bytes (the
 			// merge's frozen set). An inconclusive touch names no coverage gap, so
 			// "not named" is no evidence an auxiliary answered; only this list is.

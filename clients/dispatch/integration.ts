@@ -2538,8 +2538,10 @@ export async function computeCascadeForFile(
 					// per `neighborPath` (`getClientForFile` → `getServersForFileWithConfig`),
 					// so a multi-language neighbor still gets its OWN language server,
 					// not the primary edit's.
-					const touchNeighbor = (resendUnchanged: boolean) =>
-						lspService.touchFile(neighborPath, content, {
+					let touchedAt = Date.now();
+					const touchNeighbor = (resendUnchanged: boolean) => {
+						touchedAt = Date.now();
+						return lspService.touchFile(neighborPath, content, {
 							diagnostics: "document",
 							collectDiagnostics: true,
 							maxClientWaitMs: isColdSnapshot ? 1000 : 2000,
@@ -2550,6 +2552,7 @@ export async function computeCascadeForFile(
 							nameUnansweredPrimaries: true,
 							...(resendUnchanged && { resendUnchanged: true }),
 						});
+					};
 					const firstTouch = await touchNeighbor(false);
 					// #5675: the answer this touch reused predates the run, and a
 					// push-only server (jdtls) republishes a dependent when ITS model
@@ -2779,9 +2782,20 @@ export async function computeCascadeForFile(
 						? []
 						: cascadeDisplay(rawDiags.diags, neighborPath, content);
 					const durationMs = Date.now() - neighborStart;
+					const inconclusiveIds = rawDiags.inconclusiveServerIds?.length
+						? rawDiags.inconclusiveServerIds
+						: (rawDiags.coldSpawnServerIds ?? []);
+					const coldLoadingServerIds =
+						inconclusive &&
+						(rawDiags.inconclusiveReason ?? "diagnostics-wait") ===
+							"diagnostics-wait"
+							? inconclusiveIds.filter((id) =>
+									(rawDiags.coldSpawnServerIds ?? []).includes(id),
+								)
+							: [];
 
 					// #1899: the A5 same-write cache write stood here.
-					producedLspData = true;
+					if (coldLoadingServerIds.length === 0) producedLspData = true;
 					if (confirmed) observedPaths.push(neighborPath);
 
 					logCascade({
@@ -2832,6 +2846,28 @@ export async function computeCascadeForFile(
 					// diverged disk state), the unanswered silent-push touch and the
 					// rejected-touch fallback are all deliberately NOT reconciled — none
 					// is a confirmed observation.
+					if (coldLoadingServerIds.length > 0) {
+						const serverId = coldLoadingServerIds[0]!;
+						const warm = await lspService.getWarmClientForFile?.(neighborPath);
+						const recordTouch = () =>
+							recordOutstandingCascadeTouch({
+								filePath: neighborPath,
+								serverId,
+								touchedAt,
+								...(warm?.client && { client: new WeakRef(warm.client) }),
+							});
+						if (sessionGeneration)
+							sessionGeneration.guardedWrite(neighborPath, recordTouch);
+						else recordTouch();
+						deferredTouches++;
+						noteUnconfirmed(
+							serverId,
+							"server-loading",
+							isColdSnapshot ? 1000 : 2000,
+							neighborPath,
+						);
+						return undefined;
+					}
 					if (confirmed) {
 						reconcileCascadeNeighborLspErrors(
 							neighborPath,
@@ -2859,7 +2895,7 @@ export async function computeCascadeForFile(
 							noteUnconfirmed(
 								id,
 								reason,
-								isColdSnapshot ? 1000 : 3000,
+								isColdSnapshot ? 1000 : 2000,
 								neighborPath,
 							);
 						}

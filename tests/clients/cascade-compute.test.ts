@@ -4933,4 +4933,195 @@ describe("computeCascadeForFile", () => {
 			}
 		});
 	});
+
+	describe("cascade cold-spawn second-root deferral and delivery records", () => {
+		it("records a cold-spawned second-root neighbour outstanding as server-loading and the reconcile delivers its late error", async () => {
+			const env = setupTestEnvironment("cascade-cold-second-root-");
+			try {
+				const primary = path.join(env.tmpDir, "root-a", "primary.py");
+				const neighbor = path.join(env.tmpDir, "root-b", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.mkdirSync(path.dirname(neighbor), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+
+				const late = lspError("late neighbour error after the 1500 ms budget");
+				const published = new Map<
+					string,
+					{ diags: ReturnType<typeof lspError>[]; ts: number }
+				>();
+				const warmClient = {
+					serverId: "python",
+					getAllDiagnostics: () => published,
+				};
+				const touchFile = vi.fn(async () => {
+					published.set(normalizeMapKey(neighbor), {
+						diags: [late],
+						ts: Date.now() + 1_000,
+					});
+					return {
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["python"],
+						coldSpawnServerIds: ["python"],
+					};
+				});
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile,
+					getWarmClientForFile: vi
+						.fn()
+						.mockResolvedValue({ client: warmClient }),
+				});
+
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const {
+					_getOutstandingCascadeTouchesForTests,
+					reconcileOutstandingCascadeTouches,
+				} = await import("../../clients/lsp/cascade-tier.js");
+				const result = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(touchFile).toHaveBeenCalledWith(
+					neighbor,
+					expect.any(String),
+					expect.objectContaining({
+						collectDiagnostics: true,
+						clientScope: "primary",
+					}),
+				);
+				expect(_getOutstandingCascadeTouchesForTests()).toEqual([
+					expect.objectContaining({
+						filePath: neighbor,
+						serverId: "python",
+						client: expect.any(WeakRef),
+					}),
+				]);
+				expect(result.skipReason).toBe("indeterminate");
+				expect(result.unconfirmed).toEqual({
+					count: 1,
+					servers: [
+						{
+							serverId: "python",
+							reason: "server-loading",
+							waitMs: 2000,
+							paths: [neighbor],
+						},
+					],
+				});
+
+				const settled = await reconcileOutstandingCascadeTouches({
+					getWarmClientForFile: vi
+						.fn()
+						.mockResolvedValue({ client: warmClient }),
+				} as never);
+				expect(settled).toEqual([
+					expect.objectContaining({
+						filePath: neighbor,
+						outcome: "resolved-found",
+						diagnostics: [expect.objectContaining({ message: late.message })],
+					}),
+				]);
+				const { buildResolvedFoundCascadeRun } =
+					await import("../../clients/cascade-format.js");
+				const outcome = settled[0]!;
+				const delivered = buildResolvedFoundCascadeRun(env.tmpDir, {
+					...outcome,
+					diagnostics: outcome.diagnostics ?? [],
+				});
+				expect(delivered?.result?.formatted).toContain(late.message);
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("names a plain inconclusive neighbour's cause as diagnostics-wait with the 2000 ms cascade cap", async () => {
+			const env = setupTestEnvironment("cascade-cause-diagnostics-wait-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.py");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["python"],
+					})),
+					getWarmClientForFile: vi.fn(),
+				});
+
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const { _getOutstandingCascadeTouchesForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(run.unconfirmed).toEqual({
+					count: 1,
+					servers: [
+						{
+							serverId: "python",
+							reason: "diagnostics-wait",
+							waitMs: 2000,
+							paths: [neighbor],
+						},
+					],
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("records cascade_delivery skipped-blocked when the primary edit has blockers", async () => {
+			const env = setupTestEnvironment("cascade-delivery-skipped-blocked-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.ts");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, "export const x = 1;\n");
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					hasBlockers: true,
+					turnSeq: 7,
+					writeSeq: 1,
+				});
+
+				expect(run.skipReason).toBe("blockers");
+				expect(mocks.logCascade).toHaveBeenCalledWith(
+					expect.objectContaining({
+						phase: "cascade_delivery",
+						filePath: primary,
+						reason: "skipped-blocked",
+						metadata: { outcome: "dropped", turnSeq: 7 },
+					}),
+				);
+			} finally {
+				env.cleanup();
+			}
+		});
+	});
 });

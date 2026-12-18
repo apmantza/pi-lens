@@ -486,7 +486,7 @@ export const SERVER_DIAGNOSTIC_STRATEGIES: Record<string, DiagnosticStrategy> =
 			seedFirstPush: true,
 			pullRetryBudgetMs: 0,
 			debounceMs: 100,
-			aggregateWaitMs: 3000,
+			aggregateWaitMs: 1500,
 			expectSemanticSecondPush: false,
 		},
 		// jedi-language-server is push-only (no pull diagnostics) and its FIRST

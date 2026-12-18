@@ -400,6 +400,7 @@ describe("cascade fixtures (#1712)", () => {
 			"typescript7",
 			"rust",
 			"go",
+			"python",
 			"java",
 		]);
 	});
@@ -435,6 +436,7 @@ describe("cascade fixtures (#1712)", () => {
 			typescript7: "jsts",
 			rust: "rust",
 			go: "go",
+			python: "python",
 			java: "java",
 		};
 		for (const f of CASCADE_FIXTURES) {
