@@ -73,7 +73,23 @@ const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
 // refused unless it is one of the reasoned, shrink-only site exemptions below.
 // The detector parses TypeScript once and fails closed on anything it does not
 // recognize.
-const TRACKED_TEST_API_NAMES = new Set(["it", "test", "describe", "vi"]);
+const TRACKED_TEST_API_NAMES = new Set([
+	"it",
+	"test",
+	"describe",
+	"suite",
+	"bench",
+	"vi",
+]);
+const POSITION_GUARDED_API_NAMES = new Set([
+	"it",
+	"test",
+	"describe",
+	"suite",
+	"bench",
+	"globalThis",
+	"global",
+]);
 const ADMITTED_TEST_API_NAMES = new Set(["it", "test", "describe"]);
 const SKIP_CALLEE_NAMES = new Set([
 	"skip",
@@ -105,23 +121,6 @@ const SKIP_FORM_EXEMPTIONS: ReadonlyArray<{
 		form: "d = cliAvailable ? describe : describe.skip",
 		reason:
 			"#1718: missing ast-grep CLI switches the self-scan suite to describe.skip while the CLI-installed pin still runs",
-	},
-	{
-		file: "tests/scripts/check-pr-body.test.ts",
-		form: 'posix = it.skipIf(process.platform === "win32")',
-		reason:
-			"#6122: named POSIX-only alias keeps the win32 skip visible for PR-body cases",
-	},
-	{
-		file: "tests/scripts/probe-pi-host-tiers.test.ts",
-		form: "needsInstalledHost = it.skipIf(installedHost === undefined)",
-		reason:
-			"#4719: installed host absent when node_modules is not installed in the checkout",
-	},
-	{
-		file: "tests/scripts/prune-agent-worktrees.test.ts",
-		form: 'linuxOnly = it.skipIf(process.platform !== "linux")',
-		reason: "#3694: /proc symlink fixture is Linux-only",
 	},
 	{
 		file: "tests/scripts/suite-lock-takeover-race.test.ts",
@@ -370,51 +369,105 @@ function isWin32PlatformCondition(node: SgNode): boolean {
 	);
 }
 
-function parameterNames(parameters: SgNode): string[] {
-	const names: string[] = [];
-	const collect = (node: SgNode) => {
-		const kind = String(node.kind());
-		if (
-			kind === "identifier" ||
-			kind === "shorthand_property_identifier_pattern"
-		) {
-			names.push(node.text());
-			return;
-		}
-		for (const child of node.children()) {
-			if (String(child.kind()) === "type_annotation") continue;
-			collect(child);
-		}
-	};
-	if (String(parameters.kind()) === "formal_parameters") {
-		for (const parameter of parameters.namedChildren()) collect(parameter);
-	} else if (String(parameters.kind()) === "identifier") {
-		names.push(parameters.text());
-	} else {
-		collect(parameters);
-	}
-	return names;
+function sameNode(first: SgNode | null | undefined, second: SgNode): boolean {
+	if (!first) return false;
+	const a = first.range();
+	const b = second.range();
+	return a.start.index === b.start.index && a.end.index === b.end.index;
 }
 
-function isShadowedByParameter(node: SgNode, name: string): boolean {
+function hasOptionalChain(node: SgNode): boolean {
+	return node
+		.children()
+		.some((child) => String(child.kind()) === "optional_chain");
+}
+
+function isLiteralComputedKey(node: SgNode | null | undefined): boolean {
+	if (!node) return false;
+	if (String(node.kind()) === "number") return true;
+	return literalStringValue(node) !== undefined;
+}
+
+function isCalleeOfCall(node: SgNode): boolean {
+	const parent = node.parent();
+	return (
+		!!parent &&
+		String(parent.kind()) === "call_expression" &&
+		sameNode(parent.field("function"), node)
+	);
+}
+
+function isInCalleeChain(node: SgNode): boolean {
+	let current = node;
+	for (;;) {
+		if (isCalleeOfCall(current)) return true;
+		const parent = current.parent();
+		if (!parent) return false;
+		if (
+			String(parent.kind()) === "parenthesized_expression" &&
+			parent.namedChildren().length === 1 &&
+			sameNode(parent.namedChildren()[0], current)
+		) {
+			current = parent;
+			continue;
+		}
+		if (
+			String(parent.kind()) === "member_expression" &&
+			sameNode(parent.field("object"), current) &&
+			!hasOptionalChain(parent)
+		) {
+			const property = parent.field("property")?.text();
+			if (property === "call" || property === "apply" || property === "bind")
+				return true;
+		}
+		return false;
+	}
+}
+
+function isAdmittedApiPosition(node: SgNode): boolean {
+	const parent = node.parent();
+	if (!parent) return false;
+	const kind = String(parent.kind());
+	if (kind === "call_expression" && sameNode(parent.field("function"), node))
+		return true;
+	if (kind === "import_specifier") {
+		const identifiers = parent
+			.children()
+			.filter((child) => String(child.kind()) === "identifier");
+		return identifiers.length === 1 && sameNode(identifiers[0], node);
+	}
+	if (
+		kind === "member_expression" &&
+		sameNode(parent.field("object"), node) &&
+		!hasOptionalChain(parent)
+	)
+		return isInCalleeChain(parent);
+	if (
+		kind === "subscript_expression" &&
+		sameNode(parent.field("object"), node) &&
+		!hasOptionalChain(parent) &&
+		isLiteralComputedKey(parent.field("index"))
+	)
+		return isInCalleeChain(parent);
+	return false;
+}
+
+function positionForm(node: SgNode): string {
 	let current = node.parent();
 	while (current) {
 		const kind = String(current.kind());
 		if (
-			kind === "function_declaration" ||
-			kind === "function_expression" ||
-			kind === "generator_function_declaration" ||
-			kind === "generator_function" ||
-			kind === "arrow_function" ||
-			kind === "method_definition"
-		) {
-			const parameters =
-				current.field("parameters") ?? current.field("parameter");
-			if (parameters && parameterNames(parameters).includes(name)) return true;
-		}
+			kind === "variable_declarator" ||
+			kind === "assignment_expression" ||
+			kind === "public_field_definition" ||
+			kind === "return_statement" ||
+			kind === "expression_statement" ||
+			kind === "pair"
+		)
+			return normalizeForm(current.text());
 		current = current.parent();
 	}
-	return false;
+	return normalizeForm(node.text());
 }
 
 type SkipSite = {
@@ -424,39 +477,116 @@ type SkipSite = {
 	knownGood: boolean;
 };
 
-type BindingRecord = {
-	names: string[];
-	value: SgNode;
-	form: string;
-	line: number;
-};
-
-type MemberAliasRecord = {
-	names: string[];
-	form: string;
-	line: number;
-};
-
 type ParameterRecord = {
 	name: string;
 	line: number;
 };
 
-function patternNames(pattern: SgNode): string[] {
+function bindingNames(node: SgNode | null | undefined): string[] {
+	if (!node) return [];
+	const kind = String(node.kind());
+	if (kind === "identifier" || kind === "shorthand_property_identifier_pattern")
+		return [node.text()];
+	if (kind === "assignment_pattern") return bindingNames(node.field("left"));
+	if (kind === "rest_pattern") return bindingNames(node.namedChildren()[0]);
+	if (kind === "required_parameter" || kind === "optional_parameter") {
+		const pattern = node.field("pattern") ?? node.namedChildren()[0];
+		return bindingNames(pattern);
+	}
 	const names: string[] = [];
-	const collect = (node: SgNode) => {
-		const kind = String(node.kind());
-		if (
-			kind === "identifier" ||
-			kind === "shorthand_property_identifier_pattern"
-		) {
-			names.push(node.text());
-			return;
-		}
-		for (const child of node.children()) collect(child);
-	};
-	collect(pattern);
+	for (const child of node.children()) {
+		const childKind = String(child.kind());
+		if (childKind === "type_annotation" || childKind === "property_identifier")
+			continue;
+		names.push(...bindingNames(child));
+	}
 	return names;
+}
+
+function localScopesFor(root: SgNode): Map<string, SgNode[]> {
+	const scopes = new Map<string, SgNode[]>();
+	const addNames = (names: string[], scope: SgNode) => {
+		for (const name of names) {
+			if (!POSITION_GUARDED_API_NAMES.has(name)) continue;
+			const existing = scopes.get(name);
+			if (existing) existing.push(scope);
+			else scopes.set(name, [scope]);
+		}
+	};
+	const enclosingScope = (node: SgNode): SgNode => {
+		let current = node.parent();
+		while (current) {
+			const kind = String(current.kind());
+			if (
+				kind === "statement_block" ||
+				kind === "program" ||
+				kind === "switch_body" ||
+				kind === "for_statement" ||
+				kind === "for_in_statement"
+			)
+				return current;
+			current = current.parent();
+		}
+		return root;
+	};
+	const visit = (node: SgNode) => {
+		const kind = String(node.kind());
+		if (kind === "variable_declarator")
+			addNames(bindingNames(node.field("name")), enclosingScope(node));
+		else if (kind === "for_in_statement") {
+			const left = node.field("left") ?? node.namedChildren()[0];
+			addNames(bindingNames(left), node);
+		} else if (kind === "catch_clause") {
+			const parameter =
+				node.field("parameter") ??
+				node
+					.namedChildren()
+					.find((child) => String(child.kind()) === "identifier");
+			if (parameter) addNames(bindingNames(parameter), node);
+		} else if (
+			kind === "function_declaration" ||
+			kind === "class_declaration"
+		) {
+			const name = node.field("name");
+			if (name) addNames([name.text()], enclosingScope(node));
+		}
+		if (
+			kind === "function_declaration" ||
+			kind === "function_expression" ||
+			kind === "generator_function_declaration" ||
+			kind === "generator_function" ||
+			kind === "arrow_function" ||
+			kind === "method_definition"
+		) {
+			const parameters = node.field("parameters") ?? node.field("parameter");
+			if (parameters)
+				addNames(
+					String(parameters.kind()) === "formal_parameters"
+						? parameters
+								.namedChildren()
+								.flatMap((parameter) => bindingNames(parameter))
+						: bindingNames(parameters),
+					node,
+				);
+		}
+		for (const child of node.children()) visit(child);
+	};
+	visit(root);
+	return scopes;
+}
+
+function isShadowed(
+	node: SgNode,
+	name: string,
+	localScopes: ReadonlyMap<string, SgNode[]>,
+): boolean {
+	const scopes = localScopes.get(name);
+	if (!scopes) return false;
+	const index = node.range().start.index;
+	return scopes.some((scope) => {
+		const range = scope.range();
+		return index >= range.start.index && index < range.end.index;
+	});
 }
 
 function staticStringValue(
@@ -504,98 +634,9 @@ function isGlobalObject(node: SgNode | null | undefined): boolean {
 	return false;
 }
 
-function isViObject(node: SgNode | null | undefined): boolean {
-	if (!node) return false;
-	const kind = String(node.kind());
-	if (kind === "identifier") return node.text() === "vi";
-	if (
-		kind === "parenthesized_expression" ||
-		kind === "non_null_expression" ||
-		kind === "as_expression" ||
-		kind === "satisfies_expression"
-	)
-		return isViObject(node.namedChildren()[0]);
-	return false;
-}
-
-function yieldsTestApiReference(
-	node: SgNode | null | undefined,
-	aliasNames: ReadonlySet<string>,
-): boolean {
-	if (!node) return false;
-	const kind = String(node.kind());
-	const children = node.namedChildren();
-	switch (kind) {
-		case "identifier": {
-			const name = node.text();
-			return (
-				TRACKED_TEST_API_NAMES.has(name) ||
-				aliasNames.has(name) ||
-				name === "globalThis" ||
-				name === "global"
-			);
-		}
-		case "parenthesized_expression":
-		case "non_null_expression":
-		case "as_expression":
-		case "satisfies_expression":
-		case "await_expression":
-			return yieldsTestApiReference(children[0], aliasNames);
-		case "type_assertion":
-			return yieldsTestApiReference(children.at(-1), aliasNames);
-		case "sequence_expression":
-		case "ternary_expression":
-		case "binary_expression":
-		case "unary_expression":
-			return children.some((child) =>
-				yieldsTestApiReference(child, aliasNames),
-			);
-		case "member_expression": {
-			const object = node.field("object");
-			const property = node.field("property")?.text();
-			if (isGlobalObject(object))
-				return (
-					!!property &&
-					(TRACKED_TEST_API_NAMES.has(property) || isSkipMemberName(property))
-				);
-			return yieldsTestApiReference(object, aliasNames);
-		}
-		case "subscript_expression": {
-			const object = node.field("object");
-			if (!yieldsTestApiReference(object, aliasNames)) return false;
-			const key = literalStringValue(node.field("index"));
-			return (
-				key === undefined ||
-				TRACKED_TEST_API_NAMES.has(key) ||
-				isSkipMemberName(key)
-			);
-		}
-		case "call_expression": {
-			if (isVitestModuleCall(node)) return true;
-			const callee = node.field("function");
-			if (!callee) return false;
-			const calleeKind = String(callee.kind());
-			if (calleeKind === "member_expression") {
-				const object = callee.field("object");
-				const property = callee.field("property")?.text();
-				if (isViObject(object)) return !!property && isSkipMemberName(property);
-				return yieldsTestApiReference(object, aliasNames);
-			}
-			if (calleeKind === "identifier")
-				return (
-					TRACKED_TEST_API_NAMES.has(callee.text()) ||
-					aliasNames.has(callee.text())
-				);
-			return false;
-		}
-		default:
-			return false;
-	}
-}
-
 function isKnownGoodPlatformSkipCall(
 	call: SgNode,
-	aliasNames: ReadonlySet<string>,
+	localScopes: ReadonlyMap<string, SgNode[]>,
 ): boolean {
 	const callee = call.field("function");
 	const argumentsNode = call.field("arguments");
@@ -626,9 +667,9 @@ function isKnownGoodPlatformSkipCall(
 	}
 	if (!object || String(object.kind()) !== "identifier") return false;
 	const base = object.text();
-	if (!ADMITTED_TEST_API_NAMES.has(base) || aliasNames.has(base)) return false;
+	if (!ADMITTED_TEST_API_NAMES.has(base)) return false;
 	if (member !== "skipIf") return false;
-	if (isShadowedByParameter(object, base)) return false;
+	if (isShadowed(object, base, localScopes)) return false;
 	const passed = argumentsNode.namedChildren();
 	if (passed.length !== 1) return false;
 	const condition = passed[0];
@@ -637,17 +678,13 @@ function isKnownGoodPlatformSkipCall(
 
 function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	const root = parse(Lang.TypeScript, raw).root();
+	const localScopes = localScopesFor(root);
 	const calls: SgNode[] = [];
 	const memberExpressions: SgNode[] = [];
 	const subscriptExpressions: SgNode[] = [];
-	const bindings: BindingRecord[] = [];
-	const moduleImportRecords: Array<{
-		names: string[];
-		form: string;
-		line: number;
-	}> = [];
+	const moduleImportRecords: Array<{ form: string; line: number }> = [];
 	const extraSites: Array<{ line: number; form: string }> = [];
-	const memberAliases: MemberAliasRecord[] = [];
+	const positionSites: Array<{ line: number; form: string }> = [];
 	const parameters: ParameterRecord[] = [];
 	const recordParameter = (nameNode: SgNode) => {
 		const name = nameNode.text();
@@ -661,6 +698,29 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 		if (kind === "member_expression" && !isDirectCallee(node))
 			memberExpressions.push(node);
 		if (kind === "subscript_expression") subscriptExpressions.push(node);
+		const parentKind = String(node.parent()?.kind() ?? "");
+		if (
+			(kind === "identifier" || kind === "shorthand_property_identifier") &&
+			parentKind !== "import_specifier" &&
+			parentKind !== "export_specifier"
+		) {
+			const name = node.text();
+			if (
+				POSITION_GUARDED_API_NAMES.has(name) &&
+				!isShadowed(node, name, localScopes) &&
+				!isAdmittedApiPosition(node)
+			)
+				positionSites.push({
+					line: nodeLine(node),
+					form: positionForm(node),
+				});
+		}
+		if (
+			kind === "property_identifier" &&
+			parentKind === "pair_pattern" &&
+			(TRACKED_TEST_API_NAMES.has(node.text()) || isSkipMemberName(node.text()))
+		)
+			positionSites.push({ line: nodeLine(node), form: positionForm(node) });
 		if (kind === "call_expression" && isVitestModuleCall(node)) {
 			extraSites.push({
 				line: nodeLine(node),
@@ -693,23 +753,38 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 				const defaultIdentifier = clause
 					?.namedChildren()
 					.find((child) => String(child.kind()) === "identifier");
-				const names: string[] = [];
-				if (namespace) {
-					const name = namespace
-						.namedChildren()
-						.find((child) => String(child.kind()) === "identifier")
-						?.text();
-					if (name) names.push(name);
-				} else if (defaultIdentifier) {
-					names.push(defaultIdentifier.text());
-				}
-				if (names.length > 0)
+				if (namespace || defaultIdentifier)
 					moduleImportRecords.push({
-						names,
 						form: normalizeForm(node.text()),
 						line: nodeLine(node),
 					});
 			}
+		}
+		if (kind === "import_specifier") {
+			const identifiers = node
+				.children()
+				.filter((child) => String(child.kind()) === "identifier");
+			const imported = identifiers[0]?.text() ?? "";
+			if (
+				identifiers.length >= 2
+					? TRACKED_TEST_API_NAMES.has(imported) || isSkipMemberName(imported)
+					: identifiers.length === 1 && isSkipMemberName(imported)
+			)
+				positionSites.push({
+					line: nodeLine(node),
+					form: normalizeForm(node.text()),
+				});
+		}
+		if (kind === "export_specifier") {
+			const identifiers = node
+				.children()
+				.filter((child) => String(child.kind()) === "identifier");
+			const exported = identifiers[0]?.text() ?? "";
+			if (TRACKED_TEST_API_NAMES.has(exported) || isSkipMemberName(exported))
+				positionSites.push({
+					line: nodeLine(node),
+					form: normalizeForm(node.text()),
+				});
 		}
 		if (kind === "formal_parameters") {
 			for (const child of node.namedChildren()) {
@@ -737,120 +812,17 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 			if (single && String(single.kind()) === "identifier")
 				recordParameter(single);
 		}
-		if (kind === "variable_declarator") {
-			const name = node.field("name");
-			const value = node.field("value");
-			if (name && value) {
-				const nameKind = String(name.kind());
-				let names: string[] | undefined;
-				if (nameKind === "identifier") names = [name.text()];
-				else if (nameKind === "object_pattern" || nameKind === "array_pattern")
-					names = patternNames(name);
-				if (names) {
-					const valueKind = String(value.kind());
-					bindings.push({
-						names,
-						value,
-						form:
-							valueKind === "member_expression" ||
-							valueKind === "subscript_expression"
-								? normalizeForm(value.text())
-								: normalizeForm(node.text()),
-						line: nodeLine(node),
-					});
-				}
-			}
-		}
-		if (kind === "assignment_expression") {
-			const left = node.field("left");
-			const right = node.field("right");
-			if (left && right) {
-				const leftKind = String(left.kind());
-				let names: string[] | undefined;
-				if (leftKind === "identifier") names = [left.text()];
-				else if (leftKind === "object_pattern" || leftKind === "array_pattern")
-					names = patternNames(left);
-				if (names)
-					bindings.push({
-						names,
-						value: right,
-						form: normalizeForm(node.text()),
-						line: nodeLine(node),
-					});
-			}
-		}
-		if (kind === "import_specifier") {
-			const identifiers = node
-				.children()
-				.filter((child) => String(child.kind()) === "identifier");
-			if (identifiers.length >= 2) {
-				const imported = identifiers[0]?.text() ?? "";
-				const local = identifiers.at(-1)?.text() ?? imported;
-				if (TRACKED_TEST_API_NAMES.has(imported) || isSkipMemberName(imported))
-					memberAliases.push({
-						names: [local],
-						form: normalizeForm(node.text()),
-						line: nodeLine(node),
-					});
-			} else if (
-				identifiers.length === 1 &&
-				isSkipMemberName(identifiers[0]?.text() ?? "")
-			) {
-				memberAliases.push({
-					names: [],
-					form: normalizeForm(node.text()),
-					line: nodeLine(node),
-				});
-			}
-		}
-		if (kind === "export_specifier") {
-			const identifiers = node
-				.children()
-				.filter((child) => String(child.kind()) === "identifier");
-			const exported = identifiers[0]?.text() ?? "";
-			if (TRACKED_TEST_API_NAMES.has(exported) || isSkipMemberName(exported))
-				memberAliases.push({
-					names:
-						identifiers.length >= 2
-							? [identifiers.at(-1)?.text() ?? exported]
-							: [],
-					form: normalizeForm(node.text()),
-					line: nodeLine(node),
-				});
-		}
 		for (const child of node.children()) visit(child);
 	};
 	visit(root);
-
-	const aliasNames = new Set<string>();
-	for (const record of moduleImportRecords)
-		for (const name of record.names) aliasNames.add(name);
-	for (const record of memberAliases)
-		for (const name of record.names) aliasNames.add(name);
-	const refusedBindings = new Set<BindingRecord>();
-	let changed = true;
-	while (changed) {
-		changed = false;
-		for (const record of bindings) {
-			if (refusedBindings.has(record)) continue;
-			if (!yieldsTestApiReference(record.value, aliasNames)) continue;
-			refusedBindings.add(record);
-			for (const name of record.names)
-				if (!aliasNames.has(name)) {
-					aliasNames.add(name);
-					changed = true;
-				}
-		}
-	}
 
 	const sites: SkipSite[] = [];
 	const addSite = (line: number, form: string, knownGood = false) => {
 		sites.push({ file, line, form, knownGood });
 	};
-	for (const record of refusedBindings) addSite(record.line, record.form);
+	for (const record of positionSites) addSite(record.line, record.form);
 	for (const record of moduleImportRecords) addSite(record.line, record.form);
 	for (const record of extraSites) addSite(record.line, record.form);
-	for (const record of memberAliases) addSite(record.line, record.form);
 	for (const parameter of parameters) {
 		if (
 			parameter.name === "it" ||
@@ -864,8 +836,7 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 		const object = node.field("object");
 		const base = baseIdentifierName(object);
 		const property = node.field("property")?.text() ?? "";
-		const trackedBase =
-			!!base && (TRACKED_TEST_API_NAMES.has(base) || aliasNames.has(base));
+		const trackedBase = !!base && TRACKED_TEST_API_NAMES.has(base);
 		if (
 			(trackedBase && isSkipMemberName(property)) ||
 			SKIP_CALLEE_NAMES.has(property)
@@ -875,20 +846,17 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	for (const node of subscriptExpressions) {
 		const object = node.field("object");
 		const base = baseIdentifierName(object);
-		const trackedBase =
-			!!base && (TRACKED_TEST_API_NAMES.has(base) || aliasNames.has(base));
+		const trackedBase = !!base && TRACKED_TEST_API_NAMES.has(base);
 		const key = literalStringValue(node.field("index"));
-		const computedKeyUnresolved = key === undefined;
+		const unresolvedKey = !isLiteralComputedKey(node.field("index"));
 		if (
 			isGlobalObject(object) &&
-			(computedKeyUnresolved ||
-				TRACKED_TEST_API_NAMES.has(key) ||
-				isSkipMemberName(key))
+			(unresolvedKey ||
+				(key !== undefined &&
+					(TRACKED_TEST_API_NAMES.has(key) || isSkipMemberName(key))))
 		) {
 			addSite(nodeLine(node), normalizeForm(node.text()));
-		} else if (trackedBase && computedKeyUnresolved) {
-			addSite(nodeLine(node), normalizeForm(node.text()));
-		} else if (isDirectCallee(node) && computedKeyUnresolved) {
+		} else if (unresolvedKey && (isInCalleeChain(node) || trackedBase)) {
 			addSite(nodeLine(node), normalizeForm(node.text()));
 		} else if (
 			key !== undefined &&
@@ -901,7 +869,7 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	for (const call of calls) {
 		const callee = call.field("function");
 		if (!callee) continue;
-		if (isKnownGoodPlatformSkipCall(call, aliasNames)) {
+		if (isKnownGoodPlatformSkipCall(call, localScopes)) {
 			addSite(nodeLine(call), normalizeForm(call.text()), true);
 			continue;
 		}
@@ -1321,7 +1289,7 @@ describe("win32 gate lane governance (#2536)", () => {
 				],
 				[
 					'const u = it;\nconst t = u;\nt.skip("case", () => {});',
-					["u = it", "t = u"],
+					["u = it", 't.skip("case", () => {})'],
 				],
 				[
 					'const skipIf = it.skipIf;\nskipIf(true)("case", () => {});',
@@ -1387,7 +1355,7 @@ describe("win32 gate lane governance (#2536)", () => {
 				],
 				[
 					'const t = (await import("vitest")).it;\nconst key = "skipIf";\nt[key](true)("case", () => {});',
-					'(await import("vitest")).it',
+					'import("vitest")',
 				],
 				[
 					'const { it: t } = await import("vitest");\nconst key = "skipIf";\nt[key](true)("case", () => {});',
@@ -1434,7 +1402,7 @@ describe("win32 gate lane governance (#2536)", () => {
 					"records[key]",
 				],
 				["const table = { run: () => {} };\ntable[key]();", "table[key]"],
-				["const inline = [(s) => {}];\ninline[0](true);", "inline[0]"],
+				["const inline = [(s) => {}];\ninline[slot](true);", "inline[slot]"],
 				[
 					'import { it } from "vitest";\nconst key = "skipIf";\n(await import("vitest")).it[key](true)("case", () => {});',
 					'(await import("vitest")).it[key]',
@@ -1442,6 +1410,61 @@ describe("win32 gate lane governance (#2536)", () => {
 			];
 			for (const [body, expected] of cases) {
 				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses every F10 alias origin and non-literal wrapper callee",
+		() => {
+			const cases: Array<[string, string[]]> = [
+				[
+					'const x = Object.assign({}, { it }).it;\nconst key = "skipIf";\n(x[key])(true)("case", () => {});',
+					["x = Object.assign({}, { it }).it", "x[key]"],
+				],
+				[
+					'const get = () => it;\nconst x = get();\nconst key = "skipIf";\n(x[key])(true)("case", () => {});',
+					["get = () => it", "x[key]"],
+				],
+				[
+					'class C { x = it; }\nconst key = "skipIf";\nconst x = new C().x;\n(x[key])(true)("case", () => {});',
+					["x = it", "x[key]"],
+				],
+				[
+					'import { testApi as api } from "../support/zz-helper-r5.js";\nconst key = "skipIf";\n(api[key])(true)("case", () => {});',
+					["api[key]"],
+				],
+				[
+					'const x = { a: it }.a;\nconst key = "skipIf";\n(x[key])(true)("case", () => {});',
+					["a: it", "x[key]"],
+				],
+				[
+					'const [x] = [it];\nconst key = "skipIf";\n(x[key])(true)("case", () => {});',
+					["[x] = [it]", "x[key]"],
+				],
+				[
+					'const x = Object.assign({}, { it }).it;\nconst key = "skipIf";\nx[key].call(x, true)("case", () => {});',
+					["x[key]"],
+				],
+				[
+					'const records = [1];\nconst key = "at";\n(records[key])(0);',
+					["records[key]"],
+				],
+				[
+					'const x = [it][0];\nconst key = "skipIf";\nx[key](true)"case";',
+					["x = [it][0]", "x[key]"],
+				],
+			];
+			for (const [body, expected] of cases) {
+				const refused = refusedInProbe(body);
+				for (const form of expected) expect(refused, body).toContain(form);
+			}
+			for (const body of [
+				'const key = "skipIf";\nReflect.get(it, key);',
+				'const key = "skipIf";\nconst { [key]: f } = Object.assign({}, { it }).it;',
+			]) {
+				expect(refusedInProbe(body).length, body).toBeGreaterThan(0);
 			}
 		},
 		TREE_WALK_TIMEOUT_MS,
