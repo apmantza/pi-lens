@@ -1,0 +1,79 @@
+# F1 #6329: a production module must not import or re-export a test-only
+# export (`_*ForTests`). The defensive boundary is a compile-time private
+# field; an importable test accessor returns mutable state, so production
+# must not reach any `_xForTests` name. Refuse named imports and re-exports;
+# fail closed on relative namespace imports and wildcard re-exports, member
+# reads, string subscripts and destructuring patterns (all unrecognised forms).
+id: no-production-test-only-export-import
+language: TypeScript
+severity: error
+message: >-
+  A production module imports or re-exports a test-only export matching
+  ^_[A-Za-z0-9]+ForTests$. Keep test-only names behind tests/ or a test-only
+  seam tests own; production code calls the public operation instead.
+note: >-
+  Exempt a site only with
+  `// ast-grep-ignore: no-production-test-only-export-import -- <reason>`,
+  or record it in scripts/governance-rules/baseline.json with a reason.
+files:
+  - "clients/**"
+  - "tools/**"
+  - "scripts/**"
+  - "mcp/**"
+  - "index.ts"
+rule:
+  any:
+    - kind: import_specifier
+      has:
+        kind: identifier
+        regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: export_specifier
+      inside:
+        kind: export_statement
+        stopBy: end
+        has:
+          kind: string
+      has:
+        kind: identifier
+        regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: member_expression
+      has:
+        field: property
+        kind: property_identifier
+        regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: subscript_expression
+      has:
+        field: index
+        kind: string
+        has:
+          kind: string_fragment
+          regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: shorthand_property_identifier_pattern
+      regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: pair_pattern
+      any:
+        - has:
+            kind: property_identifier
+            regex: '^_[A-Za-z0-9]+ForTests$'
+        - has:
+            kind: identifier
+            regex: '^_[A-Za-z0-9]+ForTests$'
+    - kind: export_statement
+      all:
+        - has:
+            field: source
+            kind: string
+            regex: '^["'']\.\.?/'
+        - not:
+            has:
+              kind: export_clause
+    - kind: import_statement
+      all:
+        - has:
+            kind: import_clause
+            has:
+              kind: namespace_import
+        - has:
+            field: source
+            kind: string
+            regex: '^["'']\.\.?/'

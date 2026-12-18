@@ -66,7 +66,7 @@ function harness(overrides?: Partial<LSPClientState>): {
 /** Start a no-baseline wait (the skipped dispatch touch's) and watch it. */
 function startWait(state: LSPClientState) {
 	const started = Date.now();
-	const settled: { at?: number; read?: LSPDiagnostic[] } = {};
+	const settled: { at?: number; read?: readonly LSPDiagnostic[] } = {};
 	const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS).then(() => {
 		settled.at = Date.now() - started;
 		settled.read = state.evidence.pushDiagnostics.get(KEY);
