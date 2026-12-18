@@ -6587,6 +6587,70 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		});
 	});
 
+	it("reads a pull answer in the save's window as the save adding an answer (no)", () => {
+		const rows: WireRow[] = [
+			{
+				t: -2,
+				dir: "send",
+				kind: "request",
+				method: "initialize",
+				id: 0,
+				declares: {
+					applyEdit: true,
+					documentChanges: true,
+					refreshSupport: true,
+				},
+			},
+			{
+				t: -1,
+				dir: "recv",
+				kind: "response",
+				id: 0,
+				result: { capabilities: PULL_CAPS },
+			},
+			send(0, "didOpen", 1),
+			publish(5, 1, 1),
+			pullReq(10, 1),
+			pullReply(11, 1, 1),
+			send(100, "didChange", 2),
+			pullReq(110, 2),
+			pullReply(111, 2, 1),
+			send(200, "didChange", 3),
+			pullReq(210, 3),
+			pullReply(211, 3, 1),
+			send(300, "didChange", 4),
+			pullReq(310, 4),
+			pullReply(311, 4, 1),
+			send(400, "didChange", 5),
+			pullReq(410, 5),
+			pullReply(411, 5, 1),
+			send(500, "didSave"),
+			pullReq(510, 12),
+			pullReply(511, 12, 1),
+			send(600, "didChange", 6),
+			pullReq(610, 13),
+			pullReply(611, 13, 0),
+			send(700, "didClose"),
+		];
+		const saveRow = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			...probeSequence({
+				seed: "seed",
+				clean: "clean",
+				edit: "+",
+			}),
+		}).SAVE_CHANGES_ANSWER;
+		expect(saveRow).toMatchObject({
+			cell: "no",
+			raw: {
+				changeAnswered: true,
+				savePublishes: 1,
+				confirmed: true,
+			},
+		});
+	});
+
 	it("answers DIAGNOSTIC_REFRESH yes only with both the refresh reply and a pull after it", () => {
 		const base: WireRow[] = [
 			{
