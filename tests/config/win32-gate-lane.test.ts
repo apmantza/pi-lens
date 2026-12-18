@@ -101,6 +101,35 @@ const SKIP_FORM_EXEMPTIONS: ReadonlyArray<{
 			"#1718: missing ast-grep CLI switches the self-scan suite to describe.skip while the CLI-installed pin still runs",
 	},
 	{
+		file: "tests/scripts/astgrep-self-scan.test.ts",
+		form: "d = cliAvailable ? describe : describe.skip",
+		reason:
+			"#1718: missing ast-grep CLI switches the self-scan suite to describe.skip while the CLI-installed pin still runs",
+	},
+	{
+		file: "tests/scripts/check-pr-body.test.ts",
+		form: 'posix = it.skipIf(process.platform === "win32")',
+		reason:
+			"#6122: named POSIX-only alias keeps the win32 skip visible for PR-body cases",
+	},
+	{
+		file: "tests/scripts/probe-pi-host-tiers.test.ts",
+		form: "needsInstalledHost = it.skipIf(installedHost === undefined)",
+		reason:
+			"#4719: installed host absent when node_modules is not installed in the checkout",
+	},
+	{
+		file: "tests/scripts/prune-agent-worktrees.test.ts",
+		form: 'linuxOnly = it.skipIf(process.platform !== "linux")',
+		reason: "#3694: /proc symlink fixture is Linux-only",
+	},
+	{
+		file: "tests/scripts/suite-lock-takeover-race.test.ts",
+		form: "acquire[index]",
+		reason:
+			"#3516: two-taker lock race calls the per-taker helper through a loop-index table",
+	},
+	{
 		file: "tests/scripts/changelog.test.ts",
 		form: 'ctx.skip( tags.length === 0, "no v3.* tags in this checkout (CI clones shallow, without tags)", )',
 		reason:
@@ -395,9 +424,9 @@ type SkipSite = {
 	knownGood: boolean;
 };
 
-type IdentifierAliasRecord = {
+type BindingRecord = {
 	names: string[];
-	sourceIdent: string;
+	value: SgNode;
 	form: string;
 	line: number;
 };
@@ -430,17 +459,138 @@ function patternNames(pattern: SgNode): string[] {
 	return names;
 }
 
-function isStringMemberAccess(node: SgNode): boolean {
+function staticStringValue(
+	node: SgNode | null | undefined,
+): string | undefined {
+	const literal = literalStringValue(node);
+	if (literal !== undefined) return literal;
+	if (!node || String(node.kind()) !== "template_string") return undefined;
+	const text = node.text();
+	if (!text.startsWith("`") || !text.endsWith("`")) return undefined;
+	const inner = text.slice(1, -1);
+	if (
+		inner.includes("$") ||
+		inner.includes("\\") ||
+		inner.includes("\n") ||
+		inner.includes("\r")
+	)
+		return undefined;
+	return inner;
+}
+
+function isVitestModuleCall(node: SgNode | null | undefined): boolean {
+	if (!node || String(node.kind()) !== "call_expression") return false;
+	const callee = node.field("function");
+	if (!callee) return false;
+	const calleeKind = String(callee.kind());
+	if (
+		calleeKind !== "import" &&
+		!(calleeKind === "identifier" && callee.text() === "require")
+	)
+		return false;
+	const argument = node.field("arguments")?.namedChildren()[0];
+	return staticStringValue(argument) === "vitest";
+}
+
+function isGlobalObject(node: SgNode | null | undefined): boolean {
+	if (!node) return false;
 	const kind = String(node.kind());
-	if (kind === "member_expression") {
-		const property = node.field("property")?.text();
-		return !!property && isSkipMemberName(property);
+	if (kind === "identifier") {
+		const text = node.text();
+		return text === "globalThis" || text === "global";
 	}
-	if (kind === "subscript_expression") {
-		const key = literalStringValue(node.field("index"));
-		return key !== undefined && isSkipMemberName(key);
-	}
+	if (kind === "parenthesized_expression")
+		return isGlobalObject(node.namedChildren()[0]);
 	return false;
+}
+
+function isViObject(node: SgNode | null | undefined): boolean {
+	if (!node) return false;
+	const kind = String(node.kind());
+	if (kind === "identifier") return node.text() === "vi";
+	if (
+		kind === "parenthesized_expression" ||
+		kind === "non_null_expression" ||
+		kind === "as_expression" ||
+		kind === "satisfies_expression"
+	)
+		return isViObject(node.namedChildren()[0]);
+	return false;
+}
+
+function yieldsTestApiReference(
+	node: SgNode | null | undefined,
+	aliasNames: ReadonlySet<string>,
+): boolean {
+	if (!node) return false;
+	const kind = String(node.kind());
+	const children = node.namedChildren();
+	switch (kind) {
+		case "identifier": {
+			const name = node.text();
+			return (
+				TRACKED_TEST_API_NAMES.has(name) ||
+				aliasNames.has(name) ||
+				name === "globalThis" ||
+				name === "global"
+			);
+		}
+		case "parenthesized_expression":
+		case "non_null_expression":
+		case "as_expression":
+		case "satisfies_expression":
+		case "await_expression":
+			return yieldsTestApiReference(children[0], aliasNames);
+		case "type_assertion":
+			return yieldsTestApiReference(children.at(-1), aliasNames);
+		case "sequence_expression":
+		case "ternary_expression":
+		case "binary_expression":
+		case "unary_expression":
+			return children.some((child) =>
+				yieldsTestApiReference(child, aliasNames),
+			);
+		case "member_expression": {
+			const object = node.field("object");
+			const property = node.field("property")?.text();
+			if (isGlobalObject(object))
+				return (
+					!!property &&
+					(TRACKED_TEST_API_NAMES.has(property) || isSkipMemberName(property))
+				);
+			return yieldsTestApiReference(object, aliasNames);
+		}
+		case "subscript_expression": {
+			const object = node.field("object");
+			if (!yieldsTestApiReference(object, aliasNames)) return false;
+			const key = literalStringValue(node.field("index"));
+			return (
+				key === undefined ||
+				TRACKED_TEST_API_NAMES.has(key) ||
+				isSkipMemberName(key)
+			);
+		}
+		case "call_expression": {
+			if (isVitestModuleCall(node)) return true;
+			const callee = node.field("function");
+			if (!callee) return false;
+			const calleeKind = String(callee.kind());
+			if (calleeKind === "member_expression") {
+				const object = callee.field("object");
+				const property = callee.field("property")?.text();
+				if (isViObject(object)) return !!property && isSkipMemberName(property);
+				return yieldsTestApiReference(object, aliasNames);
+			}
+			if (calleeKind === "identifier")
+				return (
+					TRACKED_TEST_API_NAMES.has(callee.text()) ||
+					aliasNames.has(callee.text())
+				);
+			return false;
+		}
+		default:
+			return false;
+	}
 }
 
 function isKnownGoodPlatformSkipCall(
@@ -490,7 +640,13 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	const calls: SgNode[] = [];
 	const memberExpressions: SgNode[] = [];
 	const subscriptExpressions: SgNode[] = [];
-	const identifierAliases: IdentifierAliasRecord[] = [];
+	const bindings: BindingRecord[] = [];
+	const moduleImportRecords: Array<{
+		names: string[];
+		form: string;
+		line: number;
+	}> = [];
+	const extraSites: Array<{ line: number; form: string }> = [];
 	const memberAliases: MemberAliasRecord[] = [];
 	const parameters: ParameterRecord[] = [];
 	const recordParameter = (nameNode: SgNode) => {
@@ -505,6 +661,56 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 		if (kind === "member_expression" && !isDirectCallee(node))
 			memberExpressions.push(node);
 		if (kind === "subscript_expression") subscriptExpressions.push(node);
+		if (kind === "call_expression" && isVitestModuleCall(node)) {
+			extraSites.push({
+				line: nodeLine(node),
+				form: normalizeForm(node.text()),
+			});
+		}
+		if (kind === "member_expression") {
+			const object = node.field("object");
+			const property = node.field("property")?.text() ?? "";
+			if (
+				isGlobalObject(object) &&
+				(TRACKED_TEST_API_NAMES.has(property) || isSkipMemberName(property))
+			)
+				extraSites.push({
+					line: nodeLine(node),
+					form: normalizeForm(node.text()),
+				});
+		}
+		if (kind === "import_statement") {
+			const source = node
+				.namedChildren()
+				.find((child) => String(child.kind()) === "string");
+			if (staticStringValue(source) === "vitest") {
+				const clause = node
+					.namedChildren()
+					.find((child) => String(child.kind()) === "import_clause");
+				const namespace = clause
+					?.namedChildren()
+					.find((child) => String(child.kind()) === "namespace_import");
+				const defaultIdentifier = clause
+					?.namedChildren()
+					.find((child) => String(child.kind()) === "identifier");
+				const names: string[] = [];
+				if (namespace) {
+					const name = namespace
+						.namedChildren()
+						.find((child) => String(child.kind()) === "identifier")
+						?.text();
+					if (name) names.push(name);
+				} else if (defaultIdentifier) {
+					names.push(defaultIdentifier.text());
+				}
+				if (names.length > 0)
+					moduleImportRecords.push({
+						names,
+						form: normalizeForm(node.text()),
+						line: nodeLine(node),
+					});
+			}
+		}
 		if (kind === "formal_parameters") {
 			for (const child of node.namedChildren()) {
 				const collectParameters = (parameter: SgNode) => {
@@ -536,41 +742,22 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 			const value = node.field("value");
 			if (name && value) {
 				const nameKind = String(name.kind());
-				const valueKind = String(value.kind());
-				if (nameKind === "identifier") {
-					if (valueKind === "identifier") {
-						identifierAliases.push({
-							names: [name.text()],
-							sourceIdent: value.text(),
-							form: normalizeForm(node.text()),
-							line: nodeLine(node),
-						});
-					} else if (isStringMemberAccess(value)) {
-						memberAliases.push({
-							names: [name.text()],
-							form: normalizeForm(value.text()),
-							line: nodeLine(value),
-						});
-					}
-				} else if (
-					nameKind === "object_pattern" ||
-					nameKind === "array_pattern"
-				) {
-					const names = patternNames(name);
-					if (valueKind === "identifier") {
-						identifierAliases.push({
-							names,
-							sourceIdent: value.text(),
-							form: normalizeForm(node.text()),
-							line: nodeLine(node),
-						});
-					} else if (isStringMemberAccess(value)) {
-						memberAliases.push({
-							names,
-							form: normalizeForm(node.text()),
-							line: nodeLine(node),
-						});
-					}
+				let names: string[] | undefined;
+				if (nameKind === "identifier") names = [name.text()];
+				else if (nameKind === "object_pattern" || nameKind === "array_pattern")
+					names = patternNames(name);
+				if (names) {
+					const valueKind = String(value.kind());
+					bindings.push({
+						names,
+						value,
+						form:
+							valueKind === "member_expression" ||
+							valueKind === "subscript_expression"
+								? normalizeForm(value.text())
+								: normalizeForm(node.text()),
+						line: nodeLine(node),
+					});
 				}
 			}
 		}
@@ -579,33 +766,17 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 			const right = node.field("right");
 			if (left && right) {
 				const leftKind = String(left.kind());
-				const rightKind = String(right.kind());
-				if (leftKind === "identifier") {
-					if (rightKind === "identifier") {
-						identifierAliases.push({
-							names: [left.text()],
-							sourceIdent: right.text(),
-							form: normalizeForm(node.text()),
-							line: nodeLine(node),
-						});
-					} else if (isStringMemberAccess(right)) {
-						memberAliases.push({
-							names: [left.text()],
-							form: normalizeForm(node.text()),
-							line: nodeLine(node),
-						});
-					}
-				} else if (
-					(leftKind === "object_pattern" || leftKind === "array_pattern") &&
-					rightKind === "identifier"
-				) {
-					identifierAliases.push({
-						names: patternNames(left),
-						sourceIdent: right.text(),
+				let names: string[] | undefined;
+				if (leftKind === "identifier") names = [left.text()];
+				else if (leftKind === "object_pattern" || leftKind === "array_pattern")
+					names = patternNames(left);
+				if (names)
+					bindings.push({
+						names,
+						value: right,
 						form: normalizeForm(node.text()),
 						line: nodeLine(node),
 					});
-				}
 			}
 		}
 		if (kind === "import_specifier") {
@@ -652,20 +823,18 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	visit(root);
 
 	const aliasNames = new Set<string>();
+	for (const record of moduleImportRecords)
+		for (const name of record.names) aliasNames.add(name);
 	for (const record of memberAliases)
 		for (const name of record.names) aliasNames.add(name);
-	const resolvedIdentifierAliases = new Set<IdentifierAliasRecord>();
+	const refusedBindings = new Set<BindingRecord>();
 	let changed = true;
 	while (changed) {
 		changed = false;
-		for (const record of identifierAliases) {
-			if (resolvedIdentifierAliases.has(record)) continue;
-			if (
-				!TRACKED_TEST_API_NAMES.has(record.sourceIdent) &&
-				!aliasNames.has(record.sourceIdent)
-			)
-				continue;
-			resolvedIdentifierAliases.add(record);
+		for (const record of bindings) {
+			if (refusedBindings.has(record)) continue;
+			if (!yieldsTestApiReference(record.value, aliasNames)) continue;
+			refusedBindings.add(record);
 			for (const name of record.names)
 				if (!aliasNames.has(name)) {
 					aliasNames.add(name);
@@ -678,8 +847,9 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 	const addSite = (line: number, form: string, knownGood = false) => {
 		sites.push({ file, line, form, knownGood });
 	};
-	for (const record of resolvedIdentifierAliases)
-		addSite(record.line, record.form);
+	for (const record of refusedBindings) addSite(record.line, record.form);
+	for (const record of moduleImportRecords) addSite(record.line, record.form);
+	for (const record of extraSites) addSite(record.line, record.form);
 	for (const record of memberAliases) addSite(record.line, record.form);
 	for (const parameter of parameters) {
 		if (
@@ -703,11 +873,22 @@ function analyzeSkipSites(file: string, raw: string): SkipSite[] {
 			addSite(nodeLine(node), normalizeForm(node.text()));
 	}
 	for (const node of subscriptExpressions) {
-		const base = baseIdentifierName(node.field("object"));
+		const object = node.field("object");
+		const base = baseIdentifierName(object);
 		const trackedBase =
 			!!base && (TRACKED_TEST_API_NAMES.has(base) || aliasNames.has(base));
 		const key = literalStringValue(node.field("index"));
-		if (trackedBase && key === undefined) {
+		const computedKeyUnresolved = key === undefined;
+		if (
+			isGlobalObject(object) &&
+			(computedKeyUnresolved ||
+				TRACKED_TEST_API_NAMES.has(key) ||
+				isSkipMemberName(key))
+		) {
+			addSite(nodeLine(node), normalizeForm(node.text()));
+		} else if (trackedBase && computedKeyUnresolved) {
+			addSite(nodeLine(node), normalizeForm(node.text()));
+		} else if (isDirectCallee(node) && computedKeyUnresolved) {
 			addSite(nodeLine(node), normalizeForm(node.text()));
 		} else if (
 			key !== undefined &&
@@ -1192,6 +1373,107 @@ describe("win32 gate lane governance (#2536)", () => {
 					false,
 				);
 			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses aliases of the test API bound through wrappers and module objects",
+		() => {
+			const cases: Array<[string, string]> = [
+				[
+					'const t = (it);\nconst key = "skipIf";\nt[key](true)("case", () => {});',
+					"t = (it)",
+				],
+				[
+					'const t = (await import("vitest")).it;\nconst key = "skipIf";\nt[key](true)("case", () => {});',
+					'(await import("vitest")).it',
+				],
+				[
+					'const { it: t } = await import("vitest");\nconst key = "skipIf";\nt[key](true)("case", () => {});',
+					'{ it: t } = await import("vitest")',
+				],
+				[
+					'const t = globalThis.it;\nconst key = "skipIf";\nt[key](true)("case", () => {});',
+					"globalThis.it",
+				],
+				['const t = (0, it);\nt.skip("case", () => {});', "t = (0, it)"],
+				[
+					'const t = it as unknown;\nt.skip("case", () => {});',
+					"t = it as unknown",
+				],
+				['const t = it!;\nt.skip("case", () => {});', "t = it!"],
+				['const t = it?.skip;\nt.skip("case", () => {});', "it?.skip"],
+				[
+					'const g = globalThis;\ng.it.skip("case", () => {});',
+					"g = globalThis",
+				],
+				[
+					'const t = cond ? it : test;\nt.skip("case", () => {});',
+					"t = cond ? it : test",
+				],
+				['let t;\nt = (it);\nt.skip("case", () => {});', "t = (it)"],
+				[
+					'import * as v from "vitest";\nv.it.skip("case", () => {});',
+					'import * as v from "vitest";',
+				],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses a non-literal computed member call on any receiver",
+		() => {
+			const cases: Array<[string, string]> = [
+				[
+					'const records = [1];\nconst key = "at";\nrecords[key](0);',
+					"records[key]",
+				],
+				["const table = { run: () => {} };\ntable[key]();", "table[key]"],
+				["const inline = [(s) => {}];\ninline[0](true);", "inline[0]"],
+				[
+					'import { it } from "vitest";\nconst key = "skipIf";\n(await import("vitest")).it[key](true)("case", () => {});',
+					'(await import("vitest")).it[key]',
+				],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses globalThis and global test member reads",
+		() => {
+			const cases: Array<[string, string]> = [
+				["globalThis.it;", "globalThis.it"],
+				["global.test;", "global.test"],
+				['globalThis["describe"];', 'globalThis["describe"]'],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses dynamic import and require of vitest in a scoped file",
+		() => {
+			const cases: Array<[string, string]> = [
+				['import("vitest");', 'import("vitest")'],
+				['require("vitest");', 'require("vitest")'],
+				["import(`vitest`);", "import(`vitest`)"],
+			];
+			for (const [body, expected] of cases) {
+				expect(refusedInProbe(body), body).toContain(expected);
+			}
+			expect(refusedInProbe('import("./helper.js");')).toEqual([]);
 		},
 		TREE_WALK_TIMEOUT_MS,
 	);
