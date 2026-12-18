@@ -129,6 +129,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceFixtures,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -152,6 +153,7 @@ import {
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
+import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
 import { assertNonEmptyScan } from "../support/sweep-kit.js";
 
@@ -1107,6 +1109,36 @@ describe("the artifact's wire log (#6247)", () => {
 	});
 });
 
+describe("the conformance fixture set excludes the fake LSP test double (#6247 S2)", () => {
+	it("drops lua-custom-provenance so no matrix row names emmylua for the fake", () => {
+		const fake = (
+			LSP_FIXTURES as Array<{ lang: string; customServer?: { id?: string } }>
+		).find((f) => f.lang === "lua-custom-provenance");
+		expect(fake?.customServer?.id).toBe("emmylua");
+		const kept = conformanceFixtures(
+			LSP_FIXTURES as Array<{
+				lang: string;
+				customServer?: { id?: string; args?: unknown[] };
+			}>,
+		);
+		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
+		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
+		expect(kept.map((f) => f.lang)).toContain("typescript");
+		expect(kept.map((f) => f.lang)).toContain("fallow");
+	});
+
+	it("gives ast-grep-baseline clean text so STALE_AFTER_BURST can send its burst", () => {
+		const fx = (
+			LSP_FIXTURES as Array<{ lang: string; kit?: { cleanText?: string } }>
+		).find((f) => f.lang === "ast-grep-baseline");
+		expect(typeof fx?.kit?.cleanText).toBe("string");
+		expect(
+			probeSequence({ seed: "seed", clean: fx?.kit?.cleanText, edit: "+" })
+				.texts,
+		).toHaveLength(4);
+	});
+});
+
 describe("the matrix row covers the rule list (#6247)", () => {
 	it("gives a measured server one cell per rule, pending where no probe exists", () => {
 		const row = cells(wire("rust-analyzer-1.100.0"));
@@ -1122,12 +1154,18 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
+		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { interrupted });
-			for (const rule of SPEC_RULES)
+			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
 				);
+				if ((rule.probe as string) !== "pending" && interrupted === "crash")
+					expect(row[rule.id].raw?.reason).toBe(
+						"the probe failed after the server started",
+					);
+			}
 		}
 	});
 

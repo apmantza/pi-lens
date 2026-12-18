@@ -5488,6 +5488,35 @@ function probeContext(input) {
 }
 
 /**
+ * Fixtures the conformance driver may measure as servers (#6247 S2). A
+ * fixture whose server is the repository's fake LSP test double
+ * (`tests/fixtures/fake-lsp-server.mjs`) is not a language server, so its
+ * custom server id never becomes a matrix row.
+ *
+ * @template {{ lang: string, customServer?: { args?: unknown[] } }} F
+ * @param {ReadonlyArray<F>} fixtures
+ * @returns {F[]}
+ */
+export function conformanceFixtures(fixtures) {
+	return fixtures.filter((fx) => !isFakeLspFixture(fx));
+}
+
+/** True when a fixture's custom server runs the fake LSP test double. */
+export function isFakeLspFixture(fx) {
+	const args = Array.isArray(fx?.customServer?.args)
+		? fx.customServer.args
+		: [];
+	return args.some((arg) => {
+		if (typeof arg !== "string") return false;
+		const normalised = arg.replace(/\\/g, "/");
+		return (
+			normalised === "tests/fixtures/fake-lsp-server.mjs" ||
+			normalised.endsWith("/tests/fixtures/fake-lsp-server.mjs")
+		);
+	});
+}
+
+/**
  * One server's matrix row per rule, in `rules` order. A `pending` rule reads
  * `pending`; a probed rule reads its probe's cell, or `unavailable` when the
  * server was not measured (`rows` undefined). `declared` is the server's
