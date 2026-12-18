@@ -6,6 +6,7 @@ import {
 	mkdirSync,
 	mkdtempSync,
 	readFileSync,
+	readdirSync,
 	rmSync,
 	writeFileSync,
 } from "node:fs";
@@ -47,10 +48,10 @@ function writeExecutable(file: string, body: string): void {
 
 type StubOptions = {
 	sudo?: "ok" | "fail";
-	elixir?: "ok" | "exit7";
+	elixir?: "ok" | "exit5" | "exit7";
 	unzip?: "ok" | "fail";
 	tar?: "ok" | "fail";
-	timeout?: "real" | "exit124";
+	hangBudget?: string;
 	lnFailFor?: string;
 };
 
@@ -69,11 +70,13 @@ function installStubs(stubDir: string, options: StubOptions): void {
 		join(stubDir, "sudo"),
 		options.sudo === "ok" ? "#!/bin/sh\nexit 0\n" : "#!/bin/sh\nexit 1\n",
 	);
+	const elixirExit =
+		options.elixir === "exit7" ? 7 : options.elixir === "exit5" ? 5 : 0;
 	writeExecutable(
 		join(stubDir, "elixir"),
-		options.elixir === "exit7"
-			? "#!/bin/sh\nexit 7\n"
-			: "#!/bin/sh\necho 'Elixir 1.18.4'\nexit 0\n",
+		elixirExit === 0
+			? "#!/bin/sh\necho 'Elixir 1.18.4'\nexit 0\n"
+			: `#!/bin/sh\nexit ${elixirExit}\n`,
 	);
 	writeExecutable(
 		join(stubDir, "unzip"),
@@ -83,12 +86,27 @@ function installStubs(stubDir: string, options: StubOptions): void {
 		join(stubDir, "tar"),
 		options.tar === "ok" ? "#!/bin/sh\nexit 0\n" : "#!/bin/sh\nexit 1\n",
 	);
-	writeExecutable(
-		join(stubDir, "timeout"),
-		options.timeout === "exit124"
-			? "#!/bin/sh\nexit 124\n"
-			: '#!/bin/sh\nexec /usr/bin/timeout "$@"\n',
-	);
+	// Default timeout stub: discard the workflow's options and duration, run
+	// the wrapped command with its own errexit and status, and resolve no
+	// host-specific path (F3). A hangBudget row exits 124 for that duration.
+	const timeoutScript = [
+		"#!/bin/sh",
+		'while [ "$#" -gt 0 ]; do',
+		'  case "$1" in',
+		"    --*) shift ;;",
+		"    -*) shift ;;",
+		"    *) break ;;",
+		"  esac",
+		"done",
+		'duration="$1"',
+		"shift",
+		...(options.hangBudget
+			? [`if [ "$duration" = "${options.hangBudget}" ]; then exit 124; fi`]
+			: []),
+		'exec "$@"',
+		"",
+	].join("\n");
+	writeExecutable(join(stubDir, "timeout"), timeoutScript);
 	if (options.lnFailFor) {
 		writeExecutable(
 			join(stubDir, "ln"),
@@ -96,7 +114,7 @@ function installStubs(stubDir: string, options: StubOptions): void {
 				"#!/bin/sh",
 				'for last in "$@"; do :; done',
 				`if [ "\${last##*/}" = "${options.lnFailFor}" ]; then exit 9; fi`,
-				'exec /usr/bin/ln "$@"',
+				'command -p ln "$@"',
 				"",
 			].join("\n"),
 		);
@@ -112,6 +130,7 @@ function runProvision(
 	stderr: string;
 	warnings: string[];
 	binFiles: string[];
+	extraDirs: string[];
 	binPath: string;
 	githubPath: string;
 	githubEnv: string;
@@ -160,6 +179,7 @@ function runProvision(
 				.split("\n")
 				.filter((line) => line.startsWith("::warning::")),
 			binFiles: LINK_NAMES.filter((name) => existsSync(join(bin, name))),
+			extraDirs: existsSync(extra) ? readdirSync(extra) : [],
 			binPath: bin,
 			githubPath: existsSync(githubPath)
 				? readFileSync(githubPath, "utf8")
@@ -196,6 +216,54 @@ function seedServers(context: RunContext): void {
 	);
 }
 
+/**
+ * Leave the partial payload each failed installer can produce before it exits
+ * non-zero (the F2 state): an executable binary that an unguarded publish gate
+ * would link even though the install warning says the server is unavailable.
+ */
+function seedPartialInstall(key: string, context: RunContext): void {
+	if (key === "elixir") {
+		const dir = join(context.extra, "elixir-ls-v0.31.1");
+		mkdirSync(dir, { recursive: true });
+		writeFileSync(join(dir, "language_server.sh"), "#!/bin/sh\nexit 0\n");
+		writeFileSync(join(dir, "launch.sh"), "#!/bin/sh\nexit 0\n");
+		writeFileSync(join(dir, "VERSION"), "0.31.1\n");
+		return;
+	}
+	if (key === "lean") {
+		context.makeExecutable(
+			join(context.stubDir, "unzip"),
+			[
+				"#!/bin/sh",
+				"for last; do :; done",
+				'mkdir -p "$last/lean-4.37.1-linux/bin"',
+				`printf '#!/bin/sh\\nexit 0\\n' > "$last/lean-4.37.1-linux/bin/lake"`,
+				'chmod +x "$last/lean-4.37.1-linux/bin/lake"',
+				"exit 1",
+				"",
+			].join("\n"),
+		);
+		return;
+	}
+	if (key === "shuck") {
+		context.makeExecutable(
+			join(context.stubDir, "tar"),
+			[
+				"#!/bin/sh",
+				'dest=""',
+				'while [ "$#" -gt 0 ]; do',
+				'  if [ "$1" = "-C" ]; then dest="$2"; shift 2; continue; fi',
+				"  shift",
+				"done",
+				`printf '#!/bin/sh\\nexit 0\\n' > "$dest/shuck"`,
+				'chmod +x "$dest/shuck"',
+				"exit 1",
+				"",
+			].join("\n"),
+		);
+	}
+}
+
 const SERVERS = [
 	{
 		key: "elixir",
@@ -205,6 +273,9 @@ const SERVERS = [
 		lnTarget: "elixir-ls",
 		failVersion: undefined,
 		options: { elixir: "exit7" } as StubOptions,
+		failureOptions: { unzip: "ok", elixir: "exit5" } as StubOptions,
+		payload: "elixir-ls-v0.31.1",
+		installBudget: "4m",
 	},
 	{
 		key: "lean",
@@ -214,6 +285,9 @@ const SERVERS = [
 		lnTarget: "lake",
 		failVersion: join("lean-4.37.1-linux", "bin", "lake") as string | undefined,
 		options: {} as StubOptions,
+		failureOptions: {} as StubOptions,
+		payload: "lean-4.37.1-linux",
+		installBudget: "1m",
 	},
 	{
 		key: "ocamllsp",
@@ -223,6 +297,9 @@ const SERVERS = [
 		lnTarget: "ocamllsp",
 		failVersion: join("ocamllsp-1.21.0", "ocamllsp") as string | undefined,
 		options: {} as StubOptions,
+		failureOptions: { sudo: "fail" } as StubOptions,
+		payload: "ocamllsp-1.21.0",
+		installBudget: "14m",
 	},
 	{
 		key: "shuck",
@@ -232,6 +309,9 @@ const SERVERS = [
 		lnTarget: "shuck",
 		failVersion: join("shuck-v0.2.13", "shuck") as string | undefined,
 		options: {} as StubOptions,
+		failureOptions: {} as StubOptions,
+		payload: "shuck-v0.2.13",
+		installBudget: "1m",
 	},
 ] as const;
 
@@ -246,14 +326,65 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		);
 	});
 
-	it("bounds the opam install inside the provisioning step", () => {
+	it("bounds every install and publish inside the provisioning step", () => {
 		const step = extraStep();
 		const run = String(step.run);
-		const match = run.match(/timeout --kill-after=\d+s (\d+)m bash -e -s -- /);
-		expect(match, "opam install needs an inner timeout").not.toBeNull();
-		const opamMinutes = Number(match?.[1]);
-		expect(opamMinutes).toBeGreaterThan(0);
-		expect(opamMinutes).toBeLessThan(step["timeout-minutes"]);
+		expect(run).toContain('timeout --kill-after=30s "$budget" "${install[@]}"');
+		expect(run).toMatch(/timeout --kill-after=15s 30s "\$\{publish\[@\]\}"/);
+		const budgets = [
+			...run.matchAll(/^provision_server "[^"]+" (\d+)m /gm),
+		].map((match) => Number(match[1]));
+		expect(budgets, "one install budget per server").toHaveLength(4);
+		const worstMinutes =
+			budgets.reduce((total, minutes) => total + minutes, 0) +
+			SERVERS.length * ((30 + 15) / 60);
+		expect(worstMinutes).toBeLessThan(step["timeout-minutes"]);
+	});
+
+	it("routes every server through one provisioning function with one warning per failure", () => {
+		const run = String(extraStep().run);
+		expect(run.match(/^provision_server\(\) \{$/gm)).toHaveLength(1);
+		const routed = [...run.matchAll(/^provision_server "([^"]+)"/gm)].map(
+			(match) => match[1],
+		);
+		expect(routed).toEqual([
+			"elixir-ls v0.31.1",
+			"Lean v4.37.1",
+			"ocaml-lsp-server 1.21.0",
+			"shuck v0.2.13",
+		]);
+		expect(
+			run.match(/::warning::\$\{label\} install failed \(exit \$rc\)/g),
+		).toHaveLength(1);
+		expect(
+			run.match(/::warning::\$\{label\} binary missing after unpack/g),
+		).toHaveLength(1);
+		expect(
+			run.match(
+				/::warning::\$\{label\} link or version check failed \(exit \$rc\); leaving it unavailable/g,
+			),
+		).toHaveLength(1);
+		expect(
+			run.match(/timeout --kill-after=30s "\$budget" "\$\{install\[@\]\}"/g),
+		).toHaveLength(1);
+		expect(
+			run.match(/timeout --kill-after=15s 30s "\$\{publish\[@\]\}"/g),
+		).toHaveLength(1);
+	});
+
+	it("test stubs resolve host tools from PATH instead of /usr/bin", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lens-extra-lsp-stubs-"));
+		try {
+			installStubs(dir, { hangBudget: "1m", lnFailFor: "lake" });
+			for (const name of ["timeout", "ln"]) {
+				expect(
+					readFileSync(join(dir, name), "utf8"),
+					`${name} stub must not hardcode /usr/bin`,
+				).not.toMatch(/\/usr\/bin\//);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it("drops nixd and pins working installs of the other four servers", () => {
@@ -264,9 +395,11 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 		expect(run).toContain("ocaml-base-compiler.5.2.1");
 		expect(run).not.toContain("ocaml-lsp-server.1.26.1");
 		expect(run).toContain("--strip-components=1");
-		expect(run).toContain('"$bin/shuck" --version');
-		expect(run).toContain('"$bin/lake" --version');
-		expect(run).toContain('"$bin/ocamllsp" --version');
+		expect(run).toContain('"$1/shuck" --version');
+		expect(run).toContain('"$1/bin/lake" --version');
+		expect(run).toContain('"$1/ocamllsp" --version');
+		expect(run).toContain("elixir --version");
+		expect(run).toContain("quiet_install.exs");
 	});
 
 	it("keeps payloads inside the cached PI_LENS_HOME/tools tree and verifies checksums", () => {
@@ -291,40 +424,6 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 			const step = helperStep(tool);
 			expect(step.with.sha256).toBe(sha256);
 			expect(step.with.url).toMatch(/\/releases\/download\//);
-		}
-	});
-
-	it("refuses any --version or ln -sf call outside a guarded if chain", () => {
-		const run = String(extraStep().run);
-		const lines = run.split("\n");
-		const versionLines = lines
-			.map((line, index) => ({ line, number: index + 1 }))
-			.filter(({ line }) => line.includes("--version"));
-		expect(versionLines.length).toBeGreaterThanOrEqual(4);
-		for (const { line, number } of versionLines) {
-			expect(
-				line,
-				`--version at line ${number} must sit in a guarded if chain`,
-			).toMatch(/^\s*(?:if\b.*&&|&&).*--version.*;\s*then\s*$/);
-		}
-		const linkLines = lines
-			.map((line, index) => ({ line, number: index + 1 }))
-			.filter(({ line }) => /\bln -sf\b/.test(line));
-		expect(linkLines.length).toBeGreaterThanOrEqual(5);
-		for (const { line, number } of linkLines) {
-			expect(
-				line,
-				`ln -sf at line ${number} must sit in a guarded if chain`,
-			).toMatch(/^\s*(?:if|&&)\s+ln -sf\b/);
-		}
-		expect(run).not.toMatch(/\n\s*exit 1/);
-		for (const server of ["elixir-ls", "Lean", "ocaml-lsp-server", "shuck"]) {
-			expect(run).toContain(`::warning::${server}`);
-			expect(run).toMatch(
-				new RegExp(
-					`::warning::${server.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}[^\\n]*\\(exit \\$rc\\)`,
-				),
-			);
 		}
 	});
 
@@ -354,7 +453,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 	describe.skipIf(process.platform === "win32")(
 		"provisioning under bash -e walks the state table (#6247 F1)",
 		() => {
-			it("state row 1: successful servers report versions and land on PATH", () => {
+			it("state row 1: every successful server reports its version and lands on PATH", () => {
 				const result = runProvision({}, seedServers);
 				expect(result.status, result.stderr).toBe(0);
 				expect(result.warnings).toEqual([]);
@@ -398,6 +497,60 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 				).toContain("binary missing after unpack");
 				expect(result.binFiles).toEqual([]);
 			});
+
+			it.each(SERVERS)(
+				"state row 2 ($key): a hanging install warns once with its deadline and stays off PATH",
+				(server) => {
+					const result = runProvision(
+						{ hangBudget: server.installBudget },
+						(context) => {
+							seedServers(context);
+							rmSync(join(context.extra, server.payload), {
+								recursive: true,
+								force: true,
+							});
+						},
+					);
+					expect(result.status, result.stderr).toBe(0);
+					const matching = result.warnings.filter((line) =>
+						line.startsWith(`::warning::${server.warning}`),
+					);
+					expect(matching, `one warning for ${server.warning}`).toHaveLength(1);
+					expect(matching[0]).toContain("install failed (exit 124)");
+					expect(result.extraDirs).not.toContain(server.payload);
+					for (const name of server.bins)
+						expect(result.binFiles).not.toContain(name);
+					for (const name of server.remaining)
+						expect(result.binFiles).toContain(name);
+				},
+			);
+
+			it.each(SERVERS)(
+				"state row 2 ($key): a failed install warns once, removes the payload and stays off PATH",
+				(server) => {
+					const result = runProvision(server.failureOptions, (context) => {
+						seedServers(context);
+						rmSync(join(context.extra, server.payload), {
+							recursive: true,
+							force: true,
+						});
+						seedPartialInstall(server.key, context);
+					});
+					expect(result.status, result.stderr).toBe(0);
+					const matching = result.warnings.filter((line) =>
+						line.startsWith(`::warning::${server.warning}`),
+					);
+					expect(matching, `one warning for ${server.warning}`).toHaveLength(1);
+					expect(matching[0]).toMatch(
+						/install failed \(exit \d+\)|link or version check failed/,
+					);
+					expect(result.extraDirs).not.toContain(server.payload);
+					for (const name of server.bins)
+						expect(result.binFiles).not.toContain(name);
+					for (const name of server.remaining)
+						expect(result.binFiles).toContain(name);
+				},
+			);
 
 			it.each(SERVERS)(
 				"state row 4 ($key): a binary whose version check fails warns once with its exit code and stays off PATH",
@@ -471,7 +624,7 @@ describe("tool-smoke extra LSP provisioning (#6247 r2)", () => {
 			});
 
 			it("state row 5: an opam timeout warns once instead of failing the step", () => {
-				const result = runProvision({ timeout: "exit124" }, (context) => {
+				const result = runProvision({ hangBudget: "14m" }, (context) => {
 					seedServers(context);
 					rmSync(join(context.extra, "ocamllsp-1.21.0"), {
 						recursive: true,

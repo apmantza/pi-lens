@@ -508,127 +508,121 @@ jobs:
             echo "MIX_INSTALL_DIR=$extra/elixir-ls-v0.31.1/mix-installs" >> "$GITHUB_ENV" || echo "::warning::could not append MIX_INSTALL_DIR to GITHUB_ENV"
           fi
 
-          elixir_warned=0
-          if [ ! -x "$extra/elixir-ls-v0.31.1/language_server.sh" ]; then
-            if (unzip -q -o "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" -d "$extra/elixir-ls-v0.31.1" \
-              && chmod +x "$extra/elixir-ls-v0.31.1/language_server.sh" "$extra/elixir-ls-v0.31.1/launch.sh" \
-              && (echo "" | MIX_INSTALL_DIR="$extra/elixir-ls-v0.31.1/mix-installs" elixir "$extra/elixir-ls-v0.31.1/quiet_install.exs")); then
-              :
-            else
-              rc=$?
-              echo "::warning::elixir-ls v0.31.1 install failed (exit $rc)"
-              elixir_warned=1
+          # One install -> warn -> link path for every extra server (#6247 F1/F2):
+          # provision_server <label> <install-timeout> <marker> <payload-dir> <link-names...> --- <install-cmd...> --- <publish-cmd...>
+          provision_server() {
+            local label="$1" budget="$2" marker="$3" payload="$4"
+            shift 4
+            local links=() install=() publish=() name rc=0
+            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
+              links+=("$1")
+              shift
+            done
+            if [ "$#" -gt 0 ]; then shift; fi
+            while [ "$#" -gt 0 ] && [ "$1" != "---" ]; do
+              install+=("$1")
+              shift
+            done
+            if [ "$#" -gt 0 ]; then shift; fi
+            publish=("$@")
+            if [ ! -x "$marker" ]; then
+              timeout --kill-after=30s "$budget" "${install[@]}" || rc=$?
+              if [ "$rc" -ne 0 ]; then
+                echo "::warning::${label} install failed (exit $rc)"
+                rm -rf "${payload:?}" || true
+                for name in "${links[@]}"; do rm -f "$bin/$name"; done
+                return 0
+              fi
             fi
-          fi
-          if [ -x "$extra/elixir-ls-v0.31.1/language_server.sh" ]; then
-            if ln -sf "$extra/elixir-ls-v0.31.1/language_server.sh" "$bin/elixir-ls" \
-              && elixir_ls_version="$(cat "$extra/elixir-ls-v0.31.1/VERSION")" \
-              && elixir_runtime_version="$(elixir --version | tail -1)"; then
-              echo "elixir-ls version $elixir_ls_version (elixir $elixir_runtime_version)"
-            else
-              rc=$?
-              echo "::warning::elixir-ls v0.31.1 link or version check failed (exit $rc); leaving it unavailable"
-              rm -f "$bin/elixir-ls"
+            if [ ! -x "$marker" ]; then
+              echo "::warning::${label} binary missing after unpack"
+              for name in "${links[@]}"; do rm -f "$bin/$name"; done
+              return 0
             fi
-          else
-            rm -f "$bin/elixir-ls"
-            if [ "$elixir_warned" != 1 ]; then
-              echo "::warning::elixir-ls v0.31.1 binary missing after unpack"
+            rc=0
+            timeout --kill-after=15s 30s "${publish[@]}" || rc=$?
+            if [ "$rc" -ne 0 ]; then
+              echo "::warning::${label} link or version check failed (exit $rc); leaving it unavailable"
+              for name in "${links[@]}"; do rm -f "$bin/$name"; done
             fi
-          fi
+            return 0
+          }
 
-          lean_warned=0
-          if [ ! -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
-            if unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra"; then
-              :
-            else
-              rc=$?
-              echo "::warning::Lean v4.37.1 install failed (exit $rc)"
-              lean_warned=1
-            fi
-          fi
-          if [ -x "$extra/lean-4.37.1-linux/bin/lake" ]; then
-            if ln -sf "$extra/lean-4.37.1-linux/bin/lake" "$bin/lake" \
-              && ln -sf "$extra/lean-4.37.1-linux/bin/lean" "$bin/lean" \
-              && "$bin/lake" --version; then
-              :
-            else
-              rc=$?
-              echo "::warning::Lean v4.37.1 link or version check failed (exit $rc); leaving it unavailable"
-              rm -f "$bin/lake" "$bin/lean"
-            fi
-          else
-            rm -f "$bin/lake" "$bin/lean"
-            if [ "$lean_warned" != 1 ]; then
-              echo "::warning::Lean v4.37.1 binary missing after unpack"
-            fi
-          fi
+          read -r -d '' ELIXIR_INSTALL <<'ELIXIR_INSTALL_EOF' || true
+          unzip -q -o "$1" -d "$2"
+          chmod +x "$2/language_server.sh" "$2/launch.sh"
+          echo "" | MIX_INSTALL_DIR="$3" elixir "$2/quiet_install.exs"
+          ELIXIR_INSTALL_EOF
+          read -r -d '' ELIXIR_PUBLISH <<'ELIXIR_PUBLISH_EOF' || true
+          set -o pipefail
+          rm -f "$2/elixir-ls"
+          v="$(cat "$1/VERSION")"
+          r="$(elixir --version | tail -1)"
+          ln -sf "$1/language_server.sh" "$2/elixir-ls"
+          echo "elixir-ls version $v (elixir $r)"
+          ELIXIR_PUBLISH_EOF
+          read -r -d '' LEAN_PUBLISH <<'LEAN_PUBLISH_EOF' || true
+          rm -f "$2/lake" "$2/lean"
+          "$1/bin/lake" --version
+          ln -sf "$1/bin/lake" "$2/lake"
+          ln -sf "$1/bin/lean" "$2/lean"
+          LEAN_PUBLISH_EOF
+          read -r -d '' OCAML_PUBLISH <<'OCAML_PUBLISH_EOF' || true
+          rm -f "$2/ocamllsp"
+          "$1/ocamllsp" --version
+          ln -sf "$1/ocamllsp" "$2/ocamllsp"
+          OCAML_PUBLISH_EOF
+          read -r -d '' SHUCK_INSTALL <<'SHUCK_INSTALL_EOF' || true
+          mkdir -p "$1"
+          tar -xJf "$2" -C "$1" --strip-components=1
+          SHUCK_INSTALL_EOF
+          read -r -d '' SHUCK_PUBLISH <<'SHUCK_PUBLISH_EOF' || true
+          rm -f "$2/shuck"
+          "$1/shuck" --version
+          ln -sf "$1/shuck" "$2/shuck"
+          SHUCK_PUBLISH_EOF
 
-          ocaml_warned=0
-          if [ ! -x "$extra/ocamllsp-1.21.0/ocamllsp" ]; then
-            export OPAMROOT="$RUNNER_TEMP/opam-root"
-            if timeout --kill-after=30s 22m bash -e -s -- "$extra/ocamllsp-1.21.0" <<'OPAM_INSTALL'
-              set -uo pipefail
-              sudo apt-get update
-              sudo apt-get install --yes opam m4 make gcc
-              opam init --bare --disable-sandboxing -y
-              opam repository set-url default https://opam.ocaml.org
-              opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y
-              eval "$(opam env)"
-              opam install -y ocaml-lsp-server.1.21.0
-              mkdir -p "$1"
-              cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
+          provision_server "elixir-ls v0.31.1" 4m \
+            "$extra/elixir-ls-v0.31.1/language_server.sh" \
+            "$extra/elixir-ls-v0.31.1" elixir-ls --- \
+            bash -e -c "$ELIXIR_INSTALL" _ \
+              "$RUNNER_TEMP/elixir-ls-v0.31.1.zip" "$extra/elixir-ls-v0.31.1" "$extra/elixir-ls-v0.31.1/mix-installs" --- \
+            bash -e -c "$ELIXIR_PUBLISH" _ \
+              "$extra/elixir-ls-v0.31.1" "$bin"
+
+          provision_server "Lean v4.37.1" 1m \
+            "$extra/lean-4.37.1-linux/bin/lake" \
+            "$extra/lean-4.37.1-linux" lake lean --- \
+            unzip -q -o "$RUNNER_TEMP/lean-4.37.1-linux.zip" -d "$extra" --- \
+            bash -e -c "$LEAN_PUBLISH" _ \
+              "$extra/lean-4.37.1-linux" "$bin"
+
+          export OPAMROOT="$RUNNER_TEMP/opam-root"
+          provision_server "ocaml-lsp-server 1.21.0" 14m \
+            "$extra/ocamllsp-1.21.0/ocamllsp" \
+            "$extra/ocamllsp-1.21.0" ocamllsp --- \
+            bash -e -s -- "$extra/ocamllsp-1.21.0" --- \
+            bash -e -c "$OCAML_PUBLISH" _ \
+              "$extra/ocamllsp-1.21.0" "$bin" <<'OPAM_INSTALL'
+          set -uo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes opam m4 make gcc
+          opam init --bare --disable-sandboxing -y
+          opam repository set-url default https://opam.ocaml.org
+          opam switch create 5.2.1 ocaml-base-compiler.5.2.1 -y
+          eval "$(opam env)"
+          opam install -y ocaml-lsp-server.1.21.0
+          mkdir -p "$1"
+          cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
           OPAM_INSTALL
-            then
-              :
-            else
-              rc=$?
-              echo "::warning::ocaml-lsp-server 1.21.0 install failed (exit $rc)"
-              ocaml_warned=1
-            fi
-          fi
-          if [ -x "$extra/ocamllsp-1.21.0/ocamllsp" ]; then
-            if ln -sf "$extra/ocamllsp-1.21.0/ocamllsp" "$bin/ocamllsp" \
-              && "$bin/ocamllsp" --version; then
-              :
-            else
-              rc=$?
-              echo "::warning::ocaml-lsp-server 1.21.0 link or version check failed (exit $rc); leaving it unavailable"
-              rm -f "$bin/ocamllsp"
-            fi
-          else
-            rm -f "$bin/ocamllsp"
-            if [ "$ocaml_warned" != 1 ]; then
-              echo "::warning::ocaml-lsp-server 1.21.0 binary missing after unpack"
-            fi
-          fi
 
-          shuck_warned=0
-          if [ ! -x "$extra/shuck-v0.2.13/shuck" ]; then
-            if (mkdir -p "$extra/shuck-v0.2.13" \
-              && tar -xJf "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" -C "$extra/shuck-v0.2.13" --strip-components=1); then
-              :
-            else
-              rc=$?
-              echo "::warning::shuck v0.2.13 install failed (exit $rc)"
-              shuck_warned=1
-            fi
-          fi
-          if [ -x "$extra/shuck-v0.2.13/shuck" ]; then
-            if ln -sf "$extra/shuck-v0.2.13/shuck" "$bin/shuck" \
-              && "$bin/shuck" --version; then
-              :
-            else
-              rc=$?
-              echo "::warning::shuck v0.2.13 link or version check failed (exit $rc); leaving it unavailable"
-              rm -f "$bin/shuck"
-            fi
-          else
-            rm -f "$bin/shuck"
-            if [ "$shuck_warned" != 1 ]; then
-              echo "::warning::shuck v0.2.13 binary missing after unpack"
-            fi
-          fi
+          provision_server "shuck v0.2.13" 1m \
+            "$extra/shuck-v0.2.13/shuck" \
+            "$extra/shuck-v0.2.13" shuck --- \
+            bash -e -c "$SHUCK_INSTALL" _ \
+              "$extra/shuck-v0.2.13" "$RUNNER_TEMP/shuck-v0.2.13.tar.xz" --- \
+            bash -e -c "$SHUCK_PUBLISH" _ \
+              "$extra/shuck-v0.2.13" "$bin"
           ls -l "$bin" || true
 
       # `id:` + a captured log (#2723): this is one of the six steps whose
