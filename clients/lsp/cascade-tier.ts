@@ -49,12 +49,21 @@
 
 import { logCascade } from "../cascade-logger.js";
 import { BoundedFifoMap } from "../bounded-cache.js";
-import { incrementDegradationCount } from "../degradation-ledger.js";
+import {
+	incrementDegradationCount,
+	recordDegradationOnce,
+} from "../degradation-ledger.js";
 import { logLatency } from "../latency-logger.js";
 import { normalizeMapKey } from "../path-utils.js";
 import { registerQuietWindowTask } from "../quiet-window.js";
 import type { GenerationHandle } from "../generation-guard.js";
-import type { LineageHandle, SessionScope } from "../session-scope.js";
+import type { SessionScope } from "../session-scope.js";
+import {
+	cascadeCellFor,
+	type CascadeCell,
+	type CascadeCapture,
+	writeCascadeCell,
+} from "../runtime-coordinator.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
@@ -176,8 +185,8 @@ interface OutstandingTouch {
 	touchedAt: number;
 	/** #6296: the session scope that dispatched the compute this touch belongs to. */
 	owner?: SessionScope;
-	/** #6296 r4: the owner scope's generation captured when dispatched; fences delivery. */
-	ownerGeneration?: LineageHandle;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch; fences record and delivery. */
+	ownerCell?: CascadeCell;
 }
 
 // Keyed by normalized file path, or by (owner scope ticket, path) when the
@@ -311,9 +320,7 @@ function readTouchedClient(
 		publishedAt: entry.ts,
 		touchedAt: touch.touchedAt,
 		...(touch.owner ? { owner: touch.owner } : {}),
-		...(touch.ownerGeneration
-			? { ownerGeneration: touch.ownerGeneration }
-			: {}),
+		...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 		...(found && { diagnostics: entry.diags }),
 	};
 }
@@ -330,9 +337,10 @@ function deliverResolvedOutcome(
 	guard: DeliveryGuard | undefined,
 ): void {
 	try {
-		const writeGuard = o.owner
-			? (o.ownerGeneration ?? o.owner.capture())
-			: guard;
+		const ownerTarget: CascadeCapture | undefined =
+			o.owner && o.ownerCell
+				? { scope: o.owner, cell: o.ownerCell }
+				: undefined;
 		if (o.outcome === "resolved-found" && o.diagnostics?.length) {
 			const neighbor: ResolvedFoundNeighbor = {
 				filePath: o.filePath,
@@ -341,10 +349,12 @@ function deliverResolvedOutcome(
 				...(o.publishedAt !== undefined ? { publishedAt: o.publishedAt } : {}),
 				...(o.touchedAt !== undefined ? { touchedAt: o.touchedAt } : {}),
 				...(o.owner ? { owner: o.owner } : {}),
-				...(o.ownerGeneration ? { ownerGeneration: o.ownerGeneration } : {}),
+				...(o.ownerCell ? { ownerCell: o.ownerCell } : {}),
 			};
 			const deliver = () => _reconcileOptions.onResolvedFound?.(neighbor);
-			if (writeGuard) writeGuard.guardedWrite(o.filePath, deliver);
+			if (ownerTarget)
+				writeCascadeCell(ownerTarget, "reconcile delivery", deliver);
+			else if (guard) guard.guardedWrite(o.filePath, deliver);
 			else deliver();
 		} else if (o.outcome === "resolved-clean" && o.publishedAt != null) {
 			_reconcileOptions.onResolvedClean?.({
@@ -378,18 +388,19 @@ function outstandingTouchKey(entry: OutstandingTouch): string {
 }
 
 export function recordOutstandingCascadeTouch(entry: OutstandingTouch): void {
-	const withFence: OutstandingTouch =
-		entry.owner && !entry.ownerGeneration
-			? { ...entry, ownerGeneration: entry.owner.capture() }
-			: entry;
+	const ownerCell =
+		entry.ownerCell ??
+		(entry.owner ? cascadeCellFor(entry.owner, true) : undefined);
+	const withCell: OutstandingTouch =
+		entry.owner && ownerCell ? { ...entry, ownerCell } : entry;
 	const insert = () => {
-		const key = outstandingTouchKey(withFence);
+		const key = outstandingTouchKey(withCell);
 		_outstandingTouches.delete(key);
 		// `Date.now()`, not `entry.touchedAt`: the caller samples `touchedAt` before
 		// its notify, so it trails real time, and the age bound is a statement about
 		// the clock rather than about the newest touch's own stamp.
 		pruneExpiredOutstandingTouches(Date.now());
-		const evicted = _outstandingTouches.set(key, withFence);
+		const evicted = _outstandingTouches.set(key, withCell);
 		for (let i = 0; i < evicted.length; i++) {
 			_evictedSinceLastSweep++;
 			// Bounded by construction: one ledger tally per session, not per
@@ -404,10 +415,19 @@ export function recordOutstandingCascadeTouch(entry: OutstandingTouch): void {
 			});
 		}
 	};
-	// The owner scope's generation captured at dispatch is the touch's fence.
-	if (withFence.ownerGeneration)
-		withFence.ownerGeneration.guardedWrite(entry.filePath, insert);
-	else insert();
+	if (withCell.owner && withCell.ownerCell) {
+		writeCascadeCell(
+			{ scope: withCell.owner, cell: withCell.ownerCell },
+			"outstanding touch",
+			insert,
+		);
+	} else if (entry.owner) {
+		recordDegradationOnce({
+			kind: "cascade-owner-unresolved",
+			subject: "runtime-coordinator:retired",
+			reason: `an outstanding touch for scope ${entry.owner.scopeId} was dropped because the session scope retired`,
+		});
+	} else insert();
 }
 
 /**
@@ -550,8 +570,8 @@ export interface ReconcileOutcome {
 	touchedAt?: number;
 	/** #6296: the session scope that dispatched the touch's compute. */
 	owner?: SessionScope;
-	/** #6296 r4: the owner scope's generation captured when dispatched. */
-	ownerGeneration?: LineageHandle;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch. */
+	ownerCell?: CascadeCell;
 }
 
 /**
@@ -603,9 +623,7 @@ export async function reconcileOutstandingCascadeTouches(
 					unresolvedReason: spawned ? "server-mismatch" : "warm-miss",
 					ageMs,
 					...(touch.owner ? { owner: touch.owner } : {}),
-					...(touch.ownerGeneration
-						? { ownerGeneration: touch.ownerGeneration }
-						: {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				});
 				continue;
 			}
@@ -622,9 +640,7 @@ export async function reconcileOutstandingCascadeTouches(
 					unresolvedReason: entry ? "no-publish-since-touch" : "no-publish",
 					ageMs,
 					...(touch.owner ? { owner: touch.owner } : {}),
-					...(touch.ownerGeneration
-						? { ownerGeneration: touch.ownerGeneration }
-						: {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				});
 				continue;
 			}
@@ -638,9 +654,7 @@ export async function reconcileOutstandingCascadeTouches(
 				publishedAt: entry.ts,
 				touchedAt: touch.touchedAt,
 				...(touch.owner ? { owner: touch.owner } : {}),
-				...(touch.ownerGeneration
-					? { ownerGeneration: touch.ownerGeneration }
-					: {}),
+				...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 				// #1023: carry the diagnostics so the task can re-surface them.
 				...(found && { diagnostics: entry.diags }),
 			});
@@ -652,9 +666,7 @@ export async function reconcileOutstandingCascadeTouches(
 				unresolvedReason: "error",
 				ageMs,
 				...(touch.owner ? { owner: touch.owner } : {}),
-				...(touch.ownerGeneration
-					? { ownerGeneration: touch.ownerGeneration }
-					: {}),
+				...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
 			});
 			logLatency({
 				type: "phase",
@@ -686,8 +698,8 @@ export interface ResolvedFoundNeighbor {
 	touchedAt?: number;
 	/** #6296: the session scope that dispatched the touch's compute. */
 	owner?: SessionScope;
-	/** #6296 r4: the owner scope's generation captured when dispatched. */
-	ownerGeneration?: LineageHandle;
+	/** #6296 r5: the owner's cascade cell object captured at dispatch. */
+	ownerCell?: CascadeCell;
 }
 
 export interface CascadeTierReconcileOptions {
@@ -791,8 +803,7 @@ export function registerCascadeTierReconcileTask(
 				capacity: MAX_OUTSTANDING_TOUCHES,
 				maxAgeCapMs: OUTSTANDING_TOUCH_MAX_AGE_MS,
 				outcomes: outcomes.map(
-					({ owner: _owner, ownerGeneration: _ownerGeneration, ...rest }) =>
-						rest,
+					({ owner: _owner, ownerCell: _ownerCell, ...rest }) => rest,
 				),
 			},
 		});

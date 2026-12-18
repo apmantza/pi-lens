@@ -32,7 +32,10 @@ import {
 } from "../../clients/degradation-ledger.js";
 import type { Diagnostic } from "../../clients/dispatch/types.js";
 import { consumeTurnEndFindings } from "../../clients/runtime-context.js";
-import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	cascadeCellFor,
+	RuntimeCoordinator,
+} from "../../clients/runtime-coordinator.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
 import {
 	beginScope,
@@ -539,8 +542,12 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 			{
 				onResolvedFound: (found) => {
 					const run = buildResolvedFoundCascadeRun(env.tmpDir, found);
-					if (run)
-						runtime.appendCascadeRun(run, found.ownerGeneration ?? found.owner);
+					if (run && found.owner && found.ownerCell)
+						runtime.appendCascadeRun(run, {
+							scope: found.owner,
+							cell: found.ownerCell,
+						});
+					else if (run) runtime.appendCascadeRun(run, found.owner);
 				},
 			},
 		);
@@ -568,7 +575,7 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		retireScope(runtime.sessionScope, "test");
 	});
 
-	it("drops an active settle's run when clearCascadeState clears its owner generation (#6296 r4 F3)", async () => {
+	it("drops an active settle's run when clearCascadeState swaps its owner cell (#6296)", async () => {
 		const run = runFor(env.tmpDir, "cleared-settle", "cleared settle error");
 		const gate = gatedPromise<CascadeRun>();
 		runtime.appendCascadePromise(
@@ -588,33 +595,33 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		expect(await settling).toEqual({ settled: 1, timedOut: 0 });
 		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
 		const stale = getDegradationSummary().find(
-			(group) => group.kind === "generation-guard-stale-write",
+			(group) => group.kind === "cascade-cell-stale",
 		);
 		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			`runtime-session:${run.filePath}`,
+			`${secondary.scopeId}:settle run`,
 		);
 	});
 
-	it("drops an outstanding touch recorded with a cleared owner's stale generation (#6296 r4 F3)", () => {
-		const staleOwner = secondary.capture();
+	it("drops an outstanding touch recorded with a cleared owner's stale cell (#6296)", () => {
+		const staleCell = cascadeCellFor(secondary, true);
 		runtime.clearCascadeState(secondary);
 		recordOutstandingCascadeTouch({
 			filePath: path.join(env.tmpDir, "stale-touch.ts"),
 			serverId: "typescript",
 			touchedAt: Date.now() - 10,
 			owner: secondary,
-			ownerGeneration: staleOwner,
+			ownerCell: staleCell,
 		} as any);
 		expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
 		const stale = getDegradationSummary().find(
-			(group) => group.kind === "generation-guard-stale-write",
+			(group) => group.kind === "cascade-cell-stale",
 		);
 		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			`runtime-session:${path.join(env.tmpDir, "stale-touch.ts")}`,
+			`${secondary.scopeId}:outstanding touch`,
 		);
 	});
 
-	it("drops a cleared owner's outstanding touch at reconcile delivery (#6296 r4 F3)", async () => {
+	it("drops a cleared owner's outstanding touch at reconcile delivery (#6296)", async () => {
 		const neighbor = path.join(env.tmpDir, "cleared-neighbor.ts");
 		fs.writeFileSync(neighbor, "export const c = 1;\n");
 		const touchedAt = Date.now() - 100;
@@ -665,10 +672,10 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
 		expect(runtime.consumeCascadeRuns(runtime.sessionScope)).toEqual([]);
 		const stale = getDegradationSummary().find(
-			(group) => group.kind === "generation-guard-stale-write",
+			(group) => group.kind === "cascade-cell-stale",
 		);
 		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			`runtime-session:${neighbor}`,
+			`${secondary.scopeId}:reconcile delivery`,
 		);
 	});
 
@@ -785,17 +792,73 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		retireScope(secondary, "shutdown");
 		expect(await settling).toEqual({ settled: 0, timedOut: 1 });
 		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		const retired = getDegradationSummary().filter(
+			(group) => group.kind === "cascade-owner-unresolved",
+		);
+		expect(retired).toHaveLength(1);
+		expect(retired[0]?.latestReasons.map((reason) => reason.subject)).toEqual([
+			"runtime-coordinator:retired",
+		]);
+	});
+
+	it("clearCascadeState on a live scope swaps only its cascade cell, not its generation (#6296 r5 row 20)", async () => {
+		const { planDeliveryHolds } =
+			await import("../../clients/turn-end/delivery-holds.js");
+		runtime.beginTurn("secondary-session");
+		const hold = secondary.capture();
+		runtime.appendCascadeRun(
+			runFor(env.tmpDir, "row20", "row20 error"),
+			secondary,
+		);
+		runtime.clearCascadeState(secondary);
+		expect(secondary.isLive()).toBe(true);
+		expect(hold.isCurrent()).toBe(true);
+		expect(hold.guardedWrite("probe:after", () => "written")).toBe("written");
+		expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+		let onHeldRan = false;
+		planDeliveryHolds({
+			holds: [
+				{
+					part: "B",
+					onHeld: () => {
+						onHeldRan = true;
+					},
+				},
+			],
+			parts: [
+				{ raw: "A", text: "A".repeat(100) },
+				{ raw: "B", text: "B".repeat(100) },
+			],
+			keptChars: 10,
+			separatorLength: 2,
+		}).settle({
+			suppressed: false,
+			isCurrentSession: () => hold.isCurrent(),
+			onFault: () => {},
+		});
+		expect(onHeldRan).toBe(true);
 		expect(
 			getDegradationSummary().filter(
-				(group) => group.kind === "cascade-owner-unresolved",
+				(group) => group.kind === "generation-guard-stale-write",
 			),
 		).toEqual([]);
-		const stale = getDegradationSummary().find(
-			(group) => group.kind === "generation-guard-stale-write",
+	});
+
+	it("ownerless cascade writes capture the coordinator cell at dispatch, not a handle generation (#6296 r5 row 22)", async () => {
+		const first = runFor(env.tmpDir, "row22-a", "row22 first");
+		const second = runFor(env.tmpDir, "row22-b", "row22 second");
+		const staleHandle = runtime.captureSessionGeneration();
+		runtime.appendCascadeRun(first);
+		runtime.clearCascadeState(runtime.sessionScope);
+		runtime.appendCascadeRun(second);
+		runtime.appendCascadePromise(
+			Promise.resolve(second),
+			staleHandle,
+			second.filePath,
+			"session",
 		);
-		expect(stale?.latestReasons.map((reason) => reason.subject)).toContain(
-			"runtime-session:cascade-pending",
-		);
+		await runtime.settleCascadeRuns(100);
+		expect(runtime.consumeCascadeRuns()).toEqual([second, second]);
 	});
 
 	it("fences a secondary turn-end settle with the secondary's scope, not the coordinator's (F8)", async () => {

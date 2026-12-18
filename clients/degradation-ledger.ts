@@ -304,6 +304,8 @@ export type DegradationKind =
 	 */
 	| "cache-usage-attribution-stale"
 	| "cascade-budget-override-disarmed"
+	/** `cascade-cell-stale`: #6296 r5: a cascade write captured a session scope's cascade cell object and reached it after `clearCascadeState` replaced that cell, so the write was dropped by cell identity. Subject is `<scopeId>:<dropped kind>`, recorded once per pair. */
+	| "cascade-cell-stale"
 	/** `cascade-owner-unresolved`: #6296: a cascade run or pending compute had no live session scope owner, so it failed closed to the coordinator's turn state or was dropped instead of landing in another session's cell. Subject is `runtime-coordinator` for the fallback and `runtime-coordinator:retired` for the drop; recorded once per subject. */
 	| "cascade-owner-unresolved"
 	/** `cascade-pending-cap`: Deferred cascade admission reached its bounded in-memory queue. */

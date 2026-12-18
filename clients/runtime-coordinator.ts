@@ -48,7 +48,6 @@ import {
 } from "./analysis-root.js";
 import {
 	beginScope,
-	invalidateScopeGeneration,
 	type LineageHandle,
 	nextOrderTurn,
 	retireScope,
@@ -390,21 +389,72 @@ function newTurnWarningsCell(): TurnWarningsCell {
  * #6296: the cascade work one session's turn produced. A cell on the session's
  * scope (the coordinator's own scope for the primary and the MCP route, the
  * secondary's scope for a subagent), so a turn end drains its own runs and
- * pending computes only and the cell dies with its scope.
+ * pending computes only and the cell dies with its scope. Its object identity
+ * is the one cascade fence: `clearCascadeState` swaps in a fresh cell object.
  */
-interface TurnStateCell {
+export interface CascadeCell {
 	cascadeRuns: CascadeRun[];
 	pendingCascadeRuns: Promise<CascadeRun>[];
 }
 
+export interface CascadeCapture {
+	readonly scope: SessionScope;
+	readonly cell: CascadeCell;
+}
+
 const TURN_STATE_CELL = "turn-state";
 
-function newTurnStateCell(): TurnStateCell {
+function newTurnStateCell(): CascadeCell {
 	return { cascadeRuns: [], pendingCascadeRuns: [] };
 }
 
-/** What an append may name as its session owner. */
-type TurnStateOwner = SessionScope | LineageHandle;
+/** The current cascade cell on `scope`, created or replaced on request. */
+export function cascadeCellFor(
+	scope: SessionScope,
+	create: boolean,
+	replace = false,
+): CascadeCell | undefined {
+	return scopeCell<CascadeCell>(
+		scope,
+		TURN_STATE_CELL,
+		create || replace ? newTurnStateCell : undefined,
+		replace,
+	);
+}
+
+/**
+ * #6296 r5: the one cascade write guard. A write lands only when the captured
+ * cell is still the scope's current cell and the scope is live; otherwise it
+ * is dropped with one bounded record naming the cell's scope and dropped kind.
+ */
+export function writeCascadeCell(
+	target: CascadeCapture,
+	droppedKind: string,
+	write: () => void,
+): boolean {
+	const { scope, cell } = target;
+	if (!scope.isLive()) {
+		recordDegradationOnce({
+			kind: "cascade-owner-unresolved",
+			subject: "runtime-coordinator:retired",
+			reason: `a ${droppedKind} for scope ${scope.scopeId} was dropped because the session scope retired`,
+		});
+		return false;
+	}
+	if (cascadeCellFor(scope, false) !== cell) {
+		recordDegradationOnce({
+			kind: "cascade-cell-stale",
+			subject: `${scope.scopeId}:${droppedKind}`,
+			reason: `a ${droppedKind} for scope ${scope.scopeId} was dropped because the scope's cascade cell was replaced`,
+		});
+		return false;
+	}
+	write();
+	return true;
+}
+
+/** What a cascade write may name as its session owner or dispatch capture. */
+type TurnStateOwner = SessionScope | LineageHandle | CascadeCapture;
 
 export class RuntimeCoordinator {
 	// #6192: `process.cwd()` is a placeholder until a session start binds the
@@ -877,8 +927,8 @@ export class RuntimeCoordinator {
 		// it describes, and an unbounded queue would replay it every turn).
 		// #6296 F6: a secondary's own cell gets the same one-turn carry bound.
 		const ownTurnState = isOwnTurn
-			? this.turnStateCell(this._scope, false)
-			: sessionCell<TurnStateCell>(turnSession, TURN_STATE_CELL);
+			? cascadeCellFor(this._scope, false)
+			: sessionCell<CascadeCell>(turnSession, TURN_STATE_CELL);
 		if (ownTurnState) {
 			ownTurnState.cascadeRuns = ownTurnState.cascadeRuns.flatMap((run) => {
 				const carriedTurns = (run.carriedTurns ?? 0) + 1;
@@ -1461,53 +1511,30 @@ export class RuntimeCoordinator {
 		return this._cachedExports;
 	}
 
-	/** The turn-state cell of `scope`, created on first write; never shared. */
-	private turnStateCell(
-		scope: SessionScope,
-		create: boolean,
-	): TurnStateCell | undefined {
-		return scopeCell<TurnStateCell>(
-			scope,
-			TURN_STATE_CELL,
-			create ? newTurnStateCell : undefined,
-		);
-	}
-
 	/**
-	 * #6296 F7/r4 F3: clear a scope's cascade cell before its binding goes away.
-	 * Advancing the scope's generation invalidates in-flight cascade work owned
-	 * by that scope, so a late settle, detached append or reconcile delivery
-	 * cannot re-populate the cleared cell while the scope stays live.
+	 * #6296 F7/r5: clear a scope's cascade cell before its binding goes away by
+	 * replacing the cell object; in-flight captures go stale by identity while
+	 * the scope's own generation and its other writes stay untouched.
 	 */
 	clearCascadeState(scope: SessionScope): void {
-		invalidateScopeGeneration(scope);
-		const cell = this.turnStateCell(scope, false);
-		if (!cell) return;
-		cell.cascadeRuns = [];
-		cell.pendingCascadeRuns = [];
+		if (!cascadeCellFor(scope, false)) return;
+		cascadeCellFor(scope, true, true);
 	}
 
 	/**
-	 * #6296: resolve the owner scope and its generation fence for a cascade
-	 * write. The owner's generation is the one fence rule for cascade writes: a
-	 * plain GenerationHandle has no session, so an unresolvable owner fails
-	 * closed to the coordinator's own scope with one bounded record; a retired
-	 * owner is dropped with one record instead of landing in another session's
-	 * state.
+	 * #6296: resolve a cascade owner and capture its current cell at dispatch.
+	 * A missing or plain handle fails closed to the coordinator with one
+	 * record; a retired owner is dropped with one record.
 	 */
-	private resolveCascadeOwner(
+	private captureCascade(
 		owner: TurnStateOwner | undefined,
 		site: string,
-	): { scope: SessionScope; fence: GenerationHandle } | undefined {
+	): CascadeCapture | undefined {
 		let scope: SessionScope | undefined;
-		let fence: GenerationHandle | undefined;
 		if (owner !== undefined) {
-			if ("role" in owner) {
-				scope = owner;
-			} else {
-				scope = scopeOfLineage(owner);
-				if (scope) fence = owner;
-			}
+			if ("role" in owner) scope = owner;
+			else if ("cell" in owner) return owner;
+			else scope = scopeOfLineage(owner);
 		}
 		if (!scope) {
 			recordDegradationOnce({
@@ -1515,7 +1542,7 @@ export class RuntimeCoordinator {
 				subject: "runtime-coordinator",
 				reason: `a ${site} append had no resolvable session scope, so it failed closed to the coordinator's own turn state`,
 			});
-			return { scope: this._scope, fence: this._scope.capture() };
+			scope = this._scope;
 		}
 		if (!scope.isLive()) {
 			recordDegradationOnce({
@@ -1525,50 +1552,46 @@ export class RuntimeCoordinator {
 			});
 			return undefined;
 		}
-		return { scope, fence: fence ?? scope.capture() };
+		const cell = cascadeCellFor(scope, true);
+		return cell ? { scope, cell } : undefined;
 	}
 
-	private appendCascadeRunFor(scope: SessionScope, run: CascadeRun): void {
-		this.turnStateCell(scope, true)?.cascadeRuns.push(run);
+	/** Capture the owner's cascade cell at dispatch (handler/turn entry). */
+	captureCascadeCell(owner?: TurnStateOwner): CascadeCapture | undefined {
+		return this.captureCascade(owner, "cascade cell");
 	}
 
 	appendCascadeRun(run: CascadeRun, owner?: TurnStateOwner): void {
-		const resolved = this.resolveCascadeOwner(owner, "cascade run");
-		if (!resolved) return;
-		resolved.fence.guardedWrite(run.filePath, () =>
-			this.appendCascadeRunFor(resolved.scope, run),
-		);
+		const target = this.captureCascade(owner, "cascade run");
+		if (!target) return;
+		writeCascadeCell(target, "cascade run", () => {
+			target.cell.cascadeRuns.push(run);
+		});
 	}
 
 	/**
-	 * #3512: `generation` is the session the compute was dispatched in. The
-	 * admitting handler awaits the pipeline first and can resume after a
-	 * same-cwd replacement's reset, so a capture taken here would name the new
-	 * session; it is therefore required. `filePath` is the edited file the
-	 * compute belongs to, the subject of a dropped admission's ledger row.
-	 * #6296: `owner` names the session whose turn-state cell holds the compute;
-	 * absent, the generation handle's captured scope answers, and a plain
-	 * handle has no owner and fails closed to the coordinator's scope.
+	 * #3512: `generation` is the session the compute was dispatched in, used
+	 * only to resolve an owner scope when no `owner` is supplied; it is not a
+	 * cascade fence. #6296 r5: `owner` names the session or dispatch capture
+	 * whose cascade cell holds the compute; absent, the generation handle's
+	 * captured scope answers, and a plain handle fails closed to the
+	 * coordinator's scope. `_filePath` is the edited file the compute belongs to.
 	 */
 	appendCascadePromise(
 		p: Promise<CascadeRun>,
 		generation: GenerationHandle,
-		filePath: string,
+		_filePath: string,
 		analysisRootMode: AnalysisRootMode = "session",
 		owner?: TurnStateOwner,
 	): void {
 		if (!canWriteAnalysisRoot(analysisRootMode)) return;
-		const resolved = this.resolveCascadeOwner(
+		const target = this.captureCascade(
 			owner ?? (generation as TurnStateOwner),
 			"cascade compute",
 		);
-		if (!resolved) return;
-		const { scope, fence } = resolved;
-		// A stale admission is dropped on both branches below, fenced by the
-		// owner scope's generation rather than the writer's handle.
-		fence.guardedWrite(filePath, () => {
-			const cell = this.turnStateCell(scope, true);
-			if (!cell) return;
+		if (!target) return;
+		writeCascadeCell(target, "cascade compute", () => {
+			const cell = target.cell;
 			if (cell.pendingCascadeRuns.length < MAX_PENDING_CASCADE_RUNS) {
 				cell.pendingCascadeRuns.push(p);
 				return;
@@ -1581,14 +1604,13 @@ export class RuntimeCoordinator {
 				subject: "runtime-coordinator",
 				reason: `deferred cascade admission capped at ${MAX_PENDING_CASCADE_RUNS}`,
 			});
-			// #3512/#6296 r4: the owner generation captured at admission fences
-			// this detached append too, so a cleared or retired owner drops it
-			// instead of landing in another session's runs.
+			// #3512/#6296 r5: the captured cell identity fences this detached
+			// append too, so a cleared or retired owner drops it.
 			void p
 				.then((run) =>
-					fence.guardedWrite(run.filePath, () =>
-						this.appendCascadeRunFor(scope, run),
-					),
+					writeCascadeCell(target, "cascade overflow", () => {
+						target.cell.cascadeRuns.push(run);
+					}),
 				)
 				.catch(() => {
 					// Pipeline promises are normally non-rejecting; preserve the existing
@@ -1639,15 +1661,18 @@ export class RuntimeCoordinator {
 		} = {},
 		scope: SessionScope = this._scope,
 	): Promise<{ settled: number; timedOut: number }> {
-		if (!scope.isLive()) return { settled: 0, timedOut: 0 };
+		// #6296 r5: the turn-scope generation still records the stale settle
+		// call before any drop decision (row 21); cell identity fences the writes.
 		const fence = settleOptions.generation ?? scope.capture();
 		if (fence.guardedWrite("cascade-settle", () => true) === undefined)
 			return { settled: 0, timedOut: 0 };
-		const cell = this.turnStateCell(scope, false);
+		if (!scope.isLive()) return { settled: 0, timedOut: 0 };
+		const cell = cascadeCellFor(scope, false);
 		const pending = cell?.pendingCascadeRuns;
 		if (!cell || !pending || pending.length === 0)
 			return { settled: 0, timedOut: 0 };
 		cell.pendingCascadeRuns = [];
+		const target: CascadeCapture = { scope, cell };
 		const settleToken = settleOptions.trackTurnEndClock
 			? ++this._nextCascadeSettleToken
 			: undefined;
@@ -1687,25 +1712,19 @@ export class RuntimeCoordinator {
 				timeout,
 			]);
 
-			const commit = (subject: string, write: () => void): void => {
-				fence.guardedWrite(subject, write);
-			};
 			let settled = 0;
 			let timedOut = 0;
 			for (const entry of tracked) {
 				const { run } = entry;
 				if (entry.done && run) {
-					commit(run.filePath, () => this.appendCascadeRunFor(scope, run));
+					writeCascadeCell(target, "settle run", () => {
+						target.cell.cascadeRuns.push(run);
+					});
 					settled += 1;
 				} else {
 					// An unsettled compute has no file yet; the ledger row counts them.
-					// The generation fence above is the production drop for a retired
-					// scope (every caller passes its own capture), so no inner retired
-					// branch is needed here (#6296 F2).
-					commit("cascade-pending", () => {
-						this.turnStateCell(scope, true)?.pendingCascadeRuns.push(
-							entry.promise,
-						);
+					writeCascadeCell(target, "settle pending", () => {
+						target.cell.pendingCascadeRuns.push(entry.promise);
 					});
 					timedOut += 1;
 				}
@@ -1742,7 +1761,7 @@ export class RuntimeCoordinator {
 
 	consumeCascadeRuns(scope: SessionScope = this._scope): CascadeRun[] {
 		if (!scope.isLive()) return [];
-		const cell = this.turnStateCell(scope, false);
+		const cell = cascadeCellFor(scope, false);
 		if (!cell) return [];
 		const runs = cell.cascadeRuns;
 		cell.cascadeRuns = [];
@@ -1769,9 +1788,7 @@ export class RuntimeCoordinator {
 		// that actually settles it delivers it.
 		// #6296 F3: the read-only fast path is primary-only; its own scope is
 		// the coordinator's, so this peek answers the coordinator's cell.
-		return (
-			(this.turnStateCell(this._scope, false)?.cascadeRuns.length ?? 0) > 0
-		);
+		return (cascadeCellFor(this._scope, false)?.cascadeRuns.length ?? 0) > 0;
 	}
 
 	/**
@@ -1880,7 +1897,7 @@ export class RuntimeCoordinator {
 		this.clearTurnWarnings(turnSession);
 		// #6296: a secondary's cascade runs and pending computes end with it.
 		const cascadeScope = scopeOfSession(turnSession);
-		if (cascadeScope && this.turnStateCell(cascadeScope, false)) {
+		if (cascadeScope && cascadeCellFor(cascadeScope, false)) {
 			this.clearCascadeState(cascadeScope);
 		}
 	}

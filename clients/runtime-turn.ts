@@ -1759,6 +1759,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 	 */
 	const holdScope = runtime.captureSessionGeneration();
 	const turnScopeFence = turnScope.capture();
+	const turnCascade = runtime.captureCascadeCell(turnScope) ?? turnScope;
 	/**
 	 * #3813/#3901: a parked lane belongs to the session that cut it. The park
 	 * map is the coordinator's, shared by a concurrent secondary (subagent)
@@ -2944,7 +2945,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				},
 				onHeld: () => {
 					for (const run of sectionRuns)
-						runtime.appendCascadeRun(run, turnScopeFence);
+						runtime.appendCascadeRun(run, turnCascade);
 				},
 			});
 			// #1446 item 1: proves the cascade section reached `blockerParts` —
@@ -3216,7 +3217,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					delete restored.observedNeighborPaths;
 					if (keep !== "indeterminate") delete restored.indeterminate;
 					if (keep !== "unconfirmed") delete restored.unconfirmed;
-					runtime.appendCascadeRun(restored, turnScopeFence);
+					runtime.appendCascadeRun(restored, turnCascade);
 				}
 			},
 		});

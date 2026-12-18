@@ -44,11 +44,7 @@ import {
 	releasePrimarySession,
 } from "../../clients/session-lifecycle.js";
 import { resetSessionScopedState } from "../../clients/runtime-session.js";
-import {
-	beginScope,
-	retireScope,
-	scopeOfLineage,
-} from "../../clients/session-scope.js";
+import { beginScope, retireScope } from "../../clients/session-scope.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -633,17 +629,10 @@ describe("tool_result advisories follow the caller's advisory scope (#5108 F1)",
 				...(editResult() as object),
 				advisoryScope: secondary.capture(),
 			} as never);
-			expect(vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerScope).toBe(
-				secondary,
-			);
-			expect(
-				vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerScope,
-			).not.toBe(runtime.sessionScope);
-			const ownerGeneration =
-				vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwnerGeneration;
-			expect(ownerGeneration && scopeOfLineage(ownerGeneration)).toBe(
-				secondary,
-			);
+			const owner = vi.mocked(runPipeline).mock.lastCall?.[0].cascadeOwner;
+			expect(owner?.scope).toBe(secondary);
+			expect(owner?.scope).not.toBe(runtime.sessionScope);
+			expect(owner?.cell).toBeDefined();
 		} finally {
 			vi.mocked(runPipeline).mockReset();
 			retireScope(secondary, "shutdown");
@@ -3224,22 +3213,22 @@ describe("monorepo turn-state cwd alignment", () => {
 					.consumeCascadeRuns()
 					.map((r) => r.filePath)
 					.sort();
-				const staleWrites =
+				const retiredSubjects =
 					getDegradationSummary()
-						.find((e) => e.kind === "generation-guard-stale-write")
+						.find((e) => e.kind === "cascade-owner-unresolved")
+						?.latestReasons.map((e) => e.subject) ?? [];
+				const staleCells =
+					getDegradationSummary()
+						.find((e) => e.kind === "cascade-cell-stale")
 						?.latestReasons.map((e) => e.subject) ?? [];
 				console.log(
-					`[LateAdmission ${path_}] delivered=${delivered.filter((f) => f.includes("session-one")).length ? JSON.stringify(delivered.filter((f) => f.includes("session-one"))) : "[]"} own=${delivered.length} staleWrites=${JSON.stringify(staleWrites.map((s) => s.replace(env.tmpDir, "<tmp>")))}`,
+					`[LateAdmission ${path_}] delivered=${delivered.filter((f) => f.includes("session-one")).length ? JSON.stringify(delivered.filter((f) => f.includes("session-one"))) : "[]"} own=${delivered.length} retired=${JSON.stringify(retiredSubjects)} staleCells=${JSON.stringify(staleCells)}`,
 				);
 				expect(delivered).toEqual(ownRuns.map((r) => r.filePath).sort());
-				// Dropped at admission, under the edited file's subject: the
-				// overflow `.then`, whose subject is the run's file, never sees it.
-				expect(staleWrites).toContain(
-					truncateForLedger(`runtime-session:${filePath}`),
-				);
-				expect(staleWrites).not.toContain(
-					truncateForLedger(`runtime-session:${sessionOneRun.filePath}`),
-				);
+				// Dropped at admission: the retired scope's capture never reaches the
+				// cap branch, so no overflow `.then` drops a run-kind record later.
+				expect(retiredSubjects).toContain("runtime-coordinator:retired");
+				expect(staleCells).toEqual([]);
 			} finally {
 				env.cleanup();
 			}
@@ -5009,6 +4998,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6449,6 +6439,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 					clearInlineBlockers: () => {},
 				},
 				// #3506 r1 F8: the handler's session capture; this runtime never resets.
+				captureCascadeCell: () => undefined,
 				captureSessionGeneration: () => ({
 					guardedWrite: (_subject: string, write: () => unknown) => write(),
 				}),
@@ -6541,6 +6532,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6617,6 +6609,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6690,6 +6683,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6783,6 +6777,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -6872,6 +6867,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -7013,6 +7009,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -7098,6 +7095,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),
@@ -7304,6 +7302,7 @@ describe("runtime-tool-result inline behavior warnings", () => {
 						clearInlineBlockers: () => {},
 					},
 					// #3506 r1 F8: the handler's session capture; this runtime never resets.
+					captureCascadeCell: () => undefined,
 					captureSessionGeneration: () => ({
 						guardedWrite: (_subject: string, write: () => unknown) => write(),
 					}),

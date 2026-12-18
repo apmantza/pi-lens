@@ -148,6 +148,7 @@ import {
 } from "./project-changes.js";
 import type { RuffClient } from "./ruff-client.js";
 import type {
+	CascadeCapture,
 	ReadWidening,
 	RuntimeCoordinator,
 } from "./runtime-coordinator.js";
@@ -161,7 +162,6 @@ import { scheduleWordIndexPersist } from "./word-index.js";
 import { RUNTIME_CONFIG } from "./runtime-config.js";
 import { getActiveSessionId } from "./session-lifecycle.js";
 import {
-	scopeOfLineage,
 	type LineageHandle,
 	recordDroppedRead,
 	sessionFencedFixedThisTurn,
@@ -1842,6 +1842,8 @@ async function dispatchPipelineAnalysis(args: {
 	 * through it once the session is replaced.
 	 */
 	sessionGeneration: LineageHandle;
+	/** #6296 r5: the owner scope and cascade cell captured at handler entry. */
+	cascadeOwner?: CascadeCapture;
 	/**
 	 * #3525: false when the agent's own edit passed a moved FileTime, so the
 	 * post-pipeline re-stamp of `filePath` must not credit those bytes.
@@ -1886,6 +1888,7 @@ async function dispatchPipelineAnalysis(args: {
 		bytesAuthored = allowAutonomousWriters,
 		withheldEvidence,
 		sessionGeneration,
+		cascadeOwner,
 		ownFileTimeStamp = true,
 		preserveNativeAuthorship = false,
 	} = args;
@@ -1974,12 +1977,8 @@ async function dispatchPipelineAnalysis(args: {
 				scheduleWordIndexPersist(dispatchCwd, index, dbg);
 			},
 			sessionGeneration,
-			// #6296: the session whose result this pipeline's cascade belongs to,
-			// with its dispatch-time generation as the cascade fence (r4).
-			cascadeOwnerScope: scopeOfLineage(
-				deps.advisoryScope ?? sessionGeneration,
-			),
-			cascadeOwnerGeneration: deps.advisoryScope ?? sessionGeneration,
+			// #6296 r5: the owner's cascade cell object, captured at handler entry.
+			cascadeOwner,
 			// #3830: a whole-package fixer's restore ends after this result, so its
 			// loss notice is queued for the session this dispatch belongs to.
 			onFixRunLoss: (notice) =>
@@ -2588,6 +2587,7 @@ export async function handleToolResult(
 	const writeSession =
 		deps._sessionGeneration ?? runtime.captureSessionGeneration();
 	const advisoryScope = deps.advisoryScope ?? writeSession;
+	const cascadeOwner = runtime.captureCascadeCell(advisoryScope);
 	// #3650: the tool_result path question has one owner
 	// (`readToolResultPathField`); no fallback cascade is open-coded here.
 	const rawFilePath = readToolResultPathField(event);
@@ -4500,6 +4500,7 @@ export async function handleToolResult(
 							// only guards the cascade's tier-3 touch. #3568: the
 							// handler's, not one taken after path 1's await.
 							sessionGeneration: writeSession,
+							cascadeOwner,
 							// #3865: pi-lens does not know the bytes an
 							// unclassified tool wrote, so its refresh credits
 							// authorship and leaves FileTime where it was.
@@ -5058,6 +5059,7 @@ export async function handleToolResult(
 		// #3512: one capture for the whole dispatch, the same one the
 		// inline verdict below writes through.
 		sessionGeneration: writeSession,
+		cascadeOwner,
 		ownFileTimeStamp: ownWriteStamp.stampFileTime,
 	});
 	const dispatchOutcome = await bounded(dispatching, {
@@ -5244,7 +5246,7 @@ export async function handleToolResult(
 			writeSession,
 			filePath,
 			analysisRootMode,
-			advisoryScope,
+			cascadeOwner ?? advisoryScope,
 		);
 	}
 

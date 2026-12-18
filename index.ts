@@ -4309,11 +4309,12 @@ function activateExtension(hostPi: ExtensionAPI) {
 			// of wiping it (which used to dead-end this whole delivery path).
 			// #6296 F1/F4: the run belongs to the scope that dispatched the
 			// touch, never the coordinator while that owner is live.
-			if (run)
-				runtime.appendCascadeRun(
-					run,
-					neighbor.ownerGeneration ?? neighbor.owner,
-				);
+			if (run && neighbor.owner && neighbor.ownerCell)
+				runtime.appendCascadeRun(run, {
+					scope: neighbor.owner,
+					cell: neighbor.ownerCell,
+				});
+			else if (run) runtime.appendCascadeRun(run, neighbor.owner);
 		},
 		// #1444 (issue impact #2): the mirror case — the neighbour published
 		// CLEAN after the skipped in-lane wait. The in-lane path reconciles that
