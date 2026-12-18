@@ -67,9 +67,12 @@ describe("#6230 L2 send ledger", () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
 		await handleNotifyChange(state, FILE, "b1");
-		await handleNotifyChange(state, FILE, "b2");
+		// B1's finding arrives before send 2 goes out, so it stays bound to
+		// B1's ordinal and cannot settle B2's wait.
 		publish({ uri: URI, diagnostics: [FINDING] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		// preserveDiagnostics keeps B1's stored finding across B2's send.
+		await handleNotifyOpen(state, FILE, "b2", "plaintext", true);
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "finding",
 			pushBinding: "unattributed",
@@ -77,6 +80,28 @@ describe("#6230 L2 send ledger", () => {
 		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS);
 		await vi.advanceTimersByTimeAsync(WAIT_MS);
 		expect(await wait).toBe("deadline-expired");
+	});
+
+	it("settles a dirty send's wait on its own publish after a silent clean send", async () => {
+		const { state, publish } = harness();
+		await open(state, "clean 0");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		// Send 1 is clean-to-clean: the server publishes nothing, so its send
+		// stays owed when send 2 (dirty) goes out.
+		await handleNotifyChange(state, FILE, "clean 1");
+		await handleNotifyChange(state, FILE, "dirty 2");
+		// The publish arriving after send 2 answers send 2, not the older owed
+		// send, and settles the send-2 wait.
+		publish({ uri: URI, diagnostics: [FINDING] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS);
+		await vi.advanceTimersByTimeAsync(WAIT_MS);
+		expect(await wait).toBe("answered");
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "current",
+		});
 	});
 
 	it("reads an older stored version-less answer as unattributed after a newer send", async () => {
@@ -156,14 +181,22 @@ describe("#6230 L2 send ledger", () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
 		await handleNotifyChange(state, FILE, "b1");
-		// B1's answer is slower than the wait budget; B2 is sent, then B1's
-		// answer arrives.
 		const first = clientWaitForDiagnostics(state, FILE, 2_000);
 		await vi.advanceTimersByTimeAsync(2_000);
 		expect(await first).toBe("deadline-expired");
-		await handleNotifyChange(state, FILE, "b2");
+		// The wait budget credited nothing: B1's answer still arrives as B1's
+		// receipt, and a later send makes that stored answer older.
+		expect(publicationCountsForPath(state, KEY)).toEqual({
+			sent: 2,
+			published: 0,
+		});
 		publish({ uri: URI, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(publicationCountsForPath(state, KEY)).toEqual({
+			sent: 2,
+			published: 1,
+		});
+		await handleNotifyOpen(state, FILE, "b2", "plaintext", true);
 		expect(readStoredAnswer(state, KEY)).toMatchObject({
 			kind: "unconfirmed",
 			rule: "PUBLISH_VERSION",
@@ -174,19 +207,32 @@ describe("#6230 L2 send ledger", () => {
 	it("refuses the silence fallback for an unconfirmed stored reading", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
 		publish({ uri: URI, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		// preserveDiagnostics keeps the stored empty answer across a newer
+		// send, so it reads unconfirmed and must refuse the silence fallback.
+		await handleNotifyOpen(state, FILE, "b1", "plaintext", true);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
 		expect(hasUnwithdrawnPushFinding(state, KEY)).toBe(true);
 	});
 
 	it("settles a wait on a fresh pulled finding beside an unattributed push", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");
-		await handleNotifyChange(state, FILE, "b1");
-		await handleNotifyChange(state, FILE, "b2");
 		publish({ uri: URI, diagnostics: [] });
 		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		// preserveDiagnostics keeps the empty push as an older, unattributed
+		// answer across the newer send while a fresh pull arrives.
+		await handleNotifyOpen(state, FILE, "b1", "plaintext", true);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
 		const minVersion = diagnosticsVersionForPath(state, KEY);
 		const pulled = [FINDING];
 		const { storePullSourceDiagnostics, stampPullAnswer } =
@@ -196,5 +242,9 @@ describe("#6230 L2 send ledger", () => {
 		const wait = clientWaitForDiagnostics(state, FILE, WAIT_MS, { minVersion });
 		await vi.advanceTimersByTimeAsync(0);
 		expect(await wait).toBe("answered");
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "finding",
+			pushBinding: "unattributed",
+		});
 	});
 });

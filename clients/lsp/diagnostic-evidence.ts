@@ -600,11 +600,10 @@ export interface PublicationReceipt {
 
 /** #6230 L2: the one publication-receipt writer. Credits at most one send,
  *  capped at the send sequence present when the publication ARRIVED, so a
- *  receipt can never answer a send made after it. Pairs a version-less receipt
- *  to its send ordinal: the latest send when the pre-credit owed count was at
- *  most one (or the fence proved the server read every send), the older send
- *  it completed while several were owed (unattributed), or the latest on a
- *  surplus republish. */
+ *  receipt can never answer a send made after it. A version-less receipt pairs
+ *  to the send ordinal current at arrival; an older owed send stays unanswered
+ *  without making this receipt unattributed. Only a declared out-of-order burst
+ *  or declared skip mark keeps it unattributed. */
 export function recordPublicationReceipt(
 	state: LSPClientState,
 	normalizedPath: string,
@@ -629,29 +628,26 @@ export function recordPublicationReceipt(
 	const hadLedger = dataOf(state).sendLedgers.has(normalizedPath);
 	const ledger = ledgerFor(state, normalizedPath);
 	const answeredBefore = ledger.answered;
-	const owedBefore = Math.max(0, sent - answeredBefore);
 	if (
 		versionless &&
 		ledger.readThrough &&
 		answerRulesOf(state).publishOrder === "in-order"
 	) {
-		ledger.answered = Math.max(answeredBefore, sent);
+		ledger.answered = Math.max(answeredBefore, cap);
 		ledger.credited = true;
 		ledger.readThrough = false;
-		return { versionless, pairedSend: sent, unattributed: false };
+		return { versionless, pairedSend: cap, unattributed: false };
 	}
 	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
 	ledger.credited = true;
 	if (!versionless) return { versionless, unattributed: false };
 	// A state seeded without any recorded send transition (tests) pairs to
 	// the latest derived send; a live receipt at sent 0 created its ledger above.
-	if (!hadLedger) return { versionless, pairedSend: sent, unattributed: false };
-	const ambiguous = ledger.ambiguous || ledger.lapsed;
-	const pairedSend = owedBefore <= 1 ? sent : ledger.answered;
+	if (!hadLedger) return { versionless, pairedSend: cap, unattributed: false };
 	return {
 		versionless,
-		pairedSend,
-		unattributed: ambiguous || owedBefore > 1,
+		pairedSend: cap,
+		unattributed: ledger.ambiguous || ledger.lapsed,
 	};
 }
 

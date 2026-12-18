@@ -11,6 +11,8 @@ Scenario: `scripts/scenarios/lsp-answer-binding.mjs`.
   didOpen up to three times, the last about 380 ms later).
 - An in-order send is never credited as lost at the wait budget; an answer
   slower than the next send reads unconfirmed.
+- A version-less receipt pairs to the send ordinal current when it arrives; an
+  older owed send stays unanswered without making the receipt unattributed.
 - A finding whose send binding is unattributed is listed but settles no wait,
   and a refused empty answer does not clear the silence check.
 
@@ -37,8 +39,8 @@ directory from SKILL.md's Launch.
   wait, then a slow dirty write. The dirty check must not read "confirmed
   clean".
 - **Goal, `burst-finding`:** tinymist; a dirty and a clean write checked at
-  once. The clean check must not read confirmed clean, and the dirty check's
-  finding must not settle its wait; the finding may stay listed.
+  once. The dirty check's finding must not settle the clean check's wait and
+  must not read as its answer; the clean check's own clean answer is valid.
 - **Goal, `silence-refused`:** marksman (silent on clean); a clean write
   answered only after the dirty write was sent. The dirty check must not
   read "confirmed clean" from the silence fallback.

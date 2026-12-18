@@ -9,8 +9,9 @@ which publication answers which send. Scenario:
 
 ## Sub-features
 
-- A version-less publication answers the latest send only when the send
-  backlog attributes it (#6230 PUBLISH_VERSION).
+- A version-less publication pairs to the send ordinal current when it arrives;
+  an older owed send stays unanswered without poisoning it (#6230
+  PUBLISH_VERSION).
 - A clean-to-clean change that typescript-language-server and marksman never
   answer stays unconfirmed in the stored reading past the server's wait
   budget (#6230 L2: no general lapse; skipped or coalesced answers read

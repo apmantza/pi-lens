@@ -158,14 +158,8 @@ export async function run(ctx, variant) {
 		const second = check(ctx, typst, "B: clean");
 		const [, b] = await Promise.all([first, second]);
 		const reported = typst.finding.test(b.out.text);
-		// I1 keeps an unattributed finding listed when B times out (the accepted
-		// slow-clean phantom), so assert the binding: B is not confirmed clean
-		// and A's finding did not settle B's wait.
-		ctx.expect(
-			"B (clean) does not read as a confirmed clean check",
-			b.status !== "succeeded",
-			`finding ${reported}, lsp status ${b.status}, ${b.out.ms} ms`,
-		);
+		// B's own current clean publication may legitimately settle B's wait;
+		// assert only the binding: A's dirty finding must not settle it.
 		ctx.expect(
 			"A (dirty) finding does not settle B's wait",
 			b.status !== "reported",

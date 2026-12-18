@@ -4,4 +4,4 @@ audience: user
 area: lsp
 ---
 
-- **A version-less LSP publication now binds only to its send ordinal.** A skipped, coalesced, or slow answer no longer confirms a later clean check, and an unattributed finding is listed without settling the wait. (refs #6230)
+- **A version-less LSP publication pairs with the send ordinal current when it arrives.** An older owed send stays unanswered without making a later receipt unattributed, and an unattributed finding is listed without settling the wait. (refs #6230)
