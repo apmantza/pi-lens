@@ -11,6 +11,7 @@
  * publish handler.
  */
 import * as path from "node:path";
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -896,10 +897,13 @@ describe("workspace/diagnostic/refresh leaves push state to the publish path (#6
 		expect(state.evidence.diagnosticsVersionsByPath.has(TEST_KEY)).toBe(true);
 		expect(state.evidence.diagnosticBindings.has(TEST_KEY)).toBe(true);
 		const pushedAt = state.evidence.pushDiagnosticTimestamps.get(TEST_KEY);
-		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).documentPullDiagnostics.set(TEST_KEY, [
 			finding("stale pull"),
 		]);
-		state.evidence.pullResultIds.set(TEST_KEY, "stale-result-id");
+		_evidenceStateForTests(state).pullResultIds.set(
+			TEST_KEY,
+			"stale-result-id",
+		);
 
 		await refresh();
 

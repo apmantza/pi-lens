@@ -139,6 +139,7 @@ import {
 	datePullAnswer,
 	type DiagnosticEvidence,
 	diagnosticsPublishedAtForPath,
+	type ReadonlyDiagnostic,
 	dropPendingReceipt,
 	emptyAnswerStands,
 	expectSaveRescan,
@@ -5211,9 +5212,11 @@ export async function clientRequestWorkspaceDiagnostics(
 					if (outcome.status === "found") {
 						out.push({
 							filePath,
-							diagnostics:
-								state.evidence.documentPullDiagnostics.get(normalizedPath) ??
-								[],
+							diagnostics: [
+								...(state.evidence.documentPullDiagnostics.get(
+									normalizedPath,
+								) ?? []),
+							] as LSPDiagnostic[],
 							contentHash:
 								state.evidence.diagnosticBindings.get(normalizedPath)
 									?.contentHash,
@@ -5244,7 +5247,7 @@ export async function clientRequestWorkspaceDiagnostics(
 				}
 				out.push({
 					filePath,
-					diagnostics: prior.diagnostics,
+					diagnostics: [...prior.diagnostics] as LSPDiagnostic[],
 					contentHash: prior.contentHash,
 				});
 				continue;
@@ -5671,9 +5674,9 @@ export async function clientWaitForDiagnostics(
 	// #6114: a pull can land between the caller's send and this wait. Without
 	// a caller baseline only a pull accepted during the wait is new.
 	const pullBaseline = minVersion ?? state.evidence.diagnosticsVersion;
-	const fresh = (answer: LSPDiagnostic[]) =>
+	const fresh = (answer: readonly ReadonlyDiagnostic[]) =>
 		(state.evidence.pullAnswerVersions?.get(answer) ?? 0) > pullBaseline;
-	const freshPullAnswer = (): LSPDiagnostic[] | undefined => {
+	const freshPullAnswer = (): readonly ReadonlyDiagnostic[] | undefined => {
 		const union = state.evidence.documentPullDiagnostics.get(normalizedPath);
 		if (!union) return undefined;
 		if (union.length === 0)
@@ -8665,6 +8668,7 @@ export async function createLSPClient(options: {
 	// the two capability fields right after the `initialize` handshake
 	// returns. Reorder that and the fields are genuinely `undefined` at their
 	// declared non-optional types.
+	const evidence = createDiagnosticEvidence();
 	const state: LSPClientState = {
 		isConnected: true,
 		isDestroyed: false,
@@ -8680,7 +8684,9 @@ export async function createLSPClient(options: {
 		connectionDisposed: false,
 		lastError: undefined,
 		connection,
-		evidence: createDiagnosticEvidence(),
+		get evidence() {
+			return evidence;
+		},
 		pullFailureHistory: [],
 		pendingPushWaits: new Set(),
 		diagnosticPublicationCounts: new Map(),

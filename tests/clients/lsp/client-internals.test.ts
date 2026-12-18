@@ -8,6 +8,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { _evidenceStateForTests } from "../../../clients/lsp/diagnostic-evidence.js";
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { describe, expect, it, vi } from "vitest";
@@ -1188,7 +1189,7 @@ describe("handleNotifyOpen", () => {
 
 	it("clears diagnostics on open", async () => {
 		const state = createMockState();
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old",
@@ -1452,7 +1453,7 @@ describe("handleNotifyChange", () => {
 		const state = createMockState();
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 0);
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old push",
@@ -1462,7 +1463,7 @@ describe("handleNotifyChange", () => {
 				},
 			},
 		]);
-		state.evidence.documentPullDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).documentPullDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "old pull",
@@ -1608,8 +1609,8 @@ describe("clientWaitForDiagnostics", () => {
 		vi.useFakeTimers();
 		try {
 			const state = createMockState();
-			state.evidence.diagnosticsVersion = 1;
-			state.evidence.pushDiagnostics.set(TEST_KEY, [
+			_evidenceStateForTests(state).diagnosticsVersion = 1;
+			_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 				{
 					severity: 1,
 					message: "error",
@@ -1638,8 +1639,8 @@ describe("clientWaitForDiagnostics", () => {
 
 	it("does not accept cached diagnostics at or below minVersion", async () => {
 		const state = createMockState();
-		state.evidence.diagnosticsVersion = 1;
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).diagnosticsVersion = 1;
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "stale error",
@@ -1659,7 +1660,7 @@ describe("clientWaitForDiagnostics", () => {
 
 	it("resolves when diagnostics advance past minVersion", async () => {
 		const state = createMockState();
-		state.evidence.diagnosticsVersion = 1;
+		_evidenceStateForTests(state).diagnosticsVersion = 1;
 
 		const waitPromise = clientWaitForDiagnostics(state, TEST_FILE, 5000, {
 			minVersion: 1,
@@ -1671,7 +1672,7 @@ describe("clientWaitForDiagnostics", () => {
 			// and a test that hand-rolls the bump would stop modelling a real publish.
 			// #4785 F4: a real publish stores before it emits, and the wait settles
 			// only while an answer is stored.
-			state.evidence.pushDiagnostics.set(TEST_KEY, []);
+			_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, []);
 			bumpDiagnosticsVersion(state, TEST_KEY);
 			state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 		}, 50);
@@ -1692,7 +1693,7 @@ describe("clientWaitForDiagnostics", () => {
 		const siblingKey = normalizeMapKey("/project/other.ts");
 		// This path's cache holds diagnostics from an EARLIER touch, preserved
 		// across the resync.
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "previous finding",
@@ -1725,7 +1726,7 @@ describe("clientWaitForDiagnostics", () => {
 	it("still resolves immediately when THIS file's own publication is fresh", async () => {
 		const state = createMockState();
 		const baseline = state.evidence.diagnosticsVersion;
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "own fresh finding",
@@ -1752,7 +1753,7 @@ describe("clientWaitForDiagnostics", () => {
 		// Simulate diagnostics arriving after a short delay (stored, then
 		// emitted, as the publish handler does: #4785 F4).
 		setTimeout(() => {
-			state.evidence.pushDiagnostics.set(TEST_KEY, []);
+			_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, []);
 			state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 		}, 50);
 
@@ -1788,7 +1789,7 @@ describe("clientWaitForDiagnostics", () => {
 			// Emit for the right file after a bit longer (stored first, as the
 			// publish handler does: #4785 F4).
 			setTimeout(() => {
-				state.evidence.pushDiagnostics.set(TEST_KEY, []);
+				_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, []);
 				state.diagnosticEmitter.emit("diagnostics", TEST_FILE);
 			}, 100);
 
@@ -2573,8 +2574,8 @@ describe("logTypeScriptPullSettle — pull-settle record shape (#1639)", () => {
 		// basis unchanged. Pre-populate that basis directly (rather than via a
 		// real prior pull) so this settle is the first thing to ever touch
 		// `diagnosticsVersionsByPath` for this path: nothing is tracked yet.
-		state.evidence.pullResultIds.set(TEST_KEY, "r1");
-		state.evidence.documentPullDiagnostics.set(TEST_KEY, []);
+		_evidenceStateForTests(state).pullResultIds.set(TEST_KEY, "r1");
+		_evidenceStateForTests(state).documentPullDiagnostics.set(TEST_KEY, []);
 		state.connection.sendRequest = vi
 			.fn()
 			.mockResolvedValue({ kind: "unchanged" });
@@ -2892,7 +2893,7 @@ describe("pull fallback honesty + failure telemetry (#1292)", () => {
 				diagnosticProviderKind: "boolean",
 			},
 		});
-		state.evidence.pushDiagnostics.set(TEST_KEY, [
+		_evidenceStateForTests(state).pushDiagnostics.set(TEST_KEY, [
 			{
 				severity: 1,
 				message: "push result",
@@ -2970,7 +2971,7 @@ describe("shutdown protocol race fixture (#1292)", () => {
 		const state = createMockState();
 		state.openDocuments.add(TEST_KEY);
 		state.documentVersions.set(TEST_KEY, 1);
-		state.evidence.diagnosticBindings.set(TEST_KEY, {
+		_evidenceStateForTests(state).diagnosticBindings.set(TEST_KEY, {
 			version: 1,
 			contentHash: "existing",
 		});
