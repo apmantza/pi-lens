@@ -2678,10 +2678,10 @@ describe("#4590 env PATH composition", () => {
 		// query. On the reporting host it passed 65/65 alone in 25.4 s at load
 		// average 26, leaving under 5 s of margin on the old 30 s ceiling, and timed
 		// out at 30 s in the parallel governance batch at load average 30 (#6328).
-		// Under eight busy loops pinned to one CPU (#6334 r1) it ran to completion
-		// in 113.6 s; the earlier 120 s ceiling timed out under the same pin. A
-		// 240 s lane-scaled ceiling (720 s on Windows, which runs the census about
-		// seven times slower, #4600 F3) is 2.1x that loaded reading.
-		scaledTestTimeout(240_000),
+		// Locally on master the case measured 14.5 s in a loaded run and timed out
+		// at 30 s under eight busy loops pinned to one CPU. A 120 s lane-scaled
+		// ceiling (360 s on Windows, which runs the census about seven times slower,
+		// #4600 F3) is 4.7x the failing host's loaded reading and 2.4x its margin.
+		scaledTestTimeout(120_000),
 	);
 });

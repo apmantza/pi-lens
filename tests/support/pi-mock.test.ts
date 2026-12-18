@@ -16,7 +16,6 @@ import {
 	SESSION_START_TEST_BUDGET_MS,
 } from "./pi-mock.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
-import { scaledTestTimeout } from "./test-timeout-scale.js";
 
 describe("createPiMock", () => {
 	it("records flags and exposes defaults via getFlag", () => {
@@ -378,36 +377,32 @@ describe("createPiMock sessions and the shared teardown (#5146)", () => {
 		expect(ended).toEqual(["y"]);
 	});
 
-	it(
-		"the real root afterEach rejects a leaked session",
-		{ timeout: scaledTestTimeout(60_000) },
-		async () => {
-			if (process.env.PI_LENS_ROOT_GATE_WITNESS === "1") {
-				const { pi } = host();
-				await pi.emit("session_start", START, ctxOf("root-gate-witness"));
-			} else {
-				const result = spawnSync(
-					process.execPath,
-					[
-						path.resolve("node_modules/vitest/vitest.mjs"),
-						"run",
-						path.resolve(import.meta.filename),
-						"-t",
-						"the real root afterEach rejects a leaked session",
-						"--configLoader",
-						"runner",
-					],
-					{
-						cwd: path.resolve("."),
-						encoding: "utf8",
-						env: { ...process.env, PI_LENS_ROOT_GATE_WITNESS: "1" },
-					},
-				);
-				expect(result.status).not.toBe(0);
-				expect(`${result.stdout}\n${result.stderr}`).toMatch(/still open/);
-			}
-		},
-	);
+	it("the real root afterEach rejects a leaked session", async () => {
+		if (process.env.PI_LENS_ROOT_GATE_WITNESS === "1") {
+			const { pi } = host();
+			await pi.emit("session_start", START, ctxOf("root-gate-witness"));
+		} else {
+			const result = spawnSync(
+				process.execPath,
+				[
+					path.resolve("node_modules/vitest/vitest.mjs"),
+					"run",
+					path.resolve(import.meta.filename),
+					"-t",
+					"the real root afterEach rejects a leaked session",
+					"--configLoader",
+					"runner",
+				],
+				{
+					cwd: path.resolve("."),
+					encoding: "utf8",
+					env: { ...process.env, PI_LENS_ROOT_GATE_WITNESS: "1" },
+				},
+			);
+			expect(result.status).not.toBe(0);
+			expect(`${result.stdout}\n${result.stderr}`).toMatch(/still open/);
+		}
+	});
 });
 
 /**
