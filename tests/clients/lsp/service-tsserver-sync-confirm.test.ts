@@ -70,6 +70,7 @@ vi.mock("../../../clients/quiet-window.js", () => ({
 
 vi.mock("../../../clients/cascade-logger.js", () => ({
 	logCascade: vi.fn(),
+	logCascadeDelivery: vi.fn(),
 }));
 
 // ---------------------------------------------------------------------------

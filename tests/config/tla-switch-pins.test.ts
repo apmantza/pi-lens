@@ -64,6 +64,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseModelHeader } from "../../scripts/check-tla-models.mjs";
 import { assertNonEmptyScan, testDeclarations } from "../support/sweep-kit.js";
+import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { vitestCollects } from "../support/vitest-collection.js";
 
 const REPO_ROOT = path.resolve(import.meta.dirname, "../..");
@@ -483,30 +484,37 @@ function loadRegistry(root: string): Registry {
 }
 
 describe("TLA+ switch pins (#4393, recurrence #4387)", () => {
-	it("pins or classifies every constant of every family, and each pin agrees with its as-built configs", () => {
-		const registry = loadRegistry(REPO_ROOT);
-		// Floors: a parser that read nothing would report a clean registry.
-		const readGuard = readFamily(REPO_ROOT, "read-guard");
-		assertNonEmptyScan("read-guard as-built configs", readGuard.asBuilt.length);
-		expect(readGuard.population).toContain("ZeroReadInjects");
-		expect(readGuard.population).toContain("AuthorIdentity");
-		// The value itself is the audit's to judge; the floor only proves the
-		// resolver reached a module definition.
-		expect(resolveValue(readGuard.asBuilt[0], "ZeroReadInjects")).toMatch(
-			/^(TRUE|FALSE)$/,
-		);
-		assertNonEmptyScan(
-			"read-guard pins",
-			Object.keys(registry.families["read-guard"]?.pins ?? {}).length,
-		);
-		expect(auditSwitchPins(REPO_ROOT, registry)).toEqual([]);
-		const members = (kind: "deferred" | "notCodeChoice") =>
-			Object.values(registry.families).flatMap((entry) =>
-				(entry[kind] ?? []).flatMap((group) => group.constants),
-			).length;
-		expect(members("deferred")).toBe(DEFERRED_COUNT);
-		expect(members("notCodeChoice")).toBe(NOT_CODE_CHOICE_COUNT);
-	});
+	it(
+		"pins or classifies every constant of every family, and each pin agrees with its as-built configs",
+		() => {
+			const registry = loadRegistry(REPO_ROOT);
+			// Floors: a parser that read nothing would report a clean registry.
+			const readGuard = readFamily(REPO_ROOT, "read-guard");
+			assertNonEmptyScan(
+				"read-guard as-built configs",
+				readGuard.asBuilt.length,
+			);
+			expect(readGuard.population).toContain("ZeroReadInjects");
+			expect(readGuard.population).toContain("AuthorIdentity");
+			// The value itself is the audit's to judge; the floor only proves the
+			// resolver reached a module definition.
+			expect(resolveValue(readGuard.asBuilt[0], "ZeroReadInjects")).toMatch(
+				/^(TRUE|FALSE)$/,
+			);
+			assertNonEmptyScan(
+				"read-guard pins",
+				Object.keys(registry.families["read-guard"]?.pins ?? {}).length,
+			);
+			expect(auditSwitchPins(REPO_ROOT, registry)).toEqual([]);
+			const members = (kind: "deferred" | "notCodeChoice") =>
+				Object.values(registry.families).flatMap((entry) =>
+					(entry[kind] ?? []).flatMap((group) => group.constants),
+				).length;
+			expect(members("deferred")).toBe(DEFERRED_COUNT);
+			expect(members("notCodeChoice")).toBe(NOT_CODE_CHOICE_COUNT);
+		},
+		scaledTestTimeout(30_000),
+	);
 
 	describe("on a fixture tree", () => {
 		let root: string | undefined;

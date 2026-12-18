@@ -46,7 +46,7 @@ import {
 	type StagedTurnEnd,
 } from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
-import { logCascade } from "./cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
 import {
 	isUnderDir,
 	normalizeMapKey,
@@ -2633,6 +2633,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							changedFiles: changedSince,
 						},
 					});
+					logCascadeDelivery(run, "superseded", "dropped", {
+						turn: runtime.turnIndex,
+					});
 					return false;
 				}
 			}
@@ -2925,6 +2928,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				// cascade cell and fences itself in writeCascadeCell, never the
 				// coordinator's holdScope; every other callback keeps holdScope.
 				onDelivered: () => {
+					for (const run of sectionRuns) {
+						logCascadeDelivery(run, "delivered", "delivered", {
+							turn: runtime.turnIndex,
+						});
+					}
 					markCascadeUnansweredPrimariesDelivered(shownServerIds);
 					// #4487: peek-then-commit. What the agent was shown is pending
 					// until a fresh observation clears it. #4495 round 3: stamped
@@ -3552,8 +3560,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				bucket.reason === "pre-edit-answer"
 					? `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
 						`but its cached answer predates this edit; a clean cascade result does not cover them.`
-					: `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
-						`but no answer arrived${within}; a clean cascade result does not cover them.`;
+					: bucket.reason === "no-answer"
+						? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
+							`but no answer arrived${within}; a clean cascade result does not cover them.`
+						: `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+							`but ${bucket.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`;
 			blocks.push(`${cause}\n  • ${serverId}: ${capped(paths, 5)}`);
 		}
 		if (blocks.length > 0) {

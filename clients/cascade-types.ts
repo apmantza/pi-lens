@@ -68,7 +68,16 @@ export interface CascadeSectionLayout {
  *   run's own edit predates — nothing has re-asked the server since the exporter
  *   changed, so a clean verdict would cover a dependent nobody re-checked.
  */
-export type CascadeUnconfirmedReason = "no-answer" | "pre-edit-answer";
+export type CascadeUnconfirmedReason =
+	| "no-answer"
+	| "pre-edit-answer"
+	| "diagnostics-wait"
+	| "notify-write"
+	| "mixed"
+	| "server-loading"
+	| "server-load-failed"
+	| "server-progress"
+	| "binding-rejected";
 
 /**
  * #4485: the selected neighbours a run touched but does not cover, grouped by
@@ -190,6 +199,14 @@ export interface CascadeRun {
 	 * observability in the drop log's metadata.
 	 */
 	carriedTurns?: number;
+	/**
+	 * Delivery telemetry latch carrier: one shared object per logical run, set
+	 * by `logCascadeDelivery` so a run emits at most one terminal
+	 * `cascade_delivery` record however many terminal paths (compute skip,
+	 * supersede, reset, delivery) see it. Shallow copies spread the same
+	 * carrier, so a dual-held run restored as two objects still has one latch.
+	 */
+	deliveryLatch?: { recorded: boolean };
 }
 
 /**

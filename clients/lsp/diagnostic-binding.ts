@@ -248,6 +248,14 @@ export interface TouchFileResult {
 	 * a re-send there would empty this very answer with none coming.
 	 */
 	reusedAnswer?: { serverId: string; publishedAt: number; rechecks?: true };
+	/**
+	 * Primary-role servers whose client acquisition for this touch was cold
+	 * (`cold-spawn` or `cold-spawn-joined`): no warm client served the root
+	 * when the touch began, so the wait includes the spawn and handshake.
+	 * Present only on a collecting touch while the tier-aware cascade switch
+	 * is on.
+	 */
+	coldSpawnServerIds?: string[];
 	binding?: DiagnosticBinding;
 }
 

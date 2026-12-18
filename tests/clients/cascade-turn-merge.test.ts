@@ -20,6 +20,22 @@ import { setupTestEnvironment } from "./test-utils.js";
 const logCascadeMock = vi.fn();
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: (...args: unknown[]) => logCascadeMock(...args),
+	logCascadeDelivery: (
+		run: { filePath: string; deliveryLatch?: { recorded: boolean } },
+		reason: string,
+		outcome: "delivered" | "dropped",
+		metadata: Record<string, unknown> = {},
+	) => {
+		const latch = (run.deliveryLatch ??= { recorded: false });
+		if (latch.recorded) return;
+		latch.recorded = true;
+		logCascadeMock({
+			phase: "cascade_delivery",
+			filePath: run.filePath,
+			reason,
+			metadata: { ...metadata, outcome },
+		});
+	},
 	flushCascadeLog: vi.fn().mockResolvedValue(undefined),
 	getCascadeLogPath: vi.fn().mockReturnValue("/tmp/cascade.log"),
 }));
@@ -1525,6 +1541,39 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 		fs.writeFileSync(file, `export const v = ${Date.now()};\n`);
 		cacheManager.addModifiedRange(file, { start: 1, end: 1 }, false, cwd);
 		noteCascadeWrite(file, answered ? ["lsp"] : []);
+	}
+
+	/** A live blocker whose rendered part is `chars` long, arithmetically cutting a later part. */
+	function capFiller(
+		runtime: RuntimeCoordinator,
+		cacheManager: CacheManager,
+		cwd: string,
+		name: string,
+		chars: number,
+	): string {
+		const file = path.join(cwd, name);
+		edit(cacheManager, file, cwd);
+		const prefix = `Unresolved from this turn — ${name}:\n`;
+		const header = "🔴 STOP — filler blocker";
+		const lines: string[] = [];
+		let remaining = chars - prefix.length - header.length;
+		while (remaining > 1) {
+			const n = Math.min(100, remaining - 1);
+			lines.push("x".repeat(n));
+			remaining -= n + 1;
+		}
+		const summary = [
+			header + "x".repeat(Math.max(0, remaining)),
+			...lines,
+		].join("\n");
+		runtime.blockers.recordInlineBlockers(
+			file,
+			summary,
+			runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+		);
+		return file;
 	}
 
 	/** A result the way the in-lane compute builds it: its section text and
@@ -3139,5 +3188,208 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 			tier._resetCascadeTierReconcileRegistrationForTests();
 			env.cleanup();
 		}
+	});
+
+	describe("cascade_delivery: one terminal record per run", () => {
+		function deliveryRows(filePath: string) {
+			return logCascadeMock.mock.calls
+				.map(
+					(call) =>
+						call[0] as {
+							phase?: string;
+							filePath?: string;
+							reason?: string;
+							metadata?: Record<string, unknown>;
+						},
+				)
+				.filter(
+					(entry) =>
+						entry?.phase === "cascade_delivery" && entry.filePath === filePath,
+				);
+		}
+
+		it("does not record a cap-held section delivered until the run reaches the message", async () => {
+			const env = setupTestEnvironment("cascade-delivery-hold-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const primary = path.join(env.tmpDir, "hold-primary.ts");
+				const neighbor = path.join(env.tmpDir, "hold-neighbor.ts");
+				const noise = path.join(env.tmpDir, "hold-noise.ts");
+				fs.writeFileSync(neighbor, "export const n = 1;\n");
+				runtime.beginTurn();
+				const fillerFile = capFiller(
+					runtime,
+					cacheManager,
+					env.tmpDir,
+					"hold-filler.ts",
+					1000,
+				);
+				edit(cacheManager, primary, env.tmpDir);
+				runtime.appendCascadeRun({
+					filePath: primary,
+					result: cascade(primary, neighbor, `${"z".repeat(220)}ENDHOLD`),
+					neighborCount: 1,
+					diagnosticCount: 1,
+				});
+				logCascadeMock.mockClear();
+
+				const first = await turnEndOf(runtime, cacheManager, env.tmpDir);
+				expect(first).not.toContain("ENDHOLD");
+				expect(deliveryRows(primary)).toEqual([]);
+
+				runtime.blockers.clearInlineBlockers(
+					fillerFile,
+					runtime.nextWriteIndex(),
+				);
+				runtime.beginTurn();
+				edit(cacheManager, noise, env.tmpDir);
+				const second = await turnEndOf(runtime, cacheManager, env.tmpDir);
+				expect(second).toContain("ENDHOLD");
+
+				const rows = deliveryRows(primary);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					reason: "delivered",
+					metadata: { outcome: "delivered" },
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("records a skipped-blocked run once even when a later write supersedes it", async () => {
+			const env = setupTestEnvironment("cascade-delivery-blocked-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const primary = path.join(env.tmpDir, "blocked-primary.ts");
+				runtime.beginTurn();
+				const originProjectSeq = runtime.bumpFileSeq(primary).projectSeq;
+				edit(cacheManager, primary, env.tmpDir);
+				logCascadeMock.mockClear();
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					hasBlockers: true,
+					turnSeq: runtime.turnIndex,
+					writeSeq: 1,
+				});
+				runtime.appendCascadeRun({
+					...run,
+					origin: {
+						turnSeq: runtime.turnIndex,
+						projectSeq: originProjectSeq,
+					},
+				});
+				runtime.bumpFileSeq(primary);
+
+				await turnEndOf(runtime, cacheManager, env.tmpDir);
+
+				const rows = deliveryRows(primary);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					reason: "skipped-blocked",
+					metadata: { outcome: "dropped" },
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("records one delivered record for a section that fits the message", async () => {
+			const env = setupTestEnvironment("cascade-delivery-plain-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const primary = path.join(env.tmpDir, "plain-primary.ts");
+				const neighbor = path.join(env.tmpDir, "plain-neighbor.ts");
+				fs.writeFileSync(neighbor, "export const n = 1;\n");
+				runtime.beginTurn();
+				edit(cacheManager, primary, env.tmpDir);
+				runtime.appendCascadeRun({
+					filePath: primary,
+					result: cascade(primary, neighbor, "ENDPLAIN"),
+					neighborCount: 1,
+					diagnosticCount: 1,
+				});
+				logCascadeMock.mockClear();
+
+				const content = await turnEndOf(runtime, cacheManager, env.tmpDir);
+				expect(content).toContain("ENDPLAIN");
+
+				const rows = deliveryRows(primary);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					reason: "delivered",
+					metadata: { outcome: "delivered" },
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
+		it("emits one superseded record when a run is held both as a section and as an unconfirmed advisory", async () => {
+			const env = setupTestEnvironment("cascade-delivery-dual-hold-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const primary = path.join(env.tmpDir, "dual-primary.ts");
+				const neighbor = path.join(env.tmpDir, "dual-neighbor.ts");
+				const noise = path.join(env.tmpDir, "dual-noise.ts");
+				fs.writeFileSync(neighbor, "export const n = 1;\n");
+				runtime.beginTurn();
+				const fillerFile = capFiller(
+					runtime,
+					cacheManager,
+					env.tmpDir,
+					"dual-filler.ts",
+					1000,
+				);
+				const originProjectSeq = runtime.bumpFileSeq(primary).projectSeq;
+				edit(cacheManager, primary, env.tmpDir);
+				runtime.appendCascadeRun({
+					filePath: primary,
+					origin: { turnSeq: runtime.turnIndex, projectSeq: originProjectSeq },
+					result: cascade(primary, neighbor, "DUAL-HELD-SECTION"),
+					neighborCount: 1,
+					diagnosticCount: 1,
+					observedNeighborPaths: [neighbor],
+					unconfirmed: {
+						count: 1,
+						servers: [
+							{
+								serverId: "python",
+								reason: "diagnostics-wait",
+								waitMs: 2000,
+								paths: [neighbor],
+							},
+						],
+					},
+				});
+				logCascadeMock.mockClear();
+
+				const first = await turnEndOf(runtime, cacheManager, env.tmpDir);
+				expect(first).not.toContain("DUAL-HELD-SECTION");
+				expect(deliveryRows(primary)).toEqual([]);
+
+				runtime.blockers.clearInlineBlockers(
+					fillerFile,
+					runtime.nextWriteIndex(),
+				);
+				runtime.bumpFileSeq(primary);
+				runtime.beginTurn();
+				edit(cacheManager, noise, env.tmpDir);
+				await turnEndOf(runtime, cacheManager, env.tmpDir);
+
+				const rows = deliveryRows(primary);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					reason: "superseded",
+					metadata: { outcome: "dropped" },
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
 	});
 });

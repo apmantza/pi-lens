@@ -4,7 +4,7 @@ import type { ActionableWarningRecord } from "./actionable-warnings.js";
 import type { FunctionCallGraph } from "./call-graph.js";
 import type { WordIndex } from "./word-index.js";
 import type { CascadeRun } from "./cascade-types.js";
-import { logCascade } from "./cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
 import {
 	appendProjectChangeAllocated,
 	appendProjectChangesAllocated,
@@ -701,6 +701,11 @@ export class RuntimeCoordinator {
 		this._cachedExports.clear();
 		this.wordIndex = null;
 		this._startupScansInFlight.clear();
+		for (const run of cascadeCellFor(previous, false)?.cascadeRuns ?? []) {
+			logCascadeDelivery(run, "session-reset", "dropped", {
+				turn: this._turnIndex,
+			});
+		}
 		this._cutAdvisoryItems.clear();
 		this.clearCascadeState(previous);
 		this._turnEndCascadeSettleStarts.clear();
@@ -939,6 +944,9 @@ export class RuntimeCoordinator {
 						neighborCount: run.neighborCount,
 						diagnosticCount: run.diagnosticCount,
 						metadata: { carriedTurns, turnIndex: this._turnIndex },
+					});
+					logCascadeDelivery(run, "carry-over-expired", "dropped", {
+						turn: this._turnIndex,
 					});
 					return [];
 				}
@@ -1565,6 +1573,9 @@ export class RuntimeCoordinator {
 		const target = this.captureCascade(owner, "cascade run");
 		if (!target) return;
 		writeCascadeCell(target, "cascade run", () => {
+			// Attach the shared delivery carrier before any hold copies the run, so
+			// copies restored from one logical run still emit one terminal record.
+			run.deliveryLatch ??= { recorded: false };
 			target.cell.cascadeRuns.push(run);
 		});
 	}
@@ -1609,6 +1620,7 @@ export class RuntimeCoordinator {
 			void p
 				.then((run) =>
 					writeCascadeCell(target, "cascade overflow", () => {
+						run.deliveryLatch ??= { recorded: false };
 						target.cell.cascadeRuns.push(run);
 					}),
 				)
@@ -1718,6 +1730,7 @@ export class RuntimeCoordinator {
 				const { run } = entry;
 				if (entry.done && run) {
 					writeCascadeCell(target, "settle run", () => {
+						run.deliveryLatch ??= { recorded: false };
 						target.cell.cascadeRuns.push(run);
 					});
 					settled += 1;
