@@ -60,13 +60,14 @@ vi.mock("../../clients/review-graph/service.js", () => ({
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: mocks.logCascade,
 	logCascadeDelivery: (
-		run: { filePath: string; deliveryRecorded?: boolean },
+		run: { filePath: string; deliveryLatch?: { recorded: boolean } },
 		reason: string,
 		outcome: "delivered" | "dropped",
 		metadata: Record<string, unknown> = {},
 	) => {
-		if (run.deliveryRecorded) return;
-		run.deliveryRecorded = true;
+		const latch = (run.deliveryLatch ??= { recorded: false });
+		if (latch.recorded) return;
+		latch.recorded = true;
 		mocks.logCascade({
 			phase: "cascade_delivery",
 			filePath: run.filePath,

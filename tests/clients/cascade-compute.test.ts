@@ -51,13 +51,14 @@ vi.mock("../../clients/review-graph/service.js", () => ({
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: mocks.logCascade,
 	logCascadeDelivery: (
-		run: { filePath: string; deliveryRecorded?: boolean },
+		run: { filePath: string; deliveryLatch?: { recorded: boolean } },
 		reason: string,
 		outcome: "delivered" | "dropped",
 		metadata: Record<string, unknown> = {},
 	) => {
-		if (run.deliveryRecorded) return;
-		run.deliveryRecorded = true;
+		const latch = (run.deliveryLatch ??= { recorded: false });
+		if (latch.recorded) return;
+		latch.recorded = true;
 		mocks.logCascade({
 			phase: "cascade_delivery",
 			filePath: run.filePath,
@@ -5216,6 +5217,80 @@ describe("computeCascadeForFile", () => {
 				expect(run.unconfirmed?.servers ?? []).not.toContainEqual(
 					expect.objectContaining({ reason: "server-loading" }),
 				);
+				// Switch-off is the pre-tier path verbatim: master emits no
+				// unconfirmed advisory and no tier-only metadata.
+				expect(run.unconfirmed).toBeUndefined();
+				const resultEntry = mocks.logCascade.mock.calls
+					.map(
+						([entry]) =>
+							entry as {
+								phase?: string;
+								metadata?: Record<string, unknown>;
+							},
+					)
+					.find((entry) => entry.phase === "cascade_result");
+				expect(resultEntry?.metadata).toMatchObject({ unconfirmed: 0 });
+				expect(resultEntry?.metadata).not.toHaveProperty("coldLoadingTouches");
+			} finally {
+				env.cleanup();
+				if (original === undefined) {
+					delete process.env.PI_LENS_TIER_AWARE_CASCADE;
+				} else {
+					process.env.PI_LENS_TIER_AWARE_CASCADE = original;
+				}
+				const { _resetTierAwareCascadeEnabledForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				_resetTierAwareCascadeEnabledForTests();
+			}
+		});
+
+		it("PI_LENS_TIER_AWARE_CASCADE=0 leaves an unattributed diagnostics-wait unconfirmed null", async () => {
+			const original = process.env.PI_LENS_TIER_AWARE_CASCADE;
+			process.env.PI_LENS_TIER_AWARE_CASCADE = "0";
+			const env = setupTestEnvironment("cascade-killswitch-unattributed-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.py");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+					})),
+					getWarmClientForFile: vi.fn(),
+				});
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const { _resetTierAwareCascadeEnabledForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				_resetTierAwareCascadeEnabledForTests();
+
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(run.unconfirmed).toBeUndefined();
+				const resultEntry = mocks.logCascade.mock.calls
+					.map(
+						([entry]) =>
+							entry as {
+								phase?: string;
+								metadata?: Record<string, unknown>;
+							},
+					)
+					.find((entry) => entry.phase === "cascade_result");
+				expect(resultEntry?.metadata).toMatchObject({ unconfirmed: 0 });
 			} finally {
 				env.cleanup();
 				if (original === undefined) {

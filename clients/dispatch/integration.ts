@@ -2877,9 +2877,8 @@ export async function computeCascadeForFile(
 						);
 					}
 					if (
-						inconclusive ||
-						bindingRejected ||
-						unconfirmedServerIds.length > 0
+						isTierAwareCascadeEnabled() &&
+						(inconclusive || bindingRejected || unconfirmedServerIds.length > 0)
 					) {
 						const reason = inconclusive
 							? (rawDiags.inconclusiveReason ?? "diagnostics-wait")
@@ -3147,12 +3146,13 @@ export async function computeCascadeForFile(
 				// selections partition the selected neighbours; touchFailures and
 				// commandPullTouches are subtypes of coldTouches, deferredTouches
 				// (unanswered, recorded outstanding) a subtype of silentWaitTouches,
-				// and coldLoadingTouches a subtype of coldTouches.
+				// and coldLoadingTouches a subtype of coldTouches (tier-aware path
+				// only, so the kill switch keeps master's metadata verbatim).
 				silentWaitTouches,
 				deferredTouches,
 				coldTouches,
 				commandPullTouches,
-				coldLoadingTouches,
+				...(isTierAwareCascadeEnabled() && { coldLoadingTouches }),
 				// #4485: neighbours left unanswered within their bound; >0 means the
 				// run is not a clean verdict for them.
 				unconfirmed: unconfirmedCount,

@@ -1441,6 +1441,9 @@ export class RuntimeCoordinator {
 	}
 
 	appendCascadeRun(run: CascadeRun): void {
+		// Attach the shared delivery carrier before any hold copies the run, so
+		// copies restored from one logical run still emit one terminal record.
+		run.deliveryLatch ??= { recorded: false };
 		this._cascadeRuns.push(run);
 	}
 

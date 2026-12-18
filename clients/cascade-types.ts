@@ -200,11 +200,13 @@ export interface CascadeRun {
 	 */
 	carriedTurns?: number;
 	/**
-	 * Delivery telemetry latch: set by `logCascadeDelivery` so a run emits at
-	 * most one terminal `cascade_delivery` record however many terminal paths
-	 * (compute skip, supersede, reset, delivery) see the same run.
+	 * Delivery telemetry latch carrier: one shared object per logical run, set
+	 * by `logCascadeDelivery` so a run emits at most one terminal
+	 * `cascade_delivery` record however many terminal paths (compute skip,
+	 * supersede, reset, delivery) see it. Shallow copies spread the same
+	 * carrier, so a dual-held run restored as two objects still has one latch.
 	 */
-	deliveryRecorded?: boolean;
+	deliveryLatch?: { recorded: boolean };
 }
 
 /**

@@ -1,5 +1,5 @@
 {
-	"_comment": "First measured time-to-conclusive per priority server (#1712; the #1549 budget input). Raw artifact `lsp-cascade-times` of the tool-smoke workflow_dispatch run named in runner.runId (head 49b88c8cd, ubuntu runner, run 2026-10-30), unedited apart from this comment. Milliseconds. warmMs: cold start to the exporter and both importers answering a touch. timeToConclusiveMs: from the exporter's edit to both importers observed with the expected finding. The typescript7 row also carries the rename phase (#1677): renameMs is LSPService.renameFile, importersRewritten counts importers whose specifier the server rewrote, and its timeToConclusiveMs runs from the start of the renameFile call to every importer concluded, so it includes renameMs. The java row is a sample taken while java was in CASCADE_GRAPH_KINDS (head 49b88c8cd), before the set held it out; java is in the set again with #5040, and the next refreshed table replaces this row. Refresh it from a later nightly's artifact; tests/config/lsp-cascade-measurements.test.ts keeps it consistent with the fixtures and deadlines. The python row was measured locally on the maintainer host (linux x64, node v22.22.1) with `node scripts/smoke-tools.mjs --lsp-cascade python` on 2026-12-18 because the unmeasured row could not ship; its warmMs and timeToConclusiveMs are that run's values.",
+	"_comment": "First measured time-to-conclusive per priority server (#1712; the #1549 budget input). Rows typescript7, rust, go and java are the raw artifact `lsp-cascade-times` of the tool-smoke workflow_dispatch run named in runner.runId (head 49b88c8cd, ubuntu runner, run 2026-10-30), unedited apart from this comment; the top-level `runner` block (including its `ci: true` flag) describes that CI run only. Milliseconds. warmMs: cold start to the exporter and both importers answering a touch. timeToConclusiveMs: from the exporter's edit to both importers observed with the expected finding. The typescript7 row also carries the rename phase (#1677): renameMs is LSPService.renameFile, importersRewritten counts importers whose specifier the server rewrote, and its timeToConclusiveMs runs from the start of the renameFile call to every importer concluded, so it includes renameMs. The java row is a sample taken while java was in CASCADE_GRAPH_KINDS (head 49b88c8cd), before the set held it out; java is in the set again with #5040, and the next refreshed table replaces this row. Refresh it from a later nightly's artifact; tests/config/lsp-cascade-measurements.test.ts keeps it consistent with the fixtures and deadlines. The python row is NOT part of that CI artifact: it is a local measurement taken on the maintainer host (linux x64, node v22.22.1) with `node scripts/smoke-tools.mjs --lsp-cascade python` on 2026-12-18 because the unmeasured row could not ship, and its own `runner` block records that local provenance (`ci: false`); its warmMs and timeToConclusiveMs are that run's values, and the next refreshed nightly artifact replaces this row.",
 	"schema": 1,
 	"command": "node scripts/smoke-tools.mjs --lsp-cascade --install --times-out=<file>",
 	"date": "2026-10-30",
@@ -64,6 +64,14 @@
 		{
 			"lang": "python",
 			"server": "pyright",
+			"runner": {
+				"ci": false,
+				"os": "linux",
+				"arch": "x64",
+				"node": "v22.22.1",
+				"date": "2026-12-18",
+				"command": "node scripts/smoke-tools.mjs --lsp-cascade python"
+			},
 			"state": "pass",
 			"warmMs": 1786,
 			"firstCascadeMs": 768,

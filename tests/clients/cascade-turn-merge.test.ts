@@ -21,13 +21,14 @@ const logCascadeMock = vi.fn();
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: (...args: unknown[]) => logCascadeMock(...args),
 	logCascadeDelivery: (
-		run: { filePath: string; deliveryRecorded?: boolean },
+		run: { filePath: string; deliveryLatch?: { recorded: boolean } },
 		reason: string,
 		outcome: "delivered" | "dropped",
 		metadata: Record<string, unknown> = {},
 	) => {
-		if (run.deliveryRecorded) return;
-		run.deliveryRecorded = true;
+		const latch = (run.deliveryLatch ??= { recorded: false });
+		if (latch.recorded) return;
+		latch.recorded = true;
 		logCascadeMock({
 			phase: "cascade_delivery",
 			filePath: run.filePath,
@@ -3322,6 +3323,69 @@ describe("cascade delivery at turn_end (#4485, #4487)", () => {
 				expect(rows[0]).toMatchObject({
 					reason: "delivered",
 					metadata: { outcome: "delivered" },
+				});
+			} finally {
+				env.cleanup();
+			}
+		});
+		it("emits one superseded record when a run is held both as a section and as an unconfirmed advisory", async () => {
+			const env = setupTestEnvironment("cascade-delivery-dual-hold-");
+			try {
+				const runtime = new RuntimeCoordinator();
+				const cacheManager = new CacheManager(false);
+				const primary = path.join(env.tmpDir, "dual-primary.ts");
+				const neighbor = path.join(env.tmpDir, "dual-neighbor.ts");
+				const noise = path.join(env.tmpDir, "dual-noise.ts");
+				fs.writeFileSync(neighbor, "export const n = 1;\n");
+				runtime.beginTurn();
+				const fillerFile = capFiller(
+					runtime,
+					cacheManager,
+					env.tmpDir,
+					"dual-filler.ts",
+					1000,
+				);
+				const originProjectSeq = runtime.bumpFileSeq(primary).projectSeq;
+				edit(cacheManager, primary, env.tmpDir);
+				runtime.appendCascadeRun({
+					filePath: primary,
+					origin: { turnSeq: runtime.turnIndex, projectSeq: originProjectSeq },
+					result: cascade(primary, neighbor, "DUAL-HELD-SECTION"),
+					neighborCount: 1,
+					diagnosticCount: 1,
+					observedNeighborPaths: [neighbor],
+					unconfirmed: {
+						count: 1,
+						servers: [
+							{
+								serverId: "python",
+								reason: "diagnostics-wait",
+								waitMs: 2000,
+								paths: [neighbor],
+							},
+						],
+					},
+				});
+				logCascadeMock.mockClear();
+
+				const first = await turnEndOf(runtime, cacheManager, env.tmpDir);
+				expect(first).not.toContain("DUAL-HELD-SECTION");
+				expect(deliveryRows(primary)).toEqual([]);
+
+				runtime.blockers.clearInlineBlockers(
+					fillerFile,
+					runtime.nextWriteIndex(),
+				);
+				runtime.bumpFileSeq(primary);
+				runtime.beginTurn();
+				edit(cacheManager, noise, env.tmpDir);
+				await turnEndOf(runtime, cacheManager, env.tmpDir);
+
+				const rows = deliveryRows(primary);
+				expect(rows).toHaveLength(1);
+				expect(rows[0]).toMatchObject({
+					reason: "superseded",
+					metadata: { outcome: "dropped" },
 				});
 			} finally {
 				env.cleanup();

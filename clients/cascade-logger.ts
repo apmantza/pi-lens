@@ -100,8 +100,9 @@ export function logCascade(entry: CascadeLogEntry): void {
 }
 
 /**
- * One terminal delivery record per cascade run: the run's own latch makes a
- * second terminal path a no-op instead of a duplicate `cascade_delivery` row.
+ * One terminal delivery record per cascade run: the shared latch carrier
+ * makes a second terminal path — including one on a shallow copy of the run —
+ * a no-op instead of a duplicate `cascade_delivery` row.
  */
 export function logCascadeDelivery(
 	run: CascadeRun,
@@ -109,8 +110,9 @@ export function logCascadeDelivery(
 	outcome: "delivered" | "dropped",
 	metadata: NonNullable<CascadeLogEntry["metadata"]> = {},
 ): void {
-	if (run.deliveryRecorded) return;
-	run.deliveryRecorded = true;
+	const latch = (run.deliveryLatch ??= { recorded: false });
+	if (latch.recorded) return;
+	latch.recorded = true;
 	logCascade({
 		phase: "cascade_delivery",
 		filePath: run.filePath,
