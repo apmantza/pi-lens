@@ -389,7 +389,7 @@ async function visit(fx) {
 			: {}),
 		...(entry.editProbe ? { editProbe: entry.editProbe } : {}),
 		...(entry.wire ? { wire: entry.wire } : {}),
-		...(entry.wireCounts ? { wireCounts: entry.wireCounts } : {}),
+		wireCounts: entry.wireCounts,
 		...(entry.wireOmitted ? { wireOmitted: entry.wireOmitted } : {}),
 	};
 	console.error(
@@ -909,8 +909,7 @@ async function probeFixture(fx, entry, bound) {
 		const init = entry.rows.INITIALIZE_RAW;
 		entry.serverInfo = init?.raw?.serverInfo ?? undefined;
 		entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
-		const wireSummary = wireSummaryFor(client.connection);
-		if (wireSummary) entry.wireCounts = wireSummary.methods;
+		entry.wireCounts = wireSummaryFor(client.connection)?.methods ?? {};
 		entry.wire = `${entry.serverId}.jsonl`;
 		const kept = artifactRows(rows, relUri, [
 			watchedUri,

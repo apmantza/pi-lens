@@ -37,6 +37,7 @@ import {
 	loadWorkspaceDiagnosticsCache,
 } from "../../../clients/lsp/workspace-diagnostics-cache.js";
 import { negotiateSyncKind } from "../../../clients/lsp/sync-kind.js";
+import { getRecentLoggedPhases } from "../../../clients/latency-logger.js";
 import type { PositionEncoding } from "../../../clients/lsp/position-encoding.js";
 // #1669 review F8/rebase: #1682 landed the shared factory this file's local
 // copy was anticipating — use it instead of hand-maintaining a parallel one
@@ -2080,6 +2081,14 @@ describe("negotiateSyncKind through the real createLSPClient init path (#1669 re
 						0) >= 1,
 				{ timeoutMs: 5000 },
 			);
+			await client.shutdown();
+			const summaryRecords = getRecentLoggedPhases(5).filter(
+				(record) =>
+					record.phase === "lsp_wire_summary" &&
+					(record.metadata as { serverId?: string } | undefined)?.serverId ===
+						"fake-incremental",
+			);
+			expect(summaryRecords).toHaveLength(1);
 		} finally {
 			await client.shutdown().catch(() => {});
 			await killProcessTree(proc.process, proc.pid).catch(() => {});

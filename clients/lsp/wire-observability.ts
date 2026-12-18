@@ -179,10 +179,10 @@ export class WireObserver {
 	private readonly unboundOutbound: PendingOutbound[] = [];
 	private readonly inboundRequests = new Map<string, PendingInboundRequest>();
 	private readonly notifications = new Map<string, "client" | "builtin">();
-	private readonly emit: (entry: LatencyEntry) => void;
+	private readonly emit?: (entry: LatencyEntry) => void;
 
 	constructor(private readonly options: WireObserverOptions) {
-		this.emit = options.emit ?? ((entry) => logLatency(entry));
+		this.emit = options.emit;
 		for (const builtin of ["$/cancelRequest", "$/progress", "$/setTrace"]) {
 			this.notifications.set(builtin, "builtin");
 		}
@@ -374,7 +374,7 @@ export class WireObserver {
 		this.inboundRequests.clear();
 		this.outboundById.clear();
 		this.unboundOutbound.length = 0;
-		this.emit({
+		const entry: LatencyEntry = {
 			type: "phase",
 			phase: "lsp_wire_summary",
 			filePath: this.options.root,
@@ -385,7 +385,21 @@ export class WireObserver {
 				total: this.total,
 				methods: this.summaryMethods(),
 			},
-		});
+		};
+		if (this.emit) this.emit(entry);
+		else
+			logLatency({
+				type: "phase",
+				phase: "lsp_wire_summary",
+				filePath: this.options.root,
+				durationMs: 0,
+				metadata: {
+					serverId: this.options.serverId,
+					root: this.options.root,
+					total: this.total,
+					methods: this.summaryMethods(),
+				},
+			});
 	}
 
 	summary(): WireSummary {
@@ -535,18 +549,33 @@ export class WireObserver {
 			this.counts.set(method, map);
 			if (!this.seenMethods.has(method)) {
 				this.seenMethods.add(method);
-				this.emit({
-					type: "phase",
-					phase: "lsp_wire_method_first_seen",
-					filePath: this.options.root,
-					durationMs: 0,
-					metadata: {
-						serverId: this.options.serverId,
-						method,
-						direction,
-						kind,
-					},
-				});
+				if (this.emit) {
+					this.emit({
+						type: "phase",
+						phase: "lsp_wire_method_first_seen",
+						filePath: this.options.root,
+						durationMs: 0,
+						metadata: {
+							serverId: this.options.serverId,
+							method,
+							direction,
+							kind,
+						},
+					});
+				} else {
+					logLatency({
+						type: "phase",
+						phase: "lsp_wire_method_first_seen",
+						filePath: this.options.root,
+						durationMs: 0,
+						metadata: {
+							serverId: this.options.serverId,
+							method,
+							direction,
+							kind,
+						},
+					});
+				}
 			}
 		}
 		const key = `${direction}.${kind}.${outcome}`;
