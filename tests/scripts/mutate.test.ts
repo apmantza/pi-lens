@@ -3,6 +3,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
@@ -1188,5 +1189,31 @@ it("--restore --file restores the compiled twin along with the source", async ()
 		await closed;
 		forceRestore(source, sourceOriginal);
 		forceRestore(twin, twinOriginal);
+	}
+}, 60_000);
+
+// #6324 F2: the rejection handler turns a thrown main() into the CLI's own
+// `mutate.mjs: <message>` line and exit 1 instead of an unhandled rejection.
+it("reports a rejected main() through the catch handler with exit 1", async () => {
+	const blocker = join(root, "PR_BODY.md");
+	expect(existsSync(blocker)).toBe(false);
+	mkdirSync(blocker);
+	try {
+		const result = await run([
+			cli,
+			"--file",
+			target,
+			"--find",
+			find,
+			"--replace",
+			replace,
+			"--tests",
+			target,
+			"--table",
+		]);
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("mutate.mjs: ");
+	} finally {
+		rmSync(blocker, { recursive: true, force: true });
 	}
 }, 60_000);
