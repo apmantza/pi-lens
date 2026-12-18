@@ -238,96 +238,75 @@ describe("#3750 an empty result under a server-root fallback", () => {
 		WAIT_TEST_TIMEOUT_MS,
 	);
 
-	it(
-		"reaches the pilens_diagnostics / lens_diagnostics source=lsp route unchanged",
-		async () => {
-			// The reported entry point folds into the same probe (tools/lens-diagnostics.ts).
-			answerWith("empty");
-			const dir = workspace();
-			const file = source(dir, "viaLens.rs");
-			const config = await import("../../clients/lsp/config.js");
-			await config.initLSPConfig(dir);
-			const { createLensDiagnosticsTool } =
-				await import("../../tools/lens-diagnostics.js");
-			const lens = createLensDiagnosticsTool({} as never, () => dir);
+	it("reaches the pilens_diagnostics / lens_diagnostics source=lsp route unchanged", async () => {
+		// The reported entry point folds into the same probe (tools/lens-diagnostics.ts).
+		answerWith("empty");
+		const dir = workspace();
+		const file = source(dir, "viaLens.rs");
+		const config = await import("../../clients/lsp/config.js");
+		await config.initLSPConfig(dir);
+		const { createLensDiagnosticsTool } =
+			await import("../../tools/lens-diagnostics.js");
+		const lens = createLensDiagnosticsTool({} as never, () => dir);
 
-			const result = (await lens.execute(
-				"probe-3750-lens",
-				{
-					source: "lsp",
-					scope: "paths",
-					paths: [file],
-					serverScope: "primary",
-				},
-				undefined,
-				null,
-				{ cwd: dir },
-			)) as { content: Array<{ text?: string }> };
+		const result = (await lens.execute(
+			"probe-3750-lens",
+			{ source: "lsp", scope: "paths", paths: [file], serverScope: "primary" },
+			undefined,
+			null,
+			{ cwd: dir },
+		)) as { content: Array<{ text?: string }> };
 
-			const text = String(result.content[0]?.text);
-			expect(text).toContain("rust-analyzer: no project root found");
-			expect(text).toContain("0 files confirmed clean, 1 unconfirmed");
-			expect(text).not.toContain("No diagnostics found");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		const text = String(result.content[0]?.text);
+		expect(text).toContain("rust-analyzer: no project root found");
+		expect(text).toContain("0 files confirmed clean, 1 unconfirmed");
+		expect(text).not.toContain("No diagnostics found");
+	});
 
-	it(
-		"keeps confirmed clean for a rust file inside a Cargo project",
-		async () => {
-			answerWith("empty");
-			const dir = workspace({ "Cargo.toml": '[package]\nname = "x"\n' });
-			const file = source(dir, "lib.rs");
+	it("keeps confirmed clean for a rust file inside a Cargo project", async () => {
+		answerWith("empty");
+		const dir = workspace({ "Cargo.toml": '[package]\nname = "x"\n' });
+		const file = source(dir, "lib.rs");
 
-			const { text, details } = await runTool(dir, { path: file });
+		const { text, details } = await runTool(dir, { path: file });
 
-			expect(text).toContain("Primary LSP (rust): confirmed clean.");
-			expect(text).not.toContain("unconfirmed");
-			expect(details.unconfirmed).toBe(false);
-			expect(details.rootFallbackReason).toBeUndefined();
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("Primary LSP (rust): confirmed clean.");
+		expect(text).not.toContain("unconfirmed");
+		expect(details.unconfirmed).toBe(false);
+		expect(details.rootFallbackReason).toBeUndefined();
+	});
 
-	it(
-		"still reports the findings a fallback-rooted server does publish",
-		async () => {
-			answerWith("items");
-			const dir = workspace();
-			const file = source(dir, "found.rs");
+	it("still reports the findings a fallback-rooted server does publish", async () => {
+		answerWith("items");
+		const dir = workspace();
+		const file = source(dir, "found.rs");
 
-			const { text, details } = await runTool(dir, { path: file });
+		const { text, details } = await runTool(dir, { path: file });
 
-			expect(text).toContain("Primary LSP (rust): 1 diagnostic.");
-			expect(text).not.toContain("unconfirmed");
-			expect(details.primaryDiagnosticsCount).toBe(1);
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("Primary LSP (rust): 1 diagnostic.");
+		expect(text).not.toContain("unconfirmed");
+		expect(details.primaryDiagnosticsCount).toBe(1);
+	});
 
-	it(
-		"applies to every server that requires a project, not only rust (csharp-ls)",
-		async () => {
-			answerWith("empty");
-			// A project one level BELOW the file's directory: csharp-ls searches its
-			// cwd recursively, so pi-lens starts it at the fallback root (#4806 F4)
-			// and the #3750 demotion applies to its empty answer.
-			const dir = workspace();
-			fs.mkdirSync(path.join(dir, "sub"));
-			fs.writeFileSync(path.join(dir, "sub", "App.csproj"), "<Project />\n");
-			const file = source(dir, "Orphan.cs");
+	it("applies to every server that requires a project, not only rust (csharp-ls)", async () => {
+		answerWith("empty");
+		// A project one level BELOW the file's directory: csharp-ls searches its
+		// cwd recursively, so pi-lens starts it at the fallback root (#4806 F4)
+		// and the #3750 demotion applies to its empty answer.
+		const dir = workspace();
+		fs.mkdirSync(path.join(dir, "sub"));
+		fs.writeFileSync(path.join(dir, "sub", "App.csproj"), "<Project />\n");
+		const file = source(dir, "Orphan.cs");
 
-			const { text } = await runTool(dir, { path: file });
+		const { text } = await runTool(dir, { path: file });
 
-			expect(text).toContain(
-				"Primary LSP (csharp): unconfirmed — csharp-ls: no project root found for this file",
-			);
-			// A hosted server was not declined by the bounded search (#4806 N3).
-			expect(text).not.toContain("bounded search");
-			expect(text).not.toContain("confirmed clean");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain(
+			"Primary LSP (csharp): unconfirmed — csharp-ls: no project root found for this file",
+		);
+		// A hosted server was not declined by the bounded search (#4806 N3).
+		expect(text).not.toContain("bounded search");
+		expect(text).not.toContain("confirmed clean");
+	});
 
 	// Recurrence guarded (#4806 N3): a project deeper than the 128-directory search
 	// bound declines, and the sentence "no project root found" then asserted an
@@ -338,35 +317,31 @@ describe("#3750 an empty result under a server-root fallback", () => {
 	// then answers, and the primary line said only "could not be started, or was
 	// still starting" (a transient start problem) while the #3750 root verdict
 	// that names the durable cause never reached the model.
-	it(
-		"names the missing project when csharp-ls is declined at a project-less root",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const file = source(dir, "Orphan.cs");
+	it("names the missing project when csharp-ls is declined at a project-less root", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const file = source(dir, "Orphan.cs");
 
-			const { text, details } = await runTool(dir, { path: file });
+		const { text, details } = await runTool(dir, { path: file });
 
-			expect(text).toMatch(
-				/Primary LSP \(csharp[^)]*\): not available — no primary language server answered for this file/,
-			);
-			expect(text).toContain(
-				"csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it).",
-			);
-			expect(text).not.toContain("confirmed clean");
-			expect(text).not.toContain("started at the file's directory");
-			expect(details.unconfirmed).toBe(true);
-			expect(details.rootFallbackReason).toBe(
-				"csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it)",
-			);
-			// The decline is the registry's policy record, not a spawn failure.
-			const declined = getDegradationSummary().find(
-				(group) => group.kind === "lsp-root-declined",
-			);
-			expect(declined?.latestReasons[0]?.subject).toContain("csharp:");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toMatch(
+			/Primary LSP \(csharp[^)]*\): not available — no primary language server answered for this file/,
+		);
+		expect(text).toContain(
+			"csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it).",
+		);
+		expect(text).not.toContain("confirmed clean");
+		expect(text).not.toContain("started at the file's directory");
+		expect(details.unconfirmed).toBe(true);
+		expect(details.rootFallbackReason).toBe(
+			"csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it)",
+		);
+		// The decline is the registry's policy record, not a spawn failure.
+		const declined = getDegradationSummary().find(
+			(group) => group.kind === "lsp-root-declined",
+		);
+		expect(declined?.latestReasons[0]?.subject).toContain("csharp:");
+	});
 
 	// Recurrence guarded (#4806 N2): the root verdict on an unavailable primary
 	// was wired for every `requiresProjectRoot` server but pinned only for
@@ -425,207 +400,161 @@ describe("#3750 an empty result under a server-root fallback", () => {
 	// Recurrence guarded: #3750 round 1 demoted all 11 undefined-root servers, so a
 	// healthy Lua repo (`.luarc.json` is optional; lua-language-server analyses
 	// standalone files) could never read confirmed clean.
-	it(
-		"keeps confirmed clean for a server whose root markers are optional (lua-language-server)",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const file = source(dir, "main.lua");
+	it("keeps confirmed clean for a server whose root markers are optional (lua-language-server)", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const file = source(dir, "main.lua");
 
-			const { text, details } = await runTool(dir, { path: file });
+		const { text, details } = await runTool(dir, { path: file });
 
-			expect(text).toContain("Primary LSP (lua): confirmed clean.");
-			expect(details.unconfirmed).toBe(false);
-			expect(details.rootFallbackReason).toBeUndefined();
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("Primary LSP (lua): confirmed clean.");
+		expect(details.unconfirmed).toBe(false);
+		expect(details.rootFallbackReason).toBeUndefined();
+	});
 
-	it(
-		"keeps confirmed clean for a second server whose markers are optional (ocamllsp)",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const file = source(dir, "orphan.ml");
+	it("keeps confirmed clean for a second server whose markers are optional (ocamllsp)", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const file = source(dir, "orphan.ml");
 
-			const { text } = await runTool(dir, { path: file });
+		const { text } = await runTool(dir, { path: file });
 
-			expect(text).toContain("Primary LSP (ocaml): confirmed clean.");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("Primary LSP (ocaml): confirmed clean.");
+	});
 
 	// Recurrence guarded: the round-1 text said "no project root found (looked for
 	// Cargo.toml / Cargo.lock)" while a Cargo.toml sat right there, because
 	// NearestRoot refuses fixture and ignored directories.
-	it(
-		"uses neutral wording when a marker exists but the directory is excluded as a root",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const crate = path.join(dir, "__fixtures__", "crate");
-			fs.mkdirSync(path.join(crate, "src"), { recursive: true });
-			fs.writeFileSync(
-				path.join(crate, "Cargo.toml"),
-				'[package]\nname = "z"\n',
-			);
-			const file = source(path.join(crate, "src"), "lib.rs");
+	it("uses neutral wording when a marker exists but the directory is excluded as a root", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const crate = path.join(dir, "__fixtures__", "crate");
+		fs.mkdirSync(path.join(crate, "src"), { recursive: true });
+		fs.writeFileSync(path.join(crate, "Cargo.toml"), '[package]\nname = "z"\n');
+		const file = source(path.join(crate, "src"), "lib.rs");
 
-			const { text } = await runTool(dir, { path: file });
+		const { text } = await runTool(dir, { path: file });
 
-			expect(text).toContain(
-				"Primary LSP (rust): unconfirmed — rust-analyzer: found Cargo.toml for this file but pi-lens did not select it as the project root",
-			);
-			expect(text).not.toContain("no project root found");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain(
+			"Primary LSP (rust): unconfirmed — rust-analyzer: found Cargo.toml for this file but pi-lens did not select it as the project root",
+		);
+		expect(text).not.toContain("no project root found");
+	});
 
 	// Recurrence guarded (F4, round 2 verify): a rust file with no Cargo.toml
 	// inside a real git repo read "found .git ... did not select it as the project
 	// root", because the wording probe's own `.git` fallback marker is not one of
 	// rust's rootMarkers. Nothing was refused; no project root was found.
-	it(
-		"names the missing project, not a refused .git, for a rust file in a git repo with no Cargo.toml",
-		async () => {
-			answerWith("empty");
-			const repo = workspace();
-			// A repository as `isRealGitMarker` reads one (a `.git` directory with a
-			// HEAD, clients/path-utils.ts); a real `git init` spawn is not needed.
-			fs.mkdirSync(path.join(repo, ".git"));
-			fs.writeFileSync(
-				path.join(repo, ".git", "HEAD"),
-				"ref: refs/heads/main\n",
-			);
-			const file = source(repo, "orphan.rs");
+	it("names the missing project, not a refused .git, for a rust file in a git repo with no Cargo.toml", async () => {
+		answerWith("empty");
+		const repo = workspace();
+		// A repository as `isRealGitMarker` reads one (a `.git` directory with a
+		// HEAD, clients/path-utils.ts); a real `git init` spawn is not needed.
+		fs.mkdirSync(path.join(repo, ".git"));
+		fs.writeFileSync(path.join(repo, ".git", "HEAD"), "ref: refs/heads/main\n");
+		const file = source(repo, "orphan.rs");
 
-			for (const sessionCwd of [repo, path.dirname(repo)]) {
-				const { text } = await runTool(sessionCwd, { path: file });
+		for (const sessionCwd of [repo, path.dirname(repo)]) {
+			const { text } = await runTool(sessionCwd, { path: file });
 
-				expect(text).toContain(
-					"Primary LSP (rust): unconfirmed — rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
-				);
-				expect(text).not.toContain("did not select");
-				expect(text).not.toContain("found .git");
-			}
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
-
-	it(
-		"keeps confirmed clean for a server whose root falls back to the file directory by design (gopls)",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const file = source(dir, "main.go");
-
-			const { text } = await runTool(dir, { path: file });
-
-			expect(text).toContain("Primary LSP (go): confirmed clean.");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
-
-	it(
-		"names the fallback in an explicit batch and keeps the in-project file confirmed clean",
-		async () => {
-			answerWith("empty");
-			const bare = source(workspace(), "orphan.rs");
-			const projectDir = workspace({ "Cargo.toml": '[package]\nname = "y"\n' });
-			const inProject = source(projectDir, "lib.rs");
-
-			const { text, details } = await runTool(root, {
-				paths: [bare, inProject],
-			});
-
-			expect(text).toContain("1 file confirmed clean, 1 unconfirmed");
 			expect(text).toContain(
-				"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
+				"Primary LSP (rust): unconfirmed — rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
 			);
-			expect(text).not.toContain("silent-on-clean");
-			expect(details.filesChecked).toBe(2);
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+			expect(text).not.toContain("did not select");
+			expect(text).not.toContain("found .git");
+		}
+	});
 
-	it(
-		"joins the distinct reasons of different servers in one batch",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			const rust = source(dir, "orphan.rs");
-			const csharp = source(dir, "Orphan.cs");
+	it("keeps confirmed clean for a server whose root falls back to the file directory by design (gopls)", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const file = source(dir, "main.go");
 
-			const { text } = await runTool(root, { paths: [rust, csharp] });
+		const { text } = await runTool(dir, { path: file });
 
-			expect(text).toContain("0 files confirmed clean, 2 unconfirmed");
-			// The declined csharp-ls file names its root verdict with the files no
-			// server answered; the rust file keeps the hosted-server wording.
-			expect(text).toContain(
-				"1 with no primary language server answer (it could not be started, or was still starting): csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it); the other 1: rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock); the server was started at the file's directory and may not have analysed it",
-			);
-			expect(text).toContain("NOT the same as 0 diagnostics.");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("Primary LSP (go): confirmed clean.");
+	});
 
-	it(
-		"counts a fallback-rooted file that published findings as findings in a batch, and only its empty sibling as unconfirmed",
-		async () => {
-			answerWith("mixed");
-			const dir = workspace();
-			const empty = source(dir, "orphan.rs", "// fake-lsp-clean\n");
-			const found = source(dir, "found.rs");
+	it("names the fallback in an explicit batch and keeps the in-project file confirmed clean", async () => {
+		answerWith("empty");
+		const bare = source(workspace(), "orphan.rs");
+		const projectDir = workspace({ "Cargo.toml": '[package]\nname = "y"\n' });
+		const inProject = source(projectDir, "lib.rs");
 
-			const { text } = await runTool(root, { paths: [empty, found] });
+		const { text, details } = await runTool(root, {
+			paths: [bare, inProject],
+		});
 
-			expect(text).toContain("findings=1");
-			expect(text).toContain("inconclusive=1");
-			expect(text).toContain("0 files confirmed clean, 1 unconfirmed");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("1 file confirmed clean, 1 unconfirmed");
+		expect(text).toContain(
+			"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
+		);
+		expect(text).not.toContain("silent-on-clean");
+		expect(details.filesChecked).toBe(2);
+	});
 
-	it(
-		"names the fallback in a directory scan that also found diagnostics",
-		async () => {
-			answerWith("mixed");
-			const dir = workspace();
-			source(dir, "orphan.rs", "// fake-lsp-clean\n");
-			source(dir, "found.rs");
+	it("joins the distinct reasons of different servers in one batch", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		const rust = source(dir, "orphan.rs");
+		const csharp = source(dir, "Orphan.cs");
 
-			const { text } = await runTool(dir, { path: dir });
+		const { text } = await runTool(root, { paths: [rust, csharp] });
 
-			expect(text).toContain("Total diagnostics: 1");
-			expect(text).toContain("1 unconfirmed");
-			expect(text).toContain(
-				"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
-			);
-			expect(text).not.toContain("silent-on-clean");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("0 files confirmed clean, 2 unconfirmed");
+		// The declined csharp-ls file names its root verdict with the files no
+		// server answered; the rust file keeps the hosted-server wording.
+		expect(text).toContain(
+			"1 with no primary language server answer (it could not be started, or was still starting): csharp-ls: no project root found for this file (looked for *.csproj / *.sln / *.slnx, including a bounded search of 128 directories below it); the other 1: rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock); the server was started at the file's directory and may not have analysed it",
+		);
+		expect(text).toContain("NOT the same as 0 diagnostics.");
+	});
 
-	it(
-		"names the fallback in a directory scan",
-		async () => {
-			answerWith("empty");
-			const dir = workspace();
-			source(dir, "orphan.rs");
+	it("counts a fallback-rooted file that published findings as findings in a batch, and only its empty sibling as unconfirmed", async () => {
+		answerWith("mixed");
+		const dir = workspace();
+		const empty = source(dir, "orphan.rs", "// fake-lsp-clean\n");
+		const found = source(dir, "found.rs");
 
-			const { text } = await runTool(dir, { path: dir });
+		const { text } = await runTool(root, { paths: [empty, found] });
 
-			expect(text).toContain("1 unconfirmed");
-			expect(text).toContain(
-				"(1 unconfirmed in all). NOT the same as 0 diagnostics.",
-			);
-			expect(text).toContain(
-				"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
-			);
-			expect(text).not.toContain("silent-on-clean");
-		},
-		WAIT_TEST_TIMEOUT_MS,
-	);
+		expect(text).toContain("findings=1");
+		expect(text).toContain("inconclusive=1");
+		expect(text).toContain("0 files confirmed clean, 1 unconfirmed");
+	});
+
+	it("names the fallback in a directory scan that also found diagnostics", async () => {
+		answerWith("mixed");
+		const dir = workspace();
+		source(dir, "orphan.rs", "// fake-lsp-clean\n");
+		source(dir, "found.rs");
+
+		const { text } = await runTool(dir, { path: dir });
+
+		expect(text).toContain("Total diagnostics: 1");
+		expect(text).toContain("1 unconfirmed");
+		expect(text).toContain(
+			"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
+		);
+		expect(text).not.toContain("silent-on-clean");
+	});
+
+	it("names the fallback in a directory scan", async () => {
+		answerWith("empty");
+		const dir = workspace();
+		source(dir, "orphan.rs");
+
+		const { text } = await runTool(dir, { path: dir });
+
+		expect(text).toContain("1 unconfirmed");
+		expect(text).toContain(
+			"(1 unconfirmed in all). NOT the same as 0 diagnostics.",
+		);
+		expect(text).toContain(
+			"rust-analyzer: no project root found for this file (looked for Cargo.toml / Cargo.lock)",
+		);
+		expect(text).not.toContain("silent-on-clean");
+	});
 	// Recurrence guarded (#6051): fsautocomplete absent at every candidate path
 	// read as "no project root found (looked for *.fsproj / *.sln)", so the
 	// reader went looking for a project file when the missing thing was the
