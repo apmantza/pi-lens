@@ -13,6 +13,7 @@
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { Lang, parse, type SgNode } from "@ast-grep/napi";
+import { parseSync } from "oxc-parser";
 import { beforeAll, describe, expect, it } from "vitest";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import {
@@ -25,7 +26,6 @@ import {
 	assertNonEmptyScan,
 	lineOf,
 	listSourceFiles,
-	matchingCloseIndex,
 	readWalkedFile,
 	relativePosix,
 	stripSource,
@@ -76,106 +76,42 @@ function evidenceWriterExports(source: string): Set<string> {
 	return names;
 }
 
-/** Index just past the `import`/`export` statement starting at `start`. */
-function statementEnd(text: string, start: number): number {
-	let quote: string | undefined;
-	let braces = 0;
-	let parens = 0;
-	for (let i = start; i < text.length; i++) {
-		const ch = text[i] ?? "";
-		if (quote) {
-			if (ch === "\\") {
-				i++;
-				continue;
-			}
-			if (ch === quote) quote = undefined;
-			continue;
-		}
-		if (ch === '"' || ch === "'" || ch === "`") {
-			quote = ch;
-			continue;
-		}
-		if (ch === "{") braces++;
-		else if (ch === "}") braces--;
-		else if (ch === "(") parens++;
-		else if (ch === ")") parens--;
-		else if (ch === ";" && braces <= 0 && parens <= 0) return i;
-		else if (ch === "\n" && braces <= 0 && parens <= 0) {
-			const rest = text.slice(i + 1);
-			const next = rest.match(/^\s*([A-Za-z_$*{,'"`])/)?.[1] ?? "";
-			const continues =
-				next === "*" ||
-				next === "{" ||
-				next === "}" ||
-				next === "," ||
-				next === "'" ||
-				next === '"' ||
-				next === "`" ||
-				(next === "f" && /^\s*from\b/.test(rest));
-			if (!continues) return i;
-		}
-	}
-	return text.length;
+interface AstNode {
+	readonly type: string;
+	readonly start: number;
+	readonly [key: string]: unknown;
 }
 
-interface StaticClause {
-	readonly clause: string;
-	readonly specifier: string;
-	readonly sideEffect: boolean;
+function astNode(value: unknown): value is AstNode {
+	return (
+		typeof value === "object" &&
+		value !== null &&
+		typeof (value as { type?: unknown }).type === "string"
+	);
 }
 
-/** The module specifier of a static import or export-from statement. */
-function staticClause(
-	statement: string,
-	masked: string,
-	keyword: "import" | "export",
-): StaticClause | undefined {
-	for (const from of statement.matchAll(/\bfrom\s*(['"])([^'"]+)\1/g)) {
-		const at = from.index ?? 0;
-		if (masked.slice(at, at + 4) !== "from") continue;
-		return {
-			clause: statement.slice(keyword.length, at),
-			specifier: from[2] ?? "",
-			sideEffect: false,
-		};
-	}
-	if (keyword !== "import" || masked.slice(0, 6) !== "import") return undefined;
-	const bare = /^import\s*(['"])([^'"]+)\1/.exec(statement);
-	if (!bare) return undefined;
-	return { clause: "", specifier: bare[2] ?? "", sideEffect: true };
+/** A string literal's parser-decoded value, or undefined for any other node. */
+function literalString(node: unknown): string | undefined {
+	if (!astNode(node) || node.type !== "Literal") return undefined;
+	return typeof node.value === "string" ? node.value : undefined;
 }
 
-/** Imported, exported or local names spelled in an import/export clause. */
-function clauseNames(clause: string): string[] {
-	const names: string[] = [];
-	const braces = /\{([\s\S]*?)\}/.exec(clause);
-	if (braces) {
-		for (const raw of (braces[1] ?? "").split(",")) {
-			const part = raw.trim().replace(/^type\s+/, "");
-			if (!part) continue;
-			const [imported = "", local] = part
-				.split(/\s+as\s+/)
-				.map((name) => name.trim());
-			if (imported) names.push(imported);
-			if (local) names.push(local);
-		}
-	}
-	const outside = clause.replace(/\{[\s\S]*?\}/, " ");
-	if (/\*/.test(outside)) names.push("*");
-	const defaultName = outside
-		.trim()
-		.replace(/^type\s+/, "")
-		.match(/^([A-Za-z_$][\w$]*)/);
-	if (defaultName?.[1]) names.push(defaultName[1]);
-	return names;
+/** An identifier or quoted literal's parser-decoded name. */
+function nodeName(node: unknown): string | undefined {
+	if (!astNode(node)) return undefined;
+	if (node.type === "Identifier" && typeof node.name === "string")
+		return node.name;
+	return literalString(node);
 }
 
 /**
  * Every form in one production source that reaches the test-only evidence
- * writer: a static import or export-from of a writer export (or the whole
- * namespace), a dynamic `import()` whose string literal names the evidence
- * module, and any non-literal `import()` argument in a file that names the
- * module path (fail closed).
+ * writer, read from the parsed syntax tree (escapes, quoted names and
+ * multiline declarations are the parser's to decode): a static import or
+ * export-from of a writer export by its original name, a namespace import or
+ * wildcard re-export, a dynamic `import()` whose first argument is a literal
+ * naming the evidence module, and any form the walk cannot classify in a file
+ * whose text names the module (fail closed).
  */
 function evidenceWriterImportHits(
 	rel: string,
@@ -183,64 +119,213 @@ function evidenceWriterImportHits(
 	writers: ReadonlySet<string>,
 ): string[] {
 	const hits: string[] = [];
-	const commentsKept = stripSource(source, { strings: "keep" });
-	const blanked = stripSource(source, { strings: "blank" });
 	const at = (index: number, what: string) =>
 		hits.push(`${rel}:${lineOf(source, index)} ${what}`);
-	const namesModulePath = commentsKept.includes(EVIDENCE_MODULE);
+	const namesModulePath = source.includes(EVIDENCE_MODULE);
 
-	for (const match of commentsKept.matchAll(/\b(import|export)\b/g)) {
-		const keyword = match[1];
-		if (keyword !== "import" && keyword !== "export") continue;
-		const index = match.index ?? 0;
-		if (blanked.slice(index, index + keyword.length) !== keyword) continue;
-		if (keyword === "import") {
-			const rest = commentsKept.slice(index + keyword.length);
-			if (/^\s*[.(]/.test(rest)) continue;
-		}
-		const end = statementEnd(commentsKept, index + keyword.length);
-		const parsed = staticClause(
-			commentsKept.slice(index, end),
-			blanked.slice(index, end),
-			keyword,
-		);
-		if (!parsed || parsed.sideEffect || !namesEvidenceModule(parsed.specifier))
-			continue;
-		const names = clauseNames(parsed.clause);
-		if (!names.some((name) => name === "*" || writers.has(name))) continue;
-		at(
-			index,
-			keyword === "import"
-				? "imports the test-only evidence writer"
-				: "re-exports the test-only evidence writer",
-		);
+	let parsed: ReturnType<typeof parseSync>;
+	try {
+		parsed = parseSync(rel, source);
+	} catch {
+		if (namesModulePath) at(0, "unparseable source naming the evidence module");
+		return hits;
+	}
+	if (parsed.errors.length > 0) {
+		if (namesModulePath) at(0, "unparseable source naming the evidence module");
+		return hits;
 	}
 
-	for (const match of blanked.matchAll(/\bimport\s*\(/g)) {
-		const index = match.index ?? 0;
-		if (blanked.slice(0, index).trimEnd().endsWith(".")) continue;
-		const open = index + match[0].length - 1;
-		const close = matchingCloseIndex(commentsKept, open, "(", ")", {
-			quoteAware: true,
-		});
-		if (close < 0) {
-			at(index, "dynamic import with an unclosed argument");
-			continue;
+	const visit = (node: AstNode): void => {
+		switch (node.type) {
+			case "TSImportType":
+				return;
+			case "ImportDeclaration": {
+				if (node.importKind === "type") return;
+				const specifier = literalString(node.source);
+				if (specifier === undefined) {
+					if (namesModulePath)
+						at(
+							node.start,
+							"unclassified static import in a file naming the evidence module",
+						);
+					return;
+				}
+				if (!namesEvidenceModule(specifier)) return;
+				const specifiers = Array.isArray(node.specifiers)
+					? node.specifiers
+					: [];
+				for (const raw of specifiers) {
+					if (!astNode(raw)) {
+						at(
+							node.start,
+							"imports an unclassified specifier from the evidence module",
+						);
+						return;
+					}
+					if (raw.type === "ImportNamespaceSpecifier") {
+						at(node.start, "imports the test-only evidence writer");
+						return;
+					}
+					if (raw.type === "ImportSpecifier") {
+						if (raw.importKind === "type") continue;
+						const original = nodeName(raw.imported);
+						if (original === undefined) {
+							at(
+								node.start,
+								"imports an unclassified name from the evidence module",
+							);
+							return;
+						}
+						if (writers.has(original)) {
+							at(node.start, "imports the test-only evidence writer");
+							return;
+						}
+						continue;
+					}
+					if (raw.type !== "ImportDefaultSpecifier") {
+						at(
+							node.start,
+							"imports an unclassified specifier from the evidence module",
+						);
+						return;
+					}
+				}
+				return;
+			}
+			case "ExportAllDeclaration": {
+				if (node.exportKind === "type") return;
+				const specifier = literalString(node.source);
+				if (specifier === undefined) {
+					if (namesModulePath)
+						at(
+							node.start,
+							"unclassified wildcard export in a file naming the evidence module",
+						);
+					return;
+				}
+				if (namesEvidenceModule(specifier))
+					at(node.start, "re-exports the test-only evidence writer");
+				return;
+			}
+			case "ExportNamedDeclaration": {
+				if (node.source === null || node.source === undefined) break;
+				if (node.exportKind === "type") return;
+				const specifier = literalString(node.source);
+				if (specifier === undefined) {
+					if (namesModulePath)
+						at(
+							node.start,
+							"unclassified re-export in a file naming the evidence module",
+						);
+					return;
+				}
+				if (!namesEvidenceModule(specifier)) return;
+				const specifiers = Array.isArray(node.specifiers)
+					? node.specifiers
+					: [];
+				for (const raw of specifiers) {
+					if (!astNode(raw) || raw.type !== "ExportSpecifier") {
+						at(
+							node.start,
+							"re-exports an unclassified specifier from the evidence module",
+						);
+						return;
+					}
+					if (raw.exportKind === "type") continue;
+					const original = nodeName(raw.local);
+					if (original === undefined) {
+						at(
+							node.start,
+							"re-exports an unclassified name from the evidence module",
+						);
+						return;
+					}
+					if (writers.has(original)) {
+						at(node.start, "re-exports the test-only evidence writer");
+						return;
+					}
+				}
+				return;
+			}
+			case "ImportExpression": {
+				const specifier = literalString(node.source);
+				if (specifier !== undefined) {
+					if (namesEvidenceModule(specifier))
+						at(node.start, "dynamically imports the evidence module");
+				} else if (namesModulePath) {
+					at(
+						node.start,
+						"dynamic import with a non-literal argument in a file naming the evidence module",
+					);
+				}
+				return;
+			}
+			case "TSImportEqualsDeclaration": {
+				if (node.importKind === "type") return;
+				const reference = node.moduleReference;
+				if (
+					!astNode(reference) ||
+					reference.type !== "TSExternalModuleReference"
+				) {
+					if (namesModulePath)
+						at(
+							node.start,
+							"unclassified import-equals in a file naming the evidence module",
+						);
+					return;
+				}
+				const specifier = literalString(reference.expression);
+				if (specifier === undefined) {
+					if (namesModulePath)
+						at(
+							node.start,
+							"unclassified import-equals in a file naming the evidence module",
+						);
+					return;
+				}
+				if (namesEvidenceModule(specifier))
+					at(node.start, "imports the test-only evidence writer");
+				return;
+			}
+			default:
+				break;
 		}
-		const arg = commentsKept.slice(open + 1, close);
-		const literal = /^\s*(?:"([^"\n]*)"|'([^'\n]*)')\s*$/.exec(arg);
-		if (literal) {
-			const specifier = literal[1] ?? literal[2] ?? "";
-			if (namesEvidenceModule(specifier))
-				at(index, "dynamically imports the evidence module");
-			continue;
+
+		if (
+			/Import|Export/.test(node.type) &&
+			node.type !== "ImportSpecifier" &&
+			node.type !== "ImportDefaultSpecifier" &&
+			node.type !== "ImportNamespaceSpecifier" &&
+			node.type !== "ExportSpecifier" &&
+			node.type !== "ExportDefaultDeclaration" &&
+			node.type !== "TSExportAssignment" &&
+			node.type !== "TSNamespaceExportDeclaration"
+		) {
+			const specifier = literalString(node.source);
+			if (specifier !== undefined && namesEvidenceModule(specifier))
+				at(node.start, "unclassified import or export of the evidence module");
+			else if (
+				specifier === undefined &&
+				node.source != null &&
+				namesModulePath
+			)
+				at(
+					node.start,
+					"unclassified import or export in a file naming the evidence module",
+				);
 		}
-		if (namesModulePath)
-			at(
-				index,
-				"dynamic import with a non-literal argument in a file naming the evidence module",
-			);
-	}
+
+		for (const [key, value] of Object.entries(node)) {
+			if (key === "parent") continue;
+			if (Array.isArray(value)) {
+				for (const child of value) if (astNode(child)) visit(child);
+			} else if (astNode(value)) {
+				visit(value);
+			}
+		}
+	};
+
+	visit(parsed.program as unknown as AstNode);
 	return hits;
 }
 
@@ -901,6 +986,56 @@ describe("no production file imports the test-only evidence writer (#6234)", () 
 			'import * as evidence from "./diagnostic-evidence.js";\nconst write = evidence._evidenceStateForTests;',
 			"imports the test-only evidence writer",
 		],
+		[
+			"an escaped static import specifier",
+			'import { _evidenceStateForTests } from "./diagnostic-evidence\\u002ejs";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"an escaped namespace import specifier",
+			'import * as evidence from "./diagnostic-evidence.j\\u0073";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"an escaped dynamic import specifier",
+			'const a = await import("./diagnostic-evidence\\u002ejs");\nconst b = await import("./diagnostic-evidence.j\\u0073");',
+			"dynamically imports the evidence module",
+		],
+		[
+			"a quoted writer export name in an import",
+			'import { "_evidenceStateForTests" as writer } from "./diagnostic-evidence.js";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"a quoted writer export name in a re-export",
+			'export { "_evidenceStateForTests" as writer } from "./diagnostic-evidence.js";',
+			"re-exports the test-only evidence writer",
+		],
+		[
+			"a multiline namespace import",
+			'import *\nas evidence from "./diagnostic-evidence.js";',
+			"imports the test-only evidence writer",
+		],
+		[
+			"a multiline wildcard re-export",
+			'export *\nas evidence from "./diagnostic-evidence.js";',
+			"re-exports the test-only evidence writer",
+		],
+		[
+			"a dynamic evidence-module import with options",
+			'const evidence = await import("./diagnostic-evidence.js", {});',
+			"dynamically imports the evidence module",
+		],
+		[
+			"an import-equals require of the evidence module",
+			'import evidence = require("./diagnostic-evidence.js");',
+			"imports the test-only evidence writer",
+		],
+		[
+			"an unparseable file naming the evidence module",
+			'import { from "./diagnostic-evidence.js";',
+			"unparseable source naming the evidence module",
+		],
 	])("refuses %s", (_label, source, expected) => {
 		const hits = evidenceWriterImportHits(
 			"clients/lsp/probe.ts",
@@ -942,6 +1077,22 @@ describe("no production file imports the test-only evidence writer (#6234)", () 
 		[
 			"a computed dynamic import in a file that never names the module path",
 			'const specifier = "./other-module.js";\nconst other = await import(specifier);\nexport { other };',
+		],
+		[
+			"an import and re-export aliasing a public export to the writer name",
+			'import { createDiagnosticEvidence as _evidenceStateForTests } from "./diagnostic-evidence.js";\nexport { createDiagnosticEvidence as _evidenceStateForTests } from "./diagnostic-evidence.js";',
+		],
+		[
+			"type-only imports, re-exports and import() types",
+			'import type * as evidence from "./diagnostic-evidence.js";\nimport { type _evidenceStateForTests } from "./diagnostic-evidence.js";\nexport type * as Evidence from "./diagnostic-evidence.js";\nexport type { _evidenceStateForTests } from "./diagnostic-evidence.js";\ntype View = import("./diagnostic-evidence.js").DiagnosticEvidence;\nexport type { View };',
+		],
+		[
+			"a method named import while importing the public evidence module",
+			'import { createDiagnosticEvidence } from "./diagnostic-evidence.js";\nconst loaders = { import(name: string) { return name; } };\nexport { createDiagnosticEvidence, loaders };',
+		],
+		[
+			"a dynamic import of another module with options",
+			'import { createDiagnosticEvidence } from "./diagnostic-evidence.js";\nconst fs = await import("node:fs", {});\nexport { createDiagnosticEvidence, fs };',
 		],
 	])("admits %s", (_label, source) => {
 		expect(
