@@ -1175,31 +1175,11 @@
 			"shape": "undiagnosed-other"
 		},
 		{
-			"file": "tests/scripts/build-dist-tsc.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
-			"file": "tests/scripts/bundle-dist.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
 			"file": "tests/scripts/check-tla-models.test.ts",
 			"shape": "undiagnosed-script-tests"
 		},
 		{
 			"file": "tests/scripts/ci-test-diff.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
-			"file": "tests/scripts/ci-verdict.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
-			"file": "tests/scripts/exec-isolation.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
-			"file": "tests/scripts/guard-bash-hook.test.ts",
 			"shape": "undiagnosed-script-tests"
 		},
 		{
@@ -1216,10 +1196,6 @@
 		},
 		{
 			"file": "tests/scripts/lsp-cascade-smoke.test.ts",
-			"shape": "undiagnosed-script-tests"
-		},
-		{
-			"file": "tests/scripts/markdown-lexer-entry-points.test.ts",
 			"shape": "undiagnosed-script-tests"
 		},
 		{
