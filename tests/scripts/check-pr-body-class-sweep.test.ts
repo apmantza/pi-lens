@@ -364,6 +364,34 @@ describe("alignment diff truth (#5076)", () => {
 		}
 	});
 
+	it("blanks template and regex literals for custom seams that match placeholder tokens", () => {
+		const customSeam = {
+			name: "Keys",
+			globs: ["clients/**/*.ts"],
+			hasSeam: true,
+			seam: /[`\/]/gm,
+			admit: null,
+		};
+		for (const added of ["  `disabledServers`", "  /disabledServers/"]) {
+			const file = "clients/example.ts";
+			const diff = [
+				`diff --git a/${file} b/${file}`,
+				"@@ -0,0 +1 @@",
+				`+${added}`,
+			].join("\n");
+			const errors = lintPrBody(
+				"## Class sweep\nAlignment: none: no alignment changes",
+				{
+					workingTree: true,
+					diff,
+					headFiles: new Map([[file, `${added}\n`]]),
+					alignmentRules: [customSeam],
+				},
+			).errors.filter((error) => error.startsWith("Alignment:"));
+			expect(errors).toEqual([]);
+		}
+	});
+
 	it.each([
 		[
 			"Path globs and their anchors",
