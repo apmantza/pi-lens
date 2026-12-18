@@ -363,7 +363,7 @@ function shippedManifestFileSet(root) {
 		if (
 			!/^[a-zA-Z0-9_./-]+$/.test(entry) ||
 			entry.startsWith("/") ||
-			entry.split("/").includes("..") ||
+			entry.split("/").some((part) => !part || part === "." || part === "..") ||
 			!fs.existsSync(path.join(root, entry))
 		)
 			return fail(`unrecognized entry: ${value}`);

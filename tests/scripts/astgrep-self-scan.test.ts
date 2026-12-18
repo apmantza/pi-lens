@@ -1459,6 +1459,9 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		["non-string entry", '{"files":[null]}'],
 		["unknown glob", '{"files":["scripts/*.mjs"]}'],
 		["unknown path", '{"files":["scripts/missing.mjs"]}'],
+		["root directory", '{"files":["."]}'],
+		["dot segment", '{"files":["scripts/."]}'],
+		["repeated separator", '{"files":["scripts//"]}'],
 	])("row 25: %s manifest fails closed", async (_name, manifest) => {
 		const findings = await scanProductionScratch(
 			{
