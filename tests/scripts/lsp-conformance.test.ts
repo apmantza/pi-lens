@@ -133,6 +133,7 @@ import {
 	FLAG_RULES,
 	type FlagRules,
 	flagEvidence,
+	lastSentText,
 	MATRIX_SCHEMA,
 	type MatrixServer,
 	PROBES,
@@ -5972,51 +5973,193 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		});
 	});
 
-	it("judges a spec-allowed error response as the server's answer, not inconclusive", () => {
-		const renameCaps = { renameProvider: true };
+	it("ignores a server-sent $/cancelRequest colliding with a client request id", () => {
+		const caps = { documentSymbolProvider: true };
+		const rows: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/documentSymbol"),
+			response(3, 1, [docSymbol]),
+			request(4, 2, "textDocument/documentSymbol"),
+			{
+				...rowAt(4, "send-notification", {
+					method: "$/cancelRequest",
+					params: { id: 2 },
+				}),
+				cancels: 2,
+			},
+			error(5, 2, -32800),
+			{
+				...rowAt(6, "receive-notification", {
+					method: "$/cancelRequest",
+					params: { id: 1 },
+				}),
+				cancels: 1,
+			},
+		];
+		expect(
+			classifyDocumentSymbolShapes(rows, { capabilities: caps }),
+		).toMatchObject({
+			cell: "yes",
+			raw: { requests: 1, errored: 0, unanswered: 0 },
+		});
+	});
+
+	it("never certifies a protocol or server error response as an answer", () => {
+		const cases = [
+			{
+				method: "textDocument/definition",
+				caps: { definitionProvider: true },
+				classify: classifyLocationResultShapes,
+				codes: [-32601, -32602, -32603],
+				valid: [{ uri: "file:///workspace/a.ts", range }],
+			},
+			{
+				method: "textDocument/hover",
+				caps: { hoverProvider: true },
+				classify: classifyNullIsNoResult,
+				codes: [-32601, -32602, -32603, -32098],
+				valid: null,
+			},
+			{
+				method: "textDocument/documentSymbol",
+				caps: { documentSymbolProvider: true },
+				classify: classifyDocumentSymbolShapes,
+				codes: [-32601, -32602, -32603, -32800],
+				valid: [docSymbol],
+			},
+			{
+				method: "workspace/symbol",
+				caps: { workspaceSymbolProvider: true },
+				classify: classifyWorkspaceSymbolShapes,
+				codes: [-32601, -32602, -32603],
+				valid: [
+					{
+						name: "x",
+						kind: 12,
+						location: { uri: "file:///workspace/a.ts", range },
+					},
+				],
+			},
+			{
+				method: "textDocument/rename",
+				caps: { renameProvider: true },
+				classify: classifyRenameResult,
+				codes: [-32601, -32602, -32603, -32001],
+				valid: { changes: { "file:///workspace/a.ts": [] } },
+			},
+		] as const;
+		for (const c of cases) {
+			for (const code of c.codes)
+				expect(
+					c.classify(
+						[...initRows(c.caps), request(2, 1, c.method), error(3, 1, code)],
+						{ capabilities: c.caps },
+					),
+					`${c.method} ${code}`,
+				).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+			for (const code of [-32601, -32603])
+				expect(
+					c.classify(
+						[
+							...initRows(c.caps),
+							request(2, 1, c.method),
+							response(3, 1, c.valid),
+							request(4, 2, c.method),
+							error(5, 2, code),
+						],
+						{ capabilities: c.caps },
+					),
+					`${c.method} valid + ${code}`,
+				).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		}
+	});
+
+	it("keeps call-hierarchy prepare and call errors inconclusive, never n/a or yes", () => {
+		const caps = { callHierarchyProvider: true };
+		const callItem = {
+			name: "x",
+			kind: 12,
+			uri: "file:///workspace/a.ts",
+			range,
+			selectionRange: range,
+		};
+		const prepared: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareCallHierarchy"),
+			error(3, 1, -32603),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(prepared, { capabilities: caps }),
+		).toMatchObject({ cell: "inconclusive", raw: { prepareErrored: 1 } });
+		const callError: WireRow[] = [
+			...initRows(caps),
+			request(2, 1, "textDocument/prepareCallHierarchy"),
+			response(3, 1, [callItem]),
+			rowAt(4, "send-request", {
+				id: 2,
+				method: "callHierarchy/incomingCalls",
+				params: { item: callItem },
+			}),
+			error(5, 2, -32603),
+			rowAt(6, "send-request", {
+				id: 3,
+				method: "callHierarchy/outgoingCalls",
+				params: { item: callItem },
+			}),
+			response(7, 3, []),
+		];
+		expect(
+			classifyCallHierarchyTwoStep(callError, { capabilities: caps }),
+		).toMatchObject({ cell: "inconclusive", raw: { callErrored: 1 } });
+	});
+
+	it("accepts only the LSP 3.18 rename refusal RequestFailed (-32803), never as a shape answer", () => {
+		const caps = { renameProvider: true };
 		expect(
 			classifyRenameResult(
 				[
-					...initRows(renameCaps),
+					...initRows(caps),
+					request(2, 1, "textDocument/rename"),
+					error(3, 1, -32803),
+				],
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "n/a", raw: { refused: 1, checked: 0 } });
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/rename"),
+					response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32803),
+				],
+				{ capabilities: caps },
+			),
+		).toMatchObject({ cell: "yes", raw: { refused: 1, checked: 1 } });
+		expect(
+			classifyRenameResult(
+				[
+					...initRows(caps),
 					request(2, 1, "textDocument/rename"),
 					error(3, 1, -32602),
 				],
-				{ capabilities: renameCaps },
+				{ capabilities: caps },
 			),
-		).toMatchObject({ cell: "yes", raw: { errored: 1, checked: 0 } });
-		const locCaps = { definitionProvider: true };
-		expect(
-			classifyLocationResultShapes(
-				[
-					...initRows(locCaps),
-					request(2, 1, "textDocument/definition"),
-					error(3, 1, -32603),
-				],
-				{ capabilities: locCaps },
-			),
-		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
-		const nullCaps = { hoverProvider: true };
-		expect(
-			classifyNullIsNoResult(
-				[
-					...initRows(nullCaps),
-					request(2, 1, "textDocument/hover"),
-					error(3, 1, -32098),
-				],
-				{ capabilities: nullCaps },
-			),
-		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
-		const docCaps = { documentSymbolProvider: true };
-		expect(
-			classifyDocumentSymbolShapes(
-				[
-					...initRows(docCaps),
-					request(2, 1, "textDocument/documentSymbol"),
-					error(3, 1, -32603),
-				],
-				{ capabilities: docCaps },
-			),
-		).toMatchObject({ cell: "yes", raw: { errored: 1 } });
+		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+	});
+
+	it("probePosition uses the text the server holds after skipped incremental steps", () => {
+		const sequence = probeSequence({
+			seed: "// seed comment\nfn seed() {}\n",
+			clean: "// clean comment\nfn clean() {}\n",
+			edit: "\n// edit\n",
+		});
+		const plan = sendPlan(sequence);
+		expect(lastSentText(plan, false)).toBe(sequence.texts[1]);
+		expect(lastSentText(plan, true)).toBe(
+			sequence.texts[sequence.texts.length - 1],
+		);
 	});
 
 	it("SAVE_AFTER_CHANGE_ORDER reads n/a for a server declaring textDocumentSync.save none", () => {

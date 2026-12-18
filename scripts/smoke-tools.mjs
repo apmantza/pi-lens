@@ -1711,9 +1711,6 @@ const LSP_FIXTURES = [
 	},
 	{
 		lang: "lua-custom-provenance",
-		kit: {
-			cleanText: "local x = 1\nreturn x\n",
-		},
 		phases: {
 			appears: RUN,
 			fixToClean: NOT_BUILT,

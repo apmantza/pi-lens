@@ -1844,9 +1844,30 @@ function responseTo(rows, id, from) {
 function cancelledRequestIds(rows) {
 	const ids = new Set();
 	for (const r of rows)
-		if (r.method === "$/cancelRequest" && r.cancels !== undefined)
+		if (
+			clientSend(r) &&
+			r.method === "$/cancelRequest" &&
+			r.cancels !== undefined
+		)
 			ids.add(r.cancels);
 	return ids;
+}
+
+/**
+ * #6247 F1: LSP 3.18 permits an error response only where its response section
+ * allows a refusal. `textDocument/rename` says: "error: code and message set in
+ * case when rename could not be performed for any reason. Examples include:
+ * there is nothing at given `position` to rename (like a space), given symbol
+ * does not support renaming by the server or the code is invalid (e.g. does not
+ * compile)." RequestFailed (-32803) is the code for "A request failed but it
+ * was syntactically correct, e.g the method name was known and the parameters
+ * were valid." Protocol faults (-32601, -32602, -32603) are never answers.
+ */
+const SPEC_ALLOWED_REFUSALS = new Map([
+	["textDocument/rename", new Set([-32803])],
+]);
+function specAllowedRefusal(method, errorCode) {
+	return SPEC_ALLOWED_REFUSALS.get(method)?.has(errorCode) === true;
 }
 
 /**
@@ -3400,10 +3421,13 @@ export function classifyLocationResultShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0 || linksWithoutSupport > 0) return { cell: "no", raw };
-	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "a location request was unanswered or unchecked" },
+			raw: {
+				...raw,
+				reason: "a location request was unanswered, errored or unchecked",
+			},
 		};
 	return { cell: "yes", raw };
 }
@@ -3496,12 +3520,12 @@ export function classifyNullIsNoResult(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
 		return {
 			cell: "inconclusive",
 			raw: {
 				...raw,
-				reason: "a null-result request was unanswered or unchecked",
+				reason: "a null-result request was unanswered, errored or unchecked",
 			},
 		};
 	return { cell: "yes", raw };
@@ -3571,12 +3595,12 @@ export function classifyDocumentSymbolShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
 		return {
 			cell: "inconclusive",
 			raw: {
 				...raw,
-				reason: "a documentSymbol request was unanswered or unchecked",
+				reason: "a documentSymbol request was unanswered, errored or unchecked",
 			},
 		};
 	return { cell: "yes", raw };
@@ -3650,12 +3674,13 @@ export function classifyWorkspaceSymbolShapes(rows, { capabilities } = {}) {
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+	if (unanswered > 0 || errored > 0 || unchecked > 0 || checked === 0)
 		return {
 			cell: "inconclusive",
 			raw: {
 				...raw,
-				reason: "a workspace/symbol request was unanswered or unchecked",
+				reason:
+					"a workspace/symbol request was unanswered, errored or unchecked",
 			},
 		};
 	return { cell: "yes", raw };
@@ -3818,10 +3843,18 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "no",
 			raw: { ...raw, reason: "calls asked with no prepared item" },
 		};
-	if (prepareUnanswered > 0 || callUnanswered > 0)
+	if (
+		prepareUnanswered > 0 ||
+		prepareErrored > 0 ||
+		callUnanswered > 0 ||
+		callErrored > 0
+	)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "a call-hierarchy request was unanswered" },
+			raw: {
+				...raw,
+				reason: "a call-hierarchy request was unanswered or errored",
+			},
 		};
 	if (prepareItems === 0)
 		return {
@@ -3838,7 +3871,7 @@ export function classifyCallHierarchyTwoStep(rows, { capabilities } = {}) {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "a call request carried no captured item" },
 		};
-	if (callChecked === 0 && callErrored === 0 && prepareErrored === 0)
+	if (callChecked === 0)
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no call reply had a captured shape" },
@@ -4027,6 +4060,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 	let invalid = 0;
 	let unanswered = 0;
 	let errored = 0;
+	let refused = 0;
 	let unchecked = 0;
 	for (const [i, req] of requests) {
 		const res = responseTo(rows, req.id, i);
@@ -4035,7 +4069,8 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			continue;
 		}
 		if (res.errorCode !== undefined) {
-			errored += 1;
+			if (specAllowedRefusal(req.method, res.errorCode)) refused += 1;
+			else errored += 1;
 			continue;
 		}
 		if (!responseShapeChecked(res)) {
@@ -4060,13 +4095,30 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		invalid,
 		unanswered,
 		errored,
+		refused,
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
-	if (unanswered > 0 || unchecked > 0 || (checked === 0 && errored === 0))
+	if (errored > 0 || unanswered > 0 || unchecked > 0)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "a rename request was unanswered or unchecked" },
+			raw: {
+				...raw,
+				reason: "a rename request was unanswered, errored or unchecked",
+			},
+		};
+	if (checked === 0 && refused > 0)
+		return {
+			cell: "n/a",
+			raw: {
+				...raw,
+				reason: "rename refused with the spec-allowed RequestFailed (-32803)",
+			},
+		};
+	if (checked === 0)
+		return {
+			cell: "inconclusive",
+			raw: { ...raw, reason: "no rename reply had a captured shape" },
 		};
 	return { cell: "yes", raw };
 }
@@ -5189,6 +5241,23 @@ export function sendPlan({
 			after: ["wait"],
 		});
 	return plan;
+}
+
+/**
+ * #6247 CR5: the text the server holds after the driver sends `plan`: every
+ * didOpen/didChange text that was actually sent, skipping the ranged
+ * incremental step on a server without incremental sync and the didSave text
+ * (which changes nothing). The driver computes its probe position from this
+ * text, not the seed.
+ */
+export function lastSentText(plan, incremental) {
+	let text = plan[0]?.text ?? "";
+	for (const step of plan) {
+		if (step.incremental && !incremental) continue;
+		if (step.method === "textDocument/didSave") continue;
+		text = step.text;
+	}
+	return text;
 }
 
 /**

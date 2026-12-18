@@ -440,6 +440,7 @@ export interface SendStep {
 	symbols?: true;
 }
 export function sendPlan(sequence: ProbeSequence): SendStep[];
+export function lastSentText(plan: SendStep[], incremental: boolean): string;
 export interface Evaluated {
 	measured: number;
 	expected: number;
