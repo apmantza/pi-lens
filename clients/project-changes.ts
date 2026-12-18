@@ -199,19 +199,19 @@ export interface ProjectSequenceBase {
 // #1019 equivalence tests prove the partial path folds strictly FEWER entries
 // than the full replay for the same log — i.e. that the bound actually holds —
 // without a brittle spy on the path helpers.
-let _sequenceFoldCountForTests = 0;
+let _sequenceFoldCount = 0;
 export function getSequenceFoldCountForTests(): number {
-	return _sequenceFoldCountForTests;
+	return _sequenceFoldCount;
 }
 export function resetSequenceFoldCountForTests(): void {
-	_sequenceFoldCountForTests = 0;
+	_sequenceFoldCount = 0;
 }
 
 function foldEntry(
 	entry: ProjectChangeEntry,
 	fileSeqByPath: Map<string, number>,
 ): void {
-	_sequenceFoldCountForTests++;
+	_sequenceFoldCount++;
 	const key = normalizeMapKey(path.resolve(entry.filePath));
 	fileSeqByPath.set(key, Math.max(fileSeqByPath.get(key) ?? 0, entry.fileSeq));
 }

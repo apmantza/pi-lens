@@ -683,13 +683,13 @@ export function clearReviewGraphWorkspaceCache(cwd?: string): void {
 	_anyGraphStamped = false;
 }
 
-let _reviewGraphBuildGateForTests: (() => Promise<void>) | undefined;
+let _reviewGraphBuildGate: (() => Promise<void>) | undefined;
 
 /** Test seam for deterministically interleaving a build with cache eviction. */
 export function _setReviewGraphBuildGateForTests(
 	gate: (() => Promise<void>) | undefined,
 ): void {
-	_reviewGraphBuildGateForTests = gate;
+	_reviewGraphBuildGate = gate;
 }
 
 export interface ReviewGraphWorkspaceCacheSnapshot {
@@ -1631,18 +1631,18 @@ interface GraphSourceFilesResult {
 
 // Test-only override so the entry-budget propagation contract can be exercised
 // without constructing a 200k-entry fixture tree.
-let _reviewGraphEntryBudgetForTests: number | undefined;
+let _reviewGraphEntryBudget: number | undefined;
 export function _setReviewGraphEntryBudgetForTests(
 	maxScanEntries?: number,
 ): void {
-	_reviewGraphEntryBudgetForTests = maxScanEntries;
+	_reviewGraphEntryBudget = maxScanEntries;
 }
 
-let _reviewGraphEntryCounterForTests: (() => void) | undefined;
+let _reviewGraphEntryCounter: (() => void) | undefined;
 export function _setReviewGraphEntryCounterForTests(
 	counter?: () => void,
 ): void {
-	_reviewGraphEntryCounterForTests = counter;
+	_reviewGraphEntryCounter = counter;
 }
 
 export async function getGraphSourceFiles(
@@ -1673,12 +1673,12 @@ export async function getGraphSourceFiles(
 		// keeps (post-filter), not JSON/YAML/MD noise it would discard anyway.
 		extensions: MAIN_KIND_EXTENSIONS,
 		maxFiles: maxGraphFiles + 1,
-		...(_reviewGraphEntryBudgetForTests === undefined
+		...(_reviewGraphEntryBudget === undefined
 			? {}
-			: { maxScanEntries: _reviewGraphEntryBudgetForTests }),
-		...(_reviewGraphEntryCounterForTests === undefined
+			: { maxScanEntries: _reviewGraphEntryBudget }),
+		...(_reviewGraphEntryCounter === undefined
 			? {}
-			: { onEntryVisited: _reviewGraphEntryCounterForTests }),
+			: { onEntryVisited: _reviewGraphEntryCounter }),
 	});
 	const walkMs = Date.now() - walkStartedAt;
 	if (entryBudgetExceeded) {
@@ -2129,7 +2129,7 @@ let _persistWorkerRequestId = 0;
 let _persistAttemptId = 0;
 let _workerDisabled = false;
 let _persistWorkerUnavailableReason: string | undefined;
-let _lastWorkerFallbackReasonForTests: string | undefined;
+let _lastWorkerFallbackReason: string | undefined;
 
 let _persistWorkerHeapStatistics: PersistWorkerHeapStatistics | null = null;
 
@@ -2179,7 +2179,7 @@ const _checkpointWorkerRequests = new Map<number, PendingCheckpointWrite>();
 // Test-observable: how many checkpoint writes actually took the OFFLOADED
 // (worker) path rather than the synchronous fallback, so a test can assert the
 // offload really fired instead of passing trivially on a completed build.
-let _checkpointOffloadCountForTests = 0;
+let _checkpointOffloadCount = 0;
 
 function persistedData(pending: PendingPersist): PersistedGraphData {
 	return {
@@ -2469,7 +2469,7 @@ function writePendingOnMainThread(
 			// The persist SUCCEEDED via fallback — log the degradation under its
 			// own phase, not persist_failed (#950 review F7: a success followed
 			// by persist_failed read as contradiction in telemetry).
-			_lastWorkerFallbackReasonForTests = reason;
+			_lastWorkerFallbackReason = reason;
 			logReviewGraph({
 				cwd: key,
 				phase: "worker_fallback",
@@ -3267,7 +3267,7 @@ function writeReviewGraphCheckpoint(
 				: undefined,
 	};
 	worker.postMessage(request);
-	_checkpointOffloadCountForTests++;
+	_checkpointOffloadCount++;
 }
 
 /** Synchronous checkpoint write — the worker-unavailable fallback and the
@@ -3606,21 +3606,21 @@ export function resetReviewGraphPersistWorkerForTests(): void {
 	_persistWorker = undefined;
 	_persistWorkerHeapStatistics = null;
 	_persistWorkerUnavailableReason = undefined;
-	_lastWorkerFallbackReasonForTests = undefined;
+	_lastWorkerFallbackReason = undefined;
 	_checkpointWorkerRequests.clear();
 	_checkpointGenerations.clear();
-	_checkpointOffloadCountForTests = 0;
+	_checkpointOffloadCount = 0;
 }
 
 /** Test-only: count of checkpoint writes that took the offloaded worker path. */
 export function getCheckpointOffloadCountForTests(): number {
-	return _checkpointOffloadCountForTests;
+	return _checkpointOffloadCount;
 }
 
 export function getReviewGraphWorkerFallbackReasonForTests():
 	| string
 	| undefined {
-	return _lastWorkerFallbackReasonForTests;
+	return _lastWorkerFallbackReason;
 }
 
 export interface ReviewGraphPersistFlushResult {
@@ -5724,7 +5724,7 @@ async function _doBuildGraph(
 	// `await undefined` still yields a microtask, which reorders overlapping
 	// builds in production where no test gate is installed — only await a gate
 	// that exists.
-	if (_reviewGraphBuildGateForTests) await _reviewGraphBuildGateForTests();
+	if (_reviewGraphBuildGate) await _reviewGraphBuildGate();
 	const normalizedChanged = changedFiles.map((file) => normalizeMapKey(file));
 	const normalizedChangedSet = new Set(normalizedChanged);
 	logCwdWorktreeMismatchOnce(cwd, resolveIdentity);

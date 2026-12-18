@@ -545,12 +545,12 @@ function resolveSnapshotBodyPath(cwd: string): {
 // #947 meta-gate tests can assert "body parsed / not parsed" independently of
 // the compression format — the pre-#958 tests keyed this off a readJsonCache
 // spy, which the gz path (gunzip + JSON.parse) legitimately bypasses.
-let _snapshotBodyReadCountForTests = 0;
+let _snapshotBodyReadCount = 0;
 export function getSnapshotBodyReadCountForTests(): number {
-	return _snapshotBodyReadCountForTests;
+	return _snapshotBodyReadCount;
 }
 export function resetSnapshotBodyReadCountForTests(): void {
-	_snapshotBodyReadCountForTests = 0;
+	_snapshotBodyReadCount = 0;
 }
 
 function readSnapshotBody(
@@ -560,7 +560,7 @@ function readSnapshotBody(
 	snapshot: ProjectSnapshot | null;
 	rawBytes: number;
 } {
-	_snapshotBodyReadCountForTests++;
+	_snapshotBodyReadCount++;
 	if (!gz) {
 		const snapshot =
 			readJsonCache<ProjectSnapshot>(
@@ -793,21 +793,21 @@ const NARROW_DIGEST_HEAVY_KEY_LITERALS = [
 	"reverseDeps",
 ] as const;
 
-let _lastNarrowParseDigestForTests: NarrowParseDigest | undefined;
+let _lastNarrowParseDigest: NarrowParseDigest | undefined;
 export function getLastNarrowParseDigestForTests():
 	| NarrowParseDigest
 	| undefined {
-	return _lastNarrowParseDigestForTests;
+	return _lastNarrowParseDigest;
 }
 export function resetLastNarrowParseDigestForTests(): void {
-	_lastNarrowParseDigestForTests = undefined;
+	_lastNarrowParseDigest = undefined;
 }
 
 function parseExportsAndRulesOnly(
 	json: string,
 ): ProjectSnapshotExportsAndRules | null {
 	const narrowed = stripTopLevelJsonKeys(json, HEAVY_SNAPSHOT_KEYS);
-	_lastNarrowParseDigestForTests = {
+	_lastNarrowParseDigest = {
 		length: narrowed.length,
 		containsHeavyKey: NARROW_DIGEST_HEAVY_KEY_LITERALS.some((key) =>
 			narrowed.includes(`"${key}":`),
@@ -1056,11 +1056,11 @@ const _snapshotWorkerRequests = new Map<number, PendingSnapshotBody>();
 let _snapshotPersistWorker: Worker | undefined;
 let _snapshotWorkerRequestId = 0;
 let _snapshotWorkerDisabled = false;
-let _snapshotGenerationGateEnabledForTests = true;
-let _snapshotPromotionSeamForTests: (() => Promise<void>) | undefined;
-let _lastSnapshotPersistErrorForTests: string | undefined;
+let _snapshotGenerationGateEnabled = true;
+let _snapshotPromotionSeam: (() => Promise<void>) | undefined;
+let _lastSnapshotPersistError: string | undefined;
 let _snapshotExiting = false;
-let _snapshotWorkerBodyWritesForTests = 0;
+let _snapshotWorkerBodyWrites = 0;
 
 let _snapshotPersistWorkerHeapStatistics: PersistWorkerHeapStatistics | null =
 	null;
@@ -1099,7 +1099,7 @@ export function snapshotWorkerEnabled(): boolean {
 
 function pendingSnapshotIsCurrent(pending: PendingSnapshotBody): boolean {
 	return (
-		!_snapshotGenerationGateEnabledForTests ||
+		!_snapshotGenerationGateEnabled ||
 		_snapshotGenerationStates.get(pending.key)?.generation ===
 			pending.generation
 	);
@@ -1318,7 +1318,7 @@ function recordSnapshotPersistFailure(
 	// old body under a newer-seq meta is rejected on the body's own embedded
 	// seq), and dropping the authoritative entry means the next load reflects
 	// what is ACTUALLY on disk rather than the object we failed to persist.
-	_lastSnapshotPersistErrorForTests = error;
+	_lastSnapshotPersistError = error;
 	_failedSnapshotPersists.set(pending.key, {
 		seq: pending.snapshot.seq,
 		generation: pending.generation,
@@ -1745,7 +1745,7 @@ function writeSnapshotBodyOnMainThread(
 			writeMs: performance.now() - writeStarted,
 			offloaded: false,
 		});
-		if (reason) _lastSnapshotPersistErrorForTests = reason;
+		if (reason) _lastSnapshotPersistError = reason;
 	} catch (err) {
 		recordSnapshotPersistFailure(
 			pending,
@@ -1766,8 +1766,8 @@ function dispatchMainThreadWriteThroughSeam(
 	pending: PendingSnapshotBody,
 	reason: string | undefined,
 ): void {
-	if (_snapshotPromotionSeamForTests) {
-		void _snapshotPromotionSeamForTests().then(() =>
+	if (_snapshotPromotionSeam) {
+		void _snapshotPromotionSeam().then(() =>
 			writeSnapshotBodyOnMainThread(pending, reason),
 		);
 		return;
@@ -1823,9 +1823,9 @@ function handleSnapshotWorkerResult(
 	}
 	// Generation gate: a newer save already superseded this one — discard the
 	// stale stage file rather than promote it over the fresher body.
-	if (!result.skippedUnchanged) _snapshotWorkerBodyWritesForTests++;
+	if (!result.skippedUnchanged) _snapshotWorkerBodyWrites++;
 	if (
-		_snapshotGenerationGateEnabledForTests &&
+		_snapshotGenerationGateEnabled &&
 		_snapshotGenerationStates.get(pending.key)?.generation !== result.generation
 	) {
 		// The stale stage is part of the promotion transaction: remove it before
@@ -2039,8 +2039,8 @@ function getSnapshotPersistWorker(): Worker | undefined {
 					notePersistWorkerMessageFault("project-snapshot", "rejected", result);
 					return;
 				}
-				if (_snapshotPromotionSeamForTests) {
-					void _snapshotPromotionSeamForTests()
+				if (_snapshotPromotionSeam) {
+					void _snapshotPromotionSeam()
 						.then(() => handleSnapshotWorkerResult(result))
 						.catch((err: unknown) =>
 							notePersistWorkerMessageFault("project-snapshot", "threw", err),
@@ -2351,8 +2351,8 @@ export async function terminateProjectSnapshotPersistWorkerForTests(): Promise<v
 /** Test-only: restore worker creation + clear generation state after a deliberate death. */
 export function resetProjectSnapshotPersistWorkerForTests(): void {
 	_snapshotWorkerDisabled = false;
-	_snapshotGenerationGateEnabledForTests = true;
-	_snapshotPromotionSeamForTests = undefined;
+	_snapshotGenerationGateEnabled = true;
+	_snapshotPromotionSeam = undefined;
 	_snapshotPersistWorker = undefined;
 	_snapshotPersistWorkerHeapStatistics = null;
 	_snapshotWorkerRequests.clear();
@@ -2362,8 +2362,8 @@ export function resetProjectSnapshotPersistWorkerForTests(): void {
 	_activeSnapshotPersists.clear();
 	_queuedSnapshotPersists.clear();
 	_snapshotExiting = false;
-	_snapshotWorkerBodyWritesForTests = 0;
-	_lastSnapshotPersistErrorForTests = undefined;
+	_snapshotWorkerBodyWrites = 0;
+	_lastSnapshotPersistError = undefined;
 }
 
 /** Test-only: expose bounded queue state without retaining snapshot bodies. */
@@ -2378,7 +2378,7 @@ export function getProjectSnapshotPersistStateForTests(cwd: string): {
 		active: _activeSnapshotPersists.has(key),
 		queued: _queuedSnapshotPersists.has(key),
 		successfulFingerprint: _successfulSnapshotPersists.get(key)?.fingerprint,
-		workerBodyWrites: _snapshotWorkerBodyWritesForTests,
+		workerBodyWrites: _snapshotWorkerBodyWrites,
 	};
 }
 
@@ -2386,18 +2386,18 @@ export function getProjectSnapshotPersistStateForTests(cwd: string): {
 export function setProjectSnapshotGenerationGateForTests(
 	enabled: boolean,
 ): void {
-	_snapshotGenerationGateEnabledForTests = enabled;
+	_snapshotGenerationGateEnabled = enabled;
 }
 
 /** Test-only seam immediately before generation-gated promotion. */
 export function setProjectSnapshotPromotionSeamForTests(
 	seam: (() => Promise<void>) | undefined,
 ): void {
-	_snapshotPromotionSeamForTests = seam;
+	_snapshotPromotionSeam = seam;
 }
 
 export function getProjectSnapshotPersistErrorForTests(): string | undefined {
-	return _lastSnapshotPersistErrorForTests;
+	return _lastSnapshotPersistError;
 }
 
 // ── #2442 test-only seams: exercise the three BoundedFifoMap-backed caches ──

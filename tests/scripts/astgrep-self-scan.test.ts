@@ -966,6 +966,159 @@ d("governance suite: turn-count-wait (#4865)", () => {
 	});
 });
 
+// F4 #6329: one case per row of the gate's state table, through the real
+// governance scan (ast-grep rule + self-scan semantic row implementation).
+d("governance suite: no-production-test-only-export-import state table", () => {
+	const governance = suiteByName("governance");
+	const GOVERNANCE_SGCONFIG = path.join(
+		repoRoot(),
+		"scripts",
+		"governance-rules",
+		"sgconfig.yml",
+	);
+
+	async function scanProductionScratch(
+		files: Record<string, string>,
+		scanPaths = ["clients"],
+	) {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-token-"));
+		try {
+			for (const [rel, source] of Object.entries(files)) {
+				const abs = path.join(root, rel);
+				fs.mkdirSync(path.dirname(abs), { recursive: true });
+				fs.writeFileSync(abs, source, "utf-8");
+			}
+			const result = await runSelfScan({
+				root,
+				suite: governance,
+				scanPaths,
+				ruleIds: selfScanRuleIds(repoRoot(), governance),
+				sgConfigPath: GOVERNANCE_SGCONFIG,
+			});
+			return result.findings
+				.map((f) => ({
+					line: (f.range?.start?.line ?? -1) + 1,
+					text: String(f.text ?? ""),
+				}))
+				.sort((a, b) => a.line - b.line);
+		} finally {
+			removeTempDirSync(root);
+		}
+	}
+
+	it("row 1: admits the owning declaration in its module", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hooks.ts": [
+				"export function _resetHookForTests(): void {}",
+				"export const _seedHookForTests = 1;",
+				"class Hooks { _methodHookForTests(): void {} }",
+				"",
+			].join("\n"),
+		});
+		expect(findings).toEqual([]);
+	});
+
+	it("row 2: refuses any other identifier occurrence of the token", async () => {
+		const findings = await scanProductionScratch({
+			"clients/use.ts": "export const keep = _secretHookForTests;\n",
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 3: refuses string, template and computed-key literal text", async () => {
+		const findings = await scanProductionScratch({
+			"clients/literals.ts": [
+				'export const text = "_secretHookForTests";',
+				"export const template = `_secretHookForTests`;",
+				'export const { ["_secretHookForTests"]: keep } = {} as Record<string, number>;',
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1, 2, 3]);
+	});
+
+	it("row 3 r2 miss: refuses template-literal subscripts", async () => {
+		const findings = await scanProductionScratch({
+			"clients/template.ts":
+				"export const value = ({} as Record<string, number>)[`_secretHookForTests`];\n",
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 3 r2 miss: refuses computed-string destructuring keys", async () => {
+		const findings = await scanProductionScratch({
+			"clients/computed.ts":
+				'export const { ["_secretHookForTests"]: keep } = {} as Record<string, number>;\n',
+		});
+		expect(findings.map((f) => f.line)).toEqual([1]);
+	});
+
+	it("row 4: refuses an unresolvable computed key on a hook-exporting namespace", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/use.ts": [
+				'import * as m from "./hook.js";',
+				'const key = "secretHookForTests";',
+				"export const a = m[key];",
+				'export const b = m["_" + "secretHookForTests"];',
+				"export const { [key]: c } = m;",
+				"",
+			].join("\n"),
+			"clients/plain.ts": "export const ordinary = 1;\n",
+			"clients/use-plain.ts": [
+				'import * as p from "./plain.js";',
+				'const key = "ordinary";',
+				"export const a = p[key];",
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([3, 4, 5]);
+	});
+
+	it("row 5: refuses dynamic import()/require() of a relative module exporting a hook", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/dyn.ts": [
+				'export const load = () => import("./hook.js");',
+				'export const loadNow = () => require("./hook.js");',
+				'export const missing = () => import("./missing.js");',
+				'export const external = () => import("node:fs");',
+				"",
+			].join("\n"),
+			"clients/plain.ts": "export const ordinary = 1;\n",
+			"clients/dyn-plain.ts": [
+				'export const load = () => import("./plain.js");',
+				'export const loadNow = () => require("./plain.js");',
+				"",
+			].join("\n"),
+		});
+		expect(findings.map((f) => f.line)).toEqual([1, 2, 3]);
+	});
+
+	it("row 6: ignores comments that mention the token", async () => {
+		const findings = await scanProductionScratch({
+			"clients/comment.ts": [
+				'// import { _secretHookForTests } from "./hook.js";',
+				"/* const x = `_secretHookForTests`; */",
+				"export const ordinary = 1;",
+				"",
+			].join("\n"),
+		});
+		expect(findings).toEqual([]);
+	});
+
+	it("row 7: tests/ is out of scope", async () => {
+		const findings = await scanProductionScratch(
+			{
+				"tests/use.test.ts":
+					'import { _secretHookForTests } from "../clients/hook.js";\n',
+			},
+			["tests"],
+		);
+		expect(findings).toEqual([]);
+	});
+});
+
 // #5072: the row-without-producer direction of both ledgers, on a row each
 // cell plants. The two live-finding cases above run the same comparison over
 // the real scan; these run without the CLI, so the CI job that skips the

@@ -1,57 +1,65 @@
-# F1 #6329: production imports/re-exports of `_*ForTests` names.
+# F1/F4 #6329 state table for no-production-test-only-export-import.
+# The rule matches the token anywhere in identifiers and string/template
+# literals (comments ignored), admitting only the owning declaration name;
+# the module-acquisition rows are exercised through the self-scan seam in
+# tests/scripts/astgrep-self-scan.test.ts.
 id: no-production-test-only-export-import
 valid:
-  # A production module defining its own test-only hook is not an import.
+  # Row 1: the owning declaration is admitted (function, const, class, method).
   - |
     export function _resetThingForTests(): void {}
     export const _resetOtherForTests = (): void => {};
-  # Ordinary names and external namespace imports are outside the rule.
+    class Hooks { _resetMethodForTests(): void {} }
+  # Ordinary names and external modules are outside the token.
   - |
     import { ordinary } from "./thing.js";
     import * as fs from "node:fs";
     export * from "some-package";
-  # Strings and comments are not code.
+  # Row 6: comments are blanked; a comment-only mention stays clean.
   - |
     // import { _evidenceStateForTests } from "./x.js";
-    const text = 'import { _evidenceStateForTests } from "./x.js"';
-    const other = "_evidenceStateForTests";
-  # An object literal property is not a destructuring pattern or member read.
-  - |
-    const o = { _fieldForTests: 1 };
-  # A member with an ordinary name is clean.
-  - |
-    import * as fs from "node:fs";
-    fs.readFileSync("x");
+    /* const text = "_evidenceStateForTests"; m[`_evidenceStateForTests`]; */
+    const ordinary = 1;
 invalid:
-  # Named import, direct and aliased.
+  # Row 2: any other identifier occurrence of the token is refused.
+  - |
+    const keep = _evidenceStateForTests;
   - |
     import { _evidenceStateForTests } from "./diagnostic-evidence.js";
   - |
     import { _evidenceStateForTests as keep } from "./diagnostic-evidence.js";
   - |
     import { other as _localAliasForTests } from "./x.js";
-  # Named re-export with a source.
   - |
-    export { _evidenceStateForTests } from "./diagnostic-evidence.js";
+    export { _evidenceStateForTests };
   - |
-    export { other as _exportAliasForTests } from "./x.js";
-  # Namespace import from a relative module is unrecognised and refused.
-  - |
-    import * as m from "./diagnostic-evidence.js";
-  # Namespace member and string subscript are refused.
+    export { other as _exportAliasForTests };
   - |
     import * as m from "./diagnostic-evidence.js";
     m._evidenceStateForTests({} as never);
   - |
-    import * as m from "./diagnostic-evidence.js";
-    m["_evidenceStateForTests"]({} as never);
-  # Wildcard relative re-export is unrecognised and refused.
-  - |
-    export * from "./diagnostic-evidence.js";
-  # Destructuring bindings from a namespace/dynamic import are refused.
+    const o = { _fieldForTests: 1 };
   - |
     import * as m from "./diagnostic-evidence.js";
     const { _evidenceStateForTests } = m;
   - |
     import * as m from "./diagnostic-evidence.js";
     const { _evidenceStateForTests: keep } = m;
+  # Row 3: string, template, regex and computed-key literal text is refused.
+  - |
+    const text = "_evidenceStateForTests";
+  - |
+    const text = `_evidenceStateForTests`;
+  - |
+    const pattern = /_evidenceStateForTests/;
+  - |
+    import * as m from "./diagnostic-evidence.js";
+    m["_evidenceStateForTests"]({} as never);
+  # Row 3 r2 miss: template-literal subscript.
+  - |
+    import * as m from "./diagnostic-evidence.js";
+    m[`_evidenceStateForTests`]({} as never);
+  # Row 3 r2 miss: computed-string destructuring key.
+  - |
+    import * as m from "./diagnostic-evidence.js";
+    const { ["_evidenceStateForTests"]: keep } = m;

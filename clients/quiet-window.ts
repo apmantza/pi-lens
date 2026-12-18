@@ -41,7 +41,6 @@ import { sampleProcesses } from "./resource-sampler.js";
 import type { GenerationHandle } from "./generation-guard.js";
 import type { RuntimeCoordinator } from "./runtime-coordinator.js";
 import {
-	_resetQuietWindowEnabledForTests,
 	isQuietWindowEnabled,
 	quietWindowWaitMs,
 } from "./quiet-window-config.js";
@@ -105,11 +104,8 @@ export function _resetQuietWindowTasksForTests(): void {
 // does not drag this module's `resource-sampler` → `pidusage` import in with
 // them. Re-exported here so every existing importer is unaffected and there is
 // still one memo behind `isQuietWindowEnabled`.
-export {
-	isQuietWindowEnabled,
-	quietWindowWaitMs,
-	_resetQuietWindowEnabledForTests,
-};
+export { isQuietWindowEnabled, quietWindowWaitMs };
+export { _resetQuietWindowEnabledForTests } from "./quiet-window-config.js";
 
 // Re-entrancy guard: agent_settled can fire multiple times per session
 // (once per completed/aborted run). If a previous quiet-window run is still

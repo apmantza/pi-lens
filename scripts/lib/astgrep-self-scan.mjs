@@ -268,10 +268,21 @@ export async function runSelfScan({
 		);
 	}
 
+	let allFindings = findings;
+	if (suite === SUITES.governance && ids.includes(TEST_ONLY_EXPORT_RULE_ID)) {
+		const napi = await import("@ast-grep/napi");
+		allFindings = [
+			...findings,
+			...findTestOnlyAcquisitionFindings(root, scanPaths, napi),
+		];
+	}
+
 	return {
 		ruleIds: ids,
-		findings: findings.filter((f) => f.severity !== ADVISORY_SEVERITY),
-		advisoryFindings: findings.filter((f) => f.severity === ADVISORY_SEVERITY),
+		findings: allFindings.filter((f) => f.severity !== ADVISORY_SEVERITY),
+		advisoryFindings: allFindings.filter(
+			(f) => f.severity === ADVISORY_SEVERITY,
+		),
 		// undefined (not 0) when ast-grep's --inspect output shape changes
 		// underneath us -- an unparsed count must not silently read as
 		// "scanned zero files" and trip the dead-scan guard for the wrong
@@ -282,6 +293,531 @@ export async function runSelfScan({
 			: undefined,
 		stderr: stderrText,
 	};
+}
+
+const TEST_ONLY_EXPORT_RULE_ID = "no-production-test-only-export-import";
+const TEST_ONLY_NAME = /_([A-Za-z0-9]+)ForTests/;
+const PRODUCTION_ROOTS = ["clients", "tools", "scripts", "mcp"];
+const SOURCE_EXTENSIONS = new Set([
+	".ts",
+	".tsx",
+	".mts",
+	".cts",
+	".js",
+	".jsx",
+	".mjs",
+	".cjs",
+]);
+
+function isProductionSourcePath(rel) {
+	const normalized = rel.replace(/\\/g, "/");
+	return (
+		normalized === "index.ts" ||
+		PRODUCTION_ROOTS.some((root) => normalized.startsWith(`${root}/`))
+	);
+}
+
+function mayContainProductionSources(rel) {
+	if (!rel || rel === ".") return true;
+	const normalized = rel.replace(/\\/g, "/");
+	const first = normalized.split("/")[0];
+	return PRODUCTION_ROOTS.includes(first) || normalized === "index.ts";
+}
+
+function collectProductionSourceFiles(root, scanPaths) {
+	const files = [];
+	const walk = (abs, rel) => {
+		if (!mayContainProductionSources(rel)) return;
+		let stat;
+		try {
+			stat = fs.statSync(abs);
+		} catch {
+			return;
+		}
+		if (stat.isDirectory()) {
+			for (const entry of fs.readdirSync(abs)) {
+				walk(path.join(abs, entry), rel ? `${rel}/${entry}` : entry);
+			}
+			return;
+		}
+		if (!stat.isFile()) return;
+		const normalized = rel.replace(/\\/g, "/");
+		if (
+			isProductionSourcePath(normalized) &&
+			SOURCE_EXTENSIONS.has(path.extname(normalized).toLowerCase())
+		) {
+			files.push({ abs, rel: normalized });
+		}
+	};
+	for (const scanPath of scanPaths) {
+		const abs = path.resolve(root, scanPath);
+		const rel = path.relative(root, abs).replace(/\\/g, "/");
+		if (rel.startsWith("..")) continue;
+		walk(abs, rel === "." ? "" : rel);
+	}
+	return files;
+}
+
+function sourceLanguage(napi, filePath) {
+	const ext = path.extname(filePath).toLowerCase();
+	if (ext === ".tsx" || ext === ".jsx") return napi.Lang.Tsx;
+	if (ext === ".js" || ext === ".mjs" || ext === ".cjs") {
+		return napi.Lang.JavaScript;
+	}
+	return napi.Lang.TypeScript;
+}
+
+function parseSourceText(napi, filePath, text) {
+	try {
+		return napi.parse(sourceLanguage(napi, filePath), text).root();
+	} catch {
+		return undefined;
+	}
+}
+
+function parseSourceFile(napi, filePath) {
+	try {
+		return parseSourceText(napi, filePath, fs.readFileSync(filePath, "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+function staticStringValue(node) {
+	if (!node) return undefined;
+	const kind = node.kind();
+	if (kind === "string") {
+		const raw = node.text();
+		if (raw.startsWith('"')) {
+			try {
+				return JSON.parse(raw);
+			} catch {
+				return raw.slice(1, -1);
+			}
+		}
+		return raw.slice(1, -1).replace(/\\(['\\])/g, "$1");
+	}
+	if (kind === "template_string") {
+		if (
+			node.children().some((child) => child.kind() === "template_substitution")
+		) {
+			return undefined;
+		}
+		return node
+			.text()
+			.slice(1, -1)
+			.replace(/\\([`\\])/g, "$1");
+	}
+	if (kind === "parenthesized_expression") {
+		return staticStringValue(node.children().find((child) => child.isNamed()));
+	}
+	return undefined;
+}
+
+function isRelativeSpecifier(specifier) {
+	return (
+		specifier.startsWith("./") ||
+		specifier.startsWith("../") ||
+		specifier === "." ||
+		specifier === ".."
+	);
+}
+
+function resolveRelativeSource(fromFile, specifier) {
+	const clean = specifier.split(/[?#]/, 1)[0];
+	const base = path.resolve(path.dirname(fromFile), clean);
+	const candidates = [];
+	const add = (candidate) => {
+		if (!candidates.includes(candidate)) candidates.push(candidate);
+	};
+	add(base);
+	const ext = path.extname(base).toLowerCase();
+	if ([".js", ".mjs", ".cjs", ".jsx"].includes(ext)) {
+		const stem = base.slice(0, -ext.length);
+		for (const replacement of [
+			".ts",
+			".tsx",
+			".mts",
+			".cts",
+			".js",
+			".jsx",
+			".mjs",
+			".cjs",
+		]) {
+			add(stem + replacement);
+		}
+	} else if (![".ts", ".tsx", ".mts", ".cts"].includes(ext)) {
+		for (const replacement of [
+			".ts",
+			".tsx",
+			".mts",
+			".cts",
+			".js",
+			".jsx",
+			".mjs",
+			".cjs",
+		]) {
+			add(base + replacement);
+			add(path.join(base, `index${replacement}`));
+		}
+	}
+	for (const candidate of candidates) {
+		try {
+			if (fs.statSync(candidate).isFile()) return candidate;
+		} catch {
+			// try the next extension mapping
+		}
+	}
+	return undefined;
+}
+
+function descendantsOfKind(root, kind) {
+	const out = [];
+	const visit = (node) => {
+		for (const child of node.children()) {
+			if (child.kind() === kind) out.push(child);
+			visit(child);
+		}
+	};
+	visit(root);
+	return out;
+}
+
+function walkNodes(root, visit) {
+	for (const child of root.children()) {
+		visit(child);
+		walkNodes(child, visit);
+	}
+}
+
+function exportedDeclarationNames(exportStatement) {
+	const names = [];
+	for (const child of exportStatement.children()) {
+		if (
+			child.kind() === "function_declaration" ||
+			child.kind() === "class_declaration"
+		) {
+			const nameNode = child.field("name");
+			if (nameNode && TEST_ONLY_NAME.test(nameNode.text())) {
+				names.push(nameNode.text());
+			}
+			continue;
+		}
+		if (
+			child.kind() === "lexical_declaration" ||
+			child.kind() === "variable_declaration"
+		) {
+			for (const declarator of descendantsOfKind(
+				child,
+				"variable_declarator",
+			)) {
+				const nameNode = declarator.field("name");
+				if (
+					nameNode &&
+					nameNode.kind() === "identifier" &&
+					TEST_ONLY_NAME.test(nameNode.text())
+				) {
+					names.push(nameNode.text());
+				}
+			}
+		}
+	}
+	return names;
+}
+
+function hookExportSummary(absFile, napi, state) {
+	if (state.cache.has(absFile)) return state.cache.get(absFile);
+	if (state.visiting.has(absFile)) return { hooks: new Set(), ordinary: false };
+	state.visiting.add(absFile);
+	const hooks = new Set();
+	let ordinary = false;
+	try {
+		const root = parseSourceFile(napi, absFile);
+		if (!root) {
+			hooks.add("__unresolved__");
+			return { hooks, ordinary };
+		}
+		const importedHookLocals = new Set();
+		const top = root.children();
+		for (const stmt of top) {
+			if (stmt.kind() !== "import_statement") continue;
+			const source = staticStringValue(stmt.field("source"));
+			const target =
+				source && isRelativeSpecifier(source)
+					? resolveRelativeSource(absFile, source)
+					: undefined;
+			const targetSummary = target
+				? hookExportSummary(target, napi, state)
+				: undefined;
+			for (const spec of descendantsOfKind(stmt, "import_specifier")) {
+				const imported = spec.field("name")?.text() ?? "";
+				const local = spec.field("alias")?.text() ?? imported;
+				if (
+					TEST_ONLY_NAME.test(imported) ||
+					TEST_ONLY_NAME.test(local) ||
+					targetSummary?.hooks.has(imported)
+				) {
+					importedHookLocals.add(local);
+				}
+			}
+			const clause = stmt
+				.children()
+				.find((child) => child.kind() === "import_clause");
+			const defaultBinding = clause
+				?.children()
+				.find((child) => child.kind() === "identifier");
+			if (defaultBinding && targetSummary?.hooks.has("default")) {
+				importedHookLocals.add(defaultBinding.text());
+			}
+		}
+		for (const stmt of top) {
+			if (stmt.kind() !== "export_statement") continue;
+			const hasDefault = stmt
+				.children()
+				.some((child) => child.kind() === "default");
+			const clause = stmt
+				.children()
+				.find((child) => child.kind() === "export_clause");
+			const source = staticStringValue(stmt.field("source"));
+			const relativeSource = source && isRelativeSpecifier(source);
+			const target = relativeSource
+				? resolveRelativeSource(absFile, source)
+				: undefined;
+			const targetSummary = target
+				? hookExportSummary(target, napi, state)
+				: undefined;
+			if (clause) {
+				for (const spec of descendantsOfKind(clause, "export_specifier")) {
+					const localName = spec.field("name")?.text() ?? spec.text();
+					const exportedName = spec.field("alias")?.text() ?? localName;
+					if (
+						TEST_ONLY_NAME.test(localName) ||
+						TEST_ONLY_NAME.test(exportedName)
+					) {
+						hooks.add(exportedName);
+					} else if (source) {
+						if (relativeSource && targetSummary?.hooks.has(localName)) {
+							hooks.add(exportedName);
+						} else {
+							ordinary = true;
+						}
+					} else if (importedHookLocals.has(localName)) {
+						hooks.add(exportedName);
+					} else {
+						ordinary = true;
+					}
+				}
+				continue;
+			}
+			if (source) {
+				if (!relativeSource || !targetSummary) {
+					ordinary = true;
+					continue;
+				}
+				const namespaceExport = stmt
+					.children()
+					.find((child) => child.kind() === "namespace_export");
+				if (namespaceExport) {
+					const binding = namespaceExport
+						.children()
+						.find((child) => child.kind() === "identifier");
+					if (targetSummary.hooks.size > 0) {
+						hooks.add(binding?.text() ?? "__namespace__");
+					}
+					ordinary = true;
+				} else {
+					for (const name of targetSummary.hooks) {
+						if (name !== "default") hooks.add(name);
+					}
+					if (targetSummary.ordinary) ordinary = true;
+				}
+				continue;
+			}
+			const declared = exportedDeclarationNames(stmt);
+			if (declared.length > 0) {
+				for (const name of declared) hooks.add(name);
+			} else if (hasDefault && TEST_ONLY_NAME.test(stmt.text())) {
+				hooks.add("default");
+			} else {
+				ordinary = true;
+			}
+		}
+	} finally {
+		state.visiting.delete(absFile);
+	}
+	const summary = { hooks, ordinary };
+	state.cache.set(absFile, summary);
+	return summary;
+}
+
+function relativeSpecifierPrefix(node) {
+	return /^\s*\(*\s*["'`]\.\.?\//.test(node.text());
+}
+
+function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
+	const files = collectProductionSourceFiles(root, scanPaths);
+	const state = { cache: new Map(), visiting: new Set() };
+	const findings = [];
+	const pushFinding = (rel, node, message) => {
+		const range = node.range();
+		const text = node.text();
+		findings.push({
+			ruleId: TEST_ONLY_EXPORT_RULE_ID,
+			file: rel,
+			range: {
+				byteOffset: {
+					start: range.start.index ?? 0,
+					end: range.end.index ?? 0,
+				},
+				start: { line: range.start.line, column: range.start.column },
+				end: { line: range.end.line, column: range.end.column },
+			},
+			lines: text.split("\n")[0].trim(),
+			text,
+			message,
+			severity: "error",
+		});
+	};
+	for (const { abs, rel } of files) {
+		const sourceText = fs.readFileSync(abs, "utf8");
+		if (!/\bimport\s*\*|\bimport\s*\(|\brequire\s*\(/.test(sourceText)) {
+			continue;
+		}
+		const fileRoot = parseSourceText(napi, abs, sourceText);
+		if (!fileRoot) continue;
+		const namespaceLocals = new Set();
+		for (const stmt of fileRoot.children()) {
+			if (stmt.kind() !== "import_statement") continue;
+			const namespaceNode = descendantsOfKind(stmt, "namespace_import")[0];
+			if (!namespaceNode) continue;
+			const binding = namespaceNode
+				.children()
+				.find((child) => child.kind() === "identifier");
+			const spec = staticStringValue(stmt.field("source"));
+			if (!binding || !spec || !isRelativeSpecifier(spec)) continue;
+			const target = resolveRelativeSource(abs, spec);
+			const summary = target
+				? hookExportSummary(target, napi, state)
+				: undefined;
+			if (summary && summary.hooks.size > 0) {
+				namespaceLocals.add(binding.text());
+			}
+		}
+		const aliasLocals = new Set(namespaceLocals);
+		let changed = true;
+		while (changed) {
+			changed = false;
+			for (const decl of descendantsOfKind(fileRoot, "variable_declarator")) {
+				const nameNode = decl.field("name");
+				const valueNode = decl.field("value");
+				if (
+					nameNode?.kind() !== "identifier" ||
+					!valueNode ||
+					valueNode.kind() !== "identifier" ||
+					!aliasLocals.has(valueNode.text()) ||
+					aliasLocals.has(nameNode.text())
+				) {
+					continue;
+				}
+				aliasLocals.add(nameNode.text());
+				changed = true;
+			}
+		}
+		walkNodes(fileRoot, (node) => {
+			const kind = node.kind();
+			if (kind === "call_expression") {
+				const fn = node.field("function");
+				const isImport = fn?.kind() === "import";
+				const isRequire =
+					fn?.kind() === "identifier" && fn.text() === "require";
+				if (!isImport && !isRequire) return;
+				const args = node.field("arguments");
+				const firstArg = args?.children().find((child) => child.isNamed());
+				if (!firstArg) return;
+				const spec = staticStringValue(firstArg);
+				if (spec !== undefined) {
+					if (!isRelativeSpecifier(spec)) return;
+					const target = resolveRelativeSource(abs, spec);
+					const summary = target
+						? hookExportSummary(target, napi, state)
+						: undefined;
+					if (!summary || (summary.hooks.size > 0 && !summary.ordinary)) {
+						pushFinding(
+							rel,
+							node,
+							"Dynamic import()/require() of a relative module that exports a test-only hook is refused.",
+						);
+					}
+				} else if (relativeSpecifierPrefix(firstArg)) {
+					pushFinding(
+						rel,
+						node,
+						"Unresolvable relative dynamic import()/require() is refused as unrecognized.",
+					);
+				}
+				return;
+			}
+			if (kind === "subscript_expression") {
+				const object = node.field("object");
+				const index = node.field("index");
+				if (
+					object?.kind() === "identifier" &&
+					aliasLocals.has(object.text()) &&
+					staticStringValue(index) === undefined
+				) {
+					pushFinding(
+						rel,
+						node,
+						"Computed key on a module namespace object that exports a test-only hook is refused as unrecognized.",
+					);
+				}
+				return;
+			}
+			if (kind === "pair_pattern") {
+				const computed = node
+					.children()
+					.find((child) => child.kind() === "computed_property_name");
+				if (!computed) return;
+				const keyNode = computed.children().find((child) => child.isNamed());
+				if (!keyNode || staticStringValue(keyNode) !== undefined) return;
+				let parent = node.parent();
+				let sourceNode;
+				while (parent) {
+					if (parent.kind() === "variable_declarator") {
+						sourceNode = parent.field("value");
+						break;
+					}
+					if (parent.kind() === "assignment_expression") {
+						sourceNode = parent.field("right");
+						break;
+					}
+					if (
+						[
+							"function_declaration",
+							"method_definition",
+							"arrow_function",
+							"statement_block",
+							"expression_statement",
+						].includes(parent.kind())
+					) {
+						break;
+					}
+					parent = parent.parent();
+				}
+				if (
+					sourceNode?.kind() === "identifier" &&
+					aliasLocals.has(sourceNode.text())
+				) {
+					pushFinding(
+						rel,
+						node,
+						"Computed destructuring key from a module namespace object that exports a test-only hook is refused as unrecognized.",
+					);
+				}
+			}
+		});
+	}
+	return findings;
 }
 
 /** Runs the suite's rule tests (`testConfigs` in its sgconfig: planted

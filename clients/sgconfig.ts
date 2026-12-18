@@ -8,7 +8,7 @@ import { findLocalToolConfig, realpathOrResolve } from "./path-utils.js";
 import {
 	getUserRuleRoot,
 	ruleCorpusFingerprintForCycle,
-	_resetRuleCorpusCycleFingerprintsForTests,
+	_resetRuleCorpusCycleFingerprintsForTests as resetRuleCorpusCycleFingerprintsForTests,
 } from "./custom-rule-locations.js";
 import { scannerReportParentDir } from "./scanner-temp-root.js";
 
@@ -481,5 +481,5 @@ export function _resetBaselineSgconfigForTests(): void {
 	// The baseline cache is keyed on a fingerprint this module no longer
 	// recomputes per call, so a test that clears one must clear the other or
 	// the next resolve in the same cycle reuses a stale corpus identity.
-	_resetRuleCorpusCycleFingerprintsForTests();
+	resetRuleCorpusCycleFingerprintsForTests();
 }

@@ -48,7 +48,7 @@
 import type { FilesTouchedPayload } from "./bus-publish.js";
 import { incrementDegradationCount } from "./degradation-ledger.js";
 import {
-	_resetAgentNudgeEnabledForTests,
+	_resetAgentNudgeEnabledForTests as resetAgentNudgeEnabledForTests,
 	isAgentNudgeEnabled,
 } from "./env-utils.js";
 import { hashText } from "./finding-identity.js";
@@ -266,7 +266,7 @@ export function _resetAgentNudgeForTests(): void {
 	_touched.clear();
 	_relevanceFilteredCount = 0;
 	_queueEpoch = 0;
-	_resetAgentNudgeEnabledForTests();
+	resetAgentNudgeEnabledForTests();
 }
 
 // --- Kill switch: `isAgentNudgeEnabled` in env-utils.ts, shared with recent-touches.ts (#6166) ---
