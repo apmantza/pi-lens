@@ -1290,6 +1290,7 @@ export function storePushAnswer(
 ): void {
 	const evidence = dataOf(state);
 	evidence.pushDiagnostics.set(normalizedPath, diagnostics);
+	noteAnsweredUnder(state, diagnostics, state.serverStatus?.revision);
 	if (diagnostics.length === 0)
 		evidence.unwithdrawnPushFindings?.delete(normalizedPath);
 	evidence.pushDiagnosticTimestamps.set(normalizedPath, Date.now());
