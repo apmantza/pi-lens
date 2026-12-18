@@ -241,7 +241,7 @@ describe("safeSpawnAsync teardown whose signals are all refused (#3375 H3384-1)"
 		// The child neither exits nor closes, so `closed` is false when the
 		// 1000 ms escalation fires and the refused SIGKILL is actually sent.
 		await vi.advanceTimersByTimeAsync(1500);
-		if (process.platform === "win32") {
+		if (realPlatform === "win32") {
 			// Load-time /proc absence makes the fabricated pid look owned, so the
 			// pinned-linux spawn takes the POSIX group branch (negative pid).
 			expect(killSpy).toHaveBeenCalledWith(-4242, "SIGKILL");

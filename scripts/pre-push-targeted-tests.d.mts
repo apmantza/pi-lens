@@ -41,7 +41,10 @@ export function resolveDiffRange(
 ): string[] | null;
 
 /** The gate's temp root: `PI_LENS_PREPUSH_TMPDIR`, else `<PI_LENS_HOME>/prepush-tmp`, else `~/.local/share/pi-lens-prepush` (#5439, #5536). */
-export function resolvePrePushTmpRoot(env?: NodeJS.ProcessEnv): string;
+export function resolvePrePushTmpRoot(
+	env?: NodeJS.ProcessEnv,
+	pathImpl?: typeof import("node:path"),
+): string;
 
 /** Create the root and answer its kernel-real path (#5439). */
 export function ensurePrePushTmpRoot(root: string): string;

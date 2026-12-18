@@ -1097,9 +1097,12 @@ describe("pre-push temp root pin (#5439)", () => {
 	});
 
 	it("honours PI_LENS_HOME as the machine-state parent", () => {
-		expect(resolvePrePushTmpRoot({ PI_LENS_HOME: "/machine/home " })).toBe(
-			path.join(path.resolve("/machine/home"), "prepush-tmp"),
-		);
+		expect(
+			resolvePrePushTmpRoot({ PI_LENS_HOME: "/machine/home " }, path.posix),
+		).toBe("/machine/home/prepush-tmp");
+		expect(
+			resolvePrePushTmpRoot({ PI_LENS_HOME: "C:\\machine\\home " }, path.win32),
+		).toBe("C:\\machine\\home\\prepush-tmp");
 	});
 
 	it("resolves a relative PI_LENS_HOME, like getLockPath", () => {
