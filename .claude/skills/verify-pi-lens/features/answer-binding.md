@@ -18,8 +18,9 @@ Scenario: `scripts/scenarios/lsp-answer-binding.mjs`.
 
 An agent writes a file whose check takes longer than the wait (a large typst
 or markdown document), then writes it again. No check reads "confirmed
-clean" for dirty bytes, and no clean check reports the earlier write's
-finding. An unconfirmed check reads "check timed out", the safe verdict.
+clean" for dirty bytes, and an earlier write's finding never settles a later
+check's wait; it may stay listed while that check reads "check timed out",
+the safe verdict (I1).
 
 ## Driving it with the MCP layer
 
@@ -36,7 +37,8 @@ directory from SKILL.md's Launch.
   wait, then a slow dirty write. The dirty check must not read "confirmed
   clean".
 - **Goal, `burst-finding`:** tinymist; a dirty and a clean write checked at
-  once. The clean check must not report the dirty one's finding.
+  once. The clean check must not read confirmed clean, and the dirty check's
+  finding must not settle its wait; the finding may stay listed.
 - **Goal, `silence-refused`:** marksman (silent on clean); a clean write
   answered only after the dirty write was sent. The dirty check must not
   read "confirmed clean" from the silence fallback.

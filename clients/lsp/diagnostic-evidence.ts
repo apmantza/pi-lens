@@ -615,12 +615,17 @@ export function recordPublicationReceipt(
 	const cap =
 		sentAtReceipt === undefined ? sent : Math.min(sent, sentAtReceipt);
 	const versionless = docVersion === undefined;
-	if (sent === 0)
+	if (sent === 0) {
+		// #6352 F1: a publish for a path before any send (a workspace file)
+		// still creates the ledger, so its stored answer carries pairedSend 0
+		// and a later send makes it older -> unattributed.
+		ledgerFor(state, normalizedPath);
 		return {
 			versionless,
 			...(versionless ? { pairedSend: sent, unattributed: false } : {}),
 			unattributed: false,
 		};
+	}
 	const hadLedger = dataOf(state).sendLedgers.has(normalizedPath);
 	const ledger = ledgerFor(state, normalizedPath);
 	const answeredBefore = ledger.answered;
@@ -638,8 +643,8 @@ export function recordPublicationReceipt(
 	ledger.answered = Math.max(answeredBefore, Math.min(answeredBefore + 1, cap));
 	ledger.credited = true;
 	if (!versionless) return { versionless, unattributed: false };
-	// A state seeded without any recorded send transition (tests; no live
-	// path publishes before its send hook) pairs to the latest derived send.
+	// A state seeded without any recorded send transition (tests) pairs to
+	// the latest derived send; a live receipt at sent 0 created its ledger above.
 	if (!hadLedger) return { versionless, pairedSend: sent, unattributed: false };
 	const ambiguous = ledger.ambiguous || ledger.lapsed;
 	const pairedSend = owedBefore <= 1 ? sent : ledger.answered;

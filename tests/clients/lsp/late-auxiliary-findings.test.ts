@@ -1815,9 +1815,9 @@ describe("turn-end late-auxiliary drain never delivers an older revision's scan 
 			expect(counts(counted)).toEqual({ sent: 1, published: 0 });
 			// #6230 L2: credited at receipt (1), taken back once for the refresh (0).
 			expect(counts(first)).toEqual({ sent: 1, published: 0 });
-			expect(
-				scanner.state.evidence.sendLedgers.has(normalizeMapKey(unopened)),
-			).toBe(false);
+			// #6352 F1: the pre-send receipt creates the ledger, but the refresh
+			// takes back no publication on a path with no send.
+			expect(counts(unopened)).toEqual({ sent: 0, published: 0 });
 			vi.advanceTimersByTime(300);
 		} finally {
 			vi.useRealTimers();

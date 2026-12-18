@@ -103,6 +103,26 @@ describe("#6230 L2 send ledger", () => {
 		expect(await wait).toBe("deadline-expired");
 	});
 
+	it("does not read a pre-send stored answer as clean after a later fallback open", async () => {
+		const { state, publish } = harness();
+		// A server may publish for a path before any send exists (workspace
+		// files). The receipt pairs to ordinal 0; a later send is ordinal 1.
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(publicationCountsForPath(state, KEY).sent).toBe(0);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "clean",
+			basis: "attributed",
+		});
+		await handleNotifyChange(state, FILE, "b1");
+		expect(publicationCountsForPath(state, KEY).sent).toBe(1);
+		expect(readStoredAnswer(state, KEY)).toMatchObject({
+			kind: "unconfirmed",
+			rule: "PUBLISH_VERSION",
+			reason: "unattributed",
+		});
+	});
+
 	it("does not count a receipt against a send made after it arrived", async () => {
 		const { state, publish } = harness();
 		await open(state, "b0");

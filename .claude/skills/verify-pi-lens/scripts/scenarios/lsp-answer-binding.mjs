@@ -114,6 +114,7 @@ export async function setup(ctx, variant) {
 			JSON.stringify({ lsp: { queryMaxFileLines: 40000 } }),
 		);
 		ctx.write(".marksman.toml", "");
+		ctx.write(".git/HEAD", "ref: refs/heads/main\n");
 		ctx.write(markdown.file, markdown.dirty(0, SECTIONS));
 	} else ctx.write(typst.file, "= T\n\n#undefinedfn0()\n");
 }
@@ -157,9 +158,17 @@ export async function run(ctx, variant) {
 		const second = check(ctx, typst, "B: clean");
 		const [, b] = await Promise.all([first, second]);
 		const reported = typst.finding.test(b.out.text);
+		// I1 keeps an unattributed finding listed when B times out (the accepted
+		// slow-clean phantom), so assert the binding: B is not confirmed clean
+		// and A's finding did not settle B's wait.
 		ctx.expect(
-			"B (clean) does not report A's finding",
-			!reported,
+			"B (clean) does not read as a confirmed clean check",
+			b.status !== "succeeded",
+			`finding ${reported}, lsp status ${b.status}, ${b.out.ms} ms`,
+		);
+		ctx.expect(
+			"A (dirty) finding does not settle B's wait",
+			b.status !== "reported",
 			`finding ${reported}, lsp status ${b.status}, ${b.out.ms} ms`,
 		);
 		return;
