@@ -13,7 +13,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 type VerdictModule =
 	typeof import("../../scripts/sonar-processing-verdict.mjs");
@@ -210,6 +210,55 @@ describe("sonar-processing-verdict (#6266)", () => {
 		expect(result.errors).toEqual([
 			"::error::sonar-processing-verdict: cannot reach SonarCloud CE task: boom ::error::forged second third fourth ",
 		]);
+	});
+
+	it("flattens control characters at the default console sinks", async () => {
+		const { runProcessingVerdict } = await load();
+		const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+		const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+		try {
+			const success = scriptedFetch([
+				jsonResponse({
+					task: { id: "task\n::warning::forged", status: "SUCCESS" },
+				}),
+			]);
+			expect(
+				await runProcessingVerdict({
+					cwd: reportTaskDir(successReport),
+					env: { SONAR_TOKEN: "test-token" },
+					fetchImpl: success.fetchImpl,
+				}),
+			).toBe(0);
+			expect(logSpy.mock.calls).toEqual([
+				[
+					"sonar-processing-verdict: CE task task ::warning::forged SUCCESS (quality gate is advisory and not checked)",
+				],
+			]);
+			const failed = scriptedFetch([
+				jsonResponse({
+					task: {
+						id: taskFailed.task.id,
+						status: "FAILED",
+						errorMessage: "first\n::error::forged\rsecond\u0007",
+					},
+				}),
+			]);
+			expect(
+				await runProcessingVerdict({
+					cwd: reportTaskDir(failedReport),
+					env: { SONAR_TOKEN: "test-token" },
+					fetchImpl: failed.fetchImpl,
+				}),
+			).toBe(1);
+			expect(errorSpy.mock.calls).toEqual([
+				[
+					`::error::sonar-processing-verdict: CE task ${taskFailed.task.id} FAILED: first ::error::forged second `,
+				],
+			]);
+		} finally {
+			logSpy.mockRestore();
+			errorSpy.mockRestore();
+		}
 	});
 
 	it("polls PENDING and IN_PROGRESS until a terminal status", async () => {
