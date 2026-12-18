@@ -926,9 +926,11 @@ describe("lens_diagnostics mode=delta", () => {
 			],
 		});
 
-		const result = await run(makeTool(), { mode: "all" });
-		const text = String(result.content[0].text);
-		expect(text).toContain(`cwd=${toDisplayPath(path.resolve("/proj/src"))}`);
+		await withPlatform("win32", async () => {
+			const result = await run(makeTool(), { mode: "all" });
+			const text = String(result.content[0].text);
+			expect(text).toContain(`cwd=${toDisplayPath(path.resolve("/proj/src"))}`);
+		});
 	});
 
 	it("uses the server-owned cwd for the rendered row", async () => {

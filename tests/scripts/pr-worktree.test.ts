@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	classifyNodeModules,
@@ -413,6 +414,29 @@ describe("pr-worktree planner (pure)", () => {
 		expect(worktreeBranchName(path.join("w", "review-2"))).toBe(
 			"pr-worktree/review-2",
 		);
+	});
+});
+
+describe("pr-worktree CLI clean tree", () => {
+	it("loads from a tracked source copy without the generated clients output", async () => {
+		const tree = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-pr-worktree-clean-"),
+		);
+		createdRoots.push(tree);
+		const scripts = path.resolve(__dirname, "../..", "scripts");
+		fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
+		fs.copyFileSync(
+			path.join(scripts, "pr-worktree.mjs"),
+			path.join(tree, "scripts", "pr-worktree.mjs"),
+		);
+		fs.cpSync(path.join(scripts, "lib"), path.join(tree, "scripts", "lib"), {
+			recursive: true,
+		});
+		const loaded = await import(
+			/* @vite-ignore */
+			pathToFileURL(path.join(tree, "scripts", "pr-worktree.mjs")).href
+		);
+		expect(loaded.run).toBeTypeOf("function");
 	});
 });
 

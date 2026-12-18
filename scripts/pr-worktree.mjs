@@ -53,7 +53,7 @@ import {
 	worktreeBranchName,
 } from "./lib/pr-worktree.mjs";
 import { parseWorktreeList } from "./lib/worktree-hygiene.mjs";
-import { toDisplayPath } from "../clients/path-utils.js";
+import { toDisplayPath } from "./lib/display-path.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
 
 const USAGE = [

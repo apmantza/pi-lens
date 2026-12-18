@@ -3135,9 +3135,8 @@ async function expandPathsToFiles(
 		// held files and is not an empty answer.
 		if (collected.eligible === 0) directoriesWithoutFiles.push(directory);
 		for (const file of collected.files) {
-			const key = normalizeMapKey(file);
-			seenFileKeys.add(key);
-			files.push(key);
+			seenFileKeys.add(normalizeMapKey(file));
+			files.push(file);
 		}
 	}
 	if (capped) {
@@ -3239,7 +3238,7 @@ async function runBatchFileDiagnostics(
 	}
 	if (fileErrors.length > 0) lines.push("", "File errors:", ...fileErrors);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));
@@ -3330,7 +3329,7 @@ async function runBatchFileDiagnostics(
 			unconfirmedFiles: unconfirmed,
 			timedOutFiles: timedOut > 0 ? timedOut : undefined,
 			outcomes: results.map((result) => ({
-				file: result.file,
+				file: normalizeMapKey(result.file),
 				outcome: result.outcome,
 				reason: batchOutcomeReason(result),
 				primaryDiagnosticsCount: result.diagnostics.filter(
@@ -3413,10 +3412,9 @@ async function collectDirectoryScanFiles(
 		);
 		return collectedFiles.length > 0;
 	});
-	const fresh = collectedFiles.flatMap((file) => {
-		const key = normalizeMapKey(file);
-		return seen.has(key) ? [] : [key];
-	});
+	const fresh = collectedFiles.flatMap((file) =>
+		seen.has(normalizeMapKey(file)) ? [] : [file],
+	);
 	return {
 		files: fresh.slice(0, maxFiles),
 		capped: fresh.length > maxFiles,
@@ -3499,7 +3497,7 @@ async function runDirectoryDiagnostics(
 	);
 	const suppressedLine = dispositionSuppressedLine(dispositionSuppressed);
 	const outcomeDetails: BatchOutcomeDetail[] = results.map((result) => ({
-		file: result.file,
+		file: normalizeMapKey(result.file),
 		outcome: result.outcome!,
 		reason: batchOutcomeReason(result),
 	}));

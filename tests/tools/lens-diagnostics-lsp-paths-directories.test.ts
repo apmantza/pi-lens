@@ -15,7 +15,11 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
-import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	toDisplayPath,
+	toPosix,
+} from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -393,6 +397,81 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 		}
 	});
 
+	it("hands the raw scan path to the server while recording its normalized map key", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-raw-scan-");
+		const ws = env.tmpDir;
+		try {
+			// POSIX permits a backslash in a filename; Windows uses the native
+			// separator, so the raw scan path differs from the normalized key there
+			// too.
+			const name = path.sep === "\\" ? "raw-scan.ts" : "odd\\raw-scan.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(file, "const value: number = 'bad';\n");
+			const touched: string[] = [];
+			const touchFile = vi.fn(async (filePath: string) => {
+				touched.push(filePath);
+				return {
+					diags: [
+						{
+							severity: 1 as const,
+							message: "finding in raw scan",
+							range: {
+								start: { line: 0, character: 0 },
+								end: { line: 0, character: 1 },
+							},
+							source: "ts",
+							serverId: "typescript",
+						},
+					],
+					confirmation: "confirmed" as const,
+				};
+			});
+			const service = makeLspServiceDouble({
+				touchFile,
+				getDiagnostics: vi.fn(async () => []),
+				getDiagnosticsHealth: vi.fn(() => undefined),
+				getCapabilitySnapshots: vi.fn(async () => []),
+			});
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir],
+					severity: "all",
+				});
+				expect(result.details.outcomeCounts?.failed).toBe(0);
+				expect(touched).toEqual([file]);
+				expect(findingFiles(result)).toEqual([normalizeMapKey(file)]);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops a directory file already named explicitly when the spellings differ", async () => {
+		const env = setupTestEnvironment("pi-lens-3965-key-overlap-");
+		const ws = env.tmpDir;
+		try {
+			const name = path.sep === "\\" ? "dup.ts" : "odd\\dup.ts";
+			const dir = path.join(ws, "src");
+			const file = path.join(dir, name);
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(file, "const value: number = 'bad';\n");
+			const service = makeService([file]);
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [dir, file],
+					severity: "all",
+				});
+				expect(result.details.filesChecked).toBe(1);
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
 	it("keeps explicit duplicate entries and checks an overlapping file once", async () => {
 		const env = setupTestEnvironment("pi-lens-3965-overlap-");
 		const ws = env.tmpDir;
@@ -473,7 +552,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			expect(text(result)).toContain(
 				`No supported source files found in: ${empty}`,
 			);
-			expect(findingFiles(result)).toEqual([bad]);
+			expect(findingFiles(result)).toEqual([toPosix(bad)]);
 
 			// Bounded: five named, the rest counted, one line.
 			const manyEmpty = Array.from({ length: 6 }, (_, index) => {

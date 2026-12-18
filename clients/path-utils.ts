@@ -31,6 +31,9 @@ import { win32 } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { BoundedFifoMap } from "./bounded-cache.js";
 import { minimatch } from "./deps/minimatch.js";
+import { toDisplayPath } from "../scripts/lib/display-path.mjs";
+
+export { toDisplayPath };
 
 /**
  * Detect a positively Windows-shaped path, regardless of the host OS.
@@ -74,21 +77,6 @@ export function basenameForShape(filePath: string): string {
  */
 export function toPosix(filePath: string): string {
 	return filePath.replace(/\\/g, "/");
-}
-
-/**
- * Host-native display spelling for a path shown to a user. Pure separator
- * conversion: on Windows it folds `/` to `\\` (idempotent on an
- * already-native spelling); on POSIX it returns the input unchanged, because a
- * backslash there is a legal filename character. It never resolves, stats,
- * lowercases or changes a drive letter, so it is safe on an already-resolved
- * display path and must never feed a map key, subject identity, durable record
- * or LSP URI: those stay posix through `toPosix`/`normalizeMapKey`.
- */
-export function toDisplayPath(filePath: string): string {
-	return process.platform === "win32"
-		? filePath.replace(/\//g, "\\")
-		: filePath;
 }
 
 /** Return whether `filePath` is fully qualified under Windows semantics. */
