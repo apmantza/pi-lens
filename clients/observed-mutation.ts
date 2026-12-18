@@ -1299,7 +1299,7 @@ export interface SettledSweepArgs {
 	) => Record<number, string> | undefined;
 	isRecordable?: (filePath: string) => boolean;
 	/** Project root the skip record's unscanned file names are relative to (#6213). */
-	projectRoot?: string;
+	projectRoot: string;
 	signal?: AbortSignal;
 	dbg?: (msg: string) => void;
 }
@@ -1716,7 +1716,7 @@ export async function runObservedSettledSweep(
 		let unscannedFiles: string | undefined;
 		if (kept !== undefined) {
 			const unscanned = kept.unscanned ?? [];
-			const projectRoot = args.projectRoot ?? process.cwd();
+			const projectRoot = args.projectRoot;
 			const named = unscanned
 				.slice(0, OBSERVED_SWEEP_UNSCANNED_NAMES_MAX)
 				.map((filePath) => toProjectRelativePath(filePath, projectRoot));

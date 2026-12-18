@@ -9079,6 +9079,7 @@ async function sweepSiblingAndControl(
 ): Promise<string[]> {
 	const result = await runObservedSettledSweep({
 		turnIndex,
+		projectRoot: f.root,
 		getTrackedPaths: () => [f.sibling, f.control],
 		record: () => true,
 		isRecordable: (candidate) => isRecordableProjectPath(candidate, f.root),

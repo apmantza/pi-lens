@@ -128,6 +128,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(control, SOURCE);
 			const key = normalizeMapKey(path.resolve(control));
 			const base = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -145,6 +146,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -157,6 +159,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 			const next = sink();
 			const second = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => [control],
 				record: next.record,
@@ -166,6 +169,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(next.entries.map((entry) => entry.filePath)).toEqual([key]);
 			// Delivered once: a third sweep sees a settled file.
 			const third = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 3,
 				getTrackedPaths: () => [control],
 				record: sink().record,
@@ -187,6 +191,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(first, SOURCE);
 			fs.writeFileSync(second, SOURCE);
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,
@@ -202,6 +207,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,
@@ -407,6 +413,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 450);
 			const stalled = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -435,6 +442,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				return file;
 			});
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -445,6 +453,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 250);
 			const parked = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -492,6 +501,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [sibling, control];
 			const key = normalizeMapKey(path.resolve(control));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -504,6 +514,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realStat as typeof fs.promises.stat);
 			delayInside(stat as never, 250);
 			const parked = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -515,6 +526,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			expect(await skipRecords()).toEqual([]);
 
 			const resumed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -536,12 +548,14 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(file, SOURCE);
 			const tracked = [file, alias];
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
 			});
 			fs.writeFileSync(file, REWRITTEN);
 			const swept = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -565,6 +579,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [first, second];
 			const key = normalizeMapKey(path.resolve(first));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -582,6 +597,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				return realStat(...args);
 			}) as typeof fs.promises.stat);
 			const aborted = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -594,6 +610,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 
 			const resumed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -622,6 +639,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			// reaches f0 (the stalled file) after 88 healthy files.
 			for (let pass = 0; pass < 4; pass += 1) {
 				await runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex: pass,
 					getTrackedPaths: () => tracked,
 					record: sink().record,
@@ -634,6 +652,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const recorded = sink();
 			const sweep = (turnIndex: number) =>
 				runObservedSettledSweep({
+					projectRoot: env.tmpDir,
 					turnIndex,
 					getTrackedPaths: () => tracked,
 					record: recorded.record,
@@ -673,6 +692,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			const tracked = [a, b, c];
 			const keyOf = (file: string) => normalizeMapKey(path.resolve(file));
 			await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => tracked,
 				record: sink().record,
@@ -687,6 +707,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 				.mockImplementation(realRead as typeof fs.promises.readFile);
 			const first = sink();
 			const timedOut = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 1,
 				getTrackedPaths: () => tracked,
 				record: first.record,
@@ -712,6 +733,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 
 			const next = sink();
 			const second = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 2,
 				getTrackedPaths: () => tracked,
 				record: next.record,
@@ -735,6 +757,7 @@ describe("#6213 settled sweep outcomes and what they commit", () => {
 			fs.writeFileSync(first, SOURCE);
 			fs.writeFileSync(second, SOURCE);
 			const failed = await runObservedSettledSweep({
+				projectRoot: env.tmpDir,
 				turnIndex: 0,
 				getTrackedPaths: () => [first, second],
 				record: sink().record,

@@ -3853,14 +3853,14 @@ function activateExtension(hostPi: ExtensionAPI) {
 					}),
 				getStoredLineHashes: (candidate) =>
 					storedLineHashesFor(settleGuard, candidate),
+				projectRoot: cwd,
 				// Merge of #2449 into #2450: #2449 wrote this gate as the
 				// hand-spelled `isPathIgnoredByProject` + `isExternalOrVendorFile`
 				// pair, which is the duplication #2450's review round 2 (F4)
 				// consolidated into `isRecordableProjectPath`. Routed through the
 				// helper so the settled sweep, the read bridge, the mutation
 				// bridge and the direct LSP path all ask ONE question.
-				isRecordable: (candidate) =>
-					isRecordableProjectPath(candidate, runtime.projectRoot),
+				isRecordable: (candidate) => isRecordableProjectPath(candidate, cwd),
 				signal: ctx?.signal,
 				dbg,
 			});

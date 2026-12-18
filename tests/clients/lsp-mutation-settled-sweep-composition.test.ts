@@ -187,6 +187,7 @@ async function seedLedger(scenario: Scenario): Promise<void> {
 	const seed = sweepRecorder();
 	const first = await runObservedSettledSweep({
 		turnIndex: 1,
+		projectRoot: scenario.root,
 		getTrackedPaths: scenario.tracked,
 		record: seed.record,
 		isRecordable: (candidate) =>
@@ -203,6 +204,7 @@ async function settle(
 	const sink = sweepRecorder();
 	const result = await runObservedSettledSweep({
 		turnIndex: 2,
+		projectRoot: scenario.root,
 		getTrackedPaths: scenario.tracked,
 		record: sink.record,
 		isRecordable: (candidate) =>

@@ -3660,6 +3660,7 @@ describe("#5551 r2: the classified chain marks its write handled once, before it
 
 			const sweepArgs = (turnIndex: number, replays: string[]) => ({
 				turnIndex,
+				projectRoot: env.tmpDir,
 				getTrackedPaths: () => [filePath],
 				record: (entry: { filePath: string }) => {
 					replays.push(entry.filePath);
