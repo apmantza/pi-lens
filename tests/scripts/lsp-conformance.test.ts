@@ -116,7 +116,7 @@ import {
 	classifyRepublishOnChange,
 	classifySaveAfterChangeOrder,
 	probePosition,
-	renameProbePosition,
+	resultShapeProbePlan,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
 	classifyServerStatusReady,
@@ -1256,10 +1256,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 12 so earlier refresh verdicts are never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(12);
+	it("bumps the schema to 13 so S8's classifier and probe sequence are never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(13);
 		const today = night("yes");
-		for (const schema of [9, 10, 11])
+		for (const schema of [10, 11, 12])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1267,6 +1267,20 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("still parses a legacy schema-12 matrix fixture", () => {
+		const legacy = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					__dirname,
+					"../fixtures/lsp-conformance/legacy-schema-12-matrix.json",
+				),
+				"utf8",
+			),
+		);
+		expect(legacy.schema).toBe(12);
+		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 });
 
@@ -6122,106 +6136,148 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		).toMatchObject({ cell: "inconclusive", raw: { callErrored: 1 } });
 	});
 
-	it("keeps legacy RequestFailed (-32803) rename refusals n/a and unmatched errors inconclusive", () => {
+	it("keeps every rename error inconclusive, whatever its code or message", () => {
 		const caps = { renameProvider: true };
-		expect(
-			classifyRenameResult(
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32803),
-				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "n/a", raw: { refused: 1, checked: 0 } });
-		expect(
-			classifyRenameResult(
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
-					request(4, 2, "textDocument/rename"),
-					error(5, 2, -32803),
-				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "yes", raw: { refused: 1, checked: 1 } });
-		expect(
-			classifyRenameResult(
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32602),
-				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const rows = (errorCode: number, message: string) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			error(3, 1, errorCode, message),
+		];
+		const cases: Array<[number, string]> = [
+			[-32603, "internal parser crashed: ambiguous AST node"],
+			[-32603, "Cannot rename: internal server error"],
+			[-32803, "internal parser crashed"],
+			[-32600, "invalid request: ambiguous parameters"],
+			[-32603, "internal parser crashed"],
+			[-32602, "conformanceProbeRename is not a valid name"],
+			[-32601, "method not found"],
+			[-32098, "no reference origin found"],
+		];
+		for (const [code, message] of cases)
+			expect(
+				classifyRenameResult(rows(code, message), { capabilities: caps }),
+				`${code} ${message}`,
+			).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const mixed = [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+			request(4, 2, "textDocument/rename"),
+			error(5, 2, -32803),
+		];
+		expect(classifyRenameResult(mixed, { capabilities: caps })).toMatchObject({
+			cell: "inconclusive",
+			raw: { errored: 1, checked: 1 },
+		});
 	});
 
-	it("judges a rename refusal only with prepareRename null or a spec-allowed message", () => {
+	it("keeps prepareRename null or error paired with a rename error inconclusive", () => {
 		const caps = { renameProvider: true };
-		const withPrepare = (result: unknown) => [
-			...initRows(caps),
-			request(2, 1, "textDocument/prepareRename"),
-			response(3, 1, result),
-			request(4, 2, "textDocument/rename"),
-			error(5, 2, -32600, "rename is not available here: AmbiguousResolution"),
-		];
-		expect(
-			classifyRenameResult(withPrepare(null), { capabilities: caps }),
-		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
-		const prepareNullUnmatched = [
-			...initRows(caps),
-			request(2, 1, "textDocument/prepareRename"),
-			response(3, 1, null),
-			request(4, 2, "textDocument/rename"),
-			error(5, 2, -32603, "internal parser crashed"),
-		];
-		expect(
-			classifyRenameResult(prepareNullUnmatched, { capabilities: caps }),
-		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
-		expect(
-			classifyRenameResult(
+		const cases: Array<[string, WireRow[]]> = [
+			[
+				"prepare null then -32603",
 				[
 					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32602, "conformanceProbeRename is not a valid name"),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32603, "internal parser crashed"),
 				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "n/a", raw: { refused: 1, errored: 0 } });
-		expect(
-			classifyRenameResult(
+			],
+			[
+				"prepare error then -32603",
 				[
 					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32603, "internal parser crashed"),
+					request(2, 1, "textDocument/prepareRename"),
+					error(3, 1, -32803, "cannot rename"),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32603, "internal parser crashed"),
 				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+			],
+			[
+				"prepare null then -32601",
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32601, "method not found"),
+				],
+			],
+			[
+				"prepare null then no rename sent",
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+				],
+			],
+		];
+		for (const [name, rows] of cases)
+			expect(
+				classifyRenameResult(rows, { capabilities: caps }),
+				name,
+			).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("plans prepareRename gating and range position, a null-result rename skip and snake_case newName", () => {
+		const uri = "file:///workspace/a.ts";
+		const position = { line: 0, character: 2 };
+		const input = (capabilities: Record<string, unknown>, windowMs = 120) =>
+			resultShapeProbePlan({
+				capabilities,
+				uri,
+				position,
+				workspaceSymbolQuery: "a",
+				windowMs,
+			});
+		const withPrepare = input({ renameProvider: { prepareProvider: true } });
+		expect(withPrepare.prepare).toEqual({
+			method: "textDocument/prepareRename",
+			params: { textDocument: { uri }, position },
+		});
+		expect(input({ renameProvider: true }).prepare).toBeNull();
+		expect(
+			input({ renameProvider: { prepareProvider: false } }).prepare,
+		).toBeNull();
 		const range = {
 			start: { line: 2, character: 7 },
 			end: { line: 2, character: 11 },
 		};
-		expect(renameProbePosition({ range }, { line: 0, character: 0 })).toEqual({
-			line: 2,
-			character: 7,
+		expect(withPrepare.rename({ range })).toEqual({
+			method: "textDocument/rename",
+			params: {
+				textDocument: { uri },
+				position: { line: 2, character: 7 },
+				newName: "conformance_probe_rename",
+			},
 		});
-		expect(renameProbePosition(range, { line: 0, character: 0 })).toEqual({
-			line: 2,
-			character: 7,
+		expect(withPrepare.rename(range)).toMatchObject({
+			params: { position: { line: 2, character: 7 } },
 		});
-		expect(renameProbePosition(null, { line: 0, character: 0 })).toEqual({
-			line: 0,
-			character: 0,
+		expect(withPrepare.rename({ defaultBehavior: true })).toMatchObject({
+			params: { position },
+		});
+		expect(withPrepare.rename(null)).toBeNull();
+		expect(input({ renameProvider: true }).rename(undefined)).toEqual({
+			method: "textDocument/rename",
+			params: {
+				textDocument: { uri },
+				position,
+				newName: "conformance_probe_rename",
+			},
 		});
 		expect(
-			renameProbePosition({ defaultBehavior: true }, { line: 0, character: 0 }),
-		).toEqual({ line: 0, character: 0 });
+			input({ workspaceSymbolProvider: true }, 250).workspaceSymbol,
+		).toEqual({
+			method: "workspace/symbol",
+			params: { query: "a" },
+			waitMs: 500,
+		});
+		expect(input({}).workspaceSymbol).toBeNull();
 	});
 
-	it("wireRow keeps the refusal message, bounded and workspace-relative", () => {
+	it("wireRow records errorCode and never the server's message text", () => {
 		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
 		const row = wireRow(
 			{
@@ -6231,17 +6287,15 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 					id: 1,
 					error: {
 						code: -32098,
-						message: "no feature at file:///tmp/ws/bad.tf " + "x".repeat(400),
+						message: "no feature at /home/runner/secret.tf token=ghp_SECRET123",
 					},
 				},
 			},
 			opts,
 		);
 		expect(row.errorCode).toBe(-32098);
-		expect(row.errorMessage).toMatch(
-			/^no feature at file:\/\/\/workspace\/bad\.tf /,
-		);
-		expect(row.errorMessage?.length).toBe(300);
+		expect("errorMessage" in row).toBe(false);
+		expect(JSON.stringify(row)).not.toContain("ghp_SECRET123");
 	});
 
 	it("probePosition uses the text the server holds after skipped incremental steps", () => {

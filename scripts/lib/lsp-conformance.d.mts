@@ -68,7 +68,6 @@ export interface WireRow {
 	resultShape?: Record<string, unknown>;
 	resultEdit?: Record<string, unknown>;
 	errorCode?: number;
-	errorMessage?: string;
 	result?: { capabilities: Record<string, unknown>; serverInfo?: unknown };
 	/** #6247: on the client's `initialize` request. */
 	declares?: {
@@ -372,6 +371,28 @@ export function renameProbePosition(
 	prepareResult: unknown,
 	fallback: { line: number; character: number },
 ): { line: number; character: number };
+export interface ResultShapeProbePlan {
+	prepare: {
+		method: "textDocument/prepareRename";
+		params: Record<string, unknown>;
+	} | null;
+	rename: (prepareResult: unknown) => {
+		method: "textDocument/rename";
+		params: Record<string, unknown>;
+	} | null;
+	workspaceSymbol: {
+		method: "workspace/symbol";
+		params: Record<string, unknown>;
+		waitMs: number;
+	} | null;
+}
+export function resultShapeProbePlan(input: {
+	capabilities: Record<string, unknown> | undefined;
+	uri: string;
+	position: { line: number; character: number };
+	workspaceSymbolQuery: string;
+	windowMs: number;
+}): ResultShapeProbePlan;
 
 export type Agreement =
 	| "conforms"

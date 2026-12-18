@@ -84,8 +84,8 @@ import {
 	MATRIX_SCHEMA,
 	probePosition,
 	probeRequestWindowMs,
-	renameProbePosition,
 	probeSequence,
+	resultShapeProbePlan,
 	renderSummary,
 	runGracefulShutdown,
 	saveKind,
@@ -633,26 +633,25 @@ async function probeFixture(fx, entry, bound) {
 				),
 			);
 		const pos = probePosition(lastSentText(plan, incremental));
+		const shapePlan = resultShapeProbePlan({
+			capabilities: cap,
+			uri,
+			position: pos,
+			workspaceSymbolQuery: path.basename(absFile, path.extname(absFile)),
+			windowMs: probeWindowMs,
+		});
 		// #6247 slice S8: where the server supports prepareRename, ask whether
-		// the position is renameable and use its range start for the rename.
-		let renamePos = pos;
-		if (
-			provider(cap.renameProvider) &&
-			typeof cap.renameProvider === "object" &&
-			cap.renameProvider.prepareProvider === true
-		) {
-			let prepared;
+		// the position is renameable. A null result means no rename is sent;
+		// a non-null result names the position to rename.
+		let prepared;
+		if (shapePlan.prepare) {
 			const prep = connection
-				.sendRequest("textDocument/prepareRename", {
-					textDocument: { uri },
-					position: pos,
-				})
+				.sendRequest(shapePlan.prepare.method, shapePlan.prepare.params)
 				.then((result) => {
 					prepared = result;
 				})
 				.catch(() => {});
 			await settleWithin(prep, probeWindowMs);
-			renamePos = renameProbePosition(prepared, pos);
 		}
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
@@ -682,21 +681,18 @@ async function probeFixture(fx, entry, bound) {
 			});
 		if (provider(cap.documentSymbolProvider))
 			req("textDocument/documentSymbol", { textDocument: { uri } });
-		if (provider(cap.workspaceSymbolProvider))
+		if (shapePlan.workspaceSymbol)
 			settle(
 				connection
-					.sendRequest("workspace/symbol", {
-						query: path.basename(absFile, path.extname(absFile)),
-					})
+					.sendRequest(
+						shapePlan.workspaceSymbol.method,
+						shapePlan.workspaceSymbol.params,
+					)
 					.catch(() => {}),
-				probeWindowMs * 2,
+				shapePlan.workspaceSymbol.waitMs,
 			);
-		if (provider(cap.renameProvider))
-			req("textDocument/rename", {
-				textDocument: { uri },
-				position: renamePos,
-				newName: "conformance_probe_rename",
-			});
+		const renameSend = shapePlan.rename(prepared);
+		if (renameSend) req(renameSend.method, renameSend.params);
 		if (provider(cap.codeActionProvider))
 			settle(client.codeAction(absFile, 0, 0, 0, 1).catch(() => undefined));
 		if (provider(cap.callHierarchyProvider)) {
