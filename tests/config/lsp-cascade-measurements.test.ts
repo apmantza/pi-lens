@@ -42,14 +42,8 @@ function rowProblem(
 			return "a known defect names its cause";
 		return null;
 	}
-	if (row?.state === "unmeasured") {
-		if (fixture.expectDefect) return "a declared defect has a known-defect row";
-		return row.timeToConclusiveMs === null
-			? null
-			: "an unmeasured row has no time";
-	}
 	if (row?.state !== "pass")
-		return `${fixture.lang} must be a pass, unmeasured or a known defect`;
+		return `${fixture.lang} must be a pass or a known defect`;
 	return typeof row.timeToConclusiveMs === "number"
 		? null
 		: "a pass has a time";
@@ -70,7 +64,7 @@ describe("tests/fixtures/lsp-cascade/measurements.json (#1712)", () => {
 		expect(table.date).toMatch(/^\d{4}-\d{2}-\d{2}$/);
 	});
 
-	it("has one row per fixture: a pass with a time, an unmeasured row with none, or a declared known defect with none", () => {
+	it("has one row per fixture: a pass with a time, or a declared known defect with none", () => {
 		// Recurrence: a fixture added without a measurement, a night where the
 		// declared defect showed and the row carries a time it never had, or an
 		// unavailable server (`skip`) committed as if it had been measured.

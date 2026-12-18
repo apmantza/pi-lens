@@ -59,6 +59,21 @@ vi.mock("../../clients/review-graph/service.js", () => ({
 
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: mocks.logCascade,
+	logCascadeDelivery: (
+		run: { filePath: string; deliveryRecorded?: boolean },
+		reason: string,
+		outcome: "delivered" | "dropped",
+		metadata: Record<string, unknown> = {},
+	) => {
+		if (run.deliveryRecorded) return;
+		run.deliveryRecorded = true;
+		mocks.logCascade({
+			phase: "cascade_delivery",
+			filePath: run.filePath,
+			reason,
+			metadata: { ...metadata, outcome },
+		});
+	},
 	flushCascadeLog: vi.fn().mockResolvedValue(undefined),
 	getCascadeLogPath: vi.fn().mockReturnValue("/tmp/cascade.log"),
 }));

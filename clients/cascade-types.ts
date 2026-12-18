@@ -199,6 +199,12 @@ export interface CascadeRun {
 	 * observability in the drop log's metadata.
 	 */
 	carriedTurns?: number;
+	/**
+	 * Delivery telemetry latch: set by `logCascadeDelivery` so a run emits at
+	 * most one terminal `cascade_delivery` record however many terminal paths
+	 * (compute skip, supersede, reset, delivery) see the same run.
+	 */
+	deliveryRecorded?: boolean;
 }
 
 /**

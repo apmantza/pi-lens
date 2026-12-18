@@ -1,4 +1,5 @@
 import * as path from "node:path";
+import type { CascadeRun } from "./cascade-types.js";
 import { isTestMode } from "./env-utils.js";
 import { getGlobalPiLensLogDir } from "./probe-home-state.js";
 import { createNdjsonLogger } from "./ndjson-logger.js";
@@ -95,5 +96,25 @@ export function logCascade(entry: CascadeLogEntry): void {
 		ts: new Date().toISOString(),
 		...entry,
 		filePath: normalizeLoggedPath(entry.filePath),
+	});
+}
+
+/**
+ * One terminal delivery record per cascade run: the run's own latch makes a
+ * second terminal path a no-op instead of a duplicate `cascade_delivery` row.
+ */
+export function logCascadeDelivery(
+	run: CascadeRun,
+	reason: string,
+	outcome: "delivered" | "dropped",
+	metadata: NonNullable<CascadeLogEntry["metadata"]> = {},
+): void {
+	if (run.deliveryRecorded) return;
+	run.deliveryRecorded = true;
+	logCascade({
+		phase: "cascade_delivery",
+		filePath: run.filePath,
+		reason,
+		metadata: { ...metadata, outcome },
 	});
 }

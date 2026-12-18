@@ -46,7 +46,7 @@ import {
 	type StagedTurnEnd,
 } from "./turn-end-deliveries.js";
 import { cascadeSettleWaitMs } from "./cascade-budget.js";
-import { logCascade } from "./cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
 import {
 	isUnderDir,
 	normalizeMapKey,
@@ -2622,11 +2622,8 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							changedFiles: changedSince,
 						},
 					});
-					logCascade({
-						phase: "cascade_delivery",
-						filePath: run.filePath,
-						reason: "superseded",
-						metadata: { outcome: "dropped", turn: runtime.turnIndex },
+					logCascadeDelivery(run, "superseded", "dropped", {
+						turn: runtime.turnIndex,
 					});
 					return false;
 				}
@@ -2917,6 +2914,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			deliveryHolds.push({
 				part: section,
 				onDelivered: () => {
+					for (const run of sectionRuns) {
+						logCascadeDelivery(run, "delivered", "delivered", {
+							turn: runtime.turnIndex,
+						});
+					}
 					markCascadeUnansweredPrimariesDelivered(shownServerIds);
 					// #4487: peek-then-commit. What the agent was shown is pending
 					// until a fresh observation clears it. #4495 round 3: stamped
@@ -2962,14 +2964,6 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					suppressedByOwnership,
 				},
 			});
-			for (const run of sectionRuns) {
-				logCascade({
-					phase: "cascade_delivery",
-					filePath: run.filePath,
-					reason: "delivered",
-					metadata: { outcome: "delivered", turn: runtime.turnIndex },
-				});
-			}
 		}
 		logCascade({
 			phase: "cascade_turn_end",

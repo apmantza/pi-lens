@@ -50,6 +50,21 @@ vi.mock("../../clients/review-graph/service.js", () => ({
 
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: mocks.logCascade,
+	logCascadeDelivery: (
+		run: { filePath: string; deliveryRecorded?: boolean },
+		reason: string,
+		outcome: "delivered" | "dropped",
+		metadata: Record<string, unknown> = {},
+	) => {
+		if (run.deliveryRecorded) return;
+		run.deliveryRecorded = true;
+		mocks.logCascade({
+			phase: "cascade_delivery",
+			filePath: run.filePath,
+			reason,
+			metadata: { ...metadata, outcome },
+		});
+	},
 	flushCascadeLog: vi.fn().mockResolvedValue(undefined),
 	getCascadeLogPath: vi.fn().mockReturnValue("/tmp/cascade.log"),
 }));
@@ -5148,6 +5163,178 @@ describe("computeCascadeForFile", () => {
 						},
 					],
 				});
+			} finally {
+				env.cleanup();
+			}
+		});
+
+		it("PI_LENS_TIER_AWARE_CASCADE=0 keeps a cold-spawned touch on the in-lane waiting path", async () => {
+			const original = process.env.PI_LENS_TIER_AWARE_CASCADE;
+			process.env.PI_LENS_TIER_AWARE_CASCADE = "0";
+			const env = setupTestEnvironment("cascade-cold-killswitch-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.py");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["python"],
+						coldSpawnServerIds: ["python"],
+					})),
+					getWarmClientForFile: vi.fn(),
+				});
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const {
+					_resetTierAwareCascadeEnabledForTests,
+					_getOutstandingCascadeTouchesForTests,
+				} = await import("../../clients/lsp/cascade-tier.js");
+				_resetTierAwareCascadeEnabledForTests();
+
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(_getOutstandingCascadeTouchesForTests()).toEqual([]);
+				expect(run.skipReason).toBeUndefined();
+				expect(run.result?.neighbors.map((n) => n.filePath)).toEqual([
+					neighbor,
+				]);
+				expect(run.unconfirmed?.servers ?? []).not.toContainEqual(
+					expect.objectContaining({ reason: "server-loading" }),
+				);
+			} finally {
+				env.cleanup();
+				if (original === undefined) {
+					delete process.env.PI_LENS_TIER_AWARE_CASCADE;
+				} else {
+					process.env.PI_LENS_TIER_AWARE_CASCADE = original;
+				}
+				const { _resetTierAwareCascadeEnabledForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				_resetTierAwareCascadeEnabledForTests();
+			}
+		});
+
+		it("counts a cold-loading deferral under coldLoadingTouches, not deferredTouches", async () => {
+			const env = setupTestEnvironment("cascade-cold-counts-");
+			try {
+				const primary = path.join(env.tmpDir, "root-a", "primary.py");
+				const neighbor = path.join(env.tmpDir, "root-b", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.mkdirSync(path.dirname(neighbor), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						inconclusiveServerIds: ["python"],
+						coldSpawnServerIds: ["python"],
+					})),
+					getWarmClientForFile: vi.fn().mockResolvedValue(undefined),
+				});
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+				const { _resetOutstandingCascadeTouchesForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				_resetOutstandingCascadeTouchesForTests();
+				mocks.logCascade.mockClear();
+
+				await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				const resultEntry = mocks.logCascade.mock.calls
+					.map(
+						([entry]) =>
+							entry as { phase?: string; metadata?: Record<string, unknown> },
+					)
+					.find((entry) => entry.phase === "cascade_result");
+				expect(resultEntry?.metadata).toMatchObject({
+					silentWaitTouches: 0,
+					deferredTouches: 0,
+					coldTouches: 1,
+					coldLoadingTouches: 1,
+					selectedOutcomeCount: 1,
+					selectedOutcomeGap: 0,
+				});
+			} finally {
+				const { _resetOutstandingCascadeTouchesForTests } =
+					await import("../../clients/lsp/cascade-tier.js");
+				_resetOutstandingCascadeTouchesForTests();
+				env.cleanup();
+			}
+		});
+
+		it("does not name an auxiliary unconfirmed server as the cause of an unattributed diagnostics-wait", async () => {
+			const env = setupTestEnvironment("cascade-aux-cause-");
+			try {
+				const primary = path.join(env.tmpDir, "src", "primary.py");
+				const neighbor = path.join(env.tmpDir, "src", "neighbor.py");
+				fs.mkdirSync(path.dirname(primary), { recursive: true });
+				fs.writeFileSync(primary, "def changed() -> int:\n    return 1\n");
+				fs.writeFileSync(
+					neighbor,
+					"from primary import changed\nx = changed()\n",
+				);
+				mocks.computeImpactCascade.mockReturnValue(impact(primary, [neighbor]));
+				installLspService({
+					...makeLspServiceDouble(),
+					getAllDiagnostics: vi.fn().mockResolvedValue(new Map()),
+					getCapabilitySnapshots: vi.fn().mockResolvedValue([]),
+					touchFile: vi.fn(async () => ({
+						diags: [],
+						inconclusive: true,
+						inconclusiveReason: "diagnostics-wait",
+						unconfirmedServerIds: ["opengrep"],
+					})),
+					getWarmClientForFile: vi.fn(),
+				});
+				const { computeCascadeForFile } =
+					await import("../../clients/dispatch/integration.js");
+
+				const run = await computeCascadeForFile(primary, env.tmpDir, {
+					turnSeq: 1,
+					writeSeq: 1,
+				});
+
+				expect(run.unconfirmed).toEqual({
+					count: 1,
+					servers: [
+						{
+							serverId: "lsp",
+							reason: "diagnostics-wait",
+							waitMs: 2000,
+							paths: [neighbor],
+						},
+					],
+				});
+				expect(run.result?.neighbors[0]?.unconfirmedServerIds).toEqual([
+					"opengrep",
+				]);
 			} finally {
 				env.cleanup();
 			}

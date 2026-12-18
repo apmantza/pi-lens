@@ -4,7 +4,7 @@ import type { ActionableWarningRecord } from "./actionable-warnings.js";
 import type { FunctionCallGraph } from "./call-graph.js";
 import type { WordIndex } from "./word-index.js";
 import type { CascadeRun } from "./cascade-types.js";
-import { logCascade } from "./cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "./cascade-logger.js";
 import {
 	appendProjectChangeAllocated,
 	appendProjectChangesAllocated,
@@ -629,11 +629,8 @@ export class RuntimeCoordinator {
 		this.wordIndex = null;
 		this._startupScansInFlight.clear();
 		for (const run of this._cascadeRuns) {
-			logCascade({
-				phase: "cascade_delivery",
-				filePath: run.filePath,
-				reason: "session-reset",
-				metadata: { outcome: "dropped", turn: this._turnIndex },
+			logCascadeDelivery(run, "session-reset", "dropped", {
+				turn: this._turnIndex,
 			});
 		}
 		this._cascadeRuns = [];
@@ -883,11 +880,8 @@ export class RuntimeCoordinator {
 					diagnosticCount: run.diagnosticCount,
 					metadata: { carriedTurns, turnIndex: this._turnIndex },
 				});
-				logCascade({
-					phase: "cascade_delivery",
-					filePath: run.filePath,
-					reason: "carry-over-expired",
-					metadata: { outcome: "dropped", turn: this._turnIndex },
+				logCascadeDelivery(run, "carry-over-expired", "dropped", {
+					turn: this._turnIndex,
 				});
 				return [];
 			}

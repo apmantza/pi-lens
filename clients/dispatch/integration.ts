@@ -93,7 +93,7 @@ import {
 	resetCascadeUnansweredPrimariesDelivered,
 	splitCascadeUnansweredPrimaries,
 } from "../cascade-format.js";
-import { logCascade } from "../cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "../cascade-logger.js";
 import type {
 	CascadeResult,
 	CascadeRun,
@@ -1330,19 +1330,15 @@ export async function computeCascadeForFile(
 				filePath,
 				reason: "primary_has_blockers",
 			});
-			logCascade({
-				phase: "cascade_delivery",
-				filePath,
-				reason: "skipped-blocked",
-				metadata: { outcome: "dropped", turnSeq },
-			});
-			return {
+			const blockedRun: CascadeRun = {
 				filePath,
 				result: undefined,
 				neighborCount: 0,
 				diagnosticCount: 0,
 				skipReason: "blockers" as CascadeSkipReason,
 			};
+			logCascadeDelivery(blockedRun, "skipped-blocked", "dropped", { turnSeq });
+			return blockedRun;
 		}
 
 		const fileKind = detectFileKind(filePath);
@@ -2062,11 +2058,14 @@ export async function computeCascadeForFile(
 		// #4485: `silentWaitTouches` counts the silent-push touches (answered or
 		// not) and `deferredTouches` the subset left unanswered and recorded
 		// outstanding. `commandPullTouches` is the subset of `coldTouches` sent
-		// to a silent server through the #707 sync confirm.
+		// to a silent server through the #707 sync confirm; `coldLoadingTouches`
+		// is the subset of `coldTouches` whose inconclusive diagnostics wait was
+		// deferred to the quiet-window reconcile for a cold-spawning server.
 		let deferredTouches = 0;
 		let silentWaitTouches = 0;
 		let commandPullTouches = 0;
 		let coldTouches = 0;
+		let coldLoadingTouches = 0;
 		let passiveSnapshotHits = 0;
 		let noLspConfigured = 0;
 		let touchFailures = 0;
@@ -2786,6 +2785,7 @@ export async function computeCascadeForFile(
 						? rawDiags.inconclusiveServerIds
 						: (rawDiags.coldSpawnServerIds ?? []);
 					const coldLoadingServerIds =
+						isTierAwareCascadeEnabled() &&
 						inconclusive &&
 						(rawDiags.inconclusiveReason ?? "diagnostics-wait") ===
 							"diagnostics-wait"
@@ -2859,7 +2859,7 @@ export async function computeCascadeForFile(
 						if (sessionGeneration)
 							sessionGeneration.guardedWrite(neighborPath, recordTouch);
 						else recordTouch();
-						deferredTouches++;
+						coldLoadingTouches++;
 						noteUnconfirmed(
 							serverId,
 							"server-loading",
@@ -2888,7 +2888,7 @@ export async function computeCascadeForFile(
 								: "no-answer";
 						const ids = rawDiags.inconclusiveServerIds?.length
 							? rawDiags.inconclusiveServerIds
-							: unconfirmedServerIds.length > 0
+							: !inconclusive && unconfirmedServerIds.length > 0
 								? unconfirmedServerIds
 								: ["lsp"];
 						for (const id of ids) {
@@ -3146,11 +3146,13 @@ export async function computeCascadeForFile(
 				// F1: passive snapshots + silentWaitTouches + coldTouches + no-server
 				// selections partition the selected neighbours; touchFailures and
 				// commandPullTouches are subtypes of coldTouches, deferredTouches
-				// (unanswered, recorded outstanding) a subtype of silentWaitTouches.
+				// (unanswered, recorded outstanding) a subtype of silentWaitTouches,
+				// and coldLoadingTouches a subtype of coldTouches.
 				silentWaitTouches,
 				deferredTouches,
 				coldTouches,
 				commandPullTouches,
+				coldLoadingTouches,
 				// #4485: neighbours left unanswered within their bound; >0 means the
 				// run is not a clean verdict for them.
 				unconfirmed: unconfirmedCount,
