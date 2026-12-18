@@ -15,6 +15,7 @@ import {
 	runPlan,
 	SEEDS,
 	selectChangedTestFiles,
+	vitestEnv,
 	type ExecOutcome,
 	type ExecVitest,
 } from "../../scripts/ci-shuffle-changed-tests.mjs";
@@ -51,6 +52,23 @@ function execBy(
 }
 
 const quiet = () => {};
+
+describe("vitestEnv", () => {
+	it("prepends node_modules/.bin so a spawned devDependency CLI resolves", () => {
+		const env = vitestEnv("/repo", { PATH: "/usr/bin", CI: "true" });
+		expect(env.PATH).toBe(`/repo/node_modules/.bin${path.delimiter}/usr/bin`);
+		expect(env.CI).toBe("true");
+	});
+
+	it("keeps the host PATH key spelling and handles an absent PATH", () => {
+		const windows = vitestEnv("C:\\repo", { Path: "C:\\Windows" });
+		expect(windows.Path).toBe(
+			`C:\\repo${path.sep}node_modules${path.sep}.bin${path.delimiter}C:\\Windows`,
+		);
+		expect(windows.PATH).toBeUndefined();
+		expect(vitestEnv("/repo", {}).PATH).toBe("/repo/node_modules/.bin");
+	});
+});
 
 describe("selectChangedTestFiles", () => {
 	// Recurrence: the job running a changed non-test file or a deleted test,
