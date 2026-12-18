@@ -141,6 +141,7 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 	async function endTurn(
 		role: "primary" | "secondary" | "unscoped",
 		scope?: SessionScope,
+		midTurn?: () => void,
 	): Promise<string> {
 		await handleTurnEnd({
 			ctxCwd: env.tmpDir,
@@ -150,7 +151,10 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 			cacheManager,
 			knipClient: {
 				ensureAvailable: async () => false,
-				analyze: async () => EMPTY_KNIP,
+				analyze: async () => {
+					midTurn?.();
+					return EMPTY_KNIP;
+				},
 			},
 			deadCodeClients: [],
 			depChecker: { ensureAvailable: async () => false },
@@ -896,5 +900,56 @@ describe("#6296 cascade turn state belongs to its session scope", () => {
 		}) as typeof runtime.settleCascadeRuns;
 		const content = await endTurn("secondary");
 		expect(content).toContain("fence consume error");
+	});
+
+	it("restores a secondary's cut cascade run into its own cell when the primary resets mid-turn (#6296 r6 row 23)", async () => {
+		// The secondary's own blocker fills its message so the cascade section
+		// is cut and its hold pending; the primary then resets while the
+		// secondary's scope and captured cell stay live.
+		const filler = path.join(env.tmpDir, "filler.ts");
+		fs.writeFileSync(filler, "export const filler = 1;\n");
+		runtime.bumpFileSeq(filler);
+		cacheManager.addModifiedRange(
+			filler,
+			{ start: 1, end: 1 },
+			false,
+			env.tmpDir,
+			"secondary-session",
+		);
+		const chars = 1000;
+		const prefix = "Unresolved from this turn — filler.ts:\n";
+		const header = "🔴 STOP — filler blocker";
+		const lines: string[] = [];
+		let remaining = chars - prefix.length - header.length;
+		while (remaining > 1) {
+			const n = Math.min(100, remaining - 1);
+			lines.push("x".repeat(n));
+			remaining -= n + 1;
+		}
+		const summary = [header, ...lines].join("\n");
+		runtime.blockers.recordInlineBlockers(
+			filler,
+			summary,
+			runtime.nextWriteIndex(),
+			["eslint"],
+			[1],
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			"secondary-session",
+		);
+		const run = runFor(env.tmpDir, "held-secondary", "held secondary error");
+		runtime.appendCascadeRun(run, secondary);
+		let reset = false;
+		const content = await endTurn("secondary", undefined, () => {
+			runtime.resetForSession();
+			reset = true;
+		});
+		expect(reset).toBe(true);
+		expect(content).not.toContain("held secondary error");
+		expect(
+			runtime.consumeCascadeRuns(secondary).map((r) => r.filePath),
+		).toEqual([run.filePath]);
 	});
 });

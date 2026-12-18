@@ -2921,6 +2921,9 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 			const shownServerIds = [...shownUnansweredServerIds];
 			deliveryHolds.push({
 				part: section,
+				// #6296 r6: this onHeld restore lands through the turn-entry
+				// cascade cell and fences itself in writeCascadeCell, never the
+				// coordinator's holdScope; every other callback keeps holdScope.
 				onDelivered: () => {
 					markCascadeUnansweredPrimariesDelivered(shownServerIds);
 					// #4487: peek-then-commit. What the agent was shown is pending
@@ -2943,6 +2946,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 						);
 					}
 				},
+				onHeldSelfFenced: true,
 				onHeld: () => {
 					for (const run of sectionRuns)
 						runtime.appendCascadeRun(run, turnCascade);
@@ -3211,6 +3215,7 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 		if (advisory === undefined) return;
 		deliveryHolds.push({
 			part: advisory,
+			onHeldSelfFenced: true,
 			onHeld: () => {
 				for (const run of runs) {
 					const restored: CascadeRun = { ...run, result: undefined };
