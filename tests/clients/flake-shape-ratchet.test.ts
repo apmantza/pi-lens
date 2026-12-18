@@ -655,6 +655,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a wasm trap in one rule's Query construction cannot be provoked by a real query string; the swap stands in for the wasm runtime and every other query, the grammar, the parse and the client are real",
 		},
+	// #6296 slice 2: the pipeline double only records the autofixMode verdict
+	// handleToolResult derives from the real coordinator's turn-state cell.
+	"in-process-mock:clients/turn-state-scope.test.ts::clients/pipeline": {
+		detector: "in-process-mock",
+		reason:
+			"the pipeline double returns the autofixMode verdict the real coordinator's per-session turn-state cell decides; no store or coordinator is doubled",
+	},
 	// 2026-10-17 (#4504): the witness runs the real session_start / tool_call /
 	// tool_result handlers and only the per-file dispatch is stood in for, so
 	// the run observes what the opaque prescan recorded and recovered, not a

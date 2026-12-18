@@ -386,9 +386,10 @@ export const SESSION_STORE_REGISTRY: Readonly<
  * - `turn-warnings`: `clients/runtime-coordinator.ts` (per-turn actionable and
  *   code-quality warnings; two uses, one for the coordinator's own scope, one
  *   for a concurrent session found by id)
- * - `turn-state`: `clients/runtime-coordinator.ts` (the session's cascade runs
- *   and pending computes; two uses: the scope cell read/write helper and the
- *   secondary carry in `beginTurn`, #6296)
+ * - `turn-state`: `clients/runtime-coordinator.ts` (the session's cascade runs,
+ *   pending computes, write/edit turn state, reported files and cut-advisory
+ *   lanes; two uses: the scope cell read/write helper and the secondary carry
+ *   in `beginTurn`, #6296)
  * - `read-guard`, `lazy-tool-memory`, `dead-code-late-scans`,
  *   `knip-carried-files`: the declared stores and turn-end cells of #3609
  */
@@ -2327,7 +2328,7 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 	"runtime-coordinator.ts": {
 		ownerKey: "session",
 		sessionSeamException:
-			"RuntimeCoordinator is built once per extension instance and shared by concurrent primaries, so its remaining per-turn and per-session fields answer for whichever session wrote last; turn-warnings, the read guard and the #6296 cascade turn-state cell already moved onto scope cells, and slices 2-3 move the rest under #6296",
+			"RuntimeCoordinator is built once per extension instance and shared by concurrent primaries, so its remaining per-turn and per-session fields answer for whichever session wrote last; turn-warnings, the read guard and the #6296 turn-state cell (cascade plus slice 2 turn collections) already moved onto scope cells, and slice 3 moves the rest under #6296",
 		reason:
 			"per-turn and per-session working state of the runtime coordinator instance",
 	},
@@ -2866,8 +2867,10 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// releases when it ends, so a session reset has nothing to clear.
 	// #5999 (S2): 34 -> 29, the blocker store moved to blocker-ledger.ts.
 	// #6296: 29 -> 27, _cascadeRuns and _pendingCascadeRuns moved onto the
-	// per-session turn-state cell.
-	"runtime-coordinator.ts": 27,
+	// per-session turn-state cell; slice 2 moves _cutAdvisoryItems,
+	// _writtenThisTurn, _autofixDemotedThisTurn and _reportedThisTurn there too
+	// (27 -> 23).
+	"runtime-coordinator.ts": 23,
 	// #2060: 3 -> 5 for GIT_INTEGRATION_SUBCOMMANDS and
 	// GIT_GLOBAL_OPTIONS_WITH_VALUE — command-shape vocabulary, not state.
 	"runtime-tool-result.ts": 3,

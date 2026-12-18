@@ -3749,7 +3749,7 @@ export async function handleToolResult(
 			const autofixMode =
 				(receipt &&
 					writeSession.guardedWrite(wp, () =>
-						receipt.call(runtime, wp, "write"),
+						receipt.call(runtime, wp, "write", advisoryScope),
 					)?.autofixMode) ??
 				"immediate";
 			// Recovered opaque writes carry their own source so the change log
@@ -4405,6 +4405,7 @@ export async function handleToolResult(
 						runtime,
 						observedPath,
 						observedKind,
+						advisoryScope,
 					);
 					if (receipt)
 						observedAutofixModes.set(observedPath, receipt.autofixMode);
@@ -4783,7 +4784,7 @@ export async function handleToolResult(
 			(mutation.kind === "edit" ? "deferred" : "immediate"))
 		: ((receipt &&
 				writeSession.guardedWrite(filePath, () =>
-					receipt.call(runtime, filePath, mutation.kind),
+					receipt.call(runtime, filePath, mutation.kind, advisoryScope),
 				)?.autofixMode) ??
 			(mutation.kind === "edit" ? "deferred" : "immediate"));
 
@@ -5412,7 +5413,7 @@ export async function handleToolResult(
 		result: output ? "completed" : "no_output",
 	});
 
-	runtime.reportedThisTurn.add(filePath);
+	runtime.recordReportedThisTurn(filePath, advisoryScope);
 
 	// --- The ONE authoritative-attachment decision (#1590) ---
 	// Everything downstream — the attached block, the telemetry row, the nudge
