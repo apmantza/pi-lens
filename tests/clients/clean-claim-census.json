@@ -377,7 +377,7 @@
 			"\"information\"",
 			"\"hint\"",
 			"\"all\"",
-			"`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${group.declared.file}`",
+			"`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${toDisplayPath(group.declared.file)}`",
 			"`${declared.file}\\0${declared.source}\\0${declared.major}.${declared.minor}`",
 			"`${formatFile(outcome.file)}: ${outcome.reason ?? \"file too large for LSP diagnostics\"}`",
 			"\"\"",

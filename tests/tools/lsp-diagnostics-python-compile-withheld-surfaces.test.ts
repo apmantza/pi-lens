@@ -19,6 +19,8 @@ import {
 import { clearWidgetState } from "../../clients/widget-state.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
+import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import {
 	removeTempDirSync,
 	setupTestEnvironment,
@@ -121,6 +123,20 @@ describe("a withheld-only file beside a file the run could not confirm (#4638 r3
 		expect(text).toContain(DISCLOSURE);
 		expect(text).toContain(path.join(tmp, "pyproject.toml"));
 		expect(result.details?.withheldCompile).toMatchObject({ count: 1 });
+	});
+
+	it("renders the single-declaration withheld path natively on win32", async () => {
+		await withPlatform("win32", async () => {
+			const result = await callLsp({ path: withheldFile });
+			const text = result.content.map((entry) => entry.text).join("\n");
+			expect(text).toContain(
+				`in ${toDisplayPath(path.join(tmp, "pyproject.toml"))}`,
+			);
+			expect(result.details?.withheldCompile).toMatchObject({
+				count: 1,
+				declared: { file: path.join(tmp, "pyproject.toml") },
+			});
+		});
 	});
 
 	it("a directory scan with an unconfirmed file names the withheld row", async () => {
@@ -301,6 +317,20 @@ describe("one details shape and each project's own declaration (#4638 r4)", () =
 			result.details,
 			dirs,
 		);
+	});
+
+	it("renders every withheld declaration path natively on win32", async () => {
+		await withPlatform("win32", async () => {
+			const dirs = twoProjects();
+			const result = await callLsp({ path: tmp });
+			const text = result.content.map((entry) => entry.text).join("\n");
+			expect(text).toContain(
+				`in ${toDisplayPath(path.join(dirs.a, "pyproject.toml"))}`,
+			);
+			expect(text).toContain(
+				`in ${toDisplayPath(path.join(dirs.b, "pyproject.toml"))}`,
+			);
+		});
 	});
 
 	it("a batch cites each project's declaration", async () => {

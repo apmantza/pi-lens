@@ -5,6 +5,7 @@
  */
 
 import { Type } from "../clients/deps/typebox.js";
+import { toDisplayPath } from "../clients/path-utils.js";
 import type { AstGrepClient } from "../clients/ast-grep-client.js";
 import type { AstGrepMatch } from "../clients/ast-grep-types.js";
 import {
@@ -112,7 +113,7 @@ function formatGroupedByFile(matches: AstGrepMatch[]): string {
 				return `L${line}:${col}`;
 			})
 			.join(", ");
-		lines.push(`${file} (${group.length}): ${locs}`);
+		lines.push(`${toDisplayPath(file)} (${group.length}): ${locs}`);
 	}
 	return lines.join("\n");
 }

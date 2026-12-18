@@ -267,11 +267,14 @@ export function withheldCompileNote(
 ): string | undefined {
 	if (!withheld) return undefined;
 	if (!withheld.declarations) {
-		return describePythonCompileWithheld(withheld.count, withheld.declared);
+		return describePythonCompileWithheld(withheld.count, {
+			...withheld.declared,
+			file: toDisplayPath(withheld.declared.file),
+		});
 	}
 	const groups = withheld.declarations.map(
 		(group) =>
-			`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${group.declared.file}`,
+			`${group.count} under Python ${group.declared.major}.${group.declared.minor} (${group.declared.source}) in ${toDisplayPath(group.declared.file)}`,
 	);
 	return `${withheld.count} python-jedi compile finding${withheld.count === 1 ? "" : "s"} withheld across ${groups.length} declarations: ${groups.join("; ")}`;
 }
