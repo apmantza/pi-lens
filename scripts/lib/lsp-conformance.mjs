@@ -47,9 +47,11 @@ export const CELLS = [
  * the measured request window, so a slice-4 night is never compared cell by
  * cell with one. 11 (#6315 review) adds the call-hierarchy item field
  * (`callItem`/`callItems`) and the empty-edit result shape, so a schema-10
- * night is not compared cell by cell with a corrected one.
+ * night is not compared cell by cell with a corrected one. 12 (#6247 remainder)
+ * judges unexercised optional diagnostic refresh as n/a, so earlier verdicts
+ * are not carried forward as repeated evidence.
  */
-export const MATRIX_SCHEMA = 11;
+export const MATRIX_SCHEMA = 12;
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -934,6 +936,8 @@ export function classifyPublishVersion(rows, { uri, capabilities }) {
  * with the silence confirmed by a later answered change, and `unconfirmed`
  * none with nothing later answered (a departure is never read from it).
  */
+// LSP 3.18 #textDocument_publishDiagnostics requires recomputation after a
+// change but gives no deadline; an unconfirmed bounded silence stays unknown.
 export function classifyRepublishOnChange(
 	rows,
 	{ uri, capabilities, cleanVersion, cleanAgainVersion, resendVersion },
@@ -1011,11 +1015,20 @@ export function classifyRepublishOnChange(
 			answerLatencyMs: latencies.length > 0 ? Math.max(...latencies) : null,
 			emptyOnClean: answerKind(cleanVersion),
 			cleanToClean: answerKind(cleanAgainVersion),
+			...(confirmed.length === 0 && unanswered.length > 0
+				? {
+						reason:
+							"unanswered changes lack a later answered change to confirm silence, or have only unversioned publishes",
+					}
+				: {}),
 		},
 	};
 }
 
 /**
+ * LSP 3.18 #textDocument_publishDiagnostics supplies no answer deadline.
+ * Unconfirmed silence stays inconclusive; it never certifies conformance.
+ *
  * RESEND_IDENTICAL_ANSWERED (#6279): does a didChange that carries the bytes
  * the server already holds, with only the version moved, get a publish? The
  * `resendRecheck` trait decides whether the client re-sends a document and
@@ -1053,7 +1066,15 @@ export function classifyResendIdentical(
 	);
 	const lastAnswered = answersTo(windows[at - 1], publishes).length > 0;
 	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
-	if (!lastAnswered) return { cell: "inconclusive", raw };
+	if (!lastAnswered)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					"the preceding change was not answered; resend silence cannot be attributed",
+			},
+		};
 	return { cell: answers.length > 0 ? "yes" : "no", raw };
 }
 
@@ -1191,6 +1212,9 @@ function fenceHolds(rows, w, uri, isStale) {
 }
 
 /**
+ * LSP 3.18 #textDocument_didChange binds versions to changed content.
+ * Without distinguishable seed/clean answers, staleness cannot be judged.
+ *
  * STALE_AFTER_BURST (#6279 slice 2): after the seed (`burst.older`) and the
  * clean text (`burst.newer`) are sent in one tick, no publish the client
  * reads as the newer version carries the seed's findings. The publishes read
@@ -1320,6 +1344,10 @@ export function classifyStaleAfterBurst(
 }
 
 /**
+ * LSP 3.18 #textDocument_didSave defines a notification, not an answer
+ * deadline or a prohibition on recomputing diagnostics. This policy needs
+ * observed publishes; missing evidence stays inconclusive.
+ *
  * SAVE_CHANGES_ANSWER (#6279 slice 2), pi-lens policy: the answer for synced
  * content does not wait for didSave, and a save adds no new content. Read at
  * the first didSave, which the driver sends bare after the re-send: was the
@@ -1361,9 +1389,26 @@ export function classifySaveChangesAnswer(
 		confirmed,
 		saveText: rows[windows[at].index].saveText ?? null,
 	};
-	if (changeAnswered === null) return { cell: "inconclusive", raw };
+	if (changeAnswered === null)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					"pull server: the change was not measured through a diagnostic pull",
+			},
+		};
 	if (savePublishes > 0) return { cell: "no", raw };
-	return { cell: changeAnswered && confirmed ? "yes" : "inconclusive", raw };
+	if (changeAnswered && confirmed) return { cell: "yes", raw };
+	return {
+		cell: "inconclusive",
+		raw: {
+			...raw,
+			reason: changeAnswered
+				? "no later publish confirms the server remained live after didSave"
+				: "neither the preceding change nor didSave produced a publish",
+		},
+	};
 }
 
 /**
@@ -2196,10 +2241,11 @@ export function classifyPullRelatedDocuments(rows, { uri }) {
  * DIAGNOSTIC_REFRESH (#6279 slice 3): a server asks the client to pull again
  * with `workspace/diagnostic/refresh` where the client declared
  * `workspace.diagnostics.refreshSupport`. pi-lens declares it since #6231;
- * a log whose initialize predates the declaration (like the #6279 fixtures)
- * reads `n/a` with the refresh requests a server sent anyway (`refreshes`),
- * and a declaring log reads `inconclusive` until the probe judges them
- * (fail closed).
+ * a log whose initialize predates the declaration reads `n/a`.
+ * LSP 3.18 #diagnostic_refresh says servers can ask for a refresh; it does
+ * not require one after a change. No request in this capture is `n/a`
+ * (unexercised, not proof the server never uses it). Observed requests stay
+ * inconclusive: the raw driver does not exercise the client's repull handler.
  */
 export function classifyDiagnosticRefresh(rows) {
 	const refreshes = rows.filter(
@@ -2210,10 +2256,12 @@ export function classifyDiagnosticRefresh(rows) {
 	).length;
 	if (initializeRequest(rows)?.declares?.refreshSupport === true)
 		return {
-			cell: "inconclusive",
+			cell: refreshes === 0 ? "n/a" : "inconclusive",
 			raw: {
 				reason:
-					"the client declares refreshSupport: the probe does not judge the refreshes yet",
+					refreshes === 0
+						? "optional workspace/diagnostic/refresh was not exercised in this log"
+						: "refresh requests observed; the raw driver does not exercise the client's repull handler",
 				refreshes,
 			},
 		};
@@ -2518,6 +2566,10 @@ export function watchedControlWindowMs(watchedSpanMs) {
 }
 
 /**
+ * LSP 3.18 #workspace_didChangeWatchedFiles defines a notification, not
+ * a diagnostic response. Missing controls or an unprobed pull answer cannot
+ * establish the diagnostic effect, so those cells remain inconclusive.
+ *
  * WATCHED_FILES_NOTICE (#6279 slice 3): how the server handles the
  * watched-file events the client sends for its own writes. After the probed
  * document closes, the driver writes a second document (`watchedUri`) with
@@ -2760,6 +2812,10 @@ export function artifactRows(rows, uri, also = []) {
 }
 
 /**
+ * LSP 3.18 #textDocument_publishDiagnostics requires an empty push to
+ * clear former diagnostics. No replacement in a bounded capture does not
+ * establish whether the server recomputed them; it stays inconclusive.
+ *
  * MIDWRITE_RECOVERY (#6279 slice 4): newly pushed diagnostics replace every
  * earlier push for the document (nothing merges). On a push server with a
  * clean step (`cleanVersion`), check whether the seed document had findings
@@ -4037,7 +4093,10 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
 }
 
 /**
- * RENAME_RESULT (#6279 slice 5): a rename reply is a WorkspaceEdit or null.
+ * RENAME_RESULT (#6279 slice 5): LSP 3.18 #textDocument_rename permits
+ * WorkspaceEdit | null, or an error when the element cannot be renamed.
+ * An error has no result shape to judge. Unrecognized errors, absent replies,
+ * and uncaptured shapes remain inconclusive rather than certifying a result.
  */
 export function classifyRenameResult(rows, { capabilities } = {}) {
 	const declared = providerDeclared(capabilities, "renameProvider");
@@ -4193,8 +4252,12 @@ export function classifyCodeActionResolve(rows, { capabilities } = {}) {
 
 /** #6279 slice 5: whether workspace.fileOperations names a file operation. */
 function fileOperationDeclared(capabilities, operation) {
-	const fo = capabilities?.workspace?.fileOperations;
-	return isRecord(fo) && fo[operation] !== undefined && fo[operation] !== false;
+	const fileOps = capabilities?.workspace?.fileOperations;
+	return (
+		isRecord(fileOps) &&
+		fileOps[operation] !== undefined &&
+		fileOps[operation] !== false
+	);
 }
 
 /**
@@ -4738,7 +4801,7 @@ export const DECLARED = {
 	},
 	DIAGNOSTIC_REFRESH: {
 		measures:
-			"the workspace/diagnostic/refresh requests a server sent; the client declares refreshSupport since #6231, so a declaring log is not judged yet",
+			"the workspace/diagnostic/refresh requests a server sent; the optional request is n/a when unexercised; observed requests do not exercise the client's repull handler",
 		observe: (raw) => ({ refreshes: raw.refreshes ?? null }),
 	},
 	SERVER_CANCELLED_RETRIGGER: {

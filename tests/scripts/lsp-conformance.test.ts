@@ -105,6 +105,7 @@ import {
 	classifyConfigurationPush,
 	classifyContentModifiedRetry,
 	classifyDocumentAnalyzed,
+	classifyDiagnosticRefresh,
 	classifyDynamicRegistration,
 	classifyDynamicUnregistration,
 	classifyFirstPublish,
@@ -1254,10 +1255,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 11 so slice-4, schema-10 and corrected slice-5 nights are never compared", () => {
-		expect(MATRIX_SCHEMA).toBe(11);
+	it("bumps the schema to 12 so earlier refresh verdicts are never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(12);
 		const today = night("yes");
-		for (const schema of [9, 10])
+		for (const schema of [9, 10, 11])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -5864,13 +5865,13 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 				caCaps,
 			).agreement,
 		).toBe("client-fault");
-		const foCaps = {
+		const fileOpsCaps = {
 			workspace: {
 				fileOperations: { didCreate: [{ pattern: { glob: "**/*" } }] },
 			},
 		};
-		const foRows = [
-			...initRows(foCaps),
+		const fileOpsRows = [
+			...initRows(fileOpsCaps),
 			rowAt(2, "send-notification", {
 				method: "workspace/didCreateFiles",
 				params: { files: [] },
@@ -5879,8 +5880,10 @@ describe("the slice-5 probes over wire rows (#6279 slice 5)", () => {
 		expect(
 			judgeRow(
 				{ id: "FILE_OPERATION_NOTICES", kind: "spec" },
-				classifyFileOperationNotices(foRows, { capabilities: foCaps }),
-				foCaps,
+				classifyFileOperationNotices(fileOpsRows, {
+					capabilities: fileOpsCaps,
+				}),
+				fileOpsCaps,
 			).agreement,
 		).toBe("client-fault");
 		const execCaps = { executeCommandProvider: { commands: ["a"] } };
@@ -6192,5 +6195,142 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		const pos = probePosition("// comment\nfn main() {\n}\n");
 		expect(pos.line).toBe(1);
 		expect(pos.character).toBeGreaterThan(0);
+	});
+});
+
+describe("spec-bounded inconclusive cells (#6247 remainder)", () => {
+	it("marks an optional refresh not exercised as n/a, never yes", () => {
+		const rows = wire("pyright-1.1.414-6279s3")
+			.filter((r) => r.method !== "workspace/diagnostic/refresh")
+			.map((r) =>
+				r.declares
+					? { ...r, declares: { ...r.declares, refreshSupport: true } }
+					: r,
+			);
+		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
+			cell: "n/a",
+			raw: {
+				refreshes: 0,
+				reason:
+					"optional workspace/diagnostic/refresh was not exercised in this log",
+			},
+		});
+	});
+	it("names the missing client repull when a refresh was observed", () => {
+		const rows = wire("pyright-1.1.414-6279s3").map((r) =>
+			r.declares
+				? { ...r, declares: { ...r.declares, refreshSupport: true } }
+				: r,
+		);
+		expect(classifyDiagnosticRefresh(rows)).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"refresh requests observed; the raw driver does not exercise the client's repull handler",
+			},
+		});
+		expect(classifyDiagnosticRefresh(rows).raw?.refreshes).toBeGreaterThan(0);
+	});
+	it("does not judge refresh handling when the client never declared support", () => {
+		expect(
+			classifyDiagnosticRefresh(wire("pyright-1.1.414-6279s3")),
+		).toMatchObject({
+			cell: "n/a",
+			raw: {
+				reason:
+					"the client does not declare workspace.diagnostics.refreshSupport",
+			},
+		});
+	});
+	it("prints why an unconfirmed republish remains inconclusive", () => {
+		const original = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const firstPublish = original.find((r) => r.method === PUBLISH_METHOD);
+		const rows = original.filter(
+			(r) => r.method !== PUBLISH_METHOD || r === firstPublish,
+		);
+		const row = cells(rows, 5).REPUBLISH_ON_CHANGE;
+		expect(row).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"unanswered changes lack a later answered change to confirm silence, or have only unversioned publishes",
+			},
+		});
+	});
+	it("prints why an identical resend with no prior answer remains inconclusive", () => {
+		const original = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const firstPublish = original.find((r) => r.method === PUBLISH_METHOD);
+		const rows = original.filter(
+			(r) => r.method !== PUBLISH_METHOD || r === firstPublish,
+		);
+		expect(
+			classifyResendIdentical(rows, {
+				uri: opened(rows),
+				capabilities: { textDocumentSync: 2 },
+				resendVersion: 4,
+			}),
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"the preceding change was not answered; resend silence cannot be attributed",
+			},
+		});
+	});
+	it("prints why a silent save cannot confirm liveness", () => {
+		const rows = wire("typos-lsp-0.1.59-6279s2-unconfirmed");
+		expect(
+			serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				...probeSequence({ seed: "seed", edit: "+" }),
+			}).SAVE_CHANGES_ANSWER,
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"no later publish confirms the server remained live after didSave",
+			},
+		});
+	});
+	it("prints why a pull server's silent change is not a save-policy measurement", () => {
+		const rows = wire("rust-analyzer-ci-49952482867");
+		expect(
+			serverRuleRows(rules, { rows, uri: opened(rows), ...withCleanSequence() })
+				.SAVE_CHANGES_ANSWER,
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason:
+					"pull server: the change was not measured through a diagnostic pull",
+			},
+		});
+	});
+	it("prints why an unanswered change and silent save prove neither policy outcome", () => {
+		const rows = wire("typos-lsp-0.1.59-6279s2-unconfirmed").filter(
+			(r) => r.method !== PUBLISH_METHOD || r.version === 1,
+		);
+		expect(
+			serverRuleRows(rules, {
+				rows,
+				uri: opened(rows),
+				...probeSequence({ seed: "seed", edit: "+" }),
+			}).SAVE_CHANGES_ANSWER,
+		).toMatchObject({
+			cell: "inconclusive",
+			raw: {
+				reason: "neither the preceding change nor didSave produced a publish",
+			},
+		});
+	});
+	it("does not attach a missing-answer reason to conclusive republish cells", () => {
+		const row = cells(
+			wire("typescript-language-server-5.3.0-clean-to-clean"),
+		).REPUBLISH_ON_CHANGE;
+		expect(row.cell).toBe("no");
+		expect(row.raw?.reason).toBeUndefined();
+		expect(
+			cells(wire("marksman-2026-02-08"), 3).REPUBLISH_ON_CHANGE.raw?.reason,
+		).toBeUndefined();
 	});
 });
