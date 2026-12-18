@@ -32,6 +32,7 @@ import {
 } from "../../scripts/lib/pr-worktree.mjs";
 import { run } from "../../scripts/pr-worktree.mjs";
 import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { gitFixtureEnv } from "../support/git-fixture-env.js";
 
 const CLI = path.resolve(__dirname, "../../scripts/pr-worktree.mjs");
@@ -447,6 +448,20 @@ describe("pr-worktree CLI open", () => {
 		expect(
 			fixture.git(["show-ref", "--verify", "refs/heads/pr-worktree/merge-1"]),
 		).toContain("refs/heads/pr-worktree/merge-1");
+	});
+
+	it("prints the opened path through the native display seam on win32", () => {
+		const fixture = makeFixture();
+		const worktree = path.join(fixture.worktreesRoot, "win32-1");
+		withPlatform("win32", () => {
+			const result = fixtureRun(
+				fixture,
+				["open", "9001", "--head", "--name", "win32-1"],
+				{ ghExec: () => PR_HEAD_JSON },
+			);
+			expect(result.status).toBe(0);
+			expect(result.stdout.at(-1)).toBe(toDisplayPath(worktree));
+		});
 	});
 });
 

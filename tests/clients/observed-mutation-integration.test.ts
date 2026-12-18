@@ -30,6 +30,7 @@ import {
 } from "../../clients/mutation-bridge.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import {
 	MUTATION_ATTRIBUTION_FILE,
@@ -68,7 +69,10 @@ import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
 import { handleToolCall } from "../../clients/runtime-tool-call.js";
 import { handleToolResult } from "../../clients/runtime-tool-result.js";
 import { handleTurnEnd } from "../../clients/runtime-turn.js";
-import { evaluateGitGuard } from "../../clients/git-guard.js";
+import {
+	evaluateGitGuard,
+	syncGitGuardRecord,
+} from "../../clients/git-guard.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { installLspServiceDouble } from "../support/lsp-service-seam.js";
 import { runHandlerExpectingNoThrow } from "../support/handler-verdict.js";
@@ -541,6 +545,38 @@ describe("#4737 r2 F3: an observed clean run retires its own blocker without a w
 		} finally {
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
+			env.cleanup();
+		}
+	});
+});
+
+describe("#4737 r2 F3 git-guard display path", () => {
+	it("renders the blocker record's file path natively on win32", () => {
+		const env = setupTestEnvironment("pi-lens-4737-win32-display-");
+		try {
+			const runtime = new RuntimeCoordinator();
+			runtime.setTelemetryIdentity({ sessionId: "win32-guard" });
+			runtime.beginTurn();
+			const cacheManager = new CacheManager(false);
+			const file = path.join(env.tmpDir, "src", "observed.ts");
+			fs.mkdirSync(path.dirname(file), { recursive: true });
+			fs.writeFileSync(file, SOURCE);
+			runtime.blockers.recordInlineBlockers(
+				file,
+				"🔴 STOP — 1 issue(s) must be fixed:\\n  L2: eval() is banned",
+			);
+			withPlatform("win32", () => {
+				syncGitGuardRecord(runtime, cacheManager, env.tmpDir, file);
+				const record = cacheManager.readCache<{ blockerContent?: string }>(
+					"turn-end-findings",
+					env.tmpDir,
+					Number.POSITIVE_INFINITY,
+				);
+				expect(record?.data?.blockerContent).toContain(
+					`${toDisplayPath(file)}:`,
+				);
+			});
+		} finally {
 			env.cleanup();
 		}
 	});

@@ -90,7 +90,11 @@ import {
 } from "../clients/lsp/tsserver-sync.js";
 import { convertLspDiagnostics } from "../clients/dispatch/utils/lsp-diagnostics.js";
 import { demoteLanguageServerRows } from "../clients/lsp/inferred-project.js";
-import { normalizeMapKey, resolveHostToolPath } from "../clients/path-utils.js";
+import {
+	normalizeMapKey,
+	resolveHostToolPath,
+	toDisplayPath,
+} from "../clients/path-utils.js";
 import {
 	countRetainedSuppressedRows,
 	isBlocking,
@@ -1873,10 +1877,18 @@ async function collectFileDiagnosticResult(
 	try {
 		stat = fs.statSync(file);
 		if (!stat.isFile()) {
-			return { file, diagnostics: [], error: `${file}: not a file` };
+			return {
+				file,
+				diagnostics: [],
+				error: `${toDisplayPath(file)}: not a file`,
+			};
 		}
 	} catch {
-		return { file, diagnostics: [], error: `${file}: path not found` };
+		return {
+			file,
+			diagnostics: [],
+			error: `${toDisplayPath(file)}: path not found`,
+		};
 	}
 
 	// #4638: one resolution per file, shared by the fresh touch below and the
@@ -3426,7 +3438,7 @@ function describeDirectoriesWithoutFiles(directories: string[]): {
 	const more = directories.length - listed.length;
 	return {
 		listed,
-		text: `No supported source files found in: ${listed.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
+		text: `No supported source files found in: ${listed.map(toDisplayPath).join(", ")}${more > 0 ? ` (+${more} more)` : ""}`,
 	};
 }
 

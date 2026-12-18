@@ -32,6 +32,7 @@ import {
 	relativeInside,
 	toPosix,
 	walkUpDirs,
+	toDisplayPath,
 } from "../path-utils.js";
 import { logSessionStart } from "../sessionstart-logger.js";
 import { readDirEntriesSafeAsync } from "../source-walker.js";
@@ -210,7 +211,7 @@ export async function resolveLspServerCwd(
 			recordDegradationOnce({
 				kind: "tool-cwd-resolution",
 				subject: server.id,
-				reason: `lsp:server-root-${rootFailed ? "failed" : "fallback"}:${filePath}`,
+				reason: `lsp:server-root-${rootFailed ? "failed" : "fallback"}:${toDisplayPath(filePath)}`,
 			});
 			// Not gated by the once-only record above: every caller that asks
 			// learns the verdict, not only the first one per file.

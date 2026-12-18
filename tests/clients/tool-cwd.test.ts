@@ -10,6 +10,7 @@ import {
 } from "../../clients/lsp/server.js";
 import { LSPService } from "../../clients/lsp/index.js";
 import { withPlatform } from "../support/platform-stub.js";
+import { getDegradationSummary as getStaticDegradationSummary } from "../../clients/degradation-ledger.js";
 import { scaledTestTimeout } from "../support/test-timeout-scale.js";
 import { setupTestEnvironment, useTrackedTempDirs } from "./test-utils.js";
 
@@ -786,6 +787,36 @@ describe("resolveToolCwd (#2777)", () => {
 			cause: "failed",
 		};
 		expect(seen).toEqual([expected, expected]);
+	});
+
+	it("renders the fallback reason's file path through the display seam on win32", async () => {
+		const project = path.join(home, "repo-display");
+		const file = path.join(project, "src", "main.ts");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		const server: LSPServerInfo = {
+			id: "fallback-display-test-server",
+			name: "Fallback display test server",
+			extensions: [".ts"],
+			idleEviction: "unmeasured",
+			role: "language",
+			root: vi.fn(async () => {
+				throw new Error("root probe failed");
+			}),
+			rootMarkers: ["missing.marker"],
+			requiresProjectRoot: true,
+			spawn: vi.fn(),
+		};
+		await withPlatform("win32", async () => {
+			await resolveLspServerCwd(server, file, project);
+		});
+		const reasons = getStaticDegradationSummary()
+			.find((group) => group.kind === "tool-cwd-resolution")
+			?.latestReasons.map((row) => row.reason);
+		const expected = withPlatform(
+			"win32",
+			() => `lsp:server-root-failed:${pathUtils.toDisplayPath(file)}`,
+		);
+		expect(reasons).toContain(expected);
 	});
 
 	it("tells a server that needs no project apart from one that does, and a marker the root policy refused from none (#3750)", async () => {

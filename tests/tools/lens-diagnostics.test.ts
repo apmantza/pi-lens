@@ -3,6 +3,8 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import * as lspConfig from "../../clients/lsp/config.js";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
@@ -371,7 +373,7 @@ describe("lens_diagnostics source and scope routing", () => {
 			sweepDocumentDrift: vi.fn(async () => undefined),
 			touchFile: vi.fn(async () => undefined),
 			getDiagnostics: vi.fn(async () =>
-				tiers.map(([_, message, severity]) => ({
+				tiers.map(([, message, severity]) => ({
 					severity,
 					message: message.replace("SESSION", "LSP"),
 					range: {
@@ -1773,9 +1775,14 @@ describe("lens_diagnostics mode=full", () => {
 			timings: { jscpd: 1 },
 		});
 
-		const result = await run(
-			makeTool({}, { runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) }),
-			{ mode: "full", refreshRunners: "cached" },
+		const result = await withPlatform("win32", () =>
+			run(
+				makeTool(
+					{},
+					{ runWorkspaceDiagnostics: vi.fn().mockResolvedValue([]) },
+				),
+				{ mode: "full", refreshRunners: "cached" },
+			),
 		);
 
 		const text = String(result.content[0].text);
@@ -1785,7 +1792,9 @@ describe("lens_diagnostics mode=full", () => {
 		// Before, the summary kept the stored counts while the row was
 		// filtered out, so full mode rendered "2W … 2 warnings" over a single
 		// visible finding — its own counts and rows disagreeing.
-		expect(text).toContain("src/stale.ts  1W");
+		withPlatform("win32", () => {
+			expect(text).toContain(`${toDisplayPath("src/stale.ts")}  1W`);
+		});
 		expect(text).not.toContain("2W");
 	});
 
@@ -4168,7 +4177,7 @@ describe("lens_diagnostics mode=all", () => {
 
 			const result = await run(makeTool(), { mode: "all" });
 			const text = String(result.content[0].text);
-			expect(text).toContain("src/a.ts");
+			expect(text).toContain(toDisplayPath("src/a.ts"));
 			expect(text).not.toContain("empty.txt");
 			expect(seamSpy).toHaveBeenCalledTimes(1);
 			expect(seamSpy.mock.calls[0]?.[0]).toBe("/proj/src/a.ts");

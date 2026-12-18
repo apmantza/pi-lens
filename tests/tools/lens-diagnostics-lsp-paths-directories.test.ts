@@ -16,6 +16,7 @@ import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -258,17 +259,19 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			const missing = path.join(ws, "gone.ts");
 			const service = makeService([]);
 
-			const result = await runTool(service, ws, {
-				source: "lsp",
-				paths: [missing],
-				severity: "all",
-			});
+			await withPlatform("win32", async () => {
+				const result = await runTool(service, ws, {
+					source: "lsp",
+					paths: [missing],
+					severity: "all",
+				});
 
-			expect(result.details.filesChecked).toBe(1);
-			expect(result.details.outcomeCounts?.failed).toBe(1);
-			expect(text(result)).toContain(
-				`${toDisplayPath(missing)}: path not found`,
-			);
+				expect(result.details.filesChecked).toBe(1);
+				expect(result.details.outcomeCounts?.failed).toBe(1);
+				expect(text(result)).toContain(
+					`${toDisplayPath(missing)}: path not found`,
+				);
+			});
 		} finally {
 			env.cleanup();
 		}
