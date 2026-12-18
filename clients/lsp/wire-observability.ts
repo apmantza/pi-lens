@@ -242,7 +242,12 @@ export class WireObserver {
 				};
 				if (pending.id !== undefined) {
 					const evicted = this.outboundById.set(pending.id, pending);
-					if (evicted.length > 0) this.recordPendingOverflow("outbound");
+					if (evicted.length > 0) {
+						for (const [, entry] of evicted) {
+							this.recordOutboundOutcome(entry, "unknown");
+						}
+						this.recordPendingOverflow("outbound");
+					}
 				}
 				this.unboundOutbound.push(pending);
 				if (this.unboundOutbound.length > MAX_WIRE_METHODS) {

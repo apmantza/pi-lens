@@ -324,6 +324,23 @@ describe("LSP wire observer (#6322)", () => {
 		});
 	});
 
+	it("counts evicted outbound requests as unknown instead of dropping them", () => {
+		const { observer } = records();
+		for (let i = 0; i < MAX_PENDING_OUTBOUND_REQUESTS + 1; i++) {
+			observer.observeOutbound({
+				jsonrpc: "2.0",
+				id: `pending-out-${i}`,
+				method: "test/out",
+			} as never);
+		}
+		observer.finish();
+		const summary = observer.summary();
+		expect(summary.total).toBe(MAX_PENDING_OUTBOUND_REQUESTS + 1);
+		expect(summary.methods["test/out"]).toEqual({
+			"outbound.request.unknown": MAX_PENDING_OUTBOUND_REQUESTS + 1,
+		});
+	});
+
 	it("keeps a method named __proto__ as an own summary key", () => {
 		const { entries, observer } = records();
 		observer.observeInbound({
