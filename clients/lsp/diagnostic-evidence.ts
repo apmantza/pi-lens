@@ -1243,6 +1243,18 @@ export function noteUnwithdrawnPushFinding(
 	(dataOf(state).unwithdrawnPushFindings ??= new Set()).add(normalizedPath);
 }
 
+/** #5775 / #6230 L2 CR5: may a finding still stand so the server's silence is
+ *  no clean answer? True while the server has not withdrawn a finding with a
+ *  stored empty push, and while the stored reading is unconfirmed (an
+ *  unattributed empty push withdrew nothing for the latest send). */
+export function hasUnwithdrawnPushFinding(
+	state: LSPClientState,
+	normalizedPath: string,
+): boolean {
+	if (state.evidence.unwithdrawnPushFindings?.has(normalizedPath)) return true;
+	return readStoredAnswer(state, normalizedPath).kind === "unconfirmed";
+}
+
 /** #4786: a non-empty auxiliary receipt that goes on to the store stands for
  *  its phase ({@link DiagnosticEvidence.nonEmptyAnswerPhases}). */
 export function stampNonEmptyAnswerPhase(

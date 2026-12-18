@@ -15,6 +15,7 @@ import {
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
 import {
+	hasUnwithdrawnPushFinding,
 	recordPublicationReceipt,
 	readStoredAnswer,
 } from "../../../clients/lsp/diagnostic-evidence.js";
@@ -148,6 +149,15 @@ describe("#6230 L2 send ledger", () => {
 			rule: "PUBLISH_VERSION",
 			reason: "unattributed",
 		});
+	});
+
+	it("refuses the silence fallback for an unconfirmed stored reading", async () => {
+		const { state, publish } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		publish({ uri: URI, diagnostics: [] });
+		await vi.advanceTimersByTimeAsync(QUIET_MS);
+		expect(hasUnwithdrawnPushFinding(state, KEY)).toBe(true);
 	});
 
 	it("settles a wait on a fresh pulled finding beside an unattributed push", async () => {

@@ -145,6 +145,7 @@ import {
 	forgetAnalyzedVersion,
 	getMergedDiagnosticsForPath,
 	giveBackSaveRescan,
+	hasUnwithdrawnPushFinding,
 	holdEmptyEchoOfOwnNotice,
 	isNewestPullRequest,
 	noteAnalyzedVersion,
@@ -9085,10 +9086,7 @@ export async function createLSPClient(options: {
 		},
 
 		hasUnwithdrawnPushFindings(filePath) {
-			const key = normalizeMapKey(filePath);
-			if (state.evidence.unwithdrawnPushFindings?.has(key)) return true;
-			// #6230 L2 CR5: an unconfirmed reading refuses the silence fallback.
-			return readStoredAnswer(state, key).kind === "unconfirmed";
+			return hasUnwithdrawnPushFinding(state, normalizeMapKey(filePath));
 		},
 
 		getAllDiagnostics() {
