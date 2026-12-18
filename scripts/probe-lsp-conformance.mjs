@@ -525,6 +525,42 @@ async function probeFixture(fx, entry, bound) {
 							r.registerOptions?.includeText === true,
 					),
 			) !== undefined;
+		const isPull = () =>
+			declared?.diagnosticProvider !== undefined ||
+			ownMessage(
+				(m) =>
+					m?.method === "client/registerCapability" &&
+					m.params?.registrations?.some(
+						(r) => r?.method === "textDocument/diagnostic",
+					),
+			) !== undefined;
+		const pullDocument = async (pullUri) => {
+			if (!isPull()) return;
+			await settleWithin(
+				connection
+					.sendRequest("textDocument/diagnostic", {
+						textDocument: { uri: pullUri },
+					})
+					.catch(() => {}),
+				PULL_MS,
+			);
+		};
+		const seenRefreshes = new Set();
+		const repullOnRefresh = async (pullUri) => {
+			if (!isPull()) return;
+			const fresh = tapped.filter(
+				({ client: c, record: r }) =>
+					c.serverId === entry.serverId &&
+					c.root === client.root &&
+					r?.type === "receive-request" &&
+					r?.message?.method === "workspace/diagnostic/refresh" &&
+					!seenRefreshes.has(r.message.id),
+			);
+			for (const { record } of fresh) {
+				seenRefreshes.add(record.message.id);
+				await pullDocument(pullUri);
+			}
+		};
 		const incremental = syncKind(declared) === "incremental";
 		const save = (text) =>
 			connection.sendNotification("textDocument/didSave", {
@@ -554,7 +590,13 @@ async function probeFixture(fx, entry, bound) {
 				connection
 					.sendRequest("textDocument/documentSymbol", { textDocument: { uri } })
 					.catch(() => {});
+			if (
+				method === "textDocument/didOpen" ||
+				method === "textDocument/didChange"
+			)
+				await pullDocument(uri);
 			for (const pauseName of after) await bound.sleep(pause[pauseName]);
+			await repullOnRefresh(uri);
 		}
 		// #6279 slice 3, CANCEL_REQUEST: a documentSymbol request cancelled as
 		// it goes; its response, if any, is read off the wire up to shutdown.
@@ -568,15 +610,7 @@ async function probeFixture(fx, entry, bound) {
 				.catch(() => {});
 		// The pull family: two pulls of the document on a pull server, the
 		// second with the first report's resultId when it carried one.
-		const pulls =
-			declared?.diagnosticProvider !== undefined ||
-			ownMessage(
-				(m) =>
-					m?.method === "client/registerCapability" &&
-					m.params?.registrations?.some(
-						(r) => r?.method === "textDocument/diagnostic",
-					),
-			) !== undefined;
+		const pulls = isPull();
 		if (pulls) {
 			let first;
 			await settleWithin(
@@ -743,6 +777,7 @@ async function probeFixture(fx, entry, bound) {
 			);
 		}
 		await Promise.all(batch);
+		await repullOnRefresh(uri);
 		for (const file of [fileOpOld, fileOpNew, fileOpCreate])
 			if (file) fs.rmSync(file, { force: true });
 		bound.checkpoint();
@@ -788,8 +823,12 @@ async function probeFixture(fx, entry, bound) {
 				},
 			});
 			await bound.sleep(WATCH_SETTLE_MS);
+			await pullDocument(watchedUri);
+			await repullOnRefresh(watchedUri);
 			await event(2);
 			await bound.sleep(waitMs);
+			await pullDocument(watchedUri);
+			await repullOnRefresh(watchedUri);
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: watchedUri },
 			});
@@ -813,7 +852,9 @@ async function probeFixture(fx, entry, bound) {
 			// #6279 R3-2: the control runs at least the watched document's real
 			// open-to-close span (including the Changed event send), plus a
 			// margin, so the classifier's same-span guard sees a full window.
+			await pullDocument(controlUri);
 			await bound.sleep(watchedControlWindowMs(watchedSpanMs));
+			await pullDocument(controlUri);
 			await connection.sendNotification("textDocument/didClose", {
 				textDocument: { uri: controlUri },
 			});

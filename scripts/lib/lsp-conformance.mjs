@@ -446,7 +446,7 @@ export function wireRow(record, { t0, workspaceUri }) {
 	if (
 		kind === "response" &&
 		(result?.kind === "full" || result?.kind === "unchanged")
-	)
+	) {
 		row.report = {
 			kind: result.kind,
 			resultId: typeof result.resultId === "string",
@@ -455,6 +455,15 @@ export function wireRow(record, { t0, workspaceUri }) {
 					? Object.keys(result.relatedDocuments).length
 					: 0,
 		};
+		// #6247 S3: what a full pull report carries, as a publish row does.
+		if (result.kind === "full" && Array.isArray(result.items))
+			row.pull = {
+				count: result.items.length,
+				ranges: result.items
+					.slice(0, MAX_RANGES)
+					.map((d) => [d?.range?.start?.line, d?.range?.start?.character]),
+			};
+	}
 	if (
 		kind === "response" &&
 		result &&
@@ -767,29 +776,86 @@ export function classifyInitializeRaw(rows) {
  */
 export function sendWindows(rows, uri) {
 	const windows = [];
+	const pendingPulls = new Map();
 	for (const [index, row] of rows.entries()) {
-		if (row.uri !== uri) continue;
-		if (row.dir === "send" && row.method === "textDocument/didClose") break;
-		if (row.dir === "send" && DOC_SENDS.has(row.method)) {
-			windows.push({
-				method: row.method,
-				version:
-					row.method === DID_SAVE ? windows.at(-1)?.version : row.version,
+		if (
+			row.dir === "send" &&
+			row.method === "textDocument/didClose" &&
+			row.uri === uri
+		)
+			break;
+		if (row.uri === uri) {
+			if (row.dir === "send" && DOC_SENDS.has(row.method)) {
+				windows.push({
+					method: row.method,
+					version:
+						row.method === DID_SAVE ? windows.at(-1)?.version : row.version,
+					index,
+					t: row.t,
+					publishes: [],
+					pulls: [],
+				});
+			} else if (
+				row.dir === "send" &&
+				row.kind === "request" &&
+				row.method === PULL &&
+				windows.length
+			) {
+				pendingPulls.set(row.id, {
+					window: windows.at(-1),
+					request: row,
+					requestIndex: index,
+				});
+			} else if (
+				row.dir === "recv" &&
+				row.method === PUBLISH &&
+				windows.length
+			) {
+				windows.at(-1).publishes.push({
+					index,
+					t: row.t,
+					version: Number.isInteger(row.version) ? row.version : null,
+					count: row.count ?? 0,
+					ranges: row.ranges ?? [],
+				});
+			}
+		}
+		if (
+			row.dir === "recv" &&
+			row.kind === "response" &&
+			pendingPulls.has(row.id)
+		) {
+			const pending = pendingPulls.get(row.id);
+			pendingPulls.delete(row.id);
+			pending.window.pulls.push({
 				index,
 				t: row.t,
-				publishes: [],
-			});
-		} else if (row.dir === "recv" && row.method === PUBLISH && windows.length) {
-			windows.at(-1).publishes.push({
-				index,
-				t: row.t,
-				version: Number.isInteger(row.version) ? row.version : null,
-				count: row.count ?? 0,
-				ranges: row.ranges ?? [],
+				requestIndex: pending.requestIndex,
+				request: pending.request,
+				reply: row,
 			});
 		}
 	}
 	return windows;
+}
+
+/** A pull reply that carried a report (full or unchanged). */
+function pullReport(p) {
+	return (
+		p?.reply?.report?.kind === "full" || p?.reply?.report?.kind === "unchanged"
+	);
+}
+
+/** The pull answers in one send window, in publish-shaped entries. */
+function windowPullAnswers(w) {
+	return (w?.pulls ?? []).filter(pullReport).map((p) => ({
+		index: p.index,
+		t: p.t,
+		version: w.version ?? null,
+		count: p.reply.pull?.count ?? null,
+		ranges: p.reply.pull?.ranges ?? [],
+		kind: p.reply.report.kind,
+	}));
 }
 
 /**
@@ -955,6 +1021,7 @@ export function classifyRepublishOnChange(
 	);
 	if (changes.length === 0)
 		return { cell: "inconclusive", raw: { reason: "no didChange sent" } };
+	const pull = isPullServer(capabilities, rows);
 	const publishes = windows.flatMap((w) => w.publishes);
 	const stamps = publishes.some((p) => p.version !== null);
 	// Uncut on purpose, unlike `stepAnswers`: on a stamped server a publish
@@ -963,11 +1030,14 @@ export function classifyRepublishOnChange(
 	// server's change as a confirmed silence (#6279 slice 2 review r2 Q1);
 	// STALE and DOCUMENT_ANALYZED cut because the next step's text tells
 	// the lagging set apart.
-	const answersOf = (w) => answersTo(w, publishes);
+	const answersOf = (w) =>
+		pull ? windowPullAnswers(w) : answersTo(w, publishes);
 	const unanswered = changes.filter((w) => answersOf(w).length === 0);
-	const versionless = unanswered.filter(
-		(w) => stamps && w.publishes.some((p) => p.version === null),
-	);
+	const versionless = pull
+		? []
+		: unanswered.filter(
+				(w) => stamps && w.publishes.some((p) => p.version === null),
+			);
 	const silent = unanswered.filter((w) => !versionless.includes(w));
 	const confirmed = silent.filter((w) =>
 		changes.some(
@@ -1000,12 +1070,13 @@ export function classifyRepublishOnChange(
 		raw: {
 			// A pull server that also publishes may push only part of its
 			// answer (rust-analyzer pushes cargo check, pulls the rest).
-			...(isPullServer(capabilities, rows) ? { alsoPulls: true } : {}),
+			...(pull ? { alsoPulls: true } : {}),
 			changes: changes.length,
 			publishesPerSend: windows.map((w) => ({
 				method: w.method,
 				version: w.version,
 				publishes: w.publishes.length,
+				pulls: w.pulls.length,
 				answers: answersOf(w).length,
 			})),
 			silentAfter: confirmed.map((w) => w.version),
@@ -1058,14 +1129,19 @@ export function classifyResendIdentical(
 	const at = windows.findIndex((w) => w.version === resendVersion);
 	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no identical re-send" } };
+	const pull = isPullServer(capabilities, rows);
 	const publishes = windows.flatMap((w) => w.publishes);
 	// #6279 slice 2: the bare didSave after the re-send saves the same
 	// version, and a publish after it may be the save's own (a rescan).
 	const save = windows.slice(at + 1).find((w) => w.method === DID_SAVE);
-	const answers = answersTo(windows[at], publishes).filter(
-		(p) => save === undefined || p.index < save.index,
-	);
-	const lastAnswered = answersTo(windows[at - 1], publishes).length > 0;
+	const answers = pull
+		? windowPullAnswers(windows[at])
+		: answersTo(windows[at], publishes).filter(
+				(p) => save === undefined || p.index < save.index,
+			);
+	const lastAnswered = pull
+		? windowPullAnswers(windows[at - 1]).length > 0
+		: answersTo(windows[at - 1], publishes).length > 0;
 	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
 	if (!lastAnswered)
 		return {
@@ -1267,11 +1343,14 @@ export function classifyStaleAfterBurst(
 	);
 	if (!newer)
 		return { cell: "inconclusive", raw: { reason: "no burst in the log" } };
+	const pull = isPullServer(capabilities, rows);
 	const publishes = windows.flatMap((w) => w.publishes);
-	const left = (version) =>
-		windows
-			.find((w) => w.method !== DID_SAVE && w.version === version)
-			?.publishes.at(-1);
+	const left = (version) => {
+		const w = windows.find(
+			(x) => x.method !== DID_SAVE && x.version === version,
+		);
+		return pull ? windowPullAnswers(w).at(-1) : w?.publishes.at(-1);
+	};
 	const starts = (p) => (p?.ranges ?? []).map((r) => JSON.stringify(r));
 	const clean = left(cleanVersion);
 	const cleanStarts = new Set(starts(clean));
@@ -1281,7 +1360,9 @@ export function classifyStaleAfterBurst(
 			.filter((s) => !cleanStarts.has(s)),
 	);
 	const stamped = publishes.some((p) => p.version !== null);
-	const answers = stepAnswers(newer, windows, publishes);
+	const answers = pull
+		? windowPullAnswers(newer)
+		: stepAnswers(newer, windows, publishes);
 	const isStale = (p) =>
 		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
 	const inWindow = answers.filter(isStale).length;
@@ -1291,31 +1372,38 @@ export function classifyStaleAfterBurst(
 	const cleanSent = windows.find(
 		(w) => w.method !== DID_SAVE && w.version === cleanVersion,
 	);
-	const cleanAlone =
-		stamped && cleanSent
+	const cleanAlone = pull
+		? cleanSent
+			? windowPullAnswers(cleanSent).filter(isStale).length
+			: 0
+		: stamped && cleanSent
 			? stepAnswers(cleanSent, windows, publishes).filter(isStale).length
 			: 0;
-	const stale = stamped
+	const stale = pull
 		? inWindow
-		: answers.length > 0 && isStale(answers.at(-1))
-			? 1
-			: 0;
+		: stamped
+			? inWindow
+			: answers.length > 0 && isStale(answers.at(-1))
+				? 1
+				: 0;
 	const raw = {
 		stamped,
 		answers: answers.length,
 		stale,
 		clean: clean?.count ?? null,
 		cleanAlone,
-		fence: {
-			stale: inWindow,
-			replyOrder: replyOrder(rows, newer, uri),
-			// Review r1 F4: with no clean answer or no seed start, nothing
-			// tells a stale publish from a fresh one.
-			holds:
-				stamped || !clean || seedStarts.size === 0
-					? null
-					: fenceHolds(rows, newer, uri, isStale),
-		},
+		fence: pull
+			? { stale: inWindow, replyOrder: null, holds: null }
+			: {
+					stale: inWindow,
+					replyOrder: replyOrder(rows, newer, uri),
+					// Review r1 F4: with no clean answer or no seed start, nothing
+					// tells a stale publish from a fresh one.
+					holds:
+						stamped || !clean || seedStarts.size === 0
+							? null
+							: fenceHolds(rows, newer, uri, isStale),
+				},
 	};
 	if (!clean)
 		return {
@@ -1378,12 +1466,52 @@ export function classifySaveChangesAnswer(
 	const at = windows.findIndex((w) => w.method === DID_SAVE);
 	if (at < 0)
 		return { cell: "inconclusive", raw: { reason: "no didSave sent" } };
+	const pull = isPullServer(capabilities, rows);
+	if (pull) {
+		const changeWindow = windows.find(
+			(x) =>
+				x.method !== DID_SAVE && x.version === seedAgainVersion(resendVersion),
+		);
+		if (!changeWindow || changeWindow.pulls.length === 0)
+			return {
+				cell: "inconclusive",
+				raw: {
+					changeAnswered: null,
+					savePublishes: 0,
+					confirmed: false,
+					reason:
+						"pull server: the change was not measured through a diagnostic pull",
+				},
+			};
+		const changeAnswered = windowPullAnswers(changeWindow).length > 0;
+		const savePublishes = windowPullAnswers(windows[at]).length;
+		const confirmed = windows
+			.slice(at + 1)
+			.some((w) => windowPullAnswers(w).length > 0);
+		const raw = {
+			changeAnswered,
+			savePublishes,
+			confirmed,
+			pulls: changeWindow.pulls.length,
+			saveText: rows[windows[at].index].saveText ?? null,
+		};
+		if (savePublishes > 0) return { cell: "no", raw };
+		if (changeAnswered && confirmed) return { cell: "yes", raw };
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: changeAnswered
+					? "no later pull confirms the server remained live after didSave"
+					: "the preceding change pull was not answered",
+			},
+		};
+	}
 	const publishes = windows.flatMap((w) => w.publishes);
 	const answered =
 		settledAnswer(windows, publishes, seedAgainVersion(resendVersion)) !==
 		undefined;
-	const changeAnswered =
-		answered || !isPullServer(capabilities, rows) ? answered : null;
+	const changeAnswered = answered;
 	const savePublishes = windows[at].publishes.length;
 	const confirmed = windows.slice(at + 1).some((w) => w.publishes.length > 0);
 	const raw = {
@@ -1392,15 +1520,6 @@ export function classifySaveChangesAnswer(
 		confirmed,
 		saveText: rows[windows[at].index].saveText ?? null,
 	};
-	if (changeAnswered === null)
-		return {
-			cell: "inconclusive",
-			raw: {
-				...raw,
-				reason:
-					"pull server: the change was not measured through a diagnostic pull",
-			},
-		};
 	if (savePublishes > 0) return { cell: "no", raw };
 	if (changeAnswered && confirmed) return { cell: "yes", raw };
 	return {
@@ -2291,12 +2410,68 @@ export function classifyDiagnosticRefresh(rows) {
 				},
 			};
 		}
+		const requests = rows
+			.map((row, index) => ({ row, index }))
+			.filter(
+				({ row }) =>
+					row.dir === "recv" &&
+					row.kind === "request" &&
+					row.method === "workspace/diagnostic/refresh",
+			);
+		const pullReplies = rows
+			.map((row, index) => ({ row, index }))
+			.filter(
+				({ row }) =>
+					row.dir === "send" &&
+					row.kind === "request" &&
+					row.method === "textDocument/diagnostic",
+			)
+			.map((request) => {
+				const replyIndex = rows.findIndex(
+					(row, index) =>
+						index > request.index &&
+						row.dir === "recv" &&
+						row.kind === "response" &&
+						row.id === request.row.id,
+				);
+				return {
+					...request,
+					reply: replyIndex < 0 ? undefined : rows[replyIndex],
+				};
+			});
+		const replyTo = (request) =>
+			rows.findIndex(
+				(row, index) =>
+					index > request.index &&
+					row.dir === "send" &&
+					row.kind === "response" &&
+					row.id === request.row.id,
+			);
+		const replied = requests.filter((r) => replyTo(r) >= 0).length;
+		const missingRepull = requests.filter((request) => {
+			const replyAt = replyTo(request);
+			return !pullReplies.some(
+				(pull) =>
+					pull.index > request.index &&
+					(replyAt < 0 || pull.index > replyAt) &&
+					(pull.reply?.report?.kind === "full" ||
+						pull.reply?.report?.kind === "unchanged"),
+			);
+		}).length;
+		const raw = {
+			refreshes,
+			replied,
+			missingReply: refreshes - replied,
+			missingRepull,
+		};
+		if (replied === refreshes && missingRepull === 0)
+			return { cell: "yes", raw };
 		return {
 			cell: "inconclusive",
 			raw: {
+				...raw,
 				reason:
-					"refresh requests observed; the raw driver does not exercise the client's repull handler",
-				refreshes,
+					"refresh requests observed; missing reply or repull after a refresh",
 			},
 		};
 	}
@@ -2679,6 +2854,50 @@ export function classifyWatchedFilesNotice(
 		};
 	const close = sendOn("textDocument/didClose", changed);
 	const end = close < 0 ? rows.length : close;
+	const pullDuringWatch =
+		isPullServer(capabilities, rows, open) ||
+		isPullServer(capabilities, rows, end);
+	const pullRequestsIn = (from, to, targetUri) =>
+		[...rows.entries()]
+			.filter(
+				([i, r]) =>
+					i > from &&
+					i < to &&
+					clientSend(r) &&
+					r.kind === "request" &&
+					r.method === PULL &&
+					r.uri === targetUri,
+			)
+			.map(([requestIndex, request]) => {
+				const replyIndex = rows.findIndex(
+					(r, i) =>
+						i > requestIndex &&
+						r.dir === "recv" &&
+						r.kind === "response" &&
+						r.id === request.id,
+				);
+				const reply = replyIndex < 0 ? undefined : rows[replyIndex];
+				return reply &&
+					(reply.report?.kind === "full" || reply.report?.kind === "unchanged")
+					? {
+							index: replyIndex,
+							t: reply.t,
+							count: reply.pull?.count ?? null,
+							ranges: reply.pull?.ranges ?? [],
+						}
+					: undefined;
+			})
+			.filter(Boolean);
+	const watchedPulls = pullRequestsIn(open, end, watchedUri);
+	const watchedPullRequests = [...rows.entries()].filter(
+		([i, r]) =>
+			i > open &&
+			i < end &&
+			clientSend(r) &&
+			r.kind === "request" &&
+			r.method === PULL &&
+			r.uri === watchedUri,
+	).length;
 	const publishes = [...rows.entries()]
 		.filter(
 			([i, r]) =>
@@ -2693,24 +2912,23 @@ export function classifyWatchedFilesNotice(
 			count: r.count ?? 0,
 			ranges: r.ranges ?? [],
 		}));
-	const before = publishes.filter((p) => p.index < changed);
-	const after = publishes.filter((p) => p.index > changed);
+	const answers = pullDuringWatch ? watchedPulls : publishes;
+	const before = answers.filter((p) => p.index < changed);
+	const after = answers.filter((p) => p.index > changed);
 	// The control: the probed document's first answer to its open came within
 	// the span the watched document had open.
 	const span = (close < 0 ? rows.at(-1) : rows[close]).t - rows[open].t;
 	const probedOpen = sendWindows(rows, uri).find(
 		(w) => w.method === "textDocument/didOpen",
 	);
-	const controlMs = probedOpen?.publishes[0]
-		? probedOpen.publishes[0].t - probedOpen.t
-		: null;
-	// A pull server answers an open through the pull, which the step does not
-	// send (rust-analyzer pushes only cargo check), so its silence is no
-	// measurement (#6279 CR-3: judge by the mode in force during the watched
-	// interval, not after didClose).
-	const pullDuringWatch =
-		isPullServer(capabilities, rows, open) ||
-		isPullServer(capabilities, rows, end);
+	const controlMs = pullDuringWatch
+		? (() => {
+				const answer = windowPullAnswers(probedOpen)[0];
+				return answer ? answer.t - probedOpen.t : null;
+			})()
+		: probedOpen?.publishes[0]
+			? probedOpen.publishes[0].t - probedOpen.t
+			: null;
 	// #6279 slice 4: fresh-document control (terraform, gleam). When the log
 	// opened a second fresh post-start document without a Created watched-files
 	// notice, check whether it was answered before didClose. If it stayed
@@ -2738,29 +2956,30 @@ export function classifyWatchedFilesNotice(
 			// #6279 F4: only a control observed for at least the watched span can
 			// downgrade watched silence; a shorter observation proves nothing.
 			if (ctrlSpan >= span)
-				freshControlAnswered = rows.some(
-					(r, i) =>
-						i > ctrlOpen &&
-						i < ctrlEnd &&
-						r.dir === "recv" &&
-						r.method === PUBLISH &&
-						r.uri === watchedControlUri,
-				);
+				freshControlAnswered = pullDuringWatch
+					? pullRequestsIn(ctrlOpen, ctrlEnd, watchedControlUri).length > 0
+					: rows.some(
+							(r, i) =>
+								i > ctrlOpen &&
+								i < ctrlEnd &&
+								r.dir === "recv" &&
+								r.method === PUBLISH &&
+								r.uri === watchedControlUri,
+						);
 		}
 	}
 	// #6279 R3-2: when a fresh control was sent, only a full-span answer clears
 	// watched silence; a shorter or missing observation proves nothing.
 	const controlSatisfied =
 		watchedControlUri === undefined || freshControlAnswered === true;
+	const pullWitness = !pullDuringWatch || watchedPullRequests > 0;
 	const confirmed =
-		controlMs !== null &&
-		controlMs <= span &&
-		!pullDuringWatch &&
-		controlSatisfied;
-	const createdOpen =
-		before.length > 0
+		controlMs !== null && controlMs <= span && controlSatisfied && pullWitness;
+	const createdOpen = !pullWitness
+		? null
+		: before.length > 0
 			? "answered"
-			: publishes.length === 0 && confirmed
+			: answers.length === 0 && confirmed
 				? "silent"
 				: null;
 	const echo =
@@ -2774,6 +2993,7 @@ export function classifyWatchedFilesNotice(
 		before: before.length,
 		after: after.length,
 		controlMs,
+		...(pullDuringWatch ? { pull: true } : {}),
 		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
@@ -2782,8 +3002,8 @@ export function classifyWatchedFilesNotice(
 		cell: "inconclusive",
 		raw: {
 			...raw,
-			reason: pullDuringWatch
-				? "pull server: push silence measures nothing"
+			reason: !pullWitness
+				? "pull server: no diagnostic pull after the watched event"
 				: freshControlAnswered === false
 					? "the fresh control open was not answered in the watched span"
 					: createdOpen === null && !confirmed

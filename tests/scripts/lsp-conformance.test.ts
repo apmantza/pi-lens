@@ -6419,3 +6419,315 @@ describe("spec-bounded inconclusive cells (#6247 remainder)", () => {
 		).toBeUndefined();
 	});
 });
+
+describe("the pull/refresh probe slice (#6247 S3)", () => {
+	const PULL_CAPS = {
+		textDocumentSync: 2,
+		diagnosticProvider: {
+			interFileDependencies: false,
+			workspaceDiagnostics: false,
+		},
+	};
+	const pullReq = (t: number, id: number, uri = DOC): WireRow => ({
+		t,
+		dir: "send",
+		kind: "request",
+		method: "textDocument/diagnostic",
+		id,
+		uri,
+		previousResultId: false,
+	});
+	const pullReply = (
+		t: number,
+		id: number,
+		count = 0,
+		ranges: Array<[number, number]> = [],
+	): WireRow => ({
+		t,
+		dir: "recv",
+		kind: "response",
+		id,
+		report: { kind: "full", resultId: true, related: 0 },
+		pull: { count, ranges },
+	});
+	const refreshReq = (t: number, id: number): WireRow => ({
+		t,
+		dir: "recv",
+		kind: "request",
+		method: "workspace/diagnostic/refresh",
+		id,
+	});
+	const refreshReply = (t: number, id: number): WireRow => ({
+		t,
+		dir: "send",
+		kind: "response",
+		id,
+		resultNull: true,
+	});
+
+	it("reads a pull server's change answers from the pull after each change, not its pushes", () => {
+		const rows: WireRow[] = [
+			send(0, "didOpen", 1),
+			publish(5, 1, 1),
+			pullReq(10, 1),
+			pullReply(11, 1, 1, [[1, 0]]),
+			send(100, "didChange", 2),
+			pullReq(110, 2),
+			pullReply(111, 2, 1, [[1, 0]]),
+			send(200, "didChange", 3),
+			pullReq(210, 3),
+			pullReply(211, 3, 0),
+			send(300, "didClose"),
+		];
+		const row = classifyRepublishOnChange(rows, {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+		});
+		expect(row.cell).toBe("yes");
+		expect(row.raw?.publishesPerSend).toEqual([
+			{
+				method: "textDocument/didOpen",
+				version: 1,
+				publishes: 1,
+				pulls: 1,
+				answers: 1,
+			},
+			{
+				method: "textDocument/didChange",
+				version: 2,
+				publishes: 0,
+				pulls: 1,
+				answers: 1,
+			},
+			{
+				method: "textDocument/didChange",
+				version: 3,
+				publishes: 0,
+				pulls: 1,
+				answers: 1,
+			},
+		]);
+	});
+
+	it("drops a pull server's post-change pull to unconfirmed silence", () => {
+		const rows: WireRow[] = [
+			send(0, "didOpen", 1),
+			publish(5, 1, 1),
+			pullReq(10, 1),
+			pullReply(11, 1, 1, [[1, 0]]),
+			send(100, "didChange", 2),
+			send(200, "didChange", 3),
+			send(300, "didClose"),
+		];
+		const row = classifyRepublishOnChange(rows, {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+		});
+		expect(row.cell).toBe("inconclusive");
+		expect(row.raw?.unconfirmedSilent).toEqual([2, 3]);
+	});
+
+	it("answers SAVE_CHANGES_ANSWER from a pull before the save and a later pull confirming liveness", () => {
+		const rows: WireRow[] = [
+			{
+				t: -2,
+				dir: "send",
+				kind: "request",
+				method: "initialize",
+				id: 0,
+				declares: {
+					applyEdit: true,
+					documentChanges: true,
+					refreshSupport: true,
+				},
+			},
+			{
+				t: -1,
+				dir: "recv",
+				kind: "response",
+				id: 0,
+				result: { capabilities: PULL_CAPS },
+			},
+			send(0, "didOpen", 1),
+			publish(5, 1, 1),
+			pullReq(10, 1),
+			pullReply(11, 1, 1),
+			send(100, "didChange", 2),
+			pullReq(110, 2),
+			pullReply(111, 2, 1),
+			send(200, "didChange", 3),
+			pullReq(210, 3),
+			pullReply(211, 3, 1),
+			send(300, "didChange", 4),
+			pullReq(310, 4),
+			pullReply(311, 4, 1),
+			send(400, "didChange", 5),
+			pullReq(410, 5),
+			pullReply(411, 5, 1),
+			send(500, "didSave"),
+			send(600, "didChange", 6),
+			pullReq(610, 6),
+			pullReply(611, 6, 0),
+			send(700, "didClose"),
+		];
+		const saveRow = serverRuleRows(rules, {
+			rows,
+			uri: DOC,
+			...probeSequence({
+				seed: "seed",
+				clean: "clean",
+				edit: "+",
+			}),
+		}).SAVE_CHANGES_ANSWER;
+		expect(saveRow.cell).toBe("yes");
+		expect(saveRow.raw).toMatchObject({
+			changeAnswered: true,
+			savePublishes: 0,
+			confirmed: true,
+		});
+	});
+
+	it("answers DIAGNOSTIC_REFRESH yes only with both the refresh reply and a pull after it", () => {
+		const base: WireRow[] = [
+			{
+				t: 0,
+				dir: "send",
+				kind: "request",
+				method: "initialize",
+				id: 0,
+				declares: {
+					applyEdit: true,
+					documentChanges: true,
+					refreshSupport: true,
+				},
+			},
+			{
+				t: 1,
+				dir: "recv",
+				kind: "response",
+				id: 0,
+				result: { capabilities: PULL_CAPS },
+			},
+			refreshReq(10, 1),
+			refreshReply(11, 1),
+			pullReq(20, 2),
+			pullReply(21, 2, 0),
+		];
+		expect(classifyDiagnosticRefresh(base).cell).toBe("yes");
+		const noRepull = base.filter((r) => r.method !== "textDocument/diagnostic");
+		expect(classifyDiagnosticRefresh(noRepull)).toMatchObject({
+			cell: "inconclusive",
+			raw: { refreshes: 1, replied: 1, missingRepull: 1 },
+		});
+		const noReply = base.filter(
+			(r) => !(r.dir === "send" && r.kind === "response" && r.id === 1),
+		);
+		expect(classifyDiagnosticRefresh(noReply)).toMatchObject({
+			cell: "inconclusive",
+			raw: { refreshes: 1, replied: 0, missingReply: 1 },
+		});
+	});
+
+	it("reads WATCHED_FILES_NOTICE on a pull server from pulls after the watched events", () => {
+		const watchedUri = "file:///workspace/watched-probe-doc.txt";
+		const controlUri = "file:///workspace/watched-control-doc.txt";
+		const rows: WireRow[] = [
+			send(0, "didOpen", 1),
+			publish(5, 1, 1),
+			pullReq(10, 1),
+			pullReply(11, 1, 1, [[1, 0]]),
+			{
+				t: 100,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 1 }],
+			},
+			{
+				t: 101,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: watchedUri,
+				version: 1,
+			},
+			pullReq(120, 2, watchedUri),
+			pullReply(121, 2, 1, [[2, 0]]),
+			{
+				t: 200,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 2 }],
+			},
+			pullReq(220, 3, watchedUri),
+			pullReply(221, 3, 1, [[2, 0]]),
+			{
+				t: 300,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: watchedUri,
+			},
+			{
+				t: 310,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didOpen",
+				uri: controlUri,
+				version: 1,
+			},
+			pullReq(320, 4, controlUri),
+			pullReply(321, 4, 1, [[1, 0]]),
+			{
+				t: 600,
+				dir: "send",
+				kind: "notification",
+				method: "textDocument/didClose",
+				uri: controlUri,
+			},
+		];
+		const row = classifyWatchedFilesNotice(rows, {
+			uri: DOC,
+			watchedUri,
+			watchedControlUri: controlUri,
+			capabilities: PULL_CAPS,
+		});
+		expect(row).toMatchObject({
+			cell: "yes",
+			raw: {
+				createdOpen: "answered",
+				echo: false,
+				before: 1,
+				after: 1,
+				pull: true,
+			},
+		});
+		const noPulls = rows.filter(
+			(r) => r.method !== "textDocument/diagnostic" && !(r.pull !== undefined),
+		);
+		const silent = classifyWatchedFilesNotice(noPulls, {
+			uri: DOC,
+			watchedUri,
+			watchedControlUri: controlUri,
+			capabilities: PULL_CAPS,
+		});
+		expect(silent.cell).toBe("inconclusive");
+		expect(silent.raw?.reason).toMatch(/no diagnostic pull/);
+	});
+
+	it("drives the probe's pull sends from the negotiated capability and after changes and watched events", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = fs.readFileSync(
+			path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+			"utf8",
+		);
+		expect(source).toMatch(/const isPull = \(\) =>[\s\S]*diagnosticProvider/);
+		expect(source).toMatch(
+			/method === "textDocument\/didChange"[\s\S]*await pullDocument\(uri\)/,
+		);
+		expect(source).toMatch(/await pullDocument\(watchedUri\)/);
+		expect(source).toMatch(/await repullOnRefresh\(/);
+		expect(source).not.toMatch(/serverId === "rust"|serverId === "python"/);
+	});
+});

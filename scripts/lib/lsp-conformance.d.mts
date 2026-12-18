@@ -105,6 +105,8 @@ export interface WireRow {
 	retrigger?: boolean | null;
 	/** #6279 slice 3: a pull's report. */
 	report?: { kind: "full" | "unchanged"; resultId: boolean; related: number };
+	/** #6247 S3: a full pull report's diagnostic count and starts. */
+	pull?: { count: number; ranges: Array<[number, number]> };
 	/** #6279 slice 2: a didChange whose content change carries a range. */
 	ranged?: boolean;
 	/** #6279 slice 2: on a didSave, whether it carried the text. */
