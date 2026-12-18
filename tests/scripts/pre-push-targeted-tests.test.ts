@@ -880,7 +880,9 @@ syncBuiltinESMExports();
 		},
 	);
 
-	it.each([
+	// lane: ubuntu Unit tests (POSIX signal delivery to the shell hook).
+	// win32-skip: SIGINT/SIGTERM exit codes and shell drain are POSIX semantics.
+	it.skipIf(process.platform === "win32").each([
 		["SIGINT", false],
 		["SIGTERM", false],
 		["SIGTERM", true],
@@ -1096,7 +1098,7 @@ describe("pre-push temp root pin (#5439)", () => {
 
 	it("honours PI_LENS_HOME as the machine-state parent", () => {
 		expect(resolvePrePushTmpRoot({ PI_LENS_HOME: "/machine/home " })).toBe(
-			path.join("/machine/home", "prepush-tmp"),
+			path.join(path.resolve("/machine/home"), "prepush-tmp"),
 		);
 	});
 

@@ -394,11 +394,16 @@ describe("#3538: the backstop asks again, immediately before each kill", () => {
 			command: ORPHAN_COMMAND,
 		});
 	const killsOf = (pid: number) =>
-		vi
-			.mocked(process.kill)
-			.mock.calls.filter(
-				([target, signal]) => Math.abs(target) === pid && signal !== 0,
-			);
+		isWindows
+			? h.spawns.filter(
+					(spawn) =>
+						/taskkill/i.test(spawn.command) && spawn.args.includes(String(pid)),
+				)
+			: vi
+					.mocked(process.kill)
+					.mock.calls.filter(
+						([target, signal]) => Math.abs(target) === pid && signal !== 0,
+					);
 
 	it("a pid that started again since the decision is not signalled", async () => {
 		h.state.stdout = orphanRow();
@@ -1127,14 +1132,17 @@ describe("#1857: cost containment", () => {
 				pid: 7001,
 				parentPid: 4000,
 				ageMs: 10 * 60 * 1000,
-				command: "node /home/dev/some-unrelated-tool.js",
+				command: isWindows
+					? "node C:\\home\\dev\\some-unrelated-tool.js"
+					: "node /home/dev/some-unrelated-tool.js",
 			}),
 			enumerationRow({
 				pid: 7002,
 				parentPid: 4000,
 				ageMs: 10 * 60 * 1000,
-				command:
-					"node /opt/lib/node_modules/typescript-language-server/lib/cli.mjs --stdio",
+				command: isWindows
+					? "node C:\\tools\\node_modules\\typescript-language-server\\lib\\cli.mjs --stdio"
+					: "node /opt/lib/node_modules/typescript-language-server/lib/cli.mjs --stdio",
 			}),
 		].join("\n");
 
