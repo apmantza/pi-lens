@@ -48,8 +48,10 @@ function reportFile(
 		file: string;
 		tests: Array<{ title: string; status: string; ancestors?: string[] }>;
 	}>,
+	root?: string,
 ) {
 	return writeJson({
+		...(root === undefined ? {} : { root }),
 		testResults: files.map((entry) => ({
 			name: entry.file,
 			status: "passed",
@@ -77,9 +79,10 @@ const ROW: Row = {
 
 describe("skip census refusals (#6122 round 6)", () => {
 	it("admits an exact skipped row and ignores a row for a file the shard did not run", () => {
+		const root = path.resolve(env.tmpDir);
 		const report = reportFile([
 			{
-				file: "/home/runner/work/pi-lens/pi-lens/tests/scripts/probe.test.ts",
+				file: path.join(root, "tests", "scripts", "probe.test.ts"),
 				tests: [
 					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
 					{ title: "a passing case", status: "passed", ancestors: ["suite"] },
@@ -104,6 +107,8 @@ describe("skip census refusals (#6122 round 6)", () => {
 			census,
 			"--shard",
 			"shard-1/5",
+			"--root",
+			root,
 		]);
 		expect(result.out).not.toContain("stale census row");
 		expect(result.out).not.toContain("unlisted skip");
@@ -204,14 +209,17 @@ describe("skip census refusals (#6122 round 6)", () => {
 	});
 
 	it("normalizes a Windows report path to the repo-relative posix spelling", () => {
-		const report = reportFile([
-			{
-				file: "D:\\a\\pi-lens\\pi-lens\\tests\\scripts\\probe.test.ts",
-				tests: [
-					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
-				],
-			},
-		]);
+		const report = reportFile(
+			[
+				{
+					file: "D:\\a\\pi-lens\\pi-lens\\tests\\scripts\\probe.test.ts",
+					tests: [
+						{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+					],
+				},
+			],
+			"D:\\a\\pi-lens\\pi-lens",
+		);
 		const row = { ...ROW, lane: "win32" };
 		const result = run([
 			"--lane",
@@ -471,6 +479,264 @@ describe("skip census input validation and scope (#6122 round 7)", () => {
 		expect(result.out).toContain(
 			"stale census row [linux] tests/clients/outside.test.ts > suite > outside row (outside linux scope tests/scripts/**)",
 		);
+	});
+});
+
+describe("skip census report identity and malformed entries (#6122 round 8)", () => {
+	it("fails closed on malformed report entries instead of dropping them", () => {
+		const validPass = {
+			title: "a pass",
+			status: "passed",
+			ancestorTitles: [],
+		};
+		const validResult = {
+			name: "tests/scripts/probe.test.ts",
+			assertionResults: [validPass],
+		};
+		const cases: Array<{ report: unknown; expected: string }> = [
+			{
+				report: { testResults: [validResult, { assertionResults: [] }] },
+				expected: "testResults[1] has no string name",
+			},
+			{
+				report: { testResults: [validResult, 42] },
+				expected: "testResults[1] is not an object",
+			},
+			{
+				report: { testResults: [{ name: "tests/scripts/probe.test.ts" }] },
+				expected: "has no assertionResults array",
+			},
+			{
+				report: {
+					testResults: [
+						{ name: "tests/scripts/probe.test.ts", assertionResults: "nope" },
+					],
+				},
+				expected: "has no assertionResults array",
+			},
+			{
+				report: {
+					testResults: [
+						{
+							name: "tests/scripts/probe.test.ts",
+							assertionResults: [
+								validPass,
+								{ status: "skipped", ancestorTitles: [] },
+							],
+						},
+					],
+				},
+				expected:
+					"report file tests/scripts/probe.test.ts assertionResults[1] has no string title",
+			},
+			{
+				report: {
+					testResults: [
+						{
+							name: "tests/scripts/probe.test.ts",
+							assertionResults: [
+								validPass,
+								{ title: "no ancestors", status: "skipped" },
+							],
+						},
+					],
+				},
+				expected: "no ancestors has no string ancestorTitles array",
+			},
+			{
+				report: {
+					testResults: [
+						{
+							name: "tests/scripts/probe.test.ts",
+							assertionResults: [
+								validPass,
+								{
+									title: "bad ancestors",
+									status: "skipped",
+									ancestorTitles: ["suite", 7],
+								},
+							],
+						},
+					],
+				},
+				expected: "bad ancestors has no string ancestorTitles array",
+			},
+			{
+				report: {
+					testResults: [
+						{
+							name: "tests/scripts/probe.test.ts",
+							assertionResults: [validPass, null],
+						},
+					],
+				},
+				expected:
+					"report file tests/scripts/probe.test.ts assertionResults[1] is not an object",
+			},
+		];
+		const empty = censusFile([]);
+		for (const entry of cases) {
+			const report = writeJson(entry.report);
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				empty,
+			]);
+			expect(result.code, `${entry.expected}: ${result.out}`).toBe(1);
+			expect(result.out).toContain(entry.expected);
+			expect(result.out).not.toContain("skip-census: clean");
+		}
+	});
+
+	it("keys report files by path relative to the run root, keeping nested tests segments", () => {
+		const root = path.join(env.tmpDir, "repo-root");
+		const report = reportFile([
+			{
+				file: path.join(
+					root,
+					"tests",
+					"scripts",
+					"nested",
+					"tests",
+					"a.test.ts",
+				),
+				tests: [{ title: "nested skip", status: "skipped" }],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [linux] tests/scripts/nested/tests/a.test.ts > nested skip",
+		);
+	});
+
+	it("refuses a report file outside the run root as unreadable evidence", () => {
+		const root = path.join(env.tmpDir, "repo-root");
+		const outside = path.join(
+			env.tmpDir,
+			"other-root",
+			"tests",
+			"scripts",
+			"a.test.ts",
+		);
+		const report = reportFile([
+			{ file: outside, tests: [{ title: "a pass", status: "passed" }] },
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("is outside root");
+		expect(result.out).toContain(outside);
+	});
+
+	it("uses the report's own root when one is recorded", () => {
+		const root = path.join(env.tmpDir, "reported-root");
+		const report = reportFile(
+			[
+				{
+					file: path.join(
+						root,
+						"tests",
+						"scripts",
+						"nested",
+						"tests",
+						"a.test.ts",
+					),
+					tests: [{ title: "nested skip", status: "skipped" }],
+				},
+			],
+			root,
+		);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [linux] tests/scripts/nested/tests/a.test.ts > nested skip",
+		);
+	});
+
+	it("refuses two assertions in one file whose joined title identities collide", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = writeJson({
+			testResults: [
+				{
+					name: path.join(root, "tests/scripts/probe.test.ts"),
+					assertionResults: [
+						{ ancestorTitles: ["a > b"], title: "c", status: "skipped" },
+						{ ancestorTitles: ["a"], title: "b > c", status: "skipped" },
+					],
+				},
+			],
+		});
+		const row = { ...ROW, title: "a > b > c" };
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([row]),
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("collid");
+		expect(result.out).toContain("a > b > c");
+		expect(result.out).not.toContain("skip-census: clean");
+	});
+
+	it("refuses duplicate assertion identities in one file", () => {
+		const root = path.resolve(env.tmpDir);
+		const report = writeJson({
+			testResults: [
+				{
+					name: path.join(root, "tests/scripts/probe.test.ts"),
+					assertionResults: [
+						{ ancestorTitles: ["suite"], title: "same", status: "skipped" },
+						{ ancestorTitles: ["suite"], title: "same", status: "skipped" },
+					],
+				},
+			],
+		});
+		const row = { ...ROW, title: "suite > same" };
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([row]),
+			"--root",
+			root,
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain("collid");
 	});
 });
 

@@ -12,9 +12,15 @@
  * unit cell reports. Reason: a suite-wide linux census charges every future
  * skip anywhere with a census row, coupling this gate to unrelated suites.
  *
+ * Report evidence fails closed (#6122 round 8): a malformed test entry or
+ * assertion, a report file path outside the run root (`--root` or the report's
+ * own `root`), or two assertions in one file whose joined identifications
+ * collide is unreadable evidence, never dropped or merged.
+ *
  * Exit codes: 0 clean; 1 refused (unlisted skip, stale or out-of-scope row,
- * missing or unreadable report, invalid report status, empty report, missing
- * or malformed census); 2 usage error.
+ * missing or unreadable report, malformed report entry, report file outside
+ * the run root, colliding assertion identities, invalid report status, empty
+ * report, missing or malformed census); 2 usage error.
  *
  * Usage:
  *   node scripts/check-skip-census.mjs --lane <linux|win32> --report <file>
@@ -141,6 +147,7 @@ export function runCli(argv, { log = console.log, root = ROOT } = {}) {
 		census: parsedCensus.rows,
 		label: options.shard,
 		censusErrors: parsedCensus.errors,
+		root: options.root,
 	});
 	for (const finding of verdict.findings) log(finding);
 	log(formatSummary(verdict, { clean: verdict.findings.length === 0 }));

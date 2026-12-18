@@ -18,8 +18,6 @@
 // the verdict; tests drive this module over real vitest JSON reports and plain
 // fixtures.
 
-import { normalizeTestFile } from "../test-history-rollup.mjs";
-
 export const CENSUS_SCHEMA = 1;
 export const SKIP_CENSUS_LANES = Object.freeze(["linux", "win32"]);
 export const MIN_REASON_LENGTH = 20;
@@ -58,6 +56,51 @@ function isNormalizedCensusPath(value) {
 
 function inLaneScope(file, lane) {
 	return lane !== "linux" || file.startsWith(LINUX_SCOPE_PREFIX);
+}
+
+function isAbsolutePathSpelling(value) {
+	return value.startsWith("/") || /^[A-Za-z]:\//.test(value);
+}
+
+function normalizeRelativeReportPath(relativePath, rawName) {
+	const segments = relativePath.split("/");
+	if (
+		segments.length === 0 ||
+		segments.some(
+			(segment) => segment === "" || segment === "." || segment === "..",
+		)
+	)
+		return {
+			error: `report file ${JSON.stringify(rawName)} is not a normalized path relative to the run root`,
+		};
+	return { file: segments.join("/") };
+}
+
+function resolveReportFile(rawName, root) {
+	const posixName = rawName.replaceAll("\\", "/");
+	if (!isAbsolutePathSpelling(posixName))
+		return normalizeRelativeReportPath(posixName, rawName);
+	if (typeof root !== "string" || root.trim().length === 0)
+		return {
+			error: `report file ${JSON.stringify(rawName)} is absolute and no run root is set`,
+		};
+	const posixRootRaw = root.replaceAll("\\", "/");
+	if (!isAbsolutePathSpelling(posixRootRaw))
+		return {
+			error: `report root ${JSON.stringify(root)} is not an absolute path`,
+		};
+	const posixRoot =
+		posixRootRaw === "/" ? "/" : posixRootRaw.replace(/\/+$/, "");
+	const caseInsensitive =
+		/^[A-Za-z]:\//.test(posixName) || /^[A-Za-z]:\//.test(posixRoot);
+	const compareName = caseInsensitive ? posixName.toLowerCase() : posixName;
+	const compareRoot = caseInsensitive ? posixRoot.toLowerCase() : posixRoot;
+	const prefix = compareRoot === "/" ? "/" : `${compareRoot}/`;
+	if (!compareName.startsWith(prefix))
+		return {
+			error: `report file ${JSON.stringify(rawName)} is outside root ${JSON.stringify(root)}`,
+		};
+	return normalizeRelativeReportPath(posixName.slice(prefix.length), rawName);
 }
 
 export function testTitle(assertion) {
@@ -139,27 +182,57 @@ export function parseCensus(value) {
  * the skipped assertions it carries; `error` is set when the report is not a
  * readable vitest report or measured zero tests (row 5).
  */
-export function readReport(report) {
+export function readReport(report, options = {}) {
 	if (!report || typeof report !== "object" || Array.isArray(report))
 		return { error: "report is not a JSON object" };
 	if (!Array.isArray(report.testResults))
 		return { error: "report has no testResults array" };
+	const root =
+		typeof report.root === "string" && report.root.trim().length > 0
+			? report.root
+			: options.root;
 	const files = new Map();
 	const skipped = [];
 	let assertions = 0;
-	for (const result of report.testResults) {
-		if (!result || typeof result !== "object") continue;
-		const rawName = typeof result.name === "string" ? result.name : "";
-		if (!rawName) continue;
-		const file = normalizeTestFile(rawName);
+	for (const [entryIndex, result] of report.testResults.entries()) {
+		if (!result || typeof result !== "object" || Array.isArray(result))
+			return { error: `report testResults[${entryIndex}] is not an object` };
+		if (!isNonEmptyString(result.name))
+			return {
+				error: `report testResults[${entryIndex}] has no string name`,
+			};
+		if (!Array.isArray(result.assertionResults))
+			return {
+				error: `report file ${result.name} has no assertionResults array`,
+			};
+		const resolved = resolveReportFile(result.name, root);
+		if (resolved.error) return { error: resolved.error };
+		const file = resolved.file;
 		const tests = files.get(file) ?? new Map();
 		files.set(file, tests);
-		const list = Array.isArray(result.assertionResults)
-			? result.assertionResults
-			: [];
-		for (const assertion of list) {
-			if (!assertion || typeof assertion !== "object") continue;
-			if (typeof assertion.title !== "string") continue;
+		for (const [
+			assertionIndex,
+			assertion,
+		] of result.assertionResults.entries()) {
+			if (
+				!assertion ||
+				typeof assertion !== "object" ||
+				Array.isArray(assertion)
+			)
+				return {
+					error: `report file ${file} assertionResults[${assertionIndex}] is not an object`,
+				};
+			if (!isNonEmptyString(assertion.title))
+				return {
+					error: `report file ${file} assertionResults[${assertionIndex}] has no string title`,
+				};
+			if (
+				!Array.isArray(assertion.ancestorTitles) ||
+				assertion.ancestorTitles.some((name) => typeof name !== "string")
+			)
+				return {
+					error: `report assertion ${file} > ${assertion.title} has no string ancestorTitles array`,
+				};
 			const title = testTitle(assertion);
 			const status = assertion.status;
 			if (!REPORT_STATUSES.has(status)) {
@@ -171,6 +244,10 @@ export function readReport(report) {
 					error: `report assertion ${file} > ${title} has ${seen}; expected passed, failed, skipped, pending or todo`,
 				};
 			}
+			if (tests.has(title))
+				return {
+					error: `report file ${file} has colliding assertion titles ${JSON.stringify(title)}; each assertion must have a distinct joined title`,
+				};
 			assertions += 1;
 			tests.set(title, status);
 			if (SKIPPED_STATUSES.has(status)) skipped.push({ file, title, status });
@@ -195,6 +272,7 @@ export function judgeReport({
 	census,
 	label = "report",
 	censusErrors = [],
+	root,
 }) {
 	const findings = [];
 	const result = {
@@ -214,7 +292,7 @@ export function judgeReport({
 	for (const error of censusErrors) findings.push(`census refused: ${error}`);
 	if (findings.length > 0) return result;
 
-	const parsed = readReport(report);
+	const parsed = readReport(report, { root });
 	if (parsed.error) {
 		findings.push(`${label}: ${parsed.error}`);
 		return result;

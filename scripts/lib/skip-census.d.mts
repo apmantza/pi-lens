@@ -36,13 +36,17 @@ export function parseCensus(value: unknown): {
 	rows: CensusRow[];
 	errors: string[];
 };
-export function readReport(report: unknown): ReportRead;
+export function readReport(
+	report: unknown,
+	options?: { root?: string },
+): ReportRead;
 export function judgeReport(options: {
 	report: unknown;
 	lane: string;
 	census: CensusRow[];
 	label?: string;
 	censusErrors?: string[];
+	root?: string;
 }): Verdict;
 export function formatSummary(
 	verdict: Verdict,

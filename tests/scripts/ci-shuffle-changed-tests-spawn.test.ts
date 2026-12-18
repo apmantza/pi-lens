@@ -320,6 +320,8 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 				emptyCensus,
 				"--shard",
 				"fixture",
+				"--root",
+				project,
 			],
 			{ log: (line) => refusedLines.push(String(line)) },
 		);
@@ -353,6 +355,8 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 				admittedCensus,
 				"--shard",
 				"fixture",
+				"--root",
+				project,
 			],
 			{ log: (line) => admittedLines.push(String(line)) },
 		);
