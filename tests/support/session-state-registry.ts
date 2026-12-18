@@ -2154,6 +2154,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"pending watched-file events for one connection, flushed on a timer",
 	},
+	"lsp/wire-observability.ts": {
+		ownerKey:
+			"process-wide: per-connection wire counters and observer maps of the shared LSP client pool, torn down with the connection",
+		reason:
+			"#6322: counters, first-seen state and connection/promise routing maps live per LSP connection (created with it, finished and released at disposeClientConnection), so a session_start reset would desync live connections rather than protect anything.",
+	},
 	"lsp/workspace-diagnostics-cache.ts": {
 		ownerKey: "project",
 		reason:
@@ -2744,6 +2750,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
+	// #6322: per-connection observer WeakMap + wire summary symbol; see
+	// EXEMPT_SESSION_STATE_FILES.
+	"lsp/wire-observability.ts": 8,
 	// #4322: `RELEASED_OLDER_CACHE_VERSIONS`, an import-time constant set the
 	// scan cannot tell from state (1 -> 2). Exempted above, never written.
 	"lsp/workspace-diagnostics-cache.ts": 1,
