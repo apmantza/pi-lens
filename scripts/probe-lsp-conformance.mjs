@@ -615,6 +615,7 @@ async function probeFixture(fx, entry, bound) {
 			if (
 				pullAfterStep &&
 				(method === "textDocument/didOpen" ||
+					method === "textDocument/didSave" ||
 					method === "textDocument/didChange")
 			)
 				await pullProbe.pullDocument(uri);

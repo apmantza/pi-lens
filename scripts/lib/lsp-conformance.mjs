@@ -23,6 +23,8 @@
 // Node builtins only, and no `dist/` import: the rule list arrives as an
 // argument, so a test passes the real `SPEC_RULES` and the driver the built one.
 
+import { createHash } from "node:crypto";
+
 /** The cell vocabulary. */
 export const CELLS = [
 	"yes",
@@ -57,11 +59,12 @@ export const CELLS = [
  * the probe's pulls after opens, changes, watched events and refresh
  * requests, the pull reports' classifier branches and raw fields (`pulls`,
  * `pull`), so schema-13 nights are never compared cell by cell with one.
+ * 16 (#6247 S3 review C1-C6) adds full-set digests, id presence, and invalid-id null sentinels.
  * 15 (#6247 S3 review N1) keeps the pull resultId and previousResultId values
  * in the wire row instead of booleans, so schema-14 nights are never compared
  * cell by cell with one.
  */
-export const MATRIX_SCHEMA = 15;
+export const MATRIX_SCHEMA = 16;
 
 const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
 
@@ -185,21 +188,34 @@ const isNonNegativeInt = (value) =>
 	typeof value === "number" && Number.isInteger(value) && value >= 0;
 
 /**
- * The bounded summary of a full pull report (#6247 S3): every item's start
- * must be a nonnegative integer Position, checked on the full items array
- * before the starts are cut to MAX_RANGES. Returns undefined when malformed.
+ * Validate both endpoints of every item before sampling starts for display.
+ * Hash all complete items, independent of report and object-key order (C1/C2).
  */
 function fullPullSummary(items) {
 	if (!Array.isArray(items)) return undefined;
 	const ranges = [];
+	const hashes = [];
 	for (const item of items) {
-		const line = item?.range?.start?.line;
-		const character = item?.range?.start?.character;
-		if (!isNonNegativeInt(line) || !isNonNegativeInt(character))
-			return undefined;
+		if (!isRange(item?.range)) return undefined;
+		const { line, character } = item.range.start;
 		if (ranges.length < MAX_RANGES) ranges.push([line, character]);
+		// Canonicalize JSON objects, preserving arrays inside each diagnostic.
+		const text = JSON.stringify(item, (_key, value) =>
+			isRecord(value)
+				? Object.fromEntries(
+						Object.keys(value)
+							.sort()
+							.map((key) => [key, value[key]]),
+					)
+				: value,
+		);
+		hashes.push(createHash("sha256").update(text).digest("hex"));
 	}
-	return { count: items.length, ranges };
+	// Only fixed-size hashes are sorted; the retained evidence is constant size.
+	const digest = createHash("sha256")
+		.update(hashes.sort().join(""))
+		.digest("hex");
+	return { count: items.length, ranges, digest };
 }
 
 const DID_SAVE = "textDocument/didSave";
@@ -403,6 +419,7 @@ export function wireRow(record, { t0, workspaceUri }) {
 	// shape of a pull's report or its ServerCancelled error.
 	if (message.method === "$/cancelRequest") row.cancels = params.id;
 	if (message.method === PULL) {
+		row.previousResultIdPresent = typeof params.previousResultId === "string";
 		const previousResultId = boundedResultId(params.previousResultId);
 		if (previousResultId !== undefined) row.previousResultId = previousResultId;
 	}
@@ -528,7 +545,8 @@ export function wireRow(record, { t0, workspaceUri }) {
 		const resultId = boundedResultId(result.resultId);
 		row.report = {
 			kind: result.kind,
-			...(resultId === undefined ? {} : { resultId }),
+			// null distinguishes a supplied invalid id from an optional absent id.
+			...(result.resultId === undefined ? {} : { resultId: resultId ?? null }),
 			related:
 				result.relatedDocuments && typeof result.relatedDocuments === "object"
 					? Object.keys(result.relatedDocuments).length
@@ -888,8 +906,8 @@ export function classifyInitializeRaw(rows) {
 /**
  * The one window predicate (#6247 S3): a row index belongs to `[from, to)`.
  */
-function inWindow(index, from, to) {
-	return typeof index === "number" && index >= from && index < to;
+function inWindow(index, from, to, requestIndex = index) {
+	return typeof index === "number" && requestIndex >= from && index < to;
 }
 
 /**
@@ -913,8 +931,6 @@ function inWindow(index, from, to) {
  */
 export function sendWindows(rows, uri) {
 	const windows = [];
-	const pendingPulls = new Map();
-	const pullPairs = [];
 	let end = rows.length;
 	for (const [index, row] of rows.entries()) {
 		if (
@@ -937,13 +953,6 @@ export function sendWindows(rows, uri) {
 					pulls: [],
 				});
 			} else if (
-				row.dir === "send" &&
-				row.kind === "request" &&
-				row.method === PULL &&
-				windows.length
-			) {
-				pendingPulls.set(row.id, { request: row, requestIndex: index });
-			} else if (
 				row.dir === "recv" &&
 				row.method === PUBLISH &&
 				windows.length
@@ -957,32 +966,10 @@ export function sendWindows(rows, uri) {
 				});
 			}
 		}
-		if (
-			row.dir === "recv" &&
-			row.kind === "response" &&
-			pendingPulls.has(row.id)
-		) {
-			const pending = pendingPulls.get(row.id);
-			pendingPulls.delete(row.id);
-			pullPairs.push({
-				request: pending.request,
-				reply: row,
-				requestIndex: pending.requestIndex,
-				replyIndex: index,
-				index,
-				t: row.t,
-			});
-		}
 	}
 	for (const [i, window] of windows.entries()) {
 		const to = windows[i + 1]?.index ?? end;
-		window.pulls = pullPairs
-			.filter(
-				(pair) =>
-					inWindow(pair.requestIndex, window.index, to) &&
-					inWindow(pair.replyIndex, window.index, to),
-			)
-			.sort((a, b) => a.replyIndex - b.replyIndex);
+		window.pulls = pullPairsIn(rows, { from: window.index, to, uri });
 	}
 	return windows;
 }
@@ -991,7 +978,7 @@ export function sendWindows(rows, uri) {
  * Pull request/response pairs on `rows` whose request and response rows both
  * fall inside `[from, to)` (#6247 S3 window predicate), optionally on `uri`.
  * A response at or after `to` is outside the window, so the pair has no reply
- * (unanswered). Pairs are returned in request order.
+ * (unanswered), and `late` preserves that known response. Pairs are returned in request order.
  */
 function pullPairsIn(rows, { from, to, uri } = {}) {
 	const start = from ?? 0;
@@ -1010,14 +997,13 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 		let reply;
 		let replyIndex;
 		for (let i = requestIndex + 1; i < rows.length; i++) {
-			if (!inWindow(i, start, stop)) break;
 			const candidate = rows[i];
 			if (
 				candidate.dir === "recv" &&
 				candidate.kind === "response" &&
 				candidate.id === request.id
 			) {
-				reply = candidate;
+				reply = inWindow(i, start, stop, requestIndex) ? candidate : undefined;
 				replyIndex = i;
 				break;
 			}
@@ -1025,6 +1011,7 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 		pairs.push({
 			request,
 			reply,
+			late: replyIndex !== undefined && reply === undefined,
 			requestIndex,
 			replyIndex,
 			index: replyIndex,
@@ -1037,22 +1024,31 @@ function pullPairsIn(rows, { from, to, uri } = {}) {
 /**
  * The one pull-evidence validator (#6247 S3): a request/reply pair's verdict.
  * `full` needs a summary validated on the full items array before MAX_RANGES
- * (nonnegative integer starts); `unchanged` needs a resultId tied to a prior
+ * (nonnegative integer endpoints and a full-set digest); `unchanged` needs a resultId tied to a prior
  * validated full report and resolves to that report's set; a successful reply
  * with no valid kind (result null or no kind) is malformed; an error response
  * and a missing reply stay distinct (no answer, not malformed).
  */
 function validatePullAnswer(pair, priorFull) {
+	if (pair?.late) return { status: "late" };
 	const reply = pair?.reply;
 	if (!reply) return { status: "none" };
 	if (reply.errorCode !== undefined) return { status: "error" };
 	const report = reply.report;
 	const kind = report?.kind;
+	if (
+		report?.resultId !== undefined &&
+		boundedResultId(report.resultId) === undefined
+	)
+		return { status: "malformed" };
 	if (kind === "full") {
 		const pull = reply.pull;
 		if (
 			isRecord(pull) &&
 			isNonNegativeInt(pull.count) &&
+			typeof pull.digest === "string" &&
+			/^[a-f0-9]{64}$/.test(pull.digest) &&
+			pull.ranges?.length === Math.min(pull.count, MAX_RANGES) &&
 			Array.isArray(pull.ranges) &&
 			pull.ranges.every(
 				(r) =>
@@ -1067,6 +1063,7 @@ function validatePullAnswer(pair, priorFull) {
 				kind: "full",
 				uri: pair.request?.uri,
 				resultId: report.resultId,
+				digest: pull.digest,
 				count: pull.count,
 				ranges: pull.ranges,
 			};
@@ -1077,10 +1074,11 @@ function validatePullAnswer(pair, priorFull) {
 		const resultId = report.resultId;
 		const priorId = priorFull?.resultId;
 		if (
-			typeof previous === "string" &&
-			typeof resultId === "string" &&
-			typeof priorId === "string" &&
+			boundedResultId(previous) !== undefined &&
+			boundedResultId(resultId) !== undefined &&
+			boundedResultId(priorId) !== undefined &&
 			priorFull?.uri === pair?.request?.uri &&
+			inWindow(priorFull.replyIndex, 0, pair.requestIndex) &&
 			previous === priorId &&
 			resultId === priorId
 		)
@@ -1089,6 +1087,7 @@ function validatePullAnswer(pair, priorFull) {
 				kind: "unchanged",
 				uri: priorFull.uri,
 				resultId: priorId,
+				digest: priorFull.digest,
 				count: priorFull.count,
 				ranges: priorFull.ranges,
 			};
@@ -1106,30 +1105,37 @@ function validatePullAnswer(pair, priorFull) {
 function readPullEvidence(pairs, priorFull) {
 	const answers = [];
 	let malformed = false;
+	let late = false;
 	let lastFull = priorFull;
-	for (const pair of pairs ?? []) {
+	for (const pair of [...(pairs ?? [])].sort(
+		(a, b) => (a.replyIndex ?? Infinity) - (b.replyIndex ?? Infinity),
+	)) {
 		const evidence = validatePullAnswer(pair, lastFull);
-		if (evidence.status === "malformed") malformed = true;
+		if (evidence.status === "late") late = true;
+		else if (evidence.status === "malformed") malformed = true;
 		else if (evidence.status === "full" || evidence.status === "unchanged") {
-			if (evidence.status === "full") lastFull = evidence;
+			if (evidence.status === "full")
+				lastFull = { ...evidence, replyIndex: pair.replyIndex };
 			answers.push({
 				index: pair.index,
 				requestIndex: pair.requestIndex,
 				t: pair.t,
 				version: pair.version ?? null,
+				digest: evidence.digest,
 				count: evidence.count,
 				ranges: evidence.ranges,
 				kind: evidence.kind,
 			});
 		}
 	}
-	return { answers, malformed, priorFull: lastFull };
+	return { answers, malformed, late, priorFull: lastFull };
 }
 
 /** The validated pull answers of every send window, and whether one was malformed. */
 function readPullAnswers(windows) {
 	const byWindow = new Map();
 	let priorFull;
+	let late = false;
 	let malformed = false;
 	for (const w of windows ?? []) {
 		const result = readPullEvidence(
@@ -1138,9 +1144,10 @@ function readPullAnswers(windows) {
 		);
 		priorFull = result.priorFull;
 		malformed ||= result.malformed;
+		late ||= result.late;
 		byWindow.set(w, result.answers);
 	}
-	return { answersOf: (w) => byWindow.get(w) ?? [], malformed };
+	return { answersOf: (w) => byWindow.get(w) ?? [], malformed, late };
 }
 
 /**
@@ -1149,6 +1156,7 @@ function readPullAnswers(windows) {
  * read as a different set).
  */
 const setKey = (p) => {
+	if (p.digest !== undefined) return p.digest;
 	const ranges = [...(p.ranges ?? [])].sort(
 		(a, b) =>
 			(a?.[0] ?? -1) - (b?.[0] ?? -1) || (a?.[1] ?? -1) - (b?.[1] ?? -1),
@@ -1332,10 +1340,12 @@ export function classifyRepublishOnChange(
 				(w) => stamps && w.publishes.some((p) => p.version === null),
 			);
 	const silent = unanswered.filter((w) => !versionless.includes(w));
-	const confirmed = silent.filter((w) =>
-		changes.some(
-			(later) => later.index > w.index && answersOf(later).length > 0,
-		),
+	const confirmed = silent.filter(
+		(w) =>
+			(!pull || w.pulls.length > 0) &&
+			changes.some(
+				(later) => later.index > w.index && answersOf(later).length > 0,
+			),
 	);
 	const answerKind = (version) => {
 		const w = windows.find(
@@ -1353,8 +1363,11 @@ export function classifyRepublishOnChange(
 	const latencies = changes
 		.map((w) => answersOf(w).at(-1)?.t - w.t)
 		.filter(Number.isFinite);
-	if (pullEvidence?.malformed)
-		return { cell: "inconclusive", raw: { reason: "malformed pull report" } };
+	if (pullEvidence?.malformed || pullEvidence?.late)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "malformed pull report or late pull reply" },
+		};
 	return {
 		cell:
 			confirmed.length > 0
@@ -1438,10 +1451,13 @@ export function classifyResendIdentical(
 	const lastAnswered = pullEvidence
 		? pullEvidence.answersOf(windows[at - 1]).length > 0
 		: answersTo(windows[at - 1], publishes).length > 0;
-	if (pullEvidence?.malformed)
-		return { cell: "inconclusive", raw: { reason: "malformed pull report" } };
+	if (pullEvidence?.malformed || pullEvidence?.late)
+		return {
+			cell: "inconclusive",
+			raw: { reason: "malformed pull report or late pull reply" },
+		};
 	const raw = { sent: resendVersion, answers: answers.length, lastAnswered };
-	if (!lastAnswered)
+	if (!lastAnswered || (pull && windows[at].pulls.length === 0))
 		return {
 			cell: "inconclusive",
 			raw: {
@@ -1449,7 +1465,7 @@ export function classifyResendIdentical(
 				reason:
 					answers.length > 0
 						? "the preceding change was not answered; the re-send answer cannot be attributed"
-						: "the preceding change was not answered; resend silence cannot be attributed",
+						: "the preceding change was not answered or the re-send was not measured; resend silence cannot be attributed",
 			},
 		};
 	return { cell: answers.length > 0 ? "yes" : "no", raw };
@@ -1664,8 +1680,16 @@ export function classifyStaleAfterBurst(
 	const answers = pullEvidence
 		? pullEvidence.answersOf(newer)
 		: stepAnswers(newer, windows, publishes);
+	const seedKeys = new Set(
+		[left(1), left(seedAgainVersion(resendVersion))]
+			.filter((p) => p && setKey(p) !== (clean && setKey(clean)))
+			.map(setKey),
+	);
 	const isStale = (p) =>
-		p.count > 0 && starts(p).every((s) => seedStarts.has(s));
+		p.count > 0 &&
+		(pull
+			? seedKeys.has(setKey(p))
+			: starts(p).every((s) => seedStarts.has(s)));
 	const inWindow = answers.filter(isStale).length;
 	// The control (review r1 F2): the clean change sent alone. A stale-shaped
 	// answer stamped with its own version there too (lua's [4,0] at v2 and
@@ -1706,10 +1730,10 @@ export function classifyStaleAfterBurst(
 							: fenceHolds(rows, newer, uri, isStale),
 				},
 	};
-	if (pullEvidence?.malformed)
+	if (pullEvidence?.malformed || pullEvidence?.late)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "malformed pull report" },
+			raw: { ...raw, reason: "malformed pull report or late pull reply" },
 		};
 	if (!clean)
 		return {
@@ -1719,7 +1743,7 @@ export function classifyStaleAfterBurst(
 				reason: "the clean change got no answer to compare against",
 			},
 		};
-	if (seedStarts.size === 0)
+	if (pull ? seedKeys.size === 0 : seedStarts.size === 0)
 		return {
 			cell: "inconclusive",
 			raw: { ...raw, reason: "no seed start that the clean text lacks" },
@@ -1733,6 +1757,14 @@ export function classifyStaleAfterBurst(
 			},
 		};
 	if (stale > 0) return { cell: "no", raw };
+	if (pull && answers.some((p) => setKey(p) !== setKey(clean)))
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason: "burst set matches neither validated seed nor clean control",
+			},
+		};
 	return {
 		cell: answers.length > 0 ? "yes" : "inconclusive",
 		raw:
@@ -1791,14 +1823,15 @@ export function classifySaveChangesAnswer(
 						"pull server: the change was not measured through a diagnostic pull",
 				},
 			};
-		if (pullEvidence.malformed)
+		if (pullEvidence.malformed || pullEvidence.late)
 			return {
 				cell: "inconclusive",
 				raw: {
 					changeAnswered: null,
 					savePublishes: 0,
 					confirmed: false,
-					reason: "pull server: a pull report is malformed",
+					reason:
+						"pull server: a pull report is malformed or its reply is late",
 				},
 			};
 		const changeAnswered = pullEvidence.answersOf(changeWindow).length > 0;
@@ -1806,6 +1839,14 @@ export function classifySaveChangesAnswer(
 			.slice(0, at)
 			.flatMap((w) => pullEvidence.answersOf(w))
 			.at(-1);
+		const saveAnswers = pullEvidence.answersOf(windows[at]);
+		if (!lastPreSave || saveAnswers.length === 0)
+			return {
+				cell: "inconclusive",
+				raw: {
+					reason: "pull server: no valid observation before and after didSave",
+				},
+			};
 		const savePublishes = pullEvidence
 			.answersOf(windows[at])
 			.filter(
@@ -2620,15 +2661,41 @@ export function classifyPullUnchanged(rows, { uri }) {
 	const raw = {
 		pulls: pulls.length,
 		reports: reports.map((p) => p.reply.report.kind),
-		withPrevious: pulls.filter((p) => p.request.previousResultId).length,
+		withPrevious: pulls.filter(
+			(p) =>
+				p.request.previousResultIdPresent ??
+				(p.request.previousResultId === true ||
+					typeof p.request.previousResultId === "string"),
+		).length,
 		errorCodes: pulls
 			.map((p) => p.reply?.errorCode)
 			.filter((c) => c !== undefined),
 	};
 	const unasked = reports.some(
-		(p) => p.reply.report.kind === "unchanged" && !p.request.previousResultId,
+		(p) =>
+			p.reply.report.kind === "unchanged" &&
+			!(
+				p.request.previousResultIdPresent ??
+				(p.request.previousResultId === true ||
+					typeof p.request.previousResultId === "string")
+			),
 	);
 	if (unasked) return { cell: "no", raw };
+	if (
+		pulls.some(
+			(p) =>
+				p.request.previousResultIdPresent &&
+				boundedResultId(p.request.previousResultId) === undefined,
+		)
+	)
+		return {
+			cell: "inconclusive",
+			raw: {
+				...raw,
+				reason:
+					"a sent previousResultId could not be retained within the wire-row bound",
+			},
+		};
 	return {
 		cell: reports.length === pulls.length ? "yes" : "inconclusive",
 		raw,
@@ -3160,9 +3227,8 @@ export function classifyWatchedFilesNotice(
 		uri: watchedUri,
 	});
 	const watchedEvidence = readPullEvidence(watchedPairs, undefined);
-	let malformedPull = watchedEvidence.malformed;
+	let malformedPull = watchedEvidence.malformed || watchedEvidence.late;
 	const watchedPulls = watchedEvidence.answers;
-	const watchedPullRequests = watchedPairs.length;
 	const publishes = [...rows.entries()]
 		.filter(
 			([i, r]) =>
@@ -3178,8 +3244,17 @@ export function classifyWatchedFilesNotice(
 			ranges: r.ranges ?? [],
 		}));
 	const answers = pullDuringWatch ? watchedPulls : publishes;
-	const before = answers.filter((p) => p.index < changed);
-	const after = answers.filter((p) => p.index > changed);
+	// pullPairsIn already bounds requests at open; a reply before Changed
+	// therefore also has its request before Changed.
+	const before = answers.filter((p) => inWindow(p.index, open, changed));
+	const after = answers.filter((p) =>
+		inWindow(
+			p.index,
+			changed + 1,
+			end,
+			pullDuringWatch ? p.requestIndex : p.index,
+		),
+	);
 	// The control: the probed document's first answer to its open came within
 	// the span the watched document had open.
 	const span = (close < 0 ? rows.at(-1) : rows[close]).t - rows[open].t;
@@ -3230,7 +3305,8 @@ export function classifyWatchedFilesNotice(
 						uri: watchedControlUri,
 					});
 					const controlEvidence = readPullEvidence(controlPairs, undefined);
-					if (controlEvidence.malformed) malformedPull = true;
+					if (controlEvidence.malformed || controlEvidence.late)
+						malformedPull = true;
 					freshControlAnswered = controlEvidence.answers.length > 0;
 				} else
 					freshControlAnswered = rows.some(
@@ -3248,7 +3324,9 @@ export function classifyWatchedFilesNotice(
 	// watched silence; a shorter or missing observation proves nothing.
 	const controlSatisfied =
 		watchedControlUri === undefined || freshControlAnswered === true;
-	const pullWitness = !pullDuringWatch || watchedPullRequests > 0;
+	const pullWitness =
+		!pullDuringWatch ||
+		watchedPairs.some((p) => inWindow(p.requestIndex, open, changed));
 	const confirmed =
 		controlMs !== null && controlMs <= span && controlSatisfied && pullWitness;
 	const createdOpen = !pullWitness
@@ -3272,10 +3350,17 @@ export function classifyWatchedFilesNotice(
 		...(pullDuringWatch ? { pull: true } : {}),
 		...(freshControlAnswered !== null ? { freshControlAnswered } : {}),
 	};
-	if (malformedPull)
+	if (
+		malformedPull ||
+		(pullDuringWatch && createdOpen === "answered" && echo === null)
+	)
 		return {
 			cell: "inconclusive",
-			raw: { ...raw, reason: "malformed pull report in the watched window" },
+			raw: {
+				...raw,
+				reason:
+					"malformed, late, or unmeasured pull evidence in the watched window",
+			},
 		};
 	if (createdOpen === "silent" || echo === true) return { cell: "no", raw };
 	if (createdOpen === "answered") return { cell: "yes", raw };

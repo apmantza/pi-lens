@@ -207,10 +207,6 @@ const EXEMPT_SITES: Readonly<Record<string, string>> = {
 		"Tooling-only FIFO corpus memo; importing the shipped clients container " +
 		"would cross the script/runtime dependency boundary. This admission names " +
 		"one pre-existing bounded script cache, not a shipped runtime policy.",
-	"scripts/lib/lsp-conformance.mjs#sendWindows:3d94bede":
-		"Not a cache or eviction: pendingPulls is an in-flight request table keyed " +
-		"by JSON-RPC id whose entries leave when their response arrives, with no " +
-		"cap or ordering; the loop's break ends the send window at didClose.",
 
 	// #4606 S1: the seven live programs the lexical detector could not see
 	// (six once #6090 deleted the /lens-map row).

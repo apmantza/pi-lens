@@ -69,6 +69,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import fc from "fast-check";
 import { LSP_SERVERS } from "../../clients/lsp/server.js";
 import type { LspServerTraitDeclaration } from "../../clients/lsp/server-traits.js";
 import {
@@ -115,6 +116,8 @@ import {
 	classifyProgressCreateAnswer,
 	classifyPublishVersion,
 	classifyRepublishOnChange,
+	classifySaveChangesAnswer,
+	classifyPullUnchanged,
 	classifySaveAfterChangeOrder,
 	probePosition,
 	resultShapeProbePlan,
@@ -1413,10 +1416,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 15 so S3's pull result-id wire shape is never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(15);
+	it("bumps the schema to 16 so S3's complete pull evidence wire shape is never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(16);
 		const today = night("yes");
-		for (const schema of [10, 11, 12, 13, 14])
+		for (const schema of [10, 11, 12, 13, 14, 15])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1424,6 +1427,20 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("parses a legacy schema-15 matrix as a mismatch", () => {
+		const legacy = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					__dirname,
+					"../fixtures/lsp-conformance/legacy-schema-15-matrix.json",
+				),
+				"utf8",
+			),
+		);
+		expect(legacy.schema).toBe(15);
+		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 
 	it("still parses a legacy schema-12 matrix fixture", () => {
@@ -3960,7 +3977,7 @@ describe("the slice-3 probes over real wire logs (#6279 slice 3)", () => {
 				id: 5,
 				result: { kind: "unchanged", resultId: longId },
 			}).report,
-		).toEqual({ kind: "unchanged", related: 0 });
+		).toEqual({ kind: "unchanged", related: 0, resultId: null });
 		expect(
 			row("receive-response", {
 				id: 6,
@@ -6904,13 +6921,526 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		id: number,
 		count = 0,
 		ranges: Array<[number, number]> = [],
-	): WireRow => ({
-		t,
-		dir: "recv",
-		kind: "response",
-		id,
-		report: { kind: "full", resultId: "r1", related: 0 },
-		pull: { count, ranges },
+	): WireRow =>
+		wirePullFull(
+			t,
+			id,
+			ranges.length === count
+				? ranges
+				: Array.from({ length: count }, (_, i) => ranges[i] ?? [1, 0]),
+		);
+
+	// C1-C6: malformed, truncated and cross-window pull evidence must not certify a cell.
+	const saveEvidenceRows = (before: WireRow, after?: WireRow): WireRow[] => [
+		...wireInitialize(),
+		wireSend(0, "didOpen", 1),
+		wirePullReq(10, 1),
+		wirePullFull(11, 1, [[1, 0]]),
+		wireSend(100, "didChange", 4),
+		wirePullReq(110, 4),
+		before,
+		wireSend(200, "didSave"),
+		...(after ? [wirePullReq(210, 5), after] : []),
+		wireSend(300, "didChange", 5),
+		wirePullReq(310, 6),
+		wirePullFull(311, 6),
+		wireSend(400, "didClose"),
+	];
+	const saveCell = (rows: WireRow[]) =>
+		classifySaveChangesAnswer(rows, {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+			resendVersion: 5,
+		});
+
+	it("refuses missing or invalid range ends across all full items (C1)", () => {
+		for (const end of [
+			undefined,
+			null,
+			{ line: -1, character: 0 },
+			{ line: 0, character: 0.5 },
+		]) {
+			const malformed = recordRow(111, "receive-response", {
+				id: 4,
+				result: {
+					kind: "full",
+					items: [
+						...Array.from({ length: 21 }, (_, n) => diagnostic(n)),
+						{ range: { start: { line: 1, character: 0 }, end } },
+					],
+				},
+			});
+			expect(
+				saveCell(saveEvidenceRows(malformed, wirePullFull(211, 5))).cell,
+			).toBe("inconclusive");
+		}
+	});
+
+	it("compares all items independently of order and beyond the display sample (C2)", () => {
+		const items: Array<[number, number]> = Array.from(
+			{ length: 21 },
+			(_, n) => [n, 0],
+		);
+		expect(
+			saveCell(
+				saveEvidenceRows(
+					wirePullFull(111, 4, items),
+					wirePullFull(211, 5, [...items].reverse()),
+				),
+			).cell,
+		).toBe("yes");
+		const changed = [...items.slice(0, 20), [99, 0] as [number, number]];
+		expect(
+			saveCell(
+				saveEvidenceRows(
+					wirePullFull(111, 4, items),
+					wirePullFull(211, 5, changed),
+				),
+			).cell,
+		).toBe("no");
+		const endChanged = recordRow(211, "receive-response", {
+			id: 5,
+			result: {
+				kind: "full",
+				items: items.map(([line, character], n) => ({
+					...diagnostic(line, character),
+					...(n === 20
+						? {
+								range: {
+									start: { line, character },
+									end: { line, character: 9 },
+								},
+							}
+						: {}),
+				})),
+			},
+		});
+		expect(
+			saveCell(saveEvidenceRows(wirePullFull(111, 4, items), endChanged)).cell,
+		).toBe("no");
+		const dataReply = (t: number, id: number, data: unknown) =>
+			recordRow(t, "receive-response", {
+				id,
+				result: { kind: "full", items: [{ ...diagnostic(1), data }] },
+			});
+		expect(
+			saveCell(
+				saveEvidenceRows(
+					dataReply(111, 4, [1, 2]),
+					dataReply(211, 5, { 0: 1, 1: 2 }),
+				),
+			).cell,
+		).toBe("no");
+	});
+
+	it("compares complete pull sets across arbitrary permutations and object-key order (C2)", () => {
+		fc.assert(
+			fc.property(
+				fc.array(fc.nat(10000), { minLength: 21, maxLength: 60 }),
+				(lines) => {
+					const items = lines.map((line) => diagnostic(line));
+					const permuted = [...items].reverse().map(({ range }) => ({
+						range: {
+							end: { character: range.end.character, line: range.end.line },
+							start: {
+								character: range.start.character,
+								line: range.start.line,
+							},
+						},
+					}));
+					const before = recordRow(111, "receive-response", {
+						id: 4,
+						result: { kind: "full", items },
+					});
+					const after = recordRow(211, "receive-response", {
+						id: 5,
+						result: { kind: "full", items: permuted },
+					});
+					expect(saveCell(saveEvidenceRows(before, after)).cell).toBe("yes");
+				},
+			),
+			{ numRuns: 50 },
+		);
+	});
+
+	it("refuses malformed digest, count, samples and result ids at the shared validator (C1/C2/C3)", () => {
+		const full = wirePullFull(111, 4, [[1, 0]]);
+		for (const broken of [
+			{ ...full, pull: { ...full.pull, digest: undefined } },
+			{ ...full, pull: { ...full.pull, digest: "z".repeat(64) } },
+			{ ...full, pull: { ...full.pull, count: -1 } },
+			{ ...full, pull: { ...full.pull, ranges: [] } },
+			{ ...full, report: { ...full.report, resultId: "x".repeat(257) } },
+			{ ...full, report: { ...full.report, resultId: "" } },
+		] as WireRow[]) {
+			expect(
+				saveCell(saveEvidenceRows(broken, wirePullFull(211, 5))).cell,
+			).toBe("inconclusive");
+		}
+	});
+
+	it("compares complete burst seed and clean controls without certifying an unknown subset (C2)", () => {
+		const items: Array<[number, number]> = Array.from(
+			{ length: 21 },
+			(_, n) => [n, 0],
+		);
+		const rows = (burstItems: Array<[number, number]>) => [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, items),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(111, 2),
+			wireSend(200, "didChange", 4),
+			wirePullReq(210, 4),
+			wirePullFull(211, 4, items),
+			wireSend(300, "didChange", 6),
+			wireSend(301, "didChange", 7),
+			wirePullReq(310, 7),
+			wirePullFull(311, 7, burstItems),
+			wireSend(400, "didClose"),
+		];
+		const ctx = {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+			cleanVersion: 2,
+			resendVersion: 5,
+			burst: { older: 6, newer: 7 },
+		};
+		expect(classifyStaleAfterBurst(rows([...items].reverse()), ctx).cell).toBe(
+			"no",
+		);
+		expect(classifyStaleAfterBurst(rows(items.slice(0, 20)), ctx).cell).toBe(
+			"inconclusive",
+		);
+		expect(classifyStaleAfterBurst(rows([]), ctx).cell).toBe("yes");
+	});
+
+	it("retains sent string-id presence without retaining overlong values (C3)", () => {
+		const request = wirePullReq(10, 1, "x".repeat(257));
+		expect(request.previousResultId).toBeUndefined();
+		expect(
+			classifyPullUnchanged([request, wirePullUnchanged(11, 1)], { uri: DOC })
+				.cell,
+		).toBe("inconclusive");
+		expect(
+			classifyPullUnchanged([request, wirePullUnchanged(11, 1)], { uri: DOC })
+				.raw?.withPrevious,
+		).toBe(1);
+		expect(
+			classifyPullUnchanged([request, wirePullUnchanged(11, 1)], { uri: DOC })
+				.raw?.reason,
+		).toMatch(/could not be retained/);
+	});
+
+	it("refuses supplied invalid result ids even when capture cannot retain them (C3)", () => {
+		for (const resultId of [null, 1, "", "x".repeat(257)]) {
+			const before = recordRow(111, "receive-response", {
+				id: 4,
+				result: { kind: "full", resultId, items: [] },
+			});
+			expect(
+				saveCell(saveEvidenceRows(before, wirePullFull(211, 5))).cell,
+			).toBe("inconclusive");
+		}
+	});
+
+	it("keeps late resend and change attempts inconclusive including all-late logs (C4)", () => {
+		const rows = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(111, 2),
+			wireSend(200, "didChange", 3),
+			wirePullReq(210, 3),
+			wireSend(300, "didSave"),
+			wirePullFull(311, 3),
+			wireSend(400, "didClose"),
+		];
+		expect(
+			classifyResendIdentical(rows, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+				resendVersion: 3,
+			}).cell,
+		).toBe("inconclusive");
+		const lateChange = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wireSend(200, "didChange", 3),
+			wirePullFull(211, 2),
+			wirePullReq(220, 3),
+			wirePullFull(221, 3),
+			wireSend(300, "didClose"),
+		];
+		expect(
+			classifyRepublishOnChange(lateChange, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+		const allLate = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(120, 1),
+			wireSend(200, "didClose"),
+			wirePullFull(211, 2),
+		];
+		expect(
+			classifyRepublishOnChange(allLate, { uri: DOC, capabilities: PULL_CAPS })
+				.cell,
+		).toBe("inconclusive");
+	});
+
+	it("leaves unattempted change, resend and Created windows unmeasured (C4/C6)", () => {
+		const rows = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			wireSend(100, "didChange", 2),
+			wireSend(200, "didChange", 3),
+			wirePullReq(210, 3),
+			wirePullFull(211, 3),
+			wireSend(300, "didClose"),
+		];
+		expect(
+			classifyRepublishOnChange(rows, { uri: DOC, capabilities: PULL_CAPS })
+				.cell,
+		).toBe("inconclusive");
+		const resend = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(111, 2),
+			wireSend(200, "didChange", 3),
+			wireSend(300, "didClose"),
+		];
+		expect(
+			classifyResendIdentical(resend, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+				resendVersion: 3,
+			}).cell,
+		).toBe("inconclusive");
+		expect(
+			classifyResendIdentical(resend, {
+				uri: DOC,
+				capabilities: PULL_CAPS,
+				resendVersion: 3,
+			}).raw?.reason,
+		).toMatch(/re-send was not measured/);
+		const watchedUri = "file:///workspace/watched.txt";
+		const watched: WireRow[] = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1),
+			{
+				t: 100,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 1 }],
+			},
+			wireSend(101, "didOpen", 1, watchedUri),
+			{
+				t: 200,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type: 2 }],
+			},
+			wirePullReq(210, 8, undefined, watchedUri),
+			wireSend(300, "didClose", undefined, watchedUri),
+		];
+		expect(
+			classifyWatchedFilesNotice(watched, {
+				uri: DOC,
+				watchedUri,
+				capabilities: PULL_CAPS,
+			}).cell,
+		).toBe("inconclusive");
+	});
+
+	it("propagates rejected and late evidence to every S3 send-window classifier (C1/C4)", () => {
+		const valid = [
+			...wireInitialize(),
+			wireSend(0, "didOpen", 1),
+			wirePullReq(10, 1),
+			wirePullFull(11, 1, [[1, 0]]),
+			wireSend(100, "didChange", 2),
+			wirePullReq(110, 2),
+			wirePullFull(111, 2),
+			wireSend(200, "didChange", 3),
+			wirePullReq(210, 3),
+			wirePullFull(211, 3),
+			wireSend(300, "didChange", 4),
+			wirePullReq(310, 4),
+			wirePullFull(311, 4, [[1, 0]]),
+			wireSend(400, "didChange", 5),
+			wirePullReq(410, 5),
+			wirePullFull(411, 5, [[1, 0]]),
+			wireSend(500, "didSave"),
+			wirePullReq(510, 8),
+			wirePullFull(511, 8, [[1, 0]]),
+			wireSend(600, "didChange", 6),
+			wireSend(601, "didChange", 7),
+			wirePullReq(710, 7),
+			wirePullFull(711, 7),
+			wireSend(800, "didClose"),
+		];
+		const ctx = {
+			uri: DOC,
+			capabilities: PULL_CAPS,
+			cleanVersion: 2,
+			resendVersion: 5,
+			burst: { older: 6, newer: 7 },
+		};
+		const classifiers = [
+			classifyRepublishOnChange,
+			classifyResendIdentical,
+			classifyStaleAfterBurst,
+			classifySaveChangesAnswer,
+		];
+		const at = valid.findIndex((r) => r.kind === "response" && r.id === 1);
+		for (const classify of classifiers) {
+			expect(classify(valid, ctx).cell).toBe("yes");
+			for (const result of [
+				null,
+				{},
+				{ kind: "alien" },
+				{ kind: "full" },
+				{
+					kind: "full",
+					items: [{ range: { start: { line: 0, character: 0 } } }],
+				},
+			]) {
+				const broken = [...valid];
+				broken[at] = recordRow(11, "receive-response", { id: 1, result });
+				expect(
+					classify(broken, ctx).cell,
+					classify.name + JSON.stringify(result),
+				).toBe("inconclusive");
+			}
+			const late = [...valid];
+			const answer = late.splice(at, 1)[0];
+			late.splice(at + 1, 0, answer);
+			expect(classify(late, ctx).cell, classify.name).toBe("inconclusive");
+			expect(classify(late, ctx).raw?.reason, classify.name).toMatch(/late/);
+		}
+	});
+
+	it("refuses an unchanged request whose matching full report had not arrived when sent (C4)", () => {
+		const future = recordRow(130, "receive-response", {
+			id: 4,
+			result: { kind: "full", resultId: "future", items: [] },
+		});
+		const rows = saveEvidenceRows(future, wirePullFull(211, 5));
+		const replyAt = rows.indexOf(future);
+		rows.splice(replyAt, 0, wirePullReq(120, 8, "future"));
+		rows.splice(
+			replyAt + 2,
+			0,
+			recordRow(140, "receive-response", {
+				id: 8,
+				result: { kind: "unchanged", resultId: "future" },
+			}),
+		);
+		expect(saveCell(rows).cell).toBe("inconclusive");
+	});
+
+	it("uses reply order for the latest full report when requests overlap (C4)", () => {
+		const future = recordRow(140, "receive-response", {
+			id: 4,
+			result: { kind: "full", resultId: "latest", items: [] },
+		});
+		const rows = saveEvidenceRows(future, wirePullFull(211, 5));
+		const at = rows.indexOf(future);
+		rows.splice(
+			at,
+			0,
+			wirePullReq(120, 8),
+			recordRow(130, "receive-response", {
+				id: 8,
+				result: { kind: "full", resultId: "earlier", items: [] },
+			}),
+		);
+		rows.splice(
+			at + 3,
+			0,
+			wirePullReq(150, 9, "earlier"),
+			recordRow(160, "receive-response", {
+				id: 9,
+				result: { kind: "unchanged", resultId: "earlier" },
+			}),
+		);
+		expect(saveCell(rows).cell).toBe("inconclusive");
+	});
+
+	it("requires a save-window pull observation to compare saved content (C5)", () => {
+		expect(
+			saveCell(saveEvidenceRows(wirePullFull(111, 4, [[1, 0]]))).cell,
+		).toBe("inconclusive");
+		expect(
+			saveCell(
+				saveEvidenceRows(
+					wirePullFull(111, 4, [[1, 0]]),
+					wirePullFull(211, 5, [[1, 0]]),
+				),
+			).cell,
+		).toBe("yes");
+	});
+
+	it("leaves watched echo unmeasured when a request crosses Changed (C6)", () => {
+		const watchedUri = "file:///workspace/watched.txt";
+		for (const items of [[[2, 0]], [[99, 0]]] as Array<
+			Array<[number, number]>
+		>) {
+			const notice = (t: number, type: number): WireRow => ({
+				t,
+				dir: "send",
+				kind: "notification",
+				method: "workspace/didChangeWatchedFiles",
+				watched: [{ uri: watchedUri, type }],
+			});
+			const rows = [
+				...wireInitialize(),
+				wireSend(0, "didOpen", 1),
+				wirePullReq(10, 1),
+				wirePullFull(11, 1),
+				notice(100, 1),
+				wireSend(101, "didOpen", 1, watchedUri),
+				wirePullReq(110, 2, undefined, watchedUri),
+				wirePullFull(111, 2, [[2, 0]]),
+				wirePullReq(120, 3, undefined, watchedUri),
+				notice(200, 2),
+				wirePullFull(211, 3, items),
+				wireSend(300, "didClose", undefined, watchedUri),
+			];
+			const result = classifyWatchedFilesNotice(rows, {
+				uri: DOC,
+				watchedUri,
+				capabilities: PULL_CAPS,
+			});
+			expect(result.raw?.echo).toBeNull();
+			expect(result.cell).toBe("inconclusive");
+			expect(result.raw?.reason).toMatch(/unmeasured/);
+		}
 	});
 
 	it("reads a pull server's change answers from the pull after each change, not its pushes", () => {
@@ -6976,6 +7506,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			wirePullReq(410, 5),
 			wirePullFull(411, 5, [[2, 0]]),
 			wireSend(500, "didSave"),
+			wirePullReq(510, 12),
+			wirePullFull(511, 12, [[2, 0]]),
 			wireSend(600, "didChange", 6),
 			wireSend(700, "didChange", 7),
 			wirePullReq(710, 7),
@@ -7197,6 +7729,8 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			pullReq(410, 5),
 			pullReply(411, 5, 1),
 			send(500, "didSave"),
+			pullReq(510, 12),
+			pullReply(511, 12, 1),
 			send(600, "didChange", 6),
 			pullReq(610, 6),
 			pullReply(611, 6, 0),
@@ -7371,6 +7905,51 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 			cell: "inconclusive",
 			raw: { refreshes: 1, replied: 0, missingReply: 1 },
 		});
+	});
+
+	it("requires a validated refresh repull after the client reply (C1/C4)", () => {
+		const prefix = [
+			...wireInitialize(),
+			wireRefresh(10, 1),
+			recordRow(11, "send-response", { id: 1, result: null }),
+			wirePullReq(20, 2),
+		];
+		for (const result of [
+			null,
+			{},
+			{ kind: "alien" },
+			{ kind: "full" },
+			{
+				kind: "full",
+				items: [{ range: { start: { line: 0, character: 0 } } }],
+			},
+			{ kind: "full", resultId: "x".repeat(257), items: [] },
+		]) {
+			expect(
+				classifyDiagnosticRefresh([
+					...prefix,
+					recordRow(21, "receive-response", { id: 2, result }),
+				]).cell,
+			).toBe("inconclusive");
+		}
+		expect(classifyDiagnosticRefresh(prefix).cell).toBe("inconclusive");
+		expect(
+			classifyDiagnosticRefresh([
+				...prefix,
+				recordRow(21, "receive-response", {
+					id: 2,
+					error: { code: -32603, message: "failed" },
+				}),
+			]).cell,
+		).toBe("inconclusive");
+		const beforeReply = [
+			...wireInitialize(),
+			wireRefresh(10, 1),
+			wirePullReq(10, 2),
+			recordRow(11, "send-response", { id: 1, result: null }),
+			wirePullFull(21, 2),
+		];
+		expect(classifyDiagnosticRefresh(beforeReply).cell).toBe("inconclusive");
 	});
 
 	it("reads WATCHED_FILES_NOTICE on a pull server from pulls after the watched events", () => {
@@ -7561,6 +8140,7 @@ describe("the pull/refresh probe slice (#6247 S3)", () => {
 		expect(source).toMatch(
 			/method === "textDocument\/didChange"[\s\S]*await pullProbe\.pullDocument\(uri\)/,
 		);
+		expect(source).toMatch(/method === "textDocument\/didSave"\s*\|\|/);
 		expect(source).toMatch(/await pullProbe\.watchPull\(watchedUri\)/);
 		expect(source).toMatch(/await pullProbe\.controlPulls\(controlUri/);
 		expect(source).toMatch(/await pullProbe\.repullOnRefresh\(/);
