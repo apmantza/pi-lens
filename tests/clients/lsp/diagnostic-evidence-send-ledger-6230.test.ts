@@ -9,11 +9,15 @@ import {
 	diagnosticsVersionForPath,
 	handleNotifyChange,
 	handleNotifyOpen,
+	publicationCountsForPath,
 	type LSPClientState,
 	type LSPDiagnostic,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
-import { readStoredAnswer } from "../../../clients/lsp/diagnostic-evidence.js";
+import {
+	recordPublicationReceipt,
+	readStoredAnswer,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { createMockState } from "./mock-client-state.js";
 
@@ -112,6 +116,19 @@ describe("#6230 L2 send ledger", () => {
 			rule: "PUBLISH_VERSION",
 			reason: "unattributed",
 		});
+	});
+
+	it("caps a receipt at the send sequence present when it arrived", async () => {
+		const { state } = harness();
+		await open(state, "b0");
+		await handleNotifyChange(state, FILE, "b1");
+		await handleNotifyChange(state, FILE, "b2");
+		expect(publicationCountsForPath(state, KEY).sent).toBe(3);
+		recordPublicationReceipt(state, KEY, undefined, 3);
+		expect(publicationCountsForPath(state, KEY).published).toBe(1);
+		// A receipt that arrived while only send 1 had left cannot credit send 2.
+		recordPublicationReceipt(state, KEY, undefined, 1);
+		expect(publicationCountsForPath(state, KEY).published).toBe(1);
 	});
 
 	it("does not credit a send as lost at the wait budget", async () => {
