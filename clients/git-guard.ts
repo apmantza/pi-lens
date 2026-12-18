@@ -16,6 +16,7 @@ import {
 	isUnderDir,
 	pathsEqual,
 	shellDriveToNativePath,
+	toDisplayPath,
 	toPosix,
 	toProjectRelativePath,
 } from "./path-utils.js";
@@ -2939,7 +2940,9 @@ export function syncGitGuardRecord(
 					{
 						sessionId: me,
 						blockerContent: entries
-							.map((entry) => `${entry.filePath}: ${entry.summary}`)
+							.map(
+								(entry) => `${toDisplayPath(entry.filePath)}: ${entry.summary}`,
+							)
 							.join("\n"),
 						blockingFiles: inlineFiles,
 					},
