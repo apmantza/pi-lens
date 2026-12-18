@@ -32,6 +32,7 @@ import {
 } from "vitest";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
 import { toDisplayPath } from "../../clients/path-utils.js";
+import { resetSafeSpawnWindowsCommandCache } from "../../clients/safe-spawn.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -74,12 +75,14 @@ function writeShim(name: string): void {
 	if (process.platform === "win32") {
 		fs.writeFileSync(`${shim}.cmd`, `@node "%~dp0${name}" %*\r\n`);
 	}
+	resetSafeSpawnWindowsCommandCache();
 }
 
 /** Remove both spellings a Windows shim writes; a stale .cmd would still resolve. */
 function removeShim(name: string): void {
 	fs.rmSync(path.join(shimDir, name), { force: true });
 	fs.rmSync(path.join(shimDir, `${name}.cmd`), { force: true });
+	resetSafeSpawnWindowsCommandCache();
 }
 
 /**
@@ -120,9 +123,11 @@ type ToolOutput = { text: string; details: Record<string, unknown> };
 // before the window starts, under 8 burners pinned to the lane's cores: up to
 // 1.2 s on 4 cores, 1.5 to 2.1 s on 2 (24 of 25 runs of the Cargo cell read
 // "check timed out" there). The spawn is CPU-bound, so the lane's own scale
-// (3 on the CI unit legs) widens its share; the window is the product's.
+// (3 on the CI unit legs) widens its share; the window is the product's. The
+// Windows repeat probe (50339358590) still timed out with the 6000 ms budget,
+// so the spawn share is 3000 ms before scaling.
 const RUST_BEGIN_WINDOW_MS = getStrategy("rust").progressBeginGraceMs ?? 0;
-const QUERY_WAIT_MS = RUST_BEGIN_WINDOW_MS + scaledTestTimeout(1500);
+const QUERY_WAIT_MS = RUST_BEGIN_WINDOW_MS + scaledTestTimeout(3000);
 // The caller wait budget plus a cold shim spawn can exceed Vitest's 5 s
 // default: repeat probe run 50335729911 timed out at 5000 ms on run 1 while
 // QUERY_WAIT_MS was 6000 ms on the Windows lane's scale 3.
