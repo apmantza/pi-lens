@@ -25,6 +25,59 @@ const TESTS_ROOT = resolve(ROOT, "tests");
 const WORKFLOW_PATH = resolve(ROOT, ".github/workflows/ci.yml");
 const LANE_HEADER = "// lane: windows-vitest";
 
+// POSIX-only skips are the mirror of a Windows-only gate: a suite or case that
+// needs a POSIX shell, symlink, /tmp or bash fixture and cannot run on win32.
+// Shrink-only admissions for maintainer-script tests: every file carrying one
+// must say why there, and an unconditional `skipIf(true)` is never admitted
+// (#6122).
+const POSIX_ONLY_SKIP_ADMISSIONS: Readonly<Record<string, string>> = {
+	"tests/scripts/changelog-cli.test.ts":
+		"#5357: backfill CLI fixture uses POSIX shell and symlink shapes",
+	"tests/scripts/check-ci-job-p90.test.ts":
+		"#4691: fake gh is a POSIX shebang script on a colon PATH",
+	"tests/scripts/check-pr-body.test.ts":
+		"#4827: git shim and POSIX shell fixtures",
+	"tests/scripts/guard-bash-hook.test.ts":
+		"#6122: POSIX symlink, /tmp, HOME, pkill and bash fixtures; 85 Windows-red cases carry per-test skips",
+	"tests/scripts/guard-bash-probe.test.ts":
+		"#4071: real hook corpus runs through a POSIX shell",
+	"tests/scripts/pre-commit-hook.test.ts":
+		"#3451: real POSIX shell hook on the staged set",
+	"tests/scripts/pre-push-targeted-tests.test.ts":
+		"#5630: real .husky POSIX shell hook",
+	"tests/scripts/probe-matrix-write-gate.test.ts":
+		"#5348, #5960: POSIX shell probe fixtures and symlinked scratch roots",
+	"tests/scripts/prune-agent-worktrees.test.ts":
+		"#3694: /proc fixture built from symlinks",
+	"tests/scripts/rpc-load-check-spawn.test.ts":
+		"#4401: shebang fixture script has no Windows exec shape",
+	"tests/scripts/setup-git-hooks.test.ts":
+		"#3674: POSIX shell stubs and symlinks",
+	"tests/scripts/smoke-tools-genuine-install-failure.test.ts":
+		"#2661: POSIX shell shims for installer probes",
+	"tests/scripts/smoke-tools-resolution.test.ts":
+		"#1513: POSIX sh stubs under bin-dir spellings",
+	"tests/scripts/stryker-diff.test.ts":
+		"#3856: real Stryker fixtures run on the ubuntu mutation lane",
+	"tests/scripts/test-smells-check.test.ts":
+		"#3927: symlink fixture on an unreadable diff-named file",
+	"tests/scripts/with-memory-watch.test.ts":
+		"#3141: mkfifo kernel FIFO fixture is POSIX-only",
+};
+
+const POSIX_ONLY_GATE_PATTERN =
+	/(?:it|describe)\.(?:skipIf|runIf)\(\s*process\.platform\s*(?:===|!==)\s*["']\s*["']\s*\)/g;
+const UNCONDITIONAL_SKIP_PATTERN =
+	/(?:it|describe)\.skipIf\(\s*(?:true|!\s*false)\s*\)/g;
+
+function isPosixOnlyGate(match: string, rawSpan: string): boolean {
+	if (!/["']win32["']/.test(rawSpan)) return false;
+	return (
+		(match.includes("skipIf") && match.includes("===")) ||
+		(match.includes("runIf") && match.includes("!=="))
+	);
+}
+
 type Step = { name?: string; run?: string; shell?: string };
 
 function windowsJobSteps(): Step[] {
@@ -86,6 +139,38 @@ function libraryGates(): Array<{ file: string; line: number }> {
 	return gates;
 }
 
+function posixOnlySkipGateCounts(): Map<string, number> {
+	const found = new Map<string, number>();
+	for (const { file: absolute, source: raw } of walkedTestSources()) {
+		const file = relativePosix(ROOT, absolute);
+		if (!file.startsWith("tests/scripts/")) continue;
+		const stripped = stripSource(raw);
+		for (const match of stripped.matchAll(POSIX_ONLY_GATE_PATTERN)) {
+			const offset = match.index ?? 0;
+			if (
+				!isPosixOnlyGate(match[0], raw.slice(offset, offset + match[0].length))
+			)
+				continue;
+			found.set(file, (found.get(file) ?? 0) + 1);
+		}
+	}
+	return found;
+}
+
+function unconditionalSkipSites(): string[] {
+	const found: string[] = [];
+	for (const { file: absolute, source: raw } of walkedTestSources()) {
+		const file = relativePosix(ROOT, absolute);
+		if (!file.startsWith("tests/scripts/")) continue;
+		const stripped = stripSource(raw);
+		for (const match of stripped.matchAll(UNCONDITIONAL_SKIP_PATTERN)) {
+			const line = raw.slice(0, match.index ?? 0).split("\n").length;
+			found.push(`${file}:${line}`);
+		}
+	}
+	return found;
+}
+
 function detectedWin32GateFiles(): string[] {
 	const detected = new Set<string>();
 	for (const { file: absolute, source: raw } of walkedTestSources()) {
@@ -102,6 +187,32 @@ function detectedWin32GateFiles(): string[] {
 }
 
 describe("win32 gate lane governance (#2536)", () => {
+	it(
+		"admits every POSIX-only skip gate in maintainer-script tests with a reason",
+		() => {
+			const found = [...posixOnlySkipGateCounts().keys()].sort();
+			assertNonEmptyScan(
+				"posix-only skip gate scan",
+				found.length + Object.keys(POSIX_ONLY_SKIP_ADMISSIONS).length,
+				1,
+			);
+			expect(found).toEqual(Object.keys(POSIX_ONLY_SKIP_ADMISSIONS).sort());
+			for (const [file, reason] of Object.entries(POSIX_ONLY_SKIP_ADMISSIONS)) {
+				expect(reason.length, file).toBeGreaterThan(20);
+				expect(reason, file).toMatch(/#\d+/);
+			}
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
+	it(
+		"refuses an unconditional skipIf gate in maintainer-script tests",
+		() => {
+			expect(unconditionalSkipSites()).toEqual([]);
+		},
+		TREE_WALK_TIMEOUT_MS,
+	);
+
 	it(
 		"names the lane for every Windows-only declarative gate",
 		() => {

@@ -41,13 +41,7 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-	afterAll,
-	beforeAll,
-	describe as vitestDescribe,
-	expect,
-	it,
-} from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import {
 	classifySegment,
 	classifyPayload,
@@ -79,11 +73,8 @@ const HOOK = join(repoRoot, "scripts", "hooks", "guard-bash.mjs");
 // touch the filesystem at `cwd` itself (only at a RESOLVED worktree/mktemp
 // argument, e.g. the node_modules-symlink-hazard fixtures below, which
 // build real directories for exactly that reason).
-// POSIX-only semantics: the hook fixtures use /home/dev and /tmp cwds, POSIX
-// symlinks, and bash shell spelling; Windows has no bash-hook contract here (#6122).
-const describe =
-	process.platform === "win32" ? vitestDescribe.skip : vitestDescribe;
-
+// POSIX-only cases below name their skip at the test declaration; the pure
+// command-parser describes still run on Windows (#6122).
 const PAYLOAD_CWD = "/home/dev/pi-lens-guard-bash-fixed-cwd";
 
 // Every env var this suite's own process runs under, MINUS PI_LENS_HOME --
@@ -890,41 +881,51 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		return dir;
 	}
 
-	it("denies git worktree remove on a tree whose node_modules is a symlink OUTSIDE it", () => {
-		const shared = mkdtempSync(join(tmpdir(), "pi-lens-guard-bash-shared-nm-"));
-		const tree = makeWorktreeDir("guard-bash-worktree-symlink-");
-		symlinkSync(shared, join(tree, "node_modules"));
-		try {
-			const result = runHook(`git worktree remove ${tree}`);
-			expect(result.status).toBe(2);
-			expect(result.stderr.toLowerCase()).toContain("worktree");
-			// The note names the fix (acceptance #1; the one helper, #5111).
-			expect(result.stderr).toContain(
-				"node scripts/worktree-remove.mjs <path>",
+	it.skipIf(process.platform === "win32")(
+		"denies git worktree remove on a tree whose node_modules is a symlink OUTSIDE it",
+		() => {
+			const shared = mkdtempSync(
+				join(tmpdir(), "pi-lens-guard-bash-shared-nm-"),
 			);
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
-			rmSync(shared, { recursive: true, force: true });
-		}
-	});
+			const tree = makeWorktreeDir("guard-bash-worktree-symlink-");
+			symlinkSync(shared, join(tree, "node_modules"));
+			try {
+				const result = runHook(`git worktree remove ${tree}`);
+				expect(result.status).toBe(2);
+				expect(result.stderr.toLowerCase()).toContain("worktree");
+				// The note names the fix (acceptance #1; the one helper, #5111).
+				expect(result.stderr).toContain(
+					"node scripts/worktree-remove.mjs <path>",
+				);
+			} finally {
+				rmSync(tree, { recursive: true, force: true });
+				rmSync(shared, { recursive: true, force: true });
+			}
+		},
+	);
 
-	it("denies git worktree remove through a two-hop node_modules symlink (#4080)", () => {
-		const shared = mkdtempSync(join(tmpdir(), "pi-lens-guard-bash-shared-nm-"));
-		const tree = makeWorktreeDir("guard-bash-worktree-two-hop-");
-		const inner = join(tree, "inner");
-		symlinkSync(inner, join(tree, "node_modules"));
-		symlinkSync(shared, inner);
-		try {
-			const result = runHook(`git worktree remove ${tree}`);
-			expect(result.status).toBe(2);
-			expect(result.stderr).toContain(
-				"node scripts/worktree-remove.mjs <path>",
+	it.skipIf(process.platform === "win32")(
+		"denies git worktree remove through a two-hop node_modules symlink (#4080)",
+		() => {
+			const shared = mkdtempSync(
+				join(tmpdir(), "pi-lens-guard-bash-shared-nm-"),
 			);
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
-			rmSync(shared, { recursive: true, force: true });
-		}
-	});
+			const tree = makeWorktreeDir("guard-bash-worktree-two-hop-");
+			const inner = join(tree, "inner");
+			symlinkSync(inner, join(tree, "node_modules"));
+			symlinkSync(shared, inner);
+			try {
+				const result = runHook(`git worktree remove ${tree}`);
+				expect(result.status).toBe(2);
+				expect(result.stderr).toContain(
+					"node scripts/worktree-remove.mjs <path>",
+				);
+			} finally {
+				rmSync(tree, { recursive: true, force: true });
+				rmSync(shared, { recursive: true, force: true });
+			}
+		},
+	);
 
 	const BROKEN_CHAIN_ROWS = [
 		{
@@ -958,7 +959,7 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		},
 	] as const;
 
-	it.each(BROKEN_CHAIN_ROWS)(
+	it.skipIf(process.platform === "win32").each(BROKEN_CHAIN_ROWS)(
 		"fails closed for $label chains across npm and delete callers (#4080)",
 		({ setup }) => {
 			const tree = mkdtempSync(
@@ -982,18 +983,21 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		},
 	);
 
-	it("fails closed for a dangling in-project chain on git worktree remove (#4080)", () => {
-		const tree = makeWorktreeDir("guard-bash-worktree-dangling-chain-");
-		symlinkSync("inner", join(tree, "node_modules"));
-		symlinkSync("missing", join(tree, "inner"));
-		try {
-			const result = runHook(`git worktree remove ${tree}`);
-			expect(result.status).toBe(2);
-			expect(result.stderr).toContain("#3173");
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"fails closed for a dangling in-project chain on git worktree remove (#4080)",
+		() => {
+			const tree = makeWorktreeDir("guard-bash-worktree-dangling-chain-");
+			symlinkSync("inner", join(tree, "node_modules"));
+			symlinkSync("missing", join(tree, "inner"));
+			try {
+				const result = runHook(`git worktree remove ${tree}`);
+				expect(result.status).toBe(2);
+				expect(result.stderr).toContain("#3173");
+			} finally {
+				rmSync(tree, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("allows the SAME tree once node_modules is unlinked (the note's own prescribed fix)", () => {
 		const shared = mkdtempSync(join(tmpdir(), "pi-lens-guard-bash-shared-nm-"));
@@ -1069,37 +1073,47 @@ describe("scripts/hooks/guard-bash.mjs -- git worktree remove node_modules symli
 		}
 	});
 
-	it("still detects git worktree remove embedded in a chained command (&&, ;)", () => {
-		const shared = mkdtempSync(join(tmpdir(), "pi-lens-guard-bash-shared-nm-"));
-		const tree = makeWorktreeDir("guard-bash-worktree-symlink-chained-");
-		symlinkSync(shared, join(tree, "node_modules"));
-		try {
-			const chainedAnd = runHook(`cd /tmp && git worktree remove ${tree}`);
-			expect(chainedAnd.status).toBe(2);
-			expect(chainedAnd.stderr.toLowerCase()).toContain("worktree");
+	it.skipIf(process.platform === "win32")(
+		"still detects git worktree remove embedded in a chained command (&&, ;)",
+		() => {
+			const shared = mkdtempSync(
+				join(tmpdir(), "pi-lens-guard-bash-shared-nm-"),
+			);
+			const tree = makeWorktreeDir("guard-bash-worktree-symlink-chained-");
+			symlinkSync(shared, join(tree, "node_modules"));
+			try {
+				const chainedAnd = runHook(`cd /tmp && git worktree remove ${tree}`);
+				expect(chainedAnd.status).toBe(2);
+				expect(chainedAnd.stderr.toLowerCase()).toContain("worktree");
 
-			const chainedSemi = runHook(`echo hi; git worktree remove ${tree}`);
-			expect(chainedSemi.status).toBe(2);
-			expect(chainedSemi.stderr.toLowerCase()).toContain("worktree");
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
-			rmSync(shared, { recursive: true, force: true });
-		}
-	});
+				const chainedSemi = runHook(`echo hi; git worktree remove ${tree}`);
+				expect(chainedSemi.status).toBe(2);
+				expect(chainedSemi.stderr.toLowerCase()).toContain("worktree");
+			} finally {
+				rmSync(tree, { recursive: true, force: true });
+				rmSync(shared, { recursive: true, force: true });
+			}
+		},
+	);
 
-	it("still denies with a single --force (this rule is not gated by the double-force worktreeForce rule)", () => {
-		const shared = mkdtempSync(join(tmpdir(), "pi-lens-guard-bash-shared-nm-"));
-		const tree = makeWorktreeDir("guard-bash-worktree-symlink-force-");
-		symlinkSync(shared, join(tree, "node_modules"));
-		try {
-			const result = runHook(`git worktree remove --force ${tree}`);
-			expect(result.status).toBe(2);
-			expect(result.stderr.toLowerCase()).toContain("worktree");
-		} finally {
-			rmSync(tree, { recursive: true, force: true });
-			rmSync(shared, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"still denies with a single --force (this rule is not gated by the double-force worktreeForce rule)",
+		() => {
+			const shared = mkdtempSync(
+				join(tmpdir(), "pi-lens-guard-bash-shared-nm-"),
+			);
+			const tree = makeWorktreeDir("guard-bash-worktree-symlink-force-");
+			symlinkSync(shared, join(tree, "node_modules"));
+			try {
+				const result = runHook(`git worktree remove --force ${tree}`);
+				expect(result.status).toBe(2);
+				expect(result.stderr.toLowerCase()).toContain("worktree");
+			} finally {
+				rmSync(tree, { recursive: true, force: true });
+				rmSync(shared, { recursive: true, force: true });
+			}
+		},
+	);
 });
 
 // #4044 (2026-10-07 09:16:22Z): a worker ran `npm ci --ignore-scripts
@@ -1172,27 +1186,30 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		},
 	);
 
-	it("denies npm writers and deletes through a two-hop node_modules symlink (#4080)", () => {
-		const { tree, shared, cleanup } = makeLane(true);
-		const nodeModules = join(tree, "node_modules");
-		const inner = join(tree, "inner");
-		unlinkSync(nodeModules);
-		symlinkSync(inner, nodeModules);
-		symlinkSync(shared, inner);
-		try {
-			for (const command of [
-				"npm ci",
-				"rm -rf node_modules/",
-				"rm -rf node_modules/*",
-			]) {
-				const result = runHook(command, BASE_ENV, tree);
-				expect(result.status, command).toBe(2);
-				expect(result.stderr, command).toContain("#4044");
+	it.skipIf(process.platform === "win32")(
+		"denies npm writers and deletes through a two-hop node_modules symlink (#4080)",
+		() => {
+			const { tree, shared, cleanup } = makeLane(true);
+			const nodeModules = join(tree, "node_modules");
+			const inner = join(tree, "inner");
+			unlinkSync(nodeModules);
+			symlinkSync(inner, nodeModules);
+			symlinkSync(shared, inner);
+			try {
+				for (const command of [
+					"npm ci",
+					"rm -rf node_modules/",
+					"rm -rf node_modules/*",
+				]) {
+					const result = runHook(command, BASE_ENV, tree);
+					expect(result.status, command).toBe(2);
+					expect(result.stderr, command).toContain("#4044");
+				}
+			} finally {
+				cleanup();
 			}
-		} finally {
-			cleanup();
-		}
-	});
+		},
+	);
 
 	it("allows a chain whose first hop leaves the lane but resolves back inside (#4080)", () => {
 		const tree = mkdtempSync(
@@ -1215,48 +1232,57 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		}
 	});
 
-	it("denies the incident's own shape: `cd <lane> && npm ci --dry-run` from an unrelated payload cwd", () => {
-		const { tree, cleanup } = makeLane(true);
-		try {
-			const result = runHook(`cd ${tree} && npm ci --dry-run`);
-			expect(result.status).toBe(2);
-			expect(result.stderr).toContain("#4044");
-		} finally {
-			cleanup();
-		}
-	});
-
-	it("denies `npm --prefix <linked lane> ci` and `npm ci --prefix=<linked lane>` from another cwd", () => {
-		const { tree, cleanup } = makeLane(true);
-		try {
-			for (const command of [
-				`npm --prefix ${tree} ci`,
-				`npm ci --prefix=${tree}`,
-				`npm ci --prefix ${tree}`,
-			]) {
-				const result = runHook(command);
-				expect(result.status, command).toBe(2);
-				expect(result.stderr, command).toContain("#4044");
+	it.skipIf(process.platform === "win32")(
+		"denies the incident's own shape: `cd <lane> && npm ci --dry-run` from an unrelated payload cwd",
+		() => {
+			const { tree, cleanup } = makeLane(true);
+			try {
+				const result = runHook(`cd ${tree} && npm ci --dry-run`);
+				expect(result.status).toBe(2);
+				expect(result.stderr).toContain("#4044");
+			} finally {
+				cleanup();
 			}
-		} finally {
-			cleanup();
-		}
-	});
+		},
+	);
 
-	it("resolves a relative --prefix against the payload cwd", () => {
-		const { tree, cleanup } = makeLane(true);
-		try {
-			const result = runHook(
-				`npm --prefix ./${tree.split("/").pop()} ci`,
-				BASE_ENV,
-				dirname(tree),
-			);
-			expect(result.status).toBe(2);
-			expect(result.stderr).toContain("#4044");
-		} finally {
-			cleanup();
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"denies `npm --prefix <linked lane> ci` and `npm ci --prefix=<linked lane>` from another cwd",
+		() => {
+			const { tree, cleanup } = makeLane(true);
+			try {
+				for (const command of [
+					`npm --prefix ${tree} ci`,
+					`npm ci --prefix=${tree}`,
+					`npm ci --prefix ${tree}`,
+				]) {
+					const result = runHook(command);
+					expect(result.status, command).toBe(2);
+					expect(result.stderr, command).toContain("#4044");
+				}
+			} finally {
+				cleanup();
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"resolves a relative --prefix against the payload cwd",
+		() => {
+			const { tree, cleanup } = makeLane(true);
+			try {
+				const result = runHook(
+					`npm --prefix ./${tree.split("/").pop()} ci`,
+					BASE_ENV,
+					dirname(tree),
+				);
+				expect(result.status).toBe(2);
+				expect(result.stderr).toContain("#4044");
+			} finally {
+				cleanup();
+			}
+		},
+	);
 
 	it("denies `npx -y npm@11.18.0 ci` and bare `npx npm ci` in a linked lane", () => {
 		const { tree, cleanup } = makeLane(true);
@@ -1420,49 +1446,84 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		"find node_modules/ -execdir unlink {} ;",
 	];
 
-	it.each(DELETES_THROUGH)(
+	const DELETES_THROUGH_WIN32_SKIPPED = new Set([
+		"rm -rf node_modules/",
+		"rm -rf node_modules/*",
+		"rm -rf ./node_modules/",
+		"rm -rf -- node_modules/",
+		"rm -r node_modules/.cache",
+		"rmdir node_modules/x",
+		"unlink node_modules/x",
+		"env rm -rf node_modules/",
+		"find node_modules/ -delete",
+		"find node_modules/ -type f -delete",
+		"find node_modules/ -exec rm -rf {} +",
+		"find node_modules/ -execdir unlink {} ;",
+	]);
+
+	const assertDeletesThrough = (command: string) => {
+		const { tree, cleanup } = makeLane(true);
+		try {
+			const result = runHook(command, BASE_ENV, tree);
+			expect(result.status).toBe(2);
+			expect(result.stderr).toContain("#4044");
+			expect(result.stderr).toContain("rm node_modules");
+		} finally {
+			cleanup();
+		}
+	};
+
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			DELETES_THROUGH.filter((command) =>
+				DELETES_THROUGH_WIN32_SKIPPED.has(command),
+			),
+		)(
 		"denies `%s` when node_modules links outside the lane, and names the unlink form",
-		(command) => {
+		assertDeletesThrough,
+	);
+
+	it.each(
+		DELETES_THROUGH.filter(
+			(command) => !DELETES_THROUGH_WIN32_SKIPPED.has(command),
+		),
+	)(
+		"denies `%s` when node_modules links outside the lane, and names the unlink form",
+		assertDeletesThrough,
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"resolves the operand through the cwd the command really runs in: cd, absolute, relative and subdirectory spellings",
+		() => {
 			const { tree, cleanup } = makeLane(true);
+			const sub = join(tree, "scripts");
+			mkdirSync(sub);
+			const laneName = tree.split("/").pop();
 			try {
-				const result = runHook(command, BASE_ENV, tree);
-				expect(result.status).toBe(2);
-				expect(result.stderr).toContain("#4044");
-				expect(result.stderr).toContain("rm node_modules");
+				const cases: Array<[string, string]> = [
+					[`cd ${tree} && rm -rf node_modules/`, PAYLOAD_CWD],
+					[`rm -rf ${tree}/node_modules/`, PAYLOAD_CWD],
+					[`rm -rf ${tree}/node_modules/*`, PAYLOAD_CWD],
+					[`find ${tree}/node_modules/ -delete`, PAYLOAD_CWD],
+					[`rm -rf ./${laneName}/node_modules/`, dirname(tree)],
+					["rm -rf ../node_modules/", sub],
+					["rm -rf ../node_modules/*", sub],
+					// cd INTO the link, then delete by glob or by `.`.
+					[`cd ${tree}/node_modules && rm -rf ./*`, PAYLOAD_CWD],
+					[`cd ${tree}/node_modules && find . -delete`, PAYLOAD_CWD],
+					[`cd ${tree}/node_modules && find -delete`, PAYLOAD_CWD],
+				];
+				for (const [command, cwd] of cases) {
+					const result = runHook(command, BASE_ENV, cwd);
+					expect(result.status, command).toBe(2);
+					expect(result.stderr, command).toContain("#4044");
+				}
 			} finally {
 				cleanup();
 			}
 		},
 	);
-
-	it("resolves the operand through the cwd the command really runs in: cd, absolute, relative and subdirectory spellings", () => {
-		const { tree, cleanup } = makeLane(true);
-		const sub = join(tree, "scripts");
-		mkdirSync(sub);
-		const laneName = tree.split("/").pop();
-		try {
-			const cases: Array<[string, string]> = [
-				[`cd ${tree} && rm -rf node_modules/`, PAYLOAD_CWD],
-				[`rm -rf ${tree}/node_modules/`, PAYLOAD_CWD],
-				[`rm -rf ${tree}/node_modules/*`, PAYLOAD_CWD],
-				[`find ${tree}/node_modules/ -delete`, PAYLOAD_CWD],
-				[`rm -rf ./${laneName}/node_modules/`, dirname(tree)],
-				["rm -rf ../node_modules/", sub],
-				["rm -rf ../node_modules/*", sub],
-				// cd INTO the link, then delete by glob or by `.`.
-				[`cd ${tree}/node_modules && rm -rf ./*`, PAYLOAD_CWD],
-				[`cd ${tree}/node_modules && find . -delete`, PAYLOAD_CWD],
-				[`cd ${tree}/node_modules && find -delete`, PAYLOAD_CWD],
-			];
-			for (const [command, cwd] of cases) {
-				const result = runHook(command, BASE_ENV, cwd);
-				expect(result.status, command).toBe(2);
-				expect(result.stderr, command).toContain("#4044");
-			}
-		} finally {
-			cleanup();
-		}
-	});
 
 	it("allows unlinking the link itself and every delete that does not pass through it", () => {
 		const { tree, cleanup } = makeLane(true);
@@ -1523,7 +1584,7 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	// `cwd ?? process.cwd()` -- the HOOK's cwd, a real node_modules -- so
 	// `cd $(pwd) && npm ci` in a linked lane allowed (verify-3997-r4 section 5).
 	// An unknown cwd is judged as the payload's own cwd, failing closed.
-	it.each([
+	const UNKNOWN_CWD_COMMANDS = [
 		"cd $UNSET_4044_DIR && npm ci",
 		"popd; npm ci",
 		"cd - ; npm ci",
@@ -1531,18 +1592,40 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		"cd `pwd` && npm install",
 		"cd $(pwd) && rm -rf node_modules/",
 		"cd $(pwd) && find node_modules/ -delete",
-	])(
+	];
+	const UNKNOWN_CWD_WIN32_SKIPPED = new Set([
+		"cd $(pwd) && rm -rf node_modules/",
+		"cd $(pwd) && find node_modules/ -delete",
+	]);
+	const assertUnknownCwd = (command: string) => {
+		const { tree, cleanup } = makeLane(true);
+		try {
+			const result = runHook(command, BASE_ENV, tree);
+			expect(result.status).toBe(2);
+			expect(result.stderr).toContain("#4044");
+		} finally {
+			cleanup();
+		}
+	};
+
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			UNKNOWN_CWD_COMMANDS.filter((command) =>
+				UNKNOWN_CWD_WIN32_SKIPPED.has(command),
+			),
+		)(
 		"denies `%s` in a linked lane: an unknown cwd is the payload cwd",
-		(command) => {
-			const { tree, cleanup } = makeLane(true);
-			try {
-				const result = runHook(command, BASE_ENV, tree);
-				expect(result.status).toBe(2);
-				expect(result.stderr).toContain("#4044");
-			} finally {
-				cleanup();
-			}
-		},
+		assertUnknownCwd,
+	);
+
+	it.each(
+		UNKNOWN_CWD_COMMANDS.filter(
+			(command) => !UNKNOWN_CWD_WIN32_SKIPPED.has(command),
+		),
+	)(
+		"denies `%s` in a linked lane: an unknown cwd is the payload cwd",
+		assertUnknownCwd,
 	);
 
 	it("allows the same unknown-cwd commands when the payload cwd holds a real node_modules", () => {
@@ -1566,30 +1649,33 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	// `$PWD`/`$VAR`/`~` spelling of the same path was allowed (#3988's one
 	// resolver, #3997). Logical mode: a physical realpath collapses
 	// `lane/node_modules/` onto the target and the link vanishes from the path.
-	it("resolves `$PWD`, exported/assigned variables and `~` in delete operands and --prefix", () => {
-		const { tree, cleanup } = makeLane(true);
-		try {
-			const cases: Array<[string, NodeJS.ProcessEnv]> = [
-				["rm -rf $PWD/node_modules/", BASE_ENV],
-				["rm -rf ${PWD}/node_modules/*", BASE_ENV],
-				["npm ci --prefix $PWD", BASE_ENV],
-				["npm --prefix=$PWD ci", BASE_ENV],
-				["D=node_modules; rm -rf $D/", BASE_ENV],
-				["export NM=$PWD/node_modules; rm -rf $NM/", BASE_ENV],
-				["P=$PWD; npm --prefix $P ci", BASE_ENV],
-				["cd $PWD && rm -rf node_modules/", BASE_ENV],
-				["rm -rf ~/node_modules/", { ...BASE_ENV, HOME: tree }],
-				["npm ci --prefix ~", { ...BASE_ENV, HOME: tree }],
-			];
-			for (const [command, env] of cases) {
-				const result = runHook(command, env, tree);
-				expect(result.status, command).toBe(2);
-				expect(result.stderr, command).toContain("#4044");
+	it.skipIf(process.platform === "win32")(
+		"resolves `$PWD`, exported/assigned variables and `~` in delete operands and --prefix",
+		() => {
+			const { tree, cleanup } = makeLane(true);
+			try {
+				const cases: Array<[string, NodeJS.ProcessEnv]> = [
+					["rm -rf $PWD/node_modules/", BASE_ENV],
+					["rm -rf ${PWD}/node_modules/*", BASE_ENV],
+					["npm ci --prefix $PWD", BASE_ENV],
+					["npm --prefix=$PWD ci", BASE_ENV],
+					["D=node_modules; rm -rf $D/", BASE_ENV],
+					["export NM=$PWD/node_modules; rm -rf $NM/", BASE_ENV],
+					["P=$PWD; npm --prefix $P ci", BASE_ENV],
+					["cd $PWD && rm -rf node_modules/", BASE_ENV],
+					["rm -rf ~/node_modules/", { ...BASE_ENV, HOME: tree }],
+					["npm ci --prefix ~", { ...BASE_ENV, HOME: tree }],
+				];
+				for (const [command, env] of cases) {
+					const result = runHook(command, env, tree);
+					expect(result.status, command).toBe(2);
+					expect(result.stderr, command).toContain("#4044");
+				}
+			} finally {
+				cleanup();
 			}
-		} finally {
-			cleanup();
-		}
-	});
+		},
+	);
 
 	it("allows in-lane deletes that resolve past the link without passing through it", () => {
 		const { tree, cleanup } = makeLane(true);
@@ -1864,48 +1950,85 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 		],
 	];
 
-	it.each(ROUND4_TABLE)(
-		"round-4 state table %s: `%s` (cwd %s) in a linked and a real lane",
-		(_id, template, cwdKind, homeIsLane, linkedVerdict, realVerdict) => {
-			const { root, cleanup } = makeTableFixture();
-			try {
-				for (const [lane, link, verdict] of [
-					["lane", "lnk", linkedVerdict],
-					["real", "rlnk", realVerdict],
-				] as const) {
-					const dir = join(root, lane);
-					const command = template
-						.replaceAll("{dir}", dir)
-						.replaceAll("{lnk}", link);
-					const { UNSET_4054_R4: _unset, ...env } = BASE_ENV;
-					const result = runHook(
-						command,
-						{
-							...env,
-							// A `mktemp` row reads TMPDIR as where mktemp lands: a
-							// fixture root under /tmp (the CI runner's os.tmpdir())
-							// would add the unrelated #3526 tmpCheckout deny to the
-							// real-lane allow (round 5, N4d). The hook only reads the
-							// string, so those rows get a path off /tmp.
-							TMPDIR: template.includes("mktemp")
-								? OFF_TMP_SCRATCH
-								: join(root, "scratch"),
-							...(homeIsLane ? { HOME: dir } : {}),
-						},
-						cwdKind === "sib" ? join(root, "sib") : dir,
-					);
-					if (verdict === "deny") {
-						expect(result.status, `${lane}: ${command}`).toBe(2);
-						expect(result.stderr, `${lane}: ${command}`).toContain("#4044");
-					} else {
-						expect(result.stderr, `${lane}: ${command}`).toBe("");
-						expect(result.status, `${lane}: ${command}`).toBe(0);
-					}
+	const ROUND4_WIN32_SKIPPED = new Set([
+		"N1 literal",
+		"N2 known var",
+		"N10 cwd inside the link",
+		"N10b prefix inside the link",
+		"D1 literal",
+		"D2 known var",
+		"D3 unknown var",
+		"D4 $(cmd)",
+		"D4b $(cmd)",
+		"D4c $(cmd) via var",
+		"D4d $(cmd) find",
+		"D5 backtick",
+		"D6 ~",
+		"D6b $HOME",
+		"D6c ~+ (bash: $PWD)",
+		"D8 $PWD",
+		"D9 symlink+..",
+		"D9b symlink+.. cd",
+	]);
+
+	const assertRound4Row = (
+		_id: string,
+		template: string,
+		cwdKind: "lane" | "sib",
+		homeIsLane: boolean,
+		linkedVerdict: "deny" | "allow",
+		realVerdict: "allow",
+	) => {
+		const { root, cleanup } = makeTableFixture();
+		try {
+			for (const [lane, link, verdict] of [
+				["lane", "lnk", linkedVerdict],
+				["real", "rlnk", realVerdict],
+			] as const) {
+				const dir = join(root, lane);
+				const command = template
+					.replaceAll("{dir}", dir)
+					.replaceAll("{lnk}", link);
+				const { UNSET_4054_R4: _unset, ...env } = BASE_ENV;
+				const result = runHook(
+					command,
+					{
+						...env,
+						// A `mktemp` row reads TMPDIR as where mktemp lands: a
+						// fixture root under /tmp (the CI runner's os.tmpdir())
+						// would add the unrelated #3526 tmpCheckout deny to the
+						// real-lane allow (round 5, N4d). The hook only reads the
+						// string, so those rows get a path off /tmp.
+						TMPDIR: template.includes("mktemp")
+							? OFF_TMP_SCRATCH
+							: join(root, "scratch"),
+						...(homeIsLane ? { HOME: dir } : {}),
+					},
+					cwdKind === "sib" ? join(root, "sib") : dir,
+				);
+				if (verdict === "deny") {
+					expect(result.status, `${lane}: ${command}`).toBe(2);
+					expect(result.stderr, `${lane}: ${command}`).toContain("#4044");
+				} else {
+					expect(result.stderr, `${lane}: ${command}`).toBe("");
+					expect(result.status, `${lane}: ${command}`).toBe(0);
 				}
-			} finally {
-				cleanup();
 			}
-		},
+		} finally {
+			cleanup();
+		}
+	};
+
+	it
+		.skipIf(process.platform === "win32")
+		.each(ROUND4_TABLE.filter(([id]) => ROUND4_WIN32_SKIPPED.has(id)))(
+		"round-4 state table %s: `%s` (cwd %s) in a linked and a real lane",
+		assertRound4Row,
+	);
+
+	it.each(ROUND4_TABLE.filter(([id]) => !ROUND4_WIN32_SKIPPED.has(id)))(
+		"round-4 state table %s: `%s` (cwd %s) in a linked and a real lane",
+		assertRound4Row,
 	);
 
 	// Recurrence (round 5, CI on 4440b2e8): N4d passed locally and reds on the
@@ -1933,32 +2056,35 @@ describe("scripts/hooks/guard-bash.mjs -- npm writers and deletes through a link
 	// while the kernel follows the link first and lands in the shared
 	// install's parent (`find node_modules/.. -delete` would empty the main
 	// checkout); the same holds for a relative path from a cwd inside the link.
-	it("denies a path the kernel resolves through the link before a `..`, and not through a real node_modules", () => {
-		const linked = makeLane(true);
-		const real = makeLane(false);
-		try {
-			for (const [command, cwd] of [
-				["find node_modules/.. -delete", linked.tree],
-				["rm -rf node_modules/../x", linked.tree],
-				[`cd ${linked.tree}/node_modules && rm -rf ../x`, PAYLOAD_CWD],
-			]) {
-				const result = runHook(command, BASE_ENV, cwd);
-				expect(result.status, command).toBe(2);
-				expect(result.stderr, command).toContain("#4044");
+	it.skipIf(process.platform === "win32")(
+		"denies a path the kernel resolves through the link before a `..`, and not through a real node_modules",
+		() => {
+			const linked = makeLane(true);
+			const real = makeLane(false);
+			try {
+				for (const [command, cwd] of [
+					["find node_modules/.. -delete", linked.tree],
+					["rm -rf node_modules/../x", linked.tree],
+					[`cd ${linked.tree}/node_modules && rm -rf ../x`, PAYLOAD_CWD],
+				]) {
+					const result = runHook(command, BASE_ENV, cwd);
+					expect(result.status, command).toBe(2);
+					expect(result.stderr, command).toContain("#4044");
+				}
+				for (const command of [
+					"find node_modules/.. -delete",
+					`cd ${real.tree}/node_modules && rm -rf ../x`,
+				]) {
+					const result = runHook(command, BASE_ENV, real.tree);
+					expect(result.stderr, command).toBe("");
+					expect(result.status, command).toBe(0);
+				}
+			} finally {
+				linked.cleanup();
+				real.cleanup();
 			}
-			for (const command of [
-				"find node_modules/.. -delete",
-				`cd ${real.tree}/node_modules && rm -rf ../x`,
-			]) {
-				const result = runHook(command, BASE_ENV, real.tree);
-				expect(result.stderr, command).toBe("");
-				expect(result.status, command).toBe(0);
-			}
-		} finally {
-			linked.cleanup();
-			real.cleanup();
-		}
-	});
+		},
+	);
 
 	it("points an unreadable --prefix at a $TMPDIR scratch directory", () => {
 		const { tree, cleanup } = makeLane(true);
@@ -2469,9 +2595,21 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 		},
 	];
 
-	it.each(REMOVE_DENY_ROWS)("denies the #3173 hazard through $label", (row) =>
-		expectRule(row),
-	);
+	const REMOVE_DENY_WIN32_SKIPPED = new Set([
+		"absolute path (baseline)",
+		"relative path after chained `git -C a -C b`",
+		"~/ spelling with HOME exported in the command, not the hook env",
+	]);
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			REMOVE_DENY_ROWS.filter((row) =>
+				REMOVE_DENY_WIN32_SKIPPED.has(row.label),
+			),
+		)("denies the #3173 hazard through $label", (row) => expectRule(row));
+	it.each(
+		REMOVE_DENY_ROWS.filter((row) => !REMOVE_DENY_WIN32_SKIPPED.has(row.label)),
+	)("denies the #3173 hazard through $label", (row) => expectRule(row));
 
 	it.each(REMOVE_UNRESOLVED_ROWS)(
 		"fails closed (named rule) on an unresolvable path: $label",
@@ -2593,9 +2731,25 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 		},
 	];
 
-	it.each(ROUND4_REMOVE_ROWS)("round 4 remove cell: $label", (row) =>
-		expectRule(row),
-	);
+	const ROUND4_REMOVE_WIN32_SKIPPED = new Set([
+		"H3 a relative path through a symlink, then ..",
+		"H3 a $PWD path through a symlink, then ..",
+		"H3 symlink, then .. after git -C",
+		"H3 symlink, then .. as the git -C directory",
+		"H3 symlink, then .. after a cd",
+	]);
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			ROUND4_REMOVE_ROWS.filter((row) =>
+				ROUND4_REMOVE_WIN32_SKIPPED.has(row.label),
+			),
+		)("round 4 remove cell: $label", (row) => expectRule(row));
+	it.each(
+		ROUND4_REMOVE_ROWS.filter(
+			(row) => !ROUND4_REMOVE_WIN32_SKIPPED.has(row.label),
+		),
+	)("round 4 remove cell: $label", (row) => expectRule(row));
 
 	// -- #4060 item 1: `cd -P` resolves its target physically ---------------
 	// Measured with bash 5: the LAST of -L/-P in the options wins, flags may be
@@ -2672,9 +2826,24 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 		},
 	];
 
-	it.each(CD_PHYSICAL_ROWS)("cd mode (#4060 item 1): $label", (row) =>
-		expectRule(row),
-	);
+	const CD_PHYSICAL_WIN32_SKIPPED = new Set([
+		"cd -P through a symlink, then ..",
+		"cd -LP (the last flag wins)",
+		"cd -L -P (the last flag wins)",
+		"cd -Pe (-e does not change the mode)",
+		"cd -P -- (the option terminator)",
+		"a logical cd to the link, then cd -P ..",
+	]);
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			CD_PHYSICAL_ROWS.filter((row) =>
+				CD_PHYSICAL_WIN32_SKIPPED.has(row.label),
+			),
+		)("cd mode (#4060 item 1): $label", (row) => expectRule(row));
+	it.each(
+		CD_PHYSICAL_ROWS.filter((row) => !CD_PHYSICAL_WIN32_SKIPPED.has(row.label)),
+	)("cd mode (#4060 item 1): $label", (row) => expectRule(row));
 
 	// -- #4060 item 2: a destination that does not exist yet ----------------
 	// `realpath` fails on the missing leaf, so the resolver resolves the nearest
@@ -2766,9 +2935,21 @@ describe("scripts/hooks/guard-bash.mjs -- path-argument resolver (#3988)", () =>
 		},
 	];
 
-	it.each(MISSING_LEAF_ROWS)("missing leaf (#4060 item 2): $label", (row) =>
-		expectRule(row),
-	);
+	const MISSING_LEAF_WIN32_SKIPPED = new Set([
+		"a symlink, then .., then a symlink to /, landing under /tmp",
+	]);
+	it
+		.skipIf(process.platform === "win32")
+		.each(
+			MISSING_LEAF_ROWS.filter((row) =>
+				MISSING_LEAF_WIN32_SKIPPED.has(row.label),
+			),
+		)("missing leaf (#4060 item 2): $label", (row) => expectRule(row));
+	it.each(
+		MISSING_LEAF_ROWS.filter(
+			(row) => !MISSING_LEAF_WIN32_SKIPPED.has(row.label),
+		),
+	)("missing leaf (#4060 item 2): $label", (row) => expectRule(row));
 
 	// lane: Linux unit shards. /proc/self/root is the hook process's own root, so
 	// the spelling is off /tmp lexically and on it physically whatever TMPDIR is.
@@ -3243,7 +3424,7 @@ describe("scripts/hooks/guard-bash.mjs -- tmpCheckout and tmpWrite where the tmp
 		return mod.findDeny(command, PAYLOAD_CWD);
 	}
 
-	it.each([
+	it.skipIf(process.platform === "win32").each([
 		["a missing leaf", "git worktree add @R@/tmp/pi-lens-4060-new"],
 		["two missing levels", "git worktree add @R@/tmp/pi-lens-4060-a/b/new"],
 		["a clone", "git clone r @R@/tmp/pi-lens-4060-new"],
@@ -3258,7 +3439,7 @@ describe("scripts/hooks/guard-bash.mjs -- tmpCheckout and tmpWrite where the tmp
 	// or `cp` target below a symlinked /tmp lost its master denial (master kept
 	// the lexical `/tmp/new` for a missing leaf; `physicalPath` now returns
 	// `/private/tmp/new`).
-	it.each([
+	it.skipIf(process.platform === "win32").each([
 		["a redirect to a missing leaf", "echo x > @R@/tmp/new.txt"],
 		["an append two levels down", "echo x >> @R@/tmp/a/b.txt"],
 		["a mkdir", "mkdir @R@/tmp/new"],
@@ -3512,32 +3693,35 @@ describe(`scripts/hooks/guard-bash.mjs -- transcript corpus ${TRANSCRIPT_CORPUS_
 			`/tmp/claude-${process.getuid?.() ?? 1000}`,
 		);
 
-	it("keeps the transcript corpus at zero non-rule denies", () => {
-		const offenses: string[] = [];
-		let actualDenies = 0;
-		for (const { command } of TRANSCRIPT_CORPUS) {
-			const result = hookVerdict(asRunner(command), corpusEnv);
-			const hash = commandHash(command);
-			const expectedDeny = EXPECTED_TRANSCRIPT_DENIES.has(hash);
-			const expectedAllow = EXPECTED_TRANSCRIPT_ALLOWS.has(hash);
-			if (result.status === 2) actualDenies++;
+	it.skipIf(process.platform === "win32")(
+		"keeps the transcript corpus at zero non-rule denies",
+		() => {
+			const offenses: string[] = [];
+			let actualDenies = 0;
+			for (const { command } of TRANSCRIPT_CORPUS) {
+				const result = hookVerdict(asRunner(command), corpusEnv);
+				const hash = commandHash(command);
+				const expectedDeny = EXPECTED_TRANSCRIPT_DENIES.has(hash);
+				const expectedAllow = EXPECTED_TRANSCRIPT_ALLOWS.has(hash);
+				if (result.status === 2) actualDenies++;
 
-			if (expectedDeny) {
-				if (result.status !== 2)
-					offenses.push(`expected deny was allowed: ${command}`);
-				continue;
+				if (expectedDeny) {
+					if (result.status !== 2)
+						offenses.push(`expected deny was allowed: ${command}`);
+					continue;
+				}
+				if (expectedAllow && result.status !== 0)
+					offenses.push(`expected allow was denied: ${command}`);
+				else if (!expectedAllow && result.status !== 0)
+					offenses.push(`non-rule deny (${result.status}): ${command}`);
+				else if (result.stderr !== "")
+					offenses.push(`unexpected stderr: ${command}`);
 			}
-			if (expectedAllow && result.status !== 0)
-				offenses.push(`expected allow was denied: ${command}`);
-			else if (!expectedAllow && result.status !== 0)
-				offenses.push(`non-rule deny (${result.status}): ${command}`);
-			else if (result.stderr !== "")
-				offenses.push(`unexpected stderr: ${command}`);
-		}
 
-		expect(actualDenies).toBe(EXPECTED_TRANSCRIPT_DENIES.size);
-		expect(offenses).toEqual([]);
-	});
+			expect(actualDenies).toBe(EXPECTED_TRANSCRIPT_DENIES.size);
+			expect(offenses).toEqual([]);
+		},
+	);
 
 	// The real hook for every row. The classifier pass above skips the child's
 	// stdin, exit-code and stderr wiring, so a deny that only the hook adds (a
@@ -3545,51 +3729,55 @@ describe(`scripts/hooks/guard-bash.mjs -- transcript corpus ${TRANSCRIPT_CORPUS_
 	// Recurrence: the 88-row sample this loop replaced let a hook-only deny on
 	// an unsampled row pass (#4729 review r1 F1). The in-process verdict rides
 	// beside each spawn, since it costs no process.
-	it("keeps every transcript row's real hook verdict at zero non-rule denies", async () => {
-		const offenses: string[] = [];
-		const mismatches: string[] = [];
-		let actualDenies = 0;
-		const started = performance.now();
-		// #3801: four children at a time; the verdicts below are read in corpus
-		// order, so the offense and mismatch lists keep their serial order.
-		const children = await runHooksConcurrently(
-			TRANSCRIPT_CORPUS.map(({ command }) => asRunner(command)),
-			corpusEnv,
-			4,
-		);
-		for (const [index, { command }] of TRANSCRIPT_CORPUS.entries()) {
-			const child = children[index];
-			const verdict = hookVerdict(asRunner(command), corpusEnv);
-			if (child.status !== verdict.status || child.stderr !== verdict.stderr)
-				mismatches.push(
-					`child ${child.status} vs classifier ${verdict.status}: ${command}`,
-				);
-			const hash = commandHash(command);
-			const expectedDeny = EXPECTED_TRANSCRIPT_DENIES.has(hash);
-			const expectedAllow = EXPECTED_TRANSCRIPT_ALLOWS.has(hash);
-			if (child.status === 2) actualDenies++;
+	it.skipIf(process.platform === "win32")(
+		"keeps every transcript row's real hook verdict at zero non-rule denies",
+		async () => {
+			const offenses: string[] = [];
+			const mismatches: string[] = [];
+			let actualDenies = 0;
+			const started = performance.now();
+			// #3801: four children at a time; the verdicts below are read in corpus
+			// order, so the offense and mismatch lists keep their serial order.
+			const children = await runHooksConcurrently(
+				TRANSCRIPT_CORPUS.map(({ command }) => asRunner(command)),
+				corpusEnv,
+				4,
+			);
+			for (const [index, { command }] of TRANSCRIPT_CORPUS.entries()) {
+				const child = children[index];
+				const verdict = hookVerdict(asRunner(command), corpusEnv);
+				if (child.status !== verdict.status || child.stderr !== verdict.stderr)
+					mismatches.push(
+						`child ${child.status} vs classifier ${verdict.status}: ${command}`,
+					);
+				const hash = commandHash(command);
+				const expectedDeny = EXPECTED_TRANSCRIPT_DENIES.has(hash);
+				const expectedAllow = EXPECTED_TRANSCRIPT_ALLOWS.has(hash);
+				if (child.status === 2) actualDenies++;
 
-			if (expectedDeny) {
-				if (child.status !== 2)
-					offenses.push(`expected deny was allowed: ${command}`);
-				continue;
+				if (expectedDeny) {
+					if (child.status !== 2)
+						offenses.push(`expected deny was allowed: ${command}`);
+					continue;
+				}
+				if (expectedAllow && child.status !== 0)
+					offenses.push(`expected allow was denied: ${command}`);
+				else if (!expectedAllow && child.status !== 0)
+					offenses.push(`non-rule deny (${child.status}): ${command}`);
+				else if (child.stderr !== "")
+					offenses.push(`unexpected stderr: ${command}`);
 			}
-			if (expectedAllow && child.status !== 0)
-				offenses.push(`expected allow was denied: ${command}`);
-			else if (!expectedAllow && child.status !== 0)
-				offenses.push(`non-rule deny (${child.status}): ${command}`);
-			else if (child.stderr !== "")
-				offenses.push(`unexpected stderr: ${command}`);
-		}
-		const elapsedMs = performance.now() - started;
-		console.log(
-			`guard-bash transcript corpus: ${TRANSCRIPT_CORPUS.length} rows through the real hook, ${actualDenies} expected denies, ${Math.round(elapsedMs)}ms`,
-		);
-		expect(elapsedMs).toBeLessThan(180_000);
-		expect(actualDenies).toBe(EXPECTED_TRANSCRIPT_DENIES.size);
-		expect(offenses).toEqual([]);
-		expect(mismatches).toEqual([]);
-	}, 180_000);
+			const elapsedMs = performance.now() - started;
+			console.log(
+				`guard-bash transcript corpus: ${TRANSCRIPT_CORPUS.length} rows through the real hook, ${actualDenies} expected denies, ${Math.round(elapsedMs)}ms`,
+			);
+			expect(elapsedMs).toBeLessThan(180_000);
+			expect(actualDenies).toBe(EXPECTED_TRANSCRIPT_DENIES.size);
+			expect(offenses).toEqual([]);
+			expect(mismatches).toEqual([]);
+		},
+		180_000,
+	);
 });
 
 describe("scripts/hooks/guard-bash.mjs -- never throws (#2699)", () => {
@@ -4625,20 +4813,23 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		}
 	});
 
-	it("allows pkill -f scoped to this worktree's own absolute path, run FROM that worktree", () => {
-		const fixture = makeLinkedWorktreeFixture();
-		try {
-			const result = runHook(
-				`pkill -f ${fixture.linked}.*tlc2`,
-				BASE_ENV,
-				fixture.linked,
-			);
-			expect(result.status).toBe(0);
-			expect(result.stderr).toBe("");
-		} finally {
-			rmSync(fixture.root, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"allows pkill -f scoped to this worktree's own absolute path, run FROM that worktree",
+		() => {
+			const fixture = makeLinkedWorktreeFixture();
+			try {
+				const result = runHook(
+					`pkill -f ${fixture.linked}.*tlc2`,
+					BASE_ENV,
+					fixture.linked,
+				);
+				expect(result.status).toBe(0);
+				expect(result.stderr).toBe("");
+			} finally {
+				rmSync(fixture.root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("denies pkill -f scoped to a DIFFERENT worktree's path", () => {
 		const fixture = makeLinkedWorktreeFixture();
@@ -4669,41 +4860,51 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		}
 	});
 
-	it("strips a runner prefix (sudo) before finding the -f pattern", () => {
-		const fixture = makeLinkedWorktreeFixture();
-		try {
-			const denied = runHook(
-				"sudo pkill -f tlc2.TLC",
-				BASE_ENV,
-				fixture.linked,
-			);
-			expect(denied.status).toBe(2);
-			const allowed = runHook(
-				`sudo pkill -f ${fixture.linked}.*tlc2`,
-				BASE_ENV,
-				fixture.linked,
-			);
-			expect(allowed.status).toBe(0);
-		} finally {
-			rmSync(fixture.root, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"strips a runner prefix (sudo) before finding the -f pattern",
+		() => {
+			const fixture = makeLinkedWorktreeFixture();
+			try {
+				const denied = runHook(
+					"sudo pkill -f tlc2.TLC",
+					BASE_ENV,
+					fixture.linked,
+				);
+				expect(denied.status).toBe(2);
+				const allowed = runHook(
+					`sudo pkill -f ${fixture.linked}.*tlc2`,
+					BASE_ENV,
+					fixture.linked,
+				);
+				expect(allowed.status).toBe(0);
+			} finally {
+				rmSync(fixture.root, { recursive: true, force: true });
+			}
+		},
+	);
 
-	it("a signal flag before -f does not defeat pattern parsing", () => {
-		const fixture = makeLinkedWorktreeFixture();
-		try {
-			const denied = runHook("pkill -9 -f tlc2.TLC", BASE_ENV, fixture.linked);
-			expect(denied.status).toBe(2);
-			const allowed = runHook(
-				`pkill -9 -f ${fixture.linked}.*tlc2`,
-				BASE_ENV,
-				fixture.linked,
-			);
-			expect(allowed.status).toBe(0);
-		} finally {
-			rmSync(fixture.root, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"a signal flag before -f does not defeat pattern parsing",
+		() => {
+			const fixture = makeLinkedWorktreeFixture();
+			try {
+				const denied = runHook(
+					"pkill -9 -f tlc2.TLC",
+					BASE_ENV,
+					fixture.linked,
+				);
+				expect(denied.status).toBe(2);
+				const allowed = runHook(
+					`pkill -9 -f ${fixture.linked}.*tlc2`,
+					BASE_ENV,
+					fixture.linked,
+				);
+				expect(allowed.status).toBe(0);
+			} finally {
+				rmSync(fixture.root, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("killall is never scoped -- it matches by process NAME only, so no pattern text can allow it", () => {
 		const result = runHook(`killall -9 ${repoRoot}.*tlc2`, BASE_ENV, repoRoot);
@@ -4737,21 +4938,24 @@ describe("scripts/hooks/guard-bash.mjs -- pkill/killall shared-tool kill guard (
 		}
 	});
 
-	it("allows the SAME pattern once that cwd becomes a real linked worktree (only .git's shape changed)", () => {
-		const dir = mkdtempSync(
-			join(tmpdir(), "pi-lens-guard-bash-becomes-worktree-cwd-"),
-		);
-		try {
-			writeFileSync(
-				join(dir, ".git"),
-				"gitdir: /some/main/checkout/.git/worktrees/fixture\n",
+	it.skipIf(process.platform === "win32")(
+		"allows the SAME pattern once that cwd becomes a real linked worktree (only .git's shape changed)",
+		() => {
+			const dir = mkdtempSync(
+				join(tmpdir(), "pi-lens-guard-bash-becomes-worktree-cwd-"),
 			);
-			const result = runHook(`pkill -f ${dir}.*tlc2`, BASE_ENV, dir);
-			expect(result.status).toBe(0);
-		} finally {
-			rmSync(dir, { recursive: true, force: true });
-		}
-	});
+			try {
+				writeFileSync(
+					join(dir, ".git"),
+					"gitdir: /some/main/checkout/.git/worktrees/fixture\n",
+				);
+				const result = runHook(`pkill -f ${dir}.*tlc2`, BASE_ENV, dir);
+				expect(result.status).toBe(0);
+			} finally {
+				rmSync(dir, { recursive: true, force: true });
+			}
+		},
+	);
 });
 
 // ---------------------------------------------------------------------------
@@ -5669,42 +5873,47 @@ describe("scripts/hooks/guard-bash.mjs -- a redirection `&` is not a segment sep
 });
 
 describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680)", () => {
-	it("allows a node file outside this repository, including after cd", () => {
-		const otherRepo = mkdtempSync(join(tmpdir(), "pi-lens-3680-other-repo-"));
-		const foreignDir = mkdtempSync(join(tmpdir(), "pi-lens-3680-foreign-dir-"));
-		try {
-			mkdirSync(join(otherRepo, "dist"));
-			gitExecFileSync("git", ["init", "--quiet", otherRepo], {
-				stdio: "ignore",
-			});
-			expect(
-				runHook(`node ${otherRepo}/dist/cli.js --help`, {}, repoRoot).status,
-			).toBe(0);
-			expect(
-				runHook(`cd ${otherRepo} && node dist/cli.js --help`, {}, repoRoot)
-					.status,
-			).toBe(0);
-			expect(
-				runHook(
-					`cd ${foreignDir} && node dist/cli.js --help`,
-					BASE_ENV,
-					repoRoot,
-				).status,
-			).toBe(0);
-			// A nonexistent cd target is unknowable to the static guard, so the
-			// conservative probe denial remains pinned.
-			expect(
-				runHook(
-					`cd ${join(foreignDir, "missing")} && node dist/cli.js --help`,
-					BASE_ENV,
-					repoRoot,
-				).status,
-			).toBe(2);
-		} finally {
-			rmSync(otherRepo, { recursive: true, force: true });
-			rmSync(foreignDir, { recursive: true, force: true });
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"allows a node file outside this repository, including after cd",
+		() => {
+			const otherRepo = mkdtempSync(join(tmpdir(), "pi-lens-3680-other-repo-"));
+			const foreignDir = mkdtempSync(
+				join(tmpdir(), "pi-lens-3680-foreign-dir-"),
+			);
+			try {
+				mkdirSync(join(otherRepo, "dist"));
+				gitExecFileSync("git", ["init", "--quiet", otherRepo], {
+					stdio: "ignore",
+				});
+				expect(
+					runHook(`node ${otherRepo}/dist/cli.js --help`, {}, repoRoot).status,
+				).toBe(0);
+				expect(
+					runHook(`cd ${otherRepo} && node dist/cli.js --help`, {}, repoRoot)
+						.status,
+				).toBe(0);
+				expect(
+					runHook(
+						`cd ${foreignDir} && node dist/cli.js --help`,
+						BASE_ENV,
+						repoRoot,
+					).status,
+				).toBe(0);
+				// A nonexistent cd target is unknowable to the static guard, so the
+				// conservative probe denial remains pinned.
+				expect(
+					runHook(
+						`cd ${join(foreignDir, "missing")} && node dist/cli.js --help`,
+						BASE_ENV,
+						repoRoot,
+					).status,
+				).toBe(2);
+			} finally {
+				rmSync(otherRepo, { recursive: true, force: true });
+				rmSync(foreignDir, { recursive: true, force: true });
+			}
+		},
+	);
 
 	it("denies a relative node probe after cd fails inside another repository", () => {
 		const foreignRepo = mkdtempSync(
@@ -5726,50 +5935,59 @@ describe("scripts/hooks/guard-bash.mjs -- node probe repository ownership (#3680
 		}
 	});
 
-	it("denies a runtime file in this checkout, including a plain clone", () => {
-		expect(
-			runHook(
-				`node ${join(repoRoot, "clients", "probe.mjs")}`,
-				BASE_ENV,
-				repoRoot,
-			).status,
-		).toBe(2);
-	});
-
-	it("denies a runtime file reached through a symlink", () => {
-		const linkRoot = mkdtempSync(join(tmpdir(), "pi-lens-3680-link-"));
-		try {
-			symlinkSync(join(repoRoot, "clients"), join(linkRoot, "clients"));
+	it.skipIf(process.platform === "win32")(
+		"denies a runtime file in this checkout, including a plain clone",
+		() => {
 			expect(
 				runHook(
-					`node ${join(linkRoot, "clients", "probe.mjs")}`,
+					`node ${join(repoRoot, "clients", "probe.mjs")}`,
 					BASE_ENV,
 					repoRoot,
 				).status,
 			).toBe(2);
-		} finally {
-			rmSync(linkRoot, { recursive: true, force: true });
-		}
-	});
+		},
+	);
 
-	it("pins the process-cwd initialIdentity fallback for a relative probe", () => {
-		const previous = process.env.PI_LENS_HOME;
-		delete process.env.PI_LENS_HOME;
-		try {
-			expect(classifySegment("node clients/probe.mjs")).toBe("probe");
-			expect(
-				classifySegment(
-					`node ${join(repoRoot, "clients", "probe.mjs")}`,
-					{},
-					"/tmp/3688-foreign-cwd",
-					null as unknown as undefined,
-				),
-			).toBe("probe");
-		} finally {
-			if (previous === undefined) delete process.env.PI_LENS_HOME;
-			else process.env.PI_LENS_HOME = previous;
-		}
-	});
+	it.skipIf(process.platform === "win32")(
+		"denies a runtime file reached through a symlink",
+		() => {
+			const linkRoot = mkdtempSync(join(tmpdir(), "pi-lens-3680-link-"));
+			try {
+				symlinkSync(join(repoRoot, "clients"), join(linkRoot, "clients"));
+				expect(
+					runHook(
+						`node ${join(linkRoot, "clients", "probe.mjs")}`,
+						BASE_ENV,
+						repoRoot,
+					).status,
+				).toBe(2);
+			} finally {
+				rmSync(linkRoot, { recursive: true, force: true });
+			}
+		},
+	);
+
+	it.skipIf(process.platform === "win32")(
+		"pins the process-cwd initialIdentity fallback for a relative probe",
+		() => {
+			const previous = process.env.PI_LENS_HOME;
+			delete process.env.PI_LENS_HOME;
+			try {
+				expect(classifySegment("node clients/probe.mjs")).toBe("probe");
+				expect(
+					classifySegment(
+						`node ${join(repoRoot, "clients", "probe.mjs")}`,
+						{},
+						"/tmp/3688-foreign-cwd",
+						null as unknown as undefined,
+					),
+				).toBe("probe");
+			} finally {
+				if (previous === undefined) delete process.env.PI_LENS_HOME;
+				else process.env.PI_LENS_HOME = previous;
+			}
+		},
+	);
 });
 
 // #3778: the "hooks always run" rule (docs/pi-lens-subagent.md: never
@@ -6524,15 +6742,18 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 
 	// The acceptance's exemption: the harness's own session directory. Another
 	// uid's directory is not the harness's, and `..` out of it lands in /tmp.
-	it("exempts /tmp/claude-<uid>/ and nothing beside it", () => {
-		expect(deny(`echo a > /tmp/claude-${uid}/scratch/x`)).toBeNull();
-		expect(deny(`mkdir -p /tmp/claude-${uid}/scratch`)).toBeNull();
-		expect(deny(`cp a /tmp/claude-${uid}/scratch/b`)).toBeNull();
-		expect(deny(`echo a | tee /tmp/claude-${uid}/x`)).toBeNull();
-		expect(deny(`echo a > /tmp/claude-${uid + 1}/x`)).toBe("tmpWrite");
-		expect(deny(`echo a > /tmp/claude-${uid}/../x`)).toBe("tmpWrite");
-		expect(deny(`echo a > /tmp/claude-${uid}x/x`)).toBe("tmpWrite");
-	});
+	it.skipIf(process.platform === "win32")(
+		"exempts /tmp/claude-<uid>/ and nothing beside it",
+		() => {
+			expect(deny(`echo a > /tmp/claude-${uid}/scratch/x`)).toBeNull();
+			expect(deny(`mkdir -p /tmp/claude-${uid}/scratch`)).toBeNull();
+			expect(deny(`cp a /tmp/claude-${uid}/scratch/b`)).toBeNull();
+			expect(deny(`echo a | tee /tmp/claude-${uid}/x`)).toBeNull();
+			expect(deny(`echo a > /tmp/claude-${uid + 1}/x`)).toBe("tmpWrite");
+			expect(deny(`echo a > /tmp/claude-${uid}/../x`)).toBe("tmpWrite");
+			expect(deny(`echo a > /tmp/claude-${uid}x/x`)).toBe("tmpWrite");
+		},
+	);
 
 	// Recurrence: guessing $TMPDIR. It is expanded by the same resolver as
 	// every other path rule: the shell's value (command text, then the hook's
@@ -6601,15 +6822,18 @@ describe("scripts/hooks/guard-bash.mjs -- writes under /tmp (#4348)", () => {
 		});
 	});
 
-	it("denies through the real hook with the rule's teaching message on stderr", () => {
-		const result = runHook("echo hi > /tmp/x");
-		expect(result.status).toBe(2);
-		expect(result.stderr).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
-		expect(RULE_MESSAGES.tmpWrite).toContain("/tmp");
-		const allowed = runHook(`echo hi > /tmp/claude-${uid}/x`);
-		expect(allowed.status).toBe(0);
-		expect(allowed.stderr).toBe("");
-	});
+	it.skipIf(process.platform === "win32")(
+		"denies through the real hook with the rule's teaching message on stderr",
+		() => {
+			const result = runHook("echo hi > /tmp/x");
+			expect(result.status).toBe(2);
+			expect(result.stderr).toBe(`${RULE_MESSAGES.tmpWrite}\n`);
+			expect(RULE_MESSAGES.tmpWrite).toContain("/tmp");
+			const allowed = runHook(`echo hi > /tmp/claude-${uid}/x`);
+			expect(allowed.status).toBe(0);
+			expect(allowed.stderr).toBe("");
+		},
+	);
 
 	// Named limits, pinned so each is a visible decision rather than an
 	// untested docblock claim. Every one is a write this static scan does not
