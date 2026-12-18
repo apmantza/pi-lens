@@ -418,6 +418,7 @@ describe("sonar-project.properties (#6266)", () => {
 			);
 			expect([...shippedScripts].sort(byText)).toEqual([
 				"scripts/lib/bounded-cache.mjs",
+				"scripts/lib/display-path.mjs",
 				"scripts/lib/latency-log-phases.mjs",
 				"scripts/lib/process-scan.mjs",
 				"scripts/lib/skills-predicate.mjs",

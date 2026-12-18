@@ -63,6 +63,7 @@
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import * as fs from "node:fs";
+import { readNoRunnerCancel } from "./ci-verdict.mjs";
 import { upsertTrackingIssue } from "./lib/drift-issue.mjs";
 import {
 	buildInstallSmokeDriftBody,
@@ -72,6 +73,7 @@ import {
 	decideAction,
 	decideRunAction,
 	INSTALL_SMOKE_DRIFT_TITLE,
+	isUnacquiredMacosLeg,
 	redSetMarker,
 	SCHEDULED_RED_CREATE_LABELS,
 	SCHEDULED_RED_LOOKUP_LABEL,
@@ -92,8 +94,13 @@ const STEP_NAMES = /** @type {const} */ ([
 const argv = process.argv.slice(2);
 const dryRun = argv.includes("--dry-run");
 
-function gh(args) {
-	return execFileSync("gh", args, { encoding: "utf8" });
+function gh(args, { timeoutMs } = {}) {
+	const options = { encoding: "utf8" };
+	if (timeoutMs) {
+		options.timeout = timeoutMs;
+		options.killSignal = "SIGTERM";
+	}
+	return execFileSync("gh", args, options);
 }
 
 /**
@@ -223,7 +230,7 @@ function readRunJobs(repo, runId, attempt) {
 		"--paginate",
 		`repos/${repo}/actions/runs/${runId}/attempts/${attempt}/jobs?per_page=100`,
 		"--jq",
-		".jobs[] | {name, conclusion, labels, steps: (.steps | length)}",
+		".jobs[] | {id, name, conclusion, labels, steps: (.steps | length)}",
 	]);
 	return out
 		.split("\n")
@@ -232,13 +239,149 @@ function readRunJobs(repo, runId, attempt) {
 }
 
 /**
+ * Consecutive calendar days without a runner before a capacity cancel notifies
+ * (maintainer decision, #6238). The notice is keyed to the scheduled run that
+ * first reaches this third day: a leg already on its fourth or later day is
+ * counted and silent, never notified a second time.
+ */
+const NO_RUNNER_DAYS = 3;
+
+/** Previous scheduled runs read to count a no-runner streak; also `gh run list --limit`. */
+const SCHEDULED_RUN_LIST_LIMIT = 14;
+
+function utcDayOf(value) {
+	const ms = Date.parse(value ?? "");
+	return Number.isNaN(ms) ? "" : new Date(ms).toISOString().slice(0, 10);
+}
+
+function shiftDay(day, delta) {
+	const d = new Date(`${day}T00:00:00Z`);
+	if (Number.isNaN(d.getTime())) return "";
+	d.setUTCDate(d.getUTCDate() + delta);
+	return d.toISOString().slice(0, 10);
+}
+
+function appendSummary(env, line) {
+	if (env.GITHUB_STEP_SUMMARY)
+		fs.appendFileSync(env.GITHUB_STEP_SUMMARY, `${line}\n`);
+}
+
+/**
+ * #6284's no-runner classification, called through the ci-verdict seam rather
+ * than re-derived from the step count. Returns "capacity" only when the
+ * evidence proves a no-runner cancel, "unknown" when the read failed, and
+ * "not-capacity" for every other job. Failure is fail-closed: unknown
+ * evidence makes the set an ordinary red notice, never a silently broken
+ * streak.
+ */
+function makeNoRunnerChecker(repo, warnings) {
+	const cache = new Map();
+	return (runId, job) => {
+		if (!isUnacquiredMacosLeg(job) || job.id == null) return "not-capacity";
+		const key = `${runId}:${job.id}`;
+		if (cache.has(key)) return cache.get(key);
+		const row = {
+			id: job.id,
+			detailsUrl: `https://github.com/${repo}/actions/runs/${runId}/job/${job.id}`,
+		};
+		const { noRunner, note } = readNoRunnerCancel(repo, row, gh);
+		if (note) {
+			if (!warnings.has(key)) {
+				warnings.add(key);
+				console.log(
+					`::warning::[notify-install-smoke-drift] no-runner evidence unreadable for ${job.name} (run ${runId}): ${note}; treating the set as an ordinary red notice.`,
+				);
+			}
+			cache.set(key, "unknown");
+			return "unknown";
+		}
+		const result = noRunner === true ? "capacity" : "not-capacity";
+		cache.set(key, result);
+		return result;
+	};
+}
+
+function readScheduledRunMap(repo, workflow, currentRunId) {
+	const out = gh([
+		"run",
+		"list",
+		"--repo",
+		repo,
+		"--workflow",
+		workflow,
+		"--event",
+		"schedule",
+		"--branch",
+		"master",
+		"--limit",
+		String(SCHEDULED_RUN_LIST_LIMIT),
+		"--json",
+		"databaseId,createdAt,attempt,conclusion",
+	]);
+	const runs = JSON.parse(out);
+	if (!Array.isArray(runs))
+		throw new Error("gh run list did not return an array");
+	const byDay = new Map();
+	for (const run of runs) {
+		if (String(run.databaseId) === String(currentRunId)) continue;
+		const day = utcDayOf(run.createdAt);
+		if (day && !byDay.has(day)) byDay.set(day, run);
+	}
+	return byDay;
+}
+
+function dayNoRunner(repo, runsByDay, jobsCache, checkNoRunner, legName, day) {
+	const run = runsByDay.get(day);
+	if (!run) return "not-capacity";
+	const runId = String(run.databaseId);
+	const attempt = Number(run.attempt) || 1;
+	const key = `${runId}:${attempt}`;
+	let jobs = jobsCache.get(key);
+	if (!jobs) {
+		jobs = readRunJobs(repo, runId, attempt);
+		jobsCache.set(key, jobs);
+	}
+	const job = jobs.find((candidate) => candidate.name === legName);
+	return job ? checkNoRunner(runId, job) : "not-capacity";
+}
+
+/** Consecutive no-runner days ending on `day`, capped by the run-list window. */
+function noRunnerStreak(
+	repo,
+	runsByDay,
+	jobsCache,
+	checkNoRunner,
+	legName,
+	day,
+) {
+	const days = [day];
+	for (let offset = 1; offset < SCHEDULED_RUN_LIST_LIMIT; offset++) {
+		const date = shiftDay(day, -offset);
+		const verdict = dayNoRunner(
+			repo,
+			runsByDay,
+			jobsCache,
+			checkNoRunner,
+			legName,
+			date,
+		);
+		if (verdict === "unknown") return { days, unknown: true };
+		if (verdict !== "capacity") break;
+		days.push(date);
+	}
+	return { days, unknown: false };
+}
+
+/**
  * `--run <id> --attempt <n> --workflow <name> --conclusion <c> [--started <iso>]`
  * (#6238, #6293): judge a finished SCHEDULED run of the named workflow (any
  * workflow `.github/workflows/install-smoke-notify.yml` lists) from its job
- * conclusions, the mode that file calls. Returns the exit code. Unlike the
- * step-outcome mode, failing to read or write is the verdict here (nothing
- * else reports a run this notifier could not judge), so it exits 1 and the
- * notify run itself goes red.
+ * conclusions, the mode that file calls. `--started` is the run's creation
+ * time (`workflow_run.created_at`), the same basis history uses for
+ * `createdAt`; `run_started_at` resets on a rerun and shifts the day. Returns
+ * the exit code. Unlike the step-outcome mode, failing to read or write is
+ * the verdict here (nothing else reports a run this notifier could not
+ * judge), so it exits 1 and the notify run itself goes red.
  */
 function mainRun(env) {
 	const runId = flagValue("--run");
@@ -257,18 +400,19 @@ function mainRun(env) {
 		);
 		return 1;
 	}
-	const started = Date.parse(flagValue("--started") ?? "");
-	const day = new Date(Number.isNaN(started) ? Date.now() : started)
+	const createdAt = Date.parse(flagValue("--started") ?? "");
+	const day = new Date(Number.isNaN(createdAt) ? Date.now() : createdAt)
 		.toISOString()
 		.slice(0, 10);
 	const runUrl = `${env.GITHUB_SERVER_URL ?? "https://github.com"}/${repo}/actions/runs/${runId}`;
 
+	const rawJobs = readRunJobs(repo, runId, attempt);
 	const decision = decideRunAction({
-		jobs: readRunJobs(repo, runId, attempt),
+		jobs: rawJobs,
 		runConclusion: flagValue("--conclusion"),
 		attempt,
 	});
-	const { red } = decision;
+	let { red } = decision;
 	let { action } = decision;
 	const names = red.map((job) => job.name).join("; ");
 	const title = scheduledRedTitle(workflow);
@@ -283,13 +427,24 @@ function mainRun(env) {
 		return 0;
 	}
 
+	const warnings = new Set();
+	const checkNoRunner = makeNoRunnerChecker(repo, warnings);
+	let capacityOnly = false;
+	if (red.length > 0 && red.every((job) => job.unacquired)) {
+		const rawByName = new Map(rawJobs.map((job) => [job.name, job]));
+		red = red.map((job) => {
+			const raw = rawByName.get(job.name);
+			return {
+				...job,
+				capacityCancel: raw ? checkNoRunner(runId, raw) === "capacity" : false,
+			};
+		});
+		capacityOnly = red.every((job) => job.capacityCancel);
+	}
+
 	if (action === "retry") {
 		try {
 			gh(["run", "rerun", runId, "--failed", "--repo", repo]);
-			console.log(
-				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); reran the failed jobs once, no notice yet.`,
-			);
-			return 0;
 		} catch (e) {
 			// A retry that never started must not swallow the notice: no second
 			// attempt will exist to report this run.
@@ -297,6 +452,61 @@ function mainRun(env) {
 				`::warning::[notify-install-smoke-drift] rerun of ${runId} failed (${e?.message ?? e}); filing the notice instead.`,
 			);
 			action = "file-or-refresh";
+			capacityOnly = false;
+		}
+		if (action === "retry") {
+			if (capacityOnly) {
+				appendSummary(
+					env,
+					`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); reran the failed jobs once.`,
+				);
+			}
+			console.log(
+				`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); reran the failed jobs once, no notice yet.`,
+			);
+			return 0;
+		}
+	}
+
+	if (action === "file-or-refresh" && capacityOnly) {
+		const runsByDay = readScheduledRunMap(repo, workflow, runId);
+		const jobsCache = new Map();
+		const streaks = [];
+		for (const job of red) {
+			const streak = noRunnerStreak(
+				repo,
+				runsByDay,
+				jobsCache,
+				checkNoRunner,
+				job.name,
+				day,
+			);
+			if (streak.unknown) {
+				capacityOnly = false;
+				break;
+			}
+			streaks.push({ name: job.name, days: [...streak.days].reverse() });
+		}
+		if (capacityOnly) {
+			const escalated = streaks.filter(
+				(job) => job.days.length === NO_RUNNER_DAYS,
+			);
+			if (escalated.length === 0) {
+				const streakDay = Math.max(...streaks.map((job) => job.days.length));
+				const reason =
+					streakDay < NO_RUNNER_DAYS
+						? `below ${NO_RUNNER_DAYS} consecutive days`
+						: `streak day ${streakDay}; notification is keyed to the run that first reached ${NO_RUNNER_DAYS}`;
+				appendSummary(
+					env,
+					`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); no notice (${reason}).`,
+				);
+				console.log(
+					`[notify-install-smoke-drift] run ${runId}: every red job is a macOS leg that never got a runner (${names}); no notice (${reason}).`,
+				);
+				return 0;
+			}
+			opts.escalated = escalated;
 		}
 	}
 
@@ -315,6 +525,12 @@ function mainRun(env) {
 			unchangedMarker: redSetMarker(red, day),
 			gh,
 		});
+		if (opts.escalated && opts.escalated.length > 0) {
+			appendSummary(
+				env,
+				`- ${workflow}: ${red.length} macOS capacity cancel${red.length === 1 ? "" : "s"} (no runner); notice filed (${opts.escalated.map((job) => `${job.name} on ${job.days.join(", ")}`).join("; ")}).`,
+			);
+		}
 		const issue = result.issueNumber ? ` #${result.issueNumber}` : "";
 		console.log(
 			`[notify-install-smoke-drift] red set (${names}): tracking issue ${result.action}${issue}.`,

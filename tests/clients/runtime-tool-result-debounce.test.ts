@@ -3,7 +3,16 @@ import { captureReadContentBinding } from "../../clients/read-guard.js";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CacheManager } from "../../clients/cache-manager.js";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../clients/degradation-ledger.js";
 import { RuntimeCoordinator } from "../../clients/runtime-coordinator.js";
+import {
+	beginScope,
+	bindSessionId,
+	retireScope,
+} from "../../clients/session-scope.js";
 import {
 	flushDebouncedToolResults,
 	handleToolResult,
@@ -485,6 +494,61 @@ describe("tool_result path-keyed maps: divergent-spelling collapse (#1086)", () 
 			await pending;
 			expect(vi.mocked(runPipeline)).toHaveBeenCalledTimes(1);
 		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("drops a debounced cascade after a secondary shutdown swaps its cell (#6296 r7 row 25)", async () => {
+		process.env.PI_LENS_TOOL_RESULT_DEBOUNCE_MS = "5000";
+		resetDegradationLedger();
+		const env = setupTestEnvironment("pi-lens-6296-r7-debounce-");
+		const secondary = beginScope({ role: "secondary" });
+		bindSessionId(secondary, "secondary-session-debounce");
+		try {
+			const filePath = path.join(env.tmpDir, "debounced.ts");
+			fs.writeFileSync(filePath, "export const x = 1;\n");
+			const runtime = new RuntimeCoordinator();
+			runtime.projectRoot = env.tmpDir;
+			runtime.beginTurn();
+			const { runPipeline } = await import("../../clients/pipeline.js");
+			vi.mocked(runPipeline).mockImplementation(async () => ({
+				output: "✓ no blockers",
+				hasBlockers: false,
+				isError: false,
+				fileModified: false,
+				checkedClean: false,
+				cascadePromise: Promise.resolve({
+					filePath,
+					result: undefined,
+					neighborCount: 1,
+					diagnosticCount: 1,
+				}),
+			}));
+			const pending = handleToolResult(
+				makeDeps(filePath, runtime, new CacheManager(false), {
+					advisoryScope: secondary.capture(),
+					event: {
+						toolName: "write",
+						input: { path: filePath, content: "export const x = 2;\n" },
+						content: [{ type: "text", text: "ok" }],
+					},
+				}),
+			);
+			runtime.forgetTurnSession("secondary-session-debounce");
+			await flushDebouncedToolResults();
+			await pending;
+			await runtime.settleCascadeRuns(
+				1_000,
+				{ generation: secondary.capture() },
+				secondary,
+			);
+			expect(runtime.consumeCascadeRuns(secondary)).toEqual([]);
+			const stale = getDegradationSummary()
+				.find((group) => group.kind === "cascade-cell-stale")
+				?.latestReasons.map((reason) => reason.subject);
+			expect(stale).toContain(`${secondary.scopeId}:cascade compute`);
+		} finally {
+			retireScope(secondary, "shutdown");
 			env.cleanup();
 		}
 	});

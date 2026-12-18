@@ -22,6 +22,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, describe, expect, it } from "vitest";
 import {
 	classifyNodeModules,
@@ -31,6 +32,8 @@ import {
 	worktreeBranchName,
 } from "../../scripts/lib/pr-worktree.mjs";
 import { run } from "../../scripts/pr-worktree.mjs";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
+import { withPlatform } from "../support/platform-stub.js";
 import { gitFixtureEnv } from "../support/git-fixture-env.js";
 
 const CLI = path.resolve(__dirname, "../../scripts/pr-worktree.mjs");
@@ -414,6 +417,29 @@ describe("pr-worktree planner (pure)", () => {
 	});
 });
 
+describe("pr-worktree CLI clean tree", () => {
+	it("loads from a tracked source copy without the generated clients output", async () => {
+		const tree = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-pr-worktree-clean-"),
+		);
+		createdRoots.push(tree);
+		const scripts = path.resolve(__dirname, "../..", "scripts");
+		fs.mkdirSync(path.join(tree, "scripts"), { recursive: true });
+		fs.copyFileSync(
+			path.join(scripts, "pr-worktree.mjs"),
+			path.join(tree, "scripts", "pr-worktree.mjs"),
+		);
+		fs.cpSync(path.join(scripts, "lib"), path.join(tree, "scripts", "lib"), {
+			recursive: true,
+		});
+		const loaded = await import(
+			/* @vite-ignore */
+			pathToFileURL(path.join(tree, "scripts", "pr-worktree.mjs")).href
+		);
+		expect(loaded.run).toBeTypeOf("function");
+	});
+});
+
 describe("pr-worktree CLI open", () => {
 	it("prints the absolute path, checks out the PR head, and links the shared install", () => {
 		const fixture = makeFixture();
@@ -423,7 +449,7 @@ describe("pr-worktree CLI open", () => {
 			{ PI_LENS_GH_JSON: PR_HEAD_JSON },
 		);
 		const worktree = path.join(fixture.worktreesRoot, "review-1");
-		expect(stdout.trim()).toBe(worktree);
+		expect(stdout.trim()).toBe(toDisplayPath(worktree));
 		expect(fs.existsSync(worktree)).toBe(true);
 		const link = path.join(worktree, "node_modules");
 		expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
@@ -441,11 +467,25 @@ describe("pr-worktree CLI open", () => {
 			{ PI_LENS_GH_JSON: PR_HEAD_JSON },
 		);
 		const worktree = path.join(fixture.worktreesRoot, "merge-1");
-		expect(stdout.trim()).toBe(worktree);
+		expect(stdout.trim()).toBe(toDisplayPath(worktree));
 		expect(fs.existsSync(worktree)).toBe(true);
 		expect(
 			fixture.git(["show-ref", "--verify", "refs/heads/pr-worktree/merge-1"]),
 		).toContain("refs/heads/pr-worktree/merge-1");
+	});
+
+	it("prints the opened path through the native display seam on win32", () => {
+		const fixture = makeFixture();
+		const worktree = path.join(fixture.worktreesRoot, "win32-1");
+		withPlatform("win32", () => {
+			const result = fixtureRun(
+				fixture,
+				["open", "9001", "--head", "--name", "win32-1"],
+				{ ghExec: () => PR_HEAD_JSON },
+			);
+			expect(result.status).toBe(0);
+			expect(result.stdout.at(-1)).toBe(toDisplayPath(worktree));
+		});
 	});
 });
 
@@ -811,8 +851,8 @@ describe("pr-worktree CLI close", () => {
 		expect(
 			fs.readFileSync(path.join(worktree, "node_modules", "keep.txt"), "utf8"),
 		).toBe("copy\n");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			path.resolve(worktree),
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(path.resolve(worktree)),
 		);
 	});
 
@@ -877,8 +917,8 @@ describe("pr-worktree CLI close rails", () => {
 		expectLinkIntact(path.join(elsewhere, "node_modules"), shared);
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("outside");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			elsewhere,
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(elsewhere),
 		);
 		expect(
 			fixture.git(["show-ref", "--verify", "refs/heads/pr-worktree/o1"]),
@@ -1143,8 +1183,8 @@ describe("pr-worktree CLI close detached HEAD", () => {
 		const stderr = result.stderr.join("\n");
 		expect(stderr).toContain("detached work");
 		expect(stderr).toContain("git switch -c <name>");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			worktree,
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(worktree),
 		);
 		expect(unreachable(fixture)).toEqual([]);
 	});

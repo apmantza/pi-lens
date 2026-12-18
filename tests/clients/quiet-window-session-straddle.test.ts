@@ -112,6 +112,16 @@ function staleWriteSubjects(): string[] {
 	);
 }
 
+function cascadeDropSubjects(): string[] {
+	return getDegradationSummary()
+		.filter(
+			(entry) =>
+				entry.kind === "cascade-owner-unresolved" ||
+				entry.kind === "cascade-cell-stale",
+		)
+		.flatMap((entry) => entry.latestReasons.map((r) => r.subject));
+}
+
 /** The replacement's `handleSessionStart`, as far as this state goes. */
 function replaceSession(runtime: RuntimeCoordinator): void {
 	resetCascadeTierSessionState();
@@ -212,11 +222,15 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 		runtime.resetForSession();
 		registerBuiltinQuietWindowTasks(() => runtime);
 		registerCascadeTierReconcileTask(() => lsp as never, {
-			onResolvedFound: ({ filePath, diagnostics }) =>
-				runtime.appendCascadeRun({
+			onResolvedFound: ({ filePath, diagnostics, owner, ownerCell }) => {
+				const next = {
 					...run(filePath),
 					diagnosticCount: diagnostics.length,
-				}),
+				};
+				if (owner && ownerCell)
+					runtime.appendCascadeRun(next, { scope: owner, cell: ownerCell });
+				else runtime.appendCascadeRun(next, owner);
+			},
 		});
 		return runtime;
 	}
@@ -245,7 +259,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 				`staleWrites=${JSON.stringify(staleWriteSubjects())}`,
 		);
 		expect(delivered).toEqual([]);
-		expect(staleWriteSubjects()).toEqual([`runtime-session:${FILE}`]);
+		expect(cascadeDropSubjects()).toEqual(["runtime-coordinator:retired"]);
 	});
 
 	it("drops the re-park of a session-1 compute still pending at the settle cap, so session 2's turn_end settle never picks it up", async () => {
@@ -271,7 +285,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 			`[StraddleState] delivered=${JSON.stringify(runs.map((r) => r.filePath))} staleWrites=${JSON.stringify(staleWriteSubjects())}`,
 		);
 		expect(runs).toEqual([]);
-		expect(staleWriteSubjects()).toEqual(["runtime-session:cascade-pending"]);
+		expect(cascadeDropSubjects()).toEqual(["runtime-coordinator:retired"]);
 	});
 
 	it("drops a session-1 tier-3 reconcile append that resolves after the replacement", async () => {
@@ -356,7 +370,10 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 		);
 		expect(delivered.map((r) => r.filePath)).toEqual([NEIGHBOR]);
 		expect(afterStale).toEqual({ runs: true, touches: [] });
-		expect(staleWriteSubjects()).toEqual([`runtime-session:${FILE}`]);
+		expect(cascadeDropSubjects().sort()).toEqual([
+			"runtime-coordinator",
+			"runtime-coordinator:retired",
+		]);
 	});
 
 	it("delivers every arm's write when no replacement lands during the window", async () => {
@@ -452,7 +469,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 				`[OverflowAdmission] delivered=${JSON.stringify(delivered.map((r) => r.filePath))} staleWrites=${JSON.stringify(staleWriteSubjects())}`,
 			);
 			expect(delivered.map((r) => r.filePath)).toEqual(["/proj/c.ts"]);
-			expect(staleWriteSubjects()).toEqual([`runtime-session:${FILE}`]);
+			expect(cascadeDropSubjects()).toEqual(["runtime-coordinator:retired"]);
 		});
 
 		it("drops a touch a session-1 compute records after the reset and delivers the touch session 2's own compute records", async () => {
@@ -523,7 +540,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 				const sessionOneCompute = computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
-					sessionGeneration: runtime.captureSessionGeneration(),
+					sessionOwner: runtime.captureCascadeCell(runtime.sessionScope),
 				});
 				await strayTouchEntered.promise;
 
@@ -531,7 +548,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 				await computeCascadeForFile(primary, env.tmpDir, {
 					turnSeq: 1,
 					writeSeq: 1,
-					sessionGeneration: runtime.captureSessionGeneration(),
+					sessionOwner: runtime.captureCascadeCell(runtime.sessionScope),
 				});
 				strayTouchGate.resolve();
 				await sessionOneCompute;
@@ -547,7 +564,7 @@ describe("quiet-window cascade writes across a session replacement (#3499)", () 
 					`[StrayTouch] recorded=${JSON.stringify(recorded)} delivered=${JSON.stringify(delivered.map((r) => path.basename(r.filePath)))} staleWrites=${JSON.stringify(staleWriteSubjects().map((s) => s.replace(env.tmpDir, "<tmp>")))}`,
 				);
 				expect(delivered.map((r) => r.filePath)).toEqual([own]);
-				expect(staleWriteSubjects()).toEqual([`runtime-session:${stray}`]);
+				expect(cascadeDropSubjects()).toEqual(["runtime-coordinator:retired"]);
 			} finally {
 				env.cleanup();
 			}

@@ -597,10 +597,10 @@ describe("Pipeline", () => {
 		);
 	});
 
-	it("hands the cascade the session generation captured at dispatch (#3512)", async () => {
-		// The cascade's tier-3 touch record drops a touch whose dispatch session
-		// was replaced. The handle comes from runtime-tool-result.ts; if this hop
-		// drops it, the guard is inert in production.
+	it("hands the cascade the owner capture and the session generation at dispatch (#3512)", async () => {
+		// The cascade's tier-3 touch record drops a touch whose dispatch cell was
+		// replaced or whose scope retired. The capture comes from runtime-tool-result.ts;
+		// if this hop drops it, the guard is inert in production.
 		const filePath = createTempFile(tmpDir, "cascade-generation.ts", "x");
 		vi.mocked(dispatchLintWithResult).mockResolvedValue({
 			diagnostics: [],
@@ -620,15 +620,19 @@ describe("Pipeline", () => {
 			guardedWrite: <T>(_subject: string, write: () => T) => write(),
 		};
 
+		const cascadeOwner = {
+			scope: { scopeId: 7, isLive: () => true },
+			cell: { cascadeRuns: [], pendingCascadeRuns: [] },
+		} as never;
 		await runPipeline(
-			createMockContext(filePath, { sessionGeneration }),
+			createMockContext(filePath, { sessionGeneration, cascadeOwner }),
 			createMockDeps(),
 		);
 
 		expect(computeCascadeForFile).toHaveBeenCalledWith(
 			filePath,
 			tmpDir,
-			expect.objectContaining({ sessionGeneration }),
+			expect.objectContaining({ sessionOwner: cascadeOwner }),
 		);
 		// #3568: and the dispatch, whose collect-later runner defers its result
 		// to a turn end through the same handle

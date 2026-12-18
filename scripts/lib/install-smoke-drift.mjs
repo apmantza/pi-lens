@@ -324,7 +324,7 @@ function causeOf(job) {
 
 /**
  * @param {ReturnType<typeof redJobs>} red
- * @param {{ workflow: string, runUrl?: string | null, attempt: number, day: string }} opts
+ * @param {{ workflow: string, runUrl?: string | null, attempt: number, day: string, escalated?: { name: string, days: string[] }[] }} opts
  * @returns {string}
  */
 export function buildInstallSmokeRedBody(red, opts) {
@@ -336,6 +336,15 @@ export function buildInstallSmokeRedBody(red, opts) {
 		"| --- | --- |",
 		...red.map((job) => `| ${job.name} | ${causeOf(job)} |`),
 		...(opts.runUrl ? ["", `Workflow run: ${opts.runUrl}`] : []),
+		...(opts.escalated && opts.escalated.length > 0
+			? [
+					"",
+					`**No runner for ${opts.escalated[0].days.length} consecutive days:**`,
+					...opts.escalated.map(
+						(job) => `- ${job.name}: ${job.days.join(", ")}`,
+					),
+				]
+			: []),
 		"",
 		"A first attempt whose red jobs are all macOS legs that never got a runner is rerun once before it counts; this notice is for an attempt that stayed red after that, or was red for another reason.",
 		"",

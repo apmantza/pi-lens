@@ -94,10 +94,6 @@
 			"shape": "backslash-expectation"
 		},
 		{
-			"file": "tests/clients/global-config-location.test.ts",
-			"shape": "backslash-expectation"
-		},
-		{
 			"file": "tests/clients/installer/archive-install.integration.test.ts",
 			"shape": "backslash-expectation",
 			"intermittent": true

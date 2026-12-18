@@ -24,6 +24,7 @@ vi.mock("../../../clients/quiet-window.js", () => ({
 
 vi.mock("../../../clients/cascade-logger.js", () => ({
 	logCascade,
+	logCascadeDelivery: vi.fn(),
 }));
 
 const FILE = "C:/repo/neighbor.ts";

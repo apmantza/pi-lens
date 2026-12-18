@@ -82,6 +82,7 @@ export function buildInstallSmokeRedBody(
 		runUrl?: string | null;
 		attempt: number;
 		day: string;
+		escalated?: { name: string; days: string[] }[];
 	},
 ): string;
 
