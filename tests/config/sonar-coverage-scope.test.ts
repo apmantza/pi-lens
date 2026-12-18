@@ -138,19 +138,30 @@ describe("SonarCloud coverage workflow (#6266)", () => {
 		);
 		const names = (shards.steps ?? []).map((step) => step.name);
 		const install = names.indexOf("Install dependencies");
-		const grammars = names.indexOf("Download core grammars");
+		const build = names.indexOf("Build with inline source maps");
+		const runTests = names.indexOf("Run tests with coverage");
 		const astgrep = names.indexOf("Install approved @ast-grep/cli binary");
-		const dist = names.indexOf("Build dist");
 		const verify = names.indexOf("Verify ast-grep CLI is on PATH");
 		expect(install).toBeGreaterThan(-1);
-		for (const [name, index] of [
-			["Download core grammars", grammars],
-			["Install approved @ast-grep/cli binary", astgrep],
-			["Build dist", dist],
-			["Verify ast-grep CLI is on PATH", verify],
-		] as const) {
+		expect(build, "Build with inline source maps").toBeGreaterThan(-1);
+		expect(runTests, "Run tests with coverage").toBeGreaterThan(-1);
+		for (const name of [
+			"Download core grammars",
+			"Install approved @ast-grep/cli binary",
+			"Build dist",
+		]) {
+			const index = names.indexOf(name);
 			expect(index, name).toBeGreaterThan(install);
+			expect(
+				index,
+				`${name} before Build with inline source maps`,
+			).toBeLessThan(build);
+			expect(index, `${name} before Run tests with coverage`).toBeLessThan(
+				runTests,
+			);
 		}
+		expect(astgrep).toBeGreaterThan(-1);
+		expect(verify).toBeGreaterThan(-1);
 		expect(astgrep).toBeLessThan(verify);
 		expect(stepNamed(shards, "Download core grammars").run).toBe(
 			"node scripts/download-grammars.js --core --dest grammars",
