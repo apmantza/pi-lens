@@ -154,6 +154,9 @@ import {
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
+import { CancellationTokenSource } from "../../clients/deps/vscode-jsonrpc.js";
+import * as lspConformance from "../../scripts/lib/lsp-conformance.mjs";
+import { openTrackedConnection } from "../fixtures/vscode-jsonrpc-probe.mjs";
 import { getLspIdleEvictMsForRoot } from "../../clients/lsp/client-registry.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
 import {
@@ -6717,5 +6720,56 @@ describe("spec-bounded inconclusive cells (#6247 remainder)", () => {
 		expect(
 			cells(wire("marksman-2026-02-08"), 3).REPUBLISH_ON_CHANGE.raw?.reason,
 		).toBeUndefined();
+	});
+});
+
+describe("the probe's tracked connection preserves request params (#6247)", () => {
+	const uri = "file:///workspace/doc.ts";
+	const params = { textDocument: { uri } };
+
+	it("sends a request without a token with its params as the object, not an array", async () => {
+		const { connection, written } = openTrackedConnection();
+		const tracked: string[] = [];
+		lspConformance.trackConnectionRequests(connection, (method, run) => {
+			tracked.push(method);
+			return run();
+		});
+		const pending = connection
+			.sendRequest("textDocument/documentSymbol", params)
+			.catch(() => {});
+		await Promise.resolve();
+		expect(written).toHaveLength(1);
+		expect(written[0]).toMatchObject({
+			method: "textDocument/documentSymbol",
+			params,
+		});
+		expect(Array.isArray(written[0].params)).toBe(false);
+		expect(tracked).toEqual(["textDocument/documentSymbol"]);
+		connection.dispose();
+		await pending;
+	});
+
+	it("passes a cancellation token through and keeps the params object", async () => {
+		const { connection, written } = openTrackedConnection();
+		const source = new CancellationTokenSource();
+		source.cancel();
+		lspConformance.trackConnectionRequests(connection, (_method, run) => run());
+		const pending = connection
+			.sendRequest("textDocument/documentSymbol", params, source.token)
+			.catch(() => {});
+		await Promise.resolve();
+		expect(written).toHaveLength(2);
+		expect(written[0]).toMatchObject({
+			method: "textDocument/documentSymbol",
+			params,
+		});
+		expect(Array.isArray(written[0].params)).toBe(false);
+		expect(written[1]).toMatchObject({
+			method: "$/cancelRequest",
+			params: { id: written[0].id },
+		});
+		source.dispose();
+		connection.dispose();
+		await pending;
 	});
 });

@@ -622,6 +622,10 @@ export function tallyCells(
 	servers: Record<string, MatrixServer>,
 ): Record<Cell, number>;
 export function renderSummary(matrix: Matrix): string;
+export function trackConnectionRequests(
+	connection: { sendRequest: (...args: any[]) => any },
+	trackSend: <T>(method: string, run: () => T) => T,
+): void;
 export function settleWithin(
 	promise: Promise<unknown>,
 	ms: number,
