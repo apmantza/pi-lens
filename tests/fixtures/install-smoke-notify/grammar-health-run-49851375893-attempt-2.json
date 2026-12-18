@@ -1,0 +1,394 @@
+{
+  "source": {
+    "issue": 6275,
+    "workflow": "Grammar health (nightly)",
+    "run": 49851375893,
+    "attempt": 2,
+    "recorded": "2026-12-18",
+    "commands": [
+      "gh api \"repos/apmantza/pi-lens/actions/runs/49851375893/attempts/2/jobs?per_page=100\"",
+      "gh api repos/apmantza/pi-lens/check-runs/153630666447/annotations"
+    ]
+  },
+  "jobs": [
+    {
+      "id": 153630666447,
+      "run_id": 49851375893,
+      "workflow_name": "Grammar health (nightly)",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49851375893",
+      "run_attempt": 2,
+      "node_id": "CR_kwDORt8rec8AAAAjxRnuzw",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/153630666447",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49851375893/job/153630666447",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "created_at": "2026-12-16T17:16:01Z",
+      "started_at": "2026-12-16T17:16:01Z",
+      "completed_at": "2026-12-16T17:37:22Z",
+      "name": "Grammar-load guard (macos-latest)",
+      "steps": [],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153630666447",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 0,
+      "runner_name": "",
+      "runner_group_id": 0,
+      "runner_group_name": ""
+    },
+    {
+      "id": 153630668830,
+      "run_id": 49851375893,
+      "workflow_name": "Grammar health (nightly)",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49851375893",
+      "run_attempt": 2,
+      "node_id": "CR_kwDORt8rec8AAAAjxRn4Hg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/153630668830",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49851375893/job/153630668830",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-16T17:16:01Z",
+      "started_at": "2026-12-16T17:00:28Z",
+      "completed_at": "2026-12-16T17:01:10Z",
+      "name": "Swift crash-watch (lift signal,",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:00:29Z",
+          "completed_at": "2026-12-16T17:00:31Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:00:31Z",
+          "completed_at": "2026-12-16T17:00:36Z"
+        },
+        {
+          "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:00:36Z",
+          "completed_at": "2026-12-16T17:00:41Z"
+        },
+        {
+          "name": "Install dependencies (downloads the prebuilt swift grammar)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T17:00:41Z",
+          "completed_at": "2026-12-16T17:00:52Z"
+        },
+        {
+          "name": "Build",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:00:52Z",
+          "completed_at": "2026-12-16T17:00:54Z"
+        },
+        {
+          "name": "Force-load swift and see whether it still crashes",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:00:54Z",
+          "completed_at": "2026-12-16T17:01:08Z"
+        },
+        {
+          "name": "Swift crash-watch evaluated floor",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:01:08Z",
+          "completed_at": "2026-12-16T17:01:08Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T17:01:08Z",
+          "completed_at": "2026-12-16T17:01:08Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T17:01:08Z",
+          "completed_at": "2026-12-16T17:01:08Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:01:08Z",
+          "completed_at": "2026-12-16T17:01:08Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153630668830",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423414,
+      "runner_name": "GitHub Actions 1000423414",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 153630669522,
+      "run_id": 49851375893,
+      "workflow_name": "Grammar health (nightly)",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49851375893",
+      "run_attempt": 2,
+      "node_id": "CR_kwDORt8rec8AAAAjxRn60g",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/153630669522",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49851375893/job/153630669522",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-16T17:16:01Z",
+      "started_at": "2026-12-16T16:52:27Z",
+      "completed_at": "2026-12-16T16:59:48Z",
+      "name": "Grammar-load guard (windows-latest)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:52:28Z",
+          "completed_at": "2026-12-16T16:52:29Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:52:29Z",
+          "completed_at": "2026-12-16T16:52:42Z"
+        },
+        {
+          "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:52:42Z",
+          "completed_at": "2026-12-16T16:53:02Z"
+        },
+        {
+          "name": "Install dependencies (downloads core grammars via prepare)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:53:02Z",
+          "completed_at": "2026-12-16T16:53:43Z"
+        },
+        {
+          "name": "Build",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:53:43Z",
+          "completed_at": "2026-12-16T16:53:47Z"
+        },
+        {
+          "name": "Load + exercise every grammar in an isolated child process",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:53:47Z",
+          "completed_at": "2026-12-16T16:59:32Z"
+        },
+        {
+          "name": "Parse committed real-file corpus through pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:59:32Z",
+          "completed_at": "2026-12-16T16:59:44Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:59:44Z",
+          "completed_at": "2026-12-16T16:59:44Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:59:44Z",
+          "completed_at": "2026-12-16T16:59:46Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:59:46Z",
+          "completed_at": "2026-12-16T16:59:47Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153630669522",
+      "labels": [
+        "windows-latest"
+      ],
+      "runner_id": 1000423378,
+      "runner_name": "GitHub Actions 1000423378",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 153630750228,
+      "run_id": 49851375893,
+      "workflow_name": "Grammar health (nightly)",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49851375893",
+      "run_attempt": 2,
+      "node_id": "CR_kwDORt8rec8AAAAjxRs2FA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/153630750228",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49851375893/job/153630750228",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-16T17:16:07Z",
+      "started_at": "2026-12-16T16:56:43Z",
+      "completed_at": "2026-12-16T17:03:15Z",
+      "name": "Grammar-load guard (ubuntu-latest)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:56:44Z",
+          "completed_at": "2026-12-16T16:56:45Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:56:45Z",
+          "completed_at": "2026-12-16T16:56:50Z"
+        },
+        {
+          "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:56:50Z",
+          "completed_at": "2026-12-16T16:56:52Z"
+        },
+        {
+          "name": "Install dependencies (downloads core grammars via prepare)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:56:52Z",
+          "completed_at": "2026-12-16T16:57:09Z"
+        },
+        {
+          "name": "Build",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:57:09Z",
+          "completed_at": "2026-12-16T16:57:13Z"
+        },
+        {
+          "name": "Load + exercise every grammar in an isolated child process",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:57:13Z",
+          "completed_at": "2026-12-16T17:03:00Z"
+        },
+        {
+          "name": "Parse committed real-file corpus through pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:03:00Z",
+          "completed_at": "2026-12-16T17:03:12Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T17:03:12Z",
+          "completed_at": "2026-12-16T17:03:13Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T17:03:13Z",
+          "completed_at": "2026-12-16T17:03:13Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:03:13Z",
+          "completed_at": "2026-12-16T17:03:13Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/153630750228",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423395,
+      "runner_name": "GitHub Actions 1000423395",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    }
+  ],
+  "annotations": {
+    "153630666447": [
+      {
+        "path": ".github",
+        "blob_href": "https://github.com/apmantza/pi-lens/blob/19663dcb1e7ffc1df220481089e1b76915a53ed7/.github",
+        "start_line": 1,
+        "start_column": null,
+        "end_line": 1,
+        "end_column": null,
+        "annotation_level": "failure",
+        "title": "",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+        "raw_details": ""
+      },
+      {
+        "path": ".github",
+        "blob_href": "https://github.com/apmantza/pi-lens/blob/19663dcb1e7ffc1df220481089e1b76915a53ed7/.github",
+        "start_line": 1,
+        "start_column": null,
+        "end_line": 1,
+        "end_column": null,
+        "annotation_level": "notice",
+        "title": "",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+        "raw_details": ""
+      }
+    ]
+  }
+}

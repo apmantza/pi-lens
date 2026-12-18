@@ -1,0 +1,3405 @@
+{
+  "source": {
+    "issue": 6278,
+    "workflow": "install-smoke",
+    "run": 49848116217,
+    "attempt": 3,
+    "recorded": "2026-12-18",
+    "commands": [
+      "gh api \"repos/apmantza/pi-lens/actions/runs/49848116217/attempts/3/jobs?per_page=100\"",
+      "gh api repos/apmantza/pi-lens/check-runs/154159463501/annotations"
+    ]
+  },
+  "jobs": [
+    {
+      "id": 154159462929,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J66EQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159462929",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159462929",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-17T08:43:16Z",
+      "completed_at": "2026-12-17T08:44:00Z",
+      "name": "pi-load · macos-latest · pnpm-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-17T08:43:16Z",
+          "completed_at": "2026-12-17T08:43:18Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-17T08:43:18Z",
+          "completed_at": "2026-12-17T08:43:26Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-17T08:43:26Z",
+          "completed_at": "2026-12-17T08:43:27Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-17T08:43:27Z",
+          "completed_at": "2026-12-17T08:43:31Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-17T08:43:31Z",
+          "completed_at": "2026-12-17T08:43:31Z"
+        },
+        {
+          "name": "Install pi (pnpm-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-17T08:43:31Z",
+          "completed_at": "2026-12-17T08:43:35Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=pnpm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-17T08:43:35Z",
+          "completed_at": "2026-12-17T08:43:37Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-17T08:43:37Z",
+          "completed_at": "2026-12-17T08:43:57Z"
+        },
+        {
+          "name": "Post Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-17T08:43:57Z",
+          "completed_at": "2026-12-17T08:43:57Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-17T08:43:57Z",
+          "completed_at": "2026-12-17T08:43:57Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-17T08:43:57Z",
+          "completed_at": "2026-12-17T08:43:57Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-17T08:43:57Z",
+          "completed_at": "2026-12-17T08:43:58Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159462929",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000426370,
+      "runner_name": "GitHub Actions 1000426370",
+      "runner_group_id": 0,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159463285,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J67dQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159463285",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159463285",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-16T16:45:09Z",
+      "completed_at": "2026-12-16T16:45:16Z",
+      "name": "Deep smoke scope (advisory)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:45:10Z",
+          "completed_at": "2026-12-16T16:45:11Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:45:11Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        },
+        {
+          "name": "Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:45:13Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        },
+        {
+          "name": "Classify the changed files",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:45:13Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        },
+        {
+          "name": "Post Run actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:45:13Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:45:13Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:45:13Z",
+          "completed_at": "2026-12-16T16:45:13Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159463285",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423335,
+      "runner_name": "GitHub Actions 1000423335",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159463501,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J68TQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159463501",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159463501",
+      "status": "completed",
+      "conclusion": "cancelled",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-17T08:30:28Z",
+      "completed_at": "2026-12-17T08:50:39Z",
+      "name": "macos-latest · yarn",
+      "steps": [],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159463501",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 0,
+      "runner_name": "",
+      "runner_group_id": 0,
+      "runner_group_name": ""
+    },
+    {
+      "id": 154159464008,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J6-SA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159464008",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159464008",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-16T16:57:33Z",
+      "completed_at": "2026-12-16T16:58:08Z",
+      "name": "pi-load · ubuntu-latest · pnpm-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:57:34Z",
+          "completed_at": "2026-12-16T16:57:35Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:57:35Z",
+          "completed_at": "2026-12-16T16:57:41Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:57:41Z",
+          "completed_at": "2026-12-16T16:57:42Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:57:42Z",
+          "completed_at": "2026-12-16T16:57:45Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T16:57:45Z",
+          "completed_at": "2026-12-16T16:57:45Z"
+        },
+        {
+          "name": "Install pi (pnpm-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:57:45Z",
+          "completed_at": "2026-12-16T16:57:48Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=pnpm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:57:48Z",
+          "completed_at": "2026-12-16T16:57:50Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:57:50Z",
+          "completed_at": "2026-12-16T16:58:06Z"
+        },
+        {
+          "name": "Post Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:58:06Z",
+          "completed_at": "2026-12-16T16:58:06Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:58:06Z",
+          "completed_at": "2026-12-16T16:58:06Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T16:58:06Z",
+          "completed_at": "2026-12-16T16:58:06Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T16:58:06Z",
+          "completed_at": "2026-12-16T16:58:06Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159464008",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423400,
+      "runner_name": "GitHub Actions 1000423400",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159464795,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J7BWw",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159464795",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159464795",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-16T17:06:20Z",
+      "completed_at": "2026-12-16T17:06:47Z",
+      "name": "ubuntu-latest · bun",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:06:21Z",
+          "completed_at": "2026-12-16T17:06:22Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:06:22Z",
+          "completed_at": "2026-12-16T17:06:27Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:06:27Z",
+          "completed_at": "2026-12-16T17:06:29Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:06:29Z",
+          "completed_at": "2026-12-16T17:06:29Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:06:29Z",
+          "completed_at": "2026-12-16T17:06:31Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T17:06:31Z",
+          "completed_at": "2026-12-16T17:06:31Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:06:31Z",
+          "completed_at": "2026-12-16T17:06:44Z"
+        },
+        {
+          "name": "Install via bun into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:06:44Z",
+          "completed_at": "2026-12-16T17:06:45Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T17:06:45Z",
+          "completed_at": "2026-12-16T17:06:45Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:06:45Z",
+          "completed_at": "2026-12-16T17:06:45Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T17:06:45Z",
+          "completed_at": "2026-12-16T17:06:45Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T17:06:45Z",
+          "completed_at": "2026-12-16T17:06:45Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159464795",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423451,
+      "runner_name": "GitHub Actions 1000423451",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159465342,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J7Dfg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159465342",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159465342",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:28Z",
+      "started_at": "2026-12-16T16:58:10Z",
+      "completed_at": "2026-12-16T16:58:35Z",
+      "name": "install-cells / git install · pnpm 12 (clear refusal)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:58:10Z",
+          "completed_at": "2026-12-16T16:58:11Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:58:11Z",
+          "completed_at": "2026-12-16T16:58:17Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:58:17Z",
+          "completed_at": "2026-12-16T16:58:17Z"
+        },
+        {
+          "name": "Setup pnpm 12",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:58:17Z",
+          "completed_at": "2026-12-16T16:58:21Z"
+        },
+        {
+          "name": "Install pi",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:58:21Z",
+          "completed_at": "2026-12-16T16:58:28Z"
+        },
+        {
+          "name": "Git install under pnpm 12 (the clear refusal must show)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:58:28Z",
+          "completed_at": "2026-12-16T16:58:33Z"
+        },
+        {
+          "name": "Post Setup pnpm 12",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:58:33Z",
+          "completed_at": "2026-12-16T16:58:33Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-16T16:58:33Z",
+          "completed_at": "2026-12-16T16:58:33Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-16T16:58:33Z",
+          "completed_at": "2026-12-16T16:58:33Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:58:33Z",
+          "completed_at": "2026-12-16T16:58:33Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159465342",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423405,
+      "runner_name": "GitHub Actions 1000423405",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159465876,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J7FlA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159465876",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159465876",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:29Z",
+      "started_at": "2026-12-16T16:39:14Z",
+      "completed_at": "2026-12-16T16:40:20Z",
+      "name": "mise repro (#285) · macos-latest · mise-node (advisory)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:39:14Z",
+          "completed_at": "2026-12-16T16:39:15Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:39:15Z",
+          "completed_at": "2026-12-16T16:39:25Z"
+        },
+        {
+          "name": "Download and verify the mise installer (pinned)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:39:25Z",
+          "completed_at": "2026-12-16T16:39:27Z"
+        },
+        {
+          "name": "Install mise (pinned + checksum-verified)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:39:27Z",
+          "completed_at": "2026-12-16T16:39:28Z"
+        },
+        {
+          "name": "Provide node via mise",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:39:28Z",
+          "completed_at": "2026-12-16T16:39:35Z"
+        },
+        {
+          "name": "Install pnpm (the npmCommand) under mise node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:39:35Z",
+          "completed_at": "2026-12-16T16:39:40Z"
+        },
+        {
+          "name": "Configure pnpm global bin dir",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:39:40Z",
+          "completed_at": "2026-12-16T16:39:41Z"
+        },
+        {
+          "name": "Install pi (mise-node)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:39:41Z",
+          "completed_at": "2026-12-16T16:39:48Z"
+        },
+        {
+          "name": "Configure pi (npmCommand=pnpm) + install pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:39:48Z",
+          "completed_at": "2026-12-16T16:39:52Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:39:52Z",
+          "completed_at": "2026-12-16T16:40:15Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 20,
+          "started_at": "2026-12-16T16:40:15Z",
+          "completed_at": "2026-12-16T16:40:16Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 21,
+          "started_at": "2026-12-16T16:40:16Z",
+          "completed_at": "2026-12-16T16:40:17Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159465876",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423282,
+      "runner_name": "GitHub Actions 1000423282",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159517877,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-QtQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159517877",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159517877",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:34Z",
+      "started_at": "2026-12-16T16:49:23Z",
+      "completed_at": "2026-12-16T16:50:18Z",
+      "name": "macos-latest · pnpm",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:49:23Z",
+          "completed_at": "2026-12-16T16:49:25Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:49:25Z",
+          "completed_at": "2026-12-16T16:49:33Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:49:33Z",
+          "completed_at": "2026-12-16T16:49:37Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:49:37Z",
+          "completed_at": "2026-12-16T16:49:41Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:49:41Z",
+          "completed_at": "2026-12-16T16:49:43Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T16:49:43Z",
+          "completed_at": "2026-12-16T16:49:43Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:49:43Z",
+          "completed_at": "2026-12-16T16:50:09Z"
+        },
+        {
+          "name": "Install via pnpm into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:50:09Z",
+          "completed_at": "2026-12-16T16:50:12Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:50:12Z",
+          "completed_at": "2026-12-16T16:50:13Z"
+        },
+        {
+          "name": "Post Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T16:50:13Z",
+          "completed_at": "2026-12-16T16:50:14Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T16:50:14Z",
+          "completed_at": "2026-12-16T16:50:14Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T16:50:14Z",
+          "completed_at": "2026-12-16T16:50:15Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T16:50:15Z",
+          "completed_at": "2026-12-16T16:50:15Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159517877",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423362,
+      "runner_name": "GitHub Actions 1000423362",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159521054,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-dHg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159521054",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159521054",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:34Z",
+      "started_at": "2026-12-16T17:51:01Z",
+      "completed_at": "2026-12-16T17:52:00Z",
+      "name": "pi-load · macos-latest · npm-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:51:01Z",
+          "completed_at": "2026-12-16T17:51:03Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:51:03Z",
+          "completed_at": "2026-12-16T17:51:11Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:51:11Z",
+          "completed_at": "2026-12-16T17:51:12Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:51:12Z",
+          "completed_at": "2026-12-16T17:51:12Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T17:51:12Z",
+          "completed_at": "2026-12-16T17:51:12Z"
+        },
+        {
+          "name": "Install pi (npm-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:51:12Z",
+          "completed_at": "2026-12-16T17:51:19Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:51:19Z",
+          "completed_at": "2026-12-16T17:51:24Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:51:24Z",
+          "completed_at": "2026-12-16T17:51:55Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:51:55Z",
+          "completed_at": "2026-12-16T17:51:55Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T17:51:55Z",
+          "completed_at": "2026-12-16T17:51:57Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:51:57Z",
+          "completed_at": "2026-12-16T17:51:58Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159521054",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423654,
+      "runner_name": "GitHub Actions 1000423654",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159524654,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-rLg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159524654",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159524654",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:34Z",
+      "started_at": "2026-12-16T17:49:11Z",
+      "completed_at": "2026-12-16T17:49:54Z",
+      "name": "macos-latest · npm",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:49:11Z",
+          "completed_at": "2026-12-16T17:49:13Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:49:13Z",
+          "completed_at": "2026-12-16T17:49:20Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:49:20Z",
+          "completed_at": "2026-12-16T17:49:25Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:49:25Z",
+          "completed_at": "2026-12-16T17:49:25Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:49:25Z",
+          "completed_at": "2026-12-16T17:49:27Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T17:49:27Z",
+          "completed_at": "2026-12-16T17:49:27Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:49:27Z",
+          "completed_at": "2026-12-16T17:49:45Z"
+        },
+        {
+          "name": "Install via npm into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:49:45Z",
+          "completed_at": "2026-12-16T17:49:49Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T17:49:49Z",
+          "completed_at": "2026-12-16T17:49:50Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:49:50Z",
+          "completed_at": "2026-12-16T17:49:50Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T17:49:50Z",
+          "completed_at": "2026-12-16T17:49:51Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T17:49:51Z",
+          "completed_at": "2026-12-16T17:49:52Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159524654",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423645,
+      "runner_name": "GitHub Actions 1000423645",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159525465,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-uWQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159525465",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159525465",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:34Z",
+      "started_at": "2026-12-16T17:06:29Z",
+      "completed_at": "2026-12-16T17:07:32Z",
+      "name": "macos-latest · bun",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:06:29Z",
+          "completed_at": "2026-12-16T17:06:31Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:06:31Z",
+          "completed_at": "2026-12-16T17:06:39Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:06:39Z",
+          "completed_at": "2026-12-16T17:06:48Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:06:49Z",
+          "completed_at": "2026-12-16T17:06:49Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:06:49Z",
+          "completed_at": "2026-12-16T17:06:51Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T17:06:51Z",
+          "completed_at": "2026-12-16T17:06:51Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:06:51Z",
+          "completed_at": "2026-12-16T17:07:24Z"
+        },
+        {
+          "name": "Install via bun into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:07:24Z",
+          "completed_at": "2026-12-16T17:07:26Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T17:07:26Z",
+          "completed_at": "2026-12-16T17:07:27Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:07:27Z",
+          "completed_at": "2026-12-16T17:07:27Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T17:07:27Z",
+          "completed_at": "2026-12-16T17:07:28Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T17:07:28Z",
+          "completed_at": "2026-12-16T17:07:29Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159525465",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423454,
+      "runner_name": "GitHub Actions 1000423454",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159528245,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-5NQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159528245",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159528245",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:35Z",
+      "started_at": "2026-12-16T16:51:49Z",
+      "completed_at": "2026-12-16T16:52:25Z",
+      "name": "ubuntu-latest · npm",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:51:50Z",
+          "completed_at": "2026-12-16T16:51:50Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:51:50Z",
+          "completed_at": "2026-12-16T16:51:56Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:51:56Z",
+          "completed_at": "2026-12-16T16:51:58Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T16:51:58Z",
+          "completed_at": "2026-12-16T16:51:58Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:51:58Z",
+          "completed_at": "2026-12-16T16:52:01Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T16:52:01Z",
+          "completed_at": "2026-12-16T16:52:01Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:52:01Z",
+          "completed_at": "2026-12-16T16:52:19Z"
+        },
+        {
+          "name": "Install via npm into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:52:19Z",
+          "completed_at": "2026-12-16T16:52:23Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:52:23Z",
+          "completed_at": "2026-12-16T16:52:24Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T16:52:24Z",
+          "completed_at": "2026-12-16T16:52:24Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T16:52:24Z",
+          "completed_at": "2026-12-16T16:52:24Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T16:52:24Z",
+          "completed_at": "2026-12-16T16:52:24Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159528245",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423377,
+      "runner_name": "GitHub Actions 1000423377",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159528355,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J-5ow",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159528355",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159528355",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:35Z",
+      "started_at": "2026-12-16T18:01:01Z",
+      "completed_at": "2026-12-16T18:01:48Z",
+      "name": "pi-load · macos-latest · curl",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T18:01:02Z",
+          "completed_at": "2026-12-16T18:01:04Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T18:01:04Z",
+          "completed_at": "2026-12-16T18:01:12Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T18:01:12Z",
+          "completed_at": "2026-12-16T18:01:13Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T18:01:13Z",
+          "completed_at": "2026-12-16T18:01:13Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T18:01:13Z",
+          "completed_at": "2026-12-16T18:01:13Z"
+        },
+        {
+          "name": "Install pi (curl)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T18:01:13Z",
+          "completed_at": "2026-12-16T18:01:21Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T18:01:21Z",
+          "completed_at": "2026-12-16T18:01:25Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T18:01:25Z",
+          "completed_at": "2026-12-16T18:01:44Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T18:01:44Z",
+          "completed_at": "2026-12-16T18:01:45Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T18:01:45Z",
+          "completed_at": "2026-12-16T18:01:46Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T18:01:46Z",
+          "completed_at": "2026-12-16T18:01:46Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159528355",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423719,
+      "runner_name": "GitHub Actions 1000423719",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159529584,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J--cA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159529584",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159529584",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:35Z",
+      "started_at": "2026-12-16T17:45:40Z",
+      "completed_at": "2026-12-16T17:46:42Z",
+      "name": "mise repro (#285) · macos-latest · mise-npm-backend (advisory)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:45:41Z",
+          "completed_at": "2026-12-16T17:45:42Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:45:42Z",
+          "completed_at": "2026-12-16T17:45:49Z"
+        },
+        {
+          "name": "Download and verify the mise installer (pinned)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:45:49Z",
+          "completed_at": "2026-12-16T17:45:50Z"
+        },
+        {
+          "name": "Install mise (pinned + checksum-verified)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T17:45:50Z",
+          "completed_at": "2026-12-16T17:45:50Z"
+        },
+        {
+          "name": "Provide node via mise",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:45:50Z",
+          "completed_at": "2026-12-16T17:45:56Z"
+        },
+        {
+          "name": "Install pnpm (the npmCommand) under mise node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:45:56Z",
+          "completed_at": "2026-12-16T17:45:59Z"
+        },
+        {
+          "name": "Configure pnpm global bin dir",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:45:59Z",
+          "completed_at": "2026-12-16T17:46:00Z"
+        },
+        {
+          "name": "Install pi (mise-npm-backend)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:46:00Z",
+          "completed_at": "2026-12-16T17:46:09Z"
+        },
+        {
+          "name": "Configure pi (npmCommand=pnpm) + install pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T17:46:09Z",
+          "completed_at": "2026-12-16T17:46:13Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T17:46:13Z",
+          "completed_at": "2026-12-16T17:46:38Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 20,
+          "started_at": "2026-12-16T17:46:38Z",
+          "completed_at": "2026-12-16T17:46:39Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 21,
+          "started_at": "2026-12-16T17:46:39Z",
+          "completed_at": "2026-12-16T17:46:41Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159529584",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423637,
+      "runner_name": "GitHub Actions 1000423637",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159531469,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J_FzQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159531469",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159531469",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:35Z",
+      "started_at": "2026-12-16T16:49:52Z",
+      "completed_at": "2026-12-16T16:50:50Z",
+      "name": "install-cells / git install · pnpm (strict)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:49:52Z",
+          "completed_at": "2026-12-16T16:49:53Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:49:53Z",
+          "completed_at": "2026-12-16T16:49:58Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:49:58Z",
+          "completed_at": "2026-12-16T16:49:59Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:49:59Z",
+          "completed_at": "2026-12-16T16:50:04Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T16:50:04Z",
+          "completed_at": "2026-12-16T16:50:04Z"
+        },
+        {
+          "name": "Install pi and the pinned npm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:50:04Z",
+          "completed_at": "2026-12-16T16:50:13Z"
+        },
+        {
+          "name": "Git install under pnpm (every outcome must pass)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:50:13Z",
+          "completed_at": "2026-12-16T16:50:47Z"
+        },
+        {
+          "name": "Post Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-16T16:50:47Z",
+          "completed_at": "2026-12-16T16:50:48Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:50:48Z",
+          "completed_at": "2026-12-16T16:50:48Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:50:48Z",
+          "completed_at": "2026-12-16T16:50:48Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:50:48Z",
+          "completed_at": "2026-12-16T16:50:48Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159531469",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423368,
+      "runner_name": "GitHub Actions 1000423368",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159531889,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J_HcQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159531889",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159531889",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:35Z",
+      "started_at": "2026-12-16T16:50:46Z",
+      "completed_at": "2026-12-16T16:51:33Z",
+      "name": "ubuntu-latest · pnpm",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:50:46Z",
+          "completed_at": "2026-12-16T16:50:48Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:50:48Z",
+          "completed_at": "2026-12-16T16:50:55Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:50:55Z",
+          "completed_at": "2026-12-16T16:50:58Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:50:58Z",
+          "completed_at": "2026-12-16T16:51:02Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:51:02Z",
+          "completed_at": "2026-12-16T16:51:04Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 6,
+          "started_at": "2026-12-16T16:51:04Z",
+          "completed_at": "2026-12-16T16:51:04Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:51:04Z",
+          "completed_at": "2026-12-16T16:51:27Z"
+        },
+        {
+          "name": "Install via pnpm into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:51:27Z",
+          "completed_at": "2026-12-16T16:51:29Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:51:29Z",
+          "completed_at": "2026-12-16T16:51:30Z"
+        },
+        {
+          "name": "Post Setup pnpm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T16:51:30Z",
+          "completed_at": "2026-12-16T16:51:30Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T16:51:30Z",
+          "completed_at": "2026-12-16T16:51:30Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T16:51:30Z",
+          "completed_at": "2026-12-16T16:51:30Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T16:51:30Z",
+          "completed_at": "2026-12-16T16:51:30Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159531889",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423370,
+      "runner_name": "GitHub Actions 1000423370",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159537773,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J_ebQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159537773",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159537773",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:36Z",
+      "started_at": "2026-12-16T16:45:30Z",
+      "completed_at": "2026-12-16T16:46:20Z",
+      "name": "install-cells / git install · bun (strict)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:45:31Z",
+          "completed_at": "2026-12-16T16:45:32Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:45:32Z",
+          "completed_at": "2026-12-16T16:45:38Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:45:38Z",
+          "completed_at": "2026-12-16T16:45:38Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T16:45:38Z",
+          "completed_at": "2026-12-16T16:45:38Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:45:38Z",
+          "completed_at": "2026-12-16T16:45:43Z"
+        },
+        {
+          "name": "Install pi and the pinned npm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:45:43Z",
+          "completed_at": "2026-12-16T16:45:52Z"
+        },
+        {
+          "name": "Git install under bun (every outcome must pass)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:45:52Z",
+          "completed_at": "2026-12-16T16:46:16Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:46:16Z",
+          "completed_at": "2026-12-16T16:46:16Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:46:16Z",
+          "completed_at": "2026-12-16T16:46:16Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:46:16Z",
+          "completed_at": "2026-12-16T16:46:16Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159537773",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423340,
+      "runner_name": "GitHub Actions 1000423340",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159540436,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5J_o1A",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159540436",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159540436",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:36Z",
+      "started_at": "2026-12-16T16:59:50Z",
+      "completed_at": "2026-12-16T17:00:26Z",
+      "name": "install-cells / npm strict lifecycle policy · packed tarball",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:59:51Z",
+          "completed_at": "2026-12-16T16:59:52Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:59:52Z",
+          "completed_at": "2026-12-16T16:59:57Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:59:57Z",
+          "completed_at": "2026-12-16T16:59:57Z"
+        },
+        {
+          "name": "Build + pack the current repo (pinned npm, strict policy)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:59:57Z",
+          "completed_at": "2026-12-16T17:00:17Z"
+        },
+        {
+          "name": "Strict install into pi's unmodified root fails closed",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:00:17Z",
+          "completed_at": "2026-12-16T17:00:19Z"
+        },
+        {
+          "name": "Install the tarball under strict policy (root carries the declared approvals)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:00:19Z",
+          "completed_at": "2026-12-16T17:00:22Z"
+        },
+        {
+          "name": "Selftest the installed tarball (no soft allowances)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:00:22Z",
+          "completed_at": "2026-12-16T17:00:22Z"
+        },
+        {
+          "name": "Positively verify the ast-grep executable",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:00:22Z",
+          "completed_at": "2026-12-16T17:00:22Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:00:22Z",
+          "completed_at": "2026-12-16T17:00:22Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T17:00:22Z",
+          "completed_at": "2026-12-16T17:00:23Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:00:23Z",
+          "completed_at": "2026-12-16T17:00:23Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159540436",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423412,
+      "runner_name": "GitHub Actions 1000423412",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159548089,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAGuQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159548089",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159548089",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:37Z",
+      "started_at": "2026-12-16T16:53:52Z",
+      "completed_at": "2026-12-16T16:54:37Z",
+      "name": "install-cells / git install · npm (strict)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:53:53Z",
+          "completed_at": "2026-12-16T16:53:54Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:53:54Z",
+          "completed_at": "2026-12-16T16:53:59Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:53:59Z",
+          "completed_at": "2026-12-16T16:54:01Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T16:54:01Z",
+          "completed_at": "2026-12-16T16:54:01Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T16:54:01Z",
+          "completed_at": "2026-12-16T16:54:01Z"
+        },
+        {
+          "name": "Install pi and the pinned npm",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:54:01Z",
+          "completed_at": "2026-12-16T16:54:11Z"
+        },
+        {
+          "name": "Git install under npm (every outcome must pass)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:54:11Z",
+          "completed_at": "2026-12-16T16:54:33Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:54:33Z",
+          "completed_at": "2026-12-16T16:54:33Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:54:33Z",
+          "completed_at": "2026-12-16T16:54:33Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:54:33Z",
+          "completed_at": "2026-12-16T16:54:33Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159548089",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423382,
+      "runner_name": "GitHub Actions 1000423382",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159548917,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAJ9Q",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159548917",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159548917",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:37Z",
+      "started_at": "2026-12-16T17:09:52Z",
+      "completed_at": "2026-12-16T17:10:35Z",
+      "name": "ubuntu-latest · yarn",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:09:52Z",
+          "completed_at": "2026-12-16T17:09:55Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:09:55Z",
+          "completed_at": "2026-12-16T17:10:03Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:10:03Z",
+          "completed_at": "2026-12-16T17:10:10Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:10:10Z",
+          "completed_at": "2026-12-16T17:10:10Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:10:10Z",
+          "completed_at": "2026-12-16T17:10:12Z"
+        },
+        {
+          "name": "Setup yarn (classic — hoists to node_modules like npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:10:12Z",
+          "completed_at": "2026-12-16T17:10:12Z"
+        },
+        {
+          "name": "Build + pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:10:12Z",
+          "completed_at": "2026-12-16T17:10:27Z"
+        },
+        {
+          "name": "Install via yarn into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:10:27Z",
+          "completed_at": "2026-12-16T17:10:31Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T17:10:31Z",
+          "completed_at": "2026-12-16T17:10:32Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:10:32Z",
+          "completed_at": "2026-12-16T17:10:32Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 18,
+          "started_at": "2026-12-16T17:10:32Z",
+          "completed_at": "2026-12-16T17:10:32Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 19,
+          "started_at": "2026-12-16T17:10:32Z",
+          "completed_at": "2026-12-16T17:10:32Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159548917",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423470,
+      "runner_name": "GitHub Actions 1000423470",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159554257,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAe0Q",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159554257",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159554257",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:37Z",
+      "started_at": "2026-12-16T16:43:42Z",
+      "completed_at": "2026-12-16T16:44:15Z",
+      "name": "mise repro (#285) · ubuntu-latest · mise-node (advisory)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:43:43Z",
+          "completed_at": "2026-12-16T16:43:43Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:43:43Z",
+          "completed_at": "2026-12-16T16:43:48Z"
+        },
+        {
+          "name": "Download and verify the mise installer (pinned)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:43:48Z",
+          "completed_at": "2026-12-16T16:43:49Z"
+        },
+        {
+          "name": "Install mise (pinned + checksum-verified)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:43:49Z",
+          "completed_at": "2026-12-16T16:43:50Z"
+        },
+        {
+          "name": "Provide node via mise",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:43:50Z",
+          "completed_at": "2026-12-16T16:43:52Z"
+        },
+        {
+          "name": "Install pnpm (the npmCommand) under mise node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:43:52Z",
+          "completed_at": "2026-12-16T16:43:53Z"
+        },
+        {
+          "name": "Configure pnpm global bin dir",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:43:53Z",
+          "completed_at": "2026-12-16T16:43:54Z"
+        },
+        {
+          "name": "Install pi (mise-node)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:43:54Z",
+          "completed_at": "2026-12-16T16:43:57Z"
+        },
+        {
+          "name": "Configure pi (npmCommand=pnpm) + install pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:43:57Z",
+          "completed_at": "2026-12-16T16:43:59Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:43:59Z",
+          "completed_at": "2026-12-16T16:44:13Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 20,
+          "started_at": "2026-12-16T16:44:13Z",
+          "completed_at": "2026-12-16T16:44:13Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 21,
+          "started_at": "2026-12-16T16:44:13Z",
+          "completed_at": "2026-12-16T16:44:13Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159554257",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423318,
+      "runner_name": "GitHub Actions 1000423318",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159554854,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAhJg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159554854",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159554854",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:37Z",
+      "started_at": "2026-12-16T16:43:34Z",
+      "completed_at": "2026-12-16T16:44:06Z",
+      "name": "mise repro (#285) · ubuntu-latest · mise-npm-backend (advisory)",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:43:35Z",
+          "completed_at": "2026-12-16T16:43:35Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:43:35Z",
+          "completed_at": "2026-12-16T16:43:40Z"
+        },
+        {
+          "name": "Download and verify the mise installer (pinned)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:43:40Z",
+          "completed_at": "2026-12-16T16:43:41Z"
+        },
+        {
+          "name": "Install mise (pinned + checksum-verified)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:43:41Z",
+          "completed_at": "2026-12-16T16:43:41Z"
+        },
+        {
+          "name": "Provide node via mise",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:43:41Z",
+          "completed_at": "2026-12-16T16:43:43Z"
+        },
+        {
+          "name": "Install pnpm (the npmCommand) under mise node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:43:43Z",
+          "completed_at": "2026-12-16T16:43:45Z"
+        },
+        {
+          "name": "Configure pnpm global bin dir",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:43:45Z",
+          "completed_at": "2026-12-16T16:43:45Z"
+        },
+        {
+          "name": "Install pi (mise-npm-backend)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:43:45Z",
+          "completed_at": "2026-12-16T16:43:49Z"
+        },
+        {
+          "name": "Configure pi (npmCommand=pnpm) + install pi-lens",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:43:49Z",
+          "completed_at": "2026-12-16T16:43:51Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:43:51Z",
+          "completed_at": "2026-12-16T16:44:05Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 20,
+          "started_at": "2026-12-16T16:44:05Z",
+          "completed_at": "2026-12-16T16:44:05Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 21,
+          "started_at": "2026-12-16T16:44:05Z",
+          "completed_at": "2026-12-16T16:44:05Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159554854",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423317,
+      "runner_name": "GitHub Actions 1000423317",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159555263,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAivw",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159555263",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159555263",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:37Z",
+      "started_at": "2026-12-16T16:44:02Z",
+      "completed_at": "2026-12-16T16:45:08Z",
+      "name": "host range · floor",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:44:02Z",
+          "completed_at": "2026-12-16T16:44:03Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:44:03Z",
+          "completed_at": "2026-12-16T16:44:09Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:44:09Z",
+          "completed_at": "2026-12-16T16:44:13Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:44:13Z",
+          "completed_at": "2026-12-16T16:44:17Z"
+        },
+        {
+          "name": "Bootstrap deps (for the resolver script)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T16:44:17Z",
+          "completed_at": "2026-12-16T16:44:17Z"
+        },
+        {
+          "name": "Resolve target host (floor)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:44:17Z",
+          "completed_at": "2026-12-16T16:44:17Z"
+        },
+        {
+          "name": "Install deps (ci, scripts off)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:44:17Z",
+          "completed_at": "2026-12-16T16:44:24Z"
+        },
+        {
+          "name": "Pin devDependency to the resolved host (no-save, scripts off)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:44:24Z",
+          "completed_at": "2026-12-16T16:44:29Z"
+        },
+        {
+          "name": "Download grammars (files[] contract, not build:dist's concern)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:44:29Z",
+          "completed_at": "2026-12-16T16:44:29Z"
+        },
+        {
+          "name": "Build dist (host=floor)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:44:29Z",
+          "completed_at": "2026-12-16T16:44:32Z"
+        },
+        {
+          "name": "Pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-16T16:44:32Z",
+          "completed_at": "2026-12-16T16:44:40Z"
+        },
+        {
+          "name": "Install tarball into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-16T16:44:40Z",
+          "completed_at": "2026-12-16T16:44:44Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:44:44Z",
+          "completed_at": "2026-12-16T16:44:44Z"
+        },
+        {
+          "name": "RPC session smoke (packed tarball, fake provider) + failing-worker variant",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:44:44Z",
+          "completed_at": "2026-12-16T16:45:06Z"
+        },
+        {
+          "name": "Classify newest-in-range failure (PR regression vs upstream drift)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 15,
+          "started_at": "2026-12-16T16:45:06Z",
+          "completed_at": "2026-12-16T16:45:06Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-16T16:45:06Z",
+          "completed_at": "2026-12-16T16:45:07Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-16T16:45:07Z",
+          "completed_at": "2026-12-16T16:45:07Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-16T16:45:07Z",
+          "completed_at": "2026-12-16T16:45:07Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159555263",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423321,
+      "runner_name": "GitHub Actions 1000423321",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159559205,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAyJQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159559205",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159559205",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-16T16:37:55Z",
+      "completed_at": "2026-12-16T16:39:06Z",
+      "name": "host range · newest-in-range",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:37:56Z",
+          "completed_at": "2026-12-16T16:37:57Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:37:57Z",
+          "completed_at": "2026-12-16T16:38:03Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:38:03Z",
+          "completed_at": "2026-12-16T16:38:08Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 4,
+          "started_at": "2026-12-16T16:38:08Z",
+          "completed_at": "2026-12-16T16:38:11Z"
+        },
+        {
+          "name": "Bootstrap deps (for the resolver script)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T16:38:11Z",
+          "completed_at": "2026-12-16T16:38:18Z"
+        },
+        {
+          "name": "Resolve target host (newest-in-range)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:38:18Z",
+          "completed_at": "2026-12-16T16:38:18Z"
+        },
+        {
+          "name": "Install deps (ci, scripts off)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:38:18Z",
+          "completed_at": "2026-12-16T16:38:25Z"
+        },
+        {
+          "name": "Pin devDependency to the resolved host (no-save, scripts off)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:38:25Z",
+          "completed_at": "2026-12-16T16:38:26Z"
+        },
+        {
+          "name": "Download grammars (files[] contract, not build:dist's concern)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 9,
+          "started_at": "2026-12-16T16:38:26Z",
+          "completed_at": "2026-12-16T16:38:26Z"
+        },
+        {
+          "name": "Build dist (host=newest-in-range)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 10,
+          "started_at": "2026-12-16T16:38:26Z",
+          "completed_at": "2026-12-16T16:38:29Z"
+        },
+        {
+          "name": "Pack the current repo",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 11,
+          "started_at": "2026-12-16T16:38:29Z",
+          "completed_at": "2026-12-16T16:38:36Z"
+        },
+        {
+          "name": "Install tarball into a clean project",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 12,
+          "started_at": "2026-12-16T16:38:36Z",
+          "completed_at": "2026-12-16T16:38:39Z"
+        },
+        {
+          "name": "Selftest under bun (strictest resolver)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 13,
+          "started_at": "2026-12-16T16:38:39Z",
+          "completed_at": "2026-12-16T16:38:40Z"
+        },
+        {
+          "name": "RPC session smoke (packed tarball, fake provider) + failing-worker variant",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 14,
+          "started_at": "2026-12-16T16:38:40Z",
+          "completed_at": "2026-12-16T16:39:02Z"
+        },
+        {
+          "name": "Classify newest-in-range failure (PR regression vs upstream drift)",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 15,
+          "started_at": "2026-12-16T16:39:02Z",
+          "completed_at": "2026-12-16T16:39:02Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 29,
+          "started_at": "2026-12-16T16:39:02Z",
+          "completed_at": "2026-12-16T16:39:02Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 30,
+          "started_at": "2026-12-16T16:39:02Z",
+          "completed_at": "2026-12-16T16:39:02Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 31,
+          "started_at": "2026-12-16T16:39:02Z",
+          "completed_at": "2026-12-16T16:39:02Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159559205",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423274,
+      "runner_name": "GitHub Actions 1000423274",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159559481,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KAzOQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159559481",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159559481",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-16T17:57:47Z",
+      "completed_at": "2026-12-16T17:58:39Z",
+      "name": "pi-load · macos-latest · bun-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:57:48Z",
+          "completed_at": "2026-12-16T17:57:51Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:57:51Z",
+          "completed_at": "2026-12-16T17:58:00Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:58:00Z",
+          "completed_at": "2026-12-16T17:58:01Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:58:01Z",
+          "completed_at": "2026-12-16T17:58:01Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:58:01Z",
+          "completed_at": "2026-12-16T17:58:04Z"
+        },
+        {
+          "name": "Install pi (bun-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:58:04Z",
+          "completed_at": "2026-12-16T17:58:07Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:58:07Z",
+          "completed_at": "2026-12-16T17:58:12Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:58:12Z",
+          "completed_at": "2026-12-16T17:58:35Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:58:35Z",
+          "completed_at": "2026-12-16T17:58:36Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T17:58:36Z",
+          "completed_at": "2026-12-16T17:58:36Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:58:36Z",
+          "completed_at": "2026-12-16T17:58:37Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159559481",
+      "labels": [
+        "macos-latest"
+      ],
+      "runner_id": 1000423696,
+      "runner_name": "GitHub Actions 1000423696",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159559856,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KA0sA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159559856",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159559856",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-16T17:05:37Z",
+      "completed_at": "2026-12-16T17:06:08Z",
+      "name": "pi-load · ubuntu-latest · bun-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:05:38Z",
+          "completed_at": "2026-12-16T17:05:39Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:05:39Z",
+          "completed_at": "2026-12-16T17:05:45Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:05:45Z",
+          "completed_at": "2026-12-16T17:05:46Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:05:46Z",
+          "completed_at": "2026-12-16T17:05:46Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 5,
+          "started_at": "2026-12-16T17:05:46Z",
+          "completed_at": "2026-12-16T17:05:49Z"
+        },
+        {
+          "name": "Install pi (bun-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:05:49Z",
+          "completed_at": "2026-12-16T17:05:50Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:05:50Z",
+          "completed_at": "2026-12-16T17:05:52Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:05:52Z",
+          "completed_at": "2026-12-16T17:06:07Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:06:07Z",
+          "completed_at": "2026-12-16T17:06:07Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T17:06:07Z",
+          "completed_at": "2026-12-16T17:06:07Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:06:07Z",
+          "completed_at": "2026-12-16T17:06:07Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159559856",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423446,
+      "runner_name": "GitHub Actions 1000423446",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159561138,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KA5sg",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159561138",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159561138",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-16T16:57:27Z",
+      "completed_at": "2026-12-16T16:58:02Z",
+      "name": "pi-load · ubuntu-latest · curl",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T16:57:28Z",
+          "completed_at": "2026-12-16T16:57:29Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T16:57:29Z",
+          "completed_at": "2026-12-16T16:57:34Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T16:57:34Z",
+          "completed_at": "2026-12-16T16:57:35Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T16:57:35Z",
+          "completed_at": "2026-12-16T16:57:35Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T16:57:35Z",
+          "completed_at": "2026-12-16T16:57:35Z"
+        },
+        {
+          "name": "Install pi (curl)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T16:57:35Z",
+          "completed_at": "2026-12-16T16:57:40Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T16:57:40Z",
+          "completed_at": "2026-12-16T16:57:44Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T16:57:44Z",
+          "completed_at": "2026-12-16T16:57:59Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T16:57:59Z",
+          "completed_at": "2026-12-16T16:58:00Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T16:58:00Z",
+          "completed_at": "2026-12-16T16:58:00Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T16:58:00Z",
+          "completed_at": "2026-12-16T16:58:00Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159561138",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423398,
+      "runner_name": "GitHub Actions 1000423398",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    },
+    {
+      "id": 154159564620,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KBHTA",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159564620",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159564620",
+      "status": "completed",
+      "conclusion": "skipped",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-17T08:30:38Z",
+      "completed_at": "2026-12-16T16:45:16Z",
+      "name": "LSP handshake (advisory)",
+      "steps": [],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159564620",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": null,
+      "runner_name": null,
+      "runner_group_id": null,
+      "runner_group_name": null
+    },
+    {
+      "id": 154159566993,
+      "run_id": 49848116217,
+      "workflow_name": "install-smoke",
+      "head_branch": "master",
+      "run_url": "https://api.github.com/repos/apmantza/pi-lens/actions/runs/49848116217",
+      "run_attempt": 3,
+      "node_id": "CR_kwDORt8rec8AAAAj5KBQkQ",
+      "head_sha": "19663dcb1e7ffc1df220481089e1b76915a53ed7",
+      "url": "https://api.github.com/repos/apmantza/pi-lens/actions/jobs/154159566993",
+      "html_url": "https://github.com/apmantza/pi-lens/actions/runs/49848116217/job/154159566993",
+      "status": "completed",
+      "conclusion": "success",
+      "created_at": "2026-12-17T08:30:38Z",
+      "started_at": "2026-12-16T17:02:39Z",
+      "completed_at": "2026-12-16T17:03:13Z",
+      "name": "pi-load · ubuntu-latest · npm-global",
+      "steps": [
+        {
+          "name": "Set up job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 1,
+          "started_at": "2026-12-16T17:02:39Z",
+          "completed_at": "2026-12-16T17:02:41Z"
+        },
+        {
+          "name": "Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 2,
+          "started_at": "2026-12-16T17:02:41Z",
+          "completed_at": "2026-12-16T17:02:47Z"
+        },
+        {
+          "name": "Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 3,
+          "started_at": "2026-12-16T17:02:47Z",
+          "completed_at": "2026-12-16T17:02:48Z"
+        },
+        {
+          "name": "Setup pnpm",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 4,
+          "started_at": "2026-12-16T17:02:48Z",
+          "completed_at": "2026-12-16T17:02:48Z"
+        },
+        {
+          "name": "Setup bun",
+          "status": "completed",
+          "conclusion": "skipped",
+          "number": 5,
+          "started_at": "2026-12-16T17:02:48Z",
+          "completed_at": "2026-12-16T17:02:48Z"
+        },
+        {
+          "name": "Install pi (npm-global)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 6,
+          "started_at": "2026-12-16T17:02:48Z",
+          "completed_at": "2026-12-16T17:02:53Z"
+        },
+        {
+          "name": "Configure pi + install pi-lens (npmCommand=npm)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 7,
+          "started_at": "2026-12-16T17:02:53Z",
+          "completed_at": "2026-12-16T17:02:56Z"
+        },
+        {
+          "name": "Verify pi-lens loads via RPC (session, warm-up and first turn — fake provider)",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 8,
+          "started_at": "2026-12-16T17:02:56Z",
+          "completed_at": "2026-12-16T17:03:11Z"
+        },
+        {
+          "name": "Post Setup Node",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 15,
+          "started_at": "2026-12-16T17:03:11Z",
+          "completed_at": "2026-12-16T17:03:11Z"
+        },
+        {
+          "name": "Post Run actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 16,
+          "started_at": "2026-12-16T17:03:11Z",
+          "completed_at": "2026-12-16T17:03:11Z"
+        },
+        {
+          "name": "Complete job",
+          "status": "completed",
+          "conclusion": "success",
+          "number": 17,
+          "started_at": "2026-12-16T17:03:11Z",
+          "completed_at": "2026-12-16T17:03:11Z"
+        }
+      ],
+      "check_run_url": "https://api.github.com/repos/apmantza/pi-lens/check-runs/154159566993",
+      "labels": [
+        "ubuntu-latest"
+      ],
+      "runner_id": 1000423429,
+      "runner_name": "GitHub Actions 1000423429",
+      "runner_group_id": null,
+      "runner_group_name": "GitHub Actions"
+    }
+  ],
+  "annotations": {
+    "154159463501": [
+      {
+        "path": ".github",
+        "blob_href": "https://github.com/apmantza/pi-lens/blob/19663dcb1e7ffc1df220481089e1b76915a53ed7/.github",
+        "start_line": 1,
+        "start_column": null,
+        "end_line": 1,
+        "end_column": null,
+        "annotation_level": "failure",
+        "title": "",
+        "message": "The job was not acquired by Runner of type hosted even after multiple attempts",
+        "raw_details": ""
+      },
+      {
+        "path": ".github",
+        "blob_href": "https://github.com/apmantza/pi-lens/blob/19663dcb1e7ffc1df220481089e1b76915a53ed7/.github",
+        "start_line": 1,
+        "start_column": null,
+        "end_line": 1,
+        "end_column": null,
+        "annotation_level": "notice",
+        "title": "",
+        "message": "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times.",
+        "raw_details": ""
+      }
+    ]
+  }
+}

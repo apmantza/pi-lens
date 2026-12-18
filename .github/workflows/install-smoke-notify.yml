@@ -27,9 +27,14 @@ name: scheduled run notify
 # to "Due to capacity constraints, jobs targeting macOS arm64 runners may
 # experience longer queue times." It is a macOS runner shortage. Hence one
 # retry: the first attempt of a run whose red jobs are ALL such macOS legs is
-# rerun once (`gh run rerun --failed`) before anything is reported; a run red
-# for any other reason, or still red on attempt 2, files or refreshes the one
-# tracking issue, and a run whose every job is success or skipped closes it.
+# rerun once (`gh run rerun --failed`) before anything is reported. After that
+# rerun, a red set still made up only of capacity cancels adds a counted line
+# to the run summary and opens no tracking issue, until the same leg has gone
+# three consecutive days with no runner; only the run that first reaches that
+# third day files the notice, naming the leg and the days, and later days
+# stay counted and silent. A run red for any other reason files or
+# refreshes the one tracking issue, and a run whose every job is success or
+# skipped closes it.
 # Each workflow keeps its own tracker (the title carries the workflow's name).
 # grammar-health.yml has the same shape: 3 of its 30 scheduled runs were red,
 # each only because its macos-latest leg was cancelled with no step run (runs
@@ -101,8 +106,10 @@ jobs:
           RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
           RUN_WORKFLOW: ${{ github.event.workflow_run.name }}
           RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
-          RUN_STARTED_AT: ${{ github.event.workflow_run.run_started_at }}
+          # The run's creation day, the same basis the notifier's history uses;
+          # run_started_at resets on a rerun and would shift the day.
+          RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
         run: >-
           node scripts/notify-install-smoke-drift.mjs
           --run "$RUN_ID" --attempt "$RUN_ATTEMPT" --workflow "$RUN_WORKFLOW"
-          --conclusion "$RUN_CONCLUSION" --started "$RUN_STARTED_AT"
+          --conclusion "$RUN_CONCLUSION" --started "$RUN_CREATED_AT"
