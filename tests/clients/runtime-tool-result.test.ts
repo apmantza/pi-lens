@@ -921,14 +921,6 @@ describe("bash grep searchReads registration", () => {
 	])(
 		"forwards structuredContent on a decorated bash tool_result that gains pipeline notes, exit $exitCode (#3832)",
 		async ({ exitCode, isError }) => {
-			// #6328: this fixture exercises tool_result structuredContent
-			// forwarding, not the unrelated analyzers. Tool_call's pre-edit linter
-			// capture measured 341-964 ms of a 594-1325 ms call on Windows (27 ms
-			// of 45 ms on Linux) and tool_result's complexity delta added the
-			// analyzer load (#5566's shape); skip both so the case fits the
-			// default 5 s lane.
-			const skipUnrelatedAnalyzers = (flag: string) =>
-				flag === "no-delta" || flag === "no-complexity";
 			const env = setupTestEnvironment("pi-lens-3832-structured-content-");
 			try {
 				const { runPipeline } = await import("../../clients/pipeline.js");
@@ -954,7 +946,7 @@ describe("bash grep searchReads registration", () => {
 						},
 						ctx: { cwd: env.tmpDir },
 						lensEnabled: true,
-						getFlag: skipUnrelatedAnalyzers,
+						getFlag: () => false,
 						dbg: () => {},
 						runtime,
 						cacheManager,
@@ -981,7 +973,7 @@ describe("bash grep searchReads registration", () => {
 						// pi 0.99 supplies this before the tool_result extension hook.
 						structuredContent,
 					},
-					getFlag: skipUnrelatedAnalyzers,
+					getFlag: () => false,
 					dbg: () => {},
 					runtime,
 					cacheManager,
