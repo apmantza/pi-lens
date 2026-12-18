@@ -449,7 +449,6 @@ jobs:
       - name: Provision extra LSP servers (elixir-ls, lean, nixd, ocamllsp, shuck)
         id: extra_lsps
         if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
-        continue-on-error: true
         run: |
           set -uo pipefail
           bin="$PI_LENS_HOME/bin"
