@@ -1300,7 +1300,7 @@
 				"Backlog": {
 					"value": "TRUE",
 					"test": "tests/clients/lsp/server-status-readiness-5487.test.ts",
-					"title": "does not take B1's empty answer as B2's, and says why"
+					"title": "pairs a late empty answer arriving after B2 to B2's send ordinal"
 				}
 			},
 			"notCodeChoice": [
