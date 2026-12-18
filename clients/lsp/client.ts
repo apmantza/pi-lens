@@ -9756,6 +9756,7 @@ async function safeSendRequest<T>(
 		| undefined;
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	let timeoutError: Error | undefined;
+	let currentSent: Promise<unknown> | undefined;
 	if (signal || bound?.cancel) tokenSource = new CancellationTokenSource();
 	if (bound) {
 		released = new Promise((resolve) => {
@@ -9764,16 +9765,22 @@ async function safeSendRequest<T>(
 		timer = setTimeout(
 			() => {
 				timeoutError = new Error(`Timeout after ${bound.timeoutMs}ms`);
-				if (bound.cancel) tokenSource?.cancel();
+				if (currentSent) {
+					markOutboundRequestOutcome(connection, currentSent, "timed-out");
+				}
 				release?.(RELEASED_ON_TIMEOUT);
+				if (bound.cancel) tokenSource?.cancel();
 			},
 			Math.max(0, bound.timeoutMs),
 		);
 	}
 	if (signal) {
 		onAbort = () => {
-			tokenSource?.cancel();
+			if (currentSent) {
+				markOutboundRequestOutcome(connection, currentSent, "cancelled");
+			}
 			release?.(RELEASED_ON_ABORT);
+			tokenSource?.cancel();
 		};
 		signal.addEventListener("abort", onAbort, { once: true });
 	}
@@ -9802,6 +9809,7 @@ async function safeSendRequest<T>(
 			try {
 				if (!released) return (await send()) as T;
 				const sent = Promise.resolve(send());
+				currentSent = sent;
 				if (settlement) settlement.wirePromise = sent;
 				const reply = await Promise.race([sent, released]);
 				if (reply === RELEASED_ON_ABORT || reply === RELEASED_ON_TIMEOUT) {

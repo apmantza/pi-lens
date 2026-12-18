@@ -4,15 +4,28 @@
  * records (one first-seen per method, one summary at finish, never one per
  * message).
  */
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+	getDegradationSummary,
+	resetDegradationLedger,
+} from "../../../clients/degradation-ledger.js";
+import {
+	applyDynamicCapabilities,
+	clientWaitForDiagnostics,
+	navRequest,
+} from "../../../clients/lsp/client.js";
 import {
 	classifyWireOutcome,
 	createWireObserver,
 	MAX_PENDING_INBOUND_REQUESTS,
 	MAX_PENDING_OUTBOUND_REQUESTS,
 	MAX_WIRE_METHODS,
+	observeConnection,
+	wireSummaryFor,
 } from "../../../clients/lsp/wire-observability.js";
 import type { LatencyEntry } from "../../../clients/latency-logger.js";
+import { normalizeMapKey } from "../../../clients/path-utils.js";
+import { createMockState } from "./mock-client-state.js";
 
 function records() {
 	const entries: LatencyEntry[] = [];
@@ -290,5 +303,102 @@ describe("LSP wire observer (#6322)", () => {
 			observer.summary().methods["<unknown>"]?.["outbound.response.result"],
 		).toBe(1);
 		expect(observer.summary().methods["test/in"]).toBeUndefined();
+	});
+});
+
+describe("safeSendRequest release-before-cancel with wire observer (#6325 F6)", () => {
+	afterEach(() => {
+		resetDegradationLedger();
+	});
+
+	function syncRejectOnCancelState(
+		makeError: () => Error = () =>
+			Object.assign(new Error("RequestCancelled"), { code: -32800 }),
+	) {
+		const state = createMockState();
+		const { observer } = records();
+		state.connection.sendRequest = ((
+			_method: unknown,
+			_params: unknown,
+			token?: { onCancellationRequested: (cb: () => void) => void },
+		) =>
+			new Promise((_resolve, reject) => {
+				token?.onCancellationRequested(() => {
+					reject(makeError());
+				});
+			})) as unknown as typeof state.connection.sendRequest;
+		Object.assign(state, {
+			connection: observeConnection(state.connection, observer),
+		});
+		return { state, observer };
+	}
+
+	it("records timed-out and pull timeout telemetry when a pull server rejects synchronously on cancel", async () => {
+		const { state } = syncRejectOnCancelState();
+		const file = "/project/pull-sync-cancel.ts";
+		state.dynamicRegistrations.set("pull", {
+			method: "textDocument/diagnostic",
+		});
+		applyDynamicCapabilities(state);
+		state.serverStatus = { quiescent: true, failed: false, revision: 1 };
+		state.documentVersions.set(normalizeMapKey(file), 1);
+
+		const outcome = await clientWaitForDiagnostics(state, file, 40);
+
+		expect(outcome).toBe("deadline-expired");
+		expect(
+			getDegradationSummary().find(
+				(g) => g.kind === "lsp-pull-diagnostic-timeout",
+			)?.count,
+		).toBe(1);
+		const pullCounts = wireSummaryFor(state.connection)?.methods[
+			"textDocument/diagnostic"
+		];
+		expect(pullCounts?.["outbound.request.timed-out"]).toBe(1);
+		expect(pullCounts?.["outbound.request.cancelled"]).toBeUndefined();
+	});
+
+	it("records timed-out and nav timeout telemetry when a non-pull server rejects synchronously on cancel", async () => {
+		const { state } = syncRejectOnCancelState();
+
+		await expect(
+			navRequest(state, "textDocument/hover", {}, "/project/nav.ts", 40),
+		).rejects.toThrow("LSP request timed out");
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-nav-request-timeout")
+				?.count,
+		).toBe(1);
+		const hoverCounts = wireSummaryFor(state.connection)?.methods[
+			"textDocument/hover"
+		];
+		expect(hoverCounts?.["outbound.request.timed-out"]).toBe(1);
+		expect(hoverCounts?.["outbound.request.cancelled"]).toBeUndefined();
+	});
+
+	it("records cancelled and returns undefined when caller aborts a synchronous-reject-on-cancel server", async () => {
+		const { state } = syncRejectOnCancelState(
+			() => new Error("sync-abort-rejection"),
+		);
+		const abort = new AbortController();
+		queueMicrotask(() => abort.abort());
+
+		const result = await navRequest(
+			state,
+			"textDocument/hover",
+			{},
+			"/project/abort.ts",
+			5_000,
+			abort.signal,
+		);
+
+		expect(result).toBeUndefined();
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-nav-request-timeout"),
+		).toBeUndefined();
+		const hoverCounts = wireSummaryFor(state.connection)?.methods[
+			"textDocument/hover"
+		];
+		expect(hoverCounts?.["outbound.request.cancelled"]).toBe(1);
+		expect(hoverCounts?.["outbound.request.timed-out"]).toBeUndefined();
 	});
 });
