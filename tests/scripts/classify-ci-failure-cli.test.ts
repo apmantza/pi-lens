@@ -135,7 +135,6 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 			{
 				cwd: repoRoot,
 				env: {
-					...process.env,
 					GITHUB_REPOSITORY: "acme/repo",
 					GITHUB_TOKEN: "fake-token-for-test",
 					CLASSIFY_CLI_TEST_CALL_LOG: callLogPath,
@@ -464,7 +463,6 @@ describe("classify-ci-failure.mjs CLI (#2668 review F2 -- real child process, re
 			{
 				cwd: repoRoot,
 				env: {
-					...process.env,
 					GITHUB_REPOSITORY: "acme/repo",
 					GITHUB_TOKEN: "fake-token-for-test",
 					GH_TOKEN: "fake-token-for-test",
