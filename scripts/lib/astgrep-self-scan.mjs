@@ -26,6 +26,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import { safeSpawnAsync } from "../../clients/safe-spawn.js";
 import { escapeRegExp } from "../../clients/string-utils.js";
+import { isUnderDir } from "../../clients/path-utils.js";
 import { gitExecFileSync } from "./git-fixture-env.mjs";
 
 const SELF_SCAN_CATEGORY = "pi-lens-self-scan";
@@ -351,8 +352,9 @@ function collectProductionSourceFiles(root, scanPaths) {
 	};
 	for (const scanPath of scanPaths) {
 		const abs = path.resolve(root, scanPath);
+		const resolvedRoot = path.resolve(root);
+		if (abs !== resolvedRoot && !isUnderDir(abs, resolvedRoot)) continue;
 		const rel = path.relative(root, abs).replace(/\\/g, "/");
-		if (rel.startsWith("..")) continue;
 		walk(abs, rel === "." ? "" : rel);
 	}
 	return files;
@@ -541,33 +543,12 @@ function hookExportSummary(absFile, napi, state) {
 		const top = root.children();
 		for (const stmt of top) {
 			if (stmt.kind() !== "import_statement") continue;
-			const source = staticStringValue(stmt.field("source"));
-			const target =
-				source && isRelativeSpecifier(source)
-					? resolveRelativeSource(absFile, source)
-					: undefined;
-			const targetSummary = target
-				? hookExportSummary(target, napi, state)
-				: undefined;
 			for (const spec of descendantsOfKind(stmt, "import_specifier")) {
 				const imported = spec.field("name")?.text() ?? "";
 				const local = spec.field("alias")?.text() ?? imported;
-				if (
-					TEST_ONLY_NAME.test(imported) ||
-					TEST_ONLY_NAME.test(local) ||
-					targetSummary?.hooks.has(imported)
-				) {
+				if (TEST_ONLY_NAME.test(imported) || TEST_ONLY_NAME.test(local)) {
 					importedHookLocals.add(local);
 				}
-			}
-			const clause = stmt
-				.children()
-				.find((child) => child.kind() === "import_clause");
-			const defaultBinding = clause
-				?.children()
-				.find((child) => child.kind() === "identifier");
-			if (defaultBinding && targetSummary?.hooks.has("default")) {
-				importedHookLocals.add(defaultBinding.text());
 			}
 		}
 		for (const stmt of top) {
@@ -580,9 +561,11 @@ function hookExportSummary(absFile, napi, state) {
 				.find((child) => child.kind() === "export_clause");
 			const source = staticStringValue(stmt.field("source"));
 			const relativeSource = source && isRelativeSpecifier(source);
-			const target = relativeSource
-				? resolveRelativeSource(absFile, source)
-				: undefined;
+			const target =
+				relativeSource &&
+				!stmt.children().some((c) => c.kind() === "export_clause")
+					? resolveRelativeSource(absFile, source)
+					: undefined;
 			const targetSummary = target
 				? hookExportSummary(target, napi, state)
 				: undefined;
@@ -596,11 +579,7 @@ function hookExportSummary(absFile, napi, state) {
 					) {
 						hooks.add(exportedName);
 					} else if (source) {
-						if (relativeSource && targetSummary?.hooks.has(localName)) {
-							hooks.add(exportedName);
-						} else {
-							ordinary = true;
-						}
+						ordinary = true;
 					} else if (importedHookLocals.has(localName)) {
 						hooks.add(exportedName);
 					} else {
@@ -680,7 +659,10 @@ function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 	};
 	for (const { abs, rel } of files) {
 		const sourceText = fs.readFileSync(abs, "utf8");
-		if (!/\bimport\s*\*|\bimport\s*\(|\brequire\s*\(/.test(sourceText)) {
+		if (
+			!/\bimport\s*\*\s+as\s+\w+\s+from\s*["']\.\.?\//.test(sourceText) &&
+			!/\b(?:import|require)\s*\(\s*[^)]*["'`]\.\.?\//.test(sourceText)
+		) {
 			continue;
 		}
 		const fileRoot = parseSourceText(napi, abs, sourceText);

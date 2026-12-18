@@ -840,6 +840,9 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(out).toMatch(/PASS awaited-loop-wait /);
 	});
 
+	// Measured on the F4 head: the governance wrapper takes 8.6 s (ast-grep
+	// 6.1 s over 3375 files plus the token-rule semantic rows 2.5 s), so the
+	// 5 s Vitest default would time out a passing scan.
 	it("the tree has no untriaged member, and every baseline row has a reason and a live member", async () => {
 		const result = await runSelfScan({ suite: governance });
 		const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
@@ -852,7 +855,7 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		const live = new Set(signatures);
 		expect(rowsWithoutLiveMember(baseline, live)).toEqual([]);
 		expect(result.scannedFileCount).toBeGreaterThan(1000);
-	});
+	}, 30_000);
 
 	it("flags the pre-#4852 cells and an aliased pump through the real scan", async () => {
 		const { lines, scanned } = await scanScratch(
