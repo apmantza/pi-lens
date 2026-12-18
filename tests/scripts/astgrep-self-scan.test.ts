@@ -877,28 +877,49 @@ d("governance suite: turn-count-wait (#4865)", () => {
 		expect(out).toMatch(/PASS awaited-loop-wait /);
 	});
 
-	// Measured on the F4 head: the governance wrapper takes 8.6 s (ast-grep
-	// 6.1 s over 3375 files plus the token-rule semantic rows 2.5 s), so the
-	// 5 s Vitest default would time out a passing scan.
-	it(
-		"the tree has no untriaged member, and every baseline row has a reason and a live member",
-		{ timeout: scaledTestTimeout(120_000) },
-		async () => {
-			const result = await runSelfScan({ suite: governance });
-			const tracked = trackedSelfScanFileSet(repoRoot(), governance.scanPaths);
-			const findings = findingsInTrackedFiles(result.findings, tracked);
-			const signatures = findingSignatures(findings, governance);
-			// loadBaseline throws on a row without a reason.
-			const baseline = loadBaseline(repoRoot(), governance);
-			const untriaged = findings.filter(
-				(_f, i) => !baseline.has(signatures[i]),
+	// Row 30: the real-tree governance scan runs in CI as
+	// `npm run astgrep:self-scan` in its own process; the in-process napi
+	// whole-tree pass is replaced by the synthetic CLI cell below.
+	it("the CLI wrapper exits NONZERO on a planted test-only acquisition in a temp tree", () => {
+		const dir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-gov-cli-"));
+		try {
+			fs.writeFileSync(
+				path.join(dir, "package.json"),
+				JSON.stringify({
+					name: "fixture",
+					version: "1.0.0",
+					files: ["dist/index.js"],
+				}),
+				"utf-8",
 			);
-			expect(untriaged, JSON.stringify(untriaged, null, 2)).toEqual([]);
-			const live = new Set(signatures);
-			expect(rowsWithoutLiveMember(baseline, live)).toEqual([]);
-			expect(result.scannedFileCount).toBeGreaterThan(1000);
-		},
-	);
+			fs.mkdirSync(path.join(dir, "clients"));
+			fs.writeFileSync(
+				path.join(dir, "clients", "hook.ts"),
+				"export const _secretHookForTests = 1;\n",
+				"utf-8",
+			);
+			fs.writeFileSync(
+				path.join(dir, "clients", "use.ts"),
+				'export const x = load("./" + "hook.js");\n',
+				"utf-8",
+			);
+			fs.mkdirSync(path.join(dir, "scripts"), { recursive: true });
+			fs.symlinkSync(
+				path.join(repoRoot(), "scripts", "governance-rules"),
+				path.join(dir, "scripts", "governance-rules"),
+				"dir",
+			);
+			const run = runWrapper(
+				["--suite", "governance", path.join(dir, "clients")],
+				{ PI_LENS_SELF_SCAN_ROOT: dir },
+				dir,
+			);
+			expect(run.status, run.stdout + run.stderr).not.toBe(0);
+			expect(run.stderr).toMatch(/no-production-test-only-export-import/);
+		} finally {
+			removeTempDirSync(dir);
+		}
+	});
 
 	it("flags the pre-#4852 cells and an aliased pump through the real scan", async () => {
 		const { lines, scanned } = await scanScratch(
@@ -1370,53 +1391,84 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		expect(findings.map((f) => f.line)).toEqual([1]);
 	});
 
-	it("row 27: split, concatenated, templated and aliased loader arguments fail closed", async () => {
+	it("row 29: a loader argument is admitted only as one string literal, everything else hits", async () => {
 		const findings = await scanProductionScratch({
 			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
 			"clients/plain.ts": "export const ordinary = 1;\n",
-			"clients/pathJoinParam.ts": [
+			"clients/literal.ts": 'export const x = load("./hook.js");\n',
+			"clients/plainCall.ts": 'export const x = load("./plain.js");\n',
+			"clients/concat.ts": 'export const x = load("./" + "hook.js");\n',
+			"clients/computed.ts": [
 				'import * as path from "node:path";',
-				'const p = path.join(".", "hook.js");',
-				"export function load(r: any) { return r(p); }",
+				'export const x = load(path["join"](".", "hook.js"));',
 				"",
 			].join("\n"),
-			"clients/sub/pj.ts": [
+			"clients/alias.ts": [
 				'import * as path from "node:path";',
-				'export function load(r: any) { const p = path.join("..", "hook.js"); return r(p); }',
+				"const p = path;",
+				'export const x = load(p.join(".", "hook.js"));',
 				"",
 			].join("\n"),
-			"clients/pjVar.ts": [
-				'import * as path from "node:path";',
-				'export function load(r: any) { const p = path.join(__dirname, "hook.js"); return r(p); }',
+			"clients/requireJoin.ts":
+				'export const x = load(require("node:path").join(".", "hook.js"));\n',
+			"clients/ternaryIds.ts":
+				"export function f(cond: boolean, a: string, b: string) { return load(cond ? a : b); }\n",
+			"clients/imported.ts": [
+				'import { HOOK_PATH } from "./paths.js";',
+				"export const x = load(HOOK_PATH);",
 				"",
 			].join("\n"),
-			"clients/concat.ts":
-				'export const load = (r: any) => r("./" + "hook.js");\n',
-			"clients/tplStatic.ts":
-				'export const load = (r: any) => r(`./${"hook"}.js`);\n',
-			"clients/tplDyn.ts":
-				"export const load = (r: any, name: string) => r(`./${name}.js`);\n",
-			"clients/resolve.ts": [
-				'import * as path from "node:path";',
-				'export const load = (r: any) => r(path.resolve(__dirname, "hook.js"));',
+			"clients/paths.ts":
+				'export const HOOK_PATH = [".", "hook.js"].join("/");\n',
+			"clients/arrayJoin.ts":
+				'export const x = load([".", "hook.js"].join("/"));\n',
+			"clients/returnArrow.ts": [
+				"const make = (name: string) => `./${name}.js`;",
+				'export const x = load(make("hook"));',
 				"",
 			].join("\n"),
+			"clients/returnCwd.ts": [
+				'function hookPath() { return process.cwd() + "/clients/hook.js"; }',
+				"export const x = load(hookPath());",
+				"",
+			].join("\n"),
+			"clients/templatePrefix.ts": [
+				'const base = "./";',
+				"export const x = load(`${base}hook.js`);",
+				"",
+			].join("\n"),
+			"clients/templateDynamic.ts":
+				"export const x = load((r: any, name: string) => r(`./${name}.js`));\n",
 		});
+		expect(findings.filter((f) => f.file === "clients/plainCall.ts")).toEqual(
+			[],
+		);
 		expect(
-			findings
-				.map((f) => f.file)
-				.filter((file) => file !== "clients/plain.ts")
-				.sort(),
-		).toEqual([
-			"clients/concat.ts",
-			"clients/pathJoinParam.ts",
-			"clients/pjVar.ts",
-			"clients/resolve.ts",
-			"clients/sub/pj.ts",
-			"clients/tplDyn.ts",
-			"clients/tplStatic.ts",
-		]);
-		expect(findings.filter((f) => f.file === "clients/plain.ts")).toEqual([]);
+			[
+				...new Set(
+					findings
+						.map((f) => f.file)
+						.filter((file) => file !== "clients/plainCall.ts"),
+				),
+			].sort(),
+		).toEqual(
+			[
+				"clients/alias.ts",
+				"clients/arrayJoin.ts",
+				"clients/computed.ts",
+				"clients/concat.ts",
+				"clients/imported.ts",
+				"clients/literal.ts",
+				"clients/requireJoin.ts",
+				"clients/returnArrow.ts",
+				"clients/returnCwd.ts",
+				"clients/templateDynamic.ts",
+				"clients/templatePrefix.ts",
+				"clients/ternaryIds.ts",
+			].sort(),
+		);
+		// clients/hook.ts declares the hook (admitted); paths.ts has no loader call.
+		expect(findings.filter((f) => f.file === "clients/paths.ts")).toEqual([]);
 	});
 
 	function gitFixture(root: string, ...args: string[]): string {

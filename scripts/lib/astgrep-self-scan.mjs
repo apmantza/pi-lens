@@ -288,7 +288,7 @@ export async function runSelfScan({
 		const napi = await import("@ast-grep/napi");
 		allFindings = [
 			...findings,
-			...(await findTestOnlyAcquisitionFindings(root, scanPaths, napi)),
+			...findTestOnlyAcquisitionFindings(root, scanPaths, napi),
 		];
 	}
 
@@ -502,13 +502,6 @@ function parseSourceFile(napi, filePath) {
 	}
 }
 
-/** One macrotask turn so @ast-grep/napi finalizers release each parsed
- * file's native tree. Without it the synchronous whole-tree pass holds every
- * transient tree until the case ends (#3565, #6329 F19). */
-function yieldToNapiFinalizer() {
-	return new Promise((resolve) => setImmediate(resolve));
-}
-
 function staticStringValue(node) {
 	if (!node) return undefined;
 	const kind = node.kind();
@@ -540,212 +533,119 @@ function staticStringValue(node) {
 	return undefined;
 }
 
-/** Row 27: path module bindings, resolved from the `node:path` import, so
- * `path.join`/`path.resolve` calls can be evaluated without matching a name. */
-function collectPathBindings(fileRoot) {
-	const namespaces = new Set();
-	const functions = new Map();
-	for (const stmt of fileRoot.children()) {
-		if (stmt.kind() !== "import_statement") continue;
-		const source = staticStringValue(stmt.field("source"));
-		if (source !== "node:path" && source !== "path") continue;
-		const clause = stmt
-			.children()
-			.find((child) => child.kind() === "import_clause");
-		if (!clause) continue;
-		for (const ns of descendantsOfKind(clause, "namespace_import")) {
-			const local = ns
-				.children()
-				.find((child) => child.kind() === "identifier");
-			if (local) namespaces.add(local.text());
-		}
-		const defaultImport = clause
-			.children()
-			.find((child) => child.kind() === "identifier");
-		if (defaultImport) namespaces.add(defaultImport.text());
-		for (const spec of descendantsOfKind(clause, "import_specifier")) {
-			const imported = spec.field("name")?.text();
-			if (imported !== "join" && imported !== "resolve") continue;
-			const local = spec.field("alias")?.text() ?? imported;
-			functions.set(local, imported);
-		}
-	}
-	return { namespaces, functions };
-}
-
-function pathCallName(node, bindings) {
-	const fn = node.field("function");
-	if (!fn) return undefined;
-	if (fn.kind() === "identifier") return bindings.functions.get(fn.text());
-	if (fn.kind() !== "member_expression") return undefined;
-	const object = fn.field("object");
-	const property = fn.field("property");
-	if (
-		object?.kind() !== "identifier" ||
-		!bindings.namespaces.has(object.text())
-	)
-		return undefined;
-	return property?.text();
-}
-
-/** Evaluates a string-valued expression: literal, template, `+`
- * concatenation, and `path.join`/`path.resolve` over static segments.
- * `relative` marks a value the source resolves relative to its own directory
- * (a path composition), even when path.join drops the leading `./`. */
-function staticStringExpression(node, absFile, bindings, depth = 0) {
-	if (!node || depth > 24) return undefined;
-	const kind = node.kind();
-	if (kind === "string") {
-		const value = staticStringValue(node);
-		return value === undefined
-			? undefined
-			: { value, relative: isRelativeSpecifier(value) };
-	}
-	if (kind === "parenthesized_expression") {
-		return staticStringExpression(
-			node.children().find((child) => child.isNamed()),
-			absFile,
-			bindings,
-			depth + 1,
-		);
-	}
-	if (kind === "identifier") {
-		if (node.text() === "__dirname") {
-			return { value: path.dirname(absFile), relative: false };
-		}
-		if (node.text() === "__filename") {
-			return { value: absFile, relative: false };
-		}
-		return undefined;
-	}
-	if (kind === "template_string") {
-		const children = node.children();
-		if (!children.some((child) => child.kind() === "template_substitution")) {
-			const value = staticStringValue(node);
-			return value === undefined
-				? undefined
-				: { value, relative: isRelativeSpecifier(value) };
-		}
-		let value = "";
-		let prefix = "";
-		let resolved = true;
-		for (const child of children) {
-			if (child.kind() === "string_fragment") {
-				if (resolved) {
-					value += child.text();
-					prefix += child.text();
-				}
-			} else if (child.kind() === "template_substitution") {
-				if (!resolved) continue;
-				const part = staticStringExpression(
-					child.children().find((c) => c.isNamed()),
-					absFile,
-					bindings,
-					depth + 1,
-				);
-				if (part?.value === undefined) {
-					resolved = false;
-					continue;
-				}
-				value += part.value;
-			}
-		}
-		if (resolved) return { value, relative: isRelativeSpecifier(value) };
-		return {
-			unresolved: true,
-			relativeHint: prefix.startsWith("./") || prefix.startsWith("../"),
-		};
-	}
-	if (kind === "binary_expression") {
-		if (!node.children().some((child) => child.kind() === "+"))
-			return undefined;
-		const [left, right] = node
-			.children()
-			.filter((child) => child.isNamed() && child.kind() !== "comment");
-		const a = staticStringExpression(left, absFile, bindings, depth + 1);
-		const b = staticStringExpression(right, absFile, bindings, depth + 1);
-		if (a?.value !== undefined && b?.value !== undefined) {
-			const value = a.value + b.value;
-			return {
-				value,
-				relative: isRelativeSpecifier(value) || a.relative || b.relative,
-			};
-		}
-		const value = a?.value;
-		return {
-			unresolved: true,
-			relativeHint:
-				(value !== undefined &&
-					(value.startsWith("./") || value.startsWith("../"))) ||
-				a?.relativeHint === true ||
-				b?.relativeHint === true,
-		};
-	}
-	if (kind === "call_expression") {
-		const name = pathCallName(node, bindings);
-		if (name !== "join" && name !== "resolve") return undefined;
-		const args =
-			node
-				.field("arguments")
-				?.children()
-				.filter((child) => child.isNamed()) ?? [];
-		const parts = [];
-		let unresolved = false;
-		let absoluteBase = false;
-		for (const arg of args) {
-			const part = staticStringExpression(arg, absFile, bindings, depth + 1);
-			if (part?.value === undefined) {
-				unresolved = true;
-				break;
-			}
-			if (path.isAbsolute(part.value)) absoluteBase = true;
-			parts.push(part.value);
-		}
-		if (!unresolved) {
-			const value =
-				name === "resolve"
-					? path.resolve(path.dirname(absFile), ...parts)
-					: path.join(...parts);
-			return { value, relative: true };
-		}
-		const hint =
-			absoluteBase ||
-			parts.some(
-				(part) =>
-					isRelativeSpecifier(part) ||
-					part.startsWith("/") ||
-					part === "__dirname",
-			) ||
-			args[0]?.text() === "__dirname";
-		return { unresolved: true, relativeHint: hint };
-	}
-	return undefined;
-}
-
-function isCallArgument(node) {
-	let current = node;
-	let parent = current.parent();
-	while (parent) {
-		if (parent.kind() === "arguments") return true;
+/** Row 29: every binding the file declares as a value (imports, local
+ * declarations, destructured parameters and catch bindings) plus the host's
+ * own global names. A bare call to anything else -- an unresolved free
+ * identifier or a simple function parameter -- is a loader the scan cannot
+ * identify, so its argument must be ONE string literal; every other expression
+ * is a hit. No composition or path spelling is evaluated. */
+function collectResolvedCallees(fileRoot) {
+	const resolved = new Set(Object.getOwnPropertyNames(globalThis));
+	resolved.add("arguments");
+	const addPattern = (node) => {
+		if (!node) return;
 		if (
-			parent.kind() === "variable_declarator" ||
-			parent.kind().endsWith("_statement") ||
-			parent.kind() === "arrow_function"
-		)
-			return false;
-		current = parent;
-		parent = current.parent();
+			node.kind() === "identifier" ||
+			node.kind() === "shorthand_property_identifier_pattern" ||
+			node.kind() === "shorthand_property_identifier"
+		) {
+			resolved.add(node.text());
+			return;
+		}
+		if (node.kind() === "for_in_statement" || node.kind() === "for_statement") {
+			for (const child of node.children()) {
+				if (child.kind() === "identifier") resolved.add(child.text());
+			}
+		}
+		for (const child of node.children()) addPattern(child);
+	};
+	const paramIdentifier = (param) => {
+		if (!param) return;
+		addPattern(param);
+	};
+	for (const stmt of fileRoot.children()) {
+		if (stmt.kind() === "import_statement") {
+			const visitImport = (node) => {
+				if (node.kind() === "identifier") resolved.add(node.text());
+				for (const child of node.children()) visitImport(child);
+			};
+			visitImport(stmt);
+			continue;
+		}
+		if (
+			stmt.kind() === "function_declaration" ||
+			stmt.kind() === "generator_function_declaration" ||
+			stmt.kind() === "class_declaration"
+		) {
+			const name = stmt.field("name")?.text();
+			if (name) resolved.add(name);
+		}
 	}
-	return false;
+	walkNodes(fileRoot, (node) => {
+		if (node.kind() === "variable_declarator") {
+			addPattern(node.field("name"));
+			return;
+		}
+		if (
+			node.kind() === "function_declaration" ||
+			node.kind() === "generator_function_declaration" ||
+			node.kind() === "class_declaration"
+		) {
+			const name = node.field("name")?.text();
+			if (name) resolved.add(name);
+			return;
+		}
+		if (node.kind() === "catch_clause") {
+			const param = node
+				.children()
+				.find((child) => child.kind() === "catch_clause_parameter");
+			if (param) addPattern(param);
+			return;
+		}
+		if (node.kind() === "formal_parameters") {
+			for (const param of node.children()) {
+				if (!param.isNamed()) continue;
+				if (
+					param.kind() === "required_parameter" ||
+					param.kind() === "optional_parameter"
+				) {
+					const pattern = param.children().find((child) => child.isNamed());
+					if (pattern) paramIdentifier(pattern);
+				} else {
+					paramIdentifier(param);
+				}
+			}
+			return;
+		}
+		if (node.kind() === "arrow_function") {
+			const first = node.children().find((child) => child.isNamed());
+			if (first?.kind() === "identifier") resolved.add(first.text());
+			return;
+		}
+		if (node.kind() === "for_in_statement") {
+			for (const child of node.children()) {
+				if (child.kind() === "identifier") resolved.add(child.text());
+			}
+		}
+	});
+	return resolved;
 }
 
-function resolveExpressionTarget(absFile, value, relative) {
-	let spec = value;
-	if (!path.isAbsolute(spec)) {
-		if (!relative) return undefined;
-		spec = isRelativeSpecifier(spec) ? spec : `./${spec}`;
-	}
-	return resolveRelativeSource(absFile, spec);
+function isStringLiteral(node) {
+	if (!node) return false;
+	if (node.kind() === "string") return true;
+	return (
+		node.kind() === "template_string" &&
+		!node.children().some((child) => child.kind() === "template_substitution")
+	);
+}
+
+function isKnownNonLoaderCall(node, resolvedCallees) {
+	const fn = node.field("function");
+	if (!fn || fn.kind() !== "identifier") return true;
+	const name = fn.text();
+	if (name === "require" || name === "import") return true;
+	return resolvedCallees.has(name);
 }
 
 function isRelativeSpecifier(specifier) {
@@ -1373,7 +1273,7 @@ function scanPathsMayContainProductionSources(root, scanPaths) {
 	});
 }
 
-async function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
+function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 	if (!scanPathsMayContainProductionSources(root, scanPaths)) return [];
 	const tracked = trackedSelfScanFileSet(root, [
 		"clients",
@@ -1630,43 +1530,72 @@ async function findTestOnlyAcquisitionFindings(root, scanPaths, napi) {
 				"Dynamic import()/require() result of a relative module that exports a test-only hook is refused unless acquired by static destructuring or one static member.",
 			);
 		});
-		const pathBindings = collectPathBindings(fileRoot);
+		const resolvedCallees = collectResolvedCallees(fileRoot);
 		walkNodes(fileRoot, (node) => {
-			if (
-				node.kind() !== "string" &&
-				node.kind() !== "template_string" &&
-				node.kind() !== "binary_expression" &&
-				node.kind() !== "call_expression"
-			)
-				return;
-			const range = node.range();
-			if (handledStrings.has(`${range.start.index}:${range.end.index}`)) return;
-			const evaluated = staticStringExpression(node, abs, pathBindings);
-			if (!evaluated) return;
-			if (evaluated.unresolved) {
-				if (!evaluated.relativeHint || !isCallArgument(node)) return;
+			if (node.kind() === "string" || node.kind() === "template_string") {
+				const spec = staticStringValue(node);
+				if (spec === undefined || !isRelativeSpecifier(spec)) return;
+				const range = node.range();
+				if (handledStrings.has(`${range.start.index}:${range.end.index}`))
+					return;
+				const target = resolveRelativeSource(abs, spec);
+				if (!target) return;
+				const summary = hookExportSummary(target, napi, state);
+				if (summary.hooks.size === 0) return;
 				pushFinding(
 					rel,
 					node,
-					"Loader argument with an unresolved relative path expression is refused as unrecognized (row 27).",
+					"Relative string literal naming a module that exports a test-only hook is refused outside an admitted import form (row 14).",
 				);
 				return;
 			}
-			const target = resolveExpressionTarget(
-				abs,
-				evaluated.value,
-				evaluated.relative,
-			);
-			if (!target) return;
-			const summary = hookExportSummary(target, napi, state);
-			if (summary.hooks.size === 0) return;
+			if (node.kind() !== "call_expression") return;
+			if (isTypePosition(node)) return;
+			const parentKind = node.parent()?.kind();
+			if (
+				parentKind === "ERROR" ||
+				parentKind === "instantiation_expression" ||
+				node.children().some((child) => child.kind() === "ERROR")
+			)
+				return;
+			if (
+				node
+					.children()
+					.some(
+						(child) =>
+							child.kind() === "type_annotation" ||
+							child.kind() === "type_parameters" ||
+							child.kind() === "statement_block",
+					)
+			)
+				return;
+			if (isKnownNonLoaderCall(node, resolvedCallees)) return;
+			const argsNode = node.field("arguments");
+			if (argsNode?.children().some((child) => child.kind() === "ERROR"))
+				return;
+			if (
+				argsNode
+					?.children()
+					.some(
+						(child) =>
+							child.isNamed() &&
+							(child.kind() === "required_parameter" ||
+								child.kind() === "optional_parameter" ||
+								child.kind() === "type_annotation"),
+					)
+			)
+				return;
+			const args =
+				argsNode?.children().filter((child) => child.isNamed()) ?? [];
+			if (args.length === 0) return;
+			const admitted = args.length === 1 && isStringLiteral(args[0]);
+			if (admitted) return;
 			pushFinding(
 				rel,
 				node,
-				"Relative string literal naming a module that exports a test-only hook is refused outside an admitted import form (row 14).",
+				"Loader/acquisition call with an argument that is not one string literal is refused as unrecognized (row 29).",
 			);
 		});
-		await yieldToNapiFinalizer();
 	}
 	return findings;
 }
