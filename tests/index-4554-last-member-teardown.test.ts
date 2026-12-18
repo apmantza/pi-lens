@@ -51,7 +51,12 @@ import { _resetProcessSingletonsForTests } from "../clients/process-singletons.j
 import { scaledTestTimeout } from "./support/test-timeout-scale.js";
 import { endMockSessions } from "./support/mock-session-teardown.js";
 import { createPiMock, makeCtx, STALE_CTX_MESSAGE } from "./support/pi-mock.js";
-import { makeLspServiceDouble } from "./support/lsp-service-double.js";
+import {
+	makeLspServiceDouble,
+	type LspServiceOverrides,
+} from "./support/lsp-service-double.js";
+import type { CascadeRun } from "../clients/cascade-types.js";
+import { normalizeMapKey } from "../clients/path-utils.js";
 import { aliveServerHolder } from "./support/lsp-status-repaint.js";
 import {
 	cleanupTestEnvironmentsDrained,
@@ -81,13 +86,14 @@ let previousTestMode: string | undefined;
  * the LSP-fleet seam `index.ts` calls at session_start and at the shared
  * teardown, so a case can tell the two apart by `reason`.
  */
-async function bootActivation(): Promise<{
+async function bootActivation(lspOverrides: LspServiceOverrides = {}): Promise<{
 	pi: ReturnType<typeof createPiMock>;
 	resetLSPService: ReturnType<typeof vi.fn>;
 }> {
 	const { resetLSPService, overrides } = aliveServerHolder();
 	vi.doMock("../clients/lsp/capabilities.js", () => ({
-		getLSPService: () => makeLspServiceDouble(overrides),
+		getLSPService: () =>
+			makeLspServiceDouble({ ...overrides, ...lspOverrides }),
 		resetLSPService,
 	}));
 	const { default: registerExtension } = await import("../index.js");
@@ -984,6 +990,116 @@ describe("#4965 a session's id lookup ends with its session", () => {
 			next: scopeOfSession("s-next")?.isLive(),
 		}).toEqual({ disposed: true, primary: true, next: true });
 		await shutdown(pi, next);
+		await shutdown(pi, primary);
+	}, 45_000);
+});
+
+describe("#6296 cascade cell disposal and reconcile owner", () => {
+	it("clears a disposed member's cascade cell before its binding goes away (F7)", async () => {
+		const { pi } = await bootActivation();
+		const primary = makeCtx({ cwd: project, sessionId: "c-disp-primary" });
+		const disposed = makeCtx({ cwd: project, sessionId: "c-disp-secondary" });
+		await start(pi, primary);
+		await start(pi, disposed);
+		const { scopeOfSession } = await import("../clients/session-scope.js");
+		const { RuntimeCoordinator } =
+			await import("../clients/runtime-coordinator.js");
+		const turnSpy = vi.spyOn(RuntimeCoordinator.prototype, "beginTurn");
+		await pi.emit("turn_start", { type: "turn_start" }, disposed);
+		const coordinator = turnSpy.mock.contexts[0];
+		if (!(coordinator instanceof RuntimeCoordinator))
+			throw new Error("turn_start did not reach the real coordinator");
+		const disposedScope = scopeOfSession("c-disp-secondary");
+		if (!disposedScope) throw new Error("disposed scope was not bound");
+		const run = {
+			filePath: path.join(project, "cascade.ts"),
+			result: undefined,
+			neighborCount: 1,
+			diagnosticCount: 1,
+		} satisfies CascadeRun;
+		coordinator.appendCascadeRun(run, disposedScope);
+		Object.defineProperty(disposed, "isIdle", {
+			get() {
+				throw new Error(STALE_CTX_MESSAGE);
+			},
+		});
+		const next = makeCtx({ cwd: project, sessionId: "c-disp-next" });
+		await start(pi, next);
+		expect(scopeOfSession("c-disp-secondary")).toBeUndefined();
+		expect(disposedScope.isLive()).toBe(true);
+		expect(coordinator.consumeCascadeRuns(disposedScope)).toEqual([]);
+		await shutdown(pi, next);
+		await shutdown(pi, primary);
+	}, 45_000);
+
+	it("appends a quiet-window reconcile's run to the touch owner's scope (#6296 F1/F4)", async () => {
+		const neighbor = path.join(project, "cascade-neighbor.ts");
+		fs.writeFileSync(neighbor, "export const n = 1;\n");
+		const touchedAt = Date.now() - 100;
+		const client = {
+			serverId: "typescript",
+			getAllDiagnostics: () =>
+				new Map([
+					[
+						normalizeMapKey(neighbor),
+						{
+							ts: touchedAt + 50,
+							diags: [
+								{
+									severity: 1,
+									message: "owner append error",
+									range: {
+										start: { line: 0, character: 0 },
+										end: { line: 0, character: 1 },
+									},
+								},
+							],
+						},
+					],
+				]),
+		};
+		const { pi } = await bootActivation({
+			getWarmClientForFile: async () => ({ client }),
+		});
+		const primary = makeCtx({ cwd: project, sessionId: "c-owner-primary" });
+		const secondary = makeCtx({
+			cwd: project,
+			sessionId: "c-owner-secondary",
+		});
+		await start(pi, primary);
+		await start(pi, secondary);
+		const { scopeOfSession } = await import("../clients/session-scope.js");
+		const secondaryScope = scopeOfSession("c-owner-secondary");
+		if (!secondaryScope) throw new Error("secondary scope was not bound");
+		const { RuntimeCoordinator } =
+			await import("../clients/runtime-coordinator.js");
+		const turnSpy = vi.spyOn(RuntimeCoordinator.prototype, "beginTurn");
+		await pi.emit("turn_start", { type: "turn_start" }, primary);
+		const coordinator = turnSpy.mock.contexts[0];
+		if (!(coordinator instanceof RuntimeCoordinator))
+			throw new Error("turn_start did not reach the real coordinator");
+		const { recordOutstandingCascadeTouch } =
+			await import("../clients/lsp/cascade-tier.js");
+		recordOutstandingCascadeTouch({
+			filePath: neighbor,
+			serverId: "typescript",
+			touchedAt,
+			client: new WeakRef(client),
+			owner: secondaryScope,
+		} as never);
+		const { runQuietWindow } = await import("../clients/quiet-window.js");
+		await runQuietWindow({
+			runtime: coordinator,
+			dbg: () => {},
+			cwd: project,
+		});
+		expect(
+			coordinator.consumeCascadeRuns(secondaryScope).map((r) => r.filePath),
+		).toEqual([neighbor]);
+		expect(coordinator.consumeCascadeRuns(coordinator.sessionScope)).toEqual(
+			[],
+		);
+		await shutdown(pi, secondary);
 		await shutdown(pi, primary);
 	}, 45_000);
 });

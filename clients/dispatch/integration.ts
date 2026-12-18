@@ -110,6 +110,7 @@ import {
 	isTierAwareCascadeEnabled,
 	recordOutstandingCascadeTouch,
 } from "../lsp/cascade-tier.js";
+import type { CascadeCapture } from "../runtime-coordinator.js";
 import {
 	type BoundToCurrentDisk,
 	type TouchFileResult,
@@ -1290,12 +1291,11 @@ export async function computeCascadeForFile(
 		/** Debounced-persist hook for the updated word index (#348 phase 2). */
 		onWordIndexUpdated?: (index: WordIndex) => void;
 		/**
-		 * #3512: the session current when this compute was dispatched. It runs
-		 * detached and can outlive a same-cwd replacement, whose reset has
-		 * already cleared the tier-3 registry; a touch it records afterwards is
-		 * dropped through this handle rather than reconciled for the new session.
+		 * #6296 r5: the owner scope and cascade cell object captured at dispatch.
+		 * A touch recorded after the cell was replaced or its scope retired is
+		 * dropped by cell identity rather than reconciled for another session.
 		 */
-		sessionGeneration?: GenerationHandle;
+		sessionOwner?: CascadeCapture;
 	} = {},
 ): Promise<CascadeRun> {
 	const reverseDepsTimersToRelease = new Set<string>();
@@ -1317,7 +1317,7 @@ export async function computeCascadeForFile(
 			fileContent,
 			wordIndex,
 			onWordIndexUpdated,
-			sessionGeneration,
+			sessionOwner,
 		} = options;
 		// #3540: the primary edit's widget order, turn first.
 		const widgetOrder = writeOrderToken(orderTurn, writeSeq);
@@ -2466,10 +2466,14 @@ export async function computeCascadeForFile(
 											serverId: touchedClient.serverId,
 											touchedAt,
 											client: new WeakRef(touchedClient),
+											...(sessionOwner
+												? {
+														owner: sessionOwner.scope,
+														ownerCell: sessionOwner.cell,
+													}
+												: {}),
 										});
-									if (sessionGeneration)
-										sessionGeneration.guardedWrite(neighborPath, recordTouch);
-									else recordTouch();
+									recordTouch();
 									noteUnconfirmed(
 										touchedClient.serverId,
 										"no-answer",

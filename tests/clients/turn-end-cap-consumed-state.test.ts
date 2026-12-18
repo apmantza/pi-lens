@@ -1314,11 +1314,18 @@ describe("#4161: a turn whose session was replaced drains nothing of its success
 				.map((run) => path.basename(run.filePath));
 			expect(pendingAfter).toEqual(["succ-built.ts"]);
 			expect(staleWriteSubjects()).toEqual(
-				expect.arrayContaining([
-					"runtime-session:turn-end:cascade-runs",
-					`runtime-session:${oldRun.filePath}`,
-				]),
+				expect.arrayContaining(["runtime-session:turn-end:cascade-runs"]),
 			);
+			expect(
+				getDegradationSummary()
+					.find((entry) => entry.kind === "cascade-owner-unresolved")
+					?.latestReasons.map((r) => r.subject),
+			).toContain("runtime-coordinator:retired");
+			expect(
+				getDegradationSummary()
+					.find((entry) => entry.kind === "generation-guard-stale-write")
+					?.latestReasons.map((r) => r.subject),
+			).not.toContain(`runtime-session:${oldRun.filePath}`);
 		} finally {
 			rig.cleanup();
 		}

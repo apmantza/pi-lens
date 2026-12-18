@@ -43,6 +43,7 @@ const reconcileScanDiagnosticsMock = vi.fn().mockReturnValue(true);
 vi.mock("../../clients/widget-state.js", () => ({
 	reconcileScanDiagnostics: (...args: unknown[]) =>
 		reconcileScanDiagnosticsMock(...args),
+	retireWidgetCitedRows: () => 0,
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";

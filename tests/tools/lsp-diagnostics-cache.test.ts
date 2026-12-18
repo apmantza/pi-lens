@@ -52,6 +52,7 @@ const { reconcileScanDiagnostics } = vi.hoisted(() => ({
 }));
 vi.mock("../../clients/widget-state.js", () => ({
 	reconcileScanDiagnostics,
+	retireWidgetCitedRows: () => 0,
 }));
 
 import { createLspDiagnosticsTool } from "../../tools/lsp-diagnostics.js";
