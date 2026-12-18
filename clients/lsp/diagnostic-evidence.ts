@@ -61,15 +61,20 @@ export type ReadonlyWeakMap<K extends object, V> = Pick<
 	"get" | "has"
 >;
 
-/** Recursively readonly view of a diagnostic value, so a caller cannot mutate
- * a diagnostic object held by the private store through the public view. */
-type DeepReadonly<T> = T extends unknown[]
-	? Array<DeepReadonly<T[number]>>
-	: T extends object
-		? { readonly [K in keyof T]: DeepReadonly<T[K]> }
-		: T;
-
-export type ReadonlyDiagnostic = DeepReadonly<LSPDiagnostic>;
+/** Read-only diagnostic view: prevents an outside write to a stored
+ * diagnostic's message or nested range through the public evidence view. */
+export interface ReadonlyDiagnostic {
+	readonly severity: LSPDiagnostic["severity"];
+	readonly message: string;
+	readonly range: {
+		readonly start: { readonly line: number; readonly character: number };
+		readonly end: { readonly line: number; readonly character: number };
+	};
+	readonly code?: LSPDiagnostic["code"];
+	readonly source?: string;
+	readonly serverId?: string;
+	readonly relatedInformation?: LSPDiagnostic["relatedInformation"];
+}
 
 /** One client's diagnostic evidence, exposed read-only at `state.evidence`. */
 export interface DiagnosticEvidence {
@@ -106,7 +111,9 @@ export interface DiagnosticEvidence {
 		| undefined;
 	readonly workspacePullResultCache: ReadonlyMap<
 		string,
-		DeepReadonly<WorkspacePullResult>
+		Readonly<Omit<WorkspacePullResult, "diagnostics">> & {
+			readonly diagnostics: readonly ReadonlyDiagnostic[];
+		}
 	>;
 	readonly pullAnswerVersions:
 		| ReadonlyWeakMap<readonly LSPDiagnostic[], number>

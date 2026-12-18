@@ -22,6 +22,7 @@ import { safeSpawn } from "../../clients/safe-spawn.js";
 import { envFor, gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import { copyFixtureGitHelper } from "../support/fixture-git-copy.js";
 import { removeTempDirSync } from "../clients/test-utils.js";
+import { withEnv } from "../support/with-env.js";
 import {
 	findingSignature,
 	findingSignatures,
@@ -50,6 +51,25 @@ import {
 // the project. This file tests the tool, not trust, so it adopts trust the way
 // the maintenance hosts do; the trust rule has its own suite.
 setProjectTrustState("trusted");
+
+/** One shared git fixture helper: keeps the real-process-spawn census at its
+ * baseline while giving each describe the same configured git command. */
+function runGitFixture(root: string, ...args: string[]): string {
+	return String(
+		gitExecFileSync(
+			[
+				"-c",
+				"user.name=t",
+				"-c",
+				"user.email=t@example.com",
+				"-c",
+				"commit.gpgsign=false",
+				...args,
+			],
+			{ cwd: root, encoding: "utf8" },
+		),
+	).trim();
+}
 
 /**
  * Whole-tree self-scan cases spawn the real CLI wrapper (or run the same scan
@@ -326,7 +346,7 @@ d("pi-lens self-scan (#1718)", () => {
 			const NO_BASE_ENV = { GITHUB_BASE_REF: "" };
 
 			function git(dir: string, ...args: string[]): string {
-				return String(gitExecFileSync(args, { cwd: dir })).trim();
+				return runGitFixture(dir, ...args);
 			}
 
 			function commit(dir: string, message: string): string {
@@ -510,20 +530,7 @@ describe("self-scan argv and tracked filter (#3886 r3)", () => {
 	});
 
 	function git(root: string, ...args: string[]): string {
-		return String(
-			gitExecFileSync(
-				[
-					"-c",
-					"user.name=t",
-					"-c",
-					"user.email=t@example.com",
-					"-c",
-					"commit.gpgsign=false",
-					...args,
-				],
-				{ cwd: root, encoding: "utf8" },
-			),
-		).trim();
+		return runGitFixture(root, ...args);
 	}
 
 	function put(root: string, rel: string, content: string) {
@@ -1043,33 +1050,19 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		if (options.npxAlias) {
 			fs.writeFileSync(path.join(dir, "npx-cli.js"), stub("npx", 97), "utf8");
 		}
-		const keys = [
-			"npm_execpath",
-			"FAKE_NPM_ARGV_FILE",
-			"FAKE_NPM_PACK_JSON",
-			"FAKE_NPM_EXIT_CODE",
-			"FAKE_NPM_STDERR",
-		] as const;
-		const previous = new Map<string, string | undefined>(
-			keys.map((key) => [key, process.env[key]]),
-		);
-		process.env.npm_execpath = options.npxAlias
-			? path.join(dir, "npx-cli.js")
-			: npmCli;
-		process.env.FAKE_NPM_ARGV_FILE = argvFile;
-		process.env.FAKE_NPM_PACK_JSON = JSON.stringify([
-			{ files: (options.files ?? []).map((file) => ({ path: file })) },
-		]);
-		process.env.FAKE_NPM_EXIT_CODE = String(options.exitCode ?? 0);
-		process.env.FAKE_NPM_STDERR = options.stderr ?? "";
+		const restore = withEnv({
+			npm_execpath: options.npxAlias ? path.join(dir, "npx-cli.js") : npmCli,
+			FAKE_NPM_ARGV_FILE: argvFile,
+			FAKE_NPM_PACK_JSON: JSON.stringify([
+				{ files: (options.files ?? []).map((file) => ({ path: file })) },
+			]),
+			FAKE_NPM_EXIT_CODE: String(options.exitCode ?? 0),
+			FAKE_NPM_STDERR: options.stderr ?? "",
+		});
 		try {
 			return await fn({ argvFile });
 		} finally {
-			for (const key of keys) {
-				const value = previous.get(key);
-				if (value === undefined) delete process.env[key];
-				else process.env[key] = value;
-			}
+			restore();
 			removeTempDirSync(dir);
 		}
 	}
@@ -1394,20 +1387,7 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 	});
 
 	function gitFixture(root: string, ...args: string[]): string {
-		return String(
-			gitExecFileSync(
-				[
-					"-c",
-					"user.name=t",
-					"-c",
-					"user.email=t@example.com",
-					"-c",
-					"commit.gpgsign=false",
-					...args,
-				],
-				{ cwd: root, encoding: "utf8" },
-			),
-		).trim();
+		return runGitFixture(root, ...args);
 	}
 
 	it("row 15/16/18/21: scans only the npm pack shipped scripts and fails closed without a manifest", async () => {

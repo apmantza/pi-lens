@@ -2374,6 +2374,7 @@ describe("pre-push ast-grep self-scan (#3886)", () => {
 			"scripts/lib/vitest-summary.mjs",
 			"scripts/run-astgrep-pi-lens.mjs",
 			"scripts/lib/astgrep-self-scan.mjs",
+			"scripts/lib/bounded-cache.mjs",
 		])
 			put(root, rel, fs.readFileSync(path.join(repoRoot, rel), "utf8"));
 		// The scan lib's Git calls go through the copied helper, which resolves its
