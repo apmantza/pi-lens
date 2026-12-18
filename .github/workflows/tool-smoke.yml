@@ -567,7 +567,7 @@ jobs:
           ocaml_warned=0
           if [ ! -x "$extra/ocamllsp-1.21.0/ocamllsp" ]; then
             export OPAMROOT="$RUNNER_TEMP/opam-root"
-            if timeout --kill-after=30s 22m bash -e -c '
+            if timeout --kill-after=30s 22m bash -e -s -- "$extra/ocamllsp-1.21.0" <<'OPAM_INSTALL'
               set -uo pipefail
               sudo apt-get update
               sudo apt-get install --yes opam m4 make gcc
@@ -578,7 +578,8 @@ jobs:
               opam install -y ocaml-lsp-server.1.21.0
               mkdir -p "$1"
               cp "$(opam var bin)/ocamllsp" "$1/ocamllsp"
-            ' bash "$extra/ocamllsp-1.21.0"; then
+          OPAM_INSTALL
+            then
               :
             else
               rc=$?
