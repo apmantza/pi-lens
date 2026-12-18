@@ -1439,7 +1439,6 @@
 			"\"turn-end:cascade-runs\"",
 			"\"cascade_carry_over_drop\"",
 			"\"superseded_by_later_write\"",
-			"\"cascade_delivery\"",
 			"\"superseded\"",
 			"\"dropped\"",
 			"\"delivered\"",
