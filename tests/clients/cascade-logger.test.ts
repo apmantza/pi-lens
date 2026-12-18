@@ -28,7 +28,11 @@ vi.mock("../../clients/ndjson-logger.js", () => ({
 	}),
 }));
 
-import { logCascade } from "../../clients/cascade-logger.js";
+import {
+	logCascade,
+	logCascadeDelivery,
+} from "../../clients/cascade-logger.js";
+import type { CascadeRun } from "../../clients/cascade-types.js";
 import { normalizeFilePath } from "../../clients/path-utils.js";
 
 describe("cascade-logger", () => {
@@ -81,5 +85,23 @@ describe("cascade-logger", () => {
 		isTestModeRef.value = true;
 		logCascade({ phase: "cascade_skip", filePath: "/proj/a.ts" });
 		expect(writerLog).not.toHaveBeenCalled();
+	});
+
+	it("emits at most one terminal cascade_delivery record per run", () => {
+		const run: CascadeRun = {
+			filePath: "/proj/a.ts",
+			result: undefined,
+			neighborCount: 1,
+			diagnosticCount: 0,
+		};
+		logCascadeDelivery(run, "skipped-blocked", "dropped", { turnSeq: 1 });
+		logCascadeDelivery(run, "superseded", "dropped", { turn: 2 });
+
+		expect(writerLog).toHaveBeenCalledTimes(1);
+		expect(writerLog.mock.calls[0][0]).toMatchObject({
+			phase: "cascade_delivery",
+			reason: "skipped-blocked",
+			metadata: { outcome: "dropped", turnSeq: 1 },
+		});
 	});
 });
