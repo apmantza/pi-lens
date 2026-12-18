@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { normalizeLoggedPath } from "../../../clients/path-utils.js";
 import { setProjectTrustState } from "../../../clients/project-trust.js";
 import * as launchBoundary from "../../../clients/lsp/launch.js";
 import { getManagedToolsDir } from "../../../clients/installer/index.js";
@@ -284,7 +285,7 @@ describe("Vue primary admission (#5957)", () => {
 			expect.arrayContaining([
 				expect.objectContaining({
 					phase: "lsp_client_selected",
-					filePath: file,
+					filePath: normalizeLoggedPath(file),
 					metadata: expect.objectContaining({
 						serverId: "typescript",
 						outcome: "warm-reuse",
@@ -321,6 +322,14 @@ describe("Vue primary admission (#5957)", () => {
 			path.join(store, "node_modules/.bin/tsc"),
 			'#!/usr/bin/env node\nconsole.log("Version 5.9.3");\n',
 		);
+		// Windows finds a managed bin by its shim (`tsc.cmd`), never the bare name,
+		// so without this the compiler read as absent and no classic launch ran
+		// (#6122).
+		if (process.platform === "win32")
+			write(
+				path.join(store, "node_modules/.bin/tsc.cmd"),
+				"@echo Version 5.9.3\r\n",
+			);
 		write(
 			path.join(store, "node_modules/@vue/typescript-plugin/package.json"),
 			"{}",

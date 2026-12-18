@@ -130,6 +130,7 @@ verifies).
 | `features/formatter.md` | `formatter` (`python-ruff`) |
 | `features/did-save.md` | `lsp-did-save` (`analyze`) |
 | `features/fallow-lsp.md` | `fallow-lsp` (`off`, `config`, `flag`, `bad`) |
+| `features/edit-check-latency.md` | `lsp-edit-check` (`typescript`, `yaml`, `markdown`) |
 
 Each file has the sections Sub-features, How to get to it (user POV), Driving it
 with the harness, and Gotchas. Add a feature file when a seam has no recipe, and

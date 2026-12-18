@@ -548,14 +548,19 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// tell the two senses apart.
 		"clients/io-bridge-contract.ts": 2,
 		"clients/io-bridge.ts": 2,
+		// #6235: moved with the pacer from index.ts (36 -> 1): its per-server
+		// inflight `record` and the drain barrier's record identity checks.
+		"clients/lsp/aux-notify-pacer.ts": 35,
 		// #6104: two compares of a `SyncedDocumentRecord` by identity.
 		"clients/lsp/document-drift.ts": 21,
 		"clients/lsp/edits.ts": 1,
-		"clients/lsp/index.ts": 36,
+		"clients/lsp/index.ts": 1,
 		// #2416: migration records are the public config diagnostic rows; the
 		// glossary's retired noun is intentional in this record-owning module.
 		"clients/lsp/resolved-config.ts": 4,
 		"clients/lsp/workspace-diagnostics-cache.ts": 2,
+		// #6236: moved with the workspace sweep from index.ts (`workspaceDiagnosticsCacheCtx.record`).
+		"clients/lsp/workspace-sweep.ts": 1,
 		"clients/mcp/analyze.ts": 2,
 		"clients/observed-mutation.ts": 4,
 		"clients/opaque-mutation-scan.ts": 1,
@@ -685,7 +690,11 @@ const PINS: Readonly<Record<string, Readonly<Record<string, number>>>> = {
 		// flight only when that record carries the version it sent.
 		// 41 -> 39 (#6234): the push binding's two reads of the `version` field
 		// moved to the evidence store with the write that makes them.
-		"clients/lsp/client.ts": 39,
+		// 39 -> 41 (#6233 r2): the sent-content record is matched to the
+		// answered push/workspace-pull version before converting positions.
+		// 41 -> 47 (#6233 r3): the stored-row reference and the sent-content
+		// binding carry the LSP document version field those positions used.
+		"clients/lsp/client.ts": 47,
 		"clients/lsp/diagnostic-binding.ts": 1,
 		// #6234: the stored binding's own `version` field, written and compared
 		// once where the push answer is stored (moved from client.ts).

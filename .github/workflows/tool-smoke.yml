@@ -248,8 +248,20 @@ jobs:
     # 70 s to 12m12s (run 48260700687), which puts a full night near 26 min,
     # so the bound moves to ~2x of that. #6247: the conformance matrix step
     # adds at most its own 30-minute bound after a night that ran 48 min
-    # (run 49696084753), so the job bound moves to 85.
-    timeout-minutes: 85
+    # (run 49696084753), so the job bound moves to 85. #6279: that step's
+    # bound moves to 40, so the job bound moves to 95 (48 + 40, plus margin).
+    # #6279 slice 2: that step's bound moves to 45. On a full night the
+    # conformance step starts at 51m19s: the gated layers ran to 47m43s on
+    # run 49696084753 with budgets at 12m28s, and budgets took up to 16m04s
+    # (run 49848293687). 51m19s + 45 min = 96m19s, past 95, and a job
+    # timeout skips the matrix upload, the tool-tree save and the notifier
+    # inputs. 105 leaves 8m41s for those and the post steps (the notifier
+    # inputs took 2 s on 49696084753; the save has not run on a recent night).
+    # #6279 slice 4: the step used 2339 s of 2400 s on slice 3, so its budget
+    # moves to 3000 s (50 min) and its step bound to 55 min (3000 + 90 + 5 =
+    # 3095 s = 51m35s); 51m19s + 55 min = 106m19s, so the job bound moves to
+    # 115 (keeping the same 8m41s margin).
+    timeout-minutes: 115
     permissions:
       contents: read
       # #5949: the clean-gate step reads the phase grid's cited issue states.
@@ -280,6 +292,8 @@ jobs:
       idle_measurement: ${{ steps.idle_measurement.outcome }}
       idle_promote: ${{ steps.idle_promote.outcome }}
       docs_diff: ${{ steps.docs_diff.outcome }}
+      lsp_conformance: ${{ steps.lsp_conformance.outcome }}
+      lsp_conformance_complete: ${{ steps.lsp_conformance_status.outputs.complete }}
     # The installer hits the GitHub REST API to resolve release assets.
     # Unauthenticated = 60 req/hr per IP, exhausted on shared-IP runners.
     # The auto-provided token raises this to 5000 req/hr; the installer sends it
@@ -449,6 +463,7 @@ jobs:
       # status is the worse of the two.
       - name: Tool layer (install + run each tool through real dispatch)
         id: tool_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           status=0
@@ -490,6 +505,7 @@ jobs:
       # toolchain wobble.
       - name: LSP handshake layer (install + spawn + initialize each server)
         id: lsp_handshake
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --lsp --install --verbose --min-pass=40 2>&1 | tee "$RUNNER_TEMP/tool-smoke-lsp-handshake.log"
@@ -504,6 +520,7 @@ jobs:
       # a state the API cannot answer, reds the step (the gate still runs).
       - name: LSP diagnostics clean-gate (primary finding per installed server)
         id: lsp_gate
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 30
         run: |
           set -o pipefail
@@ -530,7 +547,7 @@ jobs:
       # that doc's published rows.
       - name: Seed the capability matrix from the last unmerged refresh
         id: seed_matrix
-        if: github.event_name == 'schedule' || github.ref == 'refs/heads/master'
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' && (github.event_name == 'schedule' || github.ref == 'refs/heads/master') }}
         continue-on-error: true
         timeout-minutes: 2
         run: node scripts/seed-matrix-from-bot-branch.mjs
@@ -543,6 +560,7 @@ jobs:
       # server this ubuntu host couldn't spawn keeps its prior (dev-box) row (#390).
       - name: LSP capability matrix (characterize diagnostic mode per server)
         id: lsp_matrix
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/characterize-lsp.mjs --install
 
@@ -558,6 +576,7 @@ jobs:
       # probe already; the drift check can't fail the job either way).
       - name: LSP clean-signal probe (Tier 2 vs 3 among push servers) + silentOnClean drift check
         id: clean_signal
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         env:
           PILENS_PUB_DEBUG: "1"
@@ -585,6 +604,7 @@ jobs:
       # with this step's log (#4999 F5).
       - name: LSP save verdict (#3405)
         id: save_verdict
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 18
         env:
           PILENS_PUB_DEBUG: "1"
@@ -598,6 +618,7 @@ jobs:
       # Merges over the prior doc (keeps servers absent on this host).
       - name: LSP server capability inventory (regenerate docs/servercapabilities.md)
         id: server_capabilities
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: node scripts/server-capabilities.mjs --install
 
@@ -616,6 +637,7 @@ jobs:
       # `::error::` annotation without failing the job.
       - name: LSP idle-eviction measurement (regenerate docs/lsp-idle-eviction.md)
         id: idle_measurement
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         timeout-minutes: 15
         run: node scripts/measure-lsp-idle-eviction.mjs --budget-seconds 600 --summary "$RUNNER_TEMP/lsp-idle-eviction-summary.json" --drift-body "$RUNNER_TEMP/lsp-idle-eviction-drift.md" --drift-state "$RUNNER_TEMP/lsp-idle-eviction-drift-state"
@@ -652,6 +674,7 @@ jobs:
 
       - name: Check LSP docs refresh diff
         id: docs_diff
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: node scripts/check-generated-docs-diff.mjs
 
       # #4302: vitest resolves a test's `.js` import specifier to the compiled
@@ -666,6 +689,7 @@ jobs:
       # census, so the census tests read the fresh twins (including a night's
       # promotion edit) instead of aborting on the guard.
       - name: Build in-place compiled twins for the census (#4302)
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: npm run build
 
       # #4277: the refresh PR must not become the only place a marker mismatch
@@ -675,6 +699,7 @@ jobs:
       # missing/stale marker text emitted by the failing assertion.
       - name: LSP capability census (gate refresh PR)
         id: lsp_census
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         run: |
           set -o pipefail
@@ -726,6 +751,7 @@ jobs:
 
       - name: Format layer (select + reformat through formatter pipeline)
         id: format_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --format --install --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-format-layer.log"
@@ -740,6 +766,7 @@ jobs:
       # best-effort layers and Format so a red full-mode row does not hide them.
       - name: lens_diagnostics mode=full row (LSP primary finding)
         id: lens_full
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           set -o pipefail
@@ -759,20 +786,20 @@ jobs:
       # layer above. Adds no permission: it runs under the job's existing ones.
       - name: Resolution layer (project-local venv / vendor/bin / node_modules/.bin)
         id: resolution_layer
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 5
         run: |
           set -o pipefail
           node scripts/smoke-tools.mjs --resolution --verbose 2>&1 | tee "$RUNNER_TEMP/tool-smoke-resolution-layer.log"
 
       # The cascade layer and its installs run AFTER the best-effort layers and
-      # the other gating layers, just before the evaluated floor: a red cascade
-      # (a live, flakier lane) skips every later step that has no `if:`, and
-      # placed after the gate it would have taken the capability matrix,
-      # clean-signal, save-verdict, capability inventory, idle-eviction, docs
-      # diff, census, Format, lens_full, Resolution and the tool-tree save with
-      # it (#5021 review, CodeRabbit). The handshake census it reads is left by
-      # the handshake layer in the shared PI_LENS_HOME and no later step
-      # rewrites it.
+      # the other gating layers, just before the evaluated floor. Placement no
+      # longer decides what a red layer hides: every step after the tool-tree
+      # restore carries an `if:` that survives an earlier failure (#6136, pinned
+      # by tests/config/tool-smoke-layer-independence.test.ts), where one red
+      # Tool-layer row once skipped the other fifteen layers for days. The
+      # handshake census it reads is left by the handshake layer in the shared
+      # PI_LENS_HOME and no later step rewrites it.
       #
       # jdtls has no managed installer (#3400), so the handshake and gate layers
       # skip it every night and the cascade layer could not cover it.
@@ -789,6 +816,7 @@ jobs:
       # yamllint disable-line rule:line-length
       - name: Install JDK 25 for the cascade layer's jdtls
         id: java25
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         continue-on-error: true
         with:
@@ -796,13 +824,14 @@ jobs:
           java-version: '25'
           set-default: false
       # A failed download or digest check must not skip the gating layers that
-      # follow (a step without `if:` is skipped after a failed one): the output
-      # `path` is written only after the archive is verified and unpacked, so a
-      # failure leaves it empty, and the cascade step reads java as not
-      # provisioned here (a warning row) while the other three servers still
-      # prove the lane (#5021 review, CodeRabbit).
+      # follow (a step without a failure-proof `if:` is skipped after a failed
+      # one): the output `path` is written only after the archive is verified
+      # and unpacked, so a failure leaves it empty, and the cascade step reads
+      # java as not provisioned here (a warning row) while the other three
+      # servers still prove the lane (#5021 review, CodeRabbit).
       - name: Install jdtls 1.63.0 for the cascade layer
         id: jdtls
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
         env:
           JAVA_HOME: ${{ steps.java25.outputs.path }}
@@ -859,6 +888,7 @@ jobs:
       # not provisioned (empty JDTLS_PATH) is a `skip`.
       - name: LSP cascade layer (edit an exporter, importers conclude)
         id: lsp_cascade
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 20
         env:
           JDTLS_PATH: ${{ steps.jdtls.outputs.path }}
@@ -921,7 +951,8 @@ jobs:
       # last layer, so a degraded night still reports every layer;
       # notify-tool-smoke-red.mjs
       # reads its outcome. Skipped only when the producers themselves never
-      # ran (an earlier gating layer failed): that night is already red.
+      # ran (the setup failed, so the tool-tree restore did not succeed): that
+      # night is already red.
       - name: LSP evaluated floor (characterize, clean-signal, capabilities, idle-eviction)
         id: evaluated_floor
         if: ${{ !cancelled() && steps.lsp_matrix.outcome != 'skipped' }}
@@ -952,7 +983,7 @@ jobs:
       # above, never moved by this step.
       - name: LSP production budgets (warm clean, path parity, auxiliary)
         id: lsp_budgets
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         timeout-minutes: 20
         env:
           HOME: ${{ runner.temp }}/pi-lens-budgets-home
@@ -974,17 +1005,33 @@ jobs:
       # Report-only: continue-on-error, no `--install` (so it stays out of
       # the tool-tree save's gate list below), and it writes only the
       # artifact and the step summary. It runs after the last gating layer,
-      # so its worst case cannot starve one: 25 minutes of budget, 60 s per
+      # so its worst case cannot starve one: 2400 s of budget, 90 s per
       # server (a server past it is stopped and reads `timeout`), inside a
-      # 30-minute step bound; the matrix is rewritten after every server.
+      # 45-minute step bound; the matrix is rewritten after every fixture.
+      # #6279: the step took 21m11s (1271 s, 41 servers, run 49848293687);
+      # the identical re-send adds one 6 s wait per server (41 x 6 = 246 s),
+      # 1517 s in all, and 30% headroom gave 2000 s. The budget is checked
+      # before each fixture.
+      # #6279 slice 2: the save, the burst and the save-order steps add up to
+      # three 6 s waits per server (56 s of waits with the drain), so 60 s per
+      # server cut the sequence; 90 s holds it, the spawn and the edit
+      # command. Run 49940379817 (this sequence) used 2030 s and left 4 of
+      # 60 fixtures unreached, so the budget is 2400 s. The last server can
+      # start at 2400 s and run 90 s plus a 5 s shutdown (2495 s, past
+      # 40 minutes); 45 minutes keeps about 4 minutes over that.
+      # Fixtures left when the budget passes are listed under `notReached`.
       # Last night's artifact, when one downloads, lets each cell say whether
       # it reproduced (the design's two-night rule); a failed download leaves
       # every cell `reproduced: null` and measures the same.
+      # #6279 slice 4: slice 3 used 2339 s of 2400 s, so the budget moves to
+      # 3000 s (50 min) inside a 55-minute step bound (3000 + 90 + 5 = 3095 s
+      # = 51m35s). A budget overrun still writes the partial matrix and exits
+      # 1 (report-only via continue-on-error) so it never passes as green.
       - name: LSP conformance matrix (report-only)
         id: lsp_conformance
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.tool_tree.outcome == 'success' }}
         continue-on-error: true
-        timeout-minutes: 30
+        timeout-minutes: 55
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -992,7 +1039,21 @@ jobs:
           for id in $(gh run list --workflow tool-smoke.yml --branch master --status completed --limit 3 --json databaseId --jq '.[].databaseId'); do
             gh run download "$id" --pattern 'lsp-conformance-*' --dir "$previous" && break
           done || true
-          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 1500 --per-server-seconds 60 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+          node scripts/probe-lsp-conformance.mjs --out-dir "$RUNNER_TEMP/lsp-conformance" --budget-seconds 3000 --per-server-seconds 90 --wait-ms 6000 --drain-ms 8000 --previous "$previous"
+      # #6279 slice 4 F6: the matrix stays report-only, but a budget-cut partial
+      # run must be visible to tool-smoke-notify. The complete flag is read from
+      # the matrix the probe wrote, not inferred from the step's own outcome.
+      - name: Read LSP conformance completeness
+        id: lsp_conformance_status
+        if: ${{ always() && steps.tool_tree.outcome == 'success' }}
+        run: |
+          set -euo pipefail
+          matrix="$RUNNER_TEMP/lsp-conformance/lsp-conformance-matrix.json"
+          complete=false
+          if [ -f "$matrix" ]; then
+            complete="$(node --input-type=module -e 'import { readFileSync } from "node:fs"; const m = JSON.parse(readFileSync(process.argv[1], "utf8")); process.stdout.write(m.complete === true && m.evaluated?.budgetExhausted !== true ? "true" : "false");' "$matrix")"
+          fi
+          echo "complete=$complete" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ !cancelled() && steps.lsp_conformance.outcome != 'skipped' }}
         with:
@@ -1489,6 +1550,40 @@ jobs:
           # when a non-continue-on-error step actually failed somewhere in it.
           JOB_STATUS: ${{ needs.tool-smoke.result }}
         run: node scripts/notify-tool-smoke-red.mjs
+
+      # #6279 slice 4 F6: a budget-cut partial matrix exits 1 under
+      # continue-on-error, so without this tracker the nightly read green and the
+      # partial run was invisible. Files one tracking issue when the conformance
+      # step exited non-zero or the matrix is incomplete, and closes it only when
+      # the matrix is complete and the step succeeded.
+      - name: Notify on partial LSP conformance matrix (file/update/close tracking issue)
+        if: always()
+        continue-on-error: true
+        env:
+          CONFORMANCE_OUTCOME: ${{ needs.tool-smoke.outputs.lsp_conformance }}
+          CONFORMANCE_COMPLETE: ${{ needs.tool-smoke.outputs.lsp_conformance_complete }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          TITLE='nightly: LSP conformance matrix incomplete (budget-cut)'
+          if [ "$CONFORMANCE_OUTCOME" = skipped ] || [ -z "$CONFORMANCE_OUTCOME" ]; then
+            exit 0
+          fi
+          if [ "$CONFORMANCE_OUTCOME" = success ] && [ "$CONFORMANCE_COMPLETE" = true ]; then
+            node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --clean --close-when-clean
+            exit 0
+          fi
+          body="$RUNNER_TEMP/lsp-conformance-partial.md"
+          {
+            echo "The nightly LSP conformance matrix did not finish cleanly."
+            echo
+            echo "Run: $RUN_URL"
+            echo "Outcome: ${CONFORMANCE_OUTCOME:-missing}; complete: ${CONFORMANCE_COMPLETE:-missing}"
+            echo
+            echo "The matrix is report-only; this issue exists so a budget-cut or partial run is never silent."
+          } > "$body"
+          gh label create nightly-drift --color B60205 --description 'Nightly automated drift finding' || true
+          node scripts/upsert-tracking-issue.mjs --title "$TITLE" --label nightly-drift --body-file "$body"
 
       # #4277: a census mismatch belongs in its own persistent issue, not in a
       # refresh PR that can be closed while its red logs go unread. This is an

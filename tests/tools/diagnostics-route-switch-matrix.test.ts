@@ -294,6 +294,22 @@ const SITE_REGISTRY: Record<string, SiteEntry> = {
 			exempt:
 				"an LSPClient's own getAllDiagnostics on a warm client (spawned.client), not the service: it starts nothing",
 		},
+	// #6236: moved out of clients/lsp/index.ts with WorkspaceSweep; exercised
+	// through the existing lens_diagnostics mode=full and lsp_diagnostics routes.
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "primary", diagnostics: "document"}':
+		{
+			routes: ["lens_diagnostics mode=full", ...LSP_DIAGNOSTICS_TOOL_ROUTES],
+		},
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "all", diagnostics: "none"}':
+		{
+			exempt:
+				"the cache-hit scoped-dependency sync in touchScopedOpenDependencies, not a route entry: it runs only for an open imported dependency after a workspace diagnostics cache hit (workspace-sweep.ts:1092-1094), while the matrix's mode=full cell clears the cache and sweeps a fresh file with no open imported dependency, so no matrix cell drives this branch",
+		},
+	"clients/lsp/workspace-sweep.ts#WorkspaceSweep:getClientsForFile": {
+		routes: ["lens_diagnostics mode=full"],
+	},
+	'clients/lsp/workspace-sweep.ts#WorkspaceSweep:touchFile{clientScope: "all", diagnostics: "document"}':
+		{ routes: ["lens_diagnostics mode=full"] },
 	'clients/mcp/analyze.ts#warmLspForFile:touchFile{clientScope: "primary", diagnostics: "document"}':
 		{
 			exempt:

@@ -319,7 +319,7 @@ export interface LSPServerInfo {
 	/**
 	 * #1722 reply-ordering trait: whether a reply proves the server processed
 	 * the content notifications written before it. Consumed by the auxiliary
-	 * notify barrier (`paceAuxNotify` in clients/lsp/index.ts), whose soundness
+	 * notify barrier (`paceAuxNotify` in clients/lsp/aux-notify-pacer.ts), whose soundness
 	 * rests on the answer — see {@link LspReplyOrdering} for the measured
 	 * evidence and the fail-safe `unmeasured` default.
 	 */
@@ -396,7 +396,7 @@ export interface LSPServerInfo {
 	 * #1714 backlog trait: how many document notifies this AUXILIARY server may
 	 * hold unacknowledged before the next notify has to prove the server
 	 * drained its input (`paceAuxNotify` and `auxNotifyBacklogAtCeiling`,
-	 * clients/lsp/index.ts). Ignored for primaries — they serve one file per
+	 * clients/lsp/aux-notify-pacer.ts). Ignored for primaries — they serve one file per
 	 * touch and are not the fan-out target a project sweep floods.
 	 *
 	 * Omit to take the shared auxiliary default. Set it only for a server class

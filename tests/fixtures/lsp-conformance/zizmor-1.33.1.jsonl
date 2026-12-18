@@ -1,0 +1,10 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":138,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"textDocumentSync":1},"serverInfo":{"name":"zizmor (LSP)","version":"1.33.1"}}}
+{"t":138,"dir":"send","kind":"notification","method":"initialized"}
+{"t":139,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/.github/workflows/ci.yml","version":1}
+{"t":139,"dir":"recv","kind":"request","method":"client/registerCapability","id":0,"registrations":[{"id":"zizmor-didopen","method":"textDocument/didOpen"},{"id":"zizmor-didchange","method":"textDocument/didChange"},{"id":"zizmor-didsave","method":"textDocument/didSave"},{"id":"zizmor-didclose","method":"textDocument/didClose"}]}
+{"t":139,"dir":"send","kind":"response","id":0}
+{"t":143,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/.github/workflows/ci.yml","version":1,"count":1,"ranges":[[16,23]]}
+{"t":6143,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/.github/workflows/ci.yml","version":2}
+{"t":6145,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/.github/workflows/ci.yml","version":2,"count":1,"ranges":[[16,23]]}
+{"t":20146,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/.github/workflows/ci.yml"}

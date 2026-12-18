@@ -122,6 +122,35 @@ describe("#1713 pull-diagnostic timeout emits a latency.log record", () => {
 		);
 	});
 
+	it("keeps the caller's exact budget on the first attempt when time advances before the send", async () => {
+		vi.useFakeTimers();
+		const state = pullState();
+		installSendRequest(state, (method) =>
+			method !== "textDocument/diagnostic"
+				? Promise.resolve(undefined)
+				: new Promise(() => {}),
+		);
+		let ticks = 0;
+		const baseNow = Date.now.bind(Date);
+		const spy = vi
+			.spyOn(Date, "now")
+			.mockImplementation(() => baseNow() + ticks++);
+		try {
+			const wait = clientWaitForDiagnostics(state, TEST_FILE, 30, {
+				pullOnly: true,
+			});
+			await vi.advanceTimersByTimeAsync(30);
+			await wait;
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(timeoutEvents()).toHaveLength(1);
+		expect(timeoutEvents()[0].metadata).toMatchObject({
+			effectiveBudgetMs: 30,
+		});
+	});
+
 	it("carries hadPreviousResultId: true when a prior pull left a resultId", async () => {
 		const state = pullState();
 		state.evidence.pullResultIds.set(TEST_KEY, "prior-result-id");

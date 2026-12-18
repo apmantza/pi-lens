@@ -1,0 +1,12 @@
+{"t":0,"dir":"send","kind":"request","method":"initialize","id":0}
+{"t":2,"dir":"recv","kind":"response","id":0,"result":{"capabilities":{"codeActionProvider":{"codeActionKinds":["quickfix.ast-grep","source.fixAll.ast-grep"],"resolveProvider":true},"executeCommandProvider":{"commands":["ast-grep.applyAllFixes"]},"hoverProvider":true,"textDocumentSync":1},"serverInfo":{"name":"ast-grep language server"}}}
+{"t":2,"dir":"send","kind":"notification","method":"initialized"}
+{"t":2,"dir":"send","kind":"notification","method":"textDocument/didOpen","uri":"file:///workspace/danger.js","version":1}
+{"t":4,"dir":"recv","kind":"request","method":"client/registerCapability","id":0,"registrations":[{"id":"ast-grep-config-watcher","method":"workspace/didChangeWatchedFiles"}]}
+{"t":4,"dir":"send","kind":"response","id":0}
+{"t":4,"dir":"recv","kind":"request","method":"workspace/workspaceFolders","id":1}
+{"t":4,"dir":"send","kind":"response","id":1}
+{"t":4,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/danger.js","version":1,"count":1,"ranges":[[1,1]]}
+{"t":6007,"dir":"send","kind":"notification","method":"textDocument/didChange","uri":"file:///workspace/danger.js","version":2}
+{"t":6008,"dir":"recv","kind":"notification","method":"textDocument/publishDiagnostics","uri":"file:///workspace/danger.js","version":2,"count":1,"ranges":[[1,1]]}
+{"t":20018,"dir":"send","kind":"notification","method":"textDocument/didClose","uri":"file:///workspace/danger.js"}

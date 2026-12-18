@@ -15,6 +15,16 @@ const GATE_PATTERN =
 // reason in the PR that introduced it (#3277).
 export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 	Object.freeze({
+		file: "tests/config/allow-scripts-ci-gate.test.ts",
+		reason:
+			"#5182: the install-policy tests caught a Windows-only npm ci divergence.",
+	}),
+	Object.freeze({
+		file: "tests/config/tmp-fixture-hygiene.test.ts",
+		reason:
+			"#4591: the hygiene owner must assert on the Windows host after the subset runs.",
+	}),
+	Object.freeze({
 		file: "tests/clients/dispatch/runners/go-vet.test.ts",
 		reason:
 			"#3277: go-vet path identity uses the host filesystem's case-folding answer; the safe-spawn boundary is mocked, so no Go binary is required.",
@@ -23,6 +33,11 @@ export const WINDOWS_LANE_ADMISSIONS = Object.freeze([
 		file: "tests/clients/dispatch/runners/reported-path-attribution.test.ts",
 		reason:
 			"#3278 (+#3285, gleam-check): the eleven members' case-variant cells assert the host filesystem's own case-folding answer, and for the nine members whose tool echoes our argv that arm is the only lane where the case direction reds; every boundary mocked is a process boundary, so no toolchain is required.",
+	}),
+	Object.freeze({
+		file: "tests/clients/lsp/edits-rename-alias.test.ts",
+		reason:
+			"#6285 r1 B2: a case-only overwriting rename is one directory entry only on a case-insensitive filesystem, so only a real Windows host runs the alias branch that keeps the file's bytes, and the #6285 r3 M2 cell where a link renamed onto its target under another case is refused; the edit runs in-process, so no language server is required.",
 	}),
 	Object.freeze({
 		file: "tests/clients/lsp/get-all-diagnostics-prune.test.ts",
@@ -109,8 +124,7 @@ function sourceFiles(root) {
 
 /**
  * Paths this process already warned about, so one vanished file is one
- * warning however many times the population is rebuilt (`findWin32Gates` is
- * called twice by `getWin32LaneFiles` alone). Matches the TypeScript seam's
+ * warning however many times the population is rebuilt. Matches the TypeScript seam's
  * once-per-distinct-path rule; bounded for the same reason it is there.
  *
  * Backed by the same {@link BoundedSet} the TypeScript seam uses (imported
@@ -175,13 +189,20 @@ function isWindowsOnlyGate(match, rawSpan) {
 	);
 }
 
-export function findWin32Gates(cwd = process.cwd()) {
-	const root = resolve(cwd);
+function scanWindowsTests(root) {
 	const gates = [];
+	const files = new Set();
 	for (const absolute of sourceFiles(root)) {
 		if (absolute.startsWith(join(root, TESTS_ROOT, "fixtures") + sep)) continue;
 		const raw = readWalkedFile(absolute);
 		if (raw === undefined) continue;
+		const file = relative(root, absolute).replaceAll("\\", "/");
+		// A platform mention in a fixture or comment may add a rerun, never remove one.
+		if (
+			file.startsWith("tests/config/") &&
+			/\b(?:win32|process\.platform)\b/.test(raw)
+		)
+			files.add(file);
 		for (const match of blankSource(raw).matchAll(GATE_PATTERN)) {
 			const offset = match.index ?? 0;
 			if (
@@ -191,13 +212,18 @@ export function findWin32Gates(cwd = process.cwd()) {
 				)
 			)
 				continue;
+			files.add(file);
 			gates.push({
-				file: relative(root, absolute).replaceAll("\\", "/"),
+				file,
 				line: raw.slice(0, offset).split("\n").length,
 			});
 		}
 	}
-	return gates;
+	return { gates, files };
+}
+
+export function findWin32Gates(cwd = process.cwd()) {
+	return scanWindowsTests(resolve(cwd)).gates;
 }
 
 export function getWin32GateFiles(cwd = process.cwd()) {
@@ -206,12 +232,8 @@ export function getWin32GateFiles(cwd = process.cwd()) {
 
 export function getWin32LaneFiles(cwd = process.cwd()) {
 	const root = resolve(cwd);
-	const files = new Set(getWin32GateFiles(root));
+	const { files } = scanWindowsTests(root);
 	for (const admission of WINDOWS_LANE_ADMISSIONS) files.add(admission.file);
-	for (const absolute of sourceFiles(root)) {
-		const file = relative(root, absolute).replaceAll("\\", "/");
-		if (file.startsWith("tests/config/")) files.add(file);
-	}
 	if (existsSync(join(root, "tests/clients/tool-cwd.test.ts")))
 		files.add("tests/clients/tool-cwd.test.ts");
 	return [...files].sort();

@@ -1,0 +1,4 @@
+import type { LSPClientState as State } from "./client.js";
+export function p21(state: State): unknown {
+	return Reflect.get(state, "server" + "Id");
+}

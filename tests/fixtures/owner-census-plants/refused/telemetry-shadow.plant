@@ -1,0 +1,4 @@
+export function q2(state: LSPClientState): string {
+	const emitBounded = (_phase: string, identity: string) => identity;
+	return emitBounded("k", `${state.serverId}`);
+}

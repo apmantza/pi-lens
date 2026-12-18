@@ -209,3 +209,89 @@ describe("findDriftTrackingIssue (#594)", () => {
 		expect(DRIFT_ISSUE_TITLE).toBe("nightly: silentOnClean drift detected");
 	});
 });
+
+describe("upsertTrackingIssue run ordering (#6307 CR2)", () => {
+	const existingWith = (body: string) => [
+		{ number: 7, title: "tracker", body },
+	];
+	const marker = (id: string) => `<!-- tracking-run id=${id} -->`;
+
+	it("refuses to close a tracker whose body records a newer run than the clean verdict", () => {
+		const calls: string[][] = [];
+		const result = upsertTrackingIssue({
+			title: "tracker",
+			label: DRIFT_ISSUE_LABEL,
+			clean: true,
+			closeWhenClean: true,
+			runId: "100",
+			gh: (args) => {
+				calls.push(args);
+				return args[1] === "list"
+					? JSON.stringify(existingWith(`Run\n${marker("200")}`))
+					: "ok";
+			},
+		});
+		expect(result).toEqual({ action: "no-action" });
+		expect(calls.some((args) => args[1] === "close")).toBe(false);
+		expect(calls.find((args) => args[1] === "list")).toEqual(
+			expect.arrayContaining(["number,title,body"]),
+		);
+	});
+
+	it("closes when the clean verdict's run is newer than the recorded run", () => {
+		const calls: string[][] = [];
+		const result = upsertTrackingIssue({
+			title: "tracker",
+			label: DRIFT_ISSUE_LABEL,
+			clean: true,
+			closeWhenClean: true,
+			runId: "200",
+			gh: (args) => {
+				calls.push(args);
+				return args[1] === "list"
+					? JSON.stringify(existingWith(`Run\n${marker("100")}`))
+					: "ok";
+			},
+		});
+		expect(result).toEqual({ action: "closed", issueNumber: 7 });
+		expect(calls.some((args) => args[1] === "close")).toBe(true);
+	});
+
+	it("refuses to close when the recorded run id equals the clean verdict's run", () => {
+		const calls: string[][] = [];
+		const result = upsertTrackingIssue({
+			title: "tracker",
+			label: DRIFT_ISSUE_LABEL,
+			clean: true,
+			closeWhenClean: true,
+			runId: "200",
+			gh: (args) => {
+				calls.push(args);
+				return args[1] === "list"
+					? JSON.stringify(existingWith(`Run\n${marker("200")}`))
+					: "ok";
+			},
+		});
+		expect(result).toEqual({ action: "no-action" });
+		expect(calls.some((args) => args[1] === "close")).toBe(false);
+	});
+
+	it("refuses to close a tracker whose body records no run id", () => {
+		const calls: string[][] = [];
+		const result = upsertTrackingIssue({
+			title: "tracker",
+			label: DRIFT_ISSUE_LABEL,
+			clean: true,
+			closeWhenClean: true,
+			runId: "200",
+			gh: (args) => {
+				calls.push(args);
+				return args[1] === "list"
+					? JSON.stringify(existingWith("Run\nno marker here"))
+					: "ok";
+			},
+		});
+		expect(result).toEqual({ action: "no-action" });
+		expect(calls.some((args) => args[1] === "close")).toBe(false);
+	});
+});

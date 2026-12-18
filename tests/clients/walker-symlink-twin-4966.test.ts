@@ -597,24 +597,9 @@ const EXEMPT: Readonly<Record<string, { reason: string; pinnedBy: string }>> = {
 			"`findRepoRoot` runs once at module load for the server's own directory; it is private to the entry point",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
 	},
-	"clients/dead-code-client.ts": {
-		reason:
-			"a Python project root through `findNearestMarkerRoot` (registered); the start is the scan's cwd",
-		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
-	},
-	"clients/knip-client.ts": {
-		reason:
-			"a Node project root through `findNearestMarkerRoot` (registered); the start is the scan's cwd",
-		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
-	},
 	"clients/tool-agreement.ts": {
 		reason:
 			"project-level agreement probes through `findNearestMarkerRoot` (registered) from the dispatch cwd",
-		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
-	},
-	"clients/pipeline.ts": {
-		reason:
-			"the Cargo and Dart package roots start at `dirname(realpathOrResolve(file))` (#4876) through `findNearestContaining` (registered)",
 		pinnedBy: "tests/clients/walk-identity-4689.test.ts",
 	},
 	"clients/test-runner-client.ts": {

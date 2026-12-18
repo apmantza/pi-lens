@@ -1,0 +1,4 @@
+function record(_entry: { subject: string }): void {}
+export function m8(state: LSPClientState): void {
+	record({ subject: state.serverId });
+}

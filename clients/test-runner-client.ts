@@ -1084,7 +1084,8 @@ export class TestRunnerClient {
 		if (anchored) return anchored;
 
 		// #2879 review round 2, F1: the anchor is a LANGUAGE root, and
-		// `ROOT_MARKERS_BY_KIND` is deliberately BROADER than any runner's
+		// the `language:<kind>` rows of ROOT_RULES (clients/tool-cwd.ts) are
+		// deliberately BROADER than any runner's
 		// `configFiles` — `requirements.txt`, `setup.py`, `Pipfile`,
 		// `Rakefile`, `composer.lock`, `.classpath` all anchor a language
 		// without configuring a test runner. Probing the anchored directory

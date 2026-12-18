@@ -89,27 +89,36 @@ the counterexample.
 
 | Config | Expect | Verdict | Distinct states | s |
 |---|---|---|---|---|
-| `VersionedBaseline` | pass | pass | 3872 | 2.1 |
+| `VersionedBaseline` | pass | pass | 3798 | 2.1 |
 | `VersionedSkipped` | pass | pass | 3872 | 2.5 |
 | `VersionedSeedSkipped` | pass | pass | 2744 | 2.5 |
 | `VersionedPreserve` | pass | pass | 3640 | 2.2 |
-| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 2736 | 1.2 |
-| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 2736 | 1.2 |
-| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2448 | 1.2 |
-| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 859 | 1.2 |
-| `MutFencePublishFirst` | violated NoFreshDropped | violated NoFreshDropped | 84 | 1.1 |
-| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1735 | 2.1 |
-| `MutantNoGuards` | violated FreshResult | violated FreshResult | 921 | 1.7 |
-| `MutantNoSuperseded` | violated FreshResult | violated FreshResult | 3617 | 2.2 |
-| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 1689 | 2.1 |
-| `FenceSkipped` | pass | pass | 2736 | 1.3 |
-| `FenceBaseline` | pass | pass | 2448 | 1.3 |
-| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 3048 | 1.2 |
-| `FenceNoClear` | violated FreshResult | violated FreshResult | 1444 | 1.3 |
-| `FenceLate` | violated FreshResult | violated FreshResult | 1777 | 1.2 |
+| `VersionlessBaseline` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
+| `VersionlessSkipped` | pass (after #3484: fenced, reply-first) | pass | 2948 | 1.2 |
+| `VersionlessSeedSkipped` | pass (after #3484: fenced, reply-first) | pass | 2660 | 1.2 |
+| `UnfencedVersionless` | violated FreshResult (residual: unmarked servers) | violated FreshResult | 794 | 1.2 |
+| `MutFencePublishFirst` | violated NoFreshDropped | violated NoFreshDropped | 43 | 1.1 |
+| `PreserveTimeoutRead` | violated FreshRead | violated FreshRead | 1252 | 2.1 |
+| `MutantNoGuards` | violated FreshResult | violated FreshResult | 794 | 1.7 |
+| `MutantNoSuperseded` | violated FreshResult | violated FreshResult | 3861 | 2.2 |
+| `MutantPreserveNoVersionStale` | violated FreshResult | violated FreshResult | 861 | 2.1 |
+| `FenceSkipped` | pass | pass | 2948 | 1.3 |
+| `FenceBaseline` | pass | pass | 2660 | 1.3 |
+| `FenceAsyncServer` | violated FreshResult | violated FreshResult | 2861 | 1.2 |
+| `FenceNoClear` | violated FreshResult | violated FreshResult | 870 | 1.3 |
+| `FenceLate` | violated FreshResult | violated FreshResult | 1104 | 1.2 |
+| `BacklogBurst` | pass (#6230) | pass | 349 | |
+| `BacklogFencedCoalesce` | pass (#6230) | pass | 334 | |
+| `BacklogCoalesceSettles` | violated NeverSettledClean (witness) | violated NeverSettledClean | 263 | |
+| `MutBacklogOff` | violated FreshClean | violated FreshClean | 188 | |
+| `MutReadThroughAtSend` | violated FreshClean | violated FreshClean | 188 | |
 
 Every `Fence = TRUE` config sets `ReplyFirst = TRUE`; the others set it
 `FALSE` (it only restricts the server, so their verdicts are unchanged).
+
+State counts were re-measured with #6230's backlog variables (TLC 1.7.4,
+one worker); the seconds are from before it. Every config sets `Backlog =
+TRUE` (as built); only `MutBacklogOff` sets it `FALSE`.
 
 The versioned passes allow `AsyncServer`: late publishes for older content
 are in scope. In the exploration grid, every combination of `SeedFirstPush`
@@ -246,7 +255,44 @@ How the code realises it (`clients/lsp/client.ts` `sendFenced`,
   close + reopen is not fenced: only opengrep uses it, and opengrep is not
   marked.
 
-## Scope
+## The send backlog (#6230)
+
+A version-less publication cannot say which send it answers. Since #6230
+the client counts sends and publications per path (`answerableSends`,
+`clients/lsp/diagnostic-evidence.ts`) and reads a version-less **empty**
+answer as the latest send's only when the count attributes it
+(`readStoredAnswer`, rule `PUBLISH_VERSION`): it brings the backlog to zero,
+or the server's fence reply since the send proved it read every send
+(`noteSendsRead`). A finding always stands. `Backlog = TRUE` models that:
+`sentC`, `pubC`, `multi`, `unattr` and `readThru` mirror the counters, every
+dropped or replaced publication counts, and an empty answer that does not
+stand disarms the quiet window (the code's timer re-checks `answerStored`).
+
+- `FreshClean`: a wait that settled reads no empty answer computed for older
+  content. Findings for older content may still settle it (I1), so
+  `FreshResult` is not the invariant here.
+- `PreOwed = TRUE`: the touch is the second edit of a burst; the first
+  edit's answer is still owed. `OncePerRead = TRUE`: the server answers
+  each content it reads once, in order (taplo and docker-langserver were
+  measured so); with `Coalesce` it may read the next content first and
+  answer both once (yaml-language-server 2.0.0, intelephense).
+- `BacklogBurst` (unfenced, in order) passes; `MutBacklogOff` (no count, as
+  before #6230) violates `FreshClean`: the first edit's empty answer settles
+  the touch.
+- `BacklogFencedCoalesce` (fenced, coalescing) passes; `BacklogCoalesceSettles`
+  shows its pass is not vacuous: an empty answer does settle there.
+  `MutReadThroughAtSend` (the send, not the fence reply, marks every send
+  read) violates `FreshClean`.
+- Residual, still `UnfencedVersionless`: a server that may publish again for
+  content it already answered (`OncePerRead = FALSE`) defeats any count.
+  The model's other configs keep that server, so their verdicts are
+  unchanged. An unfenced coalescing server's one answer to a burst stays
+  unattributed, and the touch waits its budget
+  (`tests/clients/lsp/server-status-readiness-5487.test.ts`, "reads one
+  answer to a burst from a server with no fence as unconfirmed"). The
+  in-order lapse (`owedLapsesAfterMs`) is a timing rule and is not
+  modelled.
+
 
 Not modelled:
 - the pull path;

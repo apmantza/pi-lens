@@ -44,6 +44,12 @@
  * workflow and event supersedes, is pending, never red (`supersededRows`).
  * Once the newer run completes the stamp is gone and the rows gate as usual.
  *
+ * #6282: a latest cancelled row is `no-runner`, not superseded, when GitHub's
+ * "not acquired by Runner" failure annotation and a job that never started
+ * (no runner name, no steps) both prove it (`readNoRunnerCancel`). The
+ * job object alone cannot: a queued job cancelled by a newer push is as empty.
+ * Its exit stays 3 and its rerun hint targets the job, not the run.
+ *
  * #2618 fix-round-2: a gating row's conclusion is judged differently
  * depending on whether it is one of those confirmed-required names or
  * merely discovered. A REQUIRED row must reach a literal "success" --
@@ -701,6 +707,7 @@ export function computeVerdict(
 	absentContext = null,
 	noiseRowIds = null,
 	gateViewContext = null,
+	noRunnerContext = null,
 ) {
 	const checkRuns = Array.isArray(checkRunsPayload?.check_runs)
 		? checkRunsPayload.check_runs
@@ -880,7 +887,17 @@ export function computeVerdict(
 			"infra (rerun armed): Unit tests was classified as infrastructure and is awaiting its one permitted rerun";
 	} else if (cancelledLatestRows.length > 0) {
 		exitCode = EXIT_PENDING;
-		kind = "cancelled";
+		// #6282: GitHub cancels a job no runner ever took, and the superseding
+		// cancel of a queued job leaves the same empty job (no runner, no step),
+		// so only the caller's evidence (`readNoRunnerCancel`) tells them apart.
+		// Every cancelled row must prove it; one that does not keeps the whole
+		// head on the superseded reading below.
+		const noRunnerIds = noRunnerContext?.(cancelledLatestRows) ?? new Set();
+		for (const row of cancelledLatestRows) {
+			if (noRunnerIds.has(row.id)) row.noRunner = true;
+		}
+		const allNoRunner = cancelledLatestRows.every((row) => row.noRunner);
+		kind = allNoRunner ? "no-runner" : "cancelled";
 		const seenRerunHints = new Set();
 		const rerunHints = cancelledLatestRows
 			.map((row) => {
@@ -888,10 +905,14 @@ export function computeVerdict(
 				const key = args?.join(" ") ?? formatRerunHint(row);
 				if (seenRerunHints.has(key)) return null;
 				seenRerunHints.add(key);
-				return formatRerunHint(row);
+				return allNoRunner
+					? `${row.name}: ${formatRerunHint(row)}`
+					: formatRerunHint(row);
 			})
 			.filter((hint) => hint !== null);
-		reason = `superseded run cancelled and not replaced: ${rerunHints.join(", ")}`;
+		reason = allNoRunner
+			? `no runner took the job and GitHub cancelled it: ${rerunHints.join(", ")}`
+			: `superseded run cancelled and not replaced: ${rerunHints.join(", ")}`;
 	} else if (failingGatingRows.length > 0) {
 		exitCode = EXIT_FAILURE;
 		kind = "failed";
@@ -1023,12 +1044,15 @@ export function computeVerdict(
  */
 export function rerunArgsFor(row) {
 	const detailsUrl = typeof row?.detailsUrl === "string" ? row.detailsUrl : "";
+	const jobId = detailsUrl.match(/\/job\/(\d+)(?:\/|$)/)?.[1];
+	const jobProven = String(row?.id) === jobId;
+	// #6282: a job no runner took reruns alone; the run's other jobs are done.
+	if (row?.noRunner === true && jobProven)
+		return ["run", "rerun", "--job", jobId];
+
 	const runId = detailsUrl.match(/\/actions\/runs\/(\d+)(?:\/|$)/)?.[1];
 	if (runId) return ["run", "rerun", runId];
-
-	const jobId = detailsUrl.match(/\/job\/(\d+)(?:\/|$)/)?.[1];
-	if (jobId && String(row?.id) === jobId)
-		return ["run", "rerun", "--job", jobId];
+	if (jobProven) return ["run", "rerun", "--job", jobId];
 	return null;
 }
 
@@ -1038,6 +1062,77 @@ export function formatRerunHint(row) {
 	if (rerun) return `rerun ${rerun.at(-1)} (gh ${rerun.join(" ")})`;
 
 	return `${row?.name ?? "unknown check"} cannot be rerun via gh (not a GitHub Actions job; details: ${detailsUrl || "unavailable"})`;
+}
+
+// ---------------------------------------------------------------------------
+// #6282: a job GitHub cancelled because no runner ever took it. The job object
+// alone cannot say so: a queued job cancelled by a newer push (concurrency)
+// has the same empty runner name and no steps (recorded: run 49835869401's
+// macOS job). GitHub's own check-run annotation is what separates them, so
+// the form is: the annotation GitHub writes for an unacquired job AND a job
+// that never started. Anything else, including a failed read, keeps the
+// superseded reading.
+// ---------------------------------------------------------------------------
+
+// The failure annotation of a job no runner acquired, from the recorded runs
+// 49882537164, 49889058453 and 49887378197 (land.sh reads the same words).
+const NO_RUNNER_ANNOTATION = /^The job was not acquired by Runner/;
+
+function hasNoRunnerAnnotation(annotations) {
+	return (
+		Array.isArray(annotations) &&
+		annotations.some(
+			(annotation) =>
+				annotation.annotation_level === "failure" &&
+				NO_RUNNER_ANNOTATION.test(String(annotation.message)),
+		)
+	);
+}
+
+// The recorded form of a job no runner took: ended cancelled, an empty runner
+// name, no steps. Any other shape is not admitted.
+function neverStarted(job) {
+	return (
+		job.status === "completed" &&
+		job.conclusion === "cancelled" &&
+		job.runner_name === "" &&
+		Array.isArray(job.steps) &&
+		job.steps.length === 0
+	);
+}
+
+/**
+ * Reads one cancelled row's evidence. `noRunner` is true only when the
+ * check-run carries GitHub's no-runner annotation and its job never started;
+ * a row that is not an Actions job, or whose annotations do not carry the
+ * message, is a plain `false` with no job read. A read that throws is `false`
+ * with a `note`, never a throw: an unreadable row keeps the superseded reading.
+ */
+function readNoRunnerCancel(
+	repository,
+	row,
+	ghExec = gh,
+	timeoutMs = DEFAULT_GH_TIMEOUT_MS,
+) {
+	const jobId = String(row.detailsUrl).match(/\/job\/(\d+)(?:\/|$)/)?.[1];
+	if (String(row.id) !== jobId) return { noRunner: false, note: null };
+	try {
+		const annotations = JSON.parse(
+			ghExec(["api", `repos/${repository}/check-runs/${jobId}/annotations`], {
+				timeoutMs,
+			}),
+		);
+		if (!hasNoRunnerAnnotation(annotations))
+			return { noRunner: false, note: null };
+		const job = JSON.parse(
+			ghExec(["api", `repos/${repository}/actions/jobs/${jobId}`], {
+				timeoutMs,
+			}),
+		);
+		return { noRunner: neverStarted(job), note: null };
+	} catch (error) {
+		return { noRunner: false, note: firstLine(error) };
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1221,6 +1316,7 @@ export async function pollVerdict({
 	rerunState = null,
 	absentContext = null,
 	gateViewContext = null,
+	noRunnerContext = null,
 	sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
 	now = () => Date.now(),
 	onRetry = () => {},
@@ -1247,6 +1343,7 @@ export async function pollVerdict({
 			absentContext,
 			null,
 			gateViewContext,
+			noRunnerContext,
 		);
 		polls += 1;
 		if (verdict.exitCode !== EXIT_PENDING) break;
@@ -2432,6 +2529,7 @@ const WATCH_EVENT_KINDS = new Set([
 	"absent-rearm",
 	"dirty",
 	"cancelled",
+	"no-runner",
 ]);
 
 // `--rerun-cancelled` tries a head at most this many times, waiting twice as
@@ -2828,7 +2926,7 @@ export async function watchOpenPrs({
 			}
 			// Decided every poll, not only on the transition: a refused re-run of
 			// a head that stays cancelled must be tried again.
-			if (kind === "cancelled" && rerunCancelled) {
+			if ((kind === "cancelled" || kind === "no-runner") && rerunCancelled) {
 				const attempt = entry.rerun?.sha === info.sha ? entry.rerun : null;
 				const state = attempt ?? { sha: info.sha, attempts: 0, nextMs: 0 };
 				if (
@@ -3185,6 +3283,36 @@ export async function run({
 			transport === TRANSPORT_GH && isPrNumber(target)
 				? () => readGateView(target, ghExec, initialTimeoutMs)
 				: null;
+		// #6282: which cancelled rows are jobs no runner took. Read lazily, only
+		// when computeVerdict reaches its cancelled branch, once per row for this
+		// read (a `--wait` poll repeats the call), gh transport only: the REST
+		// transport has no annotation read, so its cancelled rows keep the
+		// superseded reading. An unreadable row says so once, on stderr.
+		const noRunnerByRow = new Map();
+		const noRunnerContext =
+			transport === TRANSPORT_GH
+				? (rows) => {
+						for (const row of rows) {
+							if (noRunnerByRow.has(row.id)) continue;
+							const { noRunner, note } = readNoRunnerCancel(
+								repository,
+								row,
+								ghExec,
+								initialTimeoutMs,
+							);
+							noRunnerByRow.set(row.id, noRunner);
+							if (note)
+								stderr(
+									`no-runner evidence unreadable for ${row.name}: ${note}; keeping the superseded reading`,
+								);
+						}
+						return new Set(
+							rows
+								.filter((row) => noRunnerByRow.get(row.id))
+								.map((row) => row.id),
+						);
+					}
+				: null;
 		// #2609: read once, before polling starts (branch protection does not
 		// change between polls of the same head). `null` means unreadable --
 		// `requiredChecks` then falls back to the constant default, and every
@@ -3261,6 +3389,7 @@ export async function run({
 			rerunState,
 			absentContext,
 			gateViewContext,
+			noRunnerContext,
 			onRetry: stderr,
 			...(sleepImpl ? { sleepImpl } : {}),
 			...(now ? { now } : {}),
@@ -3303,6 +3432,7 @@ export async function run({
 					absentContext,
 					found.noiseRowIds,
 					gateViewContext,
+					noRunnerContext,
 				);
 			}
 			verdict = { ...verdict, details: found.details, hints: found.hints };

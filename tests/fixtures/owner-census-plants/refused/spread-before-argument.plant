@@ -1,0 +1,6 @@
+function p11g(y: unknown, _x?: LSPClientState): boolean {
+	return /opengrep/.test(JSON.stringify(y));
+}
+export function p11(state: LSPClientState): boolean {
+	return p11g(...([] as []), state);
+}

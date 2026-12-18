@@ -14,6 +14,8 @@ export function buildDriftIssueBody(
 	opts?: { runUrl?: string | null },
 ): string;
 
+export function trackingRunMarker(runId: string): string;
+
 export function findDriftTrackingIssue(
 	issues: { number: number; title: string }[] | null | undefined,
 	title?: string,
@@ -22,6 +24,7 @@ export function findDriftTrackingIssue(
 export function upsertTrackingIssue(options: {
 	title: string;
 	label: string;
+	createLabel?: string;
 	body?: string;
 	bodyFile?: string;
 	clean?: boolean;
@@ -29,6 +32,7 @@ export function upsertTrackingIssue(options: {
 	comment?: string;
 	closeComment?: string;
 	unchangedMarker?: string;
+	runId?: string;
 	gh: (args: string[]) => string;
 }): {
 	action: "created" | "updated" | "unchanged" | "closed" | "no-action";

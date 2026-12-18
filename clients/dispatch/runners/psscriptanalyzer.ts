@@ -372,15 +372,18 @@ async function checkModuleAvailable(
 
 /**
  * One `PS_SCRIPT` record: its `Select-Object` always writes the `RuleName` and
- * `Severity` strings, and a finding carries its `Message` and `Line`. A record
- * without one makes the report unreadable (#6205 F19, #6216).
+ * `Severity` strings, and a finding carries its `Message` and a `Line`. A
+ * file-level rule (PSUseBOMForUnicodeEncodedFile) prints `Line: null`: that is
+ * a finding about the whole file, read at line 1, and not a malformed record
+ * (#6136). Any other record without one makes the report unreadable (#6205
+ * F19, #6216).
  */
 const PS_RESULT = {
 	fields: {
 		RuleName: "string",
 		Severity: "string",
 		Message: "nonempty",
-		Line: "line",
+		Line: { nullable: "line" },
 		Column: { optional: "number" },
 	},
 } as const satisfies ReportShape;
@@ -411,11 +414,12 @@ export function parsePSAnalyzerOutput(
 					? "info"
 					: "warning";
 		const rule = item.RuleName;
+		const line = item.Line ?? 1;
 		return {
-			id: `psscriptanalyzer-${rule}-${item.Line}`,
+			id: `psscriptanalyzer-${rule}-${line}`,
 			message: `[${rule}] ${item.Message}`,
 			filePath,
-			line: item.Line,
+			line,
 			column: item.Column ?? 1,
 			severity,
 			semantic: semanticFor(severity),

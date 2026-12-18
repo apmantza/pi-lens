@@ -275,6 +275,7 @@ entry's screen, or its first sentence when it has none.
 47. **Retry or drain loop consumes its own work list:** a bounded retry or drain loop must not remove its tracked item from the collection it iterates on the first successful pass.
 51. **Cross-request derived-state cache where a request-local pass is affordable:** for a derived value on a hot path, measure a request-local bounded recompute first; persist it only when the fresh-process benchmark shows the recompute is the cost, and then the entry carries the generation it was derived from.
 93. **Unlocked async read-modify-write of a shared record:** Screen: does the write's value come from a read of the same target with an await between, and is any ordering field assigned outside the lock?
+98. **Skipped touch skips the diagnostic wait:** Screen: does a skipped touch still wait for the server's next answer after a later save of another file, and does the state table have change, revert and change-again rows?
 
 </important>
 
@@ -354,6 +355,7 @@ entry's screen, or its first sentence when it has none.
 86. **Turn-count wait for real I/O:** Screen: does the wait end on the event it waits for or on a real-clock deadline, never on a count?
 92. **Test double with a result shape the real producer never returns:** Screen: was the double's result shape copied from a real run of the producer, or driven through `tests/support/fake-child.ts`, or written by hand?
 96. **Gate that passes an outcome it never named:** Screen: list the outcomes this gate can see, including empty, missing, skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip though nobody named them?
+97. **A flag subject reads a cell that could not judge:** Screen: for each subject, what does the cell read when it judged nothing, and what does the subject read then?
 
 </important>
 
@@ -401,6 +403,7 @@ it governs. Read the file for the seam a brief or a diff names.
 | Language and configuration | [docs/invariants/language-config.md](docs/invariants/language-config.md) | `clients/language-registry.ts`, `clients/config-core/`, `clients/tool-config.ts`, `rules/`, `tools/` |
 | Paths, data, and operating systems | [docs/invariants/paths-os.md](docs/invariants/paths-os.md) | `clients/path-utils.ts`, `clients/file-utils.ts`, `clients/installer/index.ts`, `tests/support/` |
 | LSP, trust, and process execution | [docs/invariants/lsp-trust-exec.md](docs/invariants/lsp-trust-exec.md) | `clients/lsp/`, `clients/safe-spawn.ts`, `clients/session-repository.ts`, `scripts/`, `formal/` |
+| LSP feedback and conformance | [docs/invariants/lsp-feedback.md](docs/invariants/lsp-feedback.md) | `clients/lsp/spec-contract.ts`, `clients/lsp/server-traits.ts`, `clients/lsp/wait-policy/`, `clients/lsp-budget.ts`, `scripts/probe-lsp-conformance.mjs`, `scripts/lib/lsp-conformance.mjs`, `scripts/lib/lsp-production-budgets.mjs` |
 | Dispatch, runners, formatters, and installers | [docs/invariants/dispatch-runners.md](docs/invariants/dispatch-runners.md) | `clients/dispatch/`, `clients/formatters.ts`, `clients/installer/`, `clients/test-runner-client.ts`, `tests/fixtures/runner-output/` |
 | Caches, stores, and project intelligence | [docs/invariants/caches-stores.md](docs/invariants/caches-stores.md) | `clients/durable-store.ts`, `clients/content-stamp.ts`, `clients/review-graph/`, `clients/word-index.ts`, `tools/` |
 | Session, telemetry, and delivery | [docs/invariants/session-telemetry.md](docs/invariants/session-telemetry.md) | `clients/runtime-*.ts`, `clients/session-lifecycle.ts`, `clients/degradation-ledger.ts`, `clients/finding-delivery-gate.ts` |
@@ -435,7 +438,7 @@ owner to call and extend even where its concern also appears under
 | Tool install and binary resolution | `clients/installer/index.ts` (`TOOLS`); `clients/dispatch/runners/utils/runner-helpers.ts` (`resolveToolCommandWithInstallFallback`, `resolveInstalledToolCommand`, `resolveAvailableOrInstall`) | A PATH probe, download, or managed-binary path beside the installer. |
 | Tool availability policy and latch | `clients/dispatch/runners/utils/availability-policy.ts` (`createAvailabilityLatch`, `isLatchingOutcome`) | A second "can this tool run" latch, map, or cache (shape 52). |
 | Subprocess spawn and owned-child process-group lifetime | `clients/safe-spawn.ts` (`safeSpawnAsync`, `releaseOwnChildPid`); `clients/pid-liveness.ts` (`realIsProcessGroupGone`) | A direct child-process spawn outside the safe-spawn seam, or a leader-only liveness or kill judgement for a child tree. |
-| Tool working directory and a runner's or formatter's project root | `clients/tool-cwd.ts` (`resolveToolCwd`: one marker table and config anchor per tool) | A per-runner cwd choice (shape 40), or a nearest-marker climb outside the owner (the `project-root` kernel row). |
+| Tool working directory and the project root of a runner, formatter, tool or language server | `clients/tool-cwd.ts` (`ROOT_RULES`, one rule row per subject, read by `resolveProjectRoot` and `resolveToolCwd`); `clients/lsp/server-roots.ts` (`serverRoot`, which builds each language server's root from its row) | A per-runner cwd choice (shape 40), a nearest-marker climb outside the owner, or a marker list outside the owner (the `project-root` kernel row's `root-climb` and `marker-list` primitives). |
 | Shell command tokenization | `clients/bash-file-access.ts` (`tokenizeShellCommand`) | A second shell lexer in a consumer of a command string. |
 
 ### Stores, caches and records
@@ -531,7 +534,7 @@ Sources: checked against `docs/fable.md`, `docs/audit1.md`,
 
 One line each: the concern, the competing or missing owner, and the source audit. Issue numbers live in the PR body, because the AGENTS.md issue-ref ratchet is at its ceiling.
 
-- Project-root rule per LSP server: competing owners; runners and formatters resolve in `resolveToolCwd`, while each server's root rule stays in `clients/lsp` and `resolveToolCwd` forwards it (audit-seams).
+- Project-root engine per LSP server: `ROOT_RULES` in `clients/tool-cwd.ts` owns every rule, but servers read their rows through the async `serverRoot` engine, and the workspace hoists stay code in `clients/lsp/servers` (audit-seams).
 - Session identity and the persisted owner stamp: missing owner; waits on the session-identity decision (audit-stores, audit-session).
 - Store charter (bound, eviction, and unreadable policy per container and persisted record): missing owner; no layer reads a persisted record (audit-state, audit-stores).
 - Kinded own-store JSON read: two competing readers; the kinded read exists beside fail-open and private-parse readers (audit-stores, audit-state).

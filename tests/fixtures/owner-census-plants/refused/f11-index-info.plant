@@ -1,0 +1,7 @@
+export function q105<U>(
+	run: (cb: (x: { [k: string]: U & string }) => void) => void,
+): void {
+	run((x) => {
+		JSON.stringify(x);
+	});
+}

@@ -1,0 +1,5 @@
+export function q97<T, U extends string>(
+	x: T & { serverId: `${U}` },
+): boolean {
+	return x.serverId.startsWith("ts");
+}

@@ -74,11 +74,13 @@ export interface FileCreation {
 	path: string;
 	at: number;
 	/**
-	 * #4535: the drift heartbeat found this change and its heal already sent
-	 * the new bytes to every server holding the file. The cache still counts
-	 * it; the #4320 touch-skip clock does not, since no server needs a re-send.
+	 * `holders`: the sender already told every live client holding the file,
+	 * so the #4320 touch-skip clock counts the record for no client; the
+	 * cache counts every record alike. Written by the drift heartbeat's heal
+	 * (#4535) and by a landed save of new bytes of a held file (#6289 r2 F1).
+	 * Absent: the clock decides per client (`shouldSkipNotify`).
 	 */
-	sentByHeal?: true;
+	sentTo?: "holders";
 }
 /** Created paths kept per session before the oldest fold. */
 export const MAX_FILE_CREATIONS = 1024;
@@ -93,11 +95,12 @@ export function noteWorkspaceFileCreated(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentByHeal?: true,
+	sentTo?: "holders",
 ): void {
-	// A heal's record keys apart, so it never absorbs another origin's record
-	// for the same path and hides that one from the touch-skip clock.
-	const kind = sentByHeal ? "heal" : "";
+	// A record a sender already delivered keys apart, so it never absorbs
+	// another origin's record for the same path and hides that one from the
+	// touch-skip clock.
+	const kind = sentTo ?? "";
 	for (const created of paths) {
 		const key = `${serverId}\0${root}\0${created}\0${kind}`;
 		const latest = Math.max(_fileCreations.get(key)?.at ?? 0, at);
@@ -106,7 +109,7 @@ export function noteWorkspaceFileCreated(
 			root,
 			path: created,
 			at: latest,
-			...(sentByHeal ? { sentByHeal } : {}),
+			...(sentTo ? { sentTo } : {}),
 		})) {
 			_allFilesChangedAt = Math.max(_allFilesChangedAt, evicted.at);
 		}
@@ -121,9 +124,9 @@ export function noteWorkspaceFilesChangedOnDisk(
 	root: string,
 	paths: readonly string[],
 	at: number = Date.now(),
-	sentByHeal?: true,
+	sentTo?: "holders",
 ): void {
-	noteWorkspaceFileCreated("", root, paths, at, sentByHeal);
+	noteWorkspaceFileCreated("", root, paths, at, sentTo);
 }
 
 /**

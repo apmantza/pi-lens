@@ -1,0 +1,3 @@
+export function q8(s: unknown): boolean {
+	return /opengrep/.test(JSON.stringify(s));
+}

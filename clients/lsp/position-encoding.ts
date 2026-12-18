@@ -59,3 +59,53 @@ export function convertCharacterOffset(
 	// utf-32: number of Unicode code points (spread iterates by code point).
 	return [...prefix].length;
 }
+
+/**
+ * The inverse of {@link convertCharacterOffset}: a character offset in the
+ * negotiated encoding (what the server sent) translated to the UTF-16 offset
+ * pi-lens consumers read. Inbound diagnostic ranges use it once, at ingest
+ * (#6233, the POSITION_ENCODING spec rule: positions in BOTH directions use
+ * the encoding the server chose).
+ *
+ * UTF-16 is the identity (the hot path — no work, no I/O). Unlike the edit
+ * path, which throws on an offset that is not a code-point boundary, this is
+ * total and clamps: an offset past the end of the line clamps to the line's
+ * UTF-16 length, and a UTF-8 offset inside a multi-byte sequence clamps down
+ * to the code point that contains it. A malformed inbound offset therefore
+ * degrades to the nearest honest column instead of dropping the finding or
+ * failing the ingest.
+ */
+export function characterOffsetFromEncoding(
+	encoding: PositionEncoding,
+	lineText: string,
+	encodingCharacter: number,
+): number {
+	if (encoding === "utf-16") return encodingCharacter;
+	if (encodingCharacter <= 0) return 0;
+	if (encoding === "utf-8") {
+		const buffer = Buffer.from(lineText, "utf8");
+		// Clamp into the line, then walk back over continuation bytes (10xxxxxx)
+		// to the start of the code point containing the offset, so a
+		// mid-sequence offset lands on that code point's UTF-16 start.
+		let target = Math.min(encodingCharacter, buffer.length);
+		while (target > 0 && ((buffer[target] ?? 0) & 0xc0) === 0x80) target -= 1;
+		// The prefix now ends on a code-point boundary, so the decode is
+		// lossless and its length is the UTF-16 offset.
+		return buffer.toString("utf8", 0, target).length;
+	}
+	// utf-32: the offset counts code points; walk that many code points and
+	// report the UTF-16 length of the prefix. A lone high surrogate without a
+	// low partner is one code unit (the string holds what it holds).
+	let seen = 0;
+	let offset = 0;
+	while (offset < lineText.length && seen < encodingCharacter) {
+		const code = lineText.charCodeAt(offset);
+		const next =
+			offset + 1 < lineText.length ? lineText.charCodeAt(offset + 1) : 0;
+		const isPair =
+			code >= 0xd800 && code <= 0xdbff && next >= 0xdc00 && next <= 0xdfff;
+		offset += isPair ? 2 : 1;
+		seen += 1;
+	}
+	return offset;
+}

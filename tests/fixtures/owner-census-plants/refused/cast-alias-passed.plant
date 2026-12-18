@@ -1,0 +1,4 @@
+export function q12(state: LSPClientState): string {
+	const view: object = state;
+	return String(view);
+}

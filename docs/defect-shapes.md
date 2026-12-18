@@ -192,6 +192,18 @@ fixes its members says so instead of quoting a before and after.
     publish. Instance and sweep: `HISTORY.md`. Screen: does the
     write's value come from a read of the same target with an await between, and
     is any ordering field assigned outside the lock?
+98. **Skipped touch skips the diagnostic wait:** skipping a redundant
+    content notification also skips waiting for the server's next answer, so
+    the stored answer replays before a newer answer arrives even though the
+    session records already hold the latest timestamp of another file's save.
+    Seen so far: after a header was broken and then restored, a skipped touch
+    replayed the dependent's stored finding although the server had since
+    been sent the restoring save. Every state table on a freshness seam
+    carries change, then revert, then change-again rows. Census: not
+    countable as one command. Enforcer: none: judgment-only. Instance:
+    `HISTORY.md`. Screen: does a skipped touch still wait for the server's
+    next answer after a later save of another file, and does the state table
+    have change, revert and change-again rows?
 
 </important>
 
@@ -310,7 +322,11 @@ file-scoped worklist and receives no project-wide scanner output.
     failure through the real entry point and read the record it wrote.
 
 43. **Prose mistaken for executable structure:** define lexical states and
-    reachability before scanning shell, workflow, or source text.
+    reachability before scanning shell, workflow, or source text. Inside a
+    `git diff` hunk, an added line `++ b/x` prints as `+++ b/x`, so a patch
+    reader takes a file header from its hunk state, never from the line text;
+    `readDiffFiles` in `scripts/lib/diff-hunks.mjs` is the one reader. Screen:
+    does a diff reader decide "header" from line text alone?
 
 61. **Stand-in for unknown text stripped per consumer:** when a lexer leaves a
     placeholder for text it cannot know (a command substitution's output),
@@ -433,7 +449,10 @@ file-scoped worklist and receives no project-wide scanner output.
 
 40. **Tool root drift:** all runner, formatter, and LSP child spawns use
     `resolveToolCwd`; mutation of the seam, log, or fallback must turn a test red.
-    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep.
+    Enforced by `tests/support/spawn-cwd-scan.ts` and its runner sweep. The
+    root each spawn reads is one row of `ROOT_RULES` (`clients/tool-cwd.ts`);
+    a climb or a marker list outside it is refused by the
+    `project-root` row of `tests/support/kernel-registry.ts`.
 
 42. **Language-specific rule:** use `LANGUAGES` and registry facts; add a
     non-TypeScript row whenever the rule is language-neutral. Enforced by
@@ -607,10 +626,18 @@ file-scoped worklist and receives no project-wide scanner output.
     `tests/config/module-instance-coverage.test.ts`.
 
 33. **Source assertion for runtime behavior:** prefer a runtime probe; source
-    scans need proof that runtime observation is impossible.
+    scans need proof that runtime observation is impossible. A boundary the
+    compiler or a real-path test already holds is not re-checked by a source
+    census, which draws a new bypass every review round. Screen: before a
+    brief or round adds a source scan, name the runtime test or type check
+    that fails when the boundary breaks; if one exists, the scan does not
+    ship.
 
 34. **Spelling enumerator:** detect semantic structure, not a finite list of
-    syntactic spellings, and test an unlisted spelling.
+    syntactic spellings, and test an unlisted spelling. When a scan's second
+    review round finds a new spelling, stop patching: delete the scan if
+    shape 33's screen names a runtime test or type check that already guards
+    the boundary, otherwise redesign it around an admit list.
 
 35. **Platform-only red:** platform-dependent tests run under injectable
     `path.posix` and `path.win32` semantics on every authoritative lane.
@@ -851,6 +878,21 @@ file-scoped worklist and receives no project-wide scanner output.
     Screen: list the outcomes this gate can see, including empty, missing,
     skipped, cancelled, thrown and `NaN`. Which ones reach pass or skip
     though nobody named them?
+
+97. **A flag subject reads a cell that could not judge:** a per-flag reader
+    takes yes or no from a raw field of a rule cell that came out
+    inconclusive, so the flag table lists a server under conforms or
+    contradicts on evidence its own rule refused. Seen so far: a field set
+    to `false` on a case the cell could not decide (a duplicate report), a
+    count read as clean when nothing was judged, an absent field read as
+    `no`, and a fence read off a cell with no reference to tell old from
+    new. Null the field, or gate the read, wherever the cell judged
+    nothing; a subject that reads a narrower field its cell does not gate
+    is listed by name with that field. Census and enforcer:
+    `tests/scripts/lsp-conformance.test.ts` "flag subjects read nothing
+    from a cell that judged nothing", over every committed wire log, with
+    its two-entry allowlist. Screen: for each subject, what does the cell
+    read when it judged nothing, and what does the subject read then?
 
 </important>
 

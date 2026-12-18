@@ -396,8 +396,10 @@ describe("applyBudgetBaseline", () => {
 		// in every run stays strict. css, csharp and deno passed run 1
 		// and run 4 (run 4 as stale-known-red under the then-strict
 		// rows); php passed runs 1 and 3; dart and lua passed run 5 after
-		// failing every earlier run. terraform, gleam and tinymist burned in
-		// every run through 49431583032, so they stay strict.
+		// failing every earlier run. tinymist burned in every run through
+		// 49431583032 and in every run after #6298, so it stays strict;
+		// terraform joined the intermittent set on the runs after #6298
+		// (below).
 		for (const hint of [
 			"vscode-css-language-server",
 			"csharp-ls",
@@ -424,9 +426,29 @@ describe("applyBudgetBaseline", () => {
 		]) {
 			expect(LSP_BUDGET_KNOWN_RED[key]?.intermittent, key).toBe(true);
 		}
+		// #6136: gleam warm-clean burned at 1560, 1628 and 1614 ms in runs
+		// 49696084753, 49848293687 and 49975201469 and passed once, at 1024 ms,
+		// in 49991417219. The brief read that one pass as stale; the standing
+		// rule reads it as intermittent, because the row failed earlier and no
+		// merged fix cites it. A strict row would red the next burning night.
+		expect(
+			LSP_BUDGET_KNOWN_RED["gleam lsp|warm-clean"]?.intermittent,
+			"gleam lsp|warm-clean",
+		).toBe(true);
+		// #6175: terraform warm-clean burned at 1546 ms in scheduled run
+		// 50050290664 and at 1567 ms in branch run 50088515795 after #6298
+		// merged, and passed once, at 977 ms, in manual run 50082336614.
+		// It also burned in the two runs that made it strict (49384701349,
+		// 49412838944), and no merged fix cites it, so the standing rule
+		// reads the one pass as intermittent, not stale. A strict row would
+		// red the next burning night.
+		expect(
+			LSP_BUDGET_KNOWN_RED["terraform-ls|warm-clean"]?.intermittent,
+			"terraform-ls|warm-clean",
+		).toBe(true);
 		// Review r1 F6: an absent row reads `undefined` too, so the flag check
 		// needs the row to exist first.
-		for (const hint of ["terraform-ls", "gleam lsp", "tinymist"]) {
+		for (const hint of ["tinymist"]) {
 			const entry = LSP_BUDGET_KNOWN_RED[`${hint}|warm-clean`];
 			expect(entry, hint).toBeDefined();
 			expect(entry?.intermittent, hint).toBeUndefined();
@@ -444,7 +466,13 @@ describe("applyBudgetBaseline", () => {
 		const ok = applyBudgetBaseline(pass, intermittent);
 		expect(ok.state).toBe("pass");
 		expect(ok.verdict).toBe("clean-in-budget");
-		const strict = LSP_BUDGET_KNOWN_RED["terraform-ls|warm-clean"];
+		// #6175: terraform is intermittent now, so a pass under its entry
+		// keeps the row instead of reading it stale.
+		const terraform = LSP_BUDGET_KNOWN_RED["terraform-ls|warm-clean"];
+		const tfOk = applyBudgetBaseline(pass, terraform);
+		expect(tfOk.state).toBe("pass");
+		expect(tfOk.detail).toContain("intermittent known-red passed");
+		const strict = LSP_BUDGET_KNOWN_RED["tinymist|warm-clean"];
 		const stale = applyBudgetBaseline(pass, strict);
 		expect(stale.state).toBe("fail");
 		expect(stale.verdict).toBe("stale-known-red");
@@ -473,9 +501,12 @@ describe("applyBudgetBaseline", () => {
 		expect(lua?.intermittent).toBe(true);
 	});
 
-	it("pins the intermittent set to exactly the twelve run-disagreeing rows", () => {
+	it("pins the intermittent set to exactly the fourteen run-disagreeing rows", () => {
 		// Review r1 F1 added six rows to the set: five sweep rows and CUE
 		// warm-clean were red in the earlier runs and passed once in 49611490718.
+		// #6136 added gleam warm-clean: it passed once in 49991417219.
+		// #6175 added terraform-ls warm-clean: it burned in 50050290664 and
+		// 50088515795 and passed once in 50082336614.
 		const intermittentKeys = Object.entries(LSP_BUDGET_KNOWN_RED)
 			.filter(([, entry]) => entry.intermittent)
 			.map(([key]) => key)
@@ -487,10 +518,12 @@ describe("applyBudgetBaseline", () => {
 			"dart language-server|warm-clean",
 			"deno (alternate of typescript)|warm-clean",
 			"docker-langserver|sweep",
+			"gleam lsp|warm-clean",
 			"intelephense|warm-clean",
 			"lua-language-server|sweep",
 			"lua-language-server|warm-clean",
 			"marksman|sweep",
+			"terraform-ls|warm-clean",
 			"tinymist|sweep",
 			"vscode-css-language-server|warm-clean",
 		]);
@@ -1184,7 +1217,7 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 		const intermittentOnly = Object.fromEntries(
 			Object.entries(LSP_BUDGET_KNOWN_RED).filter(([, v]) => v.intermittent),
 		);
-		expect(Object.keys(intermittentOnly).length).toBe(12);
+		expect(Object.keys(intermittentOnly).length).toBe(14);
 
 		// All open -> 0 problems
 		const openStates = new Map([
@@ -1220,8 +1253,9 @@ describe("budget baseline closed-issue expiry (F5)", () => {
 				baseline: intermittentOnly,
 				fetchState: async (n: number) => (n === 6175 ? "CLOSED" : "OPEN"),
 			});
-			// Six intermittent rows cite #6175: css, csharp, deno, dart, php and cue.
-			expect(closedCount).toBe(6);
+			// Eight intermittent rows cite #6175: css, csharp, deno, dart,
+			// php, cue, gleam and terraform.
+			expect(closedCount).toBe(8);
 			expect(errs.some((l) => l.includes("#6175 is CLOSED"))).toBe(true);
 
 			errs.length = 0;

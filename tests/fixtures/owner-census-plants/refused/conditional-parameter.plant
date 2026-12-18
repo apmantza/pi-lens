@@ -1,0 +1,4 @@
+type Q73Cond<T> = T extends never ? never : T;
+export function q73<T>(x: Q73Cond<T>): boolean {
+	return /opengrep/.test(JSON.stringify(x));
+}

@@ -1,0 +1,4 @@
+export function* q56(): Generator<void, boolean, LSPClientState> {
+	const { serverId } = yield;
+	return serverId.startsWith("o" + "pengrep");
+}

@@ -1,0 +1,4 @@
+export function a5(state: LSPClientState): unknown {
+	const s = state;
+	return answerRulesOf(s);
+}

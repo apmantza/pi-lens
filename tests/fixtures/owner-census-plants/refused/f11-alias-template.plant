@@ -1,0 +1,4 @@
+type Q98Alias<U extends string> = { serverId: `${U}` };
+export function q98<T, U extends string>(x: T & Q98Alias<U>): boolean {
+	return x.serverId.startsWith("ts");
+}

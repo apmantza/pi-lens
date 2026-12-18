@@ -63,7 +63,8 @@ function makeClient(
 }
 
 type Raw = {
-	auxNotifyInflight: Map<string, { unacked: number }>;
+	/** #6235: the backlog ledger lives on the service's pacer. */
+	notifyPacer: { auxNotifyInflight: Map<string, { unacked: number }> };
 	runWorkspaceDiagnostics(root: string): Promise<unknown>;
 };
 
@@ -92,7 +93,9 @@ describe("#3585 sweep pre-open backlog accounting", () => {
 		const ledgerAtWrite: Array<number | undefined> = [];
 		let calls = 0;
 		const aux = makeClient("ast-grep", async () => {
-			ledgerAtWrite.push([...raw.auxNotifyInflight.values()][0]?.unacked);
+			ledgerAtWrite.push(
+				[...raw.notifyPacer.auxNotifyInflight.values()][0]?.unacked,
+			);
 			calls += 1;
 			return calls === 1 ? firstOpenResult : undefined;
 		});

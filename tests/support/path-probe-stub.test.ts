@@ -90,7 +90,10 @@ describe.skipIf(!PATH_PROBE_STUB_SUPPORTED)("PATH probe stub", () => {
 			pnpmDir,
 			bunDir,
 		]);
-		expect(stub.queries()).toEqual(["config get prefix", "bin -g"]);
+		// The managers are asked side by side (#6122), so the order their spawned
+		// children are recorded in is a race; the answer's order above is the
+		// preference order, and this pins which managers were asked.
+		expect([...stub.queries()].sort()).toEqual(["bin -g", "config get prefix"]);
 	});
 
 	it("finds a binary in bun's global bin dir, derived from the pinned BUN_INSTALL", async () => {

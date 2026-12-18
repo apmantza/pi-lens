@@ -1,11 +1,13 @@
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+	applyAloneReruns,
 	baselinePath,
 	compareToBaseline,
 	parseBaseline,
 	renderReport,
+	rerunFilesFor,
 } from "../../scripts/lib/nightly-known-red.mjs";
 import { parseVitestRunRecord } from "../../scripts/lib/vitest-summary.mjs";
 import { main } from "../../scripts/nightly-known-red.mjs";
@@ -25,6 +27,11 @@ import {
 useTrackedTempDirs("pi-lens-nightly-red-");
 
 const ROOT = resolve(import.meta.dirname, "../..");
+
+const spawnSyncMock = vi.hoisted(() => vi.fn());
+vi.mock("node:child_process", () => ({
+	spawnSync: (...args: unknown[]) => spawnSyncMock(...args),
+}));
 
 type Assertion = {
 	ancestorTitles: string[];
@@ -1157,6 +1164,484 @@ describe("nightly-known-red.mjs CLI", () => {
 			),
 		).toBe(2);
 		expect(errors.join("\n")).toContain("is not a directory");
+	});
+
+	// #6305: the weekly Windows compare listed each load-under-shard failure as
+	// new because the baseline rows name whole files, so four runs left 13
+	// different files, 11 of which passed alone. The compare job reruns each
+	// new-failure file once, alone, bounded; a passer is load-only and does not
+	// fail the run, a file that fails alone or the cap cuts stays new.
+	it("reruns each new-failure file once alone, reports passers as load-only, and keeps a failing file new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x"), fail("y")]),
+						fileResult("tests/b.test.ts", [fail("z")]),
+						fileResult("tests/known.test.ts", [fail("known")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([{ file: "tests/known.test.ts", issue: 1 }]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: file === "tests/a.test.ts" };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts", "tests/b.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(
+			verdict.loadOnly.map((f: { file: string; test: string }) => [
+				f.file,
+				f.test,
+			]),
+		).toEqual([
+			["tests/a.test.ts", "x"],
+			["tests/a.test.ts", "y"],
+		]);
+		expect(
+			verdict.newFailures.map((f: { file: string; test: string }) => [
+				f.file,
+				f.test,
+			]),
+		).toEqual([["tests/b.test.ts", "z"]]);
+		expect(verdict.rerun).toEqual({
+			cap: 5,
+			attempted: ["tests/a.test.ts", "tests/b.test.ts"],
+			passed: ["tests/a.test.ts"],
+			failed: ["tests/b.test.ts"],
+			cut: [],
+		});
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### Load-only (passed alone) (2)");
+		expect(text).toContain(
+			"- `tests/a.test.ts` > x: AssertionError: expected 1 to be 2",
+		);
+		expect(text).toContain("### New failures (1)");
+		expect(text).toContain("- `tests/b.test.ts` > z:");
+	});
+
+	it("does not fail the run when every new-failure file passes alone", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("tests/b.test.ts", [fail("y")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: () => ({ passed: true }),
+		});
+		expect(code).toBe(0);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.status).toBe("clean");
+		expect(verdict.newFailures).toEqual([]);
+		expect(verdict.loadOnly).toHaveLength(2);
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### Load-only (passed alone) (2)");
+		expect(text).not.toContain("### New failures");
+	});
+
+	it("stops after the stated total cap and keeps a file it cut new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("tests/b.test.ts", [fail("y")]),
+						fileResult("tests/c.test.ts", [fail("z")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "2"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: true };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts", "tests/b.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.rerun).toEqual({
+			cap: 2,
+			attempted: ["tests/a.test.ts", "tests/b.test.ts"],
+			passed: ["tests/a.test.ts", "tests/b.test.ts"],
+			failed: [],
+			cut: ["tests/c.test.ts"],
+		});
+		expect(verdict.newFailures.map((f: { file: string }) => f.file)).toEqual([
+			"tests/c.test.ts",
+		]);
+		expect(verdict.loadOnly).toHaveLength(2);
+		const text = readFileSync(l.out, "utf8");
+		expect(text).toContain("### New failures (1)");
+		expect(text).toContain(
+			"Rerun cap (2) reached: 1 file(s) kept as new: `tests/c.test.ts`",
+		);
+	});
+
+	it("keeps a file with no readable name, or a rerun that is not a clean pass, new", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("outside/bad.test.ts", [fail("y")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		const calls: string[] = [];
+		const code = main(argv(l, ["--rerun-cap", "5"]), quiet, {
+			runAlone: (file: string) => {
+				calls.push(file);
+				return { passed: "yes" as unknown as boolean };
+			},
+		});
+		expect(calls).toEqual(["tests/a.test.ts"]);
+		expect(code).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.loadOnly).toEqual([]);
+		expect(verdict.newFailures).toHaveLength(2);
+		expect(verdict.rerun.failed).toEqual(["tests/a.test.ts"]);
+		expect(verdict.rerun.cut).toEqual([]);
+	});
+
+	it("does not rerun a new-failure file when --rerun-cap is absent", () => {
+		const l = layout(
+			{
+				"1": {
+					report: report(fileResult("tests/a.test.ts", [fail("x")])),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+		let calls = 0;
+		const code = main(argv(l), quiet, {
+			runAlone: () => {
+				calls += 1;
+				return { passed: true };
+			},
+		});
+		expect(calls).toBe(0);
+		expect(code).toBe(1);
+	});
+
+	it("refuses a malformed --rerun-cap instead of running with an open bound", () => {
+		const l = layout(
+			{
+				"1": { report: report(), exit: 0 },
+				"2": { report: report(), exit: 0 },
+			},
+			baseline([]),
+		);
+		for (const cap of ["-1", "many", "1.5"]) {
+			const errors: string[] = [];
+			const io = { log: () => {}, error: (line: string) => errors.push(line) };
+			let ran = false;
+			expect(
+				main(argv(l, ["--rerun-cap", cap]), io, {
+					runAlone: () => {
+						ran = true;
+						return { passed: true };
+					},
+				}),
+			).toBe(2);
+			expect(ran).toBe(false);
+			expect(errors.join("\n")).toContain(
+				"--rerun-cap must be an integer of at least 0",
+			);
+		}
+	});
+
+	// F1/CR3 (#6307): a zero exit status alone is not evidence that tests ran.
+	// A Vitest run whose every test is skipped or todo, or which wrote no test
+	// result, exits 0 and must stay new.
+	const aloneReport = (
+		fixture: string,
+		file: string,
+		patch: Record<string, unknown> = {},
+	) => {
+		const doc = JSON.parse(
+			readFileSync(
+				join(ROOT, "tests/fixtures/vitest-json-report/vitest-5.0.5", fixture),
+				"utf8",
+			),
+		);
+		for (const result of doc.testResults) result.name = `/project/${file}`;
+		return { ...doc, ...patch };
+	};
+	const todoReport = (file: string) => {
+		const doc = aloneReport("skipped.json", file);
+		doc.numTodoTests = 1;
+		doc.numPendingTests = 0;
+		doc.testResults[0].assertionResults[0].status = "todo";
+		return doc;
+	};
+	const stageAlone = (
+		answers: Record<
+			string,
+			{
+				report?: unknown;
+				raw?: string;
+				status?: number;
+				timedOut?: boolean;
+				throws?: boolean;
+			}
+		>,
+	) => {
+		const calls: Array<{ args: string[]; options: Record<string, unknown> }> =
+			[];
+		spawnSyncMock.mockImplementation(
+			(_command: string, args: string[], options: Record<string, unknown>) => {
+				calls.push({ args, options });
+				const file = args.find((arg) => /^tests\/.+\.test\.ts$/.test(arg));
+				const answer = (file && answers[file]) || {};
+				const output = args.find((arg) => arg.startsWith("--outputFile="));
+				if (answer.throws) throw new Error("spawn failed");
+				if (output && !answer.timedOut) {
+					const path = output.slice("--outputFile=".length);
+					if (answer.raw !== undefined) writeFileSync(path, answer.raw);
+					else if (answer.report !== undefined)
+						writeFileSync(path, JSON.stringify(answer.report));
+				}
+				if (answer.timedOut)
+					return {
+						status: null,
+						signal: "SIGKILL",
+						stdout: "",
+						stderr: "",
+						error: Object.assign(new Error("ETIMEDOUT"), {
+							code: "ETIMEDOUT",
+						}),
+					};
+				return {
+					status: answer.status ?? 0,
+					signal: null,
+					stdout: "",
+					stderr: "",
+				};
+			},
+		);
+		return calls;
+	};
+	const oneFailure = () =>
+		layout(
+			{
+				"1": {
+					report: report(fileResult("tests/a.test.ts", [fail("x")])),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+	const twoFailures = () =>
+		layout(
+			{
+				"1": {
+					report: report(
+						fileResult("tests/a.test.ts", [fail("x")]),
+						fileResult("tests/b.test.ts", [fail("y")]),
+					),
+					exit: 1,
+				},
+				"2": {
+					report: report(fileResult("tests/ok.test.ts", [pass("ok")])),
+					exit: 0,
+				},
+			},
+			baseline([]),
+		);
+
+	afterEach(() => spawnSyncMock.mockReset());
+
+	it.each([
+		["all-skipped", () => aloneReport("skipped.json", "tests/a.test.ts")],
+		["todo-only", () => todoReport("tests/a.test.ts")],
+		["zero-executed", () => aloneReport("empty.json", "tests/a.test.ts")],
+	])(
+		"keeps a %s alone rerun new even when vitest exits 0",
+		(_label, makeReport) => {
+			const l = oneFailure();
+			const calls = stageAlone({
+				"tests/a.test.ts": { report: makeReport(), status: 0 },
+			});
+			expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(1);
+			expect(calls).toHaveLength(1);
+			expect(calls[0].args).toContain("--reporter=json");
+			expect(calls[0].args.some((arg) => arg.startsWith("--outputFile="))).toBe(
+				true,
+			);
+			const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+			expect(verdict.loadOnly).toEqual([]);
+			expect(verdict.newFailures.map((f: { file: string }) => f.file)).toEqual([
+				"tests/a.test.ts",
+			]);
+		},
+	);
+
+	it("keeps an alone rerun new when the report counts zero passed tests despite a passed assertion", () => {
+		const l = oneFailure();
+		stageAlone({
+			"tests/a.test.ts": {
+				report: aloneReport("pass.json", "tests/a.test.ts", {
+					numPassedTests: 0,
+				}),
+				status: 0,
+			},
+		});
+		expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.loadOnly).toEqual([]);
+	});
+
+	it("keeps an alone rerun new when the JSON report proves a different file passed", () => {
+		const l = oneFailure();
+		stageAlone({
+			"tests/a.test.ts": {
+				report: aloneReport("pass.json", "tests/other.test.ts"),
+				status: 0,
+			},
+		});
+		expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(1);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.loadOnly).toEqual([]);
+		expect(verdict.newFailures).toHaveLength(1);
+	});
+
+	it("keeps an alone rerun new when its JSON report is missing or unparseable", () => {
+		for (const answer of [{}, { raw: "{not json" }]) {
+			spawnSyncMock.mockReset();
+			const l = oneFailure();
+			stageAlone({ "tests/a.test.ts": { ...answer, status: 0 } });
+			expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(1);
+			const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+			expect(verdict.loadOnly).toEqual([]);
+			expect(verdict.newFailures).toHaveLength(1);
+		}
+	});
+
+	it("moves a file whose JSON report shows an executed passing test to load-only", () => {
+		const l = oneFailure();
+		stageAlone({
+			"tests/a.test.ts": {
+				report: aloneReport("pass.json", "tests/a.test.ts"),
+				status: 0,
+			},
+		});
+		expect(main(argv(l, ["--rerun-cap", "5"]), quiet)).toBe(0);
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.status).toBe("clean");
+		expect(verdict.loadOnly).toHaveLength(1);
+	});
+
+	// F4/CR1 (#6307): a hanging rerun must be bounded, killed, kept new, and
+	// must not stop later files or the report/verdict from being written.
+	it("bounds a timed-out rerun, keeps it new, continues to later files, and publishes the report", () => {
+		const l = twoFailures();
+		const calls = stageAlone({
+			"tests/a.test.ts": { timedOut: true },
+			"tests/b.test.ts": {
+				report: aloneReport("pass.json", "tests/b.test.ts"),
+				status: 0,
+			},
+		});
+		const lines: string[] = [];
+		const code = main(
+			argv(l, ["--rerun-cap", "5"]),
+			{ log: (line: string) => lines.push(line), error: () => {} },
+			{},
+		);
+		expect(code).toBe(1);
+		expect(calls).toHaveLength(2);
+		for (const call of calls) {
+			expect(Number(call.options.timeout)).toBeGreaterThan(0);
+			expect(Number(call.options.timeout)).toBeLessThanOrEqual(3 * 60_000);
+			expect(call.options.killSignal).toBe("SIGKILL");
+		}
+		const verdict = JSON.parse(readFileSync(l.json, "utf8"));
+		expect(verdict.newFailures.map((f: { file: string }) => f.file)).toEqual([
+			"tests/a.test.ts",
+		]);
+		expect(verdict.loadOnly.map((f: { file: string }) => f.file)).toEqual([
+			"tests/b.test.ts",
+		]);
+		expect(readFileSync(l.out, "utf8")).toContain("tests/a.test.ts");
+		expect(lines.join("\n")).toContain("tests/a.test.ts alone timed out");
+	});
+});
+
+describe("alone reruns on Windows keys (#6307 F3)", () => {
+	afterEach(() => {});
+
+	it("dedupes case-only file spellings on Windows, keeping the first display spelling", () => {
+		const first = { file: "tests/A.test.ts", test: null, message: "" };
+		const second = { file: "tests/a.test.ts", test: null, message: "" };
+		expect(rerunFilesFor([first, second], 1, { platform: "windows" })).toEqual({
+			files: ["tests/A.test.ts"],
+			cut: [],
+		});
+		const verdict = {
+			platform: "windows",
+			status: "attention" as const,
+			refused: [],
+			incomplete: [],
+			newFailures: [first],
+			loadOnly: [],
+			timedOut: [],
+			timeoutBudget: [],
+			removable: [],
+			stillRed: 0,
+			observed: { files: 1, tests: 1, failed: 1 },
+		};
+		const applied = applyAloneReruns(verdict, {
+			cap: 5,
+			passed: ["tests/a.test.ts"],
+			platform: "windows",
+		});
+		expect(applied.loadOnly.map((f) => f.file)).toEqual(["tests/A.test.ts"]);
+		expect(applied.rerun?.passed).toEqual(["tests/A.test.ts"]);
 	});
 });
 

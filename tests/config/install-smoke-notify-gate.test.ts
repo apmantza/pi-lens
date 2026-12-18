@@ -1,9 +1,10 @@
 // Pins .github/workflows/install-smoke-notify.yml (#6238), the workflow that
-// reports the scheduled runs of install-smoke.yml and grammar-health.yml. A `workflow_run` workflow cannot
-// be run from a branch, so these tests are the only pre-merge read of its
-// gate: they load the REAL file with yaml and evaluate the LOADED `if:` string
-// (never a hand-copied restatement) against synthetic `workflow_run` contexts,
-// the technique of tests/config/ci-infra-kill-rerun-gate.test.ts.
+// reports the scheduled runs of install-smoke.yml, grammar-health.yml and
+// (#6293) the scheduled workflows that file no tracker of their own. A
+// `workflow_run` workflow cannot be run from a branch, so these tests are the
+// only pre-merge read of its gate: they load the REAL file with yaml and
+// evaluate the LOADED `if:` string (never a hand-copied restatement) against
+// synthetic `workflow_run` contexts, the technique of tests/config/ci-infra-kill-rerun-gate.test.ts.
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -11,8 +12,18 @@ import yaml from "../../clients/deps/js-yaml.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "../..");
 const NOTIFY_PATH = ".github/workflows/install-smoke-notify.yml";
-const SMOKE_PATH = ".github/workflows/install-smoke.yml";
-const GRAMMAR_PATH = ".github/workflows/grammar-health.yml";
+// The workflows the notifier reports, by file; their `name:` is what
+// `workflow_run.workflows` must hold (#6293). Which scheduled workflow is in
+// this list or exempt is tests/config/scheduled-workflow-follow-up.test.ts.
+const REPORTED_PATHS = [
+	".github/workflows/install-smoke.yml",
+	".github/workflows/grammar-health.yml",
+	".github/workflows/codeql.yml",
+	".github/workflows/lifecycle-smoke.yml",
+	".github/workflows/osv-scan.yml",
+	".github/workflows/parser-smoke.yml",
+	".github/workflows/sonar-coverage.yml",
+];
 
 type Step = {
 	name?: string;
@@ -78,9 +89,9 @@ function evaluateIf(expr: string, ctx: Ctx): boolean {
 describe("install-smoke-notify.yml (#6238)", () => {
 	// Recurrence: the notifier reading a workflow other than the one it was
 	// written for, or an event nobody can start from a branch.
-	it("fires on the completion of install-smoke.yml and grammar-health.yml, and on nothing else", () => {
+	it("fires on the completion of the reported workflows, and on nothing else", () => {
 		expect(notify.on?.workflow_run).toEqual({
-			workflows: [load(SMOKE_PATH).name, load(GRAMMAR_PATH).name],
+			workflows: REPORTED_PATHS.map((path) => load(path).name),
 			types: ["completed"],
 		});
 		expect(Object.keys(notify.on ?? {})).toEqual(["workflow_run"]);

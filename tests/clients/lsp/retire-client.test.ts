@@ -75,18 +75,21 @@ type Raw = {
 		idleEvictionTimers: Map<string, unknown>;
 		makeCapacityForClient(key: string): Promise<boolean>;
 	};
-	auxNotifyInflight: Map<string, { client: unknown; unacked: number }>;
-	auxNotifyDrainLatencyEwma: Map<string, number>;
-	notifyWriteBackpressureStreak: Map<string, number>;
-	outstandingAuxNotifyWrites: Map<string, unknown>;
-	noteAuxNotifyIssued(key: string, client: unknown): void;
-	auxNotifyWedgeBudgetMs(key: string): number;
-	demoteForNotifyStall(
-		key: string,
-		entry: { client: Fake; info: { id: string } },
-		filePath: string,
-		reason: unknown,
-	): void;
+	/** #6235: the per-generation notify state lives on the service's pacer. */
+	notifyPacer: {
+		auxNotifyInflight: Map<string, { client: unknown; unacked: number }>;
+		auxNotifyDrainLatencyEwma: Map<string, number>;
+		notifyWriteBackpressureStreak: Map<string, number>;
+		outstandingAuxNotifyWrites: Map<string, unknown>;
+		noteAuxNotifyIssued(key: string, client: unknown): void;
+		auxNotifyWedgeBudgetMs(key: string): number;
+		demoteForNotifyStall(
+			key: string,
+			entry: { client: Fake; info: { id: string } },
+			filePath: string,
+			reason: unknown,
+		): void;
+	};
 	getClientForFile(filePath: string): Promise<{ client: Fake } | undefined>;
 	shutdown(): Promise<void>;
 };
@@ -113,15 +116,15 @@ function seedLifetimeState(
 ): void {
 	// A notify write still outstanding when the client retires: its waiter must be
 	// released, not left parked on a generation that no longer exists.
-	raw.outstandingAuxNotifyWrites.set(key, {
+	raw.notifyPacer.outstandingAuxNotifyWrites.set(key, {
 		wedgeTimer: undefined,
 		resolveSettled,
 	});
 	raw.state.demonstratedReady.add(key);
 	raw.state.demonstratedCold.add(key);
-	raw.notifyWriteBackpressureStreak.set(key, 2);
-	raw.auxNotifyDrainLatencyEwma.set(key, 850);
-	raw.noteAuxNotifyIssued(key, client);
+	raw.notifyPacer.notifyWriteBackpressureStreak.set(key, 2);
+	raw.notifyPacer.auxNotifyDrainLatencyEwma.set(key, 850);
+	raw.notifyPacer.noteAuxNotifyIssued(key, client);
 	raw.clientRegistry.clientLastUsedAt.set(key, 1);
 }
 
@@ -131,12 +134,12 @@ function expectRetired(raw: Raw, key: string): void {
 	expect(raw.clientRegistry.clientLastUsedAt.has(key)).toBe(false);
 	expect(raw.state.demonstratedReady.has(key)).toBe(false);
 	expect(raw.state.demonstratedCold.has(key)).toBe(false);
-	expect(raw.notifyWriteBackpressureStreak.has(key)).toBe(false);
+	expect(raw.notifyPacer.notifyWriteBackpressureStreak.has(key)).toBe(false);
 	expect(raw.clientRegistry.idleEvictionTimers.has(key)).toBe(false);
-	expect(raw.outstandingAuxNotifyWrites.has(key)).toBe(false);
+	expect(raw.notifyPacer.outstandingAuxNotifyWrites.has(key)).toBe(false);
 	// #3585: the two entries the paths disagreed on.
-	expect(raw.auxNotifyInflight.has(key)).toBe(false);
-	expect(raw.auxNotifyDrainLatencyEwma.has(key)).toBe(false);
+	expect(raw.notifyPacer.auxNotifyInflight.has(key)).toBe(false);
+	expect(raw.notifyPacer.auxNotifyDrainLatencyEwma.has(key)).toBe(false);
 }
 
 describe("#3585 retireClient — one retirement for every path", () => {
@@ -181,8 +184,9 @@ describe("#3585 retireClient — one retirement for every path", () => {
 	 * 2 x 850 x 8 = 13 600 ms instead of the fixed floor.
 	 */
 	function replacementBudgetMs(replacement: Fake): number {
-		for (let i = 0; i < 8; i++) raw.noteAuxNotifyIssued(key, replacement);
-		return raw.auxNotifyWedgeBudgetMs(key);
+		for (let i = 0; i < 8; i++)
+			raw.notifyPacer.noteAuxNotifyIssued(key, replacement);
+		return raw.notifyPacer.auxNotifyWedgeBudgetMs(key);
 	}
 
 	const PATHS: Array<[string, () => Promise<void>]> = [
@@ -207,7 +211,7 @@ describe("#3585 retireClient — one retirement for every path", () => {
 		[
 			"notify-stall demotion",
 			async () => {
-				raw.demoteForNotifyStall(
+				raw.notifyPacer.demoteForNotifyStall(
 					key,
 					{ client: first, info: { id: "typescript" } },
 					"/repo/main.ts",
@@ -238,9 +242,11 @@ describe("#3585 retireClient — one retirement for every path", () => {
 				// entries; only the predecessor-keyed ones are asserted gone.
 				expect(raw.state.clients.get(key)).not.toBe(first);
 				expect(raw.state.demonstratedCold.has(key)).toBe(false);
-				expect(raw.notifyWriteBackpressureStreak.has(key)).toBe(false);
-				expect(raw.auxNotifyInflight.has(key)).toBe(false);
-				expect(raw.auxNotifyDrainLatencyEwma.has(key)).toBe(false);
+				expect(raw.notifyPacer.notifyWriteBackpressureStreak.has(key)).toBe(
+					false,
+				);
+				expect(raw.notifyPacer.auxNotifyInflight.has(key)).toBe(false);
+				expect(raw.notifyPacer.auxNotifyDrainLatencyEwma.has(key)).toBe(false);
 				return;
 			}
 			expectRetired(raw, key);

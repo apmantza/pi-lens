@@ -1,0 +1,5 @@
+import { Q48 } from "./.owner-plant-refused.js";
+export function q48caller(state: LSPClientState): string {
+	Q48.held = state;
+	return Q48.dump();
+}

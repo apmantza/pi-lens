@@ -1,0 +1,11 @@
+export function q43() {
+	const box: { v: unknown } = { v: undefined };
+	return {
+		box,
+		read(): boolean {
+			return ((box.v as { serverId?: string })?.serverId ?? "").startsWith(
+				"o" + "pengrep",
+			);
+		},
+	};
+}

@@ -1,3 +1,4 @@
+// lane: windows-vitest (#4591): the owner asserts on the real Windows temp directory.
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";

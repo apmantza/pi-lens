@@ -6,8 +6,10 @@
  * otherwise declares a deviation from a named rule here, with what was
  * observed and where it was measured; an undeclared server is read as
  * conformant. The nightly conformance probe (`scripts/probe-lsp-conformance.mjs`)
- * iterates {@link RULE_IDS}, so every installed server gets one matrix row per
- * rule, and a rule whose probe has not landed yet reads `pending`.
+ * iterates {@link RULE_IDS}: every installed server gets one matrix row per
+ * rule the server decides, one client row holds the rules marked
+ * `decidedBy: "client"`, and a rule whose probe has not landed yet reads
+ * `pending`.
  *
  * `defaultHandler` names the client behaviour that implements the rule for a
  * conformant server. The names are the keys of the client's handler table;
@@ -40,11 +42,58 @@ export type SpecVersion =
 
 /** The probes the nightly runs; `pending` marks a rule with none yet. */
 export type ProbeKey =
+	| "resend-identical"
 	| "initialize-raw"
 	| "publish-version"
 	| "republish-on-change"
 	| "workspace-edit-shape"
-	| "apply-edit-answer";
+	| "apply-edit-answer"
+	| "first-publish"
+	| "stale-after-burst"
+	| "save-changes-answer"
+	| "save-after-change-order"
+	| "workdone-progress"
+	| "rules-refreshed"
+	| "document-analyzed"
+	| "resource-operation-order"
+	// #6279 slice 3.
+	| "watched-files-notice"
+	| "initialized-once"
+	| "shutdown-then-exit"
+	| "open-close-balanced"
+	| "close-after-open"
+	| "change-version-increases"
+	| "cancel-request"
+	| "pull-unchanged"
+	| "pull-related-documents"
+	| "diagnostic-refresh"
+	| "server-cancelled-retrigger"
+	| "position-encoding"
+	// #6279 slice 4.
+	| "midwrite-recovery"
+	| "server-status-ready"
+	| "content-modified-retry"
+	| "configuration-answer"
+	| "configuration-push"
+	| "workspace-folders-answer"
+	| "capability-gated-request"
+	| "dynamic-registration"
+	| "dynamic-unregistration"
+	| "progress-create-answer"
+	| "show-message"
+	| "telemetry-event"
+	// #6279 slice 5.
+	| "versioned-edit-stale"
+	| "execute-command-edits"
+	| "rename-result"
+	| "code-action-resolve"
+	| "will-rename-edit"
+	| "file-operation-notices"
+	| "location-result-shapes"
+	| "null-is-no-result"
+	| "document-symbol-shapes"
+	| "workspace-symbol-shapes"
+	| "call-hierarchy-two-step";
 
 export interface SpecRule {
 	/** Stable id. A deviation and a matrix row name the rule by it. */
@@ -82,6 +131,15 @@ export interface SpecRule {
 	readonly defaultHandler: string;
 	/** The matrix probe that measures the rule, or `pending`. */
 	readonly probe: ProbeKey | "pending";
+	/**
+	 * `client`: the outcome is what the client sends or answers, the same on
+	 * every server, so the nightly reports the rule once in its client row
+	 * instead of once per server (#6279), judged on every measured server's
+	 * trace (slice 3). Absent: the server decides it, or the outcome depends
+	 * on the server, as with a push sent only to servers with settings or a
+	 * notice sent only for registered filters.
+	 */
+	readonly decidedBy?: "client";
 }
 
 export const SPEC_RULES = [
@@ -140,7 +198,7 @@ export const SPEC_RULES = [
 		expected:
 			"the first publish after didOpen is the answer for the opened content",
 		defaultHandler: "FIRST_PUBLISH_IS_ANSWER",
-		probe: "pending",
+		probe: "first-publish",
 	},
 	{
 		id: "STALE_AFTER_BURST",
@@ -152,7 +210,7 @@ export const SPEC_RULES = [
 		expected:
 			"after two changes in a row, no publish for the older content arrives stamped as the newer version",
 		defaultHandler: "DROP_SUPERSEDED_VERSION",
-		probe: "pending",
+		probe: "stale-after-burst",
 	},
 	{
 		id: "RESEND_IDENTICAL_ANSWERED",
@@ -164,7 +222,7 @@ export const SPEC_RULES = [
 		expected:
 			"a change that carries the bytes the server already holds is still a change: the server publishes for the new version",
 		defaultHandler: "RESEND_EXPECTS_ANSWER",
-		probe: "pending",
+		probe: "resend-identical",
 	},
 	{
 		id: "SAVE_CHANGES_ANSWER",
@@ -176,7 +234,7 @@ export const SPEC_RULES = [
 		expected:
 			"the answer for synced content does not wait for didSave; a save adds no new content",
 		defaultHandler: "ANSWER_WITHOUT_SAVE",
-		probe: "pending",
+		probe: "save-changes-answer",
 	},
 	{
 		id: "PULL_UNCHANGED",
@@ -188,9 +246,12 @@ export const SPEC_RULES = [
 		expected:
 			"a server returns an `unchanged` report only for a pull that carried a previous result id; otherwise a full report",
 		defaultHandler: "REUSE_ON_UNCHANGED",
-		probe: "pending",
+		probe: "pull-unchanged",
 	},
 	{
+		// #6231 measured 2026-12-17: rust-analyzer 1.99.1 on a two-file crate
+		// returned no relatedDocuments in any textDocument/diagnostic report,
+		// with relatedDocumentSupport omitted or declared; no declaration ships.
 		id: "PULL_RELATED_DOCUMENTS",
 		section: "#diagnosticClientCapabilities",
 		since: "3.17",
@@ -200,9 +261,13 @@ export const SPEC_RULES = [
 		expected:
 			"with relatedDocumentSupport declared, a pull report may carry relatedDocuments, each replacing that document's diagnostics",
 		defaultHandler: "APPLY_RELATED_DOCUMENTS",
-		probe: "pending",
+		probe: "pull-related-documents",
 	},
 	{
+		// #6231 measured 2026-12-17: rust-analyzer 1.99.1 sent 4
+		// workspace/diagnostic/refresh requests (after crate graph build and
+		// didChange, plus flycheck) with refreshSupport declared and 1 without
+		// (flycheck only), so the client declares refreshSupport.
 		id: "DIAGNOSTIC_REFRESH",
 		section: "#diagnostic_refresh",
 		since: "3.17",
@@ -213,7 +278,7 @@ export const SPEC_RULES = [
 		expected:
 			"with refreshSupport declared, the server asks the client to pull again with workspace/diagnostic/refresh",
 		defaultHandler: "REPULL_ON_REFRESH",
-		probe: "pending",
+		probe: "diagnostic-refresh",
 	},
 	{
 		id: "SERVER_CANCELLED_RETRIGGER",
@@ -225,7 +290,7 @@ export const SPEC_RULES = [
 		expected:
 			"a pull cancelled with ServerCancelled (-32802) is asked again when data.retriggerRequest is true or absent",
 		defaultHandler: "RETRIGGER_ONCE",
-		probe: "pending",
+		probe: "server-cancelled-retrigger",
 	},
 	{
 		id: "POSITION_ENCODING",
@@ -237,7 +302,7 @@ export const SPEC_RULES = [
 		expected:
 			"positions in both directions use the encoding the server chose from the client's offer",
 		defaultHandler: "CONVERT_NEGOTIATED_ENCODING",
-		probe: "pending",
+		probe: "position-encoding",
 	},
 	{
 		id: "MIDWRITE_RECOVERY",
@@ -250,7 +315,7 @@ export const SPEC_RULES = [
 		expected:
 			"newly pushed diagnostics replace every earlier push for the document; nothing merges",
 		defaultHandler: "REPLACE_ON_PUBLISH",
-		probe: "pending",
+		probe: "midwrite-recovery",
 	},
 	{
 		id: "WORKDONE_PROGRESS_READY",
@@ -263,7 +328,7 @@ export const SPEC_RULES = [
 		expected:
 			"analysis reported through work-done progress is finished when its `end` arrives",
 		defaultHandler: "WAIT_FOR_PROGRESS_END",
-		probe: "pending",
+		probe: "workdone-progress",
 	},
 	// #6247 slice 2: every other method the client sends or handles, by family
 	// in order of risk. Each row is `pending` until its probe lands.
@@ -290,9 +355,9 @@ export const SPEC_RULES = [
 			"If resource operations are present, clients need to execute the operations in the order in which they are provided.",
 		kind: "spec",
 		expected:
-			"create, rename and delete operations and the text edits around them apply in the order the edit lists them; an invalid sequence fails the edit",
+			"create, rename and delete operations and the text edits around them apply in the order the edit lists them; an invalid sequence fails the edit, and a failure at change i leaves exactly the changes before i applied (the nightly reads the answer to each edit carrying a resource operation; the real-handler tests pin the bytes)",
 		defaultHandler: "APPLY_OPERATIONS_IN_ORDER",
-		probe: "pending",
+		probe: "resource-operation-order",
 	},
 	{
 		id: "VERSIONED_EDIT_STALE",
@@ -304,7 +369,7 @@ export const SPEC_RULES = [
 		expected:
 			"a text document edit names the document version it was computed for, so the client can check that version before the edit is applied",
 		defaultHandler: "REFUSE_STALE_EDIT",
-		probe: "pending",
+		probe: "versioned-edit-stale",
 	},
 	{
 		id: "APPLY_EDIT_ANSWER",
@@ -330,7 +395,7 @@ export const SPEC_RULES = [
 		expected:
 			"a command is sent only when the server listed it in `executeCommandProvider.commands` or registered it; its edits arrive as applyEdit requests while it runs",
 		defaultHandler: "ADVERTISED_COMMANDS_ONLY",
-		probe: "pending",
+		probe: "execute-command-edits",
 	},
 	{
 		id: "RENAME_RESULT",
@@ -343,7 +408,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is a WorkspaceEdit or null, and null means no change is required",
 		defaultHandler: "NULL_RENAME_IS_NO_CHANGE",
-		probe: "pending",
+		probe: "rename-result",
 	},
 	{
 		id: "CODE_ACTION_RESOLVE",
@@ -356,7 +421,7 @@ export const SPEC_RULES = [
 		expected:
 			"codeAction/resolve goes only to a server whose codeActionProvider declares resolveProvider",
 		defaultHandler: "RESOLVE_ONLY_WHEN_PROVIDED",
-		probe: "pending",
+		probe: "code-action-resolve",
 	},
 	{
 		id: "WILL_RENAME_EDIT",
@@ -369,7 +434,7 @@ export const SPEC_RULES = [
 		expected:
 			"the returned WorkspaceEdit, when any, is applied before the rename; a slow or failing answer may be dropped",
 		defaultHandler: "APPLY_BEFORE_RENAME",
-		probe: "pending",
+		probe: "will-rename-edit",
 	},
 	{
 		id: "FILE_OPERATION_NOTICES",
@@ -382,7 +447,7 @@ export const SPEC_RULES = [
 		expected:
 			"after the client renames or creates a file, the server is told with didRenameFiles or didCreateFiles",
 		defaultHandler: "NOTIFY_FILE_OPERATIONS",
-		probe: "pending",
+		probe: "file-operation-notices",
 	},
 	// Lifecycle and sync.
 	{
@@ -396,7 +461,8 @@ export const SPEC_RULES = [
 		expected:
 			"initialized goes once, after the initialize result and before any other request or notification",
 		defaultHandler: "SEND_INITIALIZED_ONCE",
-		probe: "pending",
+		probe: "initialized-once",
+		decidedBy: "client",
 	},
 	{
 		id: "SHUTDOWN_THEN_EXIT",
@@ -409,7 +475,8 @@ export const SPEC_RULES = [
 		expected:
 			"shutdown first, exit after its response, and nothing but exit after shutdown",
 		defaultHandler: "SHUTDOWN_BEFORE_EXIT",
-		probe: "pending",
+		probe: "shutdown-then-exit",
+		decidedBy: "client",
 	},
 	{
 		id: "OPEN_CLOSE_BALANCED",
@@ -421,7 +488,8 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "a document is opened at most once until it is closed",
 		defaultHandler: "BALANCE_OPEN_CLOSE",
-		probe: "pending",
+		probe: "open-close-balanced",
+		decidedBy: "client",
 	},
 	{
 		id: "CLOSE_AFTER_OPEN",
@@ -433,7 +501,8 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "only an open document is closed",
 		defaultHandler: "CLOSE_ONLY_OPEN",
-		probe: "pending",
+		probe: "close-after-open",
+		decidedBy: "client",
 	},
 	{
 		id: "CHANGE_VERSION_INCREASES",
@@ -446,7 +515,8 @@ export const SPEC_RULES = [
 		expected:
 			"every didChange carries a version greater than the document's previous one",
 		defaultHandler: "INCREASE_VERSION_PER_CHANGE",
-		probe: "pending",
+		probe: "change-version-increases",
+		decidedBy: "client",
 	},
 	{
 		id: "SAVE_AFTER_CHANGE_ORDER",
@@ -461,7 +531,7 @@ export const SPEC_RULES = [
 		expected:
 			"a server handles a didSave after every didChange sent ahead of it, so the saved text is the text the last change produced",
 		defaultHandler: "SEND_SAVE_AFTER_CHANGE",
-		probe: "pending",
+		probe: "save-after-change-order",
 	},
 	{
 		id: "CANCEL_REQUEST",
@@ -475,7 +545,7 @@ export const SPEC_RULES = [
 		expected:
 			"a cancelled request still gets a response, an error or a partial result; the client does not wait for it",
 		defaultHandler: "RELEASE_ON_CANCEL",
-		probe: "pending",
+		probe: "cancel-request",
 	},
 	{
 		id: "CONTENT_MODIFIED_RETRY",
@@ -486,7 +556,7 @@ export const SPEC_RULES = [
 		expected:
 			"a request that errors with ContentModified (-32801) may be resent",
 		defaultHandler: "RETRY_ONCE_ON_CONTENT_MODIFIED",
-		probe: "pending",
+		probe: "content-modified-retry",
 	},
 	{
 		id: "CONFIGURATION_ANSWER",
@@ -499,7 +569,8 @@ export const SPEC_RULES = [
 		expected:
 			"one answer per requested item, in item order, and null for a setting the client cannot provide",
 		defaultHandler: "ANSWER_PER_ITEM",
-		probe: "pending",
+		probe: "configuration-answer",
+		decidedBy: "client",
 	},
 	{
 		id: "CONFIGURATION_PUSH",
@@ -512,7 +583,7 @@ export const SPEC_RULES = [
 		expected:
 			"the client tells the server its settings with didChangeConfiguration",
 		defaultHandler: "PUSH_SETTINGS_AFTER_INITIALIZED",
-		probe: "pending",
+		probe: "configuration-push",
 	},
 	{
 		id: "WATCHED_FILES_NOTICE",
@@ -525,7 +596,7 @@ export const SPEC_RULES = [
 		expected:
 			"a change the client makes to a file on disk reaches the server as a watched-files event",
 		defaultHandler: "NOTIFY_OWN_WRITES",
-		probe: "pending",
+		probe: "watched-files-notice",
 	},
 	{
 		id: "WORKSPACE_FOLDERS_ANSWER",
@@ -537,7 +608,8 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "the answer lists the client's open workspace folders",
 		defaultHandler: "ANSWER_ONE_ROOT",
-		probe: "pending",
+		probe: "workspace-folders-answer",
+		decidedBy: "client",
 	},
 	// Capability gating.
 	{
@@ -550,7 +622,8 @@ export const SPEC_RULES = [
 		expected:
 			"a request goes only to a server that advertised its capability, statically or by registration",
 		defaultHandler: "UNSUPPORTED_NOT_EMPTY",
-		probe: "pending",
+		probe: "capability-gated-request",
+		decidedBy: "client",
 	},
 	{
 		id: "DYNAMIC_REGISTRATION",
@@ -563,7 +636,7 @@ export const SPEC_RULES = [
 		expected:
 			"a registration adds its method's capability after initialize, so the initialize result alone is not the capability set",
 		defaultHandler: "TRACK_REGISTRATIONS",
-		probe: "pending",
+		probe: "dynamic-registration",
 	},
 	{
 		id: "DYNAMIC_UNREGISTRATION",
@@ -576,7 +649,7 @@ export const SPEC_RULES = [
 		expected:
 			"an unregistration withdraws the capability its registration added; a request it gated then reads unsupported",
 		defaultHandler: "WITHDRAW_ON_UNREGISTER",
-		probe: "pending",
+		probe: "dynamic-unregistration",
 	},
 	{
 		id: "PROGRESS_CREATE_ANSWER",
@@ -589,7 +662,8 @@ export const SPEC_RULES = [
 		expected:
 			"the client answers the request, after which the server reports against the token",
 		defaultHandler: "ACCEPT_PROGRESS_TOKEN",
-		probe: "pending",
+		probe: "progress-create-answer",
+		decidedBy: "client",
 	},
 	{
 		id: "SHOW_MESSAGE",
@@ -602,7 +676,8 @@ export const SPEC_RULES = [
 		expected:
 			"a notification the client may display; it answers nothing and changes no document state",
 		defaultHandler: "OBSERVE_SHOW_MESSAGE",
-		probe: "pending",
+		probe: "show-message",
+		decidedBy: "client",
 	},
 	{
 		id: "TELEMETRY_EVENT",
@@ -615,7 +690,8 @@ export const SPEC_RULES = [
 		expected:
 			"the payload is the server's own; the protocol gives it no meaning",
 		defaultHandler: "READ_TELEMETRY_AS_VENDOR_DATA",
-		probe: "pending",
+		probe: "telemetry-event",
+		decidedBy: "client",
 	},
 	{
 		id: "SERVER_STATUS_READY",
@@ -627,7 +703,7 @@ export const SPEC_RULES = [
 		expected:
 			"a server the client offered `experimental.serverStatusNotification` (rust-analyzer) reports `quiescent`; an empty answer before it is not clean",
 		defaultHandler: "HOLD_UNTIL_QUIESCENT",
-		probe: "pending",
+		probe: "server-status-ready",
 	},
 	{
 		id: "RULES_REFRESHED",
@@ -640,7 +716,7 @@ export const SPEC_RULES = [
 		expected:
 			"opengrep's notice that its rules loaded; an empty publish before it is not an answer",
 		defaultHandler: "HOLD_EMPTY_UNTIL_RULES",
-		probe: "pending",
+		probe: "rules-refreshed",
 	},
 	{
 		id: "DOCUMENT_ANALYZED",
@@ -653,7 +729,7 @@ export const SPEC_RULES = [
 		expected:
 			"fsautocomplete's notice that it checked a version; an empty publish for that version before it is not an answer",
 		defaultHandler: "HOLD_EMPTY_UNTIL_ANALYZED",
-		probe: "pending",
+		probe: "document-analyzed",
 	},
 	// Read-only navigation.
 	{
@@ -672,7 +748,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is Location, Location[], LocationLink[] or null; LocationLink[] only for a client that declared linkSupport",
 		defaultHandler: "READ_LOCATION_OR_LINK",
-		probe: "pending",
+		probe: "location-result-shapes",
 	},
 	{
 		id: "NULL_IS_NO_RESULT",
@@ -688,7 +764,7 @@ export const SPEC_RULES = [
 		kind: "spec",
 		expected: "null and an empty array both mean the server found nothing",
 		defaultHandler: "NULL_READS_EMPTY_FAILURE_DOES_NOT",
-		probe: "pending",
+		probe: "null-is-no-result",
 	},
 	{
 		id: "DOCUMENT_SYMBOL_SHAPES",
@@ -701,7 +777,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is DocumentSymbol[] (a hierarchy), SymbolInformation[] (flat, no hierarchy to infer) or null",
 		defaultHandler: "READ_BOTH_SYMBOL_SHAPES",
-		probe: "pending",
+		probe: "document-symbol-shapes",
 	},
 	{
 		id: "WORKSPACE_SYMBOL_SHAPES",
@@ -713,7 +789,7 @@ export const SPEC_RULES = [
 		expected:
 			"the result is SymbolInformation[], WorkspaceSymbol[] or null; a WorkspaceSymbol location may lack a range only for a client with resolveSupport",
 		defaultHandler: "READ_BOTH_WORKSPACE_SYMBOL_SHAPES",
-		probe: "pending",
+		probe: "workspace-symbol-shapes",
 	},
 	{
 		id: "CALL_HIERARCHY_TWO_STEP",
@@ -730,7 +806,7 @@ export const SPEC_RULES = [
 		expected:
 			"incoming and outgoing calls are asked only for an item prepareCallHierarchy returned, of a server that provides call hierarchy",
 		defaultHandler: "PREPARE_THEN_RESOLVE_CALLS",
-		probe: "pending",
+		probe: "call-hierarchy-two-step",
 	},
 ] as const satisfies readonly SpecRule[];
 

@@ -69,6 +69,7 @@ import { getProcessSingleton } from "./process-singletons.js";
 import {
 	endHeldChildren,
 	holdsChildren,
+	mayHoldChildren,
 	provideOwnedChildLedger,
 	settleOwnedChildRows,
 } from "./held-children.js";
@@ -418,14 +419,19 @@ async function writeRegistryWithRetry(
 	});
 }
 
-function writeRegistrySync(file: RegistryFile, target = registryPath()): void {
-	const dir = path.dirname(target);
+/** False when the write was lost; the exit removal records it (#6081 r3). */
+function writeRegistrySync(
+	file: RegistryFile,
+	target = registryPath(),
+): boolean {
 	try {
-		fs.mkdirSync(dir, { recursive: true });
+		fs.mkdirSync(path.dirname(target), { recursive: true });
+		writeFileAtomic(target, JSON.stringify(file), { bestEffort: false });
+		return true;
 	} catch {
-		return;
+		// none: the caller owns the answer; a lost exit removal is recorded.
+		return false;
 	}
-	writeFileAtomic(target, JSON.stringify(file));
 }
 
 // --- Mutations (all read-modify-write whole file) ---
@@ -801,6 +807,10 @@ async function updateHeartbeatNow(patch: HeartbeatPatch): Promise<void> {
 			missing = true;
 			return;
 		}
+		// #6081 r3: a heartbeat refreshes liveness, which a quitting host no
+		// longer has. One whose read straddled the quit start rewrote the
+		// file just before the quit removal, inside the same budget.
+		if (exitRemovalState().quitDeadline !== undefined) return;
 		const now = new Date().toISOString();
 		const current = file.instances[idx];
 		const lspChildren = patch.childUsage
@@ -1240,34 +1250,42 @@ function armExitRemoval(): void {
 	// Run before the sink exit flusher so a deferred removal is durable.
 	process.prependOnceListener("exit", (code) => {
 		if (state.target)
-			removeOwnEntryAtExit(state.target, code, state.quitDeadline);
+			removeOwnEntryAtExit(state.target, code, state.quitDeadline, true);
 	});
 }
 
+/**
+ * #6081 r3: an expired quit deadline does not keep the row. The lock still
+ * makes one attempt, and the exit listener runs under this process's own
+ * fresh async hold on `target` (recorded as an own hold); under any other
+ * hold it acquires as usual (r5). A peer holding the lock (its lock-timeout
+ * record), an unproven identity or a refused write keeps it, each with its
+ * record. A rename the holder already queued in the libuv pool
+ * can still land after this removal (#6081 r4 F1, accepted).
+ */
 function removeOwnEntryAtExit(
 	target: string,
 	code: number,
 	deadlineAt?: number,
+	processExiting = false,
 ): void {
 	if (!endHeldChildren() || code !== 0 || !fs.existsSync(target)) return;
-	if (deadlineAt !== undefined && Date.now() >= deadlineAt) {
-		recordDegradationOnce({
-			kind: "instance-registry-quit-removal-deferred",
-			subject: String(process.pid),
-			reason:
-				"quit deadline exhausted; retained the host row for the next session",
-			metadata: { cause: "deadline" },
-		});
-		return;
-	}
 	const selfStart = ownProcessStartIfKnown();
 	withInstanceRegistryLockSync(
 		target,
 		() => {
 			const file = readRegistrySync(target);
 			const next = withoutOwnEntry(file, selfStart);
-			if (next) writeRegistrySync(next, target);
-			else if (file.instances.some((entry) => entry.pid === process.pid)) {
+			if (next) {
+				if (!writeRegistrySync(next, target))
+					recordDegradationOnce({
+						kind: "instance-registry-quit-removal-deferred",
+						subject: String(process.pid),
+						reason:
+							"the registry write that removes the host row failed; retained it",
+						metadata: { cause: "write" },
+					});
+			} else if (file.instances.some((entry) => entry.pid === process.pid)) {
 				recordDegradationOnce({
 					kind: "instance-registry-quit-removal-deferred",
 					subject: String(process.pid),
@@ -1279,6 +1297,7 @@ function removeOwnEntryAtExit(
 			return true;
 		},
 		deadlineAt,
+		processExiting,
 	);
 }
 
@@ -1304,16 +1323,27 @@ const EXIT_SETTLE_MS = 2_000;
  */
 export async function settleRegistryWritesBeforeExit(): Promise<boolean> {
 	const deadlineAt = exitRemovalState().quitDeadline;
-	const work = settleOwnedChildRows()
-		.then(() =>
-			queueRegistryMutation(async () => {
-				// #6081: preserve the handler-return contract when no child is
-				// held. A held child keeps its recovery row until physical exit.
-				if (deadlineAt !== undefined && !holdsChildren())
-					removeOwnEntryAtExit(registryPath(), 0, deadlineAt);
-			}),
-		)
-		.then(() => true);
+	const queueRemoval = (): Promise<void> =>
+		queueRegistryMutation(async () => {
+			// #6081: preserve the handler-return contract when no child is held.
+			// A held child keeps its recovery row until physical exit.
+			if (deadlineAt !== undefined && !holdsChildren())
+				removeOwnEntryAtExit(registryPath(), 0, deadlineAt);
+		});
+	// #6306: queue the quit removal now when no owned command can still leave
+	// a held group. On Windows that child start-time query can outlast the
+	// 500 ms quit budget, so gating the removal on it left the host row behind
+	// and let the abandoned work remove a successor session's row later. A
+	// late child record after this removal drops instead of re-creating the
+	// entry.
+	// #6308 F5: while an owned leader is live its group can become held when it
+	// exits during the join, so drain first and re-check `holdsChildren()` (the
+	// base ordering); the row stays the recovery record until the exit listener.
+	const work = mayHoldChildren()
+		? settleOwnedChildRows()
+				.then(queueRemoval)
+				.then(() => true)
+		: Promise.all([settleOwnedChildRows(), queueRemoval()]).then(() => true);
 	const settled =
 		deadlineAt === undefined
 			? await withDeadline(work, { ms: EXIT_SETTLE_MS, onTimeout: "undefined" })

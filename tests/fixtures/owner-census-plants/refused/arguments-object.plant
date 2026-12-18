@@ -1,0 +1,3 @@
+export function q5(_state: LSPClientState): string {
+	return JSON.stringify(arguments);
+}

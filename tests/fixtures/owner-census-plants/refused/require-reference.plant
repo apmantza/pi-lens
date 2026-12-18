@@ -1,0 +1,4 @@
+export function m16(): unknown {
+	const load = require;
+	return load("./wait-policy/index.js");
+}

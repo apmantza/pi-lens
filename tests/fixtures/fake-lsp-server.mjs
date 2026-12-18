@@ -258,6 +258,36 @@ let errorFirstPullSpent = false;
 // slow from its very first answer, with no earlier case priming it).
 let pullCount = process.env.FAKE_LSP_DELAY_FIRST_PULL === "1" ? 1 : 0;
 
+// #6233: where the fixture's own findings land. The character is in the wire
+// encoding the server itself uses — pair `FAKE_LSP_PUSH_DIAGNOSTIC_POSITION`
+// with `FAKE_LSP_POSITION_ENCODING=utf-8` to place a finding after a multibyte
+// glyph at the server's byte offset, and read back what the client stores.
+// "line:character".
+const PUSH_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PUSH_DIAGNOSTIC_POSITION;
+const PULL_DIAGNOSTIC_POSITION = process.env.FAKE_LSP_PULL_DIAGNOSTIC_POSITION;
+const PUSH_DIAGNOSTIC_DELAY_MS = Number(
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS ?? 0,
+);
+const PUSH_DIAGNOSTIC_UNOPENED_SUFFIX =
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_UNOPENED_SUFFIX;
+const PUSH_DIAGNOSTIC_RELATED =
+	process.env.FAKE_LSP_PUSH_DIAGNOSTIC_RELATED === "1";
+const HOVER_POSITION = process.env.FAKE_LSP_HOVER_POSITION;
+function parseWirePosition(spec) {
+	const colon = spec.indexOf(":");
+	return {
+		line: Number.parseInt(spec.slice(0, colon), 10),
+		character: Number.parseInt(spec.slice(colon + 1), 10),
+	};
+}
+function wirePositionRange(spec) {
+	const at = parseWirePosition(spec);
+	return {
+		start: at,
+		end: { line: at.line, character: at.character + 1 },
+	};
+}
+
 function sendPullPush(uri) {
 	send({
 		jsonrpc: "2.0",
@@ -677,6 +707,28 @@ function walkAmbient(dir) {
 	}
 }
 
+/** Each named import in `text`, with the files its source can resolve to. */
+function importsOf(text, dir) {
+	return [
+		...text.matchAll(/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g),
+	].map((match) => {
+		const spec = match[2];
+		const candidates = spec.startsWith(".")
+			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
+			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
+		return { match, candidates };
+	});
+}
+
+/** Whether the open document `uri` imports the file `savedUri` names. */
+function importsFile(uri, savedUri) {
+	const saved = fileURLToPath(savedUri);
+	const text = openDocuments.get(uri) ?? "";
+	return importsOf(text, path.dirname(fileURLToPath(uri))).some(
+		({ candidates }) => candidates.includes(saved),
+	);
+}
+
 function checkerDiagnostics(uri) {
 	const text = openDocuments.get(uri) ?? "";
 	const dir = path.dirname(fileURLToPath(uri));
@@ -687,13 +739,8 @@ function checkerDiagnostics(uri) {
 	};
 	const report = (code, message) =>
 		diagnostics.push({ severity: 1, source: "fake-checker", code, message, range });
-	for (const match of text.matchAll(
-		/import\s*(?:type\s*)?\{([^}]*)\}\s*from\s*"([^"]+)"/g,
-	)) {
+	for (const { match, candidates } of importsOf(text, dir)) {
 		const spec = match[2];
-		const candidates = spec.startsWith(".")
-			? [path.join(dir, `${spec}.ts`), path.join(dir, `${spec}.d.ts`)]
-			: [path.join(checkerRoot ?? dir, "node_modules", spec, "index.d.ts")];
 		const view = candidates
 			.map((candidate) => viewOf(candidate))
 			.find((candidate) => candidate !== undefined);
@@ -738,23 +785,59 @@ function checkerDiagnostics(uri) {
 // debounced timer, measured +360..400 ms). A watched-files event names no open
 // document, so it defers them all. A drain reply can then come before the
 // dependents' answers.
-function checkEveryOpenDocument(changedUri) {
+//
+// #4535: `FAKE_LSP_DEPENDENTS_ON_SAVE=1` is the shape measured on clangd 22.1
+// (raw-server controls in #4535): a didOpen or didChange re-checks only that
+// document, a didSave re-checks the open documents that import the saved
+// file (its dependents; #6289 r2 narrowed it from every open document), a
+// watched-files event only drops the closed view it names (no re-check: the
+// next re-send of a dependent reads the new bytes), and a document is
+// published only when its answer differs from the last one published for it,
+// so an identical re-send after the answer already went out is silent.
+// Pyrefly 1.3.2 also re-checks dependents on the watched-files event.
+const DEPENDENTS_ON_SAVE = process.env.FAKE_LSP_DEPENDENTS_ON_SAVE === "1";
+const lastPublished = new Map();
+function checkEveryOpenDocument(changedUri, saved = false) {
 	if (process.env.FAKE_LSP_NO_DIAGNOSTIC_PROVIDER !== "1") return;
-	const publish = (uri) =>
+	const publish = (uri) => {
+		const diagnostics = checkerDiagnostics(uri);
+		if (DEPENDENTS_ON_SAVE) {
+			const answer = JSON.stringify(diagnostics);
+			if (lastPublished.get(uri) === answer) return;
+			lastPublished.set(uri, answer);
+		}
 		send({
 			jsonrpc: "2.0",
 			method: "textDocument/publishDiagnostics",
-			params: { uri, diagnostics: checkerDiagnostics(uri) },
+			params: { uri, diagnostics },
 		});
+	};
 	const deferMs = Number(process.env.FAKE_LSP_DEFER_DEPENDENTS_MS ?? "");
-	if (!(Number.isFinite(deferMs) && deferMs > 0)) {
+	const defer = Number.isFinite(deferMs) && deferMs > 0;
+	if (DEPENDENTS_ON_SAVE) {
+		if (changedUri !== undefined && !saved) {
+			if (openDocuments.has(changedUri)) publish(changedUri);
+			return;
+		}
+	} else if (!defer) {
 		for (const uri of openDocuments.keys()) publish(uri);
 		return;
-	}
-	if (changedUri !== undefined) publish(changedUri);
+	} else if (changedUri !== undefined) publish(changedUri);
+	// A save re-checks the saved file's dependents only, as clangd does; the
+	// other profile re-checks every other open document. Both wait
+	// `FAKE_LSP_DEFER_DEPENDENTS_MS` when set (#6294: clangd 22.1.1 published
+	// the dependent 55-60 ms after the save).
 	const dependents = [...openDocuments.keys()].filter(
-		(uri) => uri !== changedUri,
+		(uri) =>
+			uri !== changedUri &&
+			(!DEPENDENTS_ON_SAVE ||
+				changedUri === undefined ||
+				importsFile(uri, changedUri)),
 	);
+	if (!defer) {
+		for (const uri of dependents) publish(uri);
+		return;
+	}
 	setTimeout(() => {
 		for (const uri of dependents)
 			if (openDocuments.has(uri)) publish(uri);
@@ -1273,10 +1356,13 @@ function cancelPullAfterLoading() {
 // or `refresh` goes out just before the reply. `related` reports the first pulled
 // document as `unchanged` and `related-empty` as a full report with no finding.
 // `after<ms>` holds the reply across a notice. The step `refresh` sends
-// `workspace/diagnostic/refresh`.
+// `workspace/diagnostic/refresh`. #6230: `versionless: true` publishes
+// `{ uri, diagnostics }` alone, the shape typescript-language-server 5.3.0,
+// yaml-language-server 2.0.0 and marksman send (tests/fixtures/lsp-conformance).
 const WIRE_SCRIPT = JSON.parse(process.env.FAKE_LSP_WIRE_SCRIPT ?? "{}");
 let wireEdits = 0;
 let wirePulls = 0;
+let wireWorkspacePulls = 0;
 let firstPulledUri;
 const WIRE_FINDING = {
 	severity: 1,
@@ -1310,9 +1396,10 @@ function playWireSteps(steps, uri, version) {
 				method: "textDocument/publishDiagnostics",
 				params: {
 					uri,
-					...(version !== undefined && {
-						version: event === "superseded" ? version - 1 : version,
-					}),
+					...(version !== undefined &&
+						WIRE_SCRIPT.versionless !== true && {
+							version: event === "superseded" ? version - 1 : version,
+						}),
 					diagnostics: event === "finding" ? [WIRE_FINDING] : [],
 				},
 			});
@@ -1331,9 +1418,33 @@ function answerScriptedPull(id, uri) {
 	else setTimeout(() => replyToScriptedPull(id, uri, answer, first), Number(holdMs)).unref?.();
 	return true;
 }
+function isServerCancelledAnswer(words) {
+	return (
+		words.includes("cancel") ||
+		words.includes("cancel-false") ||
+		words.includes("cancel-no-data")
+	);
+}
+function sendServerCancelledAnswer(id, words) {
+	send({
+		jsonrpc: "2.0",
+		id,
+		error: {
+			code: -32802,
+			message: "server cancelled the request (retriggerRequest)",
+			...(words.includes("cancel-no-data")
+				? {}
+				: {
+						data: { retriggerRequest: words.includes("cancel") },
+					}),
+		},
+	});
+}
 function replyToScriptedPull(id, uri, answer, first) {
 	const words = answer.split("+").filter((word) => !sendWireSignal(word));
-	if (words.includes("fail")) {
+	if (isServerCancelledAnswer(words)) {
+		sendServerCancelledAnswer(id, words);
+	} else if (words.includes("fail")) {
 		send({ jsonrpc: "2.0", id, error: { code: -32603, message: "scripted failure" } });
 	} else {
 		const unchanged = { kind: "unchanged", resultId: "wire" };
@@ -1911,6 +2022,44 @@ function handle(raw) {
 			data.params?.textDocument?.text ?? "",
 		);
 		recoverHealthOn(data.params?.textDocument?.text);
+		if (PUSH_DIAGNOSTIC_POSITION !== undefined) {
+			const publish = () => {
+				const uri = PUSH_DIAGNOSTIC_UNOPENED_SUFFIX
+					? `${data.params?.textDocument?.uri}${PUSH_DIAGNOSTIC_UNOPENED_SUFFIX}`
+					: data.params?.textDocument?.uri;
+				const range = wirePositionRange(PUSH_DIAGNOSTIC_POSITION);
+				send({
+					jsonrpc: "2.0",
+					method: "textDocument/publishDiagnostics",
+					params: {
+						uri,
+						diagnostics: [
+							{
+								severity: 1,
+								code: "FAKE-6233",
+								message: "finding after a multibyte glyph",
+								range,
+								...(PUSH_DIAGNOSTIC_RELATED
+									? {
+										relatedInformation: [
+											{
+												location: { uri, range },
+												message: "related finding",
+											},
+										],
+									}
+									: {}),
+							},
+						],
+					},
+				});
+			};
+			if (PUSH_DIAGNOSTIC_DELAY_MS > 0) {
+				setTimeout(publish, PUSH_DIAGNOSTIC_DELAY_MS);
+			} else {
+				publish();
+			}
+		}
 		playWireSteps(
 			WIRE_SCRIPT.edits?.[wireEdits++],
 			data.params?.textDocument?.uri,
@@ -2135,6 +2284,8 @@ function handle(raw) {
 	// capability gate is proved over the wire and not only in the negotiation
 	// unit. Off by default.
 	if (data.method === "textDocument/didSave") {
+		if (CLOSED_FILE_CACHE && DEPENDENTS_ON_SAVE)
+			checkEveryOpenDocument(data.params?.textDocument?.uri, true);
 		// #3405: a save-triggered server's WHOLE diagnose pass runs here and
 		// nowhere else (Expert recompiles the Mix project on didSave and on
 		// nothing else). `FAKE_LSP_PUBLISH_ON_SAVE=1` reproduces that shape: the
@@ -2207,7 +2358,7 @@ function handle(raw) {
 				if (change.type === 3) ambientFiles.delete(changed);
 				else ambientFiles.add(changed);
 			}
-			checkEveryOpenDocument();
+			if (!DEPENDENTS_ON_SAVE) checkEveryOpenDocument();
 		}
 		if (RECOMPILE_CLEARS_MS >= 0 && !RECOMPILE_NO_WATCHED_CLEAR) {
 			for (const change of data.params?.changes ?? [])
@@ -2288,10 +2439,13 @@ function handle(raw) {
 			id: data.id,
 			result: {
 				contents: { kind: "markdown", value: "**string** — greeting message" },
-				range: {
-					start: { line: 1, character: 6 },
-					end: { line: 1, character: 13 },
-				},
+				range:
+					HOVER_POSITION !== undefined
+						? wirePositionRange(HOVER_POSITION)
+						: {
+								start: { line: 1, character: 6 },
+								end: { line: 1, character: 13 },
+							},
 			},
 		});
 		return;
@@ -2407,6 +2561,14 @@ function handle(raw) {
 				});
 				return;
 			}
+			// #6233: the default finding can land at a configured wire position.
+			let defaultFindingRange = {
+				start: { line: 0, character: 0 },
+				end: { line: 0, character: 5 },
+			};
+			if (PULL_DIAGNOSTIC_POSITION !== undefined) {
+				defaultFindingRange = wirePositionRange(PULL_DIAGNOSTIC_POSITION);
+			}
 			const items = CLOSED_FILE_CACHE
 				? checkerDiagnostics(uri)
 				: isLoading() ||
@@ -2421,10 +2583,7 @@ function handle(raw) {
 								code: process.env.FAKE_LSP_DIAGNOSTIC_CODE ?? "FAKE1001",
 								source: PULL_DIAGNOSTIC_SOURCE,
 								message: PULL_DIAGNOSTIC_MESSAGE,
-								range: {
-									start: { line: 0, character: 0 },
-									end: { line: 0, character: 5 },
-								},
+								range: defaultFindingRange,
 							},
 						];
 			send({
@@ -2467,6 +2626,33 @@ function handle(raw) {
 
 	// Programmable project-wide pull for real-wire workspace sweep tests.
 	if (data.method === "workspace/diagnostic") {
+		if (Array.isArray(WIRE_SCRIPT.workspacePulls)) {
+			const answer =
+				WIRE_SCRIPT.workspacePulls[
+					Math.min(wireWorkspacePulls, WIRE_SCRIPT.workspacePulls.length - 1)
+				];
+			wireWorkspacePulls += 1;
+			const words = answer.split("+").filter((word) => !sendWireSignal(word));
+			if (isServerCancelledAnswer(words)) {
+				sendServerCancelledAnswer(data.id, words);
+				return;
+			}
+			if (words.includes("finding")) {
+				const uri = process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI;
+				send({
+					jsonrpc: "2.0",
+					id: data.id,
+					result: {
+						items: uri
+							? [{ uri, kind: "full", items: [WIRE_FINDING] }]
+							: [],
+					},
+				});
+				return;
+			}
+			send({ jsonrpc: "2.0", id: data.id, result: { items: [] } });
+			return;
+		}
 		const reply = () => {
 			if (process.env.FAKE_LSP_WORKSPACE_DIAGNOSTIC_ERROR === "1") {
 				send({
@@ -2569,7 +2755,21 @@ function handle(raw) {
 				{
 					title: "Replace greeting",
 					kind: "quickfix",
-					data: { uri: data.params?.textDocument?.uri ?? "file:///test.ts" },
+					data: {
+						uri: data.params?.textDocument?.uri ?? "file:///test.ts",
+						// #6233: echo the request range back so a test can read the
+						// wire characters the client sent, observed server-side.
+						...(process.env.FAKE_LSP_CODE_ACTION_ECHO_RANGE === "1"
+							? {
+								echoRange: data.params?.range ?? null,
+								echoContextChars: (
+									data.params?.context?.diagnostics ?? []
+								).map(
+									(d) => d?.range?.start?.character ?? null,
+								),
+							}
+							: {}),
+					},
 				},
 			],
 		});

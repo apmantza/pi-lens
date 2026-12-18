@@ -22,6 +22,7 @@ import {
 	flushLatencyLog,
 	getLatencyLogPath,
 } from "../../clients/latency-logger.js";
+import { normalizeEphemeralMapKey } from "../../clients/path-utils.js";
 import {
 	resetProjectTrust,
 	setProjectTrustState,
@@ -569,8 +570,13 @@ describe("a JSON file whose language server cannot start (#4322)", () => {
 				.filter((message) => !message.includes(TYPOS_FINDING))
 				.sort();
 		const finalOf = (file: string) =>
-			getFileDiagnosticSummaries().find((f) => f.filePath === file)
-				?.hasFinalSnapshot;
+			// The record keeps the first writer's display spelling (`C:/...` or
+			// `C:\\...` on Windows), so the file is found by its map key (#6122).
+			getFileDiagnosticSummaries().find(
+				(f) =>
+					normalizeEphemeralMapKey(f.filePath) ===
+					normalizeEphemeralMapKey(file),
+			)?.hasFinalSnapshot;
 
 		// F1, and its reverse: either server may be the unheard one.
 		for (const unheard of TWIN_IDS) {

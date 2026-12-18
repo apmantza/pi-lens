@@ -1,0 +1,3 @@
+export function m17(label: string): boolean {
+	return label === "typescript";
+}

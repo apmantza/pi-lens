@@ -49,6 +49,7 @@ import {
 } from "../../clients/instance-registry.js";
 import { realIsPidAlive } from "../../clients/pid-liveness.js";
 import { holdOwnChildPid, safeSpawnAsync } from "../../clients/safe-spawn.js";
+import { waitFor } from "./interleaving-kit.js";
 import { removeTempDirSync, setupTestEnvironment } from "./test-utils.js";
 
 /**
@@ -416,6 +417,73 @@ describe.skipIf(process.platform !== "linux")(
 				).rowListed,
 			}).toEqual({ held: true, afterGroupEnd: false });
 		}, 60_000);
+
+		// Recurrence (#6308 F5): the quit removal was queued before the child-row
+		// work, so an owned command still running at quit whose leader exited
+		// during the join left a held group after the row was deleted; the next
+		// session's reaper had no record to read.
+		it("[F5] a live owned command that exits during a pending quit join keeps the recovery row the next start reaps", async () => {
+			const ws = workspace();
+			const host = startHost(ws, "quit-live");
+			const info = (await ready(ws)) as {
+				leaderPid: number;
+				memberPid: number;
+			};
+			members.push(info.memberPid, await readPid(ws, "helper.pid"));
+			await waitFor(
+				() => fs.existsSync(path.join(ws.run, "quitting")),
+				Boolean,
+				{ timeoutMs: 15_000 },
+			);
+			fs.writeFileSync(path.join(ws.run, "exit-leader"), "1");
+			await waitFor(() => isGone(info.leaderPid), Boolean, {
+				timeoutMs: 15_000,
+			});
+			fs.writeFileSync(path.join(ws.run, "lock-release"), "1");
+			await exited(host);
+
+			type Row = { pid: number; children: Array<{ pid: number }> };
+			const result = JSON.parse(
+				fs.readFileSync(path.join(ws.run, "result.json"), "utf8"),
+			) as { holdsChildren: boolean; rows: Row[] };
+			const exitCapture = JSON.parse(
+				fs.readFileSync(path.join(ws.run, "exit-capture.json"), "utf8"),
+			) as { holdsChildren: boolean; rows: Row[] };
+			const keepsLeaderRow = (rows: Row[]) =>
+				rows.some(
+					(entry) =>
+						entry.pid === host.pid &&
+						entry.children.some((child) => child.pid === info.leaderPid),
+				);
+
+			expect({
+				hostExit: host.exitCode,
+				rowsAtSettleKeepLeader: keepsLeaderRow(result.rows),
+				holdsAtSettle: result.holdsChildren,
+				rowsAfterExitKeepLeader: keepsLeaderRow(exitCapture.rows),
+				entryKeptAfterExit: exitCapture.rows.some(
+					(entry) => entry.pid === host.pid,
+				),
+			}).toEqual({
+				hostExit: 0,
+				rowsAtSettleKeepLeader: true,
+				holdsAtSettle: true,
+				rowsAfterExitKeepLeader: true,
+				entryKeptAfterExit: true,
+			});
+
+			const sweep = startHost(ws, "sweep");
+			await exited(sweep);
+			expect({
+				sweepExit: sweep.exitCode,
+				memberSurvives: await survives(info.memberPid, DEATH_WAIT_MS),
+				sweepEntryLeft: entryPids(ws).includes(host.pid as number),
+			}).toEqual({
+				sweepExit: 0,
+				memberSurvives: false,
+				sweepEntryLeft: false,
+			});
+		}, 90_000);
 	},
 );
 

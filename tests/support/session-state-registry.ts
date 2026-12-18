@@ -2083,6 +2083,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 			"process-wide: the LSP budget decision is about this machine's resources, shared across processes",
 		reason: "cross-process LSP budget decision, re-read on its own cadence",
 	},
+	"lsp/aux-notify-pacer.ts": {
+		ownerKey:
+			"process-wide: one pacer per LSP service of the pool shared across sessions, built and torn down with that service",
+		reason:
+			"#6235: the per-server notify backlog, resync slot, drain-latency EWMA, write-timeout streak and stall demotions moved here from lsp/index.ts with no change. They are class fields of the one AuxNotifyPacer an LSPService holds; LSPService.shutdown (which resetLSPService runs at session_start) clears them through reset(), and the client registry's retirement hooks drop each key's entries.",
+	},
 	"lsp/capabilities.ts": {
 		ownerKey:
 			"process-wide: capabilities adapted per LSP service of the pool shared across sessions",
@@ -2678,6 +2684,7 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lens-flag-registry.ts": 1,
 	"live-bus-emitter.ts": 1,
 	"lsp-budget.ts": 0,
+	"lsp/aux-notify-pacer.ts": 5,
 	"lsp/capabilities.ts": 1,
 	"lsp/cascade-tier.ts": 1,
 	"lsp/client-registry.ts": 20,
@@ -2708,7 +2715,11 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// #2372 slice 3: 2 -> 1. The never-mutated `OPTIONAL_LSP_SERVER_IDS` set
 	// moved to lsp/client-registry.ts with the spawn path that reads it; that
 	// module exports no reset, so the scan does not flag it.
-	"lsp/index.ts": 18,
+	// #6235: 18 -> 14. The pacer's five maps moved to lsp/aux-notify-pacer.ts
+	// (exempted above, pinned at 5); the service gained its `notifyPacer` field.
+	// #6236: 14 -> 15. The service gained its `workspaceSweep` field;
+	// `WorkspaceSweep` itself holds only its host reference and no mutable state.
+	"lsp/index.ts": 15,
 	"lsp/jvm-runtime.ts": 0,
 	// #2324 R2-A added `napiFallbackCoverage`, the napi-run hand-off map
 	// (1 → 2). Registered above and cleared by the same

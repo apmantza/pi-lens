@@ -13,6 +13,17 @@
 export const DRIFT_ISSUE_LABEL = "nightly-drift";
 export const DRIFT_ISSUE_TITLE = "nightly: silentOnClean drift detected";
 
+/** The hidden marker a tracking-issue body carries for the run that reported it. */
+export function trackingRunMarker(runId) {
+	if (!/^\d+$/.test(String(runId))) throw new Error("runId must be digits");
+	return `<!-- tracking-run id=${runId} -->`;
+}
+
+function recordedRunId(body) {
+	const match = /<!-- tracking-run id=(\d+) -->/.exec(String(body ?? ""));
+	return match?.[1] ?? null;
+}
+
 /**
  * @typedef {Object} DriftSummary
  * @property {string} [generatedAt]
@@ -78,22 +89,28 @@ export function findDriftTrackingIssue(issues, title = DRIFT_ISSUE_TITLE) {
  * The exact-title match on the results still decides which issue is the
  * tracker.
  *
+ * `label` finds the tracker; `createLabel` (default `label`) is what a NEW one
+ * is filed with (#6293), so a label a person changes later (a priority) never
+ * hides the open tracker from the lookup.
+ *
  * `unchangedMarker` (#6238): when the open tracker's body already carries that
  * exact string, the notice was filed for this same state; nothing is written.
  *
- * @param {{title: string, label: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, unchangedMarker?: string, gh: (args: string[]) => string}} options
+ * @param {{title: string, label: string, createLabel?: string, body?: string, clean?: boolean, closeWhenClean?: boolean, comment?: string, closeComment?: string, unchangedMarker?: string, runId?: string, gh: (args: string[]) => string}} options
  * @returns {{action: "created" | "updated" | "unchanged" | "closed" | "no-action", issueNumber?: number}}
  */
 export function upsertTrackingIssue(options) {
 	const {
 		title,
 		label,
+		createLabel = label,
 		body = "",
 		clean = false,
 		closeWhenClean = false,
 		comment,
 		closeComment = "Tracking check is clean again — self-resolved, closing.",
 		unchangedMarker,
+		runId,
 		gh,
 	} = options;
 	const existing = findDriftTrackingIssue(
@@ -108,7 +125,7 @@ export function upsertTrackingIssue(options) {
 				"--search",
 				`"${title.replaceAll('"', '\\"')}" in:title`,
 				"--json",
-				unchangedMarker ? "number,title,body" : "number,title",
+				unchangedMarker || runId ? "number,title,body" : "number,title",
 				"--limit",
 				"100",
 			]),
@@ -118,6 +135,12 @@ export function upsertTrackingIssue(options) {
 
 	if (clean) {
 		if (!closeWhenClean || !existing) return { action: "no-action" };
+		if (runId !== undefined) {
+			if (!/^\d+$/.test(String(runId))) throw new Error("runId must be digits");
+			const recorded = recordedRunId(existing.body);
+			if (recorded === null || BigInt(runId) <= BigInt(recorded))
+				return { action: "no-action" };
+		}
 		gh(["issue", "close", String(existing.number), "--comment", closeComment]);
 		return { action: "closed", issueNumber: existing.number };
 	}
@@ -149,7 +172,7 @@ export function upsertTrackingIssue(options) {
 		"--title",
 		title,
 		"--label",
-		label,
+		createLabel,
 		"--body-file",
 		bodyFile,
 	]);

@@ -1,0 +1,3 @@
+export function q40(states: { [uri: string]: LSPClientState }): unknown[] {
+	return Object.values<unknown>(states);
+}

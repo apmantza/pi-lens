@@ -612,10 +612,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		reason: PRE_RULE,
 	}, // :58
 	"clients/instance-registry.ts": {
-		silent: 5,
-		sites: "9c7e6355759fb92b",
+		silent: 4,
+		sites: "1926fad89c32584f",
 		reason: PRE_RULE,
-	}, // :294, :313, :333, :365, :1509
+	}, // :359, :374, :394, :1798
 	"clients/io-bridge.ts": {
 		silent: 5,
 		sites: "35c59d6798760d0b",
@@ -685,10 +685,10 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// edits.ts's `answerWorkspaceEdit`; client.ts's row dropped it and
 	// edits.ts's gained it, so the total is unchanged.
 	"clients/lsp/client.ts": {
-		silent: 30,
-		sites: "8fc93ac6baf36679",
+		silent: 29,
+		sites: "fbd9e905c76124e3",
 		reason: PRE_RULE,
-	}, // :1559, :1617, :1680, :1687, :1775, :3444, :3712, :4105, :4198, :4222, :4268, :4957, :5150, :5350, :5575, :5748, :5815, :5829, :5932, :5982, :6116, :6137, :6259, :6269, :6358, :6431, :6573, :7718, :7721, :7735, :7821, :8104, :8116, :8125, :8139
+	}, // 30 -> 29 (#6233 r3): toWirePosition converts from the sent-content binding and no longer catches a disk read; :1940, :2003, :2071, :2078, :2166, :4161, :4711, :4735, :4781, :6348, :6624, :6847, :7096, :7355, :7430, :7444, :7735, :7867, :7891, :7983, :8063, :8194, :9475, :9484, :9495, :9635, :9643, :9919, :9944
 	"clients/lsp/config.ts": {
 		silent: 1,
 		sites: "051064a1fb42cbcc",
@@ -737,11 +737,25 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	// 35 (#6055): the #799 and #814 clean-confirm gates' liveness `.catch(() =>
 	// false)` handlers are gone; both now ping through `judgeSilence`, whose
 	// probe records a throw as `lsp-liveness-probe-failed`.
+	// 30 (#6235): the pacer's four handlers and touchFile's write-rejection
+	// catch moved, unchanged, to clients/lsp/aux-notify-pacer.ts (its row
+	// below).
+	// 20 (#6236): the workspace sweep's ten pre-existing silent catches moved,
+	// unchanged, to clients/lsp/workspace-sweep.ts (its row below).
 	"clients/lsp/index.ts": {
-		silent: 35,
-		sites: "61db838b8fb51dda",
+		silent: 20,
+		sites: "e2a9d299911ff19c",
 		reason: SHARP_DID_SAVE,
-	}, // :292, :415, :444, :1314, :1981, :2239, :2537, :2571, :2807, :2983, :3102, :3893, :4104, :4161, :4610, :5201, :5648, :5711, :5722, :5812, :6016, :6925, :7219, :7309, :8959, :9546, :9782, :9852, :9973, :10067, :10127, :10358, :10487, :10872, :10927
+	},
+	// #6235: moved from clients/lsp/index.ts with the pacer: the drain
+	// barrier's floating-rejection guard and its ping catch, the wedge
+	// timer's failed-decision fallback, the demoted client's shutdown, and
+	// the write-rejection catch `write` took over from touchFile.
+	"clients/lsp/aux-notify-pacer.ts": {
+		silent: 5,
+		sites: "51ff351dcb42372f",
+		reason: PRE_RULE,
+	},
 	"clients/lsp/jvm-runtime.ts": {
 		silent: 1,
 		sites: "e067396429f5e46f",
@@ -819,6 +833,13 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 		sites: "d22f4547ada55858",
 		reason: PRE_RULE,
 	}, // :79
+	// #6236: moved unchanged from clients/lsp/index.ts with WorkspaceSweep
+	// (30 -> 20 in index.ts, 10 here; net total unchanged).
+	"clients/lsp/workspace-sweep.ts": {
+		silent: 10,
+		sites: "c3988905ad9a806f",
+		reason: PRE_RULE,
+	},
 	"clients/mcp/analyze.ts": {
 		silent: 5,
 		sites: "242992710fcbf1d4",
@@ -1070,7 +1091,7 @@ const BASELINE: Readonly<Record<string, Admission>> = {
 	}, // :182, :247
 	"clients/runtime-agent-end.ts": {
 		silent: 3,
-		sites: "12fad60a702d2963",
+		sites: "c2d6a8a29885a403",
 		reason: PRE_RULE,
 	}, // :677, :965, :981
 	"clients/runtime-coordinator.ts": {
@@ -1637,7 +1658,7 @@ describe("silent-catch sweep", () => {
 				// supplied by another owner. Exact identities admit no new site.
 				"clients/file-mutation-queue.ts:02b17661",
 				"clients/file-mutation-queue.ts:1e574bad",
-				"clients/lsp/index.ts:5c031860",
+				"clients/lsp/aux-notify-pacer.ts:5c031860",
 				"clients/mcp/session.ts:b686230d",
 				"clients/runtime-tool-result.ts:ed3d6e88",
 				"clients/runtime-tool-result.ts:6e0f90a7",

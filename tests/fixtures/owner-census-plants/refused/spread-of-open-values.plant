@@ -1,0 +1,4 @@
+export const q46 = new Map<string, unknown>();
+export function q46dump(): string {
+	return JSON.stringify([...q46.values()]);
+}

@@ -1,0 +1,8 @@
+export function sneakMappedCondDecide<T>() {
+	type View<X> = {
+		[K in "serverId"]: (T extends { serverId: infer S } ? S : never) & X;
+	};
+	return function inner(x: View<string>): boolean {
+		return x.serverId.startsWith("ts");
+	};
+}

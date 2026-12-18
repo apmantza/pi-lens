@@ -465,6 +465,10 @@ const lspSpawnHeavyInclude = [
 	// edit applier over a real stdio fake-server child (a project custom
 	// server); waits on a real handshake and diagnostics rounds like #4320's.
 	"tests/tools/lsp-diagnostics-created-outside-4346.test.ts",
+	// #4535: the production lsp_diagnostics handler and LSPService over a real
+	// stdio fake-server child in its dependents-on-save profile; waits on a real
+	// handshake and a push round per call, like #4532's unheld-import file.
+	"tests/tools/lsp-diagnostics-dependent-refresh-4535.test.ts",
 	// #4532 gap 13: the production lsp_diagnostics and lsp_navigation handlers and
 	// LSPService over a real stdio fake-server child (a project custom server);
 	// waits on a real handshake and pull rounds like #4320's.
@@ -909,6 +913,10 @@ export const wallClockBudgetInclude = [
 	// child, so dot-files and every extension are in it (flake-shape admission).
 	"tests/config/agents-governance.test.ts",
 	"tests/config/baseline-owner-governance.test.ts",
+	// #6291: the #6230 I4 owner census starts the real TypeScript checker
+	// process twice: once for the tree, once for all plants (flake-shape
+	// admission).
+	"tests/config/diagnostic-evidence-write-census.test.ts",
 	"tests/config/gitignore-tracked-shadow.test.ts",
 	// #6128: real Git status decides whether the redirected logs are untracked.
 	"tests/config/global-dir-probe-redirect.test.ts",
@@ -1111,6 +1119,9 @@ export const wallClockBudgetInclude = [
 	// fixture repos and real bash/node exit statuses (flake-shape admission).
 	"tests/scripts/lint-prose-files.test.ts",
 	"tests/scripts/lockfile-completeness.test.ts",
+	// #6279 R3-1: the watcher glob matcher's cost (previously catastrophic regex
+	// backtracking) is wall-clock only; a fake clock measures nothing.
+	"tests/scripts/lsp-conformance-glob-budget.test.ts",
 	"tests/scripts/lsp-idle-eviction-promote.test.ts",
 	// #4717: the lexer-seam entry points run in a fresh node over a scripts
 	// copy with no node_modules (real child process, flake-shape admission).

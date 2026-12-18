@@ -294,8 +294,8 @@ export interface DiagnosticStrategy {
 	 * #6050: the notification by which this server says it has finished with one
 	 * document version. Its params carry `textDocument: { uri, version }`. Until
 	 * it arrives for the version an EMPTY publish was sent under, that publish is
-	 * not an answer: the client stores it, and `storedAnswerStands` in
-	 * clients/lsp/client.ts refuses it, so it neither ends a wait nor reads as
+	 * not an answer: the client stores it, and `readStoredAnswer` in
+	 * clients/lsp/diagnostic-evidence.ts refuses it (DOCUMENT_ANALYZED), so it neither ends a wait nor reads as
 	 * clean. A finding always stands.
 	 *
 	 * fsautocomplete 0.87.0 resolves a script's project options before it type

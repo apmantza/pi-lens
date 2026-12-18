@@ -266,6 +266,11 @@ async function makeService() {
 	return new LSPService();
 }
 
+/** #6235: the pacer's state and steps live on the service's `notifyPacer`. */
+function pacerOf(service: unknown): unknown {
+	return (service as { notifyPacer: unknown }).notifyPacer;
+}
+
 describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 	beforeEach(async () => {
 		vi.resetModules();
@@ -479,7 +484,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 		await sweep(service, sweepFiles(5));
 
 		const inflight = (
-			service as unknown as { auxNotifyInflight: Map<string, unknown> }
+			pacerOf(service) as { auxNotifyInflight: Map<string, unknown> }
 		).auxNotifyInflight;
 		// The wedge timer demoted it; the ledger entry went with the client.
 		expect(brokenKeys(service).some((k) => k.startsWith("ast-grep:"))).toBe(
@@ -504,7 +509,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 		);
 		const service = await makeService();
 		const inflight = (
-			service as unknown as {
+			pacerOf(service) as {
 				auxNotifyInflight: Map<string, { client: unknown; unacked: number }>;
 			}
 		).auxNotifyInflight;
@@ -512,7 +517,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 		inflight.set(AUX_KEY, { client: retired, unacked: 7 });
 
 		(
-			service as unknown as {
+			pacerOf(service) as {
 				noteAuxNotifyIssued: (key: string, client: unknown) => void;
 			}
 		).noteAuxNotifyIssued(AUX_KEY, aux);
@@ -536,7 +541,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 		);
 		const service = await makeService();
 		const inflight = (
-			service as unknown as {
+			pacerOf(service) as {
 				auxNotifyInflight: Map<string, { client: unknown; unacked: number }>;
 			}
 		).auxNotifyInflight;
@@ -546,7 +551,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 		});
 
 		await (
-			service as unknown as {
+			pacerOf(service) as {
 				paceAuxNotify: (
 					key: string,
 					entry: unknown,
@@ -621,7 +626,7 @@ describe("#1714 — sweep notify volume must not out-run an auxiliary", () => {
 
 		await sweep(service, sweepFiles(3));
 		const inflight = (
-			service as unknown as { auxNotifyInflight: Map<string, unknown> }
+			pacerOf(service) as { auxNotifyInflight: Map<string, unknown> }
 		).auxNotifyInflight;
 		expect([...inflight.keys()]).toContain(AUX_KEY);
 

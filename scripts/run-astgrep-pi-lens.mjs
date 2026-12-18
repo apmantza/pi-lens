@@ -104,7 +104,7 @@ function reportAdvisory(advisory) {
 	}
 }
 
-function main() {
+async function main() {
 	let suite;
 	let ruleIds;
 	try {
@@ -122,7 +122,7 @@ function main() {
 	const explicitScanPaths = scanPathArgs.length > 0;
 	const startedAt = Date.now();
 	try {
-		result = runSelfScan({
+		result = await runSelfScan({
 			suite,
 			ruleIds,
 			// Directory roots, the same invocation CI uses -- never a file list
@@ -205,7 +205,7 @@ function main() {
 	if (suite.reasonedIgnores) {
 		let offenders;
 		try {
-			offenders = findUnreasonedIgnores(
+			offenders = await findUnreasonedIgnores(
 				explicitScanPaths
 					? scanPathArgs
 					: filesMentioningIgnore(undefined, suite.scanPaths),
@@ -232,4 +232,4 @@ function main() {
 	);
 }
 
-main();
+await main();

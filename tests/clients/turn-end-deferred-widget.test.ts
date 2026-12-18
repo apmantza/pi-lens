@@ -23,6 +23,7 @@ import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CacheManager } from "../../clients/cache-manager.js";
+import { normalizeEphemeralMapKey } from "../../clients/path-utils.js";
 import {
 	COLLECT_LATER_THRESHOLD_MS,
 	observeRunnerLatency,
@@ -130,7 +131,13 @@ async function settle(): Promise<void> {
 }
 
 function summaryOf(filePath: string) {
-	return getFileDiagnosticSummaries().find((s) => s.filePath === filePath);
+	// The record keeps the first writer's display spelling, so the file is found
+	// by its map key, not by string equality (`C:/...` against `C:\\...`, #6122).
+	return getFileDiagnosticSummaries().find(
+		(s) =>
+			normalizeEphemeralMapKey(s.filePath) ===
+			normalizeEphemeralMapKey(filePath),
+	);
 }
 
 let env: ReturnType<typeof setupTestEnvironment>;

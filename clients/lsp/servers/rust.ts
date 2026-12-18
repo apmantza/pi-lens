@@ -19,10 +19,12 @@ import { cargoBinCandidates, launchedServer } from "../server-launch.js";
 import {
 	createRootDetector,
 	enforceLspRootCeiling,
+	serverRoot,
 	sessionHoistCeiling,
 	withRootMarkers,
 	type RootFunction,
 } from "../server-roots.js";
+import type { RootMarkerGroups } from "../../tool-cwd.js";
 import type { LSPServerInfo } from "../server.js";
 import path from "node:path";
 
@@ -81,8 +83,9 @@ function cargoWorkspaceDeclaresMember(
 	return readCargoWorkspaceMembers(workspaceContent).some(matches);
 }
 
-function RustWorkspaceRoot(): RootFunction {
-	const crateRoot = createRootDetector(["Cargo.toml", "Cargo.lock"]);
+/** The `cargo-workspace` hoist of the `lsp:rust` row (clients/tool-cwd.ts). */
+function RustWorkspaceRoot(markers: RootMarkerGroups): RootFunction {
+	const crateRoot = createRootDetector(markers.flat());
 	return withRootMarkers(async (file: string): Promise<string | undefined> => {
 		const root = await crateRoot(file);
 		if (!root) return undefined;
@@ -144,7 +147,7 @@ export const RustServer: LSPServerInfo = launchedServer({
 	// spawned a separate rust-analyzer (one per file/dir during scaffolding).
 	// Returning undefined here skips the spawn until a Cargo.toml gives a stable,
 	// shared crate root — then all files share one server.
-	root: RustWorkspaceRoot(),
+	root: serverRoot("rust", RustWorkspaceRoot),
 	// Prefer rustup-installed rust-analyzer; fall back to GitHub-downloaded
 	// managed copy. Canonical-bin discovery (#241): include ~/.cargo/bin so a
 	// cargo/rustup-managed rust-analyzer resolves before paying for a download

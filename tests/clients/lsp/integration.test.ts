@@ -34,6 +34,7 @@ import {
 	killProcessTree,
 	createLSPClient,
 } from "../../../clients/lsp/client.js";
+import { convertLspDiagnostics } from "../../../clients/dispatch/utils/lsp-diagnostics.js";
 import { launchLSP } from "../../../clients/lsp/launch.js";
 import { spawnFakeLspServer } from "../../support/fake-lsp-server.js";
 import { removeTempDirSync } from "../test-utils.js";
@@ -728,13 +729,16 @@ describe("LSP Client Integration — nested capability gates (#1971)", () => {
 describe("LSP Client Integration — the pull capability (#6014)", () => {
 	// One spawned fake per case, with the shape's env; the client under test
 	// is the real one, over the real wire.
-	async function startClient(env: Record<string, string>) {
+	async function startClient(
+		env: Record<string, string>,
+		serverId = "fake-pull-capability",
+	) {
 		const proc = await spawnFakeLspServer({
 			cwd: process.cwd(),
 			env: { ...process.env, ...env },
 		});
 		const client = await createLSPClient({
-			serverId: "fake-pull-capability",
+			serverId,
 			process: proc,
 			root: process.cwd(),
 		});
@@ -926,6 +930,145 @@ describe("LSP Client Integration — the pull capability (#6014)", () => {
 			pullOutcome: "failed",
 		});
 	});
+
+	// #6232: a ServerCancelled pull that asks to be retriggered was folded into
+	// "empty response", recorded as a pull failure, and never re-asked.
+	async function startServerCancelled(
+		pulls: string[],
+		serverId = "typescript",
+	) {
+		resetDegradationLedger();
+		const client = await startClient(
+			{
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ pulls }),
+				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+			},
+			serverId,
+		);
+		const sent: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "textDocument/diagnostic")
+					sent.push(params.method);
+			},
+		);
+		const filePath = path.join(process.cwd(), "pull-retrigger.json");
+		await client.notify.open(filePath, '{ "a": }\n', "json");
+		return { client, sent, filePath };
+	}
+
+	it("re-asks a pull cancelled with retriggerRequest true and stores the report", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("answered");
+		expect(sent).toHaveLength(2);
+		expect(client.getDiagnostics(filePath).map((d) => d.message)).toEqual([
+			"scripted finding",
+		]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	it("ends unavailable with no re-ask or pull-failure record when retriggerRequest is false", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel-false",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(sent).toHaveLength(1);
+		expect(client.getWorkspaceDiagnosticsSupport().pullOutcome).toBeUndefined();
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	it("a second cancel does not loop", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel",
+			"cancel",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("deadline-expired");
+		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed")?.count,
+		).toBe(1);
+	});
+
+	it("defaults retriggerRequest to true when ServerCancelled carries no data", async () => {
+		const { client, sent, filePath } = await startServerCancelled([
+			"cancel-no-data",
+			"finding",
+		]);
+
+		const outcome = await client.waitForDiagnostics(filePath, 3_000, {
+			pullOnly: true,
+		});
+
+		expect(outcome).toBe("answered");
+		expect(sent).toHaveLength(2);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
+
+	// #6232 F3: LSP 3.18 DiagnosticServerCancellationData applies to
+	// workspace/diagnostic too; one retrigger rule serves both pull sites.
+	async function startWorkspaceCancelled(workspacePulls: string[]) {
+		resetDegradationLedger();
+		const target = path.join(process.cwd(), "workspace-retrigger.ts");
+		const client = await startClient(
+			{
+				FAKE_LSP_WORKSPACE_DIAGNOSTICS: "1",
+				FAKE_LSP_WORKSPACE_DIAGNOSTIC_URI: pathToFileURL(target).href,
+				FAKE_LSP_ECHO_REQUEST_METHODS: "1",
+				FAKE_LSP_WIRE_SCRIPT: JSON.stringify({ workspacePulls }),
+			},
+			"typescript",
+		);
+		const sent: string[] = [];
+		client.connection.onNotification(
+			"$/test/requestReceived",
+			(params: { method: string }) => {
+				if (params.method === "workspace/diagnostic") sent.push(params.method);
+			},
+		);
+		return { client, sent, target };
+	}
+
+	it("re-asks a workspace pull cancelled with retriggerRequest true and stores the report", async () => {
+		const { client, sent, target } = await startWorkspaceCancelled([
+			"cancel",
+			"finding",
+		]);
+
+		const result = await client.requestWorkspaceDiagnostics(3_000);
+
+		expect(sent).toHaveLength(2);
+		expect(result?.map((entry) => entry.filePath)).toEqual([target]);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-pull-failed"),
+		).toBeUndefined();
+	});
 });
 
 describe("LSP Client Integration — cold start", () => {
@@ -1006,6 +1149,372 @@ describe("LSP Client Integration — UTF-8 position encoding (#269)", () => {
 		expect(sentChar).toBe(Buffer.byteLength("const café = ", "utf8"));
 		expect(sentChar).toBe(14);
 		expect(sentChar).toBeGreaterThan(13);
+	});
+});
+
+describe("LSP Client Integration — inbound diagnostic position encoding (#6233)", () => {
+	// 'value' begins at UTF-16 char 13 but UTF-8 byte 14 (é is 2 bytes).
+	const SRC = "const café = value;\n";
+	let proc: Awaited<ReturnType<typeof launchLSP>> | undefined;
+	let client: Awaited<ReturnType<typeof createLSPClient>> | undefined;
+	let tmpDir: string;
+	let filePath: string;
+
+	async function start(
+		env: Record<string, string>,
+	): Promise<Awaited<ReturnType<typeof createLSPClient>>> {
+		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "pi-lens-6233-"));
+		filePath = path.join(tmpDir, "a.ts");
+		fs.writeFileSync(filePath, SRC); // the ingest conversion reads the line from disk
+		proc = await spawnFakeLspServer({
+			cwd: process.cwd(),
+			env: { ...process.env, ...env },
+		});
+		client = await createLSPClient({
+			serverId: "fake-6233",
+			process: proc,
+			root: process.cwd(),
+		});
+		return client;
+	}
+
+	afterEach(async () => {
+		try {
+			if (client) await client.shutdown();
+		} catch {
+			/* ignore */
+		}
+		try {
+			if (proc) await killProcessTree(proc.process, proc.pid);
+		} catch {
+			/* ignore */
+		}
+		client = undefined;
+		proc = undefined;
+		removeTempDirSync(tmpDir);
+	});
+
+	it("stores a UTF-8 server's published range as the UTF-16 column", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			// The server's own UTF-8 byte offset of 'value'.
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		// The stored range is UTF-16: 'value' sits at UTF-16 offset 13.
+		expect(stored[0].range.start.character).toBe(13);
+		expect(stored[0].range.end.character).toBe(14);
+		// The user-facing column is the UTF-16 column, not the raw wire offset.
+		expect(convertLspDiagnostics(stored, filePath)[0].column).toBe(14);
+	});
+
+	it("sends the server's UTF-8 offset on codeAction, not a doubly shifted column", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		// The dispatch runner reads the STORED range and hands it to codeAction;
+		// do exactly that here.
+		const stored = c.getDiagnostics(filePath)[0];
+		const actions = await c.codeAction(
+			filePath,
+			stored.range.start.line,
+			stored.range.start.character,
+			stored.range.end.line,
+			stored.range.end.character,
+		);
+		expect(actions).toHaveLength(1);
+		const echoed = (actions?.[0] as { data?: { echoRange?: unknown } })?.data
+			?.echoRange as { start: { character: number } } | undefined;
+		// The request carries the server's UTF-8 offset of 'value' (14), once —
+		// not the UTF-16 offset converted a second time (15).
+		expect(echoed?.start.character).toBe(14);
+		// The context hands the stored diagnostics BACK to the server, which
+		// reads them in its own encoding: the stored UTF-16 offset (13)
+		// round-trips to the UTF-8 offset the server sent (14), never the
+		// stored UTF-16 value itself.
+		const echoData = actions?.[0] as {
+			data?: { echoContextChars?: unknown };
+		};
+		expect(echoData.data?.echoContextChars).toEqual([14]);
+	});
+
+	it("converts a UTF-8 server's pulled finding at ingest too", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_PULL_DIAGNOSTIC_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(13);
+		expect(stored[0].range.end.character).toBe(14);
+	});
+
+	it("leaves a UTF-16 server's positions unchanged", async () => {
+		const c = await start({
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			// The UTF-16 offset of 'value'; no FAKE_LSP_POSITION_ENCODING, the
+			// historical default.
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:13",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(13);
+		expect(convertLspDiagnostics(stored, filePath)[0].column).toBe(14);
+		const actions = await c.codeAction(filePath, 0, 13, 0, 14);
+		const echoed = (actions?.[0] as { data?: { echoRange?: unknown } })?.data
+			?.echoRange as { start: { character: number } } | undefined;
+		expect(echoed?.start.character).toBe(13);
+		const echoData = actions?.[0] as {
+			data?: { echoContextChars?: unknown };
+		};
+		expect(echoData.data?.echoContextChars).toEqual([13]);
+	});
+
+	it("converts a push against the sent snapshot when disk changes before the answer", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:5",
+			FAKE_LSP_PUSH_DIAGNOSTIC_DELAY_MS: "150",
+		});
+		const sent = "cafe x\n";
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// The server analysed the SENT bytes (all ASCII: wire 5 == UTF-16 5);
+		// the disk now holds a multibyte glyph that would move wire 5 to 4.
+		fs.writeFileSync(filePath, "café x\n");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(5);
+	});
+
+	it("keeps a raw wire range and records a degradation when no sent snapshot exists", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:7",
+			FAKE_LSP_PUSH_DIAGNOSTIC_UNOPENED_SUFFIX: ".other",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		// The server publishes for a path this client never sent content for.
+		const unopenedPath = `${filePath}.other`;
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(unopenedPath, 5000);
+		// A readable file on disk must not be consulted for the conversion.
+		fs.writeFileSync(unopenedPath, "café xy\n");
+
+		const stored = c.getDiagnostics(unopenedPath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe(7);
+		expect(stored[0].range.end.character).toBe(8);
+		const actions = await c.codeAction(
+			unopenedPath,
+			stored[0].range.start.line,
+			stored[0].range.start.character,
+			stored[0].range.end.line,
+			stored[0].range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		expect(data?.echoRange?.start.character).toBe(7);
+		expect(data?.echoRange?.end.character).toBe(8);
+		expect(data?.echoContextChars).toEqual([7]);
+		const group = getDegradationSummary().find(
+			(g) => g.kind === "lsp-position-content-missing",
+		);
+		expect(group?.count).toBeGreaterThanOrEqual(1);
+	});
+
+	it("clamps a past-EOL CRLF range against the line without its terminator", async () => {
+		const crlf = "const café = value;\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:999",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.character).toBe("const café = value;".length);
+		expect(stored[0].range.end.character).toBe("const café = value;".length);
+	});
+
+	it("reads bare-CR lines when converting inbound positions", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "1:2",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(stored).toHaveLength(1);
+		expect(stored[0].range.start.line).toBe(1);
+		expect(stored[0].range.start.character).toBe(2);
+	});
+
+	it("converts hover.range and relatedInformation locations at ingest", async () => {
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_PUSH_DIAGNOSTIC_RELATED: "1",
+			FAKE_LSP_HOVER_POSITION: "0:14",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+
+		const stored = c.getDiagnostics(filePath);
+		expect(
+			stored[0].relatedInformation?.[0].location.range.start.character,
+		).toBe(13);
+		const hover = await c.hover(filePath, 0, 13);
+		expect(hover?.range?.start.character).toBe(13);
+		expect(hover?.range?.end.character).toBe(14);
+	});
+
+	it("clamps an outbound CRLF past-EOL request against the line without its terminator", async () => {
+		const crlf = "abc\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, crlf);
+		await c.notify.open(filePath, crlf, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// The line text is 'abc' (3 bytes), not 'abc\r' (4).
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("sends the bare-CR line's UTF-8 offset on outbound requests", async () => {
+		const cr = "aaa\rbbb\r";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, cr);
+		await c.notify.open(filePath, cr, "typescript");
+
+		const locations = await c.definition(filePath, 1, 2);
+		expect(locations[0].range.start.character).toBe(2);
+	});
+
+	it("clamps an outbound utf-32 past-EOL request against the line without its terminator", async () => {
+		const utf32 = "a\u{1F600}b\r\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-32",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, utf32);
+		await c.notify.open(filePath, utf32, "typescript");
+
+		const locations = await c.definition(filePath, 0, 999);
+		// 'a😀b' is three Unicode code points; the CR must not count as a fourth.
+		expect(locations[0].range.start.character).toBe(3);
+	});
+
+	it("converts an outbound navigation request against the sent snapshot, not disk", async () => {
+		const sent = "const cafe = value;\n";
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+		});
+		fs.writeFileSync(filePath, sent);
+		await c.notify.open(filePath, sent, "typescript");
+		// A later disk write with a multibyte glyph would shift UTF-16 13 to
+		// UTF-8 14; the server analysed the sent ASCII bytes, so the wire offset
+		// stays 13.
+		fs.writeFileSync(filePath, "const café = value;\n");
+
+		const locations = await c.definition(filePath, 0, 13);
+		expect(locations[0].range.start.character).toBe(13);
+	});
+
+	it("keeps the raw outbound offset and records when the sent snapshot was evicted", async () => {
+		resetDegradationLedger();
+		const c = await start({
+			FAKE_LSP_POSITION_ENCODING: "utf-8",
+			FAKE_LSP_NO_DIAGNOSTIC_PROVIDER: "1",
+			FAKE_LSP_PUSH_DIAGNOSTIC_POSITION: "0:14",
+			FAKE_LSP_CODE_ACTION_ECHO_RANGE: "1",
+			FAKE_LSP_NO_CODE_ACTION_RESOLVE: "1",
+		});
+		await c.notify.open(filePath, SRC, "typescript");
+		await c.waitForDiagnostics(filePath, 5000);
+		const stored = c.getDiagnostics(filePath)[0];
+		expect(stored.range.start.character).toBe(13);
+
+		// Push filePath's snapshot out of the retained-text cap with 128 other
+		// open documents; the stored row must not retain the text on its own.
+		for (let index = 0; index < 128; index++) {
+			const other = path.join(tmpDir, `other-${index}.ts`);
+			fs.writeFileSync(other, SRC);
+			await c.notify.open(other, SRC, "typescript");
+		}
+
+		const actions = await c.codeAction(
+			filePath,
+			stored.range.start.line,
+			stored.range.start.character,
+			stored.range.end.line,
+			stored.range.end.character,
+		);
+		const data = actions?.[0]?.data as
+			| {
+					echoRange?: {
+						start: { character: number };
+						end: { character: number };
+					};
+					echoContextChars?: number[];
+			  }
+			| undefined;
+		// The evicted snapshot keeps the raw stored offsets (13), not the
+		// UTF-8 wire offset (14).
+		expect(data?.echoRange?.start.character).toBe(13);
+		expect(data?.echoContextChars).toEqual([13]);
+		expect(
+			getDegradationSummary().find(
+				(group) => group.kind === "lsp-position-content-missing",
+			)?.count,
+		).toBeGreaterThanOrEqual(1);
+		resetDegradationLedger();
 	});
 });
 
@@ -2041,6 +2550,554 @@ describe("LSP Client Integration — mutation-bridge fallback for server-initiat
 				"unsupported workspace resource operation",
 			);
 			expect(answer).not.toHaveProperty("failedChange");
+		});
+
+		// #6247 RESOURCE_OPERATION_ORDER (#6276 r1 F2/C2): under the declared
+		// `abort`, the changes before `failedChange` are on disk and none
+		// after it. Recurrence: the planner deferred and merged text edits, so
+		// a write refused after a clean preflight left a later change applied
+		// (or an earlier one unwritten) while the answer named another index.
+		it.skipIf(process.getuid?.() === 0)(
+			"RESOURCE_OPERATION_ORDER: a write refused at change i leaves exactly the changes before i on disk (#6276 r1 F2/C2)",
+			async () => {
+				const cases = {
+					// A text edit deferred past a later create.
+					reorder: () => {
+						const locked = fileIn("reorder-locked.ts", "bbb");
+						const created = path.join(tmpDir, "reorder-created.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{ kind: "create", uri: uriOf(created) },
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ created: fs.existsSync(created) }),
+							expected: { created: false },
+						};
+					},
+					// Two entries for one file merged around a failing one.
+					coalesce: () => {
+						const a = fileIn("coalesce-a.ts", "aaa");
+						const locked = fileIn("coalesce-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(a), version: null },
+										edits: [
+											{
+												range: {
+													start: { line: 0, character: 3 },
+													end: { line: 0, character: 3 },
+												},
+												newText: "Z",
+											},
+										],
+									},
+								],
+							},
+							failedChange: 1,
+							disk: () => ({ a: fs.readFileSync(a, "utf-8") }),
+							expected: { a: "Xaaa" },
+						};
+					},
+					// Two consecutive entries for one file are one write, which fails
+					// at the first of them: nothing of change 0 is on disk.
+					run: () => {
+						const other = fileIn("run-other.ts", "ooo");
+						const locked = fileIn("run-locked.ts", "bbb");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("Y")],
+									},
+									{
+										textDocument: { uri: uriOf(other), version: null },
+										edits: [insert("Z")],
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({ other: fs.readFileSync(other, "utf-8") }),
+							expected: { other: "ooo" },
+						};
+					},
+					// A text edit deferred past a later rename (CodeRabbit's variant).
+					rename: () => {
+						const locked = fileIn("rename-locked.ts", "aaa");
+						const from = fileIn("rename-b.ts", "bbb");
+						const to = path.join(tmpDir, "rename-c.ts");
+						return {
+							locked,
+							edit: {
+								documentChanges: [
+									{
+										textDocument: { uri: uriOf(locked), version: null },
+										edits: [insert("X")],
+									},
+									{
+										kind: "rename",
+										oldUri: uriOf(from),
+										newUri: uriOf(to),
+									},
+								],
+							},
+							failedChange: 0,
+							disk: () => ({
+								from: fs.existsSync(from)
+									? fs.readFileSync(from, "utf-8")
+									: null,
+								to: fs.existsSync(to),
+							}),
+							expected: { from: "bbb", to: false },
+						};
+					},
+				};
+				for (const [name, build] of Object.entries(cases)) {
+					const c = build();
+					const before = fs.readFileSync(c.locked, "utf-8");
+					fs.chmodSync(c.locked, 0o444);
+					try {
+						const answer = await serverSends(c.edit);
+						expect(answer.applied, name).toBe(false);
+						expect(answer.failedChange, name).toBe(c.failedChange);
+						expect(c.disk(), name).toEqual(c.expected);
+						expect(fs.readFileSync(c.locked, "utf-8"), name).toBe(before);
+					} finally {
+						fs.chmodSync(c.locked, 0o644);
+					}
+				}
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: entries for one file around a resource op all apply against the file as the edit found it", async () => {
+			// Recurrence guard for the fix above: writing in document order must
+			// not change the positions. Both entries were computed against the
+			// same bytes, so the second does not shift by the first's insert.
+			const a = fileIn("positions-a.ts", "aaa");
+			const created = path.join(tmpDir, "positions-created.ts");
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("X")],
+					},
+					{ kind: "create", uri: uriOf(created) },
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 3 },
+									end: { line: 0, character: 3 },
+								},
+								newText: "Z",
+							},
+						],
+					},
+				],
+			});
+			expect(answer).toEqual({ applied: true });
+			expect(fs.readFileSync(a, "utf-8")).toBe("XaaaZ");
+			expect(fs.readFileSync(created, "utf-8")).toBe("");
+		});
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses an overwriting rename of a symlink onto the file it points at (#6276 r2 V2)",
+			async () => {
+				// Recurrence: the apply cleared the destination, then moved the link
+				// onto its own target's name, leaving a dangling self-link and no
+				// bytes. GNU mv refuses the same pair ("are the same file").
+				const target = fileIn("v2-target.ts", "TARGET");
+				const link = path.join(tmpDir, "v2-link.ts");
+				fs.symlinkSync("v2-target.ts", link);
+				const answer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(link),
+							newUri: uriOf(target),
+							options: { overwrite: true },
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(answer.failedChange).toBe(0);
+				expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(link)).toBe("v2-target.ts");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: an overwriting rename of a symlink onto another entry applies, even a hard link of its target (#6285 r1 CR-1, R1)",
+			async () => {
+				// Recurrence: the V2 refusal compared inodes, so a link onto a hard
+				// link of its target was refused although the target name stays
+				// and the link stays valid; and nothing pinned the compare at all.
+				const rename = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: { overwrite: true },
+							},
+						],
+					});
+				const target = fileIn("cr1-target.ts", "TARGET");
+				const hard = path.join(tmpDir, "cr1-hard.ts");
+				fs.linkSync(target, hard);
+				const link = path.join(tmpDir, "cr1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link);
+				expect(await rename(link, hard)).toEqual({ applied: true });
+				expect(fs.readlinkSync(hard)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				const other = fileIn("r1-other.ts", "OTHER");
+				const link2 = path.join(tmpDir, "r1-link.ts");
+				fs.symlinkSync("cr1-target.ts", link2);
+				expect(await rename(link2, other)).toEqual({ applied: true });
+				expect(fs.readlinkSync(other)).toBe("cr1-target.ts");
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// #6285 r2 N1: a destination that is itself a link to the target is
+				// its own entry; the compare must not follow its final component.
+				const link3 = path.join(tmpDir, "n1-link.ts");
+				const link4 = path.join(tmpDir, "n1-other-link.ts");
+				fs.symlinkSync("cr1-target.ts", link3);
+				fs.symlinkSync("cr1-target.ts", link4);
+				expect(await rename(link3, link4)).toEqual({ applied: true });
+				expect(fs.readlinkSync(link4)).toBe("cr1-target.ts");
+				expect(fs.existsSync(link3)).toBe(false);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+			},
+		);
+
+		it.skipIf(process.platform === "win32")(
+			"RESOURCE_OPERATION_ORDER: refuses a symlink renamed onto any entry its chain passes through, or onto a target recreated earlier in the edit (#6285 r2 N1 case I, J)",
+			async () => {
+				// Recurrence: master moved L onto M of its own chain L -> M -> T
+				// (a self-link at M), and onto a target the same edit recreated
+				// (T -> T, the bytes gone).
+				const overwrite = { overwrite: true };
+				const target = fileIn("ci-target.ts", "TARGET");
+				const middle = path.join(tmpDir, "ci-middle.ts");
+				const link = path.join(tmpDir, "ci-link.ts");
+				fs.symlinkSync("ci-target.ts", middle);
+				fs.symlinkSync("ci-middle.ts", link);
+				for (const onto of [middle, target]) {
+					const answer = await serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(link),
+								newUri: uriOf(onto),
+								options: overwrite,
+							},
+						],
+					});
+					expect(answer.failureReason).toContain(
+						"is a link to its destination",
+					);
+				}
+				expect(fs.readlinkSync(middle)).toBe("ci-target.ts");
+				expect(fs.readlinkSync(link)).toBe("ci-middle.ts");
+
+				// A link spelled through a directory link reaches the same entry.
+				const real = path.join(tmpDir, "ci-real");
+				fs.mkdirSync(real);
+				const inReal = path.join(real, "t.ts");
+				fs.writeFileSync(inReal, "TARGET");
+				fs.symlinkSync("ci-real", path.join(tmpDir, "ci-dirlink"));
+				const through = path.join(tmpDir, "ci-through.ts");
+				fs.symlinkSync(path.join("ci-dirlink", "t.ts"), through);
+				const throughAnswer = await serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(through),
+							newUri: uriOf(inReal),
+							options: overwrite,
+						},
+					],
+				});
+				expect(throughAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(inReal, "utf-8")).toBe("TARGET");
+
+				const renameOnto = (from: string, to: string) =>
+					serverSends({
+						documentChanges: [
+							{
+								kind: "rename",
+								oldUri: uriOf(from),
+								newUri: uriOf(to),
+								options: overwrite,
+							},
+						],
+					});
+
+				// An absolute link text names the same entry as a relative one.
+				const absLink = path.join(tmpDir, "ci-abs.ts");
+				fs.symlinkSync(target, absLink);
+				expect((await renameOnto(absLink, target)).failureReason).toContain(
+					"is a link to its destination",
+				);
+
+				// #6285 r3 M1: `..` after a directory link climbs from the link's
+				// target, not from its spelling. The kernel resolves this link to
+				// ci-target.ts; a lexical fold named a parent of tmpDir instead,
+				// and the rename deleted the target.
+				fs.mkdirSync(path.join(tmpDir, "ci-sub", "deep"), { recursive: true });
+				fs.symlinkSync(
+					path.join("ci-sub", "deep"),
+					path.join(tmpDir, "ci-deeplink"),
+				);
+				const dotdot = path.join(tmpDir, "ci-dotdot.ts");
+				// Spelled by hand: path.join would fold the `..` this cell needs.
+				fs.symlinkSync("ci-deeplink/../../ci-target.ts", dotdot);
+				// The JS realpathSync folds `..` lexically too; the kernel does not.
+				expect(fs.realpathSync.native(dotdot)).toBe(
+					fs.realpathSync.native(target),
+				);
+				const dotdotAnswer = await renameOnto(dotdot, target);
+				expect(dotdotAnswer.applied).toBe(false);
+				expect(dotdotAnswer.failureReason).toContain(
+					"is a link to its destination",
+				);
+				expect(fs.readFileSync(target, "utf-8")).toBe("TARGET");
+
+				// A loop never resolves; the preflight refuses it before the guard.
+				const loopA = path.join(tmpDir, "ci-loop-a.ts");
+				const loopB = path.join(tmpDir, "ci-loop-b.ts");
+				fs.symlinkSync("ci-loop-b.ts", loopA);
+				fs.symlinkSync("ci-loop-a.ts", loopB);
+				expect((await renameOnto(loopA, loopB)).applied).toBe(false);
+				expect(fs.readlinkSync(loopA)).toBe("ci-loop-b.ts");
+				expect(fs.readlinkSync(loopB)).toBe("ci-loop-a.ts");
+
+				const jTarget = fileIn("j-target.ts", "TARGET");
+				const jLink = path.join(tmpDir, "j-link.ts");
+				fs.symlinkSync("j-target.ts", jLink);
+				const answer = await serverSends({
+					documentChanges: [
+						{ kind: "delete", uri: uriOf(jTarget) },
+						{ kind: "create", uri: uriOf(jTarget) },
+						{
+							kind: "rename",
+							oldUri: uriOf(jLink),
+							newUri: uriOf(jTarget),
+							options: overwrite,
+						},
+					],
+				});
+				expect(answer.applied).toBe(false);
+				expect(answer.failedChange).toBe(2);
+				expect(answer.failureReason).toContain("is a link to its destination");
+				expect(fs.readFileSync(jTarget, "utf-8")).toBe("TARGET");
+				expect(fs.readlinkSync(jLink)).toBe("j-target.ts");
+			},
+		);
+
+		it("RESOURCE_OPERATION_ORDER: a rename onto a hard link of its source follows the destination options (#6276 r2 V1)", async () => {
+			// Recurrence: one inode under two names in one directory read as a
+			// case-only alias or as nothing at all, so a rename without options
+			// answered applied and moved nothing, and with overwrite left the
+			// source name behind. Two exact names in the listing are two entries.
+			const rename = (
+				from: string,
+				to: string,
+				options?: Record<string, unknown>,
+			) =>
+				serverSends({
+					documentChanges: [
+						{
+							kind: "rename",
+							oldUri: uriOf(from),
+							newUri: uriOf(to),
+							...(options ? { options } : {}),
+						},
+					],
+				});
+			const pair = (name: string, other: string) => {
+				const from = fileIn(name, "PRECIOUS");
+				const to = path.join(tmpDir, other);
+				fs.linkSync(from, to);
+				return { from, to };
+			};
+			const none = pair("v1-none.ts", "v1-none-b.ts");
+			const refused = await rename(none.from, none.to);
+			expect(refused.applied).toBe(false);
+			expect(refused.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.readFileSync(none.from, "utf-8")).toBe("PRECIOUS");
+			expect(fs.readFileSync(none.to, "utf-8")).toBe("PRECIOUS");
+
+			fs.mkdirSync(path.join(tmpDir, "v1-sub"));
+			const across = pair("v1-across.ts", path.join("v1-sub", "b.ts"));
+			const acrossAnswer = await rename(across.from, across.to);
+			expect(acrossAnswer.failureReason).toContain(
+				"rename destination already exists",
+			);
+			expect(fs.existsSync(across.from)).toBe(true);
+
+			const ignore = pair("v1-ignore.ts", "v1-ignore-b.ts");
+			expect(
+				await rename(ignore.from, ignore.to, { ignoreIfExists: true }),
+			).toEqual({ applied: true });
+			expect(fs.existsSync(ignore.from)).toBe(true);
+
+			const over = pair("v1-over.ts", "v1-over-b.ts");
+			expect(await rename(over.from, over.to, { overwrite: true })).toEqual({
+				applied: true,
+			});
+			expect(fs.existsSync(over.from)).toBe(false);
+			expect(fs.readFileSync(over.to, "utf-8")).toBe("PRECIOUS");
+
+			// Linux only: a case-sensitive filesystem holds both spellings as two
+			// entries, which the case-only rule read as one.
+			if (process.platform === "linux") {
+				const cased = pair("v1-case.ts", "V1-CASE.ts");
+				expect(await rename(cased.from, cased.to, { overwrite: true })).toEqual(
+					{ applied: true },
+				);
+				expect(fs.existsSync(cased.from)).toBe(false);
+				expect(fs.readFileSync(cased.to, "utf-8")).toBe("PRECIOUS");
+			}
+
+			// A listing the client cannot read decides nothing: the edit is
+			// refused, never guessed as an alias (which left the source name).
+			if (process.platform !== "win32" && process.getuid?.() !== 0) {
+				const dir = path.join(tmpDir, "v1-unlisted");
+				fs.mkdirSync(dir);
+				const from = path.join(dir, "a.ts");
+				const to = path.join(dir, "b.ts");
+				fs.writeFileSync(from, "PRECIOUS");
+				fs.linkSync(from, to);
+				fs.chmodSync(dir, 0o311);
+				try {
+					const answer = await rename(from, to, { overwrite: true });
+					expect(answer.applied).toBe(false);
+					expect(answer.failureReason).toContain("EACCES");
+				} finally {
+					fs.chmodSync(dir, 0o755);
+				}
+				expect(fs.readFileSync(from, "utf-8")).toBe("PRECIOUS");
+				expect(fs.readFileSync(to, "utf-8")).toBe("PRECIOUS");
+			}
+		});
+
+		it("RESOURCE_OPERATION_ORDER: refuses text edits that name one file under two paths (#6285 r1 CR-2)", async () => {
+			// Recurrence: hard links A and B of one file, changes listed A, B, A.
+			// The second run for A rewrote from A's cached base over B's write,
+			// so B's insertion was lost while the edit answered applied.
+			const a = fileIn("cr2-a.ts", "a");
+			const b = path.join(tmpDir, "cr2-b.ts");
+			fs.linkSync(a, b);
+			const at1 = {
+				start: { line: 0, character: 1 },
+				end: { line: 0, character: 1 },
+			};
+			const answer = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [insert("A1-")],
+					},
+					{
+						textDocument: { uri: uriOf(b), version: null },
+						edits: [{ range: at1, newText: "-B2" }],
+					},
+					{
+						textDocument: { uri: uriOf(a), version: null },
+						edits: [{ range: at1, newText: "-A3" }],
+					},
+				],
+			});
+			expect(answer.applied).toBe(false);
+			expect(answer.failureReason).toContain("one file under two paths");
+			expect(answer.failedChange).toBe(1);
+			expect(fs.readFileSync(a, "utf-8")).toBe("a");
+
+			// One file under one path at a time is not two paths: a file edited,
+			// renamed, then edited under its new name keeps both edits.
+			const c = fileIn("cr2-c.ts", "c");
+			const d = path.join(tmpDir, "cr2-d.ts");
+			const moved = await serverSends({
+				documentChanges: [
+					{
+						textDocument: { uri: uriOf(c), version: null },
+						edits: [insert("C1-")],
+					},
+					{ kind: "rename", oldUri: uriOf(c), newUri: uriOf(d) },
+					{
+						// Positions read against the renamed file, C1- included.
+						textDocument: { uri: uriOf(d), version: null },
+						edits: [
+							{
+								range: {
+									start: { line: 0, character: 4 },
+									end: { line: 0, character: 4 },
+								},
+								newText: "-D2",
+							},
+						],
+					},
+				],
+			});
+			expect(moved).toEqual({ applied: true });
+			expect(fs.readFileSync(d, "utf-8")).toBe("C1-c-D2");
+
+			// A hard link renamed away and its name created anew is a new file:
+			// editing it and the old file's other link is two files.
+			const e = fileIn("cr2-e.ts", "e");
+			const f = path.join(tmpDir, "cr2-f.ts");
+			fs.linkSync(e, f);
+			const away = path.join(tmpDir, "cr2-away.ts");
+			const fresh = await serverSends({
+				documentChanges: [
+					{ kind: "rename", oldUri: uriOf(e), newUri: uriOf(away) },
+					{ kind: "create", uri: uriOf(e) },
+					{
+						textDocument: { uri: uriOf(e), version: null },
+						edits: [insert("NEW")],
+					},
+					{
+						textDocument: { uri: uriOf(f), version: null },
+						edits: [insert("F-")],
+					},
+				],
+			});
+			expect(fresh).toEqual({ applied: true });
+			expect(fs.readFileSync(e, "utf-8")).toBe("NEW");
+			expect(fs.readFileSync(away, "utf-8")).toBe("F-e");
 		});
 	});
 });

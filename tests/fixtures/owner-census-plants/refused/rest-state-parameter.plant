@@ -1,0 +1,6 @@
+function q42g(...s: LSPClientState[]): number {
+	return s.length;
+}
+export function q42(state: LSPClientState): number {
+	return q42g(state);
+}

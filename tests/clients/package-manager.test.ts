@@ -887,6 +887,40 @@ describe("primeGlobalBinDirs", () => {
 		}
 	});
 
+	// Recurrence: #6122, weekly Windows run 50040407953. The prime asked the
+	// managers one after another, each a spawned child that cost 0.2 to 5 s on
+	// windows-latest, so a session start's prime took 3.7 to 9.8 s alone and
+	// outran the harness's 10 s drain in `index-4631` and `index-5770`. A query
+	// held open for one manager must not hold back the next manager's.
+	it("asks the next manager while an earlier one's query is still open", async () => {
+		const { binDir } = prefixWith("prisma");
+		const npmPrefix = path.dirname(binDir);
+		onlyAvailable("npm", "pnpm");
+		const pnpmBin = path.join(tmpDir(), "pnpm-bin");
+		const gate = gatedPromise<{
+			stdout: string;
+			stderr: string;
+			status: number;
+		}>();
+		setQueryResponder((cmd) =>
+			cmd === "npm"
+				? gate.promise
+				: Promise.resolve({ stdout: `${pnpmBin}\n`, stderr: "", status: 0 }),
+		);
+		try {
+			const lookup = allAvailableGlobalBinDirs();
+			await waitFor(
+				() => queryCalls.map((c) => c.cmd),
+				(cmds) => cmds.includes("npm") && cmds.includes("pnpm"),
+			);
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+			const dirs = await lookup;
+			expect(dirs).toEqual([path.resolve(binDir), path.resolve(pnpmBin)]);
+		} finally {
+			gate.resolve({ stdout: `${npmPrefix}\n`, stderr: "", status: 0 });
+		}
+	});
+
 	// Recurrence: a head start that is not memoized only moves the wait. Once the
 	// primed probe settles, the dispatch-time lookup must spawn nothing at all.
 	it("leaves the dispatch-time lookup with no spawn once the primed probe has settled", async () => {

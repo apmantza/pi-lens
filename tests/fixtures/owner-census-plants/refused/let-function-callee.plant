@@ -1,0 +1,5 @@
+export function q32(state: LSPClientState): unknown {
+	let run = (s: LSPClientState): unknown => s.root;
+	run = JSON.stringify as unknown as typeof run;
+	return run(state);
+}

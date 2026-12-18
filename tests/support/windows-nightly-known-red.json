@@ -346,20 +346,270 @@
 			"reason": "every test of the file (19 of 19) times out on every probe run: a deterministic hang, not runner noise, so it is a row and not a charge on the timeout budget; cause unread"
 		},
 		{
+			"file": "tests/clients/lsp/lifecycle.test.ts",
+			"shape": "undiagnosed-lsp-flow",
+			"reason": "passed in the full-suite run 50021718199, where the compare named it removable and this change removed it, then failed 'production teardown kills the process' in run 50073417240 and fails it alone (windows-repeat-probe 50089545414), so it stays a strict known red"
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true,
+			"test": "formatFile is strict by default at the seam (#1337) > surfaces a real diagnostic, not biome's stderr banner"
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true,
+			"test": "formatFile is strict by default at the seam (#1337) > drops the banner while keeping every multi-line traceback line"
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true,
+			"test": "formatFile is strict by default at the seam (#1337) > keeps a short box-prefixed diagnostic line verbatim"
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true,
+			"test": "formatFile is strict by default at the seam (#1337) > falls back to stdout when stderr carries nothing useful"
+		},
+		{
+			"file": "tests/clients/dispatch/formatter-exit-code-posture.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50089501226); 5 of 13 cases read 'rustfmt: boom' style stub output from another case in the full-suite run 50073417240; cause not isolated",
+			"intermittent": true,
+			"test": "formatFile is strict by default at the seam (#1337) > still reports a clean unchanged file when the exit is zero"
+		},
+		{
+			"file": "tests/clients/source-walk-occupancy.test.ts",
+			"shape": "undiagnosed-other",
+			"reason": "passes alone (windows-repeat-probe 50089523521); its suite hook timed out at 60 s in the full-suite run 50073417240; the budget is kept",
+			"intermittent": true
+		},
+		{
+			"file": "tests/clients/effective-config-launch-not-found-6051.test.ts",
+			"shape": "undiagnosed-lsp-flow",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50069942342); 3 of 7 cases read a catalog launch record where the case expects none in the full-suite run 50060174882, so the record outlived an earlier file's state in that worker; cause not isolated",
+			"intermittent": true,
+			"test": "#6051 effective_config names a server whose launch found no binary > keeps disabled-by-config for a denied server that has a launch record"
+		},
+		{
+			"file": "tests/clients/effective-config-launch-not-found-6051.test.ts",
+			"shape": "undiagnosed-lsp-flow",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50069942342); 3 of 7 cases read a catalog launch record where the case expects none in the full-suite run 50060174882, so the record outlived an earlier file's state in that worker; cause not isolated",
+			"intermittent": true,
+			"test": "#6051 effective_config names a server whose launch found no binary > does not apply the catalog's launch record to a command-overridden server"
+		},
+		{
+			"file": "tests/clients/effective-config-launch-not-found-6051.test.ts",
+			"shape": "undiagnosed-lsp-flow",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50069942342); 3 of 7 cases read a catalog launch record where the case expects none in the full-suite run 50060174882, so the record outlived an earlier file's state in that worker; cause not isolated",
+			"intermittent": true,
+			"test": "#6051 effective_config names a server whose launch found no binary > keeps the catalog's record when the project's command override is refused"
+		},
+		{
+			"file": "tests/clients/formatters-ktfmt-gradle-style.test.ts",
+			"shape": "undiagnosed-dispatch-runner",
+			"reason": "passes alone (windows-repeat-probe 50069960728); one case read the spawned argument list as the string 'ormatt...' in the full-suite run 50060174882; cause not isolated",
+			"intermittent": true,
+			"test": "ktfmtFormatter — Gradle and Spotless style carriage (#2468/#2481) > passes --kotlinlang-style from Spotless kotlinlangStyle()"
+		},
+		{
+			"file": "tests/clients/review-graph-persist.test.ts",
+			"shape": "undiagnosed-other",
+			"reason": "passes alone (windows-repeat-probe 50069977953); one case ran out its 1.5 s wait (500 ms x the lane's scale 3) for a background persist in the full-suite run 50060174882; the wait is kept",
+			"intermittent": true,
+			"test": "review-graph persist circuit-breaker (#260) > size cap: PI_LENS_GRAPH_PERSIST_MAX_ELEMENTS=\"-1\" reads as the default cap"
+		},
+		{
+			"file": "tests/index-4943-deferred-drain-owner.test.ts",
+			"shape": "undiagnosed-session-witness",
+			"reason": "passes alone (windows-repeat-probe 50069995706); 2 of 3 cases read an empty drain in the full-suite run 50060174882; cause not isolated",
+			"intermittent": true,
+			"test": "#4943 R1: a bridged write is drained by the session that made it > queues a subagent's bridged and native writes under the subagent and drains them in the subagent's own settle, never the primary's"
+		},
+		{
+			"file": "tests/index-4943-deferred-drain-owner.test.ts",
+			"shape": "undiagnosed-session-witness",
+			"reason": "passes alone (windows-repeat-probe 50069995706); 2 of 3 cases read an empty drain in the full-suite run 50060174882; cause not isolated",
+			"intermittent": true,
+			"test": "#4943 R1: a bridged write is drained by the session that made it > drains what a subagent's settled sweep found in the subagent's own settle"
+		},
+		{
+			"file": "tests/clients/flake-shape-ratchet.test.ts",
+			"reason": "passes alone on windows-latest in 27 s (windows-repeat-probe 50058246929, 135 tests) and failed its suite hook with 'Hook timed out in 180000ms' in the full-suite run 50040407953: the ratchet reads every test file once, a whole-tree read that costs several times as much under three workers on four cores; the 180 s budget is kept",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-4631-context-with-system-witness.test.ts",
+			"reason": "failed file-level in the full-suite run 50040407953 ('prime still running after the bounded wait') and passes alone (windows-repeat-probe 50055668305): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5770-retain-default-by-api.test.ts",
+			"reason": "failed file-level in the full-suite run 50040407953 ('prime still running after the bounded wait') and passes alone (windows-repeat-probe 50055681976, whose prime took 9.8 s): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-1892-scanner-freshness-witness.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50037200930) and failed once in the full-suite run 50021718199: the golden's degradation ledger section gained one `resource-sampler-tick-overlapped` record, which the resource sampler writes when a tick outlasts its interval on a loaded runner; the witness pins the whole ledger, so a real record on a slow host is a diff",
+			"intermittent": true,
+			"test": "#1892 witness: pi turn_end → context, scanner freshness > matches the committed golden delivery and decision rows"
+		},
+		{
+			"file": "tests/index-5950-grid-marks.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50037214170) and failed one cell (X3) in the full-suite run 50021718199: the footer reads clear before the raised blocker reaches it, the same load-only read as tests/index-5950-grid-record-sessions.test.ts; real pi session, no budget raised",
+			"intermittent": true,
+			"test": "#5950 grid row 6: marks > X3 marked with the rule split out of a prefixed message (#5709): every reader releases the blocker"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > an entry that is not an entry (instances.json read seam) > every consumer reads past null and keeps the valid entry"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > #1724 — recordLspChild/removeLspChild share one mutation seam > a forced shutdown's removeLspChild is not lost to a concurrent recordLspChild for a different pid"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > #1724 — recordLspChild/removeLspChild share one mutation seam > removeLspChild refuses to drop a pid whose recorded marker no longer matches (recycled-pid guard)"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > recordLspChild works even without a prior registerInstance (synthesizes a minimal entry)"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > preserves subagent identity and records missing-registration recovery"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > updateHeartbeat applies childUsage onto matching lspChildren by pid"
+		},
+		{
+			"file": "tests/clients/instance-registry.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011542391) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: 2 assertions and 5 budget timeouts on registry writes that queue behind the own-process identity probe (a powershell CIM query of 0.5 to 3 s on Windows, awaited by every registration)",
+			"intermittent": true,
+			"test": "instance-registry > updateHeartbeat's childUsage for a pid no longer in lspChildren is silently ignored"
+		},
+		{
+			"file": "tests/clients/observed-mutation-sweep-timeout.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011579938) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: a real-clock sweep with the default 200 ms budget measures 67 of 212 files on a loaded runner, and the three #6213 rows read the stalled-file window from that count; the test keeps the budget at its default on purpose",
+			"intermittent": true,
+			"test": "#6213 settled sweep outcomes and what they commit > names the stalled file of a window that resumes from the cursor"
+		},
+		{
+			"file": "tests/clients/observed-mutation-sweep-timeout.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011579938) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: a real-clock sweep with the default 200 ms budget measures 67 of 212 files on a loaded runner, and the three #6213 rows read the stalled-file window from that count; the test keeps the budget at its default on purpose",
+			"intermittent": true,
+			"test": "#6213 settled sweep outcomes and what they commit > keeps sweeping past a file whose stat stays slow"
+		},
+		{
+			"file": "tests/clients/observed-mutation-sweep-timeout.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011579938) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: a real-clock sweep with the default 200 ms budget measures 67 of 212 files on a loaded runner, and the three #6213 rows read the stalled-file window from that count; the test keeps the budget at its default on purpose",
+			"intermittent": true,
+			"test": "#6213 settled sweep outcomes and what they commit > reports the drift of the files a timed-out sweep measured, and keeps the stalled file's baseline"
+		},
+		{
+			"file": "tests/clients/lsp/touch-debounce-fingerprint.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011584055) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: one durable-degradation read comes back empty after a 5 s budget timeout of its sibling case",
+			"intermittent": true,
+			"test": "#4532 gap 9 — a skip needs the path's notify queue idle > owes a carried save after stream write failed and records its failure"
+		},
+		{
+			"file": "tests/clients/lsp/workspace-diagnostics-sweep-batch-open.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011593671) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the per-file deadline case measures 1689 ms against its 1000 ms wall-clock bound",
+			"intermittent": true,
+			"test": "runWorkspaceDiagnostics — pre-open is bounded, not just fast (#615) > a pre-open call that never resolves does not hang the whole sweep — the per-file deadline unblocks it"
+		},
+		{
+			"file": "tests/clients/dispatch/lsp-name-only-coverage.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50019446259) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the missing groovy server is launched through cmd.exe, whose 'not recognized' exit 1 apparently lands after the launch's startup-failure window on a loaded runner, so the launch reads success and the session log says 'failed to initialize' instead of 'not installed' (a product finding, timing not isolated: the log line differs, the unavailable verdict does not)",
+			"intermittent": true,
+			"test": "a name no language server selects is not 'analysis unavailable' > still warns for a .groovy file whose server is not installed"
+		},
+		{
+			"file": "tests/index-5950-grid-record-sessions.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011552510) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: three cells read the footer as clear before the raised blocker reaches it (real pi session, no budget raised)",
+			"intermittent": true,
+			"test": "#5950 grid row 5: the record read by a successor session > X8 /fork: file still broken and staged: the ended session's entry still refuses the commit (D3)"
+		},
+		{
+			"file": "tests/index-5950-grid-record-sessions.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011552510) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: three cells read the footer as clear before the raised blocker reaches it (real pi session, no budget raised)",
+			"intermittent": true,
+			"test": "#5950 grid row 5: the record read by a live secondary session > X10 live secondary: file still broken and staged: P's entry refuses the commit, live and ended (D3)"
+		},
+		{
+			"file": "tests/index-5950-grid-record-sessions.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011552510) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: three cells read the footer as clear before the raised blocker reaches it (real pi session, no budget raised)",
+			"intermittent": true,
+			"test": "#5950 grid row 5: the record read by a new activation of the same session > X13 reload: file fixed outside pi: one refusal naming the re-check, then clear"
+		},
+		{
+			"file": "tests/index-5999-addressee-slots.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50011557286) and fails only inside the weekly full-suite shards, where three Vitest workers share four cores with Windows process spawn costs: the first prompt's turn-end message names one of the two blockers a two-write turn raised",
+			"intermittent": true,
+			"test": "#5999 S1: a blocker that is gone leaves its session's waiting message > P's next prompt names only its live blocker after S fixed the other and took the record"
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
+			"intermittent": true,
+			"test": "tools.lazy decides the lazy posture per model (#4687 item 7) > the default keeps the situational tools lazy on a collapsing model"
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
+			"intermittent": true,
+			"test": "tools.lazy decides the lazy posture per model (#4687 item 7) > auto: a switch to a mid-conversation model keeps a situational tool the model called directly"
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
+			"intermittent": true,
+			"test": "tools.lazy decides the lazy posture per model (#4687 item 7) > tools.lazy=true keeps the lazy posture on a collapsing model"
+		},
+		{
+			"file": "tests/index-4687-lazy-tools-per-model.test.ts",
+			"reason": "a real pi session start costs 1 to 8 s on windows-latest (windows-repeat-probe 50011570998: 10 of 11 cases pass alone, one runs 5.18 s against the default 5 s budget), so under the weekly shard load three cases time out and the next case reads the tool-set rows the timed-out one left; no budget is raised here (#6122 remainder)",
+			"intermittent": true,
+			"test": "tools.lazy decides the lazy posture per model (#4687 item 7) > --no-lazy-tools keeps every tool active on a mid-conversation model, across a model switch"
+		},
+		{
+			"file": "tests/index-5792-guidance-per-session.test.ts",
+			"reason": "passes alone (windows-repeat-probe 50011575706) and fails file-level 'prime still running after the bounded wait' under shard load: the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
+			"intermittent": true
+		},
+		{
+			"file": "tests/index-5852-retain-default-local.test.ts",
+			"reason": "passes alone on windows-latest (windows-repeat-probe 50112754208) and fails file-level 'prime still running after the bounded wait' under shard load (full-suite runs 49998063975 and 50040407953): the session-start global-bin-dir prime asked the package managers one after another, each a child spawned through cmd.exe (`where`, `npm config get prefix`, `yarn global bin`: 0.2 to 5.4 s apiece, prime 3.7 to 9.8 s alone on windows-latest, probe runs 50055653794 50055668305 50055681976), and the harness drain gives it 10 s; the lookup now asks the managers side by side, which is unproven under the weekly shard load until the next full run",
+			"intermittent": true
+		},
+		{
 			"file": "tests/clients/npx-child-env-isolation.test.ts",
 			"shape": "path-spelling"
 		},
 		{
 			"file": "tests/clients/test-runner-cache-roots.test.ts",
 			"shape": "path-spelling"
-		},
-		{
-			"file": "tests/real-harness/bridge-reload-ts.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/bridge-reload.test.ts",
-			"shape": "real-pi-spawn"
 		},
 		{
 			"file": "tests/real-harness/child-exit.test.ts",
@@ -371,34 +621,6 @@
 		},
 		{
 			"file": "tests/real-harness/diagnostic-provenance.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/fixture-shape.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/negative.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/outside-root.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/read-guard-moves.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/scenario-1.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/scenario-3.test.ts",
-			"shape": "real-pi-spawn"
-		},
-		{
-			"file": "tests/real-harness/unchecked-report.test.ts",
 			"shape": "real-pi-spawn"
 		},
 		{
@@ -435,7 +657,8 @@
 		},
 		{
 			"file": "tests/clients/safe-spawn-kill-ownership.test.ts",
-			"shape": "signal-kill"
+			"shape": "signal-kill",
+			"reason": "passed in the full-suite run 50060174882 and fails one case alone (windows-repeat-probe 50070013405: a rejecting owned-child ledger records one degradation and the spawn settles), so the row stays strict: the red is real even though not every run shows it"
 		},
 		{
 			"file": "tests/scripts/pre-push-targeted-tests.test.ts",
@@ -574,15 +797,7 @@
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
-			"file": "tests/clients/lsp/lifecycle.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
 			"file": "tests/clients/lsp/managed-fallback-after-trust-refusal-4515.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
-			"file": "tests/clients/lsp/open-document-budget-5700.test.ts",
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
@@ -677,16 +892,8 @@
 			"shape": "undiagnosed-lsp-flow"
 		},
 		{
-			"file": "tests/tools/lsp-diagnostics-opengrep-disabled-4323.test.ts",
-			"shape": "undiagnosed-lsp-flow"
-		},
-		{
 			"file": "tests/tools/lsp-diagnostics-unheld-import-4532.test.ts",
 			"shape": "undiagnosed-lsp-flow"
-		},
-		{
-			"file": "tests/clients/actionable-warnings-deferred-bounds.test.ts",
-			"shape": "undiagnosed-other"
 		},
 		{
 			"file": "tests/clients/biome-config-decorator-metadata.test.ts",
@@ -699,10 +906,6 @@
 		},
 		{
 			"file": "tests/clients/cascade-pre-edit-answer-5040.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
-			"file": "tests/clients/cascade-retouch-push-only-5675.test.ts",
 			"shape": "undiagnosed-other"
 		},
 		{
@@ -831,10 +1034,6 @@
 		},
 		{
 			"file": "tests/clients/path-key-finding-properties.test.ts",
-			"shape": "undiagnosed-other"
-		},
-		{
-			"file": "tests/clients/pi-lens-home-hermeticity.test.ts",
 			"shape": "undiagnosed-other"
 		},
 		{

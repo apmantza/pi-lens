@@ -320,9 +320,19 @@ export const LSP_BUDGET_KNOWN_RED = {
 	// clean text never lands within the landing ceiling and whose edit,
 	// sweep and turn-end cells lose the seeded finding at the same deadline.
 	// Run 49424876577: css, csharp and deno passed after burning in run
-	// 49412838944, so they carry `intermittent: true` below; terraform,
-	// gleam and tinymist burned in every completed run and stay strict.
+	// 49412838944, so they carry `intermittent: true` below; tinymist
+	// burned in every completed run and stays strict; terraform joined the
+	// intermittent set on the runs after #6298 (below).
 	// Run 49611490718 passed cue once after it was red in the four earlier runs.
+	// Run 49991417219 passed gleam once (1024 ms of 1500 ms) after it burned in
+	// 49696084753, 49848293687 and 49975201469 (1560, 1628 and 1614 ms), and no
+	// merged fix cites it (#6175 measured it silent on a clean edit, 3 of 3
+	// reps): intermittent by the standing rule, not stale (#6136).
+	// Run 50050290664 (scheduled, master) burned terraform at 1546 ms of
+	// 1500 ms and run 50082336614 (manual, master) passed it at 977 ms;
+	// branch run 50088515795 burned it again at 1567 ms. It both burned
+	// and passed since #6298, so the row is intermittent by the standing
+	// rule, not stale (#6175).
 	"vscode-css-language-server|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 css warm clean edit waits out its budget",
@@ -331,6 +341,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"terraform-ls|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 terraform-ls warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"CUE Language Server (cue lsp serve)|warm-clean": {
 		verdict: "unconfirmed",
@@ -345,6 +356,7 @@ export const LSP_BUDGET_KNOWN_RED = {
 	"gleam lsp|warm-clean": {
 		verdict: "unconfirmed",
 		issue: "#6175 gleam warm clean edit waits out its budget",
+		intermittent: true,
 	},
 	"tinymist|warm-clean": {
 		verdict: "unconfirmed",

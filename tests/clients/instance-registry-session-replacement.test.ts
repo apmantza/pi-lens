@@ -224,21 +224,73 @@ describe("instance registry across a session replacement (#3498)", () => {
 			serverId: "late-self-evidence",
 			command: process.execPath,
 		});
-		expect(await registry.settleRegistryWritesBeforeExit()).toBe(false);
+		// Read before the quit join: since #6081 r3 its final slot removes an
+		// unheld row even past the deadline.
 		const atQuit = JSON.parse(
 			fs.readFileSync(registryFilePath(), "utf8"),
 		).instances.filter((row: { pid: number }) => row.pid === process.pid);
 		expect(atQuit).toHaveLength(1);
 		expect(atQuit[0].lspChildren).toHaveLength(1);
 		expect(atQuit[0].lspChildren[0].processStart).toBeUndefined();
+		expect(await registry.settleRegistryWritesBeforeExit()).toBe(false);
 		await registry.registerInstance(ROOT_B);
 		expect(await registry.settleRegistryWritesBeforeExit()).toBe(true);
+		await registry.recordLspChild({
+			pid: process.pid,
+			serverId: "new-session-child",
+			command: process.execPath,
+		});
 		await registry.removeLspChild(process.pid);
 		const file = JSON.parse(fs.readFileSync(registryFilePath(), "utf8"));
 		expect(
 			file.instances.find((row: { pid: number }) => row.pid === process.pid)
 				.lspChildren,
 		).toEqual([]);
+	});
+
+	// #6081 r3: a heartbeat whose read straddled the quit start rewrote the
+	// whole file just before the quit removal: one more write inside the
+	// 500 ms budget, and a freshly renamed file for the removal's own rename
+	// to replace. A heartbeat refreshes liveness, which a quitting host no
+	// longer has, so it writes nothing once quit has started.
+	it("writes no heartbeat once quit has started (#6081)", async () => {
+		await registry.registerInstance(ROOT_A);
+		const readFile = fs.promises.readFile.bind(fs.promises);
+		const rename = fs.promises.rename.bind(fs.promises);
+		let release = () => {};
+		const held = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		let entered = () => {};
+		const holding = new Promise<void>((resolve) => {
+			entered = resolve;
+		});
+		let writesAfterQuit = 0;
+		let quitStarted = false;
+		vi.spyOn(fs.promises, "readFile").mockImplementation((async (
+			...args: Parameters<typeof fs.promises.readFile>
+		) => {
+			if (args[0] === registryFilePath()) {
+				entered();
+				await held;
+			}
+			return readFile(...args);
+		}) as typeof fs.promises.readFile);
+		vi.spyOn(fs.promises, "rename").mockImplementation(async (from, to) => {
+			if (quitStarted && to === registryFilePath()) writesAfterQuit += 1;
+			return rename(from, to);
+		});
+		const heartbeat = registry.updateHeartbeat();
+		await holding;
+		quitStarted = true;
+		registry.deregisterInstance({
+			processExiting: true,
+			deadlineAt: Date.now() + 500,
+		});
+		release();
+		await heartbeat;
+		expect(writesAfterQuit).toBe(0);
+		expect(ownEntry()).toBeDefined();
 	});
 
 	it("uses the quit deadline for a stalled registry join (#6081)", async () => {

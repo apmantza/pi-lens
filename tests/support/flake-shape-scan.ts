@@ -306,7 +306,8 @@ function helperIsMocked(name: string, modules: ReadonlySet<string>): boolean {
 // children. `fake-lsp-server` exports the real launchLSP boundary.
 // `lane-check-kit` runs the lane-check CLI and real git; the
 // `head-move-resync-kit` runs real git. `lsp-method-census` starts the
-// typescript 7 checker process (#6247). The names are generic: `git`, `runGit`,
+// typescript 7 checker process (#6247), and so does `evidence-owner-census`
+// (#6291). The names are generic: `git`, `runGit`,
 // `makeRepo` and `runLane` are also local helpers in 34 other test files that
 // import no kit, so a bare-name entry in SUPPORT_SPAWN_HELPER_CALL would count
 // those files too. A call therefore counts only in a file that names its kit
@@ -317,6 +318,7 @@ const SPAWNING_KIT_HELPERS: Readonly<Record<string, readonly string[]>> = {
 	"lane-check-kit": ["runLane", "makeLane", "git", "worktreeCount"],
 	"head-move-resync-kit": ["runGit", "makeRepo", "holdWithAuxiliary"],
 	"lsp-method-census": ["runMethodCensus"],
+	"evidence-owner-census": ["runOwnerCensus"],
 	"fake-lsp-server": [
 		...codeMatches(
 			fs.readFileSync(
@@ -330,7 +332,7 @@ const SPAWNING_KIT_HELPERS: Readonly<Record<string, readonly string[]>> = {
 // A kit module named as a whole string: an import, a re-export, a dynamic
 // import or a require. Read over the stripped source, which keeps strings.
 const KIT_MODULE_SPECIFIER =
-	/(["'])(?:[^"'\n]*\/)?(lane-check-kit|head-move-resync-kit|fake-lsp-server|lsp-method-census)(?:\.[jt]s)?\1/g;
+	/(["'])(?:[^"'\n]*\/)?(lane-check-kit|head-move-resync-kit|fake-lsp-server|lsp-method-census|evidence-owner-census)(?:\.[jt]s)?\1/g;
 // An import clause, read whole: a kit helper imported by name from any module
 // (a barrel that re-exports it) names its kit too. Only the six split files
 // import these names, so the clause form reads no other file.

@@ -256,7 +256,15 @@ describe("mypy runs at its config and keeps its package's binary (#6086)", () =>
 		write(path.join(root, "pyproject.toml"), "[tool.mypy]\nstrict = true\n");
 		const pkg = path.join(root, "services", "api");
 		write(path.join(pkg, "requirements.txt"));
-		const bin = write(path.join(pkg, "tools", "mypy"), "#!/bin/sh\n");
+		// Windows runs a PATH entry by its executable extension, as `plantMypy` does (#6122).
+		const bin = write(
+			path.join(
+				pkg,
+				"tools",
+				process.platform === "win32" ? "mypy.exe" : "mypy",
+			),
+			"#!/bin/sh\n",
+		);
 		fs.chmodSync(bin, 0o755);
 		const file = write(path.join(pkg, "app", "main.py"), "x = 1\n");
 		vi.stubEnv("PATH", "tools");

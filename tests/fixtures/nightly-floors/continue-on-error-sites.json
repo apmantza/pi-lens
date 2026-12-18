@@ -219,7 +219,7 @@
 		},
 		".github/workflows/tool-smoke.yml#tool-smoke#LSP conformance matrix (report-only)": {
 			"status": "no-floor",
-			"reason": "Report-only by design (#6247): it writes only its artifact and the step summary, and no layer, notifier or doc reads its result yet. The run prints its own population ('N of M servers measured; K rule(s) pending a probe') in the step summary and exits 1 when it measured no server, which shows as this step's own failed outcome without reddening the nightly; tests/scripts/lsp-conformance.test.ts drives every cell it can write."
+			"reason": "Report-only by design (#6247): it writes only its artifact and the step summary and exits 1 on zero measured servers or a budget-cut partial matrix. The tool-smoke-notify job's 'Notify on partial LSP conformance matrix' step reads the job outputs lsp_conformance and lsp_conformance_complete (from the matrix's complete flag) and files or refreshes a tracking issue whenever the run is partial or non-zero, so it never passes silently; tests/scripts/lsp-conformance.test.ts drives every cell it can write and tests/config/tool-smoke-notify-gate.test.ts pins that wiring."
 		},
 		".github/workflows/tool-smoke.yml#tool-smoke#Save the managed tool tree": {
 			"status": "no-floor",
@@ -260,6 +260,10 @@
 		".github/workflows/tool-smoke.yml#tool-smoke-notify": {
 			"status": "no-floor",
 			"reason": "Tracker maintenance: issue upserts must never change the nightly's own conclusion. Each notifier reads a producer's staged outcome and log, so a failed producer is reported rather than gated here."
+		},
+		".github/workflows/tool-smoke.yml#tool-smoke-notify#Notify on partial LSP conformance matrix (file/update/close tracking issue)": {
+			"status": "no-floor",
+			"reason": "Tracker maintenance for the report-only conformance matrix (#6279 F6): the step reads the conformance job outputs and files or closes one tracking issue, so a partial run is visible; gating the upsert would let an issue-write failure mask the verdict the run's own outputs already show. tests/config/tool-smoke-notify-gate.test.ts pins the wiring."
 		},
 		".github/workflows/tool-smoke.yml#tool-smoke-notify#Notify on LSP capability census (file/update/close tracking issue)": {
 			"status": "no-floor",

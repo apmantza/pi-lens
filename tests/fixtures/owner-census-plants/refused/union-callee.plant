@@ -1,0 +1,4 @@
+export function q17(state: LSPClientState, pick: boolean): unknown {
+	const run = pick ? answerRulesOf : JSON.stringify;
+	return run(state);
+}

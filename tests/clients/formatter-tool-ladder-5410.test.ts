@@ -162,6 +162,33 @@ describe("formatter ancestor venv (#5410 run-a)", () => {
 		).toContain("format");
 	});
 
+	// #6287 r1 F1 (#6086): a project whose only ruff marker is `ruff.toml`
+	// rooted the formatter at the repository root when its rule read the bare
+	// Python row, so the ladder climbed from there and never saw the
+	// project's own venv. The formatter reads the ruff runner's row.
+	it.each(["ruff.toml", ".ruff.toml"])(
+		"ruff: a %s-only project's own .venv ruff runs for a nested file",
+		async (config) => {
+			const app = path.join(root, "app");
+			const ownRuff = plant(path.join(app, ".venv", "bin", "ruff"), GOOD);
+			fs.writeFileSync(path.join(app, config), "line-length = 100\n");
+			const nested = path.join(app, "src", "pkg");
+			fs.mkdirSync(nested, { recursive: true });
+			const file = path.join(nested, "main.py");
+			fs.writeFileSync(file, "def f():\n    return 1\n");
+			const { formatFile, ruffFormatter } =
+				await import("../../clients/formatters.js");
+
+			await formatFile(file, ruffFormatter);
+
+			expect(
+				spawnCalls
+					.filter((call) => call.cmd === ownRuff)
+					.map((call) => call.args[0]),
+			).toContain("format");
+		},
+	);
+
 	// The formatter rides the checker's latch, so a trust grant mid-session
 	// reaches it as it reaches the runners (#4530, #5437): the project's own
 	// venv is refused while pi has not trusted the project and used after.

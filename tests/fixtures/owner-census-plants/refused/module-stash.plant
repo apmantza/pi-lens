@@ -1,0 +1,7 @@
+let kept: unknown;
+export function q3(state: LSPClientState): void {
+	kept = state;
+}
+export function q3read(): string {
+	return JSON.stringify(kept);
+}

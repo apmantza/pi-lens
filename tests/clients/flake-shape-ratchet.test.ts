@@ -305,6 +305,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"the defect is wall-clock only (2^N globstar backtracking); a fake clock measures nothing",
 		},
+	// #6279 R3-1: the watcher glob matcher's cost was catastrophic regex
+	// backtracking; only a real clock sees the 22.8 s stall on a 40-segment URI.
+	"elapsed-time-assertion:scripts/lsp-conformance-glob-budget.test.ts": {
+		detector: "elapsed-time-assertion",
+		reason:
+			"the defect is wall-clock only (catastrophic regex backtracking in the watcher glob matcher); a fake clock measures nothing",
+	},
 	"in-process-mock:clients/bash-restore-win32.test.ts::node:path": {
 		detector: "in-process-mock",
 		reason:
@@ -1534,6 +1541,14 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 		reason:
 			"the census population is git's own tracked list (dot-files and every extension included), which only a real git ls-files child answers; a hand-built list would restate the population the census is meant to find",
 	},
+	// #6291: the #6230 I4 owner census resolves the owner state's flows
+	// through the TypeScript checker, which runs only as the typescript 7
+	// native process; the AST spelling census before it failed three rounds.
+	"real-process-spawn:config/diagnostic-evidence-write-census.test.ts": {
+		detector: "real-process-spawn",
+		reason:
+			"the I4 census asks the real TypeScript checker for every flow of the owner's client state; a hand-built symbol table would re-derive the binder, which is how the spelling census failed three rounds",
+	},
 	"real-process-spawn:config/gitignore-tracked-shadow.test.ts": {
 		detector: "real-process-spawn",
 		reason:
@@ -2403,6 +2418,13 @@ const ADMITTED_AFTER_BASELINE: Readonly<
 			reason:
 				"a language-server client is a spawned process; the double must model sent-content, publication stamps and the cache clear jointly, and no shared factory models a no-republish server (#6162)",
 		},
+	// 2026-12-17 (#6236): WorkspaceSweepHost's fake-host cell drives
+	// WorkspaceSweep with no real server (explicit #6236 acceptance criterion).
+	"service-double:clients/lsp/workspace-sweep.test.ts::LSPService": {
+		detector: "service-double",
+		reason:
+			"#6236: acceptance requires a fake WorkspaceSweepHost driving WorkspaceSweep with no real server; the host interface shares method names with LSPService by design",
+	},
 	// 2026-10-15 (#4485): see the cascade entries above.
 	"service-double:clients/quiet-window-session-straddle.test.ts::LSPClientInfo":
 		{

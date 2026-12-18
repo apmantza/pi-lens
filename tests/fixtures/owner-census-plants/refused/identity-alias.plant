@@ -1,0 +1,4 @@
+export function m7(state: LSPClientState): string {
+	const id = state.serverId;
+	return id;
+}

@@ -1,0 +1,13 @@
+interface Q39X {
+	y?: Q39Y;
+	s: LSPClientState;
+}
+interface Q39Y {
+	x?: Q39X;
+}
+export function q39a(x: Q39X): boolean {
+	return x !== undefined;
+}
+export function q39b(y: Q39Y): string {
+	return JSON.stringify(y);
+}

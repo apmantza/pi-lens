@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { LANGUAGES } from "../../clients/language-registry.js";
-import { rootMarkersForFile } from "../../clients/language-profile.js";
+import { rootMarkersForFile } from "../../clients/tool-cwd.js";
 import {
 	LSP_SERVERS,
 	resolveLspServerCwd,
@@ -161,6 +161,21 @@ describe("resolveToolCwd (#2777)", () => {
 		fs.mkdirSync(path.dirname(file), { recursive: true });
 		expect(
 			toolCwd.resolveToolCwd("lsp", "custom", file, { cwd: project }).cwd,
+		).toBe(project);
+	});
+
+	// #6086 slice 2: every built-in server has an `lsp:<id>` row in
+	// ROOT_RULES now. A user-configured server under a built-in's id with no
+	// `rootMarkers` (clients/lsp/config.ts) must still get the dispatch root,
+	// not silently inherit the built-in's markers through that row.
+	it("reads no built-in row for a markerless LSP under a built-in id", () => {
+		const project = path.join(home, "repo");
+		const file = path.join(project, "svc", "main.go");
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(path.join(project, "svc", "go.mod"), "module svc\n");
+		expect(toolCwd.rootRuleFor("lsp:go")?.markers.flat()).toContain("go.mod");
+		expect(
+			toolCwd.resolveToolCwd("lsp", "go", file, { cwd: project }).cwd,
 		).toBe(project);
 	});
 
@@ -1065,7 +1080,8 @@ describe("resolveToolCwd (#2777)", () => {
 
 	it("covers shared language marker fallback and fresh marker creation (#2965)", () => {
 		// Recurrence: deleting RUNNER_MARKERS left most runner keys on the git
-		// fallback. The fallback must use ROOT_MARKERS_BY_KIND and re-walk next pass.
+		// fallback. The fallback must use the language:<kind> rows of ROOT_RULES
+		// and re-walk next pass.
 		const project = path.join(home, "repo");
 		const nested = path.join(project, "packages", "app");
 		const file = path.join(nested, "main.rs");

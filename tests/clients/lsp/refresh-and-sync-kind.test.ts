@@ -4,11 +4,13 @@
  * `textDocumentSync.change` kind honored on outgoing `didChange`.
  */
 
+import { EventEmitter } from "node:events";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { PassThrough } from "node:stream";
 import { pathToFileURL } from "node:url";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 
 import {
 	killProcessTree,
@@ -42,7 +44,7 @@ import type { PositionEncoding } from "../../../clients/lsp/position-encoding.js
 // fix (openDocumentUris/projectIdentityProbedFiles) and a `syncKind` default,
 // both folded into the shared file directly by this round's rebase.
 import { createMockState } from "./mock-client-state.js";
-import { suspendAt } from "../interleaving-kit.js";
+import { suspendAt, waitFor } from "../interleaving-kit.js";
 import { removeTempDirSync } from "../test-utils.js";
 
 const TEST_FILE = "/project/app.ts";
@@ -1262,6 +1264,161 @@ describe("workspace/diagnostic/refresh clears per-document pull state and re-pul
 		).toBeDefined();
 	});
 
+	// #6231: rust-analyzer 1.99.1 sends workspace/diagnostic/refresh after a
+	// didChange only when the client declares workspace.diagnostics.refreshSupport
+	// (4 refreshes with it, 1 without, measured 2026-12-17). The wire is the
+	// process boundary: a real createLSPClient talks to an in-process server
+	// that answers initialize and gates its refresh on the advertised flag.
+	it("declares workspace.diagnostics.refreshSupport so a gated server's refresh reaches the handler and re-pulls", async () => {
+		const root = fs.mkdtempSync(
+			path.join(os.tmpdir(), "pi-lens-refresh-wire-"),
+		);
+		const filePath = path.join(root, "app.ts");
+		fs.writeFileSync(filePath, "const x = 1;\n");
+		const toServer = new PassThrough();
+		const toClient = new PassThrough();
+		const child = Object.assign(new EventEmitter(), {
+			pid: 0,
+			killed: false,
+			exitCode: null as number | null,
+			signalCode: null,
+			kill: () => true,
+			unref: () => {},
+		});
+		const send = (message: Record<string, unknown>): void => {
+			const body = JSON.stringify({ jsonrpc: "2.0", ...message });
+			toClient.write(
+				`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`,
+			);
+		};
+		type WireMessage = {
+			id?: number | string;
+			method?: string;
+			params?: {
+				capabilities?: {
+					workspace?: { diagnostics?: { refreshSupport?: boolean } };
+				};
+				previousResultId?: string;
+			};
+			result?: unknown;
+		};
+		const initializeCapabilities: {
+			workspace?: { diagnostics?: { refreshSupport?: boolean } };
+		} = {};
+		const pulls: Array<{ previousResultId?: string }> = [];
+		let refreshReply: WireMessage | undefined;
+		const REFRESH_ID = 9001;
+		let pending = Buffer.alloc(0);
+		toServer.on("data", (chunk: Buffer) => {
+			pending = Buffer.concat([pending, chunk]);
+			for (;;) {
+				const headerEnd = pending.indexOf("\r\n\r\n");
+				if (headerEnd < 0) return;
+				const length = Number(
+					/Content-Length: (\d+)/i.exec(
+						pending.subarray(0, headerEnd).toString(),
+					)?.[1],
+				);
+				const bodyStart = headerEnd + 4;
+				if (pending.length < bodyStart + length) return;
+				const message = JSON.parse(
+					pending.subarray(bodyStart, bodyStart + length).toString(),
+				) as WireMessage;
+				pending = pending.subarray(bodyStart + length);
+				if (message.id === REFRESH_ID && message.method === undefined) {
+					refreshReply = message;
+					continue;
+				}
+				if (message.method === "initialize") {
+					Object.assign(
+						initializeCapabilities,
+						message.params?.capabilities ?? {},
+					);
+					send({
+						id: message.id,
+						result: {
+							capabilities: {
+								textDocumentSync: 1,
+								diagnosticProvider: { document: true },
+							},
+						},
+					});
+				} else if (message.method === "textDocument/diagnostic") {
+					const index = pulls.length;
+					pulls.push({
+						...(message.params?.previousResultId !== undefined && {
+							previousResultId: message.params.previousResultId,
+						}),
+					});
+					send({
+						id: message.id,
+						result: {
+							kind: "full",
+							resultId: index === 0 ? "stale-result-id" : "fresh-result-id",
+							items: [],
+						},
+					});
+				} else if (message.id !== undefined) {
+					send({ id: message.id, result: null });
+				}
+			}
+		});
+		const client = await createLSPClient({
+			serverId: "typescript",
+			process: {
+				process: child as never,
+				stdin: toServer,
+				stdout: toClient,
+				stderr: new PassThrough(),
+				pid: 0,
+				command: "in-process",
+				args: [],
+			},
+			root,
+		});
+		onTestFinished(() => {
+			child.exitCode = 0;
+			child.emit("exit", 0, null);
+			toClient.end();
+			child.emit("close", 0, null);
+			fs.rmSync(root, { recursive: true, force: true });
+		});
+		await client.notify.open(filePath, "const x = 1;\n", "typescript");
+		await client.waitForDiagnostics(filePath, 1000);
+		expect(
+			pulls,
+			"the open document was pulled once before the refresh",
+		).toHaveLength(1);
+		expect(
+			initializeCapabilities.workspace?.diagnostics?.refreshSupport,
+			"the initialize request declares workspace.diagnostics.refreshSupport",
+		).toBe(true);
+
+		let refreshSent = false;
+		if (
+			initializeCapabilities.workspace?.diagnostics?.refreshSupport === true
+		) {
+			refreshSent = true;
+			send({ id: REFRESH_ID, method: "workspace/diagnostic/refresh" });
+		}
+		expect(
+			refreshSent,
+			"a server gated on refreshSupport sends workspace/diagnostic/refresh",
+		).toBe(true);
+		await waitFor(
+			() => refreshReply,
+			(reply) => reply !== undefined,
+		);
+		expect(refreshReply?.result).toBeNull();
+		await waitFor(
+			() => pulls,
+			(seen) => seen.length >= 2,
+		);
+		expect(
+			pulls[1].previousResultId,
+			"the refresh cleared the stale pull basis before re-pulling",
+		).toBeUndefined();
+	});
 	it("does not re-pull under push-only mode (a pull request there would just be refused)", async () => {
 		const state = createMockState(); // default workspaceDiagnosticsSupport.mode = "push-only"
 		state.openDocuments.add(TEST_KEY);

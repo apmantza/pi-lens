@@ -121,6 +121,16 @@ function pubLine(
 	})}\n`;
 }
 
+/**
+ * The probe's clean-open document sits under `clean-probe-open/` on a POSIX
+ * host and under `clean-probe-open` plus a backslash on Windows (`path.join`);
+ * the bare prefix also names the `-again` repeat, so only the separator tells
+ * them apart. Recurrence it prevents: three `.includes("clean-probe-open/")`
+ * reads matched nothing on Windows and the weekly run read `silent` for a
+ * publish the simulated server had sent (#6122).
+ */
+const inOpenProbeDir = (file: string) => /clean-probe-open[\\/]/.test(file);
+
 // #5960 r7 (PRRT_kwDORt8rec7Cyboi): a window that reads as empty is silence only
 // if the read reached the end of the log. The drainer says so, and a sink that is
 // empty after a read that did not is not evidence. Recurrence: the drainer
@@ -2936,7 +2946,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 			it("is no publish on a clean open either", async () => {
 				const { row } = await measure(never, {
 					touchFile: async (sim, file, content) => {
-						if (file.includes("clean-probe-open/"))
+						if (inOpenProbeDir(file))
 							sim.append(pubLine("marksman", 0, file, { pub: "1", doc: "2" }));
 						return sim.touchFile(file, content);
 					},
@@ -2960,9 +2970,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 					content: string,
 				) => {
 					const onWindow =
-						window === "fix"
-							? isFixFile(file, content)
-							: file.includes("clean-probe-open/");
+						window === "fix" ? isFixFile(file, content) : inOpenProbeDir(file);
 					if (onWindow)
 						for (const pub of pubs)
 							sim.append(
@@ -3016,7 +3024,7 @@ describe("silence columns: withdrawal and open-clean (#5960 S1)", () => {
 				async (_name, versions) => {
 					const { row } = await measure(never, {
 						touchFile: async (sim, file, content) => {
-							if (file.includes("clean-probe-open/"))
+							if (inOpenProbeDir(file))
 								sim.append(pubLine("marksman", 0, file, versions));
 							return sim.touchFile(file, content);
 						},

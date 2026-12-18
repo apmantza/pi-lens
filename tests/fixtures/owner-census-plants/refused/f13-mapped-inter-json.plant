@@ -1,0 +1,8 @@
+export function sneakMappedInterJson<T>() {
+	type View<X> = {
+		[K in "serverId"]: (T extends { serverId: infer S } ? S : never) & X;
+	};
+	return function inner(x: T & View<string>): string {
+		return JSON.stringify(x);
+	};
+}

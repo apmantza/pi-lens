@@ -38,23 +38,24 @@ import {
 	ALL_FORMATTERS,
 	resolveFormatterCwd,
 } from "../../clients/formatters.js";
-import {
-	resolveLanguageRootForFile,
-	rootMarkersForFile,
-} from "../../clients/language-profile.js";
+import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import {
 	type LSPServerInfo,
 	LSP_SERVERS,
 	resolveLspServerCwd,
 } from "../../clients/lsp/server.js";
+import { serverRoot } from "../../clients/lsp/server-roots.js";
 import { toPosix } from "../../clients/path-utils.js";
 import {
 	findToolConfig,
 	type ToolConfigId,
 } from "../../clients/tool-config-presence.js";
 import {
-	FORMATTER_MARKERS,
+	flatMarkers,
+	lspRootRule,
 	resolveRunnerCwdWithReason,
+	ROOT_RULES,
+	rootMarkersForFile,
 } from "../../clients/tool-cwd.js";
 import {
 	cookedIdentifier,
@@ -84,12 +85,12 @@ afterEach(() => {
 
 /**
  * Why a cell is off the package root: `deliberate` names the source that
- * decides it (an issue or the module), `defect` names the issue that tracks it.
+ * decides it (an issue or the module), `defect` names the issue that tracks it
+ * (written `{ defect: "#N: ..." }`; none is open since #6086 slice 2).
  */
 type Reason = { deliberate: string } | { defect: string };
 
 const deliberate = (text: string): Reason => ({ deliberate: text });
-const defect = (text: string): Reason => ({ defect: text });
 
 /** A cell's expected root, relative to the layout root; `why` when it is not the package. */
 interface Cell {
@@ -126,11 +127,11 @@ const ESLINT_CONFIG_ANCHOR = deliberate(
 const OXLINT_CONFIG_ANCHOR = deliberate(
 	"#5541: oxlint resolves a plugin path in its config from its cwd, so it runs where the config lives",
 );
+const RUFF_MARKER_NOT_PYTHON = deliberate(
+	"clients/tool-cwd.ts language:python: ruff.toml is the ruff tools' marker, not a Python project's, so the dispatch root stays the repository",
+);
 const FORMATTER_OWN_ROW = deliberate(
 	"clients/tool-cwd.ts FORMATTER_MARKERS: the formatter's cwd is the nearest directory with its own config files, else the git root",
-);
-const MIXED_DSL_JDTLS_ROOT = defect(
-	"#6086: jdtls roots at the nearest build.gradle or pom.xml, here the Groovy root build.gradle above the Kotlin-DSL subproject, while the language table and every runner read build.gradle.kts; slice 2 folds it onto one rule",
 );
 
 const LAYOUTS: readonly Layout[] = [
@@ -161,6 +162,28 @@ const LAYOUTS: readonly Layout[] = [
 			"config:pyright": { at: ".", why: CONFIG_OWNER },
 			"config:ruff": { at: ".", why: CONFIG_OWNER },
 			"config:mypy": { at: ".", why: CONFIG_OWNER },
+		},
+	},
+	// #6287 r1 F1: the ruff formatter read only the Python row and lost the
+	// ruff runner's `ruff.toml`, so a ruff.toml-only project's formatter ran at
+	// the repository root while the runner ran in the project.
+	{
+		name: "python, ruff.toml is the only marker",
+		files: {
+			"proj/ruff.toml": "line-length = 100\n",
+			"proj/src/pkg/a.py": "import os\n",
+		},
+		file: "proj/src/pkg/a.py",
+		pkg: "proj",
+		servers: [],
+		runners: ["ruff"],
+		formatters: ["ruff"],
+		configs: ["ruff"],
+		grid: {
+			dispatch: { at: ".", why: RUFF_MARKER_NOT_PYTHON },
+			"runner:ruff": { at: "proj" },
+			"formatter:ruff": { at: "proj" },
+			"config:ruff": { at: "proj" },
 		},
 	},
 	{
@@ -446,7 +469,9 @@ const LAYOUTS: readonly Layout[] = [
 		configs: ["javaBuild"],
 		grid: {
 			dispatch: { at: "app" },
-			"lsp:java": { at: ".", why: MIXED_DSL_JDTLS_ROOT },
+			// #6086 slice 2: jdtls reads the Java language row, which names
+			// build.gradle.kts, so the subproject roots it as every runner does.
+			"lsp:java": { at: "app" },
 			"runner:javac": { at: "app" },
 			"runner:spotbugs": { at: "app" },
 			"formatter:google-java-format": { at: ".", why: FORMATTER_OWN_ROW },
@@ -454,10 +479,8 @@ const LAYOUTS: readonly Layout[] = [
 		},
 	},
 	{
-		// jdtls cannot see a build.gradle.kts, so no marker names the subproject;
-		// its fallback climb finds the same directory the runners do. The cell
-		// agrees by that fallback, not by reading the Kotlin DSL (see the mixed
-		// layout above, where a Groovy file above it wins).
+		// jdtls reads the Java language row, so the subproject's
+		// build.gradle.kts roots it (#6086 slice 2).
 		name: "Gradle multi-project, pure Kotlin DSL",
 		files: {
 			"settings.gradle.kts": 'include("app")\n',
@@ -715,7 +738,9 @@ const SERVER_ROOT_RULES: Readonly<Record<string, ServerRootRule>> = {
 		markers: ["*.fsproj", "*.sln", "*.slnx"],
 		requiresProjectRoot: true,
 	},
-	java: { markers: ["pom.xml", "build.gradle", ".classpath"] },
+	java: {
+		markers: ["pom.xml", "build.gradle", "build.gradle.kts", ".classpath"],
+	},
 	kotlin: { markers: ["build.gradle.kts", "build.gradle", "pom.xml"] },
 	groovy: { markers: ["build.gradle", "settings.gradle"] },
 	lean: {
@@ -916,7 +941,7 @@ const FORMATTERS_ON_LANGUAGE_TABLE: readonly string[] = [
 ];
 
 /**
- * The language table (`ROOT_MARKERS_BY_KIND` in `clients/language-profile.ts`)
+ * The language table (the `language:<kind>` rows of `ROOT_RULES` in `clients/tool-cwd.ts`)
  * as `rootMarkersForFile` answers it, one row per file kind. `[]` is a kind the
  * table does not name: its dispatch root is the workspace.
  */
@@ -988,7 +1013,7 @@ const LANGUAGE_TABLE: Readonly<Record<string, readonly string[]>> = {
 
 /**
  * The tool-owned rows that extend the language table for one tool
- * (`TOOL_MARKERS_BY_RUNNER`): the files that tool reads its config from.
+ * (its `runner:<tool>` row of `ROOT_RULES`): the files that tool reads its config from.
  */
 const TOOL_MARKER_ROWS: Readonly<Record<string, readonly string[]>> = {
 	oxlint: [".oxlintrc.json", "oxlint.config.js"],
@@ -1120,6 +1145,17 @@ const ROOT_MARKER_CARRIERS: Readonly<Record<string, string>> = {
 	"clients/tool-cwd.ts": "the seam that reads them",
 };
 
+/** Every `formatter:<name>` row of `ROOT_RULES`, as its marker list. */
+const FORMATTER_MARKERS: Readonly<Record<string, readonly string[]>> =
+	Object.fromEntries(
+		Object.entries(ROOT_RULES)
+			.filter(([key]) => key.startsWith("formatter:"))
+			.map(([key, rule]) => [
+				key.slice("formatter:".length),
+				flatMarkers(rule),
+			]),
+	);
+
 /** The registry row for `id`: a read of the catalog, no server is started. */
 function serverById(id: string): LSPServerInfo | undefined {
 	return LSP_SERVERS.find((server) => server.id === id);
@@ -1171,6 +1207,45 @@ describe("root resolver census (#6086)", () => {
 	it("a marker-less server declares no list", () => {
 		for (const id of SERVERS_WITHOUT_MARKERS)
 			expect(liveServerMarkers(id) ?? [], id).toEqual([]);
+	});
+
+	// Recurrence (#6086 slice 2): a server's markers were an inline list in
+	// its own module, one of seven lists that answered one file with four
+	// roots. Each server now reads its `lsp:<id>` row; a server that builds its
+	// root from any other list reads markers its row does not hold.
+	it("every LSP server reads its own row of ROOT_RULES", () => {
+		const ids = LSP_SERVERS.map((server) => server.id);
+		expect(ids.filter((id) => !lspRootRule(id))).toEqual([]);
+		const live = Object.fromEntries(
+			ids.map((id) => [id, liveServerMarkers(id) ?? []]),
+		);
+		const rows = Object.fromEntries(
+			ids.map((id) => {
+				const rule = lspRootRule(id);
+				return [id, rule ? flatMarkers(rule) : []];
+			}),
+		);
+		expect(live).toEqual(rows);
+		// A row no server reads is a rule nothing applies.
+		expect(
+			Object.keys(ROOT_RULES)
+				.filter((key) => key.startsWith("lsp:"))
+				.map((key) => key.slice("lsp:".length))
+				.filter((id) => !ids.includes(id)),
+		).toEqual([]);
+	});
+
+	// Recurrence (#6086 slice 2): a workspace row's hoist (#1671 Cargo and
+	// Maven, #5937 solutions) is code beside the row. Built without it, rust
+	// would climb to the nearest Cargo.toml and split one workspace into one
+	// client per crate; a hoist on a marker row would be code the row hides.
+	it("builds a workspace row only with its hoist, and a marker row only without", () => {
+		const hoist = () => async () => undefined;
+		expect(() => serverRoot("rust")).toThrow(/workspace row takes a hoist/);
+		expect(() => serverRoot("go", hoist)).toThrow(
+			/workspace row takes a hoist/,
+		);
+		expect(() => serverRoot("no-such-server")).toThrow(/no root rule/);
 	});
 
 	it("every formatter has a row of its own or reads the language table", () => {
