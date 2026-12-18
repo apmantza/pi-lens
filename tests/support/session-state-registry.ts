@@ -1787,12 +1787,6 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"the in-session inline-blocker records the coordinator owns, cleared by blockers.clear() in resetForSession (#5999)",
 	},
-	"bounded-cache.ts": {
-		ownerKey:
-			"process-wide: a generic bounded container; each instance's owner is the module that constructs it and states its own owner",
-		reason:
-			"the implementation of BoundedFifoMap and BoundedSet, holding entries only for the instance that owns them",
-	},
 	"bounded-pid-file-lock.ts": {
 		ownerKey:
 			"process-wide: memory of the OS process that last held a lock past a wait, keyed by lock directory",
@@ -2154,6 +2148,12 @@ export const EXEMPT_SESSION_STATE_FILES: Readonly<
 		reason:
 			"pending watched-file events for one connection, flushed on a timer",
 	},
+	"lsp/wire-observability.ts": {
+		ownerKey:
+			"process-wide: per-connection wire counters and observer maps of the shared LSP client pool, torn down with the connection",
+		reason:
+			"#6322: counters, first-seen state and connection/promise routing maps live per LSP connection (created with it, finished and released at disposeClientConnection), so a session_start reset would desync live connections rather than protect anything.",
+	},
 	"lsp/workspace-diagnostics-cache.ts": {
 		ownerKey: "project",
 		reason:
@@ -2500,7 +2500,6 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	// scan counts no module-scope CONTAINER here (the gate is a boolean and the
 	// resident slot a nullable reference).
 	"bootstrap.ts": 0,
-	"bounded-cache.ts": 2,
 	"bounded-pid-file-lock.ts": 1,
 	"bounded-telemetry.ts": 1,
 	"bus-publish.ts": 0,
@@ -2744,6 +2743,9 @@ export const SESSION_STATE_SYMBOL_COUNTS: Readonly<Record<string, number>> = {
 	"lsp/session-roots.ts": 1,
 	"lsp/spawn-history.ts": 1,
 	"lsp/watch-queue.ts": 1,
+	// #6322: per-connection observer WeakMap and bounded pending maps; see
+	// EXEMPT_SESSION_STATE_FILES.
+	"lsp/wire-observability.ts": 9,
 	// #4322: `RELEASED_OLDER_CACHE_VERSIONS`, an import-time constant set the
 	// scan cannot tell from state (1 -> 2). Exempted above, never written.
 	"lsp/workspace-diagnostics-cache.ts": 1,

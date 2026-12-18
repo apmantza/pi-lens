@@ -16,6 +16,8 @@
  * entry `lintLocalPrBody` (what `--lint-local` runs), with the diff the
  * workflow's `add-paths` produces for that PR.
  */
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { lintLocalPrBody, testCorpus } from "../../scripts/check-pr-body.mjs";
 import { renderPromotionBody } from "../../scripts/lib/lsp-idle-eviction-promote.mjs";
@@ -95,6 +97,10 @@ function lint(
 		bugReferenced: false,
 		refsRemainderTrackers: trackers.map(Number),
 		testCorpus: corpusOverride,
+		alignmentSource: readFileSync(
+			resolve(process.cwd(), "docs/alignment-families.md"),
+			"utf8",
+		),
 	});
 }
 

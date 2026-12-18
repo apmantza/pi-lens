@@ -130,7 +130,9 @@ export function selfScanRuleIds(root = repoRoot(), suite = DEFAULT_SUITE) {
 			if (id) ids.push(id);
 		}
 	}
-	return ids.sort();
+	return ids.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 /**
@@ -999,7 +1001,9 @@ export function writeBaseline(
 ) {
 	const p = baselinePath(root, suite);
 	if (suite.contentKeyed) return writeReasonedBaseline(p, signatures, findings);
-	const sorted = [...new Set(signatures)].sort();
+	const sorted = [...new Set(signatures)].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	const payload = {
 		_comment:
 			"Regenerate with `npm run astgrep:self-scan:update-baseline` (this suite only; the governance suite has `npm run astgrep:governance:update-baseline`) AFTER triaging every new entry (fix the underlying finding, or confirm it's a legitimate exception and document why in the same PR). Never regenerate to silently swallow an unreviewed hit.",

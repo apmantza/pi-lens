@@ -81,7 +81,9 @@ export function findCargoManifestDirs(root) {
 	// the plain code-unit sort JSON.stringify/diffing assumes, silently
 	// drifting the committed snapshot's row order from a fresh regen on a
 	// different locale.
-	return dirs.sort();
+	return dirs.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 function relKey(dir) {
@@ -100,13 +102,22 @@ function describeDir(dir) {
 			name: m.name,
 			relativePath: m.relativePath,
 			entrypoints: m.entrypoints,
-			internalDeps: [...m.internalDeps].sort(),
-			externalDeps: [...m.externalDeps].sort(),
+			internalDeps: [...m.internalDeps].sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
+			externalDeps: [...m.externalDeps].sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
 		}))
 		.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 	const dependents = Object.fromEntries(
 		[...graph.dependents.entries()]
-			.map(([name, deps]) => [name, [...deps].sort()])
+			.map(([name, deps]) => [
+				name,
+				[...deps].sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				),
+			])
 			.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)),
 	);
 	return { modules, dependents };

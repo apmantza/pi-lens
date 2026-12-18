@@ -1,10 +1,30 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import {
 	lintClassSweep,
 	lintFoldCheck,
-	lintLocalPrBody,
-	lintPrBody,
+	lintLocalPrBody as lintLocalPrBodyRaw,
+	lintPrBody as lintPrBodyRaw,
 } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	resolve(process.cwd(), "docs/alignment-families.md"),
+	"utf8",
+);
+const lintPrBody = (
+	body: string,
+	options: Parameters<typeof lintPrBodyRaw>[1] = {},
+) => lintPrBodyRaw(body, { alignmentSource: ALIGNMENT_SOURCE, ...options });
+const lintLocalPrBody = (
+	body: string,
+	cwd: Parameters<typeof lintLocalPrBodyRaw>[1],
+	git: Parameters<typeof lintLocalPrBodyRaw>[2],
+	options: Parameters<typeof lintLocalPrBodyRaw>[3] = {},
+) =>
+	lintLocalPrBodyRaw(body, cwd, git, {
+		alignmentSource: ALIGNMENT_SOURCE,
+		...options,
+	});
 
 // #4717: a required section exists only where the reader sees one. Each round
 // of #4717 found a body whose section list the hand-written comment and

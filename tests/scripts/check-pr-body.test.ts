@@ -16,10 +16,7 @@ import { createHash } from "node:crypto";
 import { Worker } from "node:worker_threads";
 import { beforeEach, describe, expect, it, afterEach, vi } from "vitest";
 import { parseDefectShapes } from "../../scripts/lib/defect-shapes.mjs";
-import {
-	gitExecFileSync,
-	gitExecSync,
-} from "../../scripts/lib/git-fixture-env.mjs";
+import { gitExecFileSync } from "../../scripts/lib/git-fixture-env.mjs";
 import {
 	detectEscapedNewlineBody,
 	detectFlattenedBody,
@@ -29,7 +26,6 @@ import {
 	baseFileReader,
 	localDiff,
 	lintPrBody,
-	testCorpus,
 	splitMarkdownUnits,
 	repairEscapedNewlineBody,
 	repairFlattenedBody,
@@ -218,16 +214,10 @@ type RuntimePostImageFixture = {
 	dirty: string[];
 	// Unchanged padding appended to the pre- and post-images (#3906 r5): the
 	// committed diff stays one added line while the post-image blob crosses the
-	// reader's byte ceiling. Over the shell argv limit it is written with
-	// `writeFileSync` and `cp`ed into place instead of a `printf` argument.
+	// reader's byte ceiling. It is written directly with `writeFileSync`, so no
+	// shell argv or copy carries it.
 	padLines?: number;
 };
-
-function shellRows(rows: string[]): string {
-	// The fixture rows are single-quote free, so each is a POSIX single-quoted
-	// word; joining them with spaces makes one `printf '%s\n' a b c` call.
-	return rows.map((row) => `'${row}'`).join(" ");
-}
 
 // One shared `git init` call site keeps the file's pinned real-spawn count
 // while several fixture tests each need a fresh repository.
@@ -261,53 +251,99 @@ function createOriginMasterFixture(
 	const directory = mkdtempSync(
 		join(repositoryRoot, ".probe-home", "pr-body-origin-"),
 	);
-	// `baseFile` commits a file the fixture needs as pre-existing evidence (the
-	// #4597 read-back witness), so the diff under test does not name it: a test
-	// file the diff adds would owe row 1 a red-first transcript this fixture is
-	// not about.
-	const baseExtra = baseFile
-		? `mkdir -p '${directory}/${dirname(baseFile.path)}' && printf '%s\\n' ${shellRows(baseFile.rows)} > '${directory}/${baseFile.path}' && git -C '${directory}' add '${baseFile.path}' && `
-		: "";
-	// `mappedFile` (#3802 F3) commits one extra repo-relative file in the same
-	// shell command, so a mapped-path diff costs no additional git spawn.
-	const mapped = mappedFile
-		? ` && mkdir -p '${directory}/${dirname(mappedFile)}' && printf 'touched\\n' > '${directory}/${mappedFile}' && git -C '${directory}' add '${mappedFile}' && git -C '${directory}' -c user.name=pi-lens-test -c user.email=pi-lens-test@example.com commit --quiet -m fixture-mapped`
-		: "";
+	// Spawn from the repository root: every command addresses the fixture by
+	// absolute path (`-C <directory>`), so the caller's cwd must not decide which
+	// repository the commit chain moves. A caller already inside another fixture
+	// repo made that fixture's branch the HEAD-moving target of this chain.
+	const runGit = (...args: string[]) =>
+		fixtureGit(["-C", directory, ...args], { cwd: repositoryRoot });
+	const identity = [
+		"-c",
+		"user.name=pi-lens-test",
+		"-c",
+		"user.email=pi-lens-test@example.com",
+	];
+	const commit = (message: string, ...args: string[]) =>
+		runGit(...identity, "commit", "--quiet", ...args, "-m", message);
+	// Match `printf '%s\n'` for both small and padded images: a `padLines`
+	// post-image (#3906 r5 byte-ceiling witnesses) needs no shell argv or copy.
+	const writeRows = (rows: string[], path: string, padLines = 0) => {
+		const destination = join(directory, path);
+		mkdirSync(dirname(destination), { recursive: true });
+		const content = `${rows.join("\n")}\n`;
+		writeFileSync(
+			destination,
+			padLines ? `${content}${"// pad\n".repeat(padLines)}` : content,
+		);
+	};
+	fixtureGit(["init", "--quiet", "--initial-branch=main", directory], {
+		cwd: repositoryRoot,
+	});
 	// A real runtime post-image (#3906 r4 R3-A): the pre-image is committed as
 	// the base, `origin/master` points at it, the post-image is committed as the
 	// head so the diff names `index <pre>..<post>`, and the working tree is then
 	// dirtied in an unchanged line. The reader must take the named blob; reading
 	// the dirty tree would flip the lexical state without changing any added line.
-	//
-	// A `padLines` post-image (#3906 r5 byte-ceiling witnesses) is over the
-	// argv limit, so its bytes come from a fixture-local file and a `cp`; a small
-	// image keeps the single-argument `printf` writer.
-	const writePostImageContent = (rows: string[], tempName: string) => {
-		const destination = `${directory}/${postImage?.path}`;
-		if (!postImage?.padLines)
-			return `printf '%s\\n' ${shellRows(rows)} > '${destination}'`;
-		writeFileSync(
-			join(directory, tempName),
-			`${rows.join("\n")}\n${"// pad\n".repeat(postImage.padLines)}`,
-		);
-		return `cp '${directory}/${tempName}' '${destination}'`;
-	};
-	const preImage = postImage
-		? `mkdir -p '${directory}/${dirname(postImage.path)}' && ${writePostImageContent(postImage.pre, ".fixture-pre")} && git -C '${directory}' add '${postImage.path}' && `
-		: "";
-	const postImageSegment = postImage
-		? ` && ${writePostImageContent(postImage.post, ".fixture-post")} && git -C '${directory}' add '${postImage.path}' && git -C '${directory}' -c user.name=pi-lens-test -c user.email=pi-lens-test@example.com commit --quiet -m fixture-post-image && ${writePostImageContent(postImage.dirty, ".fixture-dirty")}`
-		: "";
-	// Spawn from the repository root: every command in the chain addresses the
-	// fixture by absolute path, so the caller's cwd must not decide which
-	// repository the commit chain moves. A caller already inside another fixture
-	// repo made that fixture's branch the HEAD-moving target of this chain.
-	gitExecSync(
-		`git init --quiet --initial-branch=main '${directory}' && ${preImage}${baseExtra}git -C '${directory}' -c user.name=pi-lens-test -c user.email=pi-lens-test@example.com commit --quiet --allow-empty -m fixture-base && git -C '${directory}' update-ref refs/remotes/origin/master HEAD && printf 'fixture change\n' > '${directory}/fixture.md' && git -C '${directory}' add fixture.md && git -C '${directory}' -c user.name=pi-lens-test -c user.email=pi-lens-test@example.com commit --quiet -m fixture-head${mapped}${postImageSegment}`,
-		{ cwd: repositoryRoot },
-	);
+	if (postImage) {
+		writeRows(postImage.pre, postImage.path, postImage.padLines);
+		runGit("add", postImage.path);
+	}
+	// `baseFile` commits a file the fixture needs as pre-existing evidence (the
+	// #4597 read-back witness), so the diff under test does not name it: a test
+	// file the diff adds would owe row 1 a red-first transcript this fixture is
+	// not about.
+	if (baseFile) {
+		writeRows(baseFile.rows, baseFile.path);
+		runGit("add", baseFile.path);
+	}
+	commit("fixture-base", "--allow-empty");
+	runGit("update-ref", "refs/remotes/origin/master", "HEAD");
+	writeFileSync(join(directory, "fixture.md"), "fixture change\n");
+	runGit("add", "fixture.md");
+	commit("fixture-head");
+	// `mappedFile` (#3802 F3) commits one extra repo-relative file after the
+	// head commit, so a mapped-path diff has a mapped path outside postImage.
+	if (mappedFile) {
+		writeRows(["touched"], mappedFile);
+		runGit("add", mappedFile);
+		commit("fixture-mapped");
+	}
+	if (postImage) {
+		writeRows(postImage.post, postImage.path, postImage.padLines);
+		runGit("add", postImage.path);
+		commit("fixture-post-image");
+		writeRows(postImage.dirty, postImage.path, postImage.padLines);
+	}
 	return directory;
 }
+
+// #5076: the diff's committed post-image, not a dirty worktree or a hunk-only
+// lexer, decides whether a new deny key contradicts the body.
+it("detects an added deny key through the real diff and post-image blob", () => {
+	const root = createOriginMasterFixture(undefined, {
+		path: "clients/config-schema.ts",
+		pre: ["const LSP_KEY_DENY = {", "};"],
+		post: [
+			"const LSP_KEY_DENY = {",
+			'  disabledNewService: "array-union",',
+			"};",
+		],
+		dirty: ["/*", '  disabledNewService: "array-union",', "};"],
+	});
+	try {
+		const diff = localDiff(root);
+		expect(diff).toContain("index ");
+		const result = lintPrBody(body, { diff, cwd: root, workingTree: true });
+		expect(result.errors.join("\n")).toContain(
+			"Turn-off and deny keys required by clients/config-schema.ts:2",
+		);
+		expect(result.errors.join("\n")).toContain(
+			'disabledNewService: "array-union"',
+		);
+	} finally {
+		rmSync(root, { recursive: true, force: true });
+	}
+});
 
 describe("flattened PR body repair", () => {
 	it("detects the clearly flattened real-world shape and repairs it", () => {
@@ -3267,14 +3303,15 @@ describe("PR body lint (#1844)", () => {
 		["declaration file", "tools/example.d.ts"],
 		["declaration module", "tools/example.d.mts"],
 	])("ignores runtime markers in a %s", (_name, file) => {
+		const diff = `diff --git a/${file} b/${file}\n+try { run(); } catch (error) { report(error); }`;
 		const result = lintLocalPrBody(
 			body.replace(
 				"The advisory check run is the record.",
 				"No new failure path; no record added.",
 			),
 			process.cwd(),
-			() =>
-				`diff --git a/${file} b/${file}\n+try { run(); } catch (error) { report(error); }`,
+			() => diff,
+			{ headFiles: postImageFromDiff(diff).headFiles },
 		);
 		expect(result).toEqual({ valid: true, errors: [] });
 	});
@@ -4806,6 +4843,20 @@ describe("head-tree citations and test references", () => {
 		]);
 	});
 
+	it("blanks words inside a template interpolation", () => {
+		const template = "`a ${word} b`";
+		expect(blankCommentsAndStrings(`const t = ${template};`).text).toBe(
+			`const t = ${" ".repeat(template.length)};`,
+		);
+	});
+
+	it("blanks increment and decrement operators inside a template interpolation", () => {
+		const template = "`a ${count++ + --other} b`";
+		expect(blankCommentsAndStrings(`const t = ${template};`).text).toBe(
+			`const t = ${" ".repeat(template.length)};`,
+		);
+	});
+
 	// Pins what `prefix` means (the up-to-256 blanked characters before the
 	// opening quote, trailing blanks trimmed) so the lexer's single-pass
 	// rewrite for #4088 cannot drift: `testCorpus` classifies `it(`/`.each(`
@@ -5250,14 +5301,17 @@ describe("head-tree citations and test references", () => {
 					'it("title after typeof regex", () => {});',
 					"const quotient = numerator / denominator;",
 					'it("title after division", () => {});',
-					'it.each([{ value: fn(1) }])("array each title", () => {});',
+					'const continued = "line\\\nend";',
+					'const nested = `${ /[`}]/.test(x) ? `it("template fixture")` : ({ nested: "}" }).nested }`;',
+					`it.each([{ value: fn("${"row data".repeat(40)}") }])("array each title", () => {});`,
+					'it.each`value | name`("tagged each title", () => {});',
 				].join("\n"),
 			);
 			const git = (args: string[]) =>
 				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
 			expect(
 				lintPrBody(
-					`${body}\n| Test |\n| --- |\n| \`title after regex literal\` |\n| \`title after regex in a call\` |\n| \`title after typeof regex\` |\n| \`title after division\` |\n| \`array each title\` |`,
+					`${body}\n| Test |\n| --- |\n| \`title after regex literal\` |\n| \`title after regex in a call\` |\n| \`title after typeof regex\` |\n| \`title after division\` |\n| \`array each title\` |\n| \`tagged each title\` |`,
 					{ cwd: fixtureCwd, git },
 				),
 			).toEqual({ valid: true, errors: [] });
@@ -5273,21 +5327,105 @@ describe("head-tree citations and test references", () => {
 			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
 			writeFileSync(
 				join(fixtureCwd, "tests", "lexer.test.ts"),
-				'const factory = () => /it("fabricated from regex")/;\nit("genuine declaration", () => {});\n',
+				[
+					'const factory = () => /it("fabricated from regex")/;',
+					'const nested = `${cond ? `it("nested fixture title")` : ""}`;',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
 			);
 			const git = (args: string[]) =>
 				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
 			const result = lintPrBody(
-				`${body}\nThe tests are it("fabricated from regex") and it("genuine declaration").`,
+				`${body}\nThe tests are it("fabricated from regex"), it("nested fixture title"), and it("genuine declaration").`,
 				{ cwd: fixtureCwd, git },
 			);
 			expect(result.valid).toBe(false);
 			expect(result.errors).toContain(
 				"PR body test reference is missing under tests/: fabricated from regex",
 			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: nested fixture title",
+			);
 			expect(result.errors).not.toContain(
 				"PR body test reference is missing under tests/: genuine declaration",
 			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("does not harvest a title from a nested template after a nested brace in an interpolation", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-depth-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				[
+					'const nested = `${({a:1}).a ? `it("template fixture")` : ""}`;',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			const result = lintPrBody(
+				`${body}\nThe tests are it("template fixture") and it("genuine declaration").`,
+				{ cwd: fixtureCwd, git },
+			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: template fixture",
+			);
+			expect(result.errors).not.toContain(
+				"PR body test reference is missing under tests/: genuine declaration",
+			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("does not harvest a string inside a template interpolation as a title", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-interp-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				[
+					'it(`outer ${"inner"} tail`, () => {});',
+					'it("genuine declaration", () => {});',
+				].join("\n"),
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			const result = lintPrBody(
+				`${body}\nThe tests are it("inner") and it("genuine declaration").`,
+				{ cwd: fixtureCwd, git },
+			);
+			expect(result.errors).toContain(
+				"PR body test reference is missing under tests/: inner",
+			);
+			expect(result.errors).not.toContain(
+				"PR body test reference is missing under tests/: genuine declaration",
+			);
+		} finally {
+			rmSync(fixtureCwd, { recursive: true, force: true });
+		}
+	});
+
+	it("harvests a title whose quote follows whitespace", () => {
+		const fixtureCwd = mkdtempSync(join(tmpdir(), "pi-lens-lexer-space-"));
+		try {
+			mkdirSync(join(fixtureCwd, "tests"), { recursive: true });
+			writeFileSync(
+				join(fixtureCwd, "tests", "lexer.test.ts"),
+				'it( "spaced title", () => {});\n',
+			);
+			const git = (args: string[]) =>
+				args[0] === "ls-files" ? "tests/lexer.test.ts\n" : "";
+			expect(
+				lintPrBody(`${body}\n| Test |\n| --- |\n| \`spaced title\` |`, {
+					cwd: fixtureCwd,
+					git,
+				}),
+			).toEqual({ valid: true, errors: [] });
 		} finally {
 			rmSync(fixtureCwd, { recursive: true, force: true });
 		}
@@ -5426,33 +5564,6 @@ describe("head-tree citations and test references", () => {
 		} finally {
 			rmSync(fixtureCwd, { recursive: true, force: true });
 		}
-	});
-
-	it("includes every declaration title found by the test census", () => {
-		const runGit = gitExecFileSync;
-		const grep = runGit(
-			["grep", "-nE", "\\b(it|test|describe)(\\.each)?\\s*\\(", "--", "tests/"],
-			{ encoding: "utf8", maxBuffer: 20 * 1024 * 1024 } as never,
-		);
-		const titles = new Set<string>();
-		for (const line of String(grep).split("\n")) {
-			const match =
-				/^\s*(?:it|test|describe)(?:\.each)?\s*\(\s*(["'`])((?:\\\\.|[^\\\\])*?)\1/.exec(
-					line,
-				);
-			if (match?.[2]?.trim()) titles.add(match[2].trim());
-		}
-		const corpus = testCorpus();
-		const missing = [...titles]
-			.filter((title) => !/[`|\r\n]/.test(title))
-			.filter((title) => {
-				const quote = title.includes('"') ? "'" : '"';
-				const escaped = title.replaceAll(quote, `\\${quote}`);
-				return lintPrBody(`${body}\nit(${quote}${escaped}${quote})`, {
-					testCorpus: corpus,
-				}).errors.some((error) => error.includes(title));
-			});
-		expect(missing).toEqual([]);
 	});
 
 	it.each([

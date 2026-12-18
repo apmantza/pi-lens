@@ -2781,12 +2781,14 @@ export async function assertCwdResolutionLog(
 	tool,
 	extensionLog = undefined,
 ) {
-	extensionLog ??= await import(
-		pathToFileURL(path.join(repoRoot, "dist", "clients", "extension-log.js"))
-			.href
-	);
-	await extensionLog.flushExtensionLog();
-	const logPath = extensionLog.getExtensionLogPath();
+	const resolvedLog =
+		extensionLog ??
+		(await import(
+			pathToFileURL(path.join(repoRoot, "dist", "clients", "extension-log.js"))
+				.href
+		));
+	await resolvedLog.flushExtensionLog();
+	const logPath = resolvedLog.getExtensionLogPath();
 	const lines = fs.existsSync(logPath)
 		? fs.readFileSync(logPath, "utf8").trim().split("\n").filter(Boolean)
 		: [];

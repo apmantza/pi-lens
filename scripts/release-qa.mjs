@@ -3113,7 +3113,9 @@ const ROW_PROBES = {
 
 /** Row ids this runner can execute. Exported for the drift guard. */
 export function implementedRowIds() {
-	return Object.keys(ROW_PROBES).sort();
+	return Object.keys(ROW_PROBES).sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 /** Best-effort scratch removal shared by the normal and crash exits. */

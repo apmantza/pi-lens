@@ -46,6 +46,7 @@ import {
 	realpathOrResolve,
 	splitPathSegments,
 	toPosix,
+	toDisplayPath,
 	createProjectRelativePathResolver,
 	toProjectRelativePath,
 	uriToPath,
@@ -1918,6 +1919,35 @@ describe("toPosix (refs #1193)", () => {
 
 	it("handles empty string", () => {
 		expect(toPosix("")).toBe("");
+	});
+});
+
+describe("toDisplayPath", () => {
+	it("folds forward slashes to native backslashes on win32 and is idempotent", () => {
+		withPlatform("win32", () => {
+			expect(toDisplayPath("src/a/b.ts")).toBe("src\\a\\b.ts");
+			expect(toDisplayPath("C:/repo/src/a.ts")).toBe("C:\\repo\\src\\a.ts");
+			expect(toDisplayPath("src\\a\\b.ts")).toBe("src\\a\\b.ts");
+			expect(toDisplayPath(toDisplayPath("src/a/b.ts"))).toBe("src\\a\\b.ts");
+		});
+	});
+
+	it("leaves the input unchanged on POSIX, including a literal backslash", () => {
+		for (const platform of ["linux", "darwin"] as const) {
+			withPlatform(platform, () => {
+				expect(toDisplayPath("src/a/b.ts")).toBe("src/a/b.ts");
+				expect(toDisplayPath("a\\b/c")).toBe("a\\b/c");
+				expect(toDisplayPath("C:/repo/src/a.ts")).toBe("C:/repo/src/a.ts");
+			});
+		}
+	});
+
+	it("never changes case, drive letter or dot segments", () => {
+		withPlatform("win32", () => {
+			expect(toDisplayPath("C:/Repo/../src/x.ts")).toBe(
+				"C:\\Repo\\..\\src\\x.ts",
+			);
+		});
 	});
 });
 

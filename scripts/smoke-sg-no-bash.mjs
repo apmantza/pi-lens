@@ -79,7 +79,7 @@ export function plantDecoyBash(dir, basePath) {
 		process.platform === "win32" ? "bash.exe" : "bash",
 	);
 	fs.copyFileSync(process.execPath, decoy);
-	fs.chmodSync(decoy, 0o755);
+	fs.chmodSync(decoy, 0o700);
 	const preload = path.join(dir, "decoy-preload.cjs");
 	fs.writeFileSync(preload, MARKER_PRELOAD);
 	const marker = path.join(dir, "decoy-ran.txt");

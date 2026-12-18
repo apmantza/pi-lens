@@ -171,6 +171,9 @@ export const INSTALL_PATHS = [
 	"scripts/bundle-dist.mjs",
 	"scripts/lib/exec-isolation.mjs",
 	"scripts/lib/process-scan.mjs",
+	// Shared bounded-cache implementation compiled into dist by tsconfig.dist.json
+	// and imported by the bare-Node PR-body check (#5076).
+	"scripts/lib/bounded-cache.mjs",
 	"scripts/download-grammars.js",
 	"scripts/grammars.lock.json",
 	"scripts/setup-git-hooks.mjs",

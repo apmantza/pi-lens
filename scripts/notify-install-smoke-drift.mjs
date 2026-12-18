@@ -61,6 +61,7 @@
  * step-outcome shape — it does not share this defect).
  */
 import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import * as fs from "node:fs";
 import { upsertTrackingIssue } from "./lib/drift-issue.mjs";
 import {
@@ -151,9 +152,7 @@ function main(env) {
 		const body = buildInstallSmokeDriftBody(report, {
 			runUrl: workflowRunUrl(env),
 		});
-		const dir = fs.mkdtempSync(
-			`${process.env.TMPDIR ?? "/tmp"}/pilens-install-drift-`,
-		);
+		const dir = fs.mkdtempSync(`${tmpdir()}/pilens-install-drift-`);
 		const bodyFile = `${dir}/body.md`;
 		fs.writeFileSync(bodyFile, body);
 		try {
@@ -303,9 +302,7 @@ function mainRun(env) {
 
 	if (action === "file-or-refresh") {
 		const body = buildInstallSmokeRedBody(red, opts);
-		const dir = fs.mkdtempSync(
-			`${process.env.TMPDIR ?? "/tmp"}/pilens-install-red-`,
-		);
+		const dir = fs.mkdtempSync(`${tmpdir()}/pilens-install-red-`);
 		const bodyFile = `${dir}/body.md`;
 		fs.writeFileSync(bodyFile, body);
 		const result = upsertTrackingIssue({

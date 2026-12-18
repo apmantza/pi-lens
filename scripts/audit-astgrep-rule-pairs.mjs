@@ -75,7 +75,7 @@ if (!fs.existsSync(rulesDir)) {
 const files = fs
 	.readdirSync(rulesDir)
 	.filter((f) => f.endsWith(".yml"))
-	.sort();
+	.sort((a, b) => (String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0));
 
 const parsed = files.map((file) => {
 	const text = fs.readFileSync(path.join(rulesDir, file), "utf8");
@@ -123,7 +123,9 @@ for (const rule of parsed) {
 		continue;
 	}
 
-	const languages = [base.language, rule.language].sort();
+	const languages = [base.language, rule.language].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 	const isCanonicalTwin =
 		languages.length === 2 &&
 		languages[0] === "javascript" &&

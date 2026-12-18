@@ -1,11 +1,30 @@
 import { readFileSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { resolve } from "node:path";
 import {
-	lintPrBody,
-	lintLocalPrBody,
+	lintPrBody as lintPrBodyRaw,
+	lintLocalPrBody as lintLocalPrBodyRaw,
 	lintPullRequestEvent,
 	testCorpus,
 } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	resolve(process.cwd(), "docs/alignment-families.md"),
+	"utf8",
+);
+const lintPrBody = (
+	body: string,
+	options: Parameters<typeof lintPrBodyRaw>[1] = {},
+) => lintPrBodyRaw(body, { alignmentSource: ALIGNMENT_SOURCE, ...options });
+const lintLocalPrBody = (
+	body: string,
+	cwd: Parameters<typeof lintLocalPrBodyRaw>[1],
+	git: Parameters<typeof lintLocalPrBodyRaw>[2],
+	options: Parameters<typeof lintLocalPrBodyRaw>[3] = {},
+) =>
+	lintLocalPrBodyRaw(body, cwd, git, {
+		alignmentSource: ALIGNMENT_SOURCE,
+		...options,
+	});
 
 const fixture = (pr: number, kind: string) =>
 	readFileSync(
@@ -100,6 +119,27 @@ describe("diff-keyed compliance (#4585)", () => {
 				headFiles,
 			).join(),
 		).toContain("row 1");
+	});
+	it("accepts a Controls row with a reason for a behaviour-preserving change (row 2)", () => {
+		const { diff, headFiles } = image(
+			"scripts/sample.mjs",
+			"values.sort((a, b) => (String(a) < String(b) ? -1 : 1));",
+		);
+		const control = [
+			"## Controls",
+			"| file | reason |",
+			"| --- | --- |",
+			"| `scripts/sample.mjs` | behaviour-preserving code-unit comparator |",
+		].join("\n");
+		expect(errors(control, diff, headFiles)).toEqual([]);
+		expect(errors("", diff, headFiles).join()).toContain("row 2");
+		expect(
+			errors(
+				control.replace("behaviour-preserving code-unit comparator", ""),
+				diff,
+				headFiles,
+			).join(),
+		).toContain("row 2");
 	});
 	it("accepts a bare fence around a real transcript (#4585 bare fence)", () => {
 		const { diff, headFiles } = image(

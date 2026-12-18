@@ -2,9 +2,23 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
-	lintLocalPrBody,
+	lintLocalPrBody as lintLocalPrBodyRaw,
 	lintPullRequestEvent,
 } from "../../scripts/check-pr-body.mjs";
+const ALIGNMENT_SOURCE = readFileSync(
+	fileURLToPath(new URL("../../docs/alignment-families.md", import.meta.url)),
+	"utf8",
+);
+const lintLocalPrBody = (
+	body: string,
+	cwd: Parameters<typeof lintLocalPrBodyRaw>[1],
+	git: Parameters<typeof lintLocalPrBodyRaw>[2],
+	options: Parameters<typeof lintLocalPrBodyRaw>[3] = {},
+) =>
+	lintLocalPrBodyRaw(body, cwd, git, {
+		alignmentSource: ALIGNMENT_SOURCE,
+		...options,
+	});
 
 // #4774: a bot that edits a PR body appends its block after the author's last
 // section, and `## Fold check` is the template's last section. Greptile's

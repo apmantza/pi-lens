@@ -94,7 +94,7 @@ const REPO_ROOT = path.resolve(
 );
 
 /** The one file allowed to spell the idiom: the canonical implementation. */
-const DEFINITION_FILE = "clients/bounded-cache.ts";
+const DEFINITION_FILE = "scripts/lib/bounded-cache.mjs";
 
 /**
  * `stableOccurrenceKey` output (`path#enclosingSymbol:contentHash`, or

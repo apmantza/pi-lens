@@ -113,6 +113,8 @@ const CELLS: Record<string, Cell> = {
 	"lsp-refresh-landing.mjs": {},
 	// Unknown flag: the usage line and exit 2, no report written.
 	"merge-lcov.mjs": {},
+	// No report-task.txt in the scratch CWD: one error line and exit 1.
+	"sonar-processing-verdict.mjs": {},
 	// Unknown flag: the usage line and exit 2, no mutation run.
 	"mutate.mjs": {},
 	"nightly-known-red.mjs": {},

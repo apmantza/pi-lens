@@ -437,7 +437,7 @@ export async function runCli(argv, log = console.log) {
 		return 2;
 	}
 	if (
-		!values.rows === !values.events ||
+		Boolean(values.rows) === Boolean(values.events) ||
 		!["producible", "not-producible"].includes(values.expect)
 	) {
 		log(USAGE);

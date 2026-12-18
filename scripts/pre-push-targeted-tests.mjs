@@ -374,6 +374,8 @@ export const TEST_TREE_GOVERNANCE_TESTS = [
 	// record's write-before-remove wiring.
 	"tests/config/tmp-hygiene-leak-origin.test.ts",
 	"tests/config/vacuous-skip-coverage.test.ts",
+	// #5182: compare the PR linter's titles against declarations in collected tests.
+	"tests/scripts/check-pr-body-title-census.test.ts",
 	// #4561 D1: walks tests/ for `describe` shuffle opt-outs and checks the
 	// by-design registry in both directions.
 	"tests/scripts/ci-shuffle-census.test.ts",
@@ -771,7 +773,9 @@ export function selectTargetedTests(changed, allTests, options = {}) {
 		}
 		for (const test of excludedCiOnly) selected.delete(test);
 	}
-	excludedCiOnly.sort();
+	excludedCiOnly.sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 
 	const unmatched = changed.filter(
 		(file) => !file.endsWith(".test.ts") && perFile.get(file).size === 0,
@@ -929,7 +933,11 @@ function alreadyPassed(heads, selected) {
 	} catch {
 		return null;
 	}
-	const want = [...selected].sort().join("\n");
+	const want = [...selected]
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
+		.join("\n");
 	const timestamps = [];
 	for (const { head } of heads) {
 		const record = readPrePushRecord(commonDir, head);
@@ -938,7 +946,9 @@ function alreadyPassed(heads, selected) {
 			record.treeBound !== true ||
 			record.selected
 				.map(({ file }) => file)
-				.sort()
+				.sort((a, b) =>
+					String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+				)
 				.join("\n") !== want
 		)
 			return null;

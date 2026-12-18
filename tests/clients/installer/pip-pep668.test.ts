@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { promisify } from "node:util";
 import { afterEach, describe, expect, it } from "vitest";
 import { pipScriptsDir } from "../../../clients/installer/index.js";
+import { moduleImportSpecifier } from "../../support/module-import-specifier.js";
 
 const execFileAsync = promisify(execFile);
 const scratchDirs: string[] = [];
@@ -203,11 +204,11 @@ async function runInstaller(
 	extraEnv: NodeJS.ProcessEnv = {},
 	repeat = false,
 ) {
-	const program = `import(${JSON.stringify(path.resolve("clients/installer/index.js"))}).then(async m => {
+	const program = `import(${JSON.stringify(moduleImportSpecifier(path.resolve("clients/installer/index.js")))}).then(async m => {
   const installed = await m.installTool(${JSON.stringify(tool)});
   ${repeat ? `await m.installTool(${JSON.stringify(tool)});` : ""}
   const resolved = await m.getToolPath(${JSON.stringify(tool)});
-  const summary = (await import(${JSON.stringify(path.resolve("clients/degradation-ledger.js"))})).getDegradationSummary();
+  const summary = (await import(${JSON.stringify(moduleImportSpecifier(path.resolve("clients/degradation-ledger.js")))})).getDegradationSummary();
   console.log(JSON.stringify({ installed, resolved, path: process.env.PATH, reason: m.getInstallFailureReason(${JSON.stringify(tool)}), summary }));
 }).catch(error => { console.error(error); process.exitCode = 1; });`;
 	const { stdout, stderr } = await execFileAsync(

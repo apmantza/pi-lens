@@ -247,7 +247,11 @@ export function checkBunTrustPolicy(pkg) {
 	}
 	const { policy, approved, mixed } = nameDecisions(pkg);
 	if (trusted === undefined) {
-		const names = JSON.stringify([...approved].sort());
+		const names = JSON.stringify(
+			[...approved].sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			),
+		);
 		add(
 			"bun-trust-absent",
 			"trustedDependencies",
@@ -255,11 +259,15 @@ export function checkBunTrustPolicy(pkg) {
 			`Add "trustedDependencies": ${names} to package.json (an empty list when nothing is approved).`,
 		);
 	}
-	for (const name of [...mixed].sort()) {
+	for (const name of [...mixed].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		const versions = Object.entries(policy)
 			.filter(([key]) => splitPolicyKey(key).name === name)
 			.map(([key, value]) => `${key}: ${value}`)
-			.sort()
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			)
 			.join(", ");
 		add(
 			"bun-trust-mixed",
@@ -376,7 +384,9 @@ function nameMirrorProblems({
 	fixField,
 }) {
 	const problems = [];
-	for (const name of [...approved].sort()) {
+	for (const name of [...approved].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		if (listed.has(name)) continue;
 		problems.push({
 			kind: `${kindPrefix}-missing`,
@@ -385,7 +395,9 @@ function nameMirrorProblems({
 			remediation: `Add "${name}" to ${fixField}.`,
 		});
 	}
-	for (const name of [...listed].sort()) {
+	for (const name of [...listed].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	)) {
 		if (approved.has(name) || mixed.has(name)) continue;
 		problems.push({
 			kind: `${kindPrefix}-unapproved`,

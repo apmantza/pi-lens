@@ -52,7 +52,11 @@ const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function installSendRequest(
 	state: LSPClientState,
-	handler: (method: string, params: unknown) => Promise<unknown>,
+	handler: (
+		method: string,
+		params: unknown,
+		token?: { onCancellationRequested: (cb: () => void) => void },
+	) => Promise<unknown>,
 ) {
 	const mock = vi.fn(handler);
 	state.connection.sendRequest =
@@ -265,5 +269,29 @@ describe("#1716 no behavior change on the success path", () => {
 		expect(result).toEqual({ contents: "fast hover" });
 		expect(timeoutEvents()).toHaveLength(0);
 		expect(discardedEvents()).toHaveLength(0);
+	});
+
+	it("records timeout and throws when a server rejects synchronously on cancel", async () => {
+		const state = createMockState();
+		installSendRequest(
+			state,
+			(_method, _params, token) =>
+				new Promise((_resolve, reject) => {
+					token?.onCancellationRequested(() => {
+						reject(
+							Object.assign(new Error("RequestCancelled"), { code: -32800 }),
+						);
+					});
+				}),
+		);
+
+		await expect(
+			navRequest(state, "textDocument/hover", {}, TEST_FILE, 30),
+		).rejects.toThrow("LSP request timed out");
+		expect(timeoutEvents()).toHaveLength(1);
+		expect(
+			getDegradationSummary().find((g) => g.kind === "lsp-nav-request-timeout")
+				?.count,
+		).toBe(1);
 	});
 });

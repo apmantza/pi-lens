@@ -70,7 +70,9 @@ export function writeScopes(permissions) {
 	return Object.entries(permissions)
 		.filter(([, value]) => value === "write")
 		.map(([key]) => key)
-		.sort();
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 }
 
 export function workflowDocument(source) {

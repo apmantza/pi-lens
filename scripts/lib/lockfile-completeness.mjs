@@ -39,9 +39,17 @@ function nodeModulesKeys(file) {
 }
 
 function firstKeyChange(before, after) {
-	const added = [...after].filter((key) => !before.has(key)).sort();
+	const added = [...after]
+		.filter((key) => !before.has(key))
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	if (added.length > 0) return `added ${added[0]}`;
-	const removed = [...before].filter((key) => !after.has(key)).sort();
+	const removed = [...before]
+		.filter((key) => !after.has(key))
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		);
 	if (removed.length > 0) return `removed ${removed[0]}`;
 	return "no added/removed node_modules/ key";
 }

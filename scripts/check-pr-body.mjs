@@ -38,6 +38,7 @@ import {
 } from "./lib/close-keywords.mjs";
 import { checkProse, proseSections } from "./check-prose.mjs";
 import { isMainModule } from "./lib/is-main-module.mjs";
+import { BoundedFifoMap } from "./lib/bounded-cache.mjs";
 
 const TEMPLATE_PATH = ".github/PULL_REQUEST_TEMPLATE.md";
 
@@ -352,13 +353,36 @@ function sectionContent(body, section) {
 }
 
 function blankCommentsAndStrings(source) {
+	return blankJavaScript(source);
+}
+
+function blankJavaScript(
+	source,
+	lexTemplateExpressions = false,
+	preserveLiteralTokens = false,
+) {
+	// Other consumers rely on whole-string masking and string locations (#5182);
+	// the alignment seam blanks strings, templates and regex too while exposing
+	// template substitutions as code so `${process.env.PI_LENS_X}` stays visible.
+	// Seam-less alignment rules set preserveLiteralTokens so template and regex
+	// literals keep non-whitespace tokens without exposing their contents.
+	const literalChar = (activeState, char) => {
+		if (char === "\n") return "\n";
+		if (
+			!preserveLiteralTokens ||
+			activeState === "'" ||
+			activeState === '"' ||
+			/\s/.test(char)
+		)
+			return " ";
+		return activeState === "`" ? "`" : "/";
+	};
 	let state = "code";
 	let result = "";
 	const strings = [];
 	let stringStart = -1;
-	let stringPrefixEnd = 0;
+	const interpolations = [];
 	let previousToken = null;
-	const prefixEnds = [];
 	// ECMAScript's lexical grammar permits a RegularExpressionLiteral where an
 	// expression starts. Classify the preceding token by whether it can end an
 	// expression; this covers expression-start keywords and punctuators without
@@ -403,15 +427,14 @@ function blankCommentsAndStrings(source) {
 			}
 			continue;
 		}
+		if (state !== "code" && char === "\\" && next !== undefined) {
+			result += literalChar(state, char) + literalChar(state, next);
+			index += 1;
+			continue;
+		}
 		if (state === "regex" || state === "regex-class") {
-			result += char === "\n" ? "\n" : " ";
-			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
-					result += " ";
-					index += 1;
-				}
-			} else if (state === "regex" && char === "[") state = "regex-class";
+			result += literalChar(state, char);
+			if (state === "regex" && char === "[") state = "regex-class";
 			else if (state === "regex-class" && char === "]") state = "regex";
 			else if (state === "regex" && char === "/") {
 				state = "code";
@@ -420,22 +443,24 @@ function blankCommentsAndStrings(source) {
 			continue;
 		}
 		if (state !== "code") {
-			result += char === "\n" ? "\n" : " ";
-			if (char === "\\") {
-				if (next === "\n") result += "\n";
-				else {
-					result += " ";
-					index += 1;
-				}
-			} else if (char === state) {
-				strings.push({
-					start: stringStart,
-					end: index + 1,
-					quote: state,
-					text: decoded(source.slice(stringStart + 1, index)),
-					prefix: "",
-				});
-				prefixEnds.push(stringPrefixEnd);
+			if (state === "`" && char === "$" && next === "{") {
+				interpolations.push({ start: stringStart, depth: 1 });
+				result += lexTemplateExpressions ? "${" : "  ";
+				index += 1;
+				state = "code";
+				previousToken = "{";
+				continue;
+			}
+			result += literalChar(state, char);
+			if (char === state) {
+				if (!interpolations.length)
+					strings.push({
+						start: stringStart,
+						end: index + 1,
+						quote: state,
+						text: decoded(source.slice(stringStart + 1, index)),
+						prefix: "",
+					});
 				state = "code";
 				previousToken = "value";
 			}
@@ -450,25 +475,34 @@ function blankCommentsAndStrings(source) {
 			index += 1;
 			state = "block-comment";
 		} else if (char === "/" && regexMayStart(previousToken)) {
-			result += " ";
+			result += preserveLiteralTokens ? "/" : " ";
 			state = "regex";
 		} else if (char === "'" || char === '"' || char === "`") {
-			result += " ";
+			result += preserveLiteralTokens && char === "`" ? "`" : " ";
 			stringStart = index;
-			stringPrefixEnd = result.length;
 			state = char;
 			previousToken = "string";
 		} else {
-			result += char;
+			// Keep the whole template opaque unless lexTemplateExpressions is set
+			// (alignment seam matches code inside `${...}`, #5076).
+			const frame = interpolations.at(-1);
+			const mask = Boolean(frame) && !lexTemplateExpressions;
+			result += mask && char !== "\n" ? " " : char;
+			if (frame && char === "{") frame.depth += 1;
+			if (frame && char === "}" && --frame.depth === 0) {
+				stringStart = interpolations.pop().start;
+				state = "`";
+				continue;
+			}
 			if (/[$\w]/.test(char)) {
 				let wordEnd = index + 1;
 				while (/[$\w]/.test(source[wordEnd] ?? "")) wordEnd += 1;
 				const word = source.slice(index, wordEnd);
-				result += word.slice(1);
+				result += mask ? " ".repeat(word.length - 1) : word.slice(1);
 				index = wordEnd - 1;
 				previousToken = word;
 			} else if (char === next && (char === "+" || char === "-")) {
-				result += next;
+				result += mask ? " " : next;
 				index += 1;
 				previousToken = char + next;
 			} else if (!/\s/.test(char)) previousToken = char;
@@ -477,8 +511,8 @@ function blankCommentsAndStrings(source) {
 	// The 256 blanked characters before each string's opening quote are read
 	// from the finished text: slicing `result` inside the loop flattened the
 	// whole concatenation per string, quadratic in the file (#4088).
-	strings.forEach((string, at) => {
-		const end = prefixEnds[at];
+	strings.forEach((string) => {
+		const end = string.start + 1;
 		string.prefix = result.slice(Math.max(0, end - 256), end).trimEnd();
 	});
 	return { text: result, strings };
@@ -1177,33 +1211,27 @@ export function testCorpus(options = {}) {
 		} catch {
 			continue;
 		}
-		const lexed = blankCommentsAndStrings(source);
-		for (const string of lexed.strings) {
-			const prefix = string.prefix;
-			const opening = prefix.lastIndexOf("(");
-			if (opening < 0) continue;
-			const beforeOpening = prefix.slice(0, opening).trimEnd();
-			const direct = /\b(?:it|test|describe)\s*$/.test(beforeOpening);
-			let depth = 0;
-			let matchingOpening = -1;
-			for (let index = beforeOpening.length - 1; index >= 0; index -= 1) {
-				if (beforeOpening[index] === ")") depth += 1;
-				else if (beforeOpening[index] === "(" && --depth === 0) {
-					matchingOpening = index;
-					break;
-				}
+		const { text, strings } = blankCommentsAndStrings(source);
+		const titleOpens = new Set();
+		for (const match of text.matchAll(/(?<![\w$.])(?:it|test|describe)\b/g)) {
+			const at = skipSpaces(text, match.index + match[0].length);
+			if (text[at] === "(") titleOpens.add(at);
+			else if (text[at] === ".") {
+				const call = callChainAt(text, match.index);
+				if (
+					call?.links.length === 1 &&
+					call.links[0] === "each" &&
+					(call.calls === 2 ||
+						source.slice(at, call.lastOpen).trimEnd().endsWith("`"))
+				)
+					titleOpens.add(call.lastOpen);
 			}
-			const each =
-				(matchingOpening >= 0 &&
-					/\b(?:it|test|describe)\s*\.each\s*$/.test(
-						beforeOpening.slice(0, matchingOpening).trimEnd(),
-					)) ||
-				/\b(?:it|test|describe)\s*\.each\s*(?:[\s\S]*\)|`[\s\S]*`)$/.test(
-					beforeOpening,
-				);
-			if (!direct && !each) continue;
-			const title = string.text;
-			if (title.trim()) titles.add(title.trim());
+		}
+		for (const string of strings) {
+			let at = string.start - 1;
+			while (at >= 0 && /\s/.test(text[at])) at -= 1;
+			if (titleOpens.has(at) && string.text.trim())
+				titles.add(string.text.trim());
 		}
 	}
 	const corpus = { paths, titles };
@@ -4604,9 +4632,13 @@ function lintDiffCompliance(body, options) {
 						new RegExp(`\\b${row.label}\\b`).test(fence.header),
 				);
 			});
-			if (!rowProves && !transcriptProves)
+			const control =
+				!rowProves && !transcriptProves
+					? controlsNameFile(controlRows(visibleRows, headingByLine), file.post)
+					: false;
+			if (!rowProves && !transcriptProves && !control)
 				errors.push(
-					`PR body compliance row 2: ${file.post} needs a Mutation section naming that file and a quoted failing mutation transcript.`,
+					`PR body compliance row 2: ${file.post} needs a Mutation section naming that file and a quoted failing mutation transcript, or a Controls row naming it with a reason.`,
 				);
 		}
 		if (seamCaller && /\btrySpawn\b/.test(text))
@@ -4874,17 +4906,24 @@ function notesAdmitted(tokens) {
 	);
 }
 
+// A rule with no seam counts every non-whitespace token in its globs,
+// admitting only static `import ... from "<literal>"` statements (#5076).
+const ALIGNMENT_IMPORT_SPECIFIER =
+	"(?:type\\s+)?[A-Za-z_$][\\w$]*(?:\\s+as\\s+[A-Za-z_$][\\w$]*)?";
+const ALIGNMENT_IMPORT_NAMED = `\\{\\s*(?:${ALIGNMENT_IMPORT_SPECIFIER}(?:\\s*,\\s*${ALIGNMENT_IMPORT_SPECIFIER})*(?:\\s*,)?)?\\s*\\}`;
+const ALIGNMENT_IMPORT_NS = "\\*\\s+as\\s+[A-Za-z_$][\\w$]*";
+const ALIGNMENT_IMPORT_BINDINGS = `(?:${ALIGNMENT_IMPORT_NS}|${ALIGNMENT_IMPORT_NAMED}|[A-Za-z_$][\\w$]*(?:\\s*,\\s*(?:${ALIGNMENT_IMPORT_NS}|${ALIGNMENT_IMPORT_NAMED}))?)`;
+const ALIGNMENT_STATIC_IMPORT = `^[ \\t]*import\\s+(?:type\\s+)?${ALIGNMENT_IMPORT_BINDINGS}\\s+from\\s+(?:"[^"\\n\\\\]*"|'[^'\\n\\\\]*')[ \\t]*;?(?=[ \\t]*(?:\\n|$))`;
+const DEFAULT_ALIGNMENT_SEAM = `${ALIGNMENT_STATIC_IMPORT}|\\S+`;
+
 /**
- * The family names of `docs/alignment-families.md`: the text before the first
- * colon in the Family column of its table. A file with no such table throws,
- * so a gate that cannot read the list never reads a body as clean.
+ * Every name in the Family column must have exactly one diff selector. A
+ * selector without a seam counts every added non-whitespace token in its
+ * globs, admitting only static `import ... from "<literal>"` statements (#5076).
  */
-function alignmentFamilies() {
-	const table = markdownTokens(
-		readFileSync(resolve(REPO_ROOT, ALIGNMENT_FAMILIES_PATH), "utf8"),
-	)
-		.map(({ token }) => token)
-		.find((token) => token.type === "table");
+export function parseAlignmentRules(source) {
+	const tokens = markdownTokens(source).map(({ token }) => token);
+	const table = tokens.find((token) => token.type === "table");
 	const names = (table?.rows ?? []).map((row) =>
 		String(row[1]?.text ?? "")
 			.split(":")[0]
@@ -4898,30 +4937,253 @@ function alignmentFamilies() {
 		throw new Error(
 			`${ALIGNMENT_FAMILIES_PATH} holds no readable family table`,
 		);
-	return names;
+	const block = tokens.find(
+		(token) => token.type === "code" && token.lang === "json",
+	);
+	if (!block) throw new Error("Missing alignment rules");
+	let entries;
+	try {
+		entries = JSON.parse(block.text);
+	} catch (cause) {
+		throw new Error(`Invalid selector JSON in ${ALIGNMENT_FAMILIES_PATH}`, {
+			cause,
+		});
+	}
+	if (!Array.isArray(entries)) throw new Error("Invalid alignment rules");
+	const rules = entries.map((rule) => {
+		if (
+			!rule ||
+			!names.includes(rule.family) ||
+			!Array.isArray(rule.globs) ||
+			!rule.globs.length ||
+			rule.globs.some((glob) => typeof glob !== "string" || !glob) ||
+			(rule.seam !== undefined &&
+				(typeof rule.seam !== "string" || !rule.seam)) ||
+			(rule.admit !== undefined &&
+				(typeof rule.admit !== "string" || !rule.admit || !rule.seam))
+		)
+			throw new Error("Invalid alignment rule");
+		const hasSeam = rule.seam !== undefined;
+		return {
+			name: rule.family,
+			globs: rule.globs,
+			hasSeam,
+			seam: new RegExp(hasSeam ? rule.seam : DEFAULT_ALIGNMENT_SEAM, "gm"),
+			admit: hasSeam
+				? rule.admit
+					? new RegExp(`^(?:${rule.admit})$`)
+					: null
+				: new RegExp(`^(?:${ALIGNMENT_STATIC_IMPORT})$`),
+		};
+	});
+	if (
+		rules.length !== names.length ||
+		new Set(rules.map((rule) => rule.name)).size !== names.length
+	)
+		throw new Error("Incomplete alignment rules");
+	return rules;
+}
+
+function tryShowAlignmentFamilies(root, git, rev) {
+	try {
+		return String(
+			git(["show", `${rev}:${ALIGNMENT_FAMILIES_PATH}`], {
+				cwd: root,
+				encoding: "utf8",
+				maxBuffer: MAX_SOURCE_BYTES,
+				stdio: ["ignore", "pipe", "ignore"],
+			}),
+		);
+	} catch {
+		return null;
+	}
+}
+
+function readAlignmentFamiliesFrom(root, git) {
+	const base = resolvePrBase(root, git);
+	const sources = [];
+	if (base) {
+		const baseSource = tryShowAlignmentFamilies(root, git, base);
+		if (baseSource !== null) sources.push(baseSource);
+	}
+	const headSource = tryShowAlignmentFamilies(root, git, "HEAD");
+	if (headSource !== null) sources.push(headSource);
+	for (const source of sources) {
+		try {
+			parseAlignmentRules(source);
+			return source;
+		} catch (error) {
+			// A base/head revision before the machine-readable block (this PR's
+			// bootstrap) has a table but no rules; any other parse failure is a
+			// malformed rule table and must fail closed.
+			if (!/Missing alignment rules/.test(String(error?.message ?? error)))
+				throw error;
+		}
+	}
+	return null;
+}
+
+// One base/HEAD table read per process per repository root and git reader: the
+// lint runs once per body in production, but tests call it hundreds of times.
+// `git` is held in a WeakMap keyed by the reader function so a test seam gets
+// its own cache and the default reader is shared. Each reader's cache is the
+// shared BoundedFifoMap (cap 32), so a process that walks many fixture roots
+// cannot grow it without limit (#2442).
+const ALIGNMENT_SOURCE_CACHE_MAX = 32;
+const alignmentSourceCache = new WeakMap();
+
+function cachedAlignmentFamiliesRead(root, git) {
+	let byRoot = alignmentSourceCache.get(git);
+	if (!byRoot) {
+		byRoot = new BoundedFifoMap(ALIGNMENT_SOURCE_CACHE_MAX);
+		alignmentSourceCache.set(git, byRoot);
+	}
+	const cached = byRoot.get(root);
+	if (cached !== undefined) return cached;
+	let entry;
+	try {
+		entry = { source: readAlignmentFamiliesFrom(root, git) };
+	} catch (error) {
+		entry = { error };
+	}
+	byRoot.set(root, entry);
+	return entry;
 }
 
 /**
- * `### Class sweep` carries exactly one `Alignment:` line (#5026): the family
- * names the change touches, comma-separated and spelled as in
- * `docs/alignment-families.md`, or `none: <reason>` with a reason of at least
- * ALIGNMENT_NONE_MIN_REASON characters. Fail closed: anything else refuses,
- * a bare `none` and the template's own placeholder included.
+ * The alignment rule table from the PR's base revision (merge-base), never the
+ * PR working tree. When the base predates the machine-readable block (the PR
+ * that adds it), the committed HEAD revision is read instead, still never the
+ * working tree. A non-repository fixture cwd falls back to this script's own
+ * checkout so unit fixtures keep their rules. The read is cached once per
+ * process per root and git reader.
  */
-function lintAlignmentLine(sweepLines) {
+export function alignmentFamiliesSource(
+	cwd = process.cwd(),
+	git = gitExecFileSync,
+) {
+	const root = resolve(cwd);
+	const local = cachedAlignmentFamiliesRead(root, git);
+	if (local.error) throw local.error;
+	if (local.source !== null) return local.source;
+	if (root !== resolve(REPO_ROOT)) {
+		const repo = cachedAlignmentFamiliesRead(
+			resolve(REPO_ROOT),
+			gitExecFileSync,
+		);
+		if (repo.error) throw repo.error;
+		if (repo.source !== null) return repo.source;
+	}
+	throw new Error(
+		`${ALIGNMENT_FAMILIES_PATH} could not be read from the PR base or HEAD revision`,
+	);
+}
+
+function lintAlignmentLine(sweepLines, options = {}) {
 	const found = sweepLines
 		.map((line) => /^Alignment:(.*)$/.exec(line.trim())?.[1])
 		.filter((value) => value !== undefined);
-	const names = alignmentFamilies();
+	let rules;
+	try {
+		rules = options.alignmentRules
+			? options.alignmentRules
+			: parseAlignmentRules(
+					options.alignmentSource ??
+						alignmentFamiliesSource(
+							options.alignmentGit ? (options.cwd ?? REPO_ROOT) : REPO_ROOT,
+							options.alignmentGit ?? gitExecFileSync,
+						),
+				);
+	} catch (error) {
+		return [
+			`Alignment: cannot read ${ALIGNMENT_FAMILIES_PATH} from the PR base: ${error instanceof Error ? error.message : String(error)}`,
+		];
+	}
+	const names = rules.map((rule) => rule.name);
 	const message = `PR body "Class sweep" needs exactly one line "Alignment: <family names, comma-separated>" or "Alignment: none: <reason of ${ALIGNMENT_NONE_MIN_REASON}+ characters>". Families: ${names.join("; ")}. See ${ALIGNMENT_FAMILIES_PATH}.`;
 	if (found.length !== 1) return [message];
 	const value = found[0].trim();
-	if (value.startsWith("none:"))
-		return value.slice(5).trim().length >= ALIGNMENT_NONE_MIN_REASON
-			? []
-			: [message];
-	const listed = value.split(",").map((name) => name.trim());
-	return listed.every((name) => names.includes(name)) ? [] : [message];
+	const none = value.startsWith("none:");
+	const listed = none ? [] : value.split(",").map((name) => name.trim());
+	if (
+		none
+			? value.slice(5).trim().length < ALIGNMENT_NONE_MIN_REASON
+			: !listed.every((name) => names.includes(name))
+	)
+		return [message];
+	const errors = [];
+	for (const file of parseRuntimeHunks(options.diff ?? "")) {
+		const applicable = rules.filter((rule) =>
+			rule.globs.some((glob) => matchGlob(glob, file.post)),
+		);
+		if (!file.added.size || !applicable.length) continue;
+		const source = headFileSource(file.post, {
+			...options,
+			postBlob: file.postBlob,
+		});
+		const sourceRows = typeof source === "string" ? sourceLines(source) : null;
+		if (
+			!sourceRows ||
+			[...file.added].some(([line, text]) => sourceRows[line - 1] !== text)
+		) {
+			errors.push(`Alignment: cannot read or verify ${file.post}`);
+			continue;
+		}
+		let visibleSeam;
+		let visibleDefault;
+		const visibleFor = (rule) => {
+			if (rule.hasSeam) {
+				visibleSeam ??= blankJavaScript(source, true).text;
+				return visibleSeam;
+			}
+			if (visibleDefault === undefined) {
+				const blanked = blankJavaScript(source, true, true);
+				const text = blanked.text;
+				// Keep quote delimiters for simple string literals so the static-import
+				// admit list still recognises `import ... from "<literal>"` on blanked text.
+				let rebuilt = "";
+				let cursor = 0;
+				for (const string of blanked.strings) {
+					if (string.quote === "`" || string.start < cursor) continue;
+					rebuilt +=
+						text.slice(cursor, string.start) +
+						string.quote +
+						text.slice(string.start + 1, string.end - 1) +
+						string.quote;
+					cursor = string.end;
+				}
+				visibleDefault = rebuilt + text.slice(cursor);
+			}
+			return visibleDefault;
+		};
+		for (const rule of applicable) {
+			if (listed.includes(rule.name)) continue;
+			const visible = visibleFor(rule);
+			let line = 1;
+			// Consume newlines in source order; a selector may span added and
+			// unchanged lines. Only report the first added line it touches.
+			let newline = visible.indexOf("\n");
+			for (const match of visible.matchAll(rule.seam)) {
+				while (newline !== -1 && newline < match.index) {
+					line++;
+					newline = visible.indexOf("\n", newline + 1);
+				}
+				const end = match.index + match[0].length - 1;
+				let added = file.added.has(line) ? line : undefined;
+				while (newline !== -1 && newline < end) {
+					line++;
+					newline = visible.indexOf("\n", newline + 1);
+					if (added === undefined && file.added.has(line)) added = line;
+				}
+				if (added === undefined || rule.admit?.test(match[0])) continue;
+				errors.push(
+					`Alignment: ${rule.name} required by ${file.post}:${added}: ${file.added.get(added)}`,
+				);
+				break;
+			}
+		}
+	}
+	return errors;
 }
 
 function lintBodyBudgets(body) {
@@ -5073,6 +5335,7 @@ export function lintPrBody(body = "", options = {}) {
 						sweep.contentIndex,
 						nextSectionHeading(sweep)?.index ?? lines.length,
 					),
+					options,
 				),
 			);
 	}
@@ -5385,6 +5648,7 @@ export async function lintPullRequestEvent(
 	fetchImpl = globalThis.fetch,
 	event = eventPayload(),
 	diffImpl = localDiff,
+	lintOptions = {},
 ) {
 	const pullRequest = event.pull_request;
 	if (!pullRequest || !process.env.GITHUB_REPOSITORY)
@@ -5442,6 +5706,9 @@ export async function lintPullRequestEvent(
 	const result = lintPrBody(body, {
 		bugClosing: bugClosing === true || bugReferenced === true,
 		smokeGapIssueStates,
+		alignmentGit: lintOptions.alignmentGit,
+		alignmentSource: lintOptions.alignmentSource,
+		alignmentRules: lintOptions.alignmentRules,
 		existsOnBase: baseFileReader(),
 		shapeCatalog: shapeCatalogReader(),
 		diff,
@@ -5670,6 +5937,9 @@ export function lintLocalPrBody(
 		ref: options.ref,
 		headFiles: options.headFiles,
 		git,
+		alignmentGit: options.alignmentGit,
+		alignmentSource: options.alignmentSource,
+		alignmentRules: options.alignmentRules,
 		proseMode: options.proseMode,
 		title: options.title,
 		refsBody: fullBody,

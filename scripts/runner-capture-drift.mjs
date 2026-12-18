@@ -70,10 +70,18 @@ const MAX_LINE = 100;
 function listFixtures(root) {
 	const out = [];
 	if (!fs.existsSync(root)) return out;
-	for (const runner of fs.readdirSync(root).sort()) {
+	for (const runner of fs
+		.readdirSync(root)
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)) {
 		const dir = path.join(root, runner);
 		if (!fs.statSync(dir).isDirectory()) continue;
-		for (const name of fs.readdirSync(dir).sort()) {
+		for (const name of fs
+			.readdirSync(dir)
+			.sort((a, b) =>
+				String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+			)) {
 			if (name.endsWith(".captured.json")) out.push(path.join(runner, name));
 		}
 	}
@@ -388,7 +396,9 @@ function skippedLabels(output) {
 			match[2].startsWith("frozen:") ? `${match[1]} (frozen)` : match[1],
 		);
 	}
-	return [...labels].sort();
+	return [...labels].sort((a, b) =>
+		String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+	);
 }
 
 function copyTree(from, to) {

@@ -64,7 +64,9 @@ function serverSourceFiles(target) {
 	return fs
 		.readdirSync(target)
 		.filter((name) => name.endsWith(".ts") && !name.endsWith(".d.ts"))
-		.sort()
+		.sort((a, b) =>
+			String(a) < String(b) ? -1 : String(a) > String(b) ? 1 : 0,
+		)
 		.map((name) => path.join(target, name));
 }
 
