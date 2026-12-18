@@ -100,6 +100,15 @@ export const CASCADE_FIXTURES = [
 		expectFindings: "cannot use",
 	},
 	{
+		lang: "python",
+		dir: "tests/fixtures/lsp-cascade/python",
+		file: "lib.py",
+		symbol: "foo",
+		neighbours: ["b.py", "c.py"],
+		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
+		expectFindings: "reportArgumentType|Argument of type",
+	},
+	{
 		lang: "java",
 		dir: "tests/fixtures/lsp-cascade/java",
 		file: "src/lib/Lib.java",

@@ -628,6 +628,14 @@ export class RuntimeCoordinator {
 		this._cachedExports.clear();
 		this.wordIndex = null;
 		this._startupScansInFlight.clear();
+		for (const run of this._cascadeRuns) {
+			logCascade({
+				phase: "cascade_delivery",
+				filePath: run.filePath,
+				reason: "session-reset",
+				metadata: { outcome: "dropped", turn: this._turnIndex },
+			});
+		}
 		this._cascadeRuns = [];
 		this._cutAdvisoryItems.clear();
 		this._pendingCascadeRuns = [];
@@ -874,6 +882,12 @@ export class RuntimeCoordinator {
 					neighborCount: run.neighborCount,
 					diagnosticCount: run.diagnosticCount,
 					metadata: { carriedTurns, turnIndex: this._turnIndex },
+				});
+				logCascade({
+					phase: "cascade_delivery",
+					filePath: run.filePath,
+					reason: "carry-over-expired",
+					metadata: { outcome: "dropped", turn: this._turnIndex },
 				});
 				return [];
 			}

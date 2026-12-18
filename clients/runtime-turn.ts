@@ -2622,6 +2622,12 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 							changedFiles: changedSince,
 						},
 					});
+					logCascade({
+						phase: "cascade_delivery",
+						filePath: run.filePath,
+						reason: "superseded",
+						metadata: { outcome: "dropped", turn: runtime.turnIndex },
+					});
 					return false;
 				}
 			}
@@ -2956,6 +2962,14 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 					suppressedByOwnership,
 				},
 			});
+			for (const run of sectionRuns) {
+				logCascade({
+					phase: "cascade_delivery",
+					filePath: run.filePath,
+					reason: "delivered",
+					metadata: { outcome: "delivered", turn: runtime.turnIndex },
+				});
+			}
 		}
 		logCascade({
 			phase: "cascade_turn_end",
@@ -3535,8 +3549,11 @@ export async function handleTurnEnd(deps: TurnEndDeps): Promise<void> {
 				bucket.reason === "pre-edit-answer"
 					? `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
 						`but its cached answer predates this edit; a clean cascade result does not cover them.`
-					: `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
-						`but no answer arrived${within}; a clean cascade result does not cover them.`;
+					: bucket.reason === "no-answer"
+						? `Cascade sent ${paths.length} dependent(s) of ${dependents} to ${serverId}, ` +
+							`but no answer arrived${within}; a clean cascade result does not cover them.`
+						: `Cascade asked ${serverId} about ${paths.length} dependent(s) of ${dependents}, ` +
+							`but ${bucket.reason === "binding-rejected" ? "the answer was bound to different bytes" : (TOUCH_INCONCLUSIVE_REASON_PHRASE[bucket.reason as keyof typeof TOUCH_INCONCLUSIVE_REASON_PHRASE] ?? bucket.reason)}${within}; a clean cascade result does not cover them.`;
 			blocks.push(`${cause}\n  • ${serverId}: ${capped(paths, 5)}`);
 		}
 		if (blocks.length > 0) {

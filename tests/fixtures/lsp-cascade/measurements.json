@@ -73,6 +73,19 @@
 				"src/app/B.java": "findings",
 				"src/app/C.java": "findings"
 			}
+		},
+		{
+			"lang": "python",
+			"server": "pyright",
+			"state": "pass",
+			"warmMs": 1000,
+			"firstCascadeMs": 600,
+			"timeToConclusiveMs": 2500,
+			"attempts": 1,
+			"neighbours": {
+				"b.py": "findings",
+				"c.py": "findings"
+			}
 		}
 	]
 }

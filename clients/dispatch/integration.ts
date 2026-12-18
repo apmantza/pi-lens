@@ -1330,6 +1330,12 @@ export async function computeCascadeForFile(
 				filePath,
 				reason: "primary_has_blockers",
 			});
+			logCascade({
+				phase: "cascade_delivery",
+				filePath,
+				reason: "skipped-blocked",
+				metadata: { outcome: "dropped", turnSeq },
+			});
 			return {
 				filePath,
 				result: undefined,
@@ -2833,6 +2839,30 @@ export async function computeCascadeForFile(
 							widgetOrder,
 							readAtMs,
 						);
+					}
+					if (
+						inconclusive ||
+						bindingRejected ||
+						unconfirmedServerIds.length > 0
+					) {
+						const reason = inconclusive
+							? (rawDiags.inconclusiveReason ?? "diagnostics-wait")
+							: bindingRejected
+								? "binding-rejected"
+								: "no-answer";
+						const ids = rawDiags.inconclusiveServerIds?.length
+							? rawDiags.inconclusiveServerIds
+							: unconfirmedServerIds.length > 0
+								? unconfirmedServerIds
+								: ["lsp"];
+						for (const id of ids) {
+							noteUnconfirmed(
+								id,
+								reason,
+								isColdSnapshot ? 1000 : 3000,
+								neighborPath,
+							);
+						}
 					}
 
 					return {

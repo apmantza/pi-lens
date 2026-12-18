@@ -68,7 +68,16 @@ export interface CascadeSectionLayout {
  *   run's own edit predates — nothing has re-asked the server since the exporter
  *   changed, so a clean verdict would cover a dependent nobody re-checked.
  */
-export type CascadeUnconfirmedReason = "no-answer" | "pre-edit-answer";
+export type CascadeUnconfirmedReason =
+	| "no-answer"
+	| "pre-edit-answer"
+	| "diagnostics-wait"
+	| "notify-write"
+	| "mixed"
+	| "server-loading"
+	| "server-load-failed"
+	| "server-progress"
+	| "binding-rejected";
 
 /**
  * #4485: the selected neighbours a run touched but does not cover, grouped by
