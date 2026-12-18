@@ -88,7 +88,6 @@ import {
 	normalizeFilePath,
 	normalizeMapKey,
 	realpathOrResolve,
-	toDisplayPath,
 	toProjectRelativePath,
 } from "../clients/path-utils.js";
 import { getLSPService } from "../clients/lsp/capabilities.js";
@@ -3801,8 +3800,7 @@ function uncheckedFilesLine(
 	if (unchecked.length === 0) return "";
 	const shown = unchecked.slice(0, MAX_UNCHECKED_NAMED);
 	const named = shown.map(
-		(s) =>
-			`${toDisplayPath(toProjectRelativePath(s.filePath, cwd))}: ${s.uncheckedReason}`,
+		(s) => `${toProjectRelativePath(s.filePath, cwd)}: ${s.uncheckedReason}`,
 	);
 	const more = unchecked.length - named.length;
 	// #5784, #5788 review F1: the delivery gate's sentence for the file's
@@ -3810,7 +3808,7 @@ function uncheckedFilesLine(
 	// row's marker: a row a check found fresh on the latest write gets none,
 	// and each marked row names its own settle path.
 	const notes = shown.flatMap((s) => {
-		const display = toDisplayPath(toProjectRelativePath(s.filePath, cwd));
+		const display = toProjectRelativePath(s.filePath, cwd);
 		const note = unconfirmedBlockerNote(
 			s.diagnostics.filter(isBlocking),
 			display,
@@ -4053,9 +4051,7 @@ async function formatAllMode(
 		includeFile(held.filePath)
 			? [
 					{
-						displayPath: toDisplayPath(
-							toProjectRelativePath(held.filePath, cwd),
-						),
+						displayPath: toProjectRelativePath(held.filePath, cwd),
 						blockers: held.diagnostics ?? [],
 					},
 				]
@@ -4290,7 +4286,7 @@ async function formatAllMode(
 		// Widget rows are keyed by path identity, the root is the session's
 		// spelling: the owner renders `src/x.ts` under a root reached through a
 		// link, where a lexical relative path read `../repo/src/x.ts` (#4689 r2).
-		const rel = toDisplayPath(toProjectRelativePath(s.filePath, cwd));
+		const rel = toProjectRelativePath(s.filePath, cwd);
 		const parts: string[] = [];
 		if (s.blocking > 0) parts.push(`🔴 ${s.blocking} blocking`);
 		if (s.errors > 0 && s.blocking === 0) parts.push(`${s.errors}E`);

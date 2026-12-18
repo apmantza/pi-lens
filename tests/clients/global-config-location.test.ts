@@ -23,7 +23,6 @@ import {
 	resetDegradationLedger,
 } from "../../clients/degradation-ledger.js";
 import { truncateForLedger } from "../../clients/ledger-bounds.js";
-import { toDisplayPath } from "../../clients/path-utils.js";
 import { removeTempDirSync } from "./test-utils.js";
 import { useConfigPath } from "../support/global-config.js";
 
@@ -193,9 +192,7 @@ describe("global config location resolution", () => {
 			truncateForLedger(legacyPath),
 		);
 		expect(group?.latestReasons[0]?.reason).toContain(
-			truncateForLedger(
-				`shadowed global config ${toDisplayPath(globalConfigPath)}`,
-			),
+			truncateForLedger(`shadowed global config ${globalConfigPath}`),
 		);
 		expect(fs.existsSync(path.join(maintainerHome, ".pi-lens"))).toBe(
 			realHomeConfigBefore,

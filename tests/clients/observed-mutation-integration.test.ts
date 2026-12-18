@@ -29,7 +29,6 @@ import {
 	registerMutationBridge,
 } from "../../clients/mutation-bridge.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import { toDisplayPath } from "../../clients/path-utils.js";
 import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import {
 	MUTATION_ATTRIBUTION_FILE,
@@ -509,8 +508,7 @@ describe("#4737 r2 F3: an observed clean run retires its own blocker without a w
 						env.tmpDir,
 						Number.POSITIVE_INFINITY,
 					)
-					?.data?.blockerContent?.includes(`${toDisplayPath(filePath)}:`) ??
-				false;
+					?.data?.blockerContent?.includes(`${filePath}:`) ?? false;
 			const summary =
 				"🔴 STOP — 1 issue(s) must be fixed:\n  L2: eval() is banned";
 			// One content identity for both results: the bytes the record is about.

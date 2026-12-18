@@ -37,7 +37,6 @@ import {
 import yaml from "../../../../clients/deps/js-yaml.js";
 import { cleanResult } from "../../../../clients/dispatch/types.js";
 import { FactStore } from "../../../../clients/dispatch/fact-store.js";
-import { toDisplayPath } from "../../../../clients/path-utils.js";
 import { setProjectTrustState } from "../../../../clients/project-trust.js";
 import { setupTestEnvironment } from "../../test-utils.js";
 
@@ -859,9 +858,7 @@ describe("phpstan runner", () => {
 			]);
 			expect(result.status).toBe("succeeded");
 			expect(result.inconclusive).toBeUndefined();
-			expect(seen.text).toContain(
-				`"${toDisplayPath(path.join(root, "phpstan.neon"))}"`,
-			);
+			expect(seen.text).toContain(`"${path.join(root, "phpstan.neon")}"`);
 			expect(seen.text).toContain(`- "${root}/.claude/**"`);
 			expect(seen.text).not.toContain('"**/.claude/**"');
 			expect(fs.existsSync(path.dirname(seen.file ?? ""))).toBe(false);

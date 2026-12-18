@@ -15,7 +15,6 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
-import { toDisplayPath } from "../../clients/path-utils.js";
 import {
 	getDegradationSummary,
 	resetDegradationLedger,
@@ -266,9 +265,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 
 			expect(result.details.filesChecked).toBe(1);
 			expect(result.details.outcomeCounts?.failed).toBe(1);
-			expect(text(result)).toContain(
-				`${toDisplayPath(missing)}: path not found`,
-			);
+			expect(text(result)).toContain(`${missing}: path not found`);
 		} finally {
 			env.cleanup();
 		}
