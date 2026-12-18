@@ -45,6 +45,7 @@ type Fixture = (typeof LSP_FIXTURES)[number] & {
 	disableServers?: string[];
 	clean?: boolean;
 	auxiliaryServerIds?: string[];
+	customServer?: { id?: string };
 };
 
 type FallbackAdmission = {
@@ -199,6 +200,22 @@ describe("LSP clean-gate population (#3217)", () => {
 		// its `appears` cell is the phase-grid census's job (#5949).
 		assertNonEmptyScan("LSP gate-eligible fixtures", eligible.length, 30);
 		assertNonEmptyScan("LSP gated fixtures", gated.length, 20);
+	});
+
+	// #6247 S2: lua-custom-provenance is the #2776 custom-primary provenance
+	// regression (its fake custom server pushes the diagnostics the gate marker
+	// asks for). Only the conformance matrix judges real servers, so this
+	// fixture must stay in the gate population; filtering it at the shared
+	// table hid the provenance row from the nightly clean gate.
+	it("keeps the fake custom-server provenance fixture in the gate population", () => {
+		const { gated } = lspGatePopulation() as { gated: Fixture[] };
+		const provenance = gated.find(
+			(fixture) => fixture.lang === "lua-custom-provenance",
+		);
+		expect(provenance?.lspGateMarker).toBe(
+			"diagnostic from pushed custom server",
+		);
+		expect(provenance?.customServer?.id).toBe("emmylua");
 	});
 
 	// #2780: the nightly `lens_diagnostics mode=full` row drives exactly one

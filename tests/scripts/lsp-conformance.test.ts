@@ -155,9 +155,14 @@ import {
 } from "../../scripts/lib/lsp-conformance.mjs";
 import { getLspIdleEvictMsForRoot } from "../../clients/lsp/client-registry.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
+import {
+	isFakeLspFixture,
+	LSP_FIXTURES,
+	realServerFixtures,
+} from "../../scripts/smoke-tools.mjs";
 import { setupTestEnvironment } from "../clients/test-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
-import { assertNonEmptyScan } from "../support/sweep-kit.js";
+import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 
 function wire(name: string): WireRow[] {
 	const { rows, skipped } = readNdjsonRows<WireRow & Record<string, unknown>>(
@@ -1111,6 +1116,55 @@ describe("the artifact's wire log (#6247)", () => {
 	});
 });
 
+describe("the conformance fixture set excludes the fake LSP test double (#6247 S2)", () => {
+	it("drops lua-custom-provenance so no matrix row names emmylua for the fake", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = stripSource(
+			fs.readFileSync(
+				path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+				"utf8",
+			),
+		);
+		expect(source).toMatch(/\brealServerFixtures\(\)/);
+		expect(source).not.toMatch(/\bLSP_FIXTURES\b/);
+		expect(source).not.toMatch(/\bisFakeLspFixture\b/);
+		const full = LSP_FIXTURES as Array<{
+			lang: string;
+			customServer?: { id?: string; args?: unknown[] };
+		}>;
+		expect(
+			full.find((f) => f.lang === "lua-custom-provenance")?.customServer?.id,
+		).toBe("emmylua");
+		const kept = realServerFixtures();
+		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
+		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
+		expect(kept.map((f) => f.lang)).toContain("typescript");
+		expect(kept.map((f) => f.lang)).toContain("fallow");
+	});
+
+	it("matches the fake server by relative or absolute path spelling only", () => {
+		expect(
+			isFakeLspFixture({
+				customServer: { args: ["tests/fixtures/fake-lsp-server.mjs"] },
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["/repo/tests/fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["tests/./fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(false);
+	});
+});
+
 describe("the matrix row covers the rule list (#6247)", () => {
 	it("gives a measured server one cell per rule, pending where no probe exists", () => {
 		const row = cells(wire("rust-analyzer-1.100.0"));
@@ -1126,12 +1180,18 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
+		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { interrupted });
-			for (const rule of SPEC_RULES)
+			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
 				);
+				if ((rule.probe as string) !== "pending" && interrupted === "crash")
+					expect(row[rule.id].raw?.reason).toBe(
+						"the probe failed after the server started",
+					);
+			}
 		}
 	});
 

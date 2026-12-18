@@ -7,7 +7,7 @@
  * The question is what the SERVER does, not how pi-lens reacts, so the
  * client's document logic stays out of the path. The server is spawned
  * exactly as pi-lens spawns it (the real service, launch, trust adoption and
- * root, on the tool-smoke fixtures `LSP_FIXTURES`), and then this script
+ * root, on the real-server tool-smoke fixtures), and then this script
  * drives the document sequence over the client's own connection with raw
  * notifications, never `touchFile`:
  *
@@ -210,7 +210,9 @@ const previous = readPrevious(flagValue("--previous", undefined));
 withScratchHome();
 const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
 
-const { LSP_FIXTURES, runFixtureSetup } = await imp("scripts/smoke-tools.mjs");
+const { realServerFixtures, runFixtureSetup } = await imp(
+	"scripts/smoke-tools.mjs",
+);
 const { getLSPService, resetLSPService } = await imp(
 	"dist/clients/lsp/index.js",
 );
@@ -278,9 +280,10 @@ function probeServerId(fx, servers) {
 }
 
 fs.mkdirSync(outDir, { recursive: true });
-const fixtures = langs.length
-	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
-	: [...LSP_FIXTURES];
+const selected = langs.length
+	? realServerFixtures().filter((f) => langs.includes(f.lang))
+	: [...realServerFixtures()];
+const fixtures = selected;
 const servers = {};
 
 /**

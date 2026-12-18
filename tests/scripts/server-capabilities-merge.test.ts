@@ -13,7 +13,14 @@
  *     server spawn needed to test it).
  */
 
+import * as fs from "node:fs";
+import * as path from "node:path";
 import { describe, expect, it } from "vitest";
+import {
+	LSP_FIXTURES,
+	realServerFixtures,
+} from "../../scripts/smoke-tools.mjs";
+import { stripSource } from "../support/sweep-kit.js";
 import {
 	compareGeneratedDocs,
 	mergeBulletSection,
@@ -582,5 +589,32 @@ describe("textDocumentSync.save column (#3407)", () => {
 		const fresh = render([{ serverId: "expert", textDocumentSave: "save" }]);
 		const { text } = mergeServerCapabilitiesDoc(prior, fresh);
 		expect(saveCells(text)).toEqual({ expert: "save", jdtls: "?" });
+	});
+});
+
+describe("server-capabilities reads the shared real-server selector (#6247 F6)", () => {
+	const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+
+	it("keeps the fake LSP test double out of the capability inventory population", () => {
+		const source = stripSource(
+			fs.readFileSync(
+				path.join(repoRoot, "scripts", "server-capabilities.mjs"),
+				"utf8",
+			),
+		);
+		expect(source).toMatch(/\brealServerFixtures\(\)/);
+		expect(source).not.toMatch(/\bLSP_FIXTURES\b/);
+		expect(source).not.toMatch(/\bisFakeLspFixture\b/);
+		const full = LSP_FIXTURES as Array<{
+			lang: string;
+			customServer?: { id?: string };
+		}>;
+		expect(
+			full.find((f) => f.lang === "lua-custom-provenance")?.customServer?.id,
+		).toBe("emmylua");
+		const kept = realServerFixtures() as typeof full;
+		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
+		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
+		expect(kept.map((f) => f.lang)).toContain("typescript");
 	});
 });
