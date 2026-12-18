@@ -100,6 +100,19 @@ export const CASCADE_FIXTURES = [
 		expectFindings: "cannot use",
 	},
 	{
+		lang: "python",
+		dir: "tests/fixtures/lsp-cascade/python",
+		file: "lib.py",
+		symbol: "foo",
+		neighbours: ["b.py", "c.py"],
+		edit: { from: "(x: int) -> int", to: "(x: str) -> str" },
+		expectFindings: "reportArgumentType|Argument of type",
+		// Bounded so the lane stays under the tool-smoke step cap with one
+		// extra fixture.
+		warmDeadlineMs: 45_000,
+		conclusiveDeadlineMs: 30_000,
+	},
+	{
 		lang: "java",
 		dir: "tests/fixtures/lsp-cascade/java",
 		file: "src/lib/Lib.java",

@@ -30,7 +30,10 @@ import {
 	noteServerShowMessage,
 	setupIncomingHandlers,
 } from "../../../clients/lsp/client.js";
-import { retainFindingsOnClose } from "../../../clients/lsp/diagnostic-evidence.js";
+import {
+	_evidenceStateForTests,
+	retainFindingsOnClose,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { normalizeMapKey } from "../../../clients/path-utils.js";
 import { evidenceFields } from "../../support/diagnostic-evidence-fields.js";
 import { createMockState } from "./mock-client-state.js";
@@ -147,7 +150,7 @@ function seed(options: { openQ: boolean }): Seeded {
 		string,
 		{ push: LSPDiagnostic[]; pull: LSPDiagnostic[] }
 	>();
-	const evidence = state.evidence;
+	const evidence = _evidenceStateForTests(state);
 	for (const p of [P, Q]) {
 		const push = p === P ? [] : [finding("q push")];
 		const pull = [finding(`${p} pull`)];
@@ -386,3 +389,30 @@ describe("the evidence store's clears drop their named subsets (#6234)", () => {
 		}
 	});
 });
+
+// The public evidence view types diagnostic elements recursively readonly, so
+// an outside write to a stored diagnostic fails tsc (no source census needed).
+function _assertReadonlyDiagnosticElements(state: LSPClientState): void {
+	const pushed = state.evidence.pushDiagnostics.get("x")?.[0];
+	if (pushed) {
+		// @ts-expect-error diagnostic message is readonly on the public view
+		pushed.message = "changed";
+		// @ts-expect-error diagnostic range is readonly on the public view
+		pushed.range.start.line = 1;
+	}
+	const pulled = state.evidence.documentPullDiagnostics.get("x")?.[0];
+	if (pulled) {
+		// @ts-expect-error diagnostic message is readonly on the public view
+		pulled.message = "changed";
+	}
+	const related = pushed?.relatedInformation?.[0];
+	if (related) {
+		// @ts-expect-error relatedInformation is a readonly array on the public view
+		pushed.relatedInformation.splice(0, 1);
+		// @ts-expect-error related-information message is readonly on the public view
+		related.message = "changed";
+		// @ts-expect-error related-information range is readonly on the public view
+		related.location.range.start.line = 1;
+	}
+}
+void _assertReadonlyDiagnosticElements;

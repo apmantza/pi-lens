@@ -29,6 +29,11 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { normalizeMapKey } from "../../clients/path-utils.js";
 import { hashDiagnosticContent } from "../../clients/lsp/diagnostic-binding.js";
 import { diagnosticsPublishedAtForPath } from "../../clients/lsp/client.js";
+import {
+	_evidenceStateForTests,
+	createDiagnosticEvidence,
+} from "../../clients/lsp/diagnostic-evidence.js";
+import { createMockState } from "./lsp/mock-client-state.js";
 import type { ReviewGraph } from "../../clients/review-graph/types.js";
 import { setupTestEnvironment } from "./test-utils.js";
 import { installLspService } from "../support/lsp-service-seam.js";
@@ -59,6 +64,22 @@ vi.mock("../../clients/review-graph/service.js", () => ({
 
 vi.mock("../../clients/cascade-logger.js", () => ({
 	logCascade: mocks.logCascade,
+	logCascadeDelivery: (
+		run: { filePath: string; deliveryLatch?: { recorded: boolean } },
+		reason: string,
+		outcome: "delivered" | "dropped",
+		metadata: Record<string, unknown> = {},
+	) => {
+		const latch = (run.deliveryLatch ??= { recorded: false });
+		if (latch.recorded) return;
+		latch.recorded = true;
+		mocks.logCascade({
+			phase: "cascade_delivery",
+			filePath: run.filePath,
+			reason,
+			metadata: { ...metadata, outcome },
+		});
+	},
 	flushCascadeLog: vi.fn().mockResolvedValue(undefined),
 	getCascadeLogPath: vi.fn().mockReturnValue("/tmp/cascade.log"),
 }));
@@ -346,19 +367,16 @@ describe("the per-file publish stamp (#5040)", () => {
 		push?: number;
 		pull?: number;
 	}): number | undefined {
-		return diagnosticsPublishedAtForPath(
-			{
-				evidence: {
-					pushDiagnosticTimestamps: new Map(
-						state.push === undefined ? [] : [["repo/a.py", state.push]],
-					),
-					documentPullDiagnosticTimestamps: new Map(
-						state.pull === undefined ? [] : [["repo/a.py", state.pull]],
-					),
-				},
-			} as unknown as Parameters<typeof diagnosticsPublishedAtForPath>[0],
-			"repo/a.py",
-		);
+		const evidence = createDiagnosticEvidence();
+		const mockState = createMockState({ evidence });
+		const seeded = _evidenceStateForTests(mockState);
+		if (state.push !== undefined) {
+			seeded.pushDiagnosticTimestamps.set("repo/a.py", state.push);
+		}
+		if (state.pull !== undefined) {
+			seeded.documentPullDiagnosticTimestamps.set("repo/a.py", state.pull);
+		}
+		return diagnosticsPublishedAtForPath(mockState, "repo/a.py");
 	}
 
 	it("answers the newer of the push and pull stamps", () => {

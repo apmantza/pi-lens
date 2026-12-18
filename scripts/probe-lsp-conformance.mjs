@@ -7,7 +7,7 @@
  * The question is what the SERVER does, not how pi-lens reacts, so the
  * client's document logic stays out of the path. The server is spawned
  * exactly as pi-lens spawns it (the real service, launch, trust adoption and
- * root, on the tool-smoke fixtures `LSP_FIXTURES`), and then this script
+ * root, on the real-server tool-smoke fixtures), and then this script
  * drives the document sequence over the client's own connection with raw
  * notifications, never `touchFile`:
  *
@@ -86,11 +86,13 @@ import {
 	probePosition,
 	probeRequestWindowMs,
 	probeSequence,
+	resultShapeProbePlan,
 	renderSummary,
 	runGracefulShutdown,
 	saveKind,
 	sendPlan,
 	serverFlags,
+	setConformanceIdleEvictEnv,
 	serverRuleRows,
 	settleWithin,
 	splitRules,
@@ -149,6 +151,10 @@ const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
 // #6279 slice 2: the sequence is eight waits and the drain (56 s on 6 s
 // windows), plus the spawn and the edit command's 14 s, so 60 s cut it.
 const perServerMs = Number(flagValue("--per-server-seconds", "90")) * 1000;
+// The fixture workspace sits under TMPDIR, which the client registry treats as
+// an ephemeral checkout with a 60 s idle eviction window; one server's probe
+// sequence runs past that, so keep the window past the per-server bound.
+setConformanceIdleEvictEnv(perServerMs);
 const CLIENT_WAIT_MS = 30000;
 // #6247 slice 3: the edit command's bound, and the settle on each side of
 // it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
@@ -206,7 +212,9 @@ const previous = readPrevious(flagValue("--previous", undefined));
 withScratchHome();
 const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
 
-const { LSP_FIXTURES, runFixtureSetup } = await imp("scripts/smoke-tools.mjs");
+const { realServerFixtures, runFixtureSetup } = await imp(
+	"scripts/smoke-tools.mjs",
+);
 const { getLSPService, resetLSPService } = await imp(
 	"dist/clients/lsp/index.js",
 );
@@ -274,9 +282,10 @@ function probeServerId(fx, servers) {
 }
 
 fs.mkdirSync(outDir, { recursive: true });
-const fixtures = langs.length
-	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
-	: [...LSP_FIXTURES];
+const selected = langs.length
+	? realServerFixtures().filter((f) => langs.includes(f.lang))
+	: [...realServerFixtures()];
+const fixtures = selected;
 const servers = {};
 
 /**
@@ -384,6 +393,7 @@ async function visit(fx) {
 			(!interrupted && entry.rows) ||
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
+				exitedAt: entry.exitedAt,
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
@@ -455,6 +465,7 @@ async function probeFixture(fx, entry, bound) {
 		tmpPrefix: "lsp-conformance-",
 	});
 	let client;
+	let lastDriverSend = "initialize";
 	try {
 		bound.checkpoint();
 		const candidates = getServersForFileWithConfig(absFile);
@@ -502,6 +513,21 @@ async function probeFixture(fx, entry, bound) {
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
+		const rawNotify = connection.sendNotification.bind(connection);
+		const rawRequest = connection.sendRequest.bind(connection);
+		const trackSend = (method, run) => {
+			lastDriverSend = method;
+			try {
+				return run();
+			} catch (e) {
+				entry.exitedAt ??= method;
+				throw e;
+			}
+		};
+		connection.sendNotification = (method, params) =>
+			trackSend(method, () => rawNotify(method, params));
+		connection.sendRequest = (method, params, token) =>
+			trackSend(method, () => rawRequest(method, params, token));
 		const pause = { wait: waitMs, drain: drainMs };
 		// #6279 slice 2: what the server declared decides the save's text, the
 		// ranged step and the symbols request. zizmor registers its didSave
@@ -657,6 +683,26 @@ async function probeFixture(fx, entry, bound) {
 				),
 			);
 		const pos = probePosition(lastSentText(plan, incremental));
+		const shapePlan = resultShapeProbePlan({
+			capabilities: cap,
+			uri,
+			position: pos,
+			workspaceSymbolQuery: path.basename(absFile, path.extname(absFile)),
+			windowMs: probeWindowMs,
+		});
+		// #6247 slice S8: where the server supports prepareRename, ask whether
+		// the position is renameable. A null result means no rename is sent;
+		// a non-null result names the position to rename.
+		let prepared;
+		if (shapePlan.prepare) {
+			const prep = connection
+				.sendRequest(shapePlan.prepare.method, shapePlan.prepare.params)
+				.then((result) => {
+					prepared = result;
+				})
+				.catch(() => {});
+			await settleWithin(prep, probeWindowMs);
+		}
 		const req = (method, params) => {
 			const p = connection.sendRequest(method, params).catch(() => {});
 			settle(p);
@@ -685,16 +731,18 @@ async function probeFixture(fx, entry, bound) {
 			});
 		if (provider(cap.documentSymbolProvider))
 			req("textDocument/documentSymbol", { textDocument: { uri } });
-		if (provider(cap.workspaceSymbolProvider))
-			req("workspace/symbol", {
-				query: path.basename(absFile, path.extname(absFile)),
-			});
-		if (provider(cap.renameProvider))
-			req("textDocument/rename", {
-				textDocument: { uri },
-				position: pos,
-				newName: "conformanceProbeRename",
-			});
+		if (shapePlan.workspaceSymbol)
+			settle(
+				connection
+					.sendRequest(
+						shapePlan.workspaceSymbol.method,
+						shapePlan.workspaceSymbol.params,
+					)
+					.catch(() => {}),
+				shapePlan.workspaceSymbol.waitMs,
+			);
+		const renameSend = shapePlan.rename(prepared);
+		if (renameSend) req(renameSend.method, renameSend.params);
 		if (provider(cap.codeActionProvider))
 			settle(client.codeAction(absFile, 0, 0, 0, 1).catch(() => undefined));
 		if (provider(cap.callHierarchyProvider)) {
@@ -954,6 +1002,40 @@ async function probeFixture(fx, entry, bound) {
 			`${kept.rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
 		);
 		entry.status = "measured";
+	} catch (e) {
+		if (client && entry.exitedAt === undefined) entry.exitedAt = lastDriverSend;
+		const own = tapped.filter(
+			({ client: c }) =>
+				c.serverId === entry.serverId && c.root === client?.root,
+		);
+		if (!bound.aborted && own.length > 0 && entry.serverId) {
+			const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
+			const t0 = own[0]?.record?.timestamp ?? 0;
+			const rows = own.map(({ record }) =>
+				wireRow(record, { t0, workspaceUri }),
+			);
+			const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
+			const base = path.basename(absFile);
+			const openedUri = (name) =>
+				rows.find(
+					(r) =>
+						r.method === "textDocument/didOpen" &&
+						r.uri?.endsWith(`/${encodeURIComponent(name)}`),
+				)?.uri;
+			entry.wireCounts = wireSummaryFor(client.connection).methods;
+			entry.wire = `${entry.serverId}.jsonl`;
+			const kept = artifactRows(rows, relUri, [
+				openedUri(`watched-probe-${base}`),
+				openedUri(`watched-control-${base}`),
+				openedUri(`client-probe-${base}`),
+			]);
+			if (kept.omitted > 0) entry.wireOmitted = kept.omitted;
+			fs.writeFileSync(
+				path.join(outDir, entry.wire),
+				`${kept.rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
+			);
+		}
+		throw e;
 	} finally {
 		if (!bound.aborted && !entry.shutDown) {
 			try {

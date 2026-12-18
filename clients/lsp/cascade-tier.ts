@@ -65,6 +65,10 @@ import {
 	writeCascadeCell,
 } from "../runtime-coordinator.js";
 import type { LSPClientInfo, LSPDiagnostic } from "./client.js";
+import {
+	createDiskBindingCache,
+	type StoredDiagnosticBinding,
+} from "./diagnostic-binding.js";
 import type { LSPService } from "./index.js";
 import { isTsgoLaunchVariant } from "./server-traits.js";
 import { TSSERVER_REQUEST_COMMAND } from "./tsserver-sync.js";
@@ -221,6 +225,19 @@ const _outstandingTouches = new BoundedFifoMap<string, OutstandingTouch>(
 	MAX_OUTSTANDING_TOUCHES,
 );
 
+/** #1095: one disk-binding verifier for the touch reads, bounded and memoized
+ * per (file, mtime, size) in `createDiskBindingCache`. */
+const diskBindingCache = createDiskBindingCache();
+
+function entryBoundToCurrentDisk(
+	filePath: string,
+	entry: { binding?: StoredDiagnosticBinding },
+): boolean {
+	return (
+		diskBindingCache.boundToCurrentDisk(filePath, entry.binding ?? {}) !== false
+	);
+}
+
 /** Entries dropped by the age bound since the last sweep reported. */
 let _expiredSinceLastSweep = 0;
 /** Entries dropped by the size cap since the last sweep reported. */
@@ -310,6 +327,9 @@ function readTouchedClient(
 	}
 	const entry = all.get(normalizeMapKey(touch.filePath));
 	if (!entry || entry.ts <= touch.touchedAt) return undefined;
+	// #1095/#6162: a publish bound to bytes the file no longer holds is not an
+	// observation of current disk; leave the touch unanswered.
+	if (!entryBoundToCurrentDisk(touch.filePath, entry)) return undefined;
 	const found = entry.diags.length > 0;
 	return {
 		filePath: touch.filePath,
@@ -538,6 +558,8 @@ export type UnresolvedReason =
 	| "no-publish"
 	/** An entry exists, but its publish predates the touch — nothing new landed. */
 	| "no-publish-since-touch"
+	/** The entry's content binding no longer matches current disk (#1095/#6162). */
+	| "binding-rejected"
 	/** The client lookup threw. */
 	| "error";
 
@@ -638,6 +660,18 @@ export async function reconcileOutstandingCascadeTouches(
 					serverId: touch.serverId,
 					outcome: "unresolved",
 					unresolvedReason: entry ? "no-publish-since-touch" : "no-publish",
+					ageMs,
+					...(touch.owner ? { owner: touch.owner } : {}),
+					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),
+				});
+				continue;
+			}
+			if (!entryBoundToCurrentDisk(touch.filePath, entry)) {
+				outcomes.push({
+					filePath: touch.filePath,
+					serverId: touch.serverId,
+					outcome: "unresolved",
+					unresolvedReason: "binding-rejected",
 					ageMs,
 					...(touch.owner ? { owner: touch.owner } : {}),
 					...(touch.ownerCell ? { ownerCell: touch.ownerCell } : {}),

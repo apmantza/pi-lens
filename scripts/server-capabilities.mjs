@@ -45,7 +45,7 @@ const langs = argv.filter((a) => !a.startsWith("--"));
 withScratchHome();
 
 const imp = (rel) => import(pathToFileURL(path.join(repoRoot, rel)).href);
-const { LSP_FIXTURES } = await imp("scripts/smoke-tools.mjs");
+const { realServerFixtures } = await imp("scripts/smoke-tools.mjs");
 const { getLSPService, resetLSPService } = await imp(
 	"dist/clients/lsp/index.js",
 );
@@ -60,8 +60,8 @@ if (install) {
 }
 
 const fixtures = langs.length
-	? LSP_FIXTURES.filter((f) => langs.includes(f.lang))
-	: LSP_FIXTURES;
+	? realServerFixtures().filter((f) => langs.includes(f.lang))
+	: realServerFixtures();
 const lsp = getLSPService();
 
 // serverId -> capability snapshot (merged across fixtures; first spawn wins).

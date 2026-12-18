@@ -17,6 +17,10 @@
  * `clientWaitForDiagnostics`) over `createMockState`; the JSON-RPC connection is
  * the only double, and its sends are held with gates.
  */
+import {
+	_evidenceStateForTests,
+	type ReadonlyDiagnostic,
+} from "../../../clients/lsp/diagnostic-evidence.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { logLatency } = vi.hoisted(() => ({ logLatency: vi.fn() }));
@@ -143,7 +147,10 @@ async function primed(h: Harness, versioned: boolean): Promise<void> {
 async function replay(
 	h: Harness,
 	options: { versionedStale: boolean; baseline: boolean },
-): Promise<{ waitedMs: number; result: LSPDiagnostic[] | undefined }> {
+): Promise<{
+	waitedMs: number;
+	result: readonly ReadonlyDiagnostic[] | undefined;
+}> {
 	const baseline = diagnosticsVersionForPath(h.state, KEY);
 	const touch = handleNotifyOpen(h.state, FILE, "content 1", "typescript");
 	await vi.advanceTimersByTimeAsync(0);
@@ -479,11 +486,12 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 			const touch = handleNotifyOpen(h.state, FILE, "content 1", "php");
 			await vi.advanceTimersByTimeAsync(0);
 			expect(h.state.diagnosticFences.size).toBe(1);
-			if (cached) h.state.evidence.pushDiagnostics.set(KEY, [STALE]);
+			if (cached)
+				_evidenceStateForTests(h.state).pushDiagnostics.set(KEY, [STALE]);
 			// A stand-in handle: only the map entry's presence is read here.
 			const timer = {} as ReturnType<typeof setTimeout>;
 			if (pending)
-				h.state.evidence.pendingDiagnostics.set(KEY, {
+				_evidenceStateForTests(h.state).pendingDiagnostics.set(KEY, {
 					timer,
 					hasEligibleFinding: () => false,
 				});
@@ -504,7 +512,7 @@ describe("#3484 — diagnostics fence for version-less servers", () => {
 						]
 					: [],
 			);
-			h.state.evidence.pendingDiagnostics.delete(KEY);
+			_evidenceStateForTests(h.state).pendingDiagnostics.delete(KEY);
 			h.change.resolve();
 			await touch;
 		},

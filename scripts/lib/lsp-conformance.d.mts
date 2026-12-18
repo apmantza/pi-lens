@@ -10,6 +10,11 @@ export type Cell =
 
 export const CELLS: Cell[];
 export const MATRIX_SCHEMA: number;
+export function conformanceIdleEvictMs(perServerMs: number): number;
+export function setConformanceIdleEvictEnv(
+	perServerMs: number,
+	env?: Record<string, string | undefined>,
+): void;
 export function probeSequence(texts: {
 	seed: string;
 	clean?: string;
@@ -389,6 +394,32 @@ export function probePosition(text: string): {
 	line: number;
 	character: number;
 };
+export function renameProbePosition(
+	prepareResult: unknown,
+	fallback: { line: number; character: number },
+): { line: number; character: number };
+export interface ResultShapeProbePlan {
+	prepare: {
+		method: "textDocument/prepareRename";
+		params: Record<string, unknown>;
+	} | null;
+	rename: (prepareResult: unknown) => {
+		method: "textDocument/rename";
+		params: Record<string, unknown>;
+	} | null;
+	workspaceSymbol: {
+		method: "workspace/symbol";
+		params: Record<string, unknown>;
+		waitMs: number;
+	} | null;
+}
+export function resultShapeProbePlan(input: {
+	capabilities: Record<string, unknown> | undefined;
+	uri: string;
+	position: { line: number; character: number };
+	workspaceSymbolQuery: string;
+	windowMs: number;
+}): ResultShapeProbePlan;
 
 export type Agreement =
 	| "conforms"
@@ -570,6 +601,7 @@ export function serverRuleRows(
 		burst?: { older: number; newer: number };
 		saveOrderVersion?: number;
 		interrupted?: "timeout" | "crash";
+		exitedAt?: string;
 		editProbe?: EditProbeOutcome | undefined;
 		watchedUri?: string;
 		watchedControlUri?: string;

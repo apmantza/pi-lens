@@ -117,6 +117,7 @@ import {
 	classifyRepublishOnChange,
 	classifySaveAfterChangeOrder,
 	probePosition,
+	resultShapeProbePlan,
 	classifyResendIdentical,
 	classifyResourceOperationOrder,
 	classifyServerStatusReady,
@@ -131,6 +132,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceIdleEvictMs,
 	createPullProbe,
 	DECLARED,
 	evaluation,
@@ -145,6 +147,7 @@ import {
 	probeSequence,
 	renderSummary,
 	runGracefulShutdown,
+	setConformanceIdleEvictEnv,
 	sendPlan,
 	serverFlags,
 	serverRuleRows,
@@ -154,9 +157,16 @@ import {
 	type WireRow,
 	wireRow,
 } from "../../scripts/lib/lsp-conformance.mjs";
+import { getLspIdleEvictMsForRoot } from "../../clients/lsp/client-registry.js";
 import { commentFor } from "../../scripts/lib/probe-fixture.mjs";
+import {
+	isFakeLspFixture,
+	LSP_FIXTURES,
+	realServerFixtures,
+} from "../../scripts/smoke-tools.mjs";
+import { setupTestEnvironment } from "../clients/test-utils.js";
 import { readNdjsonRows } from "../support/ndjson-rows.js";
-import { assertNonEmptyScan } from "../support/sweep-kit.js";
+import { assertNonEmptyScan, stripSource } from "../support/sweep-kit.js";
 
 function wire(name: string): WireRow[] {
 	const { rows, skipped } = readNdjsonRows<WireRow & Record<string, unknown>>(
@@ -1110,6 +1120,55 @@ describe("the artifact's wire log (#6247)", () => {
 	});
 });
 
+describe("the conformance fixture set excludes the fake LSP test double (#6247 S2)", () => {
+	it("drops lua-custom-provenance so no matrix row names emmylua for the fake", () => {
+		const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+		const source = stripSource(
+			fs.readFileSync(
+				path.join(repoRoot, "scripts", "probe-lsp-conformance.mjs"),
+				"utf8",
+			),
+		);
+		expect(source).toMatch(/\brealServerFixtures\(\)/);
+		expect(source).not.toMatch(/\bLSP_FIXTURES\b/);
+		expect(source).not.toMatch(/\bisFakeLspFixture\b/);
+		const full = LSP_FIXTURES as Array<{
+			lang: string;
+			customServer?: { id?: string; args?: unknown[] };
+		}>;
+		expect(
+			full.find((f) => f.lang === "lua-custom-provenance")?.customServer?.id,
+		).toBe("emmylua");
+		const kept = realServerFixtures();
+		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
+		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
+		expect(kept.map((f) => f.lang)).toContain("typescript");
+		expect(kept.map((f) => f.lang)).toContain("fallow");
+	});
+
+	it("matches the fake server by relative or absolute path spelling only", () => {
+		expect(
+			isFakeLspFixture({
+				customServer: { args: ["tests/fixtures/fake-lsp-server.mjs"] },
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["/repo/tests/fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(true);
+		expect(
+			isFakeLspFixture({
+				customServer: {
+					args: ["tests/./fixtures/fake-lsp-server.mjs"],
+				},
+			}),
+		).toBe(false);
+	});
+});
+
 describe("the matrix row covers the rule list (#6247)", () => {
 	it("gives a measured server one cell per rule, pending where no probe exists", () => {
 		const row = cells(wire("rust-analyzer-1.100.0"));
@@ -1125,12 +1184,108 @@ describe("the matrix row covers the rule list (#6247)", () => {
 		// Recurrence: a typescript server SIGKILLed 9 s into a real probe
 		// read `unavailable` (the driver's "error: Connection is disposed."),
 		// the cell for a server that never started (#6255 r3 state table).
+		const partial = wire("typescript-language-server-5.3.0-clean-to-clean");
 		for (const interrupted of ["timeout", "crash"] as const) {
-			const row = serverRuleRows(rules, { interrupted });
-			for (const rule of SPEC_RULES)
+			const row = serverRuleRows(rules, { rows: partial, interrupted });
+			for (const rule of SPEC_RULES) {
 				expect(row[rule.id].cell, `${interrupted} ${rule.id}`).toBe(
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
 				);
+				if ((rule.probe as string) !== "pending" && interrupted === "crash")
+					expect(row[rule.id].raw?.reason).toBe(
+						"the probe failed after the server started",
+					);
+			}
+		}
+	});
+
+	it("reads a crashed server's cells as inconclusive and names the request it died at", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		for (const rule of SPEC_RULES) {
+			const probed = (rule.probe as string) !== "pending";
+			expect(row[rule.id].cell, rule.id).toBe(
+				probed ? "inconclusive" : "pending",
+			);
+			if (probed)
+				expect(row[rule.id].raw?.reason, rule.id).toBe(
+					"server exited at textDocument/didClose",
+				);
+		}
+	});
+
+	it("keeps a timeout identical to master: every probed cell inconclusive with the bound reason", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean");
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "timeout",
+			exitedAt: "textDocument/didClose",
+		});
+		for (const rule of SPEC_RULES) {
+			const probed = (rule.probe as string) !== "pending";
+			expect(row[rule.id].cell, rule.id).toBe(
+				probed ? "inconclusive" : "pending",
+			);
+			if (probed)
+				expect(row[rule.id].raw?.reason, rule.id).toBe("per-server timeout");
+		}
+	});
+
+	it("serialises the idle window in the registry's accepted integer grammar", () => {
+		expect(conformanceIdleEvictMs(90_000)).toBe(150_000);
+		const fractional = conformanceIdleEvictMs(90_000.1);
+		expect(Number.isInteger(fractional)).toBe(true);
+		expect(fractional).toBeGreaterThan(90_000.1);
+		expect(String(fractional)).toMatch(/^\d+$/);
+		expect(conformanceIdleEvictMs(Number.MAX_SAFE_INTEGER)).toBe(2_147_483_647);
+	});
+
+	it("sets the idle window env the probe applies before its dist imports", () => {
+		const key = "PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS";
+		const previous = process.env[key];
+		try {
+			process.env[key] = "90000.5";
+			setConformanceIdleEvictEnv(90_000);
+			expect(process.env[key]).toBe("150000");
+			process.env[key] = "1e9";
+			setConformanceIdleEvictEnv(90_000.1);
+			expect(process.env[key]).toBe("150001");
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+		}
+	});
+
+	it("the registry reads the serialised idle window", () => {
+		const { tmpDir, cleanup } = setupTestEnvironment(
+			"pi-lens-conformance-idle-",
+			{ rootMarker: false },
+		);
+		const key = "PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS";
+		const previous = process.env[key];
+		try {
+			fs.mkdirSync(path.join(tmpDir, ".git", "objects"), { recursive: true });
+			fs.writeFileSync(
+				path.join(tmpDir, ".git", "HEAD"),
+				"ref: refs/heads/main\n",
+			);
+			for (const perServerMs of [90_000.1, 90_000] as const) {
+				const expected = conformanceIdleEvictMs(perServerMs);
+				process.env[key] = String(expected);
+				expect(getLspIdleEvictMsForRoot(tmpDir), `${perServerMs}`).toBe(
+					expected,
+				);
+			}
+		} finally {
+			if (previous === undefined) delete process.env[key];
+			else process.env[key] = previous;
+			cleanup();
 		}
 	});
 
@@ -1258,10 +1413,10 @@ describe("the two-night count (#6247)", () => {
 		expect(carryNights(night("yes"), undefined)).toBe("absent");
 	});
 
-	it("bumps the schema to 13 so S3's pull sequence and raw fields are never carried forward", () => {
-		expect(MATRIX_SCHEMA).toBe(13);
+	it("bumps the schema to 14 so S8's classifier and S3's pull sequence are never carried forward", () => {
+		expect(MATRIX_SCHEMA).toBe(14);
 		const today = night("yes");
-		for (const schema of [9, 10, 11, 12])
+		for (const schema of [10, 11, 12, 13])
 			expect(carryNights(today, { schema, servers: night("yes", 3) })).toBe(
 				"schema-mismatch",
 			);
@@ -1269,6 +1424,20 @@ describe("the two-night count (#6247)", () => {
 			reproduced: null,
 			nights: 1,
 		});
+	});
+
+	it("still parses a legacy schema-12 matrix fixture", () => {
+		const legacy = JSON.parse(
+			fs.readFileSync(
+				path.join(
+					__dirname,
+					"../fixtures/lsp-conformance/legacy-schema-12-matrix.json",
+				),
+				"utf8",
+			),
+		);
+		expect(legacy.schema).toBe(12);
+		expect(carryNights(night("yes"), legacy)).toBe("schema-mismatch");
 	});
 });
 
@@ -5944,10 +6113,15 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 	});
 	const response = (t: number, id: number, result: unknown): WireRow =>
 		rowAt(t, "receive-response", { id, result });
-	const error = (t: number, id: number, errorCode: number): WireRow =>
+	const error = (
+		t: number,
+		id: number,
+		errorCode: number,
+		message = "x",
+	): WireRow =>
 		rowAt(t, "receive-response", {
 			id,
-			error: { code: errorCode, message: "x" },
+			error: { code: errorCode, message },
 		});
 	const range = {
 		start: { line: 0, character: 0 },
@@ -6119,40 +6293,166 @@ describe("#6247 night-2 judging fixes: cancelled probes, allowed errors, save=no
 		).toMatchObject({ cell: "inconclusive", raw: { callErrored: 1 } });
 	});
 
-	it("accepts only the LSP 3.18 rename refusal RequestFailed (-32803), never as a shape answer", () => {
+	it("keeps every rename error inconclusive, whatever its code or message", () => {
 		const caps = { renameProvider: true };
-		expect(
-			classifyRenameResult(
+		const rows = (errorCode: number, message: string) => [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			error(3, 1, errorCode, message),
+		];
+		const cases: Array<[number, string]> = [
+			[-32603, "internal parser crashed: ambiguous AST node"],
+			[-32603, "Cannot rename: internal server error"],
+			[-32803, "internal parser crashed"],
+			[-32600, "invalid request: ambiguous parameters"],
+			[-32603, "internal parser crashed"],
+			[-32602, "conformanceProbeRename is not a valid name"],
+			[-32601, "method not found"],
+			[-32098, "no reference origin found"],
+		];
+		for (const [code, message] of cases)
+			expect(
+				classifyRenameResult(rows(code, message), { capabilities: caps }),
+				`${code} ${message}`,
+			).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+		const mixed = [
+			...initRows(caps),
+			request(2, 1, "textDocument/rename"),
+			response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+			request(4, 2, "textDocument/rename"),
+			error(5, 2, -32803),
+		];
+		expect(classifyRenameResult(mixed, { capabilities: caps })).toMatchObject({
+			cell: "inconclusive",
+			raw: { errored: 1, checked: 1 },
+		});
+	});
+
+	it("keeps prepareRename null or error paired with a rename error inconclusive", () => {
+		const caps = { renameProvider: true };
+		const cases: Array<[string, WireRow[]]> = [
+			[
+				"prepare null then -32603",
 				[
 					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32803),
-				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "n/a", raw: { refused: 1, checked: 0 } });
-		expect(
-			classifyRenameResult(
-				[
-					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					response(3, 1, { changes: { "file:///workspace/a.ts": [] } }),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
 					request(4, 2, "textDocument/rename"),
-					error(5, 2, -32803),
+					error(5, 2, -32603, "internal parser crashed"),
 				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "yes", raw: { refused: 1, checked: 1 } });
-		expect(
-			classifyRenameResult(
+			],
+			[
+				"prepare error then -32603",
 				[
 					...initRows(caps),
-					request(2, 1, "textDocument/rename"),
-					error(3, 1, -32602),
+					request(2, 1, "textDocument/prepareRename"),
+					error(3, 1, -32803, "cannot rename"),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32603, "internal parser crashed"),
 				],
-				{ capabilities: caps },
-			),
-		).toMatchObject({ cell: "inconclusive", raw: { errored: 1 } });
+			],
+			[
+				"prepare null then -32601",
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+					request(4, 2, "textDocument/rename"),
+					error(5, 2, -32601, "method not found"),
+				],
+			],
+			[
+				"prepare null then no rename sent",
+				[
+					...initRows(caps),
+					request(2, 1, "textDocument/prepareRename"),
+					response(3, 1, null),
+				],
+			],
+		];
+		for (const [name, rows] of cases)
+			expect(
+				classifyRenameResult(rows, { capabilities: caps }),
+				name,
+			).toMatchObject({ cell: "inconclusive" });
+	});
+
+	it("plans prepareRename gating and range position, a null-result rename skip and snake_case newName", () => {
+		const uri = "file:///workspace/a.ts";
+		const position = { line: 0, character: 2 };
+		const input = (capabilities: Record<string, unknown>, windowMs = 120) =>
+			resultShapeProbePlan({
+				capabilities,
+				uri,
+				position,
+				workspaceSymbolQuery: "a",
+				windowMs,
+			});
+		const withPrepare = input({ renameProvider: { prepareProvider: true } });
+		expect(withPrepare.prepare).toEqual({
+			method: "textDocument/prepareRename",
+			params: { textDocument: { uri }, position },
+		});
+		expect(input({ renameProvider: true }).prepare).toBeNull();
+		expect(
+			input({ renameProvider: { prepareProvider: false } }).prepare,
+		).toBeNull();
+		const range = {
+			start: { line: 2, character: 7 },
+			end: { line: 2, character: 11 },
+		};
+		expect(withPrepare.rename({ range })).toEqual({
+			method: "textDocument/rename",
+			params: {
+				textDocument: { uri },
+				position: { line: 2, character: 7 },
+				newName: "conformance_probe_rename",
+			},
+		});
+		expect(withPrepare.rename(range)).toMatchObject({
+			params: { position: { line: 2, character: 7 } },
+		});
+		expect(withPrepare.rename({ defaultBehavior: true })).toMatchObject({
+			params: { position },
+		});
+		expect(withPrepare.rename(null)).toBeNull();
+		expect(input({ renameProvider: true }).rename(undefined)).toEqual({
+			method: "textDocument/rename",
+			params: {
+				textDocument: { uri },
+				position,
+				newName: "conformance_probe_rename",
+			},
+		});
+		expect(
+			input({ workspaceSymbolProvider: true }, 250).workspaceSymbol,
+		).toEqual({
+			method: "workspace/symbol",
+			params: { query: "a" },
+			waitMs: 500,
+		});
+		expect(input({}).workspaceSymbol).toBeNull();
+	});
+
+	it("wireRow records errorCode and never the server's message text", () => {
+		const opts = { t0: 0, workspaceUri: "file:///tmp/ws" };
+		const row = wireRow(
+			{
+				type: "receive-response",
+				timestamp: 5,
+				message: {
+					id: 1,
+					error: {
+						code: -32098,
+						message: "no feature at /home/runner/secret.tf token=ghp_SECRET123",
+					},
+				},
+			},
+			opts,
+		);
+		expect(row.errorCode).toBe(-32098);
+		expect("errorMessage" in row).toBe(false);
+		expect(JSON.stringify(row)).not.toContain("ghp_SECRET123");
 	});
 
 	it("probePosition uses the text the server holds after skipped incremental steps", () => {

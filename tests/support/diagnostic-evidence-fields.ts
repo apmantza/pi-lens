@@ -1,7 +1,7 @@
 /**
  * #6234: the field list of `DiagnosticEvidence`, read from its declaration in
- * clients/lsp/diagnostic-evidence.ts, so the write census and the clear table
- * cover a new field the day it is declared rather than from a copied list.
+ * clients/lsp/diagnostic-evidence.ts, so the clear table covers a new field the
+ * day it is declared rather than from a copied list.
  */
 import { Lang, parse } from "@ast-grep/napi";
 

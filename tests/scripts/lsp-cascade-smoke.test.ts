@@ -400,6 +400,7 @@ describe("cascade fixtures (#1712)", () => {
 			"typescript7",
 			"rust",
 			"go",
+			"python",
 			"java",
 		]);
 	});
@@ -415,6 +416,11 @@ describe("cascade fixtures (#1712)", () => {
 			expect(primary.split(f.edit.from).length - 1).toBe(1);
 			expect(primary.replace(f.edit.from, f.edit.to)).not.toBe(primary);
 			expect(primary).toContain(f.symbol);
+			// An empty symbol, replacement, or finding regex would still pass the
+			// containment and compile checks above while making the fixture inert.
+			expect(f.symbol.trim()).not.toBe("");
+			expect(f.edit.to.trim()).not.toBe("");
+			expect(f.expectFindings?.trim()).toBeTruthy();
 			// Two importers, each calling the symbol the edit breaks.
 			expect(f.neighbours).toHaveLength(2);
 			for (const rel of f.neighbours)
@@ -435,6 +441,7 @@ describe("cascade fixtures (#1712)", () => {
 			typescript7: "jsts",
 			rust: "rust",
 			go: "go",
+			python: "python",
 			java: "java",
 		};
 		for (const f of CASCADE_FIXTURES) {

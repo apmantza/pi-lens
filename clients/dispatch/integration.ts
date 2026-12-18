@@ -93,7 +93,7 @@ import {
 	resetCascadeUnansweredPrimariesDelivered,
 	splitCascadeUnansweredPrimaries,
 } from "../cascade-format.js";
-import { logCascade } from "../cascade-logger.js";
+import { logCascade, logCascadeDelivery } from "../cascade-logger.js";
 import type {
 	CascadeResult,
 	CascadeRun,
@@ -1330,13 +1330,15 @@ export async function computeCascadeForFile(
 				filePath,
 				reason: "primary_has_blockers",
 			});
-			return {
+			const blockedRun: CascadeRun = {
 				filePath,
 				result: undefined,
 				neighborCount: 0,
 				diagnosticCount: 0,
 				skipReason: "blockers" as CascadeSkipReason,
 			};
+			logCascadeDelivery(blockedRun, "skipped-blocked", "dropped", { turnSeq });
+			return blockedRun;
 		}
 
 		const fileKind = detectFileKind(filePath);
@@ -2056,11 +2058,14 @@ export async function computeCascadeForFile(
 		// #4485: `silentWaitTouches` counts the silent-push touches (answered or
 		// not) and `deferredTouches` the subset left unanswered and recorded
 		// outstanding. `commandPullTouches` is the subset of `coldTouches` sent
-		// to a silent server through the #707 sync confirm.
+		// to a silent server through the #707 sync confirm; `coldLoadingTouches`
+		// is the subset of `coldTouches` whose inconclusive diagnostics wait was
+		// deferred to the quiet-window reconcile for a cold-spawning server.
 		let deferredTouches = 0;
 		let silentWaitTouches = 0;
 		let commandPullTouches = 0;
 		let coldTouches = 0;
+		let coldLoadingTouches = 0;
 		let passiveSnapshotHits = 0;
 		let noLspConfigured = 0;
 		let touchFailures = 0;
@@ -2536,8 +2541,10 @@ export async function computeCascadeForFile(
 					// per `neighborPath` (`getClientForFile` → `getServersForFileWithConfig`),
 					// so a multi-language neighbor still gets its OWN language server,
 					// not the primary edit's.
-					const touchNeighbor = (resendUnchanged: boolean) =>
-						lspService.touchFile(neighborPath, content, {
+					let touchedAt = Date.now();
+					const touchNeighbor = (resendUnchanged: boolean) => {
+						touchedAt = Date.now();
+						return lspService.touchFile(neighborPath, content, {
 							diagnostics: "document",
 							collectDiagnostics: true,
 							maxClientWaitMs: isColdSnapshot ? 1000 : 2000,
@@ -2548,6 +2555,7 @@ export async function computeCascadeForFile(
 							nameUnansweredPrimaries: true,
 							...(resendUnchanged && { resendUnchanged: true }),
 						});
+					};
 					const firstTouch = await touchNeighbor(false);
 					// #5675: the answer this touch reused predates the run, and a
 					// push-only server (jdtls) republishes a dependent when ITS model
@@ -2777,9 +2785,21 @@ export async function computeCascadeForFile(
 						? []
 						: cascadeDisplay(rawDiags.diags, neighborPath, content);
 					const durationMs = Date.now() - neighborStart;
+					const inconclusiveIds = rawDiags.inconclusiveServerIds?.length
+						? rawDiags.inconclusiveServerIds
+						: (rawDiags.coldSpawnServerIds ?? []);
+					const coldLoadingServerIds =
+						isTierAwareCascadeEnabled() &&
+						inconclusive &&
+						(rawDiags.inconclusiveReason ?? "diagnostics-wait") ===
+							"diagnostics-wait"
+							? inconclusiveIds.filter((id) =>
+									(rawDiags.coldSpawnServerIds ?? []).includes(id),
+								)
+							: [];
 
 					// #1899: the A5 same-write cache write stood here.
-					producedLspData = true;
+					if (coldLoadingServerIds.length === 0) producedLspData = true;
 					if (confirmed) observedPaths.push(neighborPath);
 
 					logCascade({
@@ -2830,6 +2850,30 @@ export async function computeCascadeForFile(
 					// diverged disk state), the unanswered silent-push touch and the
 					// rejected-touch fallback are all deliberately NOT reconciled — none
 					// is a confirmed observation.
+					if (coldLoadingServerIds.length > 0) {
+						const serverId = coldLoadingServerIds[0]!;
+						const warm = await lspService.getWarmClientForFile?.(neighborPath);
+						const recordTouch = () =>
+							recordOutstandingCascadeTouch({
+								filePath: neighborPath,
+								serverId,
+								touchedAt,
+								...(warm?.client && { client: new WeakRef(warm.client) }),
+								...(sessionOwner && {
+									owner: sessionOwner.scope,
+									ownerCell: sessionOwner.cell,
+								}),
+							});
+						recordTouch();
+						coldLoadingTouches++;
+						noteUnconfirmed(
+							serverId,
+							"server-loading",
+							isColdSnapshot ? 1000 : 2000,
+							neighborPath,
+						);
+						return undefined;
+					}
 					if (confirmed) {
 						reconcileCascadeNeighborLspErrors(
 							neighborPath,
@@ -2837,6 +2881,29 @@ export async function computeCascadeForFile(
 							widgetOrder,
 							readAtMs,
 						);
+					}
+					if (
+						isTierAwareCascadeEnabled() &&
+						(inconclusive || bindingRejected || unconfirmedServerIds.length > 0)
+					) {
+						const reason = inconclusive
+							? (rawDiags.inconclusiveReason ?? "diagnostics-wait")
+							: bindingRejected
+								? "binding-rejected"
+								: "no-answer";
+						const ids = rawDiags.inconclusiveServerIds?.length
+							? rawDiags.inconclusiveServerIds
+							: !inconclusive && unconfirmedServerIds.length > 0
+								? unconfirmedServerIds
+								: ["lsp"];
+						for (const id of ids) {
+							noteUnconfirmed(
+								id,
+								reason,
+								isColdSnapshot ? 1000 : 2000,
+								neighborPath,
+							);
+						}
 					}
 
 					return {
@@ -3084,11 +3151,14 @@ export async function computeCascadeForFile(
 				// F1: passive snapshots + silentWaitTouches + coldTouches + no-server
 				// selections partition the selected neighbours; touchFailures and
 				// commandPullTouches are subtypes of coldTouches, deferredTouches
-				// (unanswered, recorded outstanding) a subtype of silentWaitTouches.
+				// (unanswered, recorded outstanding) a subtype of silentWaitTouches,
+				// and coldLoadingTouches a subtype of coldTouches (tier-aware path
+				// only, so the kill switch keeps master's metadata verbatim).
 				silentWaitTouches,
 				deferredTouches,
 				coldTouches,
 				commandPullTouches,
+				...(isTierAwareCascadeEnabled() && { coldLoadingTouches }),
 				// #4485: neighbours left unanswered within their bound; >0 means the
 				// run is not a clean verdict for them.
 				unconfirmed: unconfirmedCount,

@@ -718,6 +718,21 @@ const PY_CREATED_MODULE = {
  * test, plus the installer tool id for that server (--install). `lang` is the
  * filter key; `serverHint` is shown in the report.
  */
+/** True when a fixture's custom server runs the fake LSP test double. */
+export function isFakeLspFixture(fx) {
+	const args = Array.isArray(fx?.customServer?.args)
+		? fx.customServer.args
+		: [];
+	return args.some((arg) => {
+		if (typeof arg !== "string") return false;
+		const normalised = arg.replace(/\\/g, "/");
+		return (
+			normalised === "tests/fixtures/fake-lsp-server.mjs" ||
+			normalised.endsWith("/tests/fixtures/fake-lsp-server.mjs")
+		);
+	});
+}
+
 const LSP_FIXTURES = [
 	{
 		lang: "typescript",
@@ -2225,6 +2240,17 @@ const LSP_FIXTURES = [
 		expectSourceMatch: "compile|jedi",
 	},
 ];
+
+/**
+ * The real-server fixture population (#6247 S2): `LSP_FIXTURES` minus the
+ * repository's fake LSP test double (`lua-custom-provenance`). Every consumer
+ * that publishes or judges real-server data reads this selector and nothing
+ * else; the smoke gate and phase grid keep the full list because the fake
+ * custom server is the #2776 provenance regression they drive.
+ */
+export function realServerFixtures() {
+	return LSP_FIXTURES.filter((fx) => !isFakeLspFixture(fx));
+}
 
 /**
  * Formatter fixtures (--format): a deliberately mis-formatted but otherwise

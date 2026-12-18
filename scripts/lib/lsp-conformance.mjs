@@ -50,12 +50,48 @@ export const CELLS = [
  * night is not compared cell by cell with a corrected one. 12 (#6247 remainder)
  * judges unexercised optional diagnostic refresh as n/a only without pull
  * diagnostics, so earlier verdicts are not carried forward as repeated
- * evidence. 13 (#6247 S3) adds the probe's pulls after opens, changes,
- * watched events and refresh requests, the pull reports' classifier branches
- * and raw fields (`pulls`, `pull`), so schema-12 nights are never compared
- * cell by cell with one.
+ * evidence. 13 (#6247 slice S8) removes the message-text rename refusal
+ * classifier and changes the probe sequence (prepareRename gating and
+ * position, snake_case new name, a longer workspace/symbol wait), so earlier
+ * verdicts are not carried forward as repeated evidence. 14 (#6247 S3) adds
+ * the probe's pulls after opens, changes, watched events and refresh
+ * requests, the pull reports' classifier branches and raw fields (`pulls`,
+ * `pull`), so schema-13 nights are never compared cell by cell with one.
  */
-export const MATRIX_SCHEMA = 13;
+export const MATRIX_SCHEMA = 14;
+
+const MAX_CONFORMANCE_IDLE_EVICT_MS = 2_147_483_647;
+
+/**
+ * The idle-eviction window the probe asks the client registry for while it
+ * drives one server. The driver's scratch workspace lives under TMPDIR, which
+ * the registry classifies as an ephemeral checkout (60 s idle eviction), while
+ * one server's measurement can run past 60 s on 6 s windows. Keeping the window
+ * past the per-server bound means the probe's own client is never evicted
+ * mid-measurement and a real server exit still reads as a crash.
+ *
+ * The registry parses PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS with positiveIntEnv
+ * and clamps at Node's largest timer delay, so the computed window is
+ * serialized as an integer capped at that ceiling.
+ */
+export function conformanceIdleEvictMs(perServerMs) {
+	const perServer = Number(perServerMs);
+	return Math.min(
+		MAX_CONFORMANCE_IDLE_EVICT_MS,
+		Math.max(0, Math.ceil(perServer || 0)) + 60_000,
+	);
+}
+
+/**
+ * Set the client registry's idle window for one server's measurement. The probe
+ * calls this before its first dist/ import so the registry reads this window
+ * when it schedules the ephemeral client.
+ */
+export function setConformanceIdleEvictEnv(perServerMs, env = process.env) {
+	env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS = String(
+		conformanceIdleEvictMs(perServerMs),
+	);
+}
 
 /**
  * The document texts the driver sends, in order: the first opens the
@@ -2144,23 +2180,6 @@ function cancelledRequestIds(rows) {
 		)
 			ids.add(r.cancels);
 	return ids;
-}
-
-/**
- * #6247 F1: LSP 3.18 permits an error response only where its response section
- * allows a refusal. `textDocument/rename` says: "error: code and message set in
- * case when rename could not be performed for any reason. Examples include:
- * there is nothing at given `position` to rename (like a space), given symbol
- * does not support renaming by the server or the code is invalid (e.g. does not
- * compile)." RequestFailed (-32803) is the code for "A request failed but it
- * was syntactically correct, e.g the method name was known and the parameters
- * were valid." Protocol faults (-32601, -32602, -32603) are never answers.
- */
-const SPEC_ALLOWED_REFUSALS = new Map([
-	["textDocument/rename", new Set([-32803])],
-]);
-function specAllowedRefusal(method, errorCode) {
-	return SPEC_ALLOWED_REFUSALS.get(method)?.has(errorCode) === true;
 }
 
 /**
@@ -4477,10 +4496,12 @@ export function classifyExecuteCommandEdits(rows, ctx = {}) {
 }
 
 /**
- * RENAME_RESULT (#6279 slice 5): LSP 3.18 #textDocument_rename permits
- * WorkspaceEdit | null, or an error when the element cannot be renamed.
- * An error has no result shape to judge. Unrecognized errors, absent replies,
- * and uncaptured shapes remain inconclusive rather than certifying a result.
+ * RENAME_RESULT (#6279 slice 5, #6247 slice S8): LSP 3.18 #textDocument_rename
+ * permits WorkspaceEdit | null, or an error when the element cannot be
+ * renamed. An error has no result shape to judge, and no refusal code is
+ * spec-named: every error response, absent reply and uncaptured shape stays
+ * inconclusive rather than certifying a result. The probe sends no rename at a
+ * position where prepareRename returned null.
  */
 export function classifyRenameResult(rows, { capabilities } = {}) {
 	const declared = providerDeclared(capabilities, "renameProvider");
@@ -4507,7 +4528,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 	let invalid = 0;
 	let unanswered = 0;
 	let errored = 0;
-	let refused = 0;
 	let unchecked = 0;
 	for (const [i, req] of requests) {
 		const res = responseTo(rows, req.id, i);
@@ -4516,8 +4536,7 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			continue;
 		}
 		if (res.errorCode !== undefined) {
-			if (specAllowedRefusal(req.method, res.errorCode)) refused += 1;
-			else errored += 1;
+			errored += 1;
 			continue;
 		}
 		if (!responseShapeChecked(res)) {
@@ -4542,7 +4561,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 		invalid,
 		unanswered,
 		errored,
-		refused,
 		unchecked,
 	};
 	if (invalid > 0) return { cell: "no", raw };
@@ -4552,14 +4570,6 @@ export function classifyRenameResult(rows, { capabilities } = {}) {
 			raw: {
 				...raw,
 				reason: "a rename request was unanswered, errored or unchecked",
-			},
-		};
-	if (checked === 0 && refused > 0)
-		return {
-			cell: "n/a",
-			raw: {
-				...raw,
-				reason: "rename refused with the spec-allowed RequestFailed (-32803)",
 			},
 		};
 	if (checked === 0)
@@ -4945,6 +4955,70 @@ export function probePosition(text) {
 		}
 	}
 	return { line: 0, character: 0 };
+}
+
+/**
+ * #6247 slice S8: the LSP 3.18 PrepareRenameResult range.start when the server
+ * supports prepareRename and says the position is renameable, else `fallback`.
+ */
+export function renameProbePosition(prepareResult, fallback) {
+	if (!isRecord(prepareResult)) return fallback;
+	const range = isRange(prepareResult) ? prepareResult : prepareResult.range;
+	if (isRange(range)) return range.start;
+	return fallback;
+}
+
+/**
+ * #6247 slice S8: the result-shape probe's prepareRename, rename and
+ * workspace/symbol sends. A server declaring renameProvider.prepareProvider
+ * is asked first at `position`: a null prepareRename result means LSP 3.18
+ * deems a rename invalid there, so no rename is sent, and a non-null result
+ * yields the prepared range start (or the probe position for
+ * defaultBehavior). workspace/symbol gets twice the measured request window.
+ */
+export function resultShapeProbePlan({
+	capabilities,
+	uri,
+	position,
+	workspaceSymbolQuery,
+	windowMs,
+}) {
+	const cap = capabilities ?? {};
+	const provider = (v) => v !== undefined && v !== null && v !== false;
+	const prepare =
+		provider(cap.renameProvider) &&
+		typeof cap.renameProvider === "object" &&
+		cap.renameProvider.prepareProvider === true
+			? {
+					method: "textDocument/prepareRename",
+					params: { textDocument: { uri }, position },
+				}
+			: null;
+	return {
+		prepare,
+		rename: (prepareResult) => {
+			if (!provider(cap.renameProvider)) return null;
+			if (prepare !== null && prepareResult === null) return null;
+			return {
+				method: "textDocument/rename",
+				params: {
+					textDocument: { uri },
+					position:
+						prepare === null
+							? position
+							: renameProbePosition(prepareResult, position),
+					newName: "conformance_probe_rename",
+				},
+			};
+		},
+		workspaceSymbol: provider(cap.workspaceSymbolProvider)
+			? {
+					method: "workspace/symbol",
+					params: { query: workspaceSymbolQuery },
+					waitMs: windowMs * 2,
+				}
+			: null,
+	};
 }
 
 export const PROBES = {
@@ -5849,19 +5923,22 @@ function probeContext(input) {
  * capture proves nothing either way.
  *
  * @param {ReadonlyArray<{ id: string, probe: string, kind?: string }>} rules
+ * A crash's cells carry the request the driver was sending when it died
+ * (`exitedAt`); a timeout keeps the master reason.
+ *
  * @param {{ rows?: object[], uri?: string, cleanVersion?: number,
  *   cleanAgainVersion?: number, interrupted?: "timeout" | "crash",
- *   deviationFor?: (ruleId: string) => unknown }} input
+ *   exitedAt?: string, deviationFor?: (ruleId: string) => unknown }} input
  */
 export function serverRuleRows(rules, input) {
-	const { rows, interrupted, deviationFor } = input;
+	const { rows, interrupted, exitedAt, deviationFor } = input;
 	const ctx = probeContext(input);
 	const out = {};
 	for (const rule of rules) {
 		const declared = deviationFor?.(rule.id);
 		let entry;
 		if (rule.probe === "pending") entry = { probe: "pending", cell: "pending" };
-		else if (interrupted)
+		else if (interrupted) {
 			entry = {
 				probe: rule.probe,
 				cell: "inconclusive",
@@ -5869,10 +5946,12 @@ export function serverRuleRows(rules, input) {
 					reason:
 						interrupted === "timeout"
 							? "per-server timeout"
-							: "the probe failed after the server started",
+							: exitedAt
+								? `server exited at ${exitedAt}`
+								: "the probe failed after the server started",
 				},
 			};
-		else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
+		} else if (!rows) entry = { probe: rule.probe, cell: "unavailable" };
 		else {
 			const probe = PROBES[rule.probe];
 			const { cell, raw } = probe

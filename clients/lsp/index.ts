@@ -189,7 +189,10 @@ import {
 	type LSPCapabilitySnapshot,
 	type SilentServer,
 } from "./wait-policy/index.js";
-import { classifyCascadeWaitTier as classifyCascadeLaneTier } from "./cascade-tier.js";
+import {
+	classifyCascadeWaitTier as classifyCascadeLaneTier,
+	isTierAwareCascadeEnabled,
+} from "./cascade-tier.js";
 export type { LSPCapabilitySnapshot } from "./wait-policy/index.js";
 
 /**
@@ -6626,6 +6629,17 @@ export class LSPService {
 			// collect, `binding` only for a collecting touch — a non-collecting touch
 			// keeps resolving `{ diags: [] }`, no flags.
 			const result: TouchFileResult = { diags: collected ?? [] };
+			// Cold-spawn attribution feeds the tier-aware cascade's collecting touch
+			// only: a non-collecting touch and switch-off keep master's `{ diags: [] }`
+			// shape.
+			if (collected !== undefined && isTierAwareCascadeEnabled()) {
+				const coldSpawnServerIds = [
+					...new Set([...spawnedByThisTouchServerIds, ...joinedSpawnServerIds]),
+				];
+				if (coldSpawnServerIds.length > 0) {
+					result.coldSpawnServerIds = coldSpawnServerIds;
+				}
+			}
 			// #5727: the auxiliaries whose answer is bound to these bytes (the
 			// merge's frozen set). An inconclusive touch names no coverage gap, so
 			// "not named" is no evidence an auxiliary answered; only this list is.

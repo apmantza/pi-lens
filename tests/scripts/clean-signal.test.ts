@@ -43,7 +43,11 @@ import {
 	type ProbeRow,
 } from "../../scripts/lib/probe-fixture.mjs";
 import { makeLspServiceDouble } from "../support/lsp-service-double.js";
-import { LSP_FIXTURES } from "../../scripts/smoke-tools.mjs";
+import {
+	LSP_FIXTURES,
+	realServerFixtures,
+} from "../../scripts/smoke-tools.mjs";
+import { stripSource } from "../support/sweep-kit.js";
 import { RUN } from "../../scripts/lib/lsp-phase-grid.mjs";
 import {
 	mergeRows,
@@ -3362,5 +3366,32 @@ describe("probeWithinDeadline (#5960 r4)", () => {
 			openClean: "unknown",
 			detail: "error: spawn failed",
 		});
+	});
+});
+
+describe("probe-clean-signal reads the shared real-server selector (#6247 F7)", () => {
+	const repoRoot = path.resolve(import.meta.dirname, "..", "..");
+
+	it("keeps the fake LSP test double out of the clean-signal probe population", () => {
+		const source = stripSource(
+			fs.readFileSync(
+				path.join(repoRoot, "scripts", "probe-clean-signal.mjs"),
+				"utf8",
+			),
+		);
+		expect(source).toMatch(/\brealServerFixtures\(\)/);
+		expect(source).not.toMatch(/\bLSP_FIXTURES\b/);
+		expect(source).not.toMatch(/\bisFakeLspFixture\b/);
+		const full = LSP_FIXTURES as Array<{
+			lang: string;
+			customServer?: { id?: string };
+		}>;
+		expect(
+			full.find((f) => f.lang === "lua-custom-provenance")?.customServer?.id,
+		).toBe("emmylua");
+		const kept = realServerFixtures() as typeof full;
+		expect(kept.map((f) => f.lang)).not.toContain("lua-custom-provenance");
+		expect(kept.map((f) => f.customServer?.id)).not.toContain("emmylua");
+		expect(kept.map((f) => f.lang)).toContain("typescript");
 	});
 });
