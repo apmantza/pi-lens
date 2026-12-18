@@ -318,7 +318,7 @@
 			"\"warning\"",
 			"`${withheld.count} python-jedi compile finding${withheld.count === 1 ? \"\" : \"s\"} withheld across ${groups.length} declarations: ${groups.join(\"; \")}`",
 			"\" Showing stale last-known diagnostics below.\"",
-			"`LSP unavailable for ${filePath}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`",
+			"`LSP unavailable for ${toDisplayPath(filePath)}: ${reason}; ready=${health.serverCountReady ?? 0}/${health.serverCountAttempted ?? 0}.${candidates}.${stale}`",
 			"`workspace failed to load${detail ? ` (${detail})` : \"\"}; fix the project manifest`",
 			"`language server answered for this file (${PRIMARY_UNAVAILABLE_CAUSE[cause]}). `",
 			"\"NOT the same as 0 diagnostics; auxiliary scanners do not check the \"",
