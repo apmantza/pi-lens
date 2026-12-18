@@ -97,6 +97,8 @@ export const MAX_PENDING_INBOUND_REQUESTS = 256;
 
 const OVERFLOW_METHOD = "<overflow>";
 const UNKNOWN_METHOD = "<unknown>";
+const MAX_WIRE_METHOD_LENGTH = 256;
+const TRUNCATED_METHOD_MARKER = "<truncated>";
 
 export interface WireObserverOptions {
 	serverId: string;
@@ -120,14 +122,15 @@ interface PendingInboundRequest {
 
 function messageMethod(message: Message): string {
 	const method = (message as { method?: unknown }).method;
-	return typeof method === "string" && method.length > 0
-		? method
-		: UNKNOWN_METHOD;
+	if (typeof method !== "string" || method.length === 0) return UNKNOWN_METHOD;
+	if (method.length <= MAX_WIRE_METHOD_LENGTH) return method;
+	return `${method.slice(0, MAX_WIRE_METHOD_LENGTH - TRUNCATED_METHOD_MARKER.length)}${TRUNCATED_METHOD_MARKER}`;
 }
 
 function messageId(message: Message): string | undefined {
 	const id = (message as { id?: unknown }).id;
-	if (typeof id === "number" || typeof id === "string") return String(id);
+	if (typeof id === "number" || typeof id === "string")
+		return `${typeof id}:${id}`;
 	return undefined;
 }
 
@@ -302,7 +305,17 @@ export class WireObserver {
 			const id = messageId(message);
 			if (id !== undefined) {
 				const evicted = this.inboundRequests.set(id, { method, id });
-				if (evicted.length > 0) this.recordPendingOverflow("inbound");
+				if (evicted.length > 0) {
+					for (const [, request] of evicted) {
+						this.addCount(
+							request.method,
+							"inbound",
+							"request",
+							classifyWireOutcome("inbound", "request", "unknown"),
+						);
+					}
+					this.recordPendingOverflow("inbound");
+				}
 			}
 			return;
 		}
@@ -430,11 +443,12 @@ export class WireObserver {
 	}
 
 	private summaryMethods(): Record<string, Record<string, number>> {
-		const out: Record<string, Record<string, number>> = {};
-		for (const [method, keys] of this.counts) {
-			out[method] = Object.fromEntries(keys);
-		}
-		return out;
+		return Object.fromEntries(
+			Array.from(
+				this.counts,
+				([method, keys]) => [method, Object.fromEntries(keys)] as const,
+			),
+		);
 	}
 
 	private takeUnbound(method: string): PendingOutbound {

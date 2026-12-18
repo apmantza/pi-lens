@@ -302,7 +302,145 @@ describe("LSP wire observer (#6322)", () => {
 		expect(
 			observer.summary().methods["<unknown>"]?.["outbound.response.result"],
 		).toBe(1);
-		expect(observer.summary().methods["test/in"]).toBeUndefined();
+		expect(observer.summary().methods["test/in"]).toEqual({
+			"inbound.request.unknown": 10,
+		});
+	});
+
+	it("counts evicted inbound requests as unknown instead of dropping them", () => {
+		const { observer } = records();
+		for (let i = 0; i < MAX_PENDING_INBOUND_REQUESTS + 1; i++) {
+			observer.observeInbound({
+				jsonrpc: "2.0",
+				id: `pending-${i}`,
+				method: "workspace/applyEdit",
+			} as never);
+		}
+		observer.finish();
+		const summary = observer.summary();
+		expect(summary.total).toBe(MAX_PENDING_INBOUND_REQUESTS + 1);
+		expect(summary.methods["workspace/applyEdit"]).toEqual({
+			"inbound.request.unknown": MAX_PENDING_INBOUND_REQUESTS + 1,
+		});
+	});
+
+	it("keeps a method named __proto__ as an own summary key", () => {
+		const { entries, observer } = records();
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			method: "__proto__",
+		} as never);
+		const methods = observer.summary().methods;
+		expect(Object.getPrototypeOf(methods)).toBe(Object.prototype);
+		expect(Object.hasOwn(methods, "__proto__")).toBe(true);
+		expect(Object.keys(methods)).toEqual(["__proto__"]);
+		expect(methods["__proto__"]).toEqual({
+			"inbound.notification.unknown-method": 1,
+		});
+		expect(JSON.stringify(methods)).toContain('"__proto__"');
+		observer.finish();
+		const summary = entries.find((entry) => entry.phase === "lsp_wire_summary");
+		expect(summary).toBeDefined();
+		if (!summary) throw new Error("missing lsp_wire_summary record");
+		const summaryMethods = (
+			summary.metadata as { methods: Record<string, unknown> }
+		).methods;
+		expect(Object.hasOwn(summaryMethods, "__proto__")).toBe(true);
+	});
+
+	it("keeps numeric and string request ids distinct in both pending maps", () => {
+		const { observer } = records();
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "test/numeric-id",
+		} as never);
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: "1",
+			method: "test/string-id",
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: 1,
+			method: "test/outbound-numeric",
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: "1",
+			method: "test/outbound-string",
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: 1,
+			result: null,
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: "1",
+			result: null,
+		} as never);
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: 1,
+			result: null,
+		} as never);
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: "1",
+			result: null,
+		} as never);
+		const methods = observer.summary().methods;
+		expect(methods["test/numeric-id"]).toEqual({
+			"inbound.request.handled": 1,
+			"outbound.response.result": 1,
+		});
+		expect(methods["test/string-id"]).toEqual({
+			"inbound.request.handled": 1,
+			"outbound.response.result": 1,
+		});
+		expect(methods["test/outbound-numeric"]).toEqual({
+			"inbound.response.result": 1,
+			"outbound.request.answered": 1,
+		});
+		expect(methods["test/outbound-string"]).toEqual({
+			"inbound.response.result": 1,
+			"outbound.request.answered": 1,
+		});
+		expect(methods["<unknown>"]).toBeUndefined();
+	});
+
+	it("bounds oversized method names before storing or logging them", () => {
+		const { entries, observer } = records();
+		const oversized = `m/${"x".repeat(100_000)}`;
+		observer.observeInbound({
+			jsonrpc: "2.0",
+			id: "giant-1",
+			method: oversized,
+		} as never);
+		observer.observeOutbound({
+			jsonrpc: "2.0",
+			id: "giant-1",
+			result: null,
+		} as never);
+		const methods = observer.summary().methods;
+		const keys = Object.keys(methods);
+		expect(keys).toHaveLength(1);
+		const key = keys[0] ?? "";
+		expect(key.length).toBeLessThanOrEqual(256);
+		expect(key.endsWith("<truncated>")).toBe(true);
+		expect(key.startsWith("m/")).toBe(true);
+		expect(methods[key]).toEqual({
+			"inbound.request.handled": 1,
+			"outbound.response.result": 1,
+		});
+		const firstSeen = entries.filter(
+			(entry) => entry.phase === "lsp_wire_method_first_seen",
+		);
+		expect(firstSeen).toHaveLength(1);
+		const firstSeenRecord = firstSeen[0];
+		if (!firstSeenRecord) throw new Error("missing first-seen record");
+		expect((firstSeenRecord.metadata as { method: string }).method).toBe(key);
 	});
 });
 
