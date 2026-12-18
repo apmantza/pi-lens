@@ -914,6 +914,246 @@ describe("registerCascadeTierReconcileTask", () => {
 	});
 });
 
+describe("sync touch reads enforce the content binding (#6162)", () => {
+	let mod: typeof import("../../../clients/lsp/cascade-tier.js");
+	// Mirrors OUTSTANDING_TOUCH_MAX_AGE_MS in clients/lsp/cascade-tier.ts.
+	const MAX_AGE_MS = 15 * 60_000;
+
+	beforeEach(async () => {
+		vi.resetModules();
+		(await import("../../../clients/lsp/config.js"))._setServersForFileForTests(
+			getServersForFileWithConfig,
+		);
+		getServersForFileWithConfig.mockReset();
+		registerQuietWindowTask.mockReset();
+		logCascade.mockClear();
+		mod = await import("../../../clients/lsp/cascade-tier.js");
+		mod._resetOutstandingCascadeTouchesForTests();
+		mod._resetCascadeTierReconcileRegistrationForTests();
+	});
+
+	afterEach(() => {
+		mod._resetOutstandingCascadeTouchesForTests();
+	});
+
+	function liveClient(rows: Array<[string, unknown[], number, string?]>) {
+		return {
+			serverId: "typescript",
+			getAllDiagnostics: () =>
+				new Map(
+					rows.map(([p, diags, ts, contentHash]) => [
+						normalizeMapKey(p),
+						{
+							diags,
+							ts,
+							...(contentHash !== undefined && {
+								binding: { contentHash },
+							}),
+						},
+					]),
+				),
+		};
+	}
+
+	function recordTouch(
+		filePath: string,
+		touchedAt: number,
+		client: ReturnType<typeof liveClient>,
+	): void {
+		mod.recordOutstandingCascadeTouch({
+			filePath,
+			serverId: "typescript",
+			touchedAt,
+			client: new WeakRef(client as never),
+		} as never);
+	}
+
+	function rowsOf(phase: string) {
+		return logCascade.mock.calls
+			.map((call) => call[0])
+			.filter((candidate) => candidate?.phase === phase);
+	}
+
+	it("peek does not deliver an entry whose content binding no longer matches disk", () => {
+		const env = setupTestEnvironment("cascade-peek-binding-stale-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			const before = "const value = 1;\n";
+			fs.writeFileSync(filePath, before);
+			const onResolvedFound = vi.fn();
+			const onResolvedClean = vi.fn();
+			mod.registerCascadeTierReconcileTask(
+				() => ({ getWarmClientForFile: vi.fn() }) as any,
+				{ onResolvedFound, onResolvedClean },
+			);
+			const now = Date.now();
+			const client = liveClient([
+				[
+					filePath,
+					[{ message: "stale error", severity: 1 }],
+					now,
+					hashDiagnosticContent(before),
+				],
+			]);
+			recordTouch(filePath, now - 1_000, client);
+			// The file changed after that publish. The rewrite uses a different byte
+			// length so the disk-binding memo key (mtime, size) cannot reuse a hash.
+			fs.writeFileSync(filePath, "const value = 2; // rewritten\n");
+
+			mod.peekOutstandingCascadeTouches();
+
+			expect(onResolvedFound).not.toHaveBeenCalled();
+			expect(onResolvedClean).not.toHaveBeenCalled();
+			expect(
+				mod._getOutstandingCascadeTouchesForTests().map((t) => t.filePath),
+			).toEqual([filePath]);
+			const peek = rowsOf("cascade_tier3_peek");
+			expect(peek).toHaveLength(1);
+			expect(peek[0].metadata).toMatchObject({
+				count: 1,
+				found: 0,
+				clean: 0,
+				outstanding: 1,
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("peek delivers an entry whose content binding matches disk", () => {
+		const env = setupTestEnvironment("cascade-peek-binding-match-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			const content = "const value = 1;\n";
+			fs.writeFileSync(filePath, content);
+			const onResolvedFound = vi.fn();
+			const onResolvedClean = vi.fn();
+			mod.registerCascadeTierReconcileTask(
+				() => ({ getWarmClientForFile: vi.fn() }) as any,
+				{ onResolvedFound, onResolvedClean },
+			);
+			const now = Date.now();
+			const client = liveClient([
+				[filePath, [], now, hashDiagnosticContent(content)],
+			]);
+			recordTouch(filePath, now - 1_000, client);
+
+			mod.peekOutstandingCascadeTouches();
+
+			expect(onResolvedFound).not.toHaveBeenCalled();
+			expect(onResolvedClean).toHaveBeenCalledTimes(1);
+			expect(onResolvedClean).toHaveBeenCalledWith({
+				filePath,
+				serverId: "typescript",
+				publishedAt: now,
+			});
+			expect(mod._getOutstandingCascadeTouchesForTests()).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("peek delivers a binding-less entry (unknown binding passes)", () => {
+		const env = setupTestEnvironment("cascade-peek-binding-unknown-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			fs.writeFileSync(filePath, "const value = 1;\n");
+			const onResolvedClean = vi.fn();
+			mod.registerCascadeTierReconcileTask(
+				() => ({ getWarmClientForFile: vi.fn() }) as any,
+				{ onResolvedClean },
+			);
+			const now = Date.now();
+			const client = liveClient([[filePath, [], now]]);
+			recordTouch(filePath, now - 1_000, client);
+
+			mod.peekOutstandingCascadeTouches();
+
+			expect(onResolvedClean).toHaveBeenCalledTimes(1);
+			expect(mod._getOutstandingCascadeTouchesForTests()).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("expiry prune does not clear the footer from a stale clean answer", () => {
+		const env = setupTestEnvironment("cascade-expiry-binding-stale-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			const before = "const value = 1;\n";
+			fs.writeFileSync(filePath, before);
+			const onResolvedFound = vi.fn();
+			const onResolvedClean = vi.fn();
+			mod.registerCascadeTierReconcileTask(
+				() => ({ getWarmClientForFile: vi.fn() }) as any,
+				{ onResolvedFound, onResolvedClean },
+			);
+			const now = Date.now();
+			const client = liveClient([
+				[filePath, [], now, hashDiagnosticContent(before)],
+			]);
+			recordTouch(filePath, now - MAX_AGE_MS - 10_000, client);
+			fs.writeFileSync(filePath, "const value = 2; // rewritten\n");
+
+			mod.peekOutstandingCascadeTouches();
+
+			expect(onResolvedFound).not.toHaveBeenCalled();
+			expect(onResolvedClean).not.toHaveBeenCalled();
+			const expired = rowsOf("cascade_tier3_expired");
+			expect(expired).toHaveLength(1);
+			expect(expired[0].metadata).toMatchObject({
+				count: 1,
+				found: 0,
+				clean: 0,
+				unanswered: 1,
+			});
+			expect(rowsOf("cascade_tier3_peek")).toEqual([]);
+		} finally {
+			env.cleanup();
+		}
+	});
+
+	it("expiry prune clears the footer from a matching clean answer", () => {
+		const env = setupTestEnvironment("cascade-expiry-binding-match-");
+		try {
+			const filePath = path.join(env.tmpDir, "neighbor.ts");
+			const content = "const value = 1;\n";
+			fs.writeFileSync(filePath, content);
+			const onResolvedFound = vi.fn();
+			const onResolvedClean = vi.fn();
+			mod.registerCascadeTierReconcileTask(
+				() => ({ getWarmClientForFile: vi.fn() }) as any,
+				{ onResolvedFound, onResolvedClean },
+			);
+			const now = Date.now();
+			const client = liveClient([
+				[filePath, [], now, hashDiagnosticContent(content)],
+			]);
+			recordTouch(filePath, now - MAX_AGE_MS - 10_000, client);
+
+			mod.peekOutstandingCascadeTouches();
+
+			expect(onResolvedFound).not.toHaveBeenCalled();
+			expect(onResolvedClean).toHaveBeenCalledTimes(1);
+			expect(onResolvedClean).toHaveBeenCalledWith({
+				filePath,
+				serverId: "typescript",
+				publishedAt: now,
+			});
+			const expired = rowsOf("cascade_tier3_expired");
+			expect(expired).toHaveLength(1);
+			expect(expired[0].metadata).toMatchObject({
+				count: 1,
+				found: 0,
+				clean: 1,
+				unanswered: 0,
+			});
+		} finally {
+			env.cleanup();
+		}
+	});
+});
+
 describe("isTierAwareCascadeEnabled kill switch", () => {
 	let mod: typeof import("../../../clients/lsp/cascade-tier.js");
 	const originalEnv = process.env.PI_LENS_TIER_AWARE_CASCADE;
