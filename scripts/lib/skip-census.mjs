@@ -7,6 +7,13 @@
 // that ran its file is stale; an unreadable or empty report is refused because
 // a run that measured nothing is never a pass.
 //
+// Scope (#6122 round 7): the linux lane judges only skipped tests under
+// `tests/scripts/**` (the #6122 population), and a linux census row outside
+// that scope is stale; the win32 lane judges every skipped test the Windows
+// unit cell reports. Reason: a suite-wide linux census charges every future
+// skip anywhere (an opt-in integration case, an absent optional tool, a
+// root-only guard) with a census row, coupling this gate to unrelated suites.
+//
 // Pure: no fs, process or network access. The CLI reads the files and prints
 // the verdict; tests drive this module over real vitest JSON reports and plain
 // fixtures.
@@ -22,10 +29,35 @@ export class SkipCensusError extends Error {}
 const ROW_KEYS = new Set(["file", "title", "lane", "reason"]);
 const TOP_KEYS = new Set(["schema", "comment", "rows"]);
 const FILE_PATTERN = /^tests\/(?:[\w.-]+\/)*[\w.-]+\.test\.tsx?$/;
+const LINUX_SCOPE_PREFIX = "tests/scripts/";
+const REPORT_STATUSES = new Set([
+	"passed",
+	"failed",
+	"skipped",
+	"pending",
+	"todo",
+]);
 const SKIPPED_STATUSES = new Set(["skipped", "pending", "todo"]);
 
 function isNonEmptyString(value) {
 	return typeof value === "string" && value.trim().length > 0;
+}
+
+function isNormalizedCensusPath(value) {
+	if (typeof value !== "string" || value.length === 0) return false;
+	if (value.includes("\\") || value.startsWith("/") || /^[A-Za-z]:/.test(value))
+		return false;
+	if (
+		value
+			.split("/")
+			.some((segment) => segment === "" || segment === "." || segment === "..")
+	)
+		return false;
+	return FILE_PATTERN.test(value);
+}
+
+function inLaneScope(file, lane) {
+	return lane !== "linux" || file.startsWith(LINUX_SCOPE_PREFIX);
 }
 
 export function testTitle(assertion) {
@@ -66,9 +98,9 @@ export function parseCensus(value) {
 		const problems = [];
 		for (const key of Object.keys(row))
 			if (!ROW_KEYS.has(key)) problems.push(`unknown key "${key}"`);
-		if (typeof row.file !== "string" || !FILE_PATTERN.test(row.file))
+		if (!isNormalizedCensusPath(row.file))
 			problems.push(
-				"`file` must be a repo-relative posix path to a tests/**/*.test.ts(x) file",
+				"`file` must be a normalized repo-relative posix path to a tests/**/*.test.ts(x) file with no empty, `.`, `..`, absolute, drive or backslash component",
 			);
 		if (!isNonEmptyString(row.title))
 			problems.push("`title` must be a non-empty string");
@@ -128,9 +160,18 @@ export function readReport(report) {
 		for (const assertion of list) {
 			if (!assertion || typeof assertion !== "object") continue;
 			if (typeof assertion.title !== "string") continue;
-			assertions += 1;
 			const title = testTitle(assertion);
 			const status = assertion.status;
+			if (!REPORT_STATUSES.has(status)) {
+				const seen =
+					typeof status === "string"
+						? `unknown status ${JSON.stringify(status)}`
+						: "missing status";
+				return {
+					error: `report assertion ${file} > ${title} has ${seen}; expected passed, failed, skipped, pending or todo`,
+				};
+			}
+			assertions += 1;
 			tests.set(title, status);
 			if (SKIPPED_STATUSES.has(status)) skipped.push({ file, title, status });
 		}
@@ -179,14 +220,17 @@ export function judgeReport({
 		return result;
 	}
 	result.fileCount = parsed.files.size;
-	result.skippedCount = parsed.skipped.length;
+	const judgedSkipped = parsed.skipped.filter((skip) =>
+		inLaneScope(skip.file, lane),
+	);
+	result.skippedCount = judgedSkipped.length;
 
 	const rowsByKey = new Map();
 	for (const row of census) {
 		if (row.lane !== lane) continue;
 		rowsByKey.set(`${row.file}\0${row.title}`, row);
 	}
-	for (const skip of parsed.skipped) {
+	for (const skip of judgedSkipped) {
 		if (!rowsByKey.has(`${skip.file}\0${skip.title}`)) {
 			const line = `unlisted skip [${lane}] ${skip.file} > ${skip.title}`;
 			result.unlisted.push(line);
@@ -194,13 +238,19 @@ export function judgeReport({
 		}
 	}
 	const skippedByFile = new Map();
-	for (const skip of parsed.skipped) {
+	for (const skip of judgedSkipped) {
 		const set = skippedByFile.get(skip.file) ?? new Set();
 		set.add(skip.title);
 		skippedByFile.set(skip.file, set);
 	}
 	for (const row of census) {
 		if (row.lane !== lane) continue;
+		if (!inLaneScope(row.file, lane)) {
+			const line = `stale census row [${lane}] ${row.file} > ${row.title} (outside ${lane} scope ${LINUX_SCOPE_PREFIX}**)`;
+			result.stale.push(line);
+			findings.push(line);
+			continue;
+		}
 		if (!parsed.files.has(row.file)) continue;
 		if (skippedByFile.get(row.file)?.has(row.title)) continue;
 		const line = `stale census row [${lane}] ${row.file} > ${row.title}`;

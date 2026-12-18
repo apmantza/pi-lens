@@ -206,13 +206,13 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 	// exact rows admits the same report.
 	it("surfaces every F5-F16 spelling as a skipped test and refuses each unlisted one", () => {
 		const project = path.join(env.tmpDir, "skip-census-project");
-		fs.mkdirSync(path.join(project, "tests"), { recursive: true });
+		fs.mkdirSync(path.join(project, "tests", "scripts"), { recursive: true });
 		fs.writeFileSync(
 			path.join(project, "vitest.config.mjs"),
 			'export default { test: { include: ["tests/**/*.test.ts"] } };\n',
 		);
 		fs.writeFileSync(
-			path.join(project, "tests", "helper.ts"),
+			path.join(project, "tests", "scripts", "helper.ts"),
 			'export { it as api } from "vitest";\n',
 		);
 		const spellings = [
@@ -229,7 +229,7 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 			"F todo",
 		];
 		fs.writeFileSync(
-			path.join(project, "tests", "skips.test.ts"),
+			path.join(project, "tests", "scripts", "skips.test.ts"),
 			[
 				'import * as v from "vite\\u0073t";',
 				'import { api } from "./helper.js";',
@@ -258,7 +258,7 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 		const reportPath = path.join(project, "vitest-results.json");
 		const outcome = execVitest(
 			{
-				files: ["tests/skips.test.ts"],
+				files: ["tests/scripts/skips.test.ts"],
 				flags: [
 					"--configLoader",
 					"runner",
@@ -308,7 +308,7 @@ describe("skip census over a real vitest report (#6122 round 6)", () => {
 			JSON.stringify({
 				schema: 1,
 				rows: spellings.map((title) => ({
-					file: "tests/skips.test.ts",
+					file: "tests/scripts/skips.test.ts",
 					title,
 					lane: "linux",
 					reason:

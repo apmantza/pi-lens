@@ -6,8 +6,15 @@
  * The rule lives in `scripts/lib/skip-census.mjs`. This file reads the report
  * and census from disk, prints every finding, and exits non-zero on refusal.
  *
- * Exit codes: 0 clean; 1 refused (unlisted skip, stale row, missing or
- * unreadable report, empty report, missing or malformed census); 2 usage error.
+ * Scope (#6122 round 7): `--lane linux` judges only skipped tests under
+ * `tests/scripts/**` (the #6122 population), and a linux census row outside
+ * that scope is stale; `--lane win32` judges every skipped test the Windows
+ * unit cell reports. Reason: a suite-wide linux census charges every future
+ * skip anywhere with a census row, coupling this gate to unrelated suites.
+ *
+ * Exit codes: 0 clean; 1 refused (unlisted skip, stale or out-of-scope row,
+ * missing or unreadable report, invalid report status, empty report, missing
+ * or malformed census); 2 usage error.
  *
  * Usage:
  *   node scripts/check-skip-census.mjs --lane <linux|win32> --report <file>

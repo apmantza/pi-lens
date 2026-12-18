@@ -3,7 +3,8 @@
 // committed CLI with real files: a skipped test with no row, a row whose test
 // did not skip in a file the shard ran, a missing or empty report, and a
 // malformed census are each refused; a row for a file the shard did not run is
-// not judged.
+// not judged. Round 7 validates row paths and assertion statuses and scopes the
+// Linux lane to tests/scripts/**.
 import { readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -302,6 +303,174 @@ describe("skip census refusals (#6122 round 6)", () => {
 		expect(
 			run(["--lane", "macos", "--report", writeJson({ testResults: [] })]).code,
 		).toBe(2);
+	});
+});
+
+describe("skip census input validation and scope (#6122 round 7)", () => {
+	it("refuses census row paths with dot or dotdot components", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		for (const file of [
+			"tests/scripts/../a.test.ts",
+			"tests/scripts/./a.test.ts",
+			"tests/../outside.test.ts",
+			"tests/./a.test.ts",
+			"tests/a/../b.test.ts",
+		]) {
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				censusFile([{ ...ROW, file }]),
+			]);
+			expect(result.code, `${file}: ${result.out}`).toBe(1);
+			expect(result.out).toContain("census refused:");
+			expect(result.out).toContain(file);
+		}
+	});
+
+	it("refuses census row paths that are absolute, drive-qualified, backslash or have an empty segment", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		for (const file of [
+			"/tests/scripts/a.test.ts",
+			"C:/tests/scripts/a.test.ts",
+			"tests\\scripts\\a.test.ts",
+			"tests//a.test.ts",
+			"tests/scripts//a.test.ts",
+			"",
+		]) {
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				censusFile([{ ...ROW, file }]),
+			]);
+			expect(result.code, `${JSON.stringify(file)}: ${result.out}`).toBe(1);
+			expect(result.out).toContain("census refused:");
+			if (file) expect(result.out).toContain(file);
+		}
+	});
+
+	it("refuses a report assertion with a missing or unknown status, naming file and title", () => {
+		for (const test of [
+			{ title: "status-less assertion", status: undefined },
+			{ title: "unknown status assertion", status: "weird" },
+		]) {
+			const assertion = {
+				title: test.title,
+				ancestorTitles: ["suite"],
+				...(test.status === undefined ? {} : { status: test.status }),
+			};
+			const report = writeJson({
+				testResults: [
+					{
+						name: "tests/scripts/probe.test.ts",
+						assertionResults: [assertion],
+					},
+				],
+			});
+			const result = run([
+				"--lane",
+				"linux",
+				"--report",
+				report,
+				"--census",
+				censusFile([]),
+				"--shard",
+				"shard-4/5",
+			]);
+			expect(result.code, result.out).toBe(1);
+			expect(result.out).toContain("shard-4/5: report assertion");
+			expect(result.out).toContain("tests/scripts/probe.test.ts");
+			expect(result.out).toContain(test.title);
+		}
+	});
+
+	it("judges only tests/scripts skips on linux and ignores a skip elsewhere", () => {
+		const report = reportFile([
+			{
+				file: "tests/clients/outside.test.ts",
+				tests: [{ title: "outside skip", status: "skipped" }],
+			},
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [
+					{ title: "a known skip", status: "skipped", ancestors: ["suite"] },
+				],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([ROW]),
+		]);
+		expect(result.code, result.out).toBe(0);
+		expect(result.out).not.toContain("outside skip");
+		expect(result.out).toContain("2 files, 1 skipped, 1 census rows");
+	});
+
+	it("keeps win32 judging a skip outside tests/scripts", () => {
+		const report = reportFile([
+			{
+				file: "tests/clients/outside.test.ts",
+				tests: [{ title: "outside win32 skip", status: "skipped" }],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"win32",
+			"--report",
+			report,
+			"--census",
+			censusFile([]),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"unlisted skip [win32] tests/clients/outside.test.ts > outside win32 skip",
+		);
+	});
+
+	it("refuses a linux census row outside tests/scripts as stale by scope", () => {
+		const report = reportFile([
+			{
+				file: "tests/scripts/probe.test.ts",
+				tests: [{ title: "a pass", status: "passed" }],
+			},
+		]);
+		const result = run([
+			"--lane",
+			"linux",
+			"--report",
+			report,
+			"--census",
+			censusFile([
+				{
+					...ROW,
+					file: "tests/clients/outside.test.ts",
+					title: "suite > outside row",
+				},
+			]),
+		]);
+		expect(result.code, result.out).toBe(1);
+		expect(result.out).toContain(
+			"stale census row [linux] tests/clients/outside.test.ts > suite > outside row (outside linux scope tests/scripts/**)",
+		);
 	});
 });
 
