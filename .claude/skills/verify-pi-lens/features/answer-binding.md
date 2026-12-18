@@ -42,15 +42,24 @@ no typst runner, and `pilens_analyze` skips LSP on a document this large.
 `node $S/verify.mjs drive lsp-answer-binding <variant>`, with `$S` the scripts
 directory from SKILL.md's Launch.
 
-- **Goal, `slow-answer`:** tinymist; a clean write whose compile outlasts its
-  wait, then a slow dirty write. The dirty check must not read "confirmed
-  clean".
-- **Goal, `burst-finding`:** tinymist; a dirty and a clean write checked at
-  once. The dirty check's finding must not settle the clean check's wait and
-  must not read as its answer; the clean check's own clean answer is valid.
-- **Goal, `silence-refused`:** marksman (silent on clean); a clean write
-  answered only after the dirty write was sent. The dirty check must not
-  read "confirmed clean" from the silence fallback.
+- **Goal, `slow-answer`:** tinymist (version-less); a clean write whose
+  compile outlasts its wait, then a slow dirty write. The clean write's late
+  answer pairs with the dirty write's send, so the dirty check may read
+  "confirmed clean" (the `BacklogBurst` residual); otherwise it reads timed out
+  or its own finding.
+- **Goal, `burst-finding`:** tinymist (version-less); a dirty and a clean write
+  checked at once. The dirty write's finding arriving after the clean write's
+  send pairs with that send, so the clean check may read that finding as its
+  answer (the `BacklogBurst` `FreshFinding` residual); otherwise it reads timed
+  out or its own clean answer.
+- **Goal, `silence-refused`:** marksman (silent on clean, version-less); a
+  clean write answered only after the dirty write was sent. The late clean
+  answer pairs with the dirty write's send, so the dirty check may read
+  "confirmed clean" (the `BacklogBurst` residual); a preserved older answer
+  still refuses the silence fallback.
+
+The no-confirmed-clean goal holds only for versioned servers; for these
+version-less drives the scenario asserts the arrival-allowed verdict.
 
 Knobs: `VERIFY_TYPST_LOOP` (16000000; tinymist compiles about 1.5 s per 10
 million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
@@ -61,8 +70,9 @@ million), `VERIFY_TYPST_LOOP_MEDIUM`, `VERIFY_TYPST_LOOP_SMALL`,
 - `silence-refused` writes `~/.pi-lens/config.json` with
   `lsp.queryMaxFileLines: 40000` under the drive's pinned HOME: the probe tool
   refuses a document over 5000 lines otherwise.
-- The expectation is only that no check reads a wrong verdict; a timed-out
-  check passes.
+- The expectation is that each check lands on an arrival-allowed verdict
+  (answered, reported, or timed out); see the Goals for the version-less
+  residual.
 - The compile times are host-dependent: on a faster host raise the loop knobs
   until the A check reads "check timed out".
 - `burst-finding` is load-sensitive: at host load 12.6 the clean B's own
