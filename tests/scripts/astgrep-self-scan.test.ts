@@ -1370,6 +1370,55 @@ d("governance suite: no-production-test-only-export-import state table", () => {
 		expect(findings.map((f) => f.line)).toEqual([1]);
 	});
 
+	it("row 27: split, concatenated, templated and aliased loader arguments fail closed", async () => {
+		const findings = await scanProductionScratch({
+			"clients/hook.ts": "export const _secretHookForTests = 1;\n",
+			"clients/plain.ts": "export const ordinary = 1;\n",
+			"clients/pathJoinParam.ts": [
+				'import * as path from "node:path";',
+				'const p = path.join(".", "hook.js");',
+				"export function load(r: any) { return r(p); }",
+				"",
+			].join("\n"),
+			"clients/sub/pj.ts": [
+				'import * as path from "node:path";',
+				'export function load(r: any) { const p = path.join("..", "hook.js"); return r(p); }',
+				"",
+			].join("\n"),
+			"clients/pjVar.ts": [
+				'import * as path from "node:path";',
+				'export function load(r: any) { const p = path.join(__dirname, "hook.js"); return r(p); }',
+				"",
+			].join("\n"),
+			"clients/concat.ts":
+				'export const load = (r: any) => r("./" + "hook.js");\n',
+			"clients/tplStatic.ts":
+				'export const load = (r: any) => r(`./${"hook"}.js`);\n',
+			"clients/tplDyn.ts":
+				"export const load = (r: any, name: string) => r(`./${name}.js`);\n",
+			"clients/resolve.ts": [
+				'import * as path from "node:path";',
+				'export const load = (r: any) => r(path.resolve(__dirname, "hook.js"));',
+				"",
+			].join("\n"),
+		});
+		expect(
+			findings
+				.map((f) => f.file)
+				.filter((file) => file !== "clients/plain.ts")
+				.sort(),
+		).toEqual([
+			"clients/concat.ts",
+			"clients/pathJoinParam.ts",
+			"clients/pjVar.ts",
+			"clients/resolve.ts",
+			"clients/sub/pj.ts",
+			"clients/tplDyn.ts",
+			"clients/tplStatic.ts",
+		]);
+		expect(findings.filter((f) => f.file === "clients/plain.ts")).toEqual([]);
+	});
+
 	function gitFixture(root: string, ...args: string[]): string {
 		return runGitFixture(root, ...args);
 	}
