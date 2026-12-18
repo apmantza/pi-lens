@@ -731,7 +731,7 @@ export function testDeclarations(
 		const callEnd = closes[call.paren] - 1;
 		if (callEnd < 0) continue;
 		found.push({
-			title: titleAt(source, stripped, call.paren),
+			title: titleAt(source, stripped, closes, call.paren),
 			callee: match[0] as TestDeclaration["callee"],
 			modifiers: call.modifiers,
 			line: lineOf(stripped, match.index),
@@ -1009,13 +1009,43 @@ function callOptions(
  * `stripSource` preserves every index, so the delimiters found in the
  * stripped text address the same characters in the original.
  */
-function titleAt(raw: string, stripped: string, callParen: number): string {
+function titleAt(
+	raw: string,
+	stripped: string,
+	closes: Int32Array,
+	callParen: number,
+): string {
 	const start = nextNonSpace(stripped, callParen + 1);
 	const quote = stripped[start];
 	if (quote !== '"' && quote !== "'" && quote !== "`") return "";
-	const close = stripped.indexOf(quote, start + 1);
+	const close =
+		quote === "`"
+			? templateEnd(stripped, start, closes)
+			: stripped.indexOf(quote, start + 1);
 	if (close < 0) return "";
 	return raw.slice(start + 1, close);
+}
+
+/**
+ * Index of the backtick closing the template at `open` in `stripSource`-blanked
+ * text, jumping `${}` interpolations via `closes`; -1 if unterminated.
+ * `stripSource` has already blanked template escapes plus string, regex and
+ * comment contents inside interpolations, so only real `${}` and closing `` ` ``
+ * delimiters remain.
+ */
+function templateEnd(
+	stripped: string,
+	open: number,
+	closes: Int32Array,
+): number {
+	for (let at = open + 1; at < stripped.length; at += 1) {
+		const char = stripped[at];
+		if (char === "`") return at;
+		if (char === "$" && stripped[at + 1] === "{") {
+			at = closes[at + 1] - 1;
+		}
+	}
+	return -1;
 }
 
 /**

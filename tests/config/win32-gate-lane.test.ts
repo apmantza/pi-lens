@@ -154,6 +154,18 @@ describe("win32 gate lane governance (#2536)", () => {
 			expect(population).toContain(
 				"tests/clients/dispatch/runners/go-vet.test.ts",
 			);
+			// #5182: keep the platform cases and implicit Windows regressions, not every config sweep.
+			expect(population).toEqual(
+				expect.arrayContaining([
+					"tests/config/ambient-python-env-scrub.test.ts",
+					"tests/config/allow-scripts-ci-gate.test.ts",
+					"tests/config/tmp-fixture-hygiene.test.ts",
+					"tests/clients/tool-cwd.test.ts",
+				]),
+			);
+			expect(population).not.toContain(
+				"tests/config/escape-regexp-fold-sweep.test.ts",
+			);
 			expect(libraryGates().length).toBeGreaterThan(0);
 			expect(libraryGateFiles()).toEqual(expect.arrayContaining(detectedFiles));
 			expect(population).toEqual(expect.arrayContaining(detectedFiles));

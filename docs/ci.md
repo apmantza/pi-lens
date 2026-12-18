@@ -80,10 +80,12 @@ The Windows unit leg (`Unit tests Windows`, job key `unit-tests-windows`) GATES
 by maintainer decision on 2026-10-17: it runs the real `win32` gates, and
 advisory reds were waved through (the incidents are in `HISTORY.md`). It
 therefore starts on every event like the Unit shards and never skips at job
-level. `CI gate` requires it. Its population is every
-`tests/config/*` file, every `process.platform` Windows gate, and the
-shrink-only `WINDOWS_LANE_ADMISSIONS` rows
-(`scripts/lib/win32-gate-population.mjs`); a failed or under-executed subset
+level. `CI gate` requires it. Its population is every `process.platform`
+Windows gate, `tool-cwd`, the `tests/config/*` files that mention `win32` or
+`process.platform`, and the shrink-only `WINDOWS_LANE_ADMISSIONS` rows
+(`scripts/lib/win32-gate-population.mjs`). The admissions keep the install-policy
+regression and the hygiene owner even without a platform token. All config tests
+still run on Linux. A failed or under-executed subset
 reds the job, and no step of it is `continue-on-error`. The tmp-fixture
 hygiene census asserts on every lane, `win32` included, and its teardown
 prints `verdict=asserted`. A census a lane declines still leaves a record:
