@@ -15,7 +15,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
-import { toDisplayPath } from "../../clients/path-utils.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import {
 	getDegradationSummary,
@@ -137,9 +137,11 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			expect(result.details.mode).toBe("batch");
 			expect(result.details.filesChecked).toBe(3);
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(findingFiles(result)).toEqual([bad, nestedBad].sort());
+			expect(findingFiles(result)).toEqual(
+				[toPosix(bad), toPosix(nestedBad)].sort(),
+			);
 			// A sibling outside the requested directory is not scanned.
-			expect(checkedFiles(result)).not.toContain(sibling);
+			expect(checkedFiles(result).map(toPosix)).not.toContain(toPosix(sibling));
 			// The pre-fix under-scan: the directory itself was "checked" and
 			// rejected, and its subtree was never reached.
 			expect(text(result)).not.toContain("not a file");
@@ -172,7 +174,9 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 
 			expect(result.details.filesChecked).toBe(2);
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(findingFiles(result)).toEqual([inDir, outside].sort());
+			expect(findingFiles(result)).toEqual(
+				[toPosix(inDir), toPosix(outside)].sort(),
+			);
 		} finally {
 			env.cleanup();
 		}
@@ -193,8 +197,10 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.outcomeCounts?.failed).toBe(0);
-			expect(checkedFiles(result)).toEqual([app]);
-			expect(checkedFiles(result)).not.toContain(vendored);
+			expect(checkedFiles(result).map(toPosix)).toEqual([toPosix(app)]);
+			expect(checkedFiles(result).map(toPosix)).not.toContain(
+				toPosix(vendored),
+			);
 
 			// Naming the excluded directory ITSELF is the owner's existing rule —
 			// the walker never ignore-tests its own root, the same "an explicitly
@@ -205,7 +211,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 				paths: [path.join(ws, "node_modules", "pkg")],
 				severity: "all",
 			});
-			expect(checkedFiles(namedRoot)).toEqual([vendored]);
+			expect(checkedFiles(namedRoot).map(toPosix)).toEqual([toPosix(vendored)]);
 		} finally {
 			env.cleanup();
 		}
@@ -346,7 +352,9 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			expect(result.details.filesChecked).toBe(100);
 			expect(result.details.capped).toBe(true);
 			expect(
-				checkedFiles(result).filter((file) => file.startsWith(dir)),
+				checkedFiles(result)
+					.map(toPosix)
+					.filter((file) => file.startsWith(toPosix(dir))),
 			).toHaveLength(1);
 			expect(text(result)).toContain("(capped at 100)");
 		} finally {
@@ -407,10 +415,12 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 			expect(overlap.details.filesChecked).toBe(2);
 			expect(overlap.details.outcomeCounts?.failed).toBe(0);
-			expect(checkedFiles(overlap).filter((file) => file === bad)).toHaveLength(
-				1,
-			);
-			expect(findingFiles(overlap)).toEqual([bad]);
+			expect(
+				checkedFiles(overlap)
+					.map(toPosix)
+					.filter((file) => file === toPosix(bad)),
+			).toHaveLength(1);
+			expect(findingFiles(overlap)).toEqual([toPosix(bad)]);
 		} finally {
 			env.cleanup();
 		}
@@ -432,7 +442,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.filesChecked).toBe(1);
-			expect(findingFiles(result)).toEqual([py]);
+			expect(findingFiles(result)).toEqual([toPosix(py)]);
 		} finally {
 			env.cleanup();
 		}
@@ -459,7 +469,7 @@ describe("lens_diagnostics source=lsp paths directories (#3965)", () => {
 			});
 
 			expect(result.details.filesChecked).toBe(1);
-			expect(result.details.directoriesWithoutFiles).toEqual([empty]);
+			expect(result.details.directoriesWithoutFiles).toEqual([toPosix(empty)]);
 			expect(text(result)).toContain(
 				`No supported source files found in: ${empty}`,
 			);

@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { toDisplayPath } from "../../clients/path-utils.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { createLensDiagnosticsTool } from "../../tools/lens-diagnostics.js";
 import * as lspConfig from "../../clients/lsp/config.js";
@@ -527,7 +527,7 @@ describe("lens_diagnostics source and scope routing", () => {
 			// #4323: the third argument is the config-disabled auxiliaries; this
 			// tool is built without a flag resolver, so nothing is excluded.
 			expect(service.getDiagnostics).toHaveBeenCalledWith(
-				file,
+				toPosix(file),
 				"full",
 				undefined,
 			);
@@ -639,8 +639,8 @@ describe("lens_diagnostics source and scope routing", () => {
 				source: "lsp",
 				scope: "paths",
 			});
-			expect(touchedByScope.get("omitted")).toEqual([fileB]);
-			expect(touchedByScope.get("paths")).toEqual([fileA]);
+			expect(touchedByScope.get("omitted")).toEqual([toPosix(fileB)]);
+			expect(touchedByScope.get("paths")).toEqual([toPosix(fileA)]);
 		} finally {
 			removeTempDirSync(cwd);
 		}
@@ -928,7 +928,7 @@ describe("lens_diagnostics mode=delta", () => {
 
 		const result = await run(makeTool(), { mode: "all" });
 		const text = String(result.content[0].text);
-		expect(text).toContain("cwd=/proj");
+		expect(text).toContain(`cwd=${toDisplayPath(path.resolve("/proj/src"))}`);
 	});
 
 	it("uses the server-owned cwd for the rendered row", async () => {
@@ -954,7 +954,7 @@ describe("lens_diagnostics mode=delta", () => {
 		try {
 			const result = await run(makeTool(), { mode: "all" });
 			expect(String(result.content[0].text)).toContain(
-				"cwd=/proj/server-owned-root",
+				`cwd=${toDisplayPath(path.resolve("/proj/server-owned-root"))}`,
 			);
 		} finally {
 			server.root = originalRoot;
@@ -1905,8 +1905,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/src/clean.py"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "src/clean.py")]),
 				},
 			],
 		});
@@ -1984,8 +1984,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/src/clean.py"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "src/clean.py")]),
 				},
 			],
 		});
@@ -2039,8 +2039,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj/nested",
-					files: new Set(["/proj/nested/src.ts"]),
+					root: path.resolve("/proj/nested"),
+					files: new Set([path.join(path.resolve("/proj/nested"), "src.ts")]),
 				},
 			],
 		});
@@ -2093,8 +2093,8 @@ describe("lens_diagnostics mode=full", () => {
 			authoritativeCoverage: [
 				{
 					runnerId: "opengrep",
-					root: "/proj",
-					files: new Set(["/proj/inside-set.ts"]),
+					root: path.resolve("/proj"),
+					files: new Set([path.join(path.resolve("/proj"), "inside-set.ts")]),
 				},
 			],
 		});
@@ -3855,9 +3855,10 @@ describe("lens_diagnostics mode=full", () => {
 
 	it("does not call a lower-order clean result authoritative (#2154)", async () => {
 		mockSummaries.length = 0;
+		const movedFile = path.join(path.resolve("/proj"), "src/moved.ts");
 		mockSummaries.push(
 			sum(
-				"/proj/src/moved.ts",
+				movedFile,
 				{ blocking: 1, errors: 1 },
 				{
 					diagnostics: [
@@ -3879,7 +3880,7 @@ describe("lens_diagnostics mode=full", () => {
 				{
 					runWorkspaceDiagnostics: vi.fn().mockResolvedValue([
 						{
-							filePath: "/proj/src/moved.ts",
+							filePath: movedFile,
 							diagnostics: [],
 							count: 0,
 							writeIndex: 1,
@@ -3900,9 +3901,10 @@ describe("lens_diagnostics mode=full", () => {
 		// uses the bare `<id>`. Same violation, same line — must collapse to ONE in
 		// mode=full, not double-report once the binary is present.
 		mockSummaries.length = 0;
+		const uiFile = path.join(path.resolve("/proj"), "src/ui.ts");
 		mockSummaries.push(
 			sum(
-				"/proj/src/ui.ts",
+				uiFile,
 				{ warnings: 1 },
 				{
 					diagnostics: [
@@ -3921,14 +3923,14 @@ describe("lens_diagnostics mode=full", () => {
 			// cache.js is mocked in this file, so the version constant isn't in scope;
 			// the tool path doesn't validate it (loader is mocked, reconcile is identity).
 			version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
-			cwd: "/proj",
+			cwd: path.resolve("/proj"),
 			tier: "cheap",
 			scannedAt: "2026-01-01T00:00:00.000Z",
 			filesScanned: 1,
 			runners: ["tree-sitter", "fact-rules", "ast-grep-napi"],
 			diagnostics: [
 				{
-					filePath: "/proj/src/ui.ts",
+					filePath: uiFile,
 					line: 5,
 					severity: "warning",
 					semantic: "warning",
@@ -3965,9 +3967,10 @@ describe("lens_diagnostics mode=full", () => {
 		"lists the project scan's messages once whatever the order (%s)",
 		async (_name, messages) => {
 			mockSummaries.length = 0;
+			const uiFile = path.join(path.resolve("/proj"), "src/ui.ts");
 			mockSummaries.push(
 				sum(
-					"/proj/src/ui.ts",
+					uiFile,
 					{ warnings: 1 },
 					{
 						diagnostics: [
@@ -3984,13 +3987,13 @@ describe("lens_diagnostics mode=full", () => {
 			);
 			projectDiagnosticsMocks.loadProjectDiagnosticsSnapshot.mockReturnValue({
 				version: PROJECT_DIAGNOSTICS_CACHE_VERSION,
-				cwd: "/proj",
+				cwd: path.resolve("/proj"),
 				tier: "cheap",
 				scannedAt: "2026-01-01T00:00:00.000Z",
 				filesScanned: 1,
 				runners: ["ast-grep-napi"],
 				diagnostics: messages.map((message) => ({
-					filePath: "/proj/src/ui.ts",
+					filePath: uiFile,
 					line: 5,
 					severity: "warning",
 					semantic: "warning",
@@ -4142,7 +4145,7 @@ describe("lens_diagnostics mode=all", () => {
 			await resolveLspCwdForFile("/proj/notes.txt", "/proj"),
 		).toBeUndefined();
 		expect(await resolveLspCwdForFile("/proj/src/a.ts", "/proj")).toBe(
-			"/proj/src",
+			path.resolve("/proj/src"),
 		);
 	});
 
@@ -6125,8 +6128,8 @@ describe("lens_diagnostics scalar path resolution (#4577 M2)", () => {
 			expect((result as { isError?: boolean }).isError).toBeFalsy();
 			// The server was asked about the expanded file — the pre-fix spelling
 			// named `<cwd>/~/proj/tilde.ts`, which does not exist.
-			expect(touchFile.mock.calls[0]?.[0]).toBe(realFile);
-			expect(getDiagnostics.mock.calls[0]?.[0]).toBe(realFile);
+			expect(touchFile.mock.calls[0]?.[0]).toBe(toPosix(realFile));
+			expect(getDiagnostics.mock.calls[0]?.[0]).toBe(toPosix(realFile));
 		} finally {
 			restore();
 			removeTempDirSync(cwd);
@@ -6162,7 +6165,7 @@ describe("lens_diagnostics scalar path resolution (#4577 M2)", () => {
 				[...touchFile.mock.calls, ...getDiagnostics.mock.calls].map(
 					(call) => call[0],
 				),
-			).toContain(realFile);
+			).toContain(toPosix(realFile));
 		} finally {
 			restore();
 			removeTempDirSync(cwd);

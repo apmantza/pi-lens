@@ -716,8 +716,8 @@ describe("detekt runner", () => {
 				expect.stringContaining(scratch),
 			]);
 			expect(seen.text).not.toContain("active");
-			expect(seen.text).toContain(`${root}/.claude/**`);
-			expect(seen.text).toContain(`${root}/**/.claude/**`);
+			expect(seen.text).toContain(`${toPosix(root)}/.claude/**`);
+			expect(seen.text).toContain(`${toPosix(root)}/**/.claude/**`);
 			expect(seen.text).not.toContain("'**/.claude/**'");
 			expect(fs.readdirSync(scratch)).toEqual([]);
 		} finally {

@@ -29,7 +29,7 @@ import {
 	registerMutationBridge,
 } from "../../clients/mutation-bridge.js";
 import { getProjectDataDir } from "../../clients/file-utils.js";
-import { toDisplayPath } from "../../clients/path-utils.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { resolveLanguageRootForFile } from "../../clients/language-profile.js";
 import {
@@ -1162,7 +1162,7 @@ describe("#5160 provider replays are display-only", () => {
 		});
 		const entry = (
 			session.runtime.readGuard.exportAuthorship().entries ?? []
-		).find((row) => row.filePath === filePath);
+		).find((row) => row.filePath === toPosix(filePath));
 		return { env, filePath, session, verdict, entry };
 	};
 
@@ -1264,7 +1264,7 @@ describe("#5160 provider replays are display-only", () => {
 			}
 			const entries =
 				session.runtime.readGuard.exportAuthorship().entries ?? [];
-			expect(entries.map((row) => row.filePath)).toEqual([written]);
+			expect(entries.map((row) => row.filePath)).toEqual([toPosix(written)]);
 			expect(entries[0]?.toolCallId).toBe("cursor-replay-8-2");
 		} finally {
 			env.cleanup();
@@ -1660,7 +1660,7 @@ describe("#2449 review round 4 — the observed-settle return skips only duplica
 			).toEqual(["agent-tool:patch_retry", "agent-tool:patch_retry"]);
 
 			// And the three non-duplicated steps ran anyway.
-			expect(receiptSpy).toHaveBeenCalledWith(filePath, "edit");
+			expect(receiptSpy).toHaveBeenCalledWith(toPosix(filePath), "edit");
 			expect(appliedSpy).toHaveBeenCalled();
 			expect(runtime.cachedExports.has("staleName")).toBe(false);
 
@@ -1768,7 +1768,7 @@ describe("#2464 — the observed-settle path also dispatches pipeline analysis",
 				string,
 				unknown
 			>;
-			expect(ctx.filePath).toBe(filePath);
+			expect(ctx.filePath).toBe(toPosix(filePath));
 			expect(ctx.cwd).toBe(resolveLanguageRootForFile(filePath, env.tmpDir));
 			expect(ctx.projectRoot).toBe(path.resolve(env.tmpDir));
 			// The tool's OWN name, not a synthesized "edit"/"write" stand-in.
@@ -1902,7 +1902,7 @@ describe("#2464 — the observed-settle path also dispatches pipeline analysis",
 			//    identical retry against the formatted bytes is still recognized as
 			//    already applied instead of escalating the oldText ladder.
 			expect(afterWriteSpy).toHaveBeenCalledWith(
-				filePath,
+				toPosix(filePath),
 				"const a = 1;",
 				"const a = 9;",
 				expect.any(String),
@@ -2521,8 +2521,8 @@ describe("#2464 review round 3 — F2: the observed dispatch targets a RECORDED 
 				);
 			// `runPipeline` on a directory is meaningless — every runner it fans out
 			// to reads the path as a file.
-			expect(dispatchedPaths).not.toContain(targetDir);
-			expect(dispatchedPaths).toEqual([insideDir]);
+			expect(dispatchedPaths).not.toContain(toPosix(targetDir));
+			expect(dispatchedPaths).toEqual([toPosix(insideDir)]);
 		} finally {
 			if (previousDataDir === undefined) delete process.env.PILENS_DATA_DIR;
 			else process.env.PILENS_DATA_DIR = previousDataDir;
@@ -3371,7 +3371,7 @@ describe("#6009: a bash command's recovered paths past the dispatch cap are reco
 					Object.keys(cacheManager.readTurnState(env.tmpDir).files),
 				).toHaveLength(CAP + EXTRA);
 				expect(new Set(receipts.mock.calls.map((call) => call[0]))).toEqual(
-					new Set(neighbours),
+					new Set(neighbours.map(toPosix)),
 				);
 				// ...and its cascade write: each file's earlier answered note is
 				// voided, so the turn end cannot read a neighbour error as covered.

@@ -31,7 +31,7 @@ import {
 	worktreeBranchName,
 } from "../../scripts/lib/pr-worktree.mjs";
 import { run } from "../../scripts/pr-worktree.mjs";
-import { toDisplayPath } from "../../clients/path-utils.js";
+import { toDisplayPath, toPosix } from "../../clients/path-utils.js";
 import { withPlatform } from "../support/platform-stub.js";
 import { gitFixtureEnv } from "../support/git-fixture-env.js";
 
@@ -827,8 +827,8 @@ describe("pr-worktree CLI close", () => {
 		expect(
 			fs.readFileSync(path.join(worktree, "node_modules", "keep.txt"), "utf8"),
 		).toBe("copy\n");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			path.resolve(worktree),
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(path.resolve(worktree)),
 		);
 	});
 
@@ -893,8 +893,8 @@ describe("pr-worktree CLI close rails", () => {
 		expectLinkIntact(path.join(elsewhere, "node_modules"), shared);
 		expect(result.status).toBe(2);
 		expect(result.stderr).toContain("outside");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			elsewhere,
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(elsewhere),
 		);
 		expect(
 			fixture.git(["show-ref", "--verify", "refs/heads/pr-worktree/o1"]),
@@ -1159,8 +1159,8 @@ describe("pr-worktree CLI close detached HEAD", () => {
 		const stderr = result.stderr.join("\n");
 		expect(stderr).toContain("detached work");
 		expect(stderr).toContain("git switch -c <name>");
-		expect(fixture.git(["worktree", "list", "--porcelain"])).toContain(
-			worktree,
+		expect(toPosix(fixture.git(["worktree", "list", "--porcelain"]))).toContain(
+			toPosix(worktree),
 		);
 		expect(unreachable(fixture)).toEqual([]);
 	});

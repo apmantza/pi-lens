@@ -4307,7 +4307,8 @@ async function formatAllMode(
 		}
 		// #2777 N1: files with no primary LSP server have no resolvedCwd —
 		// omit the term rather than rendering the literal `cwd=undefined`.
-		if (s.resolvedCwd !== undefined) parts.push(`cwd=${s.resolvedCwd}`);
+		if (s.resolvedCwd !== undefined)
+			parts.push(`cwd=${toDisplayPath(s.resolvedCwd)}`);
 		lines.push(`${rel}  ${parts.join("  ")}`);
 
 		// List the actual diagnostics (not just counts) so the agent can act on

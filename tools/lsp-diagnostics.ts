@@ -3413,9 +3413,10 @@ async function collectDirectoryScanFiles(
 		);
 		return collectedFiles.length > 0;
 	});
-	const fresh = collectedFiles.flatMap((file) =>
-		seen.has(normalizeMapKey(file)) ? [] : [file],
-	);
+	const fresh = collectedFiles.flatMap((file) => {
+		const key = normalizeMapKey(file);
+		return seen.has(key) ? [] : [key];
+	});
 	return {
 		files: fresh.slice(0, maxFiles),
 		capped: fresh.length > maxFiles,
