@@ -74,6 +74,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceIdleEvictMs,
 	DECLARED,
 	driveFileOperationProbes,
 	editCommandProbe,
@@ -148,6 +149,15 @@ const drainMs = Math.max(0, Number(flagValue("--drain-ms", "8000")));
 // #6279 slice 2: the sequence is eight waits and the drain (56 s on 6 s
 // windows), plus the spawn and the edit command's 14 s, so 60 s cut it.
 const perServerMs = Number(flagValue("--per-server-seconds", "90")) * 1000;
+// The fixture workspace sits under TMPDIR, which the client registry treats as
+// an ephemeral checkout with a 60 s idle eviction window; one server's probe
+// sequence runs past that, so keep the window past the per-server bound.
+const probeIdleEvictMs = conformanceIdleEvictMs(perServerMs);
+const priorIdleEvictMs = Number(
+	process.env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS,
+);
+if (!Number.isFinite(priorIdleEvictMs) || priorIdleEvictMs < probeIdleEvictMs)
+	process.env.PI_LENS_EPHEMERAL_LSP_IDLE_EVICT_MS = String(probeIdleEvictMs);
 const CLIENT_WAIT_MS = 30000;
 // #6247 slice 3: the edit command's bound, and the settle on each side of
 // it (typescript-language-server 5.3.0 answers organizeImports within 2 s of
@@ -380,9 +390,10 @@ async function visit(fx) {
 		...(entry.detail ? { detail: entry.detail } : {}),
 		...(entry.shutdown ? { shutdown: entry.shutdown } : {}),
 		rows:
-			(!interrupted && entry.rows) ||
+			entry.rows ??
 			serverRuleRows(rules, {
 				interrupted: entry.client !== undefined ? interrupted : undefined,
+				exitedAt: entry.exitedAt,
 				deviationFor: (id) => deviationFor(entry.info, id),
 			}),
 		...(entry.capabilities ? { capabilities: entry.capabilities } : {}),
@@ -454,6 +465,8 @@ async function probeFixture(fx, entry, bound) {
 		tmpPrefix: "lsp-conformance-",
 	});
 	let client;
+	let sequence;
+	let lastDriverSend = "initialize";
 	try {
 		bound.checkpoint();
 		const candidates = getServersForFileWithConfig(absFile);
@@ -495,12 +508,27 @@ async function probeFixture(fx, entry, bound) {
 		}
 		const uri = pathToFileURL(absFile).href;
 		const languageId = getLanguageId(absFile) ?? fx.lang;
-		const sequence = probeSequence({
+		sequence = probeSequence({
 			seed: fs.readFileSync(absFile, "utf8"),
 			clean: fx.kit?.cleanText,
 			edit: `\n${commentFor(fx.file)} conformance probe edit\n`,
 		});
 		const { connection } = client;
+		const rawNotify = connection.sendNotification.bind(connection);
+		const rawRequest = connection.sendRequest.bind(connection);
+		const trackSend = (method, run) => {
+			lastDriverSend = method;
+			try {
+				return run();
+			} catch (e) {
+				entry.exitedAt ??= method;
+				throw e;
+			}
+		};
+		connection.sendNotification = (method, params) =>
+			trackSend(method, () => rawNotify(method, params));
+		connection.sendRequest = (method, params, token) =>
+			trackSend(method, () => rawRequest(method, params, token));
 		const pause = { wait: waitMs, drain: drainMs };
 		// #6279 slice 2: what the server declared decides the save's text, the
 		// ranged step and the symbols request. zizmor registers its didSave
@@ -925,6 +953,47 @@ async function probeFixture(fx, entry, bound) {
 			`${kept.rows.map((r) => JSON.stringify(r)).join("\n")}\n`,
 		);
 		entry.status = "measured";
+	} catch (e) {
+		if (client && entry.exitedAt === undefined) entry.exitedAt = lastDriverSend;
+		const own = tapped.filter(
+			({ client: c }) =>
+				c.serverId === entry.serverId && c.root === client?.root,
+		);
+		if (own.length > 0 && entry.serverId) {
+			const workspaceUri = pathToFileURL(workspace).href.replace(/\/$/, "");
+			const t0 = own[0]?.record?.timestamp ?? 0;
+			const rows = own.map(({ record }) =>
+				wireRow(record, { t0, workspaceUri }),
+			);
+			const relUri = rows.find((r) => r.method === "textDocument/didOpen")?.uri;
+			const base = path.basename(absFile);
+			const openedUri = (name) =>
+				rows.find(
+					(r) =>
+						r.method === "textDocument/didOpen" &&
+						r.uri?.endsWith(`/${encodeURIComponent(name)}`),
+				)?.uri;
+			entry.rows = serverRuleRows(rules, {
+				rows,
+				uri: relUri,
+				cleanVersion: sequence?.cleanVersion,
+				cleanAgainVersion: sequence?.cleanAgainVersion,
+				resendVersion: sequence?.resendVersion,
+				burst: sequence?.burst,
+				saveOrderVersion: sequence?.saveOrderVersion,
+				editProbe: entry.editProbe,
+				watchedUri: openedUri(`watched-probe-${base}`),
+				watchedControlUri: openedUri(`watched-control-${base}`),
+				clientUri: openedUri(`client-probe-${base}`),
+				deviationFor: (id) => deviationFor(entry.info, id),
+				interrupted: "crash",
+				exitedAt: entry.exitedAt,
+			});
+			const init = entry.rows.INITIALIZE_RAW;
+			entry.serverInfo = init?.raw?.serverInfo ?? undefined;
+			entry.capabilities = rows.find((r) => r.result)?.result?.capabilities;
+		}
+		throw e;
 	} finally {
 		if (!bound.aborted && !entry.shutDown) {
 			try {

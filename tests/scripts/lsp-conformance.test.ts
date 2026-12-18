@@ -129,6 +129,7 @@ import {
 	clientRuleCells,
 	clientRuleRows,
 	conformanceExitCode,
+	conformanceIdleEvictMs,
 	DECLARED,
 	evaluation,
 	FLAG_RULES,
@@ -1129,6 +1130,28 @@ describe("the matrix row covers the rule list (#6247)", () => {
 					(rule.probe as string) === "pending" ? "pending" : "inconclusive",
 				);
 		}
+	});
+
+	it("keeps the probe client alive past its per-server bound", () => {
+		expect(conformanceIdleEvictMs(90_000)).toBeGreaterThan(90_000);
+	});
+
+	it("keeps cells answered before a crash and names the request a later cell stopped at", () => {
+		const rows = wire("typescript-language-server-5.3.0-clean-to-clean").slice(
+			0,
+			8,
+		);
+		const row = serverRuleRows(rules, {
+			rows,
+			uri: opened(rows),
+			interrupted: "crash",
+			exitedAt: "textDocument/didClose",
+		});
+		expect(row.INITIALIZE_RAW.cell).toBe("yes");
+		expect(row.STALE_AFTER_BURST.cell).toBe("inconclusive");
+		expect(row.STALE_AFTER_BURST.raw?.reason).toBe(
+			"server exited at textDocument/didClose",
+		);
 	});
 
 	it("reads an unreached server's probed rules as unavailable", () => {
