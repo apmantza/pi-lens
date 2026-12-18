@@ -70,10 +70,12 @@ export interface ReadonlyDiagnostic {
 		readonly start: { readonly line: number; readonly character: number };
 		readonly end: { readonly line: number; readonly character: number };
 	};
-	readonly code?: LSPDiagnostic["code"];
+	readonly code?: string | number;
 	readonly source?: string;
 	readonly serverId?: string;
-	readonly relatedInformation?: LSPDiagnostic["relatedInformation"];
+	readonly relatedInformation?: NonNullable<
+		LSPDiagnostic["relatedInformation"]
+	>;
 }
 
 /** One client's diagnostic evidence, exposed read-only at `state.evidence`. */
